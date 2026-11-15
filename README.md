@@ -20,11 +20,11 @@ To be written at M0, when the first crates build. M0 brings the gate, as one com
 
 ## Status
 
-Design only. This first commit holds the design record and the repository's rules; no code yet.
+M0 is under way. The design record and the repository's rules are in, with the first copied crates.
 
 | Milestone | What it holds | State |
 |---|---|---|
-| M0 | The loop, the contracts and a walking skeleton: the 30 s gate and the merge queue with its privacy check; the operation table and the diagnostic record; the shell's contracts as executable code, and the hostless explorer against the door; readings of exact2 and the agent benchmark's baseline; trials of the link model, the layout unit and the location value; the copied crates building; the web fixture and the Forma workload defined; M3's budget. It ends with hello running from Contract source to pixels on the web and the iOS simulator, with ratchets on its size, launch and web bytes | In progress |
+| M0 | The loop, the contracts and a walking skeleton: the 30 s gate and the merge queue with its privacy check; the operation table and the diagnostic record; the shell's contracts as executable code, and the hostless explorer against the door; readings of exact2 and the agent benchmark's baseline; trials of the link model, the layout unit and the location value; the copied crates building; the web fixture and the Forma workload defined; M3's budget. It ends with hello running from Contract source to pixels on the web and the iOS simulator, with ratchets on its size, launch and web bytes | In progress. In: the design record and five research texts (LLP 1177.001 to 1177.005); of the copied reference crates, the kernel and its leaf crates (number text, colour, SVG filters, motion, text flow, the patched Taffy), with their tests. To follow: the runner, compiler, semantics and web reference copies, the loop, the command, and the contracts model |
 | M1 | The core, in order: the scene's comparison and a hostless painted reader, the shell, the web runtime, the Apple applier, the resident session. One complete slice comes first, on the web and then iOS; then hello, Caltrain, the web fixture and the Forma workload. A toolchain per green commit | Not started |
 | M2 | The decision point: the shop benchmark's app on the web and iOS, on a phone and in the field, measured against exact2's head on the same day | Not started |
 | M3 | The other platforms, in the order above, with packages, delivery and signing | Not started |
