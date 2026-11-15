@@ -178,8 +178,16 @@ What the gate does not yet catch, each a change it would wrongly leave unselecte
 - An include written with braces, or a path joined from several literals.
 - A `[unit]` table where `[[unit]]` was meant: it declares nothing and is not refused.
 - The build of the gate itself, which runs before the 30 s clock starts.
-- An hourly row that declares `path` where the schema reads `paths`: a change does not list it
-  under `hourly`. `scripts/hourly` still runs it.
+- An hourly row with no `paths` or `package` (one that declares `path`, `input_sets` or
+  `schedule` instead): a change does not list it under `hourly`. `scripts/hourly` still runs it.
+- A home path written as a bare tilde and a slash, or a home directory with nothing after the
+  user's name: the built-in pattern wants a name before the slash and a slash after the name.
+- A build script whose package declares any path outside itself: the declaration is not compared
+  with what the script reads.
+- A file rewritten to the same size with its modification time set back: the tree id is taken
+  through a copy of the index, which trusts the file's stat.
+- A unit that exits nonzero and also writes a tracked file: the run fails, and the verdict names
+  only the written file.
 
 A package with a build script whose inputs are not declared is selected by every path (`cli`,
 `diag`, `scene` and `plan` today), so every change runs their units.
