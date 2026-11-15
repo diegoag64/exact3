@@ -1,0 +1,11 @@
+[package]
+name = "exact-engine-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-model = { path = "../../model" }
+exact-scene = { path = "../../scene" }
+exact-location = { path = "../../location" }

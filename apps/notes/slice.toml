@@ -1,0 +1,218 @@
+# The M1 slice's steps (LLP 1177 §5), run by `exact-engine-slice` over any engine.
+#
+# Each step is one input (open, events, reply, inspect or set_token) and what must hold
+# after it. Unstated, a step expects: every verdict Accepted, the URL unchanged, no work
+# released and nothing cancelled. Events are resolved, then all posted, then run; with
+# posted = true they stay queued and the step's first question drains them. `work` lists
+# exactly the work released, in order; its label names it for later replies. `shows` maps a
+# test id to the texts under it, none when no node carries it. An open's verdict is Accepted
+# or Refused. `revision = false` takes any pending revision first, then expects none.
+#
+# A step with holds = false must fail at `fails` and nowhere else; `awaits` names the file
+# and line that refuses it today. Each observation that can await is apart from the rest:
+# `source` (a write's range) from `writes` (slot and value), `extent` (where a site ends)
+# from `site`, `revision` (one published and refused) from `published`, and `set_token`
+# (the question refused) from `diff`.
+
+[[step]]
+name = "open / cold"
+holds = true
+open = "/"
+url = "/"
+work = [{ label = "list", method = "GET", url = "https://notes.example/notes", turn = 0 }]
+
+[[step]]
+name = "reply with the list"
+holds = true
+reply = { to = "list", body = "data/notes.json" }
+shows = { list = ["Groceries", "Ideas"] }
+
+[[step]]
+name = "press a row"
+holds = true
+events = [{ press = "row-2" }]
+url = "/notes/2"
+work = [{ label = "detail", method = "GET", url = "https://notes.example/notes/2", forced = true }]
+
+[[step]]
+name = "Back cancels the detail request"
+holds = true
+events = [{ back = true }]
+url = "/"
+cancelled = ["detail"]
+shows = { list = ["Groceries", "Ideas"] }
+
+[[step]]
+name = "reply to the cancelled request"
+holds = true
+reply = { to = "detail", body = "data/note-2.json" }
+verdict = "Cancelled"
+writes = []
+
+[[step]]
+name = "press the row again"
+holds = true
+events = [{ press = "row-2" }]
+url = "/notes/2"
+work = [{ label = "detail", method = "GET", url = "https://notes.example/notes/2", forced = true }]
+
+[[step]]
+name = "reply with the note"
+holds = true
+reply = { to = "detail", body = "data/note-2.json" }
+shows = { title = ["Ideas"] }
+
+[[step]]
+name = "reply again"
+holds = true
+reply = { to = "detail", body = "data/note-2.json" }
+verdict = "Consumed"
+writes = []
+
+[[step]]
+name = "type into the field"
+holds = true
+events = [{ text = ["title", "Ideas, sor"] }]
+writes = [{ slot = "draft", value = '"Ideas, sor"' }, { slot = "draftOf", value = '"2"' }]
+shows = { title = ["Ideas, sor"] }
+
+[[step]]
+name = "type the same text: accepted, no write, no revision"
+holds = true
+events = [{ text = ["title", "Ideas, sor"] }]
+writes = []
+revision = false
+
+[[step]]
+name = "a write carries its assignment's range"
+holds = false
+fails = "source"
+awaits = "runner/src/vm.rs:281: a VM write is (slot, value), with no source range"
+events = [{ text = ["title", "Ideas, sort"] }]
+writes = [{ slot = "draft", value = '"Ideas, sort"', source = "draft = some(v)" }]
+
+[[step]]
+name = "type and save, posted together, run in order"
+holds = true
+events = [{ text = ["title", "Ideas, sorted"] }, { press = "save" }]
+work = [{ label = "save", method = "PATCH", url = "https://notes.example/notes/2", body = '{"id":"2","title":"Ideas, sorted"}' }]
+
+[[step]]
+name = "the save fails: an error, the draft kept, the list asked again"
+holds = true
+reply = { to = "save", failed = "offline" }
+shows = { error = ["The note couldn't be saved."], title = ["Ideas, sorted"] }
+work = [{ label = "list", method = "GET", url = "https://notes.example/notes", forced = true }]
+
+[[step]]
+name = "save again"
+holds = true
+events = [{ press = "save" }]
+work = [{ label = "save", method = "PATCH", url = "https://notes.example/notes/2", body = '{"id":"2","title":"Ideas, sorted"}' }]
+
+[[step]]
+name = "the save lands: the list asked again, forced, in the reply's turn, superseding the last"
+holds = true
+reply = { to = "save", body = "data/note-2-saved.json" }
+shows = { error = [] }
+cancelled = ["list"]
+work = [{ label = "list", method = "GET", url = "https://notes.example/notes", forced = true, turn = 15 }]
+
+[[step]]
+name = "Back to the list"
+holds = true
+events = [{ back = true }]
+url = "/"
+
+[[step]]
+name = "the list shows the new title"
+holds = true
+reply = { to = "list", body = "data/notes-saved.json" }
+shows = { list = ["Groceries", "Ideas, sorted"] }
+
+[[step]]
+name = "open a URL no route matches"
+holds = true
+open = "/nowhere"
+verdict = "Refused"
+
+[[step]]
+name = "open a detail by URL"
+holds = true
+open = "/notes/1"
+url = "/notes/1"
+work = [{ label = "detail", method = "GET", url = "https://notes.example/notes/1", forced = true }]
+
+[[step]]
+name = "reply with that note: its own title, not another note's draft"
+holds = true
+reply = { to = "detail", body = "data/note-1.json" }
+shows = { title = ["Groceries"] }
+
+[[step]]
+name = "save it: the note's own title, to that note"
+holds = true
+events = [{ press = "save" }]
+work = [{ label = "save", method = "PATCH", url = "https://notes.example/notes/1", body = '{"id":"1","title":"Groceries"}' }]
+
+[[step]]
+name = "open / : the cached list, no request"
+holds = true
+open = "/"
+url = "/"
+shows = { list = ["Groceries", "Ideas, sorted"] }
+
+[[step]]
+name = "a Back with nowhere to go waits its turn: the question after it sees the press"
+holds = true
+events = [{ back = true }, { press = "row-1" }]
+posted = true
+shows = { save = ["Save"] }
+url = "/notes/1"
+work = [{ label = "detail", method = "GET", url = "https://notes.example/notes/1", forced = true }]
+
+[[step]]
+name = "open / again: the detail request cancelled"
+holds = true
+open = "/"
+url = "/"
+cancelled = ["detail"]
+
+[[step]]
+name = "inspect a title: its declaration and its colour's token"
+holds = true
+inspect = "title-1"
+site = ["app.contract", 'text n.title color="note.ink" testId=`title-${n.id}`', [["text_color", "note.ink"]]]
+
+[[step]]
+name = "inspect a row: a declaration over two lines"
+holds = false
+fails = "extent"
+awaits = "contract/syntax/src/lib.rs:68: a node's span is one line"
+inspect = "row-1"
+site = ["app.contract", """button press=open(n.id) appearance="none" testId=`row-${n.id}`
+                text n.title color="note.ink" testId=`title-${n.id}`""", []]
+
+[[step]]
+name = "the scene publishes the list"
+holds = false
+fails = "revision"
+awaits = "scene/src/lib.rs:38: a revision holds one text node"
+revision = true
+
+[[step]]
+name = "set the list's token"
+holds = false
+fails = "set_token"
+awaits = "contract/cli/src/forma_ops.rs:11: the design's set-token is private to the compiler's command"
+set_token = ["note.ink", "#b91c1c"]
+diff = ["-  note.ink = #1d4ed8  scheme=fixed", "+  note.ink = #b91c1c  scheme=fixed"]
+
+[[step]]
+name = "set it back: the file restored byte for byte"
+holds = false
+fails = "set_token"
+awaits = "contract/cli/src/forma_ops.rs:11: the design's set-token is private to the compiler's command"
+set_token = ["note.ink", "#1d4ed8"]
+diff = ["-  note.ink = #b91c1c  scheme=fixed", "+  note.ink = #1d4ed8  scheme=fixed"]
+restored = "app.forma"

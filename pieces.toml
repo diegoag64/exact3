@@ -66,6 +66,14 @@ interface = "apple/include/Session.h"
 ceiling = 2600
 
 [[piece]]
+path = "engine"
+check = "cargo test -p exact-engine-slice -p exact-engine-interim"
+seeded = "cargo test -p exact-engine-interim --test notes_slice seeded_"
+interface = "engine/api/src/lib.rs"
+ceiling = 900
+interim = "engine/interim"
+
+[[piece]]
 path = "apps"
 exception = "data"
 reason = "App sources and workload definitions are the acceptance corpus."

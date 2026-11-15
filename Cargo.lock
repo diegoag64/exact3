@@ -578,6 +578,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-engine-api"
+version = "0.1.0"
+dependencies = [
+ "exact-location",
+ "exact-model",
+ "exact-scene",
+]
+
+[[package]]
+name = "exact-engine-interim"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-engine-api",
+ "exact-engine-slice",
+ "exact-kernel",
+ "exact-location",
+ "exact-model",
+ "exact-plan",
+ "exact-runner",
+ "exact-scene",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-engine-slice"
+version = "0.1.0"
+dependencies = [
+ "exact-engine-api",
+ "serde",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "exact-explore"
 version = "0.1.0"
 dependencies = [
