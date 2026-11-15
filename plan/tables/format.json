@@ -1111,6 +1111,12 @@
           "codec": "range:texts"
         }
       ]
+    },
+    {
+      "name": "query_params",
+      "omit_empty_tail": true,
+      "_comment": "The app-wide set of literal searchParam names, sorted and unique. Every route admits these optional strings (LLP 1177.006 §6). An empty trailing table has no count or rows on the wire.",
+      "fields": [{"name": "name", "codec": "str"}]
     }
   ],
   "_enums": "Wire ordinal is the 0-based index. An unknown ordinal is a typed decode rejection.",

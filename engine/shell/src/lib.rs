@@ -65,6 +65,7 @@ pub struct Shell {
     platform: Option<std::rc::Rc<dyn Platform>>,
     viewport: Viewport,
     router_link: exact_runner::RouterLink,
+    canonical: Option<exact_engine_host::Url>,
     visits: Vec<(u64, String)>,
     views: views::Views,
     #[cfg(test)]
@@ -137,6 +138,12 @@ impl Shell {
         if !exact_engine_host::valid(viewport) {
             return Err("supply a positive finite viewport and font".into());
         }
+        let canonical = router_link
+            .filter(|_| plan.router.is_some())
+            .map(|_| exact_engine_host::canonical_url as exact_engine_host::Url);
+        if let Some(entry) = canonical {
+            entry(&plan, None).map_err(|e| e.to_string())?;
+        }
         let strings = vm::intern(&plan);
         let state = State::initial(&plan, format)?;
         Ok(Self {
@@ -165,6 +172,7 @@ impl Shell {
             platform,
             viewport,
             router_link,
+            canonical,
             visits: vec![],
             views: Default::default(),
             #[cfg(test)]
@@ -509,6 +517,10 @@ impl Shell {
             } else {
                 "/".into()
             };
+            let url = self
+                .canonical
+                .map_or_else(|| Ok(url.clone()), |entry| entry(&self.plan, Some(&url)))
+                .map_err(|e| e.to_string())?;
             self.commit_kernel(&kernel, ops)?;
             self.release(&candidate, &mut released, &mut cancelled);
             #[cfg(debug_assertions)]
@@ -724,12 +736,12 @@ impl Engine for Shell {
         if self.plan.router.is_none() && url == "/" && self.tree.is_some() {
             return Ok(self.url.clone());
         }
-        if !self
-            .router()
-            .is_ok_and(|r| r.map_or_else(|| url == "/", |r| r.matches_pattern(url)))
-        {
-            return Err(refusal(format!("no route matches {url}")));
-        }
+        let canonical = match self.canonical {
+            Some(entry) => entry(&self.plan, Some(url))?,
+            None if url == "/" => url.into(),
+            None => return Err(refusal(format!("no route matches {url}"))),
+        };
+        let url = canonical.as_str();
         let boot = self.tree.is_none();
         let verdict = self.turn(Cause::Open(url.into()), |me, state, router| {
             if let Some(r) = router {

@@ -506,7 +506,10 @@ export function planRouteTable(bytes) {
   };
   const routes = [];
   for (const table of planFormat.tables) {
-    const count = u32(), size = table.fields.reduce((n, field) => n + width(field.codec), 0);
+    // A final table marked `omit_empty_tail` has no bytes when empty, and a written zero count is refused.
+    const omitted = table.omit_empty_tail === true && at === bytes.length;
+    const count = omitted ? 0 : u32(), size = table.fields.reduce((n, field) => n + width(field.codec), 0);
+    if (table.omit_empty_tail === true && !omitted && count === 0) throw new Error('noncanonical plan');
     const start = take(count * size);
     if (table.name !== 'routes') continue;
     for (let i = 0; i < count; i++) {

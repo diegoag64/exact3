@@ -1,5 +1,5 @@
 {
-  "actual": "Open a URL the routes table declares.",
+  "actual": "open a URL the app declares",
   "class": "finding",
   "consequences": [],
   "doc": "diag/REFERENCE.md#session.refused",
@@ -21,7 +21,7 @@
   "host_fact": null,
   "id": "session.refused",
   "lost": "Nothing ran.",
-  "message": "the engine refused the URL: UnknownRoute: no route matches /nowhere",
+  "message": "the engine refused the URL: UnknownRoute: /nowhere",
   "range": null,
   "related": [],
   "severity": "error"

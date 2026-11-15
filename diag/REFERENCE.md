@@ -963,8 +963,8 @@ Failing input:
 
 Its record:
   error[session.refused] finding: The app's engine refused the operation
-    the engine refused the URL: UnknownRoute: no route matches /nowhere
-    actual    Open a URL the routes table declares.
+    the engine refused the URL: UnknownRoute: /nowhere
+    actual    open a URL the app declares
     lost      Nothing ran.
     fix       Read the rule for session.refused: exact explain session.refused [a step to complete]
     doc       diag/REFERENCE.md#session.refused

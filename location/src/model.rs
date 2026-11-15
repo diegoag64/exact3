@@ -70,16 +70,16 @@ impl Parameter {
     }
 }
 #[derive(Clone, Copy, Debug)]
-pub struct Param {
-    pub name: &'static str,
+pub struct Param<'a> {
+    pub name: &'a str,
     pub kind: Kind,
     pub required: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Place {
+pub enum Place<'a> {
     Main,
     Context,
-    Outlet(&'static str),
+    Outlet(&'a str),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presentation {
@@ -88,16 +88,16 @@ pub enum Presentation {
     ModalOnPhone,
 }
 #[derive(Clone, Debug)]
-pub struct Route {
-    pub name: &'static str,
-    pub pattern: &'static str,
+pub struct Route<'a> {
+    pub name: &'a str,
+    pub pattern: &'a str,
     /// Path parameters are named by `:name` in the pattern; the remainder are query parameters.
-    pub params: &'static [Param],
-    pub places: &'static [Place],
-    pub contexts: &'static [&'static str],
-    pub default_context: Option<&'static str>,
-    pub outlets: &'static [&'static str],
-    pub parent: Option<&'static str>,
+    pub params: &'a [Param<'a>],
+    pub places: &'a [Place<'a>],
+    pub contexts: &'a [&'a str],
+    pub default_context: Option<&'a str>,
+    pub outlets: &'a [&'a str],
+    pub parent: Option<&'a str>,
     pub presentation: Presentation,
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -138,19 +138,27 @@ pub struct VisitHistory {
 }
 
 #[derive(Clone, Debug)]
-pub struct Routes {
-    rows: &'static [Route],
+pub struct Routes<'a> {
+    rows: &'a [Route<'a>],
 }
 pub(crate) fn identifier(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
-pub(crate) fn parts(pattern: &str) -> impl Iterator<Item = &str> {
-    pattern[1..].split('/')
+fn contract_identifier(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && s.bytes().enumerate().all(|(i, b)| {
+            b.is_ascii_alphanumeric()
+                || b == b'_'
+                || b == b'-' && s.as_bytes().get(i + 1).is_some_and(u8::is_ascii_alphabetic)
+        })
 }
-impl Routes {
-    pub fn new(rows: &'static [Route]) -> Result<Self, Refusal> {
+pub(crate) fn parts(pattern: &str) -> impl Iterator<Item = &str> {
+    pattern[1..].split('/').filter(move |_| pattern != "/")
+}
+impl<'a> Routes<'a> {
+    pub fn new(rows: &'a [Route<'a>]) -> Result<Self, Refusal> {
         let table = Self { rows };
         let bad = |s| {
             refuse(
@@ -161,10 +169,9 @@ impl Routes {
         };
         let mut names = BTreeSet::new();
         for row in rows {
-            if !identifier(row.name)
+            if !contract_identifier(row.name)
                 || !names.insert(row.name)
                 || !row.pattern.starts_with('/')
-                || row.pattern == "/"
             {
                 return Err(bad(row.name));
             }
@@ -249,10 +256,10 @@ impl Routes {
         }
         Ok(table)
     }
-    pub fn rows(&self) -> &[Route] {
+    pub fn rows(&self) -> &'a [Route<'a>] {
         self.rows
     }
-    pub fn row(&self, name: &str) -> Result<&Route, Refusal> {
+    pub fn row(&self, name: &str) -> Result<&'a Route<'a>, Refusal> {
         self.rows.iter().find(|r| r.name == name).ok_or_else(|| {
             refuse(
                 Reason::UnknownRoute,

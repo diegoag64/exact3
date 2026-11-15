@@ -213,19 +213,19 @@ pub fn loc(
 pub fn leaf(table: &Routes, name: &str, params: &[(&str, Parameter)]) -> Location {
     loc(table, dest(table, name, params), None, &[])
 }
-pub fn design() -> Routes {
+pub fn design() -> Routes<'static> {
     Routes::new(DESIGN).unwrap()
 }
-pub fn product() -> Routes {
+pub fn product() -> Routes<'static> {
     Routes::new(PRODUCT).unwrap()
 }
-pub fn split() -> Routes {
+pub fn split() -> Routes<'static> {
     Routes::new(SPLIT).unwrap()
 }
 
 pub struct Case {
     pub name: &'static str,
-    pub table: Routes,
+    pub table: Routes<'static>,
     /// Explicit acceptance states; the exhaustive and seeded domains are additional.
     pub states: Vec<(&'static str, Location)>,
 }
@@ -354,7 +354,7 @@ pub fn cases() -> Vec<Case> {
 }
 
 /// Complete product of a declared small domain, including every outlet subset.
-pub fn exhaustive() -> Vec<(Routes, Location)> {
+pub fn exhaustive() -> Vec<(Routes<'static>, Location)> {
     let mut result = Vec::new();
     let d = design();
     let mut docs = Vec::new();

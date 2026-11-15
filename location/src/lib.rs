@@ -11,3 +11,6 @@ pub use projection::*;
 
 #[cfg(test)]
 mod trial;
+
+#[cfg(test)]
+mod root_tests;

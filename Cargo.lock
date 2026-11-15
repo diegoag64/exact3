@@ -605,9 +605,17 @@ dependencies = [
 name = "exact-engine-host"
 version = "0.1.0"
 dependencies = [
+ "contract",
+ "exact-diag",
  "exact-engine-api",
+ "exact-engine-interim",
+ "exact-engine-shell",
  "exact-kernel",
+ "exact-location",
+ "exact-plan",
+ "exact-route",
  "exact-scene",
+ "serde_json",
 ]
 
 [[package]]

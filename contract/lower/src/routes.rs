@@ -5,6 +5,19 @@ use super::*;
 impl Lowerer<'_> {
     pub(super) fn declare_routes(&mut self, file: &File) {
         let Some(routes) = &file.routes else { return };
+        let names: std::collections::BTreeSet<_> = contract_types::routes::query_calls(file)
+            .into_iter()
+            .filter_map(|e| match e {
+                Expr::Call(_, args, _) => match args.get(1) {
+                    Some(Expr::Str(name, _)) => Some(name.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        for name in names {
+            self.b.query_param(name);
+        }
         for row in &routes.rows {
             let id = self.b.route(
                 &row.name,

@@ -33,6 +33,8 @@ struct Schema {
 #[derive(Deserialize)]
 struct Table {
     name: String,
+    #[serde(default)]
+    omit_empty_tail: bool,
     fields: Vec<Field>,
 }
 
@@ -383,7 +385,11 @@ fn validate(schema: &Schema) {
             }
         }
     }
-    for t in &schema.tables {
+    for (i, t) in schema.tables.iter().enumerate() {
+        assert!(
+            !t.omit_empty_tail || i + 1 == schema.tables.len(),
+            "format: only the final table may omit its empty encoding"
+        );
         let mut names = BTreeSet::new();
         for f in &t.fields {
             assert!(
@@ -990,6 +996,9 @@ fn main() {
         "        w.u32(self.data.len() as u32); w.bytes(&self.data);"
     );
     for t in &schema.tables {
+        if t.omit_empty_tail {
+            let _ = writeln!(w, "        if !self.{}.is_empty() {{", t.name);
+        }
         let _ = writeln!(w, "        w.u32(self.{}.len() as u32);", t.name);
         let _ = writeln!(w, "        for r in self.{}.iter() {{", t.name);
         for f in &t.fields {
@@ -1012,6 +1021,9 @@ fn main() {
             let _ = writeln!(w, "            {stmt}");
         }
         let _ = writeln!(w, "        }}");
+        if t.omit_empty_tail {
+            let _ = writeln!(w, "        }}");
+        }
     }
     let _ = writeln!(w, "        w.into_vec()");
     let _ = writeln!(w, "    }}");
@@ -1253,10 +1265,15 @@ fn main() {
         // left can hold bound the reservation.
         let row = row_width(t);
         let lent = LENT_TABLES.contains(&t.name.as_str());
+        let count = if t.omit_empty_tail {
+            "if s.position() == bytes.len() { 0 } else { let n = s.count(); if n == 0 { s.fail(PlanError::TrailingBytes(4), 0) } else { n } }"
+        } else {
+            "s.count()"
+        };
         if lent {
             let _ = writeln!(
                 w,
-                "        let n = s.count(); let at = s.position(); let mut {} = Rows::default();",
+                "        let n = {count}; let at = s.position(); let mut {} = Rows::default();",
                 t.name
             );
             let _ = writeln!(
@@ -1267,7 +1284,7 @@ fn main() {
         } else {
             let _ = writeln!(
                 w,
-                "        let n = s.count(); let mut {} = Vec::with_capacity(s.reserve(n, {row}));",
+                "        let n = {count}; let mut {} = Vec::with_capacity(s.reserve(n, {row}));",
                 t.name
             );
         }

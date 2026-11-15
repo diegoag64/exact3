@@ -242,6 +242,13 @@ pub(super) fn location(
     scope: &Scope,
     shapes: &Shapes,
 ) -> Result<(), TypeError> {
+    if f == Stdlib::SearchParam && !matches!(args.get(1), Some(Expr::Str(..))) {
+        return err(
+            "type-argument",
+            "`searchParam` declares a query parameter: use a string literal for its name",
+            args[1].span(),
+        );
+    }
     if !matches!(
         f,
         Stdlib::Open | Stdlib::Push | Stdlib::Replace | Stdlib::Go
@@ -500,4 +507,143 @@ pub(super) fn pages_source(
     }
     let list = Ty::List(Box::new(Ty::String));
     record_source(ct, source, params, list, field.span)
+}
+
+/// Every query read in the app's executable expressions, before route selection.
+pub fn query_calls(file: &File) -> Vec<&Expr> {
+    use contract_syntax::{Node, Stmt};
+    fn statements<'a>(body: &'a [Stmt], roots: &mut Vec<&'a Expr>) {
+        for stmt in body {
+            match stmt {
+                Stmt::Let { expr, .. } | Stmt::Assign { expr, .. } => roots.push(expr),
+                Stmt::Command { args, .. } | Stmt::Send { args, .. } => roots.extend(args),
+                Stmt::If {
+                    cond,
+                    then,
+                    otherwise,
+                    ..
+                } => {
+                    roots.push(cond);
+                    statements(then, roots);
+                    statements(otherwise, roots);
+                }
+                Stmt::Match {
+                    subject,
+                    some,
+                    none,
+                    ..
+                } => {
+                    roots.push(subject);
+                    statements(&some.1, roots);
+                    statements(none, roots);
+                }
+                Stmt::Call { args, body, .. } => {
+                    roots.extend(args);
+                    statements(body, roots);
+                }
+                Stmt::Refresh { .. } => {}
+            }
+        }
+    }
+    let mut roots = Vec::new();
+    roots.extend(file.fns.iter().map(|f| &f.body));
+    for row in file.routes.iter().flat_map(|r| &r.rows) {
+        roots.extend(row.fields.iter().map(|f| &f.value));
+    }
+    for c in file.components.iter().chain(file.members.iter()) {
+        roots.extend(
+            c.states
+                .iter()
+                .chain(&c.derives)
+                .chain(&c.provides)
+                .map(|b| &b.expr),
+        );
+        for r in &c.resources {
+            roots.extend(&r.args);
+            roots.extend(r.gate.iter());
+            if let Some(p) = &r.placeholder {
+                roots.extend(&p.args);
+            }
+            if let Some(each) = &r.each {
+                roots.push(&each.list);
+                roots.extend(each.key.iter());
+            }
+        }
+        for action in &c.actions {
+            statements(&action.body, &mut roots);
+        }
+        for task in &c.tasks {
+            roots.push(&task.timer.0);
+            roots.extend(task.gate.iter().chain(task.key.iter()));
+            roots.extend(task.options.iter().map(|o| &o.1));
+        }
+        for sequence in &c.sequences {
+            roots.push(&sequence.tracks);
+            roots.extend(sequence.gate.iter().chain(sequence.key.iter()));
+            roots.extend(sequence.options.iter().map(|o| &o.1));
+        }
+        for tool in &c.tools {
+            roots.extend(
+                tool.returns
+                    .iter()
+                    .chain(tool.fails.iter())
+                    .chain(tool.available.iter()),
+            );
+        }
+        for node in Node::walk(&c.view) {
+            roots.extend(node.exprs());
+        }
+    }
+    roots
+        .into_iter()
+        .flat_map(Expr::walk)
+        .filter(|e| matches!(e, Expr::Call(name, _, _) if name == "searchParam"))
+        .collect()
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+    #[test]
+    fn app_corpus_and_reference_query_names_are_literals() {
+        fn collect(path: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(path).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    collect(&p, files);
+                } else if p.extension().is_some_and(|s| s == "contract") {
+                    files.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = vec![];
+        for directory in ["apps", "contract/corpus", "contract/reference"] {
+            collect(&root.join(directory), &mut files);
+        }
+        let (mut literal, mut computed) = (0, vec![]);
+        for path in files {
+            let source = std::fs::read_to_string(&path).unwrap();
+            if !source.contains("searchParam") {
+                continue;
+            }
+            let file = contract_syntax::parse(&source).unwrap();
+            for call in query_calls(&file) {
+                let Expr::Call(_, args, _) = call else {
+                    unreachable!()
+                };
+                if matches!(args.get(1), Some(Expr::Str(..))) {
+                    literal += 1;
+                } else {
+                    computed.push(path.strip_prefix(&root).unwrap().display().to_string());
+                }
+            }
+        }
+        println!(
+            "searchParam inventory: {literal} literal calls, {} computed calls",
+            computed.len()
+        );
+        assert!(literal >= 5);
+        assert!(computed.is_empty(), "{}", computed.join("\n"));
+    }
 }

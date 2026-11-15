@@ -409,7 +409,7 @@ fn a_formatting_plan_requires_its_format_link() {
 }
 
 #[test]
-fn route_free_root_exposes_the_location_tables_root_disagreement() {
+fn route_free_root_agrees_with_the_location_table() {
     use exact_location::{Place, Presentation, Route, Routes};
     static ROOT: &[Route] = &[Route {
         name: "root",
@@ -422,9 +422,8 @@ fn route_free_root_exposes_the_location_tables_root_disagreement() {
         parent: None,
         presentation: Presentation::Column,
     }];
-    let refusal = Routes::new(ROOT).expect_err("location currently refuses a root pattern");
-    assert_eq!(refusal.reason, exact_location::Reason::Table);
-    let canonical = "/";
+    let table = Routes::new(ROOT).unwrap();
+    let canonical = table.url(&table.open("/").unwrap()).unwrap();
     let mut e = engine("component App\n  view\n    text \"Hello\"\n");
     assert_eq!(e.open("/").unwrap(), canonical);
     assert_eq!(e.open("/").unwrap(), canonical);

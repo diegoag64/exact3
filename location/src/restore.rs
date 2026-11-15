@@ -11,7 +11,7 @@ impl Location {
         Ok(bytes)
     }
 }
-impl Routes {
+impl Routes<'_> {
     pub fn restore(&self, bytes: &[u8]) -> Result<Location, Refusal> {
         let mut reader = Reader {
             bytes,
@@ -89,9 +89,8 @@ impl Reader<'_> {
         Ok(self.take(1)?[0])
     }
     fn number(&mut self) -> Result<u64, Refusal> {
-        Ok(u64::from_le_bytes(
-            self.take(8)?.try_into().map_err(|_| invalid())?,
-        ))
+        let bytes = self.take(8)?.try_into().map_err(|_| invalid())?;
+        Ok(u64::from_le_bytes(bytes))
     }
     fn count(&mut self) -> Result<usize, Refusal> {
         let count = usize::try_from(self.number()?).map_err(|_| invalid())?;

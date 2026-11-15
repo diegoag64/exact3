@@ -213,8 +213,8 @@ reason = "Chromium checks the web fixture's client padding box against scene Cli
 check = "cargo test -p exact-engine-host"
 gate = true
 package = "exact-engine-host"
-paths = ["engine/host", "engine/api", "scene", "kernel"]
-reason = "Both engines share the platform measurement and presentation seam."
+paths = ["engine/host", "engine/api", "scene", "kernel", "location", "apps/notes", "apps/web-fixture"]
+reason = "Both engines share URL admission and canonical spelling, platform measurement and presentation."
 
 [[unit]]
 check = "cargo test -p exact-engine-shell --test linking -- --ignored --nocapture"

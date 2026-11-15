@@ -28,7 +28,7 @@ ceiling = 1840
 [[piece]]
 path = "location"
 check = "cargo test -p exact-location"
-seeded = "cargo test -p exact-location trial::seeded_tests::seeded_"
+seeded = "cargo test -p exact-location seeded_"
 interface = "location/src/lib.rs"
 ceiling = 2920
 
@@ -78,12 +78,11 @@ ceiling = 1197
 
 [[piece]]
 path = "engine"
-# API 183 + interim 578 + slice 660 + shell 2,150 + shared host seam 250.
-# Portable sites, construction-scoped slice steps and the shared presenter path buy the growth.
+# Counted lines. Strict URL admission through one shared entry, named refusals and the app's query set buy 54 lines over 3,726.
 check = "cargo test -p exact-engine-shell -p exact-engine-interim -p exact-engine-slice -p exact-engine-host"
-seeded = "cargo test -p exact-engine-shell seeded_"
+seeded = "cargo test -p exact-engine-shell -p exact-engine-host seeded_"
 interface = "engine/api/src/lib.rs"
-ceiling = 3726
+ceiling = 3780
 interim = "engine/interim"
 
 [[piece]]

@@ -58,6 +58,13 @@ fn delivered_slices_agree_step_by_step() {
         match Shell::from_plan(&plan, 7, Box::new(Wide), DEFAULT_VIEWPORT, Links::ALL) {
             Ok(mut shell) => {
                 let report = exact_engine_slice::run_both(&mut interim, &mut shell, &app).unwrap();
+                println!(
+                    "{}: {} + {} observations, {} differences",
+                    app.file_name().unwrap().to_str().unwrap(),
+                    report.left.0.len(),
+                    report.right.0.len(),
+                    report.differences.len()
+                );
                 if app.ends_with("notes") {
                     assert_eq!(report.left.0.len(), 41);
                     assert_eq!(report.right.0.len(), 41);

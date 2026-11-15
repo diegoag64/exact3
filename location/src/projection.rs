@@ -17,7 +17,7 @@ pub struct Projection {
     pub columns: Vec<Pane>,
     pub modals: Vec<Pane>,
 }
-impl Routes {
+impl Routes<'_> {
     pub fn declared_chain(&self, value: &Location) -> Result<Vec<Destination>, Refusal> {
         let mut chain = Vec::new();
         let row = self.row(value.destination.route())?;

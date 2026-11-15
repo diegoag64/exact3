@@ -487,6 +487,12 @@ impl PlanBuilder {
         SlotsId(self.plan.slots.len() as u32 - 1)
     }
 
+    /// One app-wide query declaration; the lowerer supplies the sorted set.
+    pub fn query_param(&mut self, name: &str) {
+        let name = self.str(name);
+        self.plan.query_params.push(QueryParamsRow { name });
+    }
+
     /// A route in declaration order. @ref LLP 1038 D2.
     pub fn route(
         &mut self,

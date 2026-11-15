@@ -438,10 +438,16 @@ fn loading_is_a_validation_pass() {
         assert!(Plan::decode(&good[..cut]).is_err(), "cut at {cut}");
     }
 
-    // Trailing bytes are refused.
+    // A partial trailing table is refused.
     let mut long = good.clone();
     long.push(0);
-    assert_eq!(Plan::decode(&long), Err(PlanError::TrailingBytes(1)));
+    assert_eq!(
+        Plan::decode(&long),
+        Err(PlanError::Truncated {
+            needed: 4,
+            available: 1
+        })
+    );
 
     // A dangling row reference is named by table, row, and field.
     let mut dangling = plan.clone();
@@ -1052,12 +1058,13 @@ fn a_plan_without_compiled_values_keeps_every_other_data_range() {
 /// `"2-digit"`, `formatDate` `"month-day"` and `formatNumber` a `decimal`
 /// digit count, and a table's format data gains their
 /// fields: every host rebuilds for them.
+/// The app query table requires matching compiler, runner and host readers.
 /// Compatibility excludes `_` prose keys recursively. All plan-reading hosts
 /// use this digest and accept plans compiled by the matching compiler.
 #[test]
 fn the_format_digest_is_pinned() {
     assert_eq!(
-        FORMAT_DIGEST, 0x65ad6ab6c2cc747d,
+        FORMAT_DIGEST, 0x3daffca56b8b48ed,
         "the plan format digest moved: if intended, name the break and the hosts that move"
     );
 }

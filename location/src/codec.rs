@@ -53,20 +53,11 @@ impl Spelling for Query {
         let (path, mut query) = split_query(url)?;
         let context = query.remove("_context");
         let mut outlets = BTreeMap::new();
-        let names: Vec<_> = query
-            .keys()
-            .filter(|k| k.starts_with("_outlet."))
-            .cloned()
-            .collect();
-        for key in names {
+        for (key, value) in query.extract_if(.., |k, _| k.starts_with("_outlet.")) {
             let name = &key[8..];
             if !crate::model::identifier(name) {
                 return Err(refuse(Reason::Syntax, key, "use a declared outlet name"));
             }
-            // The key came from this map and has not been removed yet.
-            let value = query
-                .remove(&key)
-                .ok_or_else(|| refuse(Reason::Missing, &key, "supply an outlet location"))?;
             outlets.insert(name.to_owned(), value);
         }
         Ok(Wire {
@@ -170,6 +161,9 @@ pub(crate) fn encode_destination(
             path.push_str(part);
         }
     }
+    if path.is_empty() {
+        path.push('/');
+    }
     Ok((path, query))
 }
 pub(crate) fn decode_destination(
@@ -184,10 +178,7 @@ pub(crate) fn decode_destination(
             "use an origin-relative path without a fragment or backslash",
         ));
     }
-    let segments = path[1..]
-        .split('/')
-        .map(unescape)
-        .collect::<Result<Vec<_>, _>>()?;
+    let segments = parts(path).map(unescape).collect::<Result<Vec<_>, _>>()?;
     let row = table
         .rows()
         .iter()
@@ -202,7 +193,7 @@ pub(crate) fn decode_destination(
                     }
                 })
         })
-        .ok_or_else(|| refuse(Reason::UnknownRoute, path, "use a declared path pattern"))?;
+        .ok_or_else(|| refuse(Reason::UnknownRoute, path, "open a URL the app declares"))?;
     for (part, segment) in parts(row.pattern).zip(&segments) {
         if let Some(name) = part.strip_prefix(':') {
             if query.insert(name.to_owned(), segment.clone()).is_some() {
@@ -341,7 +332,7 @@ pub(crate) fn unescape(value: &str) -> Result<String, Refusal> {
         .map_err(|_| refuse(Reason::Utf8, "escaped bytes", "encode valid UTF-8 text"))
 }
 
-impl Routes {
+impl Routes<'_> {
     /// Open with the chosen spelling, using only the table and URL.
     pub fn open(&self, url: &str) -> Result<Location, Refusal> {
         Query.parse(self, url)

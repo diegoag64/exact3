@@ -1,0 +1,110 @@
+use exact_engine_api::Engine;
+use exact_engine_interim::Interim;
+use exact_engine_shell::Shell;
+use exact_location::*;
+use std::path::Path;
+
+fn route(name: &'static str, pattern: &'static str) -> Route<'static> {
+    Route {
+        name,
+        pattern,
+        params: if name == "note" {
+            &[Param {
+                name: "id",
+                kind: Kind::Text,
+                required: true,
+            }]
+        } else {
+            &[]
+        },
+        places: &[Place::Main],
+        contexts: &[],
+        default_context: None,
+        outlets: &[],
+        parent: None,
+        presentation: Presentation::Column,
+    }
+}
+
+fn agrees(
+    expected: &Result<String, Refusal>,
+    actual: &Result<String, Refusal>,
+    current: &str,
+) -> bool {
+    actual == expected && actual.as_ref().map_or(true, |u| u == current)
+}
+
+#[test]
+fn generated_urls_agree_with_location() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let table = Routes::new(Box::leak(Box::new([route("note", "/notes/:id")]))).unwrap();
+    let mut differences = vec![];
+    let mut spelling_differences = [0, 0];
+    let mut checked = 0;
+    for prefix in ["/notes/", "/missing/", "/notes//"] {
+        for capture in [
+            "1", "2", "a%20b", "%31", "%2f", "%ZZ", "%ff", ".", "..", "a+b", "é", "%C3%A9",
+        ] {
+            for suffix in ["", "/", "?", "?q=1", "?id=1", "?id=1&id=2"] {
+                let url = format!("{prefix}{capture}{suffix}");
+                let expected = table.open(&url).and_then(|v| table.url(&v));
+                let app = root.join("apps/notes/app.contract");
+                let mut interim = Interim::new(&app, 1).unwrap();
+                let mut shell = Shell::new(&app, 1).unwrap();
+                for (i, (actual, current)) in [
+                    (interim.open(&url), interim.url()),
+                    (shell.open(&url), shell.url()),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if actual.as_ref().ok() != expected.as_ref().ok() {
+                        spelling_differences[i] += 1;
+                    }
+                    if !agrees(&expected, &actual, &current) {
+                        differences.push(format!(
+                            "engine={i} {url:?}: {actual:?} != {expected:?}; url={current:?}"
+                        ));
+                    }
+                }
+                checked += 1;
+            }
+        }
+    }
+    println!("detail domain: {checked} URLs; acceptance/spelling disagreements {spelling_differences:?}; full disagreements {}", differences.len());
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+#[test]
+fn seeded_raw_router_entry_is_refused_by_the_comparison() {
+    let rows = [route("note", "/notes/:id")];
+    let location = Routes::new(&rows).unwrap();
+    let raw = "/notes/%31";
+    let expected = location.open(raw).and_then(|v| location.url(&v));
+    let table = exact_route::Table {
+        routes: vec![
+            exact_route::Route {
+                name: "home".into(),
+                pattern: "/".into(),
+                parent: None,
+                tab: false,
+                notfound: false,
+            },
+            exact_route::Route {
+                name: "note".into(),
+                pattern: "/notes/:id".into(),
+                parent: Some(0),
+                tab: false,
+                notfound: false,
+            },
+        ],
+    };
+    let (router, refusal) = exact_route::Router::launch(&table, raw);
+    assert!(refusal.is_none());
+    let forwarded = exact_route::top(&router).unwrap().location();
+    assert!(!agrees(&expected, &Ok(forwarded.clone()), &forwarded));
+    println!(
+        "raw-router seed refused: {forwarded} != {}",
+        expected.unwrap()
+    );
+}

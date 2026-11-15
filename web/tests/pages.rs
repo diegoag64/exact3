@@ -75,7 +75,7 @@ fn pages_builds_its_first_paint() {
     assert!(options.out.join("index.html").exists());
 }
 
-fn route(name: &'static str, pattern: &'static str) -> exact_location::Route {
+fn route(name: &'static str, pattern: &'static str) -> exact_location::Route<'static> {
     use exact_location::*;
     Route {
         name,

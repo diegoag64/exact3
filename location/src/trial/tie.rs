@@ -35,7 +35,7 @@ fn paths_intersecting(table: &Routes) -> (bool, bool) {
     // Both ordinary paths remain unambiguous for the query spelling.
     (true, nested::Nested::patterns(&table).is_err())
 }
-fn shared_key(table: &Routes) -> Option<Routes> {
+fn shared_key(table: &Routes<'static>) -> Option<Routes<'static>> {
     let mut rows = table.rows().to_vec();
     let i = rows.iter().position(|r| !r.contexts.is_empty())?;
     let context = rows[i].contexts[0];
@@ -209,14 +209,12 @@ pub fn measurements(out: &mut String) {
         .unwrap();
     }
 }
-fn scaled(n: usize) -> Routes {
+fn scaled(n: usize) -> Routes<'static> {
     let name = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
-    let contexts: &'static [&'static str] = Box::leak(
-        (0..n)
-            .map(|i| name(format!("context-{i}")))
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-    );
+    let contexts: &'static [&'static str] = (0..n)
+        .map(|i| name(format!("context{i}")))
+        .collect::<Vec<_>>()
+        .leak();
     let template = design().rows()[0].clone();
     let mut rows = Vec::new();
     for c in contexts {
@@ -227,7 +225,7 @@ fn scaled(n: usize) -> Routes {
     }
     for i in 0..n {
         let mut r = template.clone();
-        r.name = name(format!("resource-{i}"));
+        r.name = name(format!("resource{i}"));
         r.pattern = name(format!("/{}", r.name));
         r.contexts = contexts;
         rows.push(r);

@@ -35,6 +35,7 @@ pub struct Interim {
     session: u64,
     plan: Plan,
     links: Links,
+    canonical: Option<host::Url>,
     map: Option<Box<build::Sites>>,
     edit: Option<Edit>,
     measure: Box<dyn Fn() -> Box<dyn exact_kernel::TextMeasurer>>,
@@ -93,7 +94,15 @@ impl Interim {
         if !host::valid(viewport) {
             return Err("supply a positive finite viewport and font".into());
         }
+        let canonical = links
+            .router
+            .filter(|_| plan.router.is_some())
+            .map(|_| host::canonical_url as host::Url);
+        if let Some(url) = canonical {
+            url(&plan, None).map_err(|e| e.to_string())?;
+        }
         Ok(Self {
+            canonical,
             app: PathBuf::new(),
             session,
             plan,
@@ -178,7 +187,17 @@ impl Interim {
         let (mut released, mut cancelled) = (vec![], vec![]);
         if let Some(runner) = self.runner.as_mut() {
             if let Some(change) = runner.take_router_change() {
-                (at.url, at.top) = (change.location(), change.top);
+                (at.url, at.top) = (
+                    self.canonical
+                        .map_or_else(
+                            || Ok(change.location()),
+                            |entry| entry(&self.plan, Some(&change.location())),
+                        )
+                        .unwrap_or_else(|e| {
+                            panic!("router URL `{}` is refused: {e}", change.location())
+                        }),
+                    change.top,
+                );
                 at.visits = change.visits;
             }
             for out in runner.take_requests() {
@@ -416,25 +435,18 @@ impl Engine for Interim {
         if self.plan.router.is_none() && url == "/" && self.runner.is_some() {
             return Ok(self.at.url.clone());
         }
-        let matches = match &self.runner {
-            Some(runner) => runner.route_matches(url),
-            None if self.plan.router.is_none() => url == "/",
-            None => self.links.router.expect("checked router link")(&self.plan)
-                .map_err(|e| Refusal {
-                    reason: Reason::Table,
-                    detail: format!("{e:?}"),
-                    fix: "Supply a valid routes table.",
-                })?
-                .is_some_and(|r| r.matches_pattern(url)),
+        let canonical = match self.canonical {
+            Some(url_entry) => url_entry(&self.plan, Some(url))?,
+            None if url == "/" => url.into(),
+            None => {
+                return Err(Refusal {
+                    reason: Reason::UnknownRoute,
+                    detail: url.into(),
+                    fix: "open / for a plan without routes",
+                })
+            }
         };
-        if !matches {
-            let (reason, detail) = (Reason::UnknownRoute, format!("no route matches {url}"));
-            return Err(Refusal {
-                reason,
-                detail,
-                fix: "Open a URL the routes table declares.",
-            });
-        }
+        let url = canonical.as_str();
         let verdict = self.turn(Cause::Open(url.into()), |me| match me.runner.as_mut() {
             Some(runner) => committed(runner.host_go(url)),
             None => {

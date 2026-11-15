@@ -213,3 +213,70 @@ impl Host {
         Ok(revision)
     }
 }
+
+/// Selected with the router link so a core host links no URL codec.
+pub type Url = fn(&exact_plan::Plan, Option<&str>) -> Result<String, Refusal>;
+/// `None` validates the plan's table at construction; `Some` opens a URL.
+pub fn canonical_url(plan: &exact_plan::Plan, raw: Option<&str>) -> Result<String, Refusal> {
+    use exact_location::*;
+    let bad = || Refusal {
+        reason: Reason::Table,
+        detail: "router parameter declaration".into(),
+        fix: "supply the router's typed Params record",
+    };
+    let mut ty = plan.slot(plan.router.ok_or_else(bad)?).ty;
+    for name in ["tabs", "stack", "params"] {
+        let fields = plan.type_(ty).fields;
+        ty = fields
+            .iter()
+            .find_map(|id| {
+                let f = plan.field(id);
+                (plan.str(f.name) == name).then_some(f.ty)
+            })
+            .ok_or_else(bad)?;
+        if name != "params" {
+            ty = plan.type_(ty).elem.ok_or_else(bad)?;
+        }
+    }
+    let declared = plan.type_(ty).fields;
+    let params: Vec<Vec<_>> = plan
+        .routes
+        .iter()
+        .map(|r| {
+            plan.str(r.pattern)
+                .split('/')
+                .filter_map(|s| s.strip_prefix(':'))
+                .filter(|n| declared.iter().any(|f| plan.str(plan.field(f).name) == *n))
+                .map(|name| Param {
+                    name,
+                    kind: Kind::Text,
+                    required: true,
+                })
+                .chain(plan.query_params.iter().map(|q| Param {
+                    name: plan.str(q.name),
+                    kind: Kind::Text,
+                    required: false,
+                }))
+                .collect()
+        })
+        .collect();
+    let rows: Vec<_> = plan
+        .routes
+        .iter()
+        .zip(&params)
+        .filter(|(r, _)| !r.notfound)
+        .map(|(r, params)| Route {
+            name: plan.str(r.name),
+            pattern: plan.str(r.pattern),
+            params,
+            places: &[Place::Main],
+            contexts: &[],
+            default_context: None,
+            outlets: &[],
+            parent: r.parent.map(|p| plan.str(plan.routes[p.0 as usize].name)),
+            presentation: Presentation::Column,
+        })
+        .collect();
+    let table = Routes::new(&rows)?;
+    raw.map_or_else(|| Ok(String::new()), |url| table.url(&table.open(url)?))
+}

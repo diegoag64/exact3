@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Context and resource patterns concatenate; each query key has one route owner.
 pub struct Nested;
 #[derive(Clone, Debug)]
-pub struct Pattern {
+pub struct Pattern<'a> {
     pub path: String,
-    pub route: &'static str,
-    pub context: Option<&'static str>,
+    pub route: &'a str,
+    pub context: Option<&'a str>,
     context_segments: usize,
 }
-fn query_keys(row: &Route) -> BTreeSet<&str> {
+fn query_keys<'a>(row: &Route<'a>) -> BTreeSet<&'a str> {
     row.params
         .iter()
         .map(|p| p.name)
@@ -28,7 +28,7 @@ fn overlaps(a: &str, b: &str) -> bool {
             .all(|(a, b)| *a == b || a.starts_with(':') || b.starts_with(':'))
 }
 impl Nested {
-    pub fn patterns(table: &Routes) -> Result<Vec<Pattern>, Refusal> {
+    pub fn patterns<'a>(table: &Routes<'a>) -> Result<Vec<Pattern<'a>>, Refusal> {
         let mut patterns = Vec::new();
         for row in table.rows() {
             patterns.push(Pattern {
@@ -64,7 +64,7 @@ impl Nested {
         }
         Ok(patterns)
     }
-    pub fn route_path(table: &Routes, path: &str) -> Result<Pattern, Refusal> {
+    pub fn route_path<'a>(table: &Routes<'a>, path: &str) -> Result<Pattern<'a>, Refusal> {
         let patterns = Self::patterns(table)?;
         if !path.starts_with('/') || path.starts_with("//") || path.contains(['?', '#', '\\']) {
             return Err(refuse(
