@@ -2,7 +2,7 @@ import {test, beforeAll, afterAll} from 'bun:test';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {routesTests} from '../routes-browser.mjs';
+import {emittedTests} from '../routes-publication.mjs';
 let chrome, profile, socket, serial=0;
 const pending=new Map(),listeners=new Set();
 function call(method,params={},sessionId) {
@@ -48,16 +48,22 @@ async function tab() {
     close:()=>call('Target.closeTarget',{targetId}),
   };
 }
-routesTests({test,tab});
-
-if(process.env.EXACT_ROUTES_EMITTED)test('routes emitted cold pages match engine records',async()=>{
-  const {siteFor}=await import('../routes-browser.mjs'),{compareFrame}=await import('../comparison.mjs');
-  for(const p of await Bun.file(process.env.EXACT_ROUTES_EMITTED).json())await siteFor((req,res)=>{res.setHeader('Content-Type','text/html');res.end(p.html);},async origin=>{
-    const page=await tab();try{
-      await page.call('Page.addScriptToEvaluateOnNewDocument',{source:'self.fetch=()=>new Promise(()=>{});'});
-      await page.navigate(origin+p.scenario.entry);
-      const actual=await page.evaluate(`({url:location.pathname+location.search,title:document.title,heading:document.querySelector('[data-testid=heading]')?.textContent??'',value:document.querySelector('[data-testid=title]')?.value??''})`);
-      const f=p.expected[0];compareFrame(actual,Object.fromEntries(Object.keys(actual).map(k=>[k,f[k]])),p.scenario.subject);
-    }finally{await page.close();}
+emittedTests({test,tab});
+if(process.env.EXACT_ROUTES_SHELL)test('routes shell binds the requested URL before activation',async()=>{
+  const {publication}=await import('../routes-publication.mjs'),{siteFor}=await import('../routes-browser.mjs');
+  const server=publication(process.env.EXACT_ROUTES_SHELL);
+  await siteFor(server.handler,async origin=>{
+    for(const [raw,url,query,fragment='']of [['/','/',''],['/items/a','/items/a',''],['/items/a#end','/items/a','','end'],['/items/a#heading','/items/a','','heading'],['/missing?q=a+b','/missing?q=a%2Bb','a+b'],['/items/%61?q=a+b','/items/a?q=a%2Bb','a+b'],['/?%71=first','/?q=first','first'],['/items/b?unread=%ZZ','/items/b','']]) {
+      const page=await tab();try {
+        await page.navigate(origin+raw);
+        const actual=await page.evaluate(`({url:document.querySelector('[data-testid=url]').textContent,query:document.querySelector('[data-testid=query]').textContent,fragment:document.querySelector('[data-testid=fragment]').textContent,address:location.pathname+location.search})`);
+        const {compareFrame}=await import('../comparison.mjs');compareFrame(actual,{url,query,fragment,address:url},raw);
+        compareFrame(await page.evaluate("document.querySelector('[data-testid=url]').tagName"),'H3','URL heading');
+        if(fragment==='heading')compareFrame(await page.evaluate("document.querySelector('[data-testid=conditional-heading]').tagName"),'H4','conditional heading');
+        if(raw.startsWith('/missing'))compareFrame(await page.evaluate("document.querySelector('[data-testid=missing]').textContent"),'Missing','authored 404');
+        compareFrame(server.documents.at(-1).status,raw.startsWith('/missing')?404:200,'document status');
+        if(fragment){await page.call('Page.navigate',{url:origin+url+'#changed'});await page.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');compareFrame(await page.evaluate("document.querySelector('[data-testid=fragment]').textContent"),'changed','fragment update');}
+      }finally{await page.close();}
+    }
   });
 },60000);

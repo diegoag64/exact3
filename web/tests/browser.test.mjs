@@ -584,5 +584,5 @@ test('seeded repeated row identity and retired press fail the same comparison',a
   }
 },30000);
 
-const {routesTests}=await import('./routes-browser.mjs');
-routesTests({test,expect,tab,compare:compareFeed,connection:()=>cdp});
+const {emittedTests}=await import('./routes-publication.mjs');
+emittedTests({test,tab});

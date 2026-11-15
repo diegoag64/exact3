@@ -110,3 +110,14 @@ fn reads(plan: &Plan, code: Code, query_snapshot: bool) -> Option<&'static str> 
     // plan, these positions may expose URL inputs through an alias or list item.
     (plan.router.is_some() && location_field).then_some("query or fragment")
 }
+
+pub(crate) fn needed(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| reads(plan, b.expr, false).is_some())
+        || plan.regions.iter().any(|r| {
+            [r.subject, r.key]
+                .into_iter()
+                .any(|c| reads(plan, c, false).is_some())
+        })
+}

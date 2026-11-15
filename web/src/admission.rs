@@ -95,7 +95,11 @@ pub(crate) fn admit(
             return Err(reject(requirement, source, map, app).into());
         }
     }
-    crate::url_inputs::admit(plan, map, app, snapshot)
+    if crate::routes::enabled(plan) && !snapshot {
+        crate::routes::admit(plan)
+    } else {
+        crate::url_inputs::admit(plan, map, app, snapshot)
+    }
 }
 
 fn reject(

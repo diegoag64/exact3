@@ -118,13 +118,7 @@ fn emit(
             ))
             .range(range.clone())
         })?;
-    let level = node.props.heading();
-    if level.is_some_and(|n| !(1..=6).contains(&n)) {
-        return Err(unsupported("Heading level must be 1 to 6")
-            .range(range)
-            .into());
-    }
-    let heading = level.map(|n| format!("h{n}"));
+    let heading = heading_tag(&node.props).map_err(|e| unsupported(e).range(range.clone()))?;
     let tag = heading.as_deref().unwrap_or(tag);
     let css = styles(&node, site.0, census)
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
@@ -332,4 +326,10 @@ pub(crate) fn boot(plan: exact_plan::Plan, route: &str) -> Result<Runner<()>, Bo
         route,
     )
     .map_err(|e| unsupported(format!("Static settlement failed: {e:?}")).into())
+}
+
+pub(crate) fn heading_tag(props:&exact_kernel::PropList)->Result<Option<String>,String>{
+    let level=props.heading();
+    if level.is_some_and(|n|!(1..=6).contains(&n)){return Err("Heading level must be 1 to 6".into());}
+    Ok(level.map(|n|format!("h{n}")))
 }

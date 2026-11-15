@@ -1,7 +1,6 @@
 import {compareFrame} from './comparison.mjs';
 import {Recorder} from './recorder.mjs';
 import {sample,sampleSeed} from './browser-sample.mjs';
-import {routesComparison} from './routes-browser.mjs';
 import {createServer} from 'node:http';
 import {mkdir} from 'node:fs/promises';
 // The same generated schedules and comparison run the control and every mutant.
@@ -15,9 +14,7 @@ export function feedTests({test,expect,tab,site,connection}) {
     if(outcome<3)return {status:outcome===1?503:200,body:outcome===1?'unavailable':'invalid json'};
     return {kind:['Network','Timeout','Refused','Status','Decode'][outcome-3],message:'scheduled failure',status:outcome===6?503:200,body:outcome===7?'invalid json':''};
   }
-  const compareRoutes=routesComparison({tab,connection});
   async function compare(schedule,mutate=s=>s) {
-    if(schedule.kind==='routes')return compareRoutes(schedule);
     const started=performance.now();
     const scenario=Array.isArray(schedule)?null:schedule;
     const saves=scenario?.kind==='saves';

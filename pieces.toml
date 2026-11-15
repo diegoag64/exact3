@@ -35,12 +35,14 @@ ceiling = 2929
 
 [[piece]]
 path = "web"
-check = "cargo test -p exact-static-web"
-seeded = "cargo test -p exact-static-web seeded_"
+check = "cargo test -p exact-static-web -p exact-web-routes-check"
+seeded = "cargo test -p exact-static-web -p exact-web-routes-check seeded_"
 interface = "web/src/lib.rs"
-# Mutation programs retain the shared ceiling while deleting the old DOM surgery.
-# Static heading elements, platform text-style CSS and level refusal add 15 source lines.
-ceiling = 2704
+# 2689 -> 2982: table projection/admission +138; URL lowering +124; heading projection +31.
+# Heading projection includes the 15 lines integrated with its scene role.
+# URL DOM helpers and event fields link only where the plan uses them.
+# History +0, retirement +0, lifecycle +0: routed state remains awaited.
+ceiling = 2982
 
 [[piece]]
 path = "cli"

@@ -11,6 +11,7 @@ mod output;
 mod projection;
 mod provenance;
 mod resource;
+mod routes;
 mod snapshot;
 mod url_inputs;
 
@@ -216,7 +217,19 @@ fn prepare_recorded(
     digest.update([u8::from(options.development)]);
     digest.update(options.fragment.as_deref().unwrap_or("").as_bytes());
     let hash = format!("{:x}", digest.finalize());
-    let mut routes = routes(&plan)?;
+    let exact_paths = match manifest.get("web_host") {
+        None => false,
+        Some(v) if v == "exact-path" => true,
+        Some(v) if v == "patterns" => false,
+        Some(_) => return Err(refusal(INPUT, "Unknown web_host capability", "Set web_host to patterns or exact-path").into()),
+    };
+    let routed = routes::enabled(&plan) && snapshot.is_none();
+    let (mut routes, route_table) = if routed {
+        let (routes, table) = routes::documents(&plan, exact_paths)?;
+        (routes, Some(table))
+    } else {
+        (routes(&plan)?, None)
+    };
     if let Some(snapshot) = &snapshot {
         for url in &snapshot.url_states {
             if exact_route::canonical(url) != *url
@@ -236,6 +249,9 @@ fn prepare_recorded(
     }
     let mut files = BTreeMap::new();
     let mut elements = BTreeMap::new();
+    if let Some(table) = route_table {
+        files.insert("routes.json".into(), table);
+    }
     if snapshot.is_some() {
         files.insert(
             "routes.json".into(),
@@ -397,3 +413,6 @@ mod census_tests;
 mod regressions_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod route_tests;

@@ -1,7 +1,7 @@
 use super::*;
 use exact_op::Verdict;
 
-fn fixture(source: &str) -> (tempfile::TempDir, Build) {
+pub(super) fn fixture(source: &str) -> (tempfile::TempDir, Build) {
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path().join("app");
     std::fs::create_dir(&app).unwrap();
@@ -50,34 +50,30 @@ fn timer_without_handlers_does_not_borrow_a_text_range() {
 }
 
 #[test]
-fn query_and_fragment_bindings_are_refused_at_the_dependent_node() {
+fn query_and_fragment_bindings_publish_with_a_url_script() {
     for (expr, feature) in [
         ("searchParam(top(nav), \"q\")", "query"),
         ("fragment(top(nav))", "fragment"),
     ] {
         let source = format!("routes nav\n  tab home \"/\" render=build\n  notfound render=build\ncomponent App\n  view\n    column\n      text \"First\"\n      text {expr}\n");
         let (_temp, request) = fixture(&source);
-        let d = refused(&request, feature);
-        let range = d.range.unwrap();
-        assert_eq!(range.line, 8);
-        assert_eq!(&source[range.start..range.end], "text");
+        let _ = feature;
+        url_script(&request);
     }
 }
 
 #[test]
-fn query_read_through_a_derive_is_refused() {
+fn query_read_through_a_derive_publishes_with_a_url_script() {
     let source = "routes nav\n  tab home \"/\" render=build\n  notfound render=build\ncomponent App\n  derive query = searchParam(top(nav), \"q\")\n  view\n    text query\n";
     let (_temp, request) = fixture(source);
-    let d = refused(&request, "query");
-    assert_eq!(d.range.unwrap().line, 7);
+    url_script(&request);
 }
 
 #[test]
-fn fragment_binding_is_not_a_build_time_snapshot() {
+fn fragment_binding_publishes_with_a_url_script() {
     let source = "routes nav\n  tab home \"/\" render=build\n  notfound render=build\ncomponent App\n  view\n    text fragment(top(nav))\n";
     let (_temp, request) = fixture(source);
-    let d = refused(&request, "fragment");
-    assert_eq!(d.range.unwrap().line, 6);
+    url_script(&request);
 }
 
 #[test]
@@ -144,8 +140,7 @@ fn location_fields_do_not_capture_query_or_fragment_at_build() {
     for expr in ["top(nav).fragment", "top(nav).url"] {
         let source = format!("routes nav\n  tab home \"/\" render=build\n  notfound render=build\ncomponent App\n  view\n    text {expr}\n");
         let (_temp, request) = fixture(&source);
-        let d = refused(&request, "fragment");
-        assert_eq!(d.range.unwrap().line, 6);
+        url_script(&request);
     }
 }
 
@@ -203,7 +198,9 @@ fn notes_publication_refusals_by_phase() {
         let mut probe = plan.clone();
         probe.regions.clear();
         for (i, node) in probe.nodes.to_mut().iter_mut().enumerate() {
-            if i != site { node.bindings.len = 0; }
+            if i != site {
+                node.bindings.len = 0;
+            }
         }
         if let Err(d) = url_inputs::admit(&probe, &map, &app, false) {
             found.insert(format!("{}: {}", d.id, d.message));
@@ -220,25 +217,62 @@ fn notes_publication_refusals_by_phase() {
     for row in &plan.routes {
         let mut probe = plan.clone();
         probe.routes = vec![row.clone()];
-        if let Err(d) = routes(&probe) { found.insert(format!("{}: {}", d.id, d.message)); }
+        if let Err(d) = routes(&probe) {
+            found.insert(format!("{}: {}", d.id, d.message));
+        }
     }
     let runner = projection::boot(plan.clone(), "/").unwrap();
-    if let Err(d) = projection::project(&runner, &map, &app, &[], &mut census::Census::default(), true) {
+    if let Err(d) = projection::project(
+        &runner,
+        &map,
+        &app,
+        &[],
+        &mut census::Census::default(),
+        true,
+    ) {
         found.insert(format!("projection first: {}: {}", d.id, d.message));
     }
     let (_temp, request) = fixture("component App\n  view\n    text \"Probe\"\n");
-    let (plain, plain_map) = contract::compile_path_mapped(&request.app.join("app.contract")).unwrap();
+    let (plain, plain_map) =
+        contract::compile_path_mapped(&request.app.join("app.contract")).unwrap();
     let plain_runner = projection::boot(plain, "/").unwrap();
-    let mut page = projection::project(&plain_runner, &plain_map, &request.app, &[], &mut census::Census::default(), false).unwrap();
+    let mut page = projection::project(
+        &plain_runner,
+        &plain_map,
+        &request.app,
+        &[],
+        &mut census::Census::default(),
+        false,
+    )
+    .unwrap();
     let error = resource::script(&plan, &mut page, &mut census::Census::default()).unwrap_err();
     found.insert(format!("script: {error}"));
-    for refusal in &found { println!("notes refusal: {refusal}"); }
+    for refusal in &found {
+        println!("notes refusal: {refusal}");
+    }
     assert_eq!(found, [
         "projection first: web.static-required: Node 0 needs a percentage-height root containing block",
-        "script: mutation routes",
+        "script: Routed state needs visit-owned history and retirement lowering",
         "web.static-required: Authored notfound route needs build-time rendering",
         "web.static-required: Node 11 needs URL query or fragment binding lowering",
         "web.static-required: Route / needs request-time route enumeration",
         "web.static-required: Route /notes/:id needs request-time route enumeration",
     ].into_iter().map(str::to_owned).collect());
+}
+
+fn url_script(request: &Build) {
+    let result = build(request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    assert!(std::fs::read_to_string(request.out.join("index.html"))
+        .unwrap()
+        .contains("<script>"));
+    assert!(std::fs::read_to_string(request.out.join("404.html"))
+        .unwrap()
+        .contains("<script>"));
+}
+
+#[test]
+fn a_url_shell_refuses_local_slots_without_handlers() {
+    let (_temp,request)=fixture("routes nav\n  home \"/\" render=build\ncomponent App\n  state count = 0\n  view\n    column\n      text top(nav).url\n      text `${count}`\n");
+    refused(&request,"Routed state needs visit-owned history and retirement lowering");
 }

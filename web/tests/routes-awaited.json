@@ -1,5 +1,17 @@
 [
-  {"check":"routes-publication/apps/notes","id":"web.static-required","reason":"Node 11 needs URL query or fragment binding lowering"},
-  {"check":"routes-publication/apps/web-fixture/routes","id":"web.static-required","reason":"Node 1 needs URL query or fragment binding lowering"},
-  {"check":"routes-publication/apps/web-fixture/routes/gates","id":"web.static-required","reason":"Node 1 needs URL query or fragment binding lowering"}
+  {
+    "check": "routes-publication/apps/notes",
+    "id": "web.static-required",
+    "reason": "Routed state needs visit-owned history and retirement lowering"
+  },
+  {
+    "check": "routes-publication/apps/web-fixture/routes",
+    "id": "web.static-required",
+    "reason": "Routed state needs visit-owned history and retirement lowering"
+  },
+  {
+    "check": "routes-publication/apps/web-fixture/routes/gates",
+    "id": "web.static-required",
+    "reason": "Routed state needs visit-owned history and retirement lowering"
+  }
 ]

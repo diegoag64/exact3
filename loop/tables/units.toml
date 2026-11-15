@@ -591,37 +591,28 @@ paths = ["web", "apps/web-fixture/saves", "explore-runner/programs/mutation.cont
 reason = "Seed 7086118 samples 256 saves histories in Chrome; named shapes and retained behavioral seeds run alongside the sample."
 
 [[unit]]
+check = "cargo test -p exact-static-web --lib route_tests::route_shell_builds_one_document_per_pattern -- --ignored --exact --nocapture"
+gate = false
+package = "exact-static-web"
+paths = ["web", "location", "route", "engine", "apps/web-fixture/routes"]
+reason = "Chrome cold entries and emitted URL seeds retain full comparison hourly; the blocking unit compares every generated URL row without browser process startup."
+
+[[unit]]
 check = "cargo test -p exact-web-routes-check"
 gate = true
 package = "exact-web-routes-check"
-paths = ["web/tests", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner"]
-reason = "Route generators, eleven hostless carrier seeds and the exact awaited publication refusals block; emitted publication remains ignored until lowering exists."
+paths = ["web", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner"]
+reason = "Route generators and exact awaited publication refusals block; emitted movement and seed acceptance require publication."
 budget_ms = 4300
 measured_ms = 2143
 # Processor readings_ms = [2087, 1706, 2095, 1826, 2143]
 
 [[unit]]
-check = "cargo test -p exact-web-routes-check routes_hourly_ -- --ignored --nocapture"
+check = "cargo test -p exact-web-routes-check routes_emitted_comparison_awaits_url_lowering -- --ignored --exact --nocapture"
 gate = false
 package = "exact-web-routes-check"
 paths = ["web/tests", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner"]
-reason = "Seed 0x53a9 retains all single movements and samples longer words crossed with reply positions and outcomes; full-record naive disagreements are reported, not hidden."
-
-[[unit]]
-check = "bun test web/tests/routes/browser.test.mjs --test-name-pattern 'routes hourly'"
-gate = false
-package = "exact-web-routes-check"
-paths = ["web/tests", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner"]
-reason = "Eleven carrier mistakes and four sampled programs run in Chrome with seed 0x53a9; emitted routing is still awaited."
-
-[[unit]]
-check = "bun test web/tests/saves-recorder.test.mjs"
-gate = true
-paths = ["web/tests/recorder.mjs", "web/tests/saves-recorder.test.mjs", "web/tests/saves-awaited.json", "web/tests/feed-browser.mjs"]
-reason = "A deliberately slow server record must be observed through its event before comparison."
-budget_ms = 500
-measured_ms = 204
-# Processor readings_ms = [105, 92, 190, 92, 204]
+reason = "The emitted publication is served only through routes.json and compared at every generated checkpoint; publication is still awaited."
 
 [[unit]]
 check = "cargo test -p exact-static-web --test feed feed_hourly_hostless_product -- --ignored --nocapture"

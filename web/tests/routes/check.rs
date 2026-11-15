@@ -15,22 +15,60 @@ fn routes_publication_awaits_named_lowering() {
 #[test]
 #[ignore = "Awaits web.static-required URL binding lowering, route enumeration and emitted routing"]
 fn routes_emitted_comparison_awaits_url_lowering() {
-    let mut pages = vec![];
-    for subject in [generate::NOTES, generate::FIXTURE, generate::GATES] {
-        let dir = tempfile::tempdir().unwrap();
-        let result = exact_static_web::build(&exact_static_web::Build {
-            app: generate::root().join(subject), out: dir.path().join("site"),
-            development: true, fragment: None,
-        });
-        assert_eq!(result.exit_code, 0, "{subject}: {:?}", result.findings);
-        let mut p = routes::trace(&generate::case("emitted-cold", subject, "/", json!([]), &[]));
-        p["html"] = std::fs::read_to_string(dir.path().join("site/index.html")).unwrap().into();
-        pages.push(p);
-    }
+    emitted_comparison(generate::FIXTURE);
+}
+#[test]
+#[ignore = "Awaits gate route publication and emitted routing"]
+fn routes_gates_emitted_comparison_awaits_url_lowering() {
+    emitted_comparison(generate::GATES);
+}
+#[test]
+#[ignore = "Awaits notes URL binding lowering, request routes and mutation routes"]
+fn routes_notes_emitted_comparison_awaits_url_lowering() {
+    emitted_comparison(generate::NOTES);
+}
+fn emitted_comparison(subject: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let result = exact_static_web::build(&exact_static_web::Build {
+        app: generate::root().join(subject),
+        out: dir.path().join("site"),
+        development: true,
+        fragment: None,
+    });
+    assert_eq!(result.exit_code, 0, "{subject}: {:?}", result.findings);
+    let mut cases = generate::programs()
+        .into_iter()
+        .filter(|c| c.subject == subject)
+        .collect::<Vec<_>>();
+    cases.extend(
+        generate::entries()
+            .into_iter()
+            .map(|url| generate::case("entry", subject, &url, json!([]), &[])),
+    );
+    cases.extend(
+        generate::alphabet()
+            .into_iter()
+            .map(|op| generate::case("movement", subject, "/items/a", json!([op]), &[])),
+    );
+    let pages: Vec<_> = cases.iter().map(routes::trace).collect();
     let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), serde_json::to_vec(&pages).unwrap()).unwrap();
-    assert!(std::process::Command::new("bun").args(["test", "web/tests/routes/browser.test.mjs", "--test-name-pattern", "routes emitted"])
-        .env("EXACT_ROUTES_EMITTED", file.path()).current_dir(generate::root()).status().unwrap().success());
+    std::fs::write(
+        file.path(),
+        serde_json::to_vec(&json!({"site":dir.path().join("site"),"pages":pages})).unwrap(),
+    )
+    .unwrap();
+    assert!(std::process::Command::new("bun")
+        .args([
+            "test",
+            "web/tests/routes/browser.test.mjs",
+            "--test-name-pattern",
+            "routes emitted"
+        ])
+        .env("EXACT_ROUTES_EMITTED", file.path())
+        .current_dir(generate::root())
+        .status()
+        .unwrap()
+        .success());
 }
 #[test]
 fn routes_product_dimensions_and_engine_entries() {
@@ -38,7 +76,11 @@ fn routes_product_dimensions_and_engine_entries() {
     let entries = generate::entries();
     assert!(!rows.is_empty());
     for r in &rows {
-        assert!(r["urls"].as_array().unwrap().iter().all(|u| entries.iter().any(|s| s == u.as_str().unwrap())));
+        assert!(r["urls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|u| entries.iter().any(|s| s == u.as_str().unwrap())));
         assert!(
             !r["urls"].as_array().unwrap().is_empty()
                 || !r["inapplicable"].as_str().unwrap().is_empty()
@@ -72,43 +114,6 @@ fn routes_product_dimensions_and_engine_entries() {
     println!("Engine literal rows: {}; runnable tokens: {}; named non-entry tokens: {}; unique URLs: {}; admissions: {}; refusals: {refusals}; operations: {}; sequences up to four: {}",rows.len(),rows.iter().filter(|r|!r["urls"].as_array().unwrap().is_empty()).count(),rows.iter().filter(|r|r["urls"].as_array().unwrap().is_empty()).count(),entries.len(),entries.len()*2,alphabet.len(),sequences.len());
 }
 #[test]
-fn routes_spelling_classes_have_fixed_answers() {
-    let p = contract::compile_path(&generate::root().join(generate::FIXTURE).join("app.contract")).unwrap();
-    for (raw, url) in [
-        ("/?q=a+b", "/?q=a%2Bb"),
-        ("/?%71=first", "/?q=first"),
-        ("/items/a?unread=%ZZ", "/items/a"),
-        ("/?q=%c3%a9+", "/?q=%C3%A9%2B"),
-    ] {
-        assert_eq!(routes::admission(&p, raw)["url"], url);
-    }
-    assert_eq!(
-        exact_engine_host::canonical_url(&p, Some("/items/a?id=other"))
-            .unwrap_err()
-            .reason,
-        exact_location::Reason::Duplicate
-    );
-    assert_eq!(
-        routes::admission(&p, "/items/a?id=other")["url"],
-        "/items/a"
-    );
-    for (raw, reason) in [
-        ("/?q", "Syntax"),
-        ("/?q=%ZZ", "Escape"),
-        ("/?_campaign=1", "UnknownParameter"),
-        ("/items/%2e", "Type"),
-        ("/items/.", "Type"),
-        ("/items/..", "Type"),
-        ("/?q=1&%71=2", "Duplicate"),
-    ] {
-        assert_eq!(
-            routes::admission(&p, raw)["refusal"]["reason"],
-            reason,
-            "{raw}"
-        );
-    }
-}
-#[test]
 fn routes_programs_run_against_runner() {
     let mut failures = vec![];
     for c in generate::programs() {
@@ -139,32 +144,18 @@ fn routes_payload() {
     println!("ROUTES_JSON={answer}");
 }
 #[test]
-fn seeded_routes_carriers_refuse_behavior() {
-    let result = std::process::Command::new("bun")
-        .args(["test", "web/tests/routes-carrier.test.mjs"])
-        .current_dir(generate::root())
-        .env("EXACT_ROUTES_BINARY", std::env::current_exe().unwrap())
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&result.stdout),
-        String::from_utf8_lossy(&result.stderr)
-    );
-}
-#[test]
 fn routes_check_stays_under_its_line_ceiling() {
     let files = [
         "web/tests/routes/check.rs",
         "web/tests/routes/awaited.rs",
+        "web/src/route_tests.rs",
+        "web/tests/routes-publication.test.mjs",
         "web/tests/comparison.mjs",
         "web/tests/routes/browser.test.mjs",
         "web/tests/routes/generate.rs",
         "web/tests/support/routes.rs",
         "web/tests/routes-browser.mjs",
-        "web/tests/routes-hostless.mjs",
-        "web/tests/routes-carrier.test.mjs",
+        "web/tests/routes-publication.mjs",
         "apps/web-fixture/routes/app.contract",
         "apps/web-fixture/routes/gates/app.contract",
     ];
@@ -180,66 +171,6 @@ fn routes_check_stays_under_its_line_ceiling() {
     ceiling(lines);
     println!("routes check: {lines}/1400");
 }
-#[test]
-#[ignore = "The carrier product is hourly; emitted publication awaits named lowering"]
-fn routes_hourly_hostless_product() {
-    use std::io::Write;
-    let start = std::time::Instant::now();
-    let mut rows = generate::programs();
-    for subject in [generate::FIXTURE, generate::NOTES] {
-        for entry in generate::entries() {
-            rows.push(generate::case("engine-entry", subject, &entry, json!([]), &[]));
-        }
-    }
-    // Keep every single step. Sample pairs and longer sequences with a fixed seed.
-    let mut seed = 0x53a9_u64;
-    for (index, s) in generate::sequences()
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .enumerate()
-    {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-        if s.len() == 1 || seed.is_multiple_of(4096) {
-            for timing in ["before-reply", "after-reply", "late-reply"] {
-                for status in [200, 503, 0] {
-                    let mut steps = s.clone();
-                    let reply = json!({"op":"reply","ticket":1,"status":status});
-                    if timing == "before-reply" {
-                        steps.insert(0, reply);
-                    } else if timing == "after-reply" {
-                        steps.push(reply);
-                    } else {
-                        steps.insert(usize::from(!steps.is_empty()), reply);
-                    }
-                    rows.push(generate::case(
-                        &format!("movement/{index}/{timing}/{status}"),
-                        generate::FIXTURE,
-                        "/items/a",
-                        json!(steps),
-                        &[],
-                    ));
-                }
-            }
-        }
-    }
-    println!("hostless sample seed 0x53a9: {} coordinates", rows.len());
-    let payloads: Vec<_> = rows.iter().map(routes::trace).collect();
-    let mut child = std::process::Command::new("bun")
-        .arg("web/tests/routes-hostless.mjs")
-        .current_dir(generate::root())
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(&serde_json::to_vec(&payloads).unwrap())
-        .unwrap();
-    assert!(child.wait().unwrap().success());
-    println!("hostless product {:?}", start.elapsed());
-}
-
 #[test]
 fn seeded_routes_source_rows_cannot_disappear() {
     let text = "fn table(){for url in [\"/?q=first\",\"/?_campaign=1\"] {}}";
@@ -263,4 +194,96 @@ fn seeded_routes_ceiling_refuses_growth() {
 
 fn ceiling(lines: usize) {
     assert!(lines <= 1400, "routes check: {lines}/1400");
+}
+
+#[test]
+fn reference_server_refuses_the_seeded_root_fallback() {
+    assert!(std::process::Command::new("bun")
+        .args(["test", "web/tests/routes-publication.test.mjs", "web/tests/saves-recorder.test.mjs"])
+        .current_dir(generate::root())
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[test]
+fn seeded_url_lowering_compares_every_engine_url_row() {
+    use std::{process::{Command,Stdio},io::Write};
+    let urls=generate::entries();let mut all_failures=vec![];let mut comparisons=0;let mut seeds=0;
+    for subject in [generate::FIXTURE,generate::GATES,generate::NOTES] {
+    let plan=contract::compile_path(&generate::root().join(subject).join("app.contract")).unwrap();
+    let source=url_lowering_source(&plan);
+    let rows=urls.iter().flat_map(|raw|[false,true].map(|external| {
+        let result=if external {exact_engine_host::web_entry_url(&plan,raw)}else{exact_engine_host::canonical_url(&plan,Some(raw))};
+        json!({"raw":raw,"external":external,"expected":match result {Ok(url)=>json!({"url":url}),Err(e)=>json!({"refusal":{"reason":format!("{:?}",e.reason),"detail":e.detail,"fix":e.fix}})}})
+    })).collect::<Vec<_>>();
+    fn compare(source: &str, rows: &[serde_json::Value]) -> Vec<serde_json::Value> {
+        let mut child=Command::new("bun").args(["-e", "const {isDeepStrictEqual}=await import('node:util');const p=await Bun.stdin.json();const run=new Function(p.source+`;return p=>{try{return {url:routeURL(p.raw,p.external).url}}catch(refusal){return {refusal}}}`)();const failures=p.rows.filter(r=>!isDeepStrictEqual(run(r),r.expected)).map(r=>({...r,actual:run(r)}));console.log(JSON.stringify(failures));"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(
+                serde_json::to_string(&json!({"source":source,"rows":rows}))
+                    .unwrap()
+                    .as_bytes(),
+            )
+            .unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success());
+        let failures: Vec<serde_json::Value> = serde_json::from_slice(&result.stdout).unwrap();
+        failures
+    }
+    let failures = compare(&source, &rows);
+    let refusals=if plan.query_params.is_empty(){vec![]}else{
+    let seeded = source.replace(
+        "urlDecode(pair.slice(equal+1))",
+        "urlDecode(pair.slice(equal+1).replaceAll('+','%20'))",
+    );
+    assert_ne!(source, seeded);
+    let refusals = compare(&seeded, &rows);
+    assert!(
+        !refusals.is_empty(),
+        "plus seed must fail the same URL comparison"
+    );
+    refusals
+    };
+    println!("URL plus seed refused at {} applicable rows", refusals.len());
+    comparisons+=rows.len();seeds+=refusals.len();all_failures.extend(failures.into_iter().map(|mut f|{f["subject"]=json!(subject);f}));
+    }
+    let failures=all_failures;
+    std::fs::write(
+        generate::root().join("target/webrt-url-failures.json"),
+        serde_json::to_vec_pretty(&failures).unwrap(),
+    )
+    .unwrap();
+    println!(
+        "{} URL comparisons, {} failures",
+        comparisons,
+        failures.len()
+    );
+    println!("URL plus seed refused at {seeds} total rows");
+    assert!(
+        failures.is_empty(),
+        "{}",
+        serde_json::to_string_pretty(&failures.iter().take(8).collect::<Vec<_>>()).unwrap()
+    );
+}
+
+fn url_lowering_source(plan:&exact_plan::Plan)->String {
+    let dir=tempfile::tempdir().unwrap();let app=dir.path().join("app");std::fs::create_dir(&app).unwrap();
+    let mut source="routes nav\n".to_owned();
+    for row in plan.routes.iter().filter(|r|!r.notfound) {
+        let mut depth=1;let mut parent=row.parent;
+        while let Some(p)=parent {depth+=1;parent=plan.routes[p.0 as usize].parent;}
+        source.push_str(&format!("{}{} {}\n","  ".repeat(depth),plan.str(row.name),serde_json::to_string(plan.str(row.pattern)).unwrap()));
+    }
+    if plan.routes.iter().any(|r|r.notfound){source.push_str("  notfound render=build\n");}
+    source.push_str("component UrlShell\n  view\n    column\n      text top(nav).url\n");
+    for q in &plan.query_params {source.push_str(&format!("      text searchParam(top(nav), {})\n",serde_json::to_string(plan.str(q.name)).unwrap()));}
+    std::fs::write(app.join("app.contract"),source).unwrap();std::fs::write(app.join("app.json"),r#"{"name":"URL check","app":{"id":"dev.exact.urlcheck","name":"URL check"}}"#).unwrap();
+    let out=dir.path().join("site");let result=exact_static_web::build(&exact_static_web::Build{app,out:out.clone(),development:false,fragment:None});
+    assert_eq!(result.exit_code,0,"{:?}",result.findings);
+    let html=std::fs::read_to_string(out.join("index.html")).unwrap();
+    html.split_once("const {routeRows").unwrap().1.split_once("let nav;").map(|(source,_)|format!("const {{routeRows{source}")).unwrap()
 }

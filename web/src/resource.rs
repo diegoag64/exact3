@@ -9,7 +9,7 @@ pub(crate) fn quote(s: &str) -> String {
     serde_json::to_string(s).unwrap().replace('<', "\\u003c")
 }
 pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
-    !snapshot && (!plan.resources.is_empty() || !plan.mutations.is_empty())
+    !snapshot && (!plan.resources.is_empty() || !plan.mutations.is_empty() || crate::routes::enabled(plan))
 }
 pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
     let mut stack: Vec<String> = vec![];
@@ -66,6 +66,7 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
                 stack = saved_stack;
                 continue;
             }
+            Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
             Opcode::LoadSlot => format!("s{}", state()?),
             Opcode::LoadDerive => {
                 let d = &plan.derives[id as usize];
@@ -157,6 +158,7 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
                     }
                     format!("{value}.length")
                 }
+                Some(f) if crate::routes::enabled(plan) => crate::routes::call(plan, f, &mut stack)?,
                 _ => return Err("resource standard function".into()),
             },
             Opcode::Refresh => {
@@ -238,9 +240,12 @@ pub(crate) fn children(
         let tag = match node.node_type {
             n if n == NodeType::View as u8 || n == NodeType::Text as u8 => "div",
             n if n == NodeType::Control as u8 => "button",
+            n if n == NodeType::Pressable as u8 && crate::routes::enabled(plan) => "a",
             n if n == NodeType::TextInput as u8 => "input",
             _ => return Err("resource node projection".into()),
         };
+        let heading=heading_tag(plan,&node)?;
+        let tag=heading.as_deref().unwrap_or(tag);
         let (mut attrs, mut styles, mut text, mut press) = (vec![], vec![], None, "null".to_string());
         for id in node.bindings.iter() {
             let b = plan.binding(id);
@@ -264,7 +269,9 @@ pub(crate) fn children(
                 )));
             } else if b.kind == BindingKind::Prop {
                 match b.id {
+                    n if heading.is_some() && [PropId::AccessibilityRole as u16,PropId::AccessibilityHeadingLevel as u16,PropId::FontShorthand as u16].contains(&n) => {},
                     n if n == PropId::Text as u16 => text = Some(value),
+                    n if n == PropId::Href as u16 && crate::routes::enabled(plan) => attrs.push(format!("href:{value}")),
                     n if n == PropId::Value as u16 => attrs.push(format!("value:{value}")),
                     n if n == PropId::AccessibilityLabel as u16 => attrs.push(format!("'aria-label':{value}")),
                     n if n == PropId::TestId as u16 => attrs.push(format!("'data-testid':{value}")),
@@ -320,10 +327,11 @@ pub(crate) fn children(
             )
         };
         census.emitted_handlers += usize::from(press != "null");
+        let interaction=if crate::routes::enabled(plan)&&plan.handlers.is_empty(){String::new()}else{format!(",press:{press}")};
         rows.push((
             node.order,
             format!(
-                "{{tag:'{tag}',key:'n{id}'+k,attrs:{{{}}},{content},press:{press}}}",
+                "{{tag:'{tag}',key:'n{id}'+k,attrs:{{{}}},{content}{interaction}}}",
                 attrs.join(",")
             ),
         ));
@@ -341,6 +349,8 @@ pub(crate) fn children(
             .map(|a| children(plan, None, Some(a), census))
             .collect::<Checked<Vec<_>>>()?;
         let value = match (region.kind, arms.as_slice()) {
+            (RegionKind::When, [a]) if crate::routes::enabled(plan) => format!("...({subject}?{a}:[])"),
+            (RegionKind::When, [a,b]) if crate::routes::enabled(plan) => format!("...({subject}?{a}:{b})"),
             (RegionKind::Each, [a]) => format!(
                 "...each({subject},v=>{},(v,key)=>{{const k='r{id}:'+key;return {a}}})",
                 expr(plan, region.key)?
@@ -369,6 +379,7 @@ pub(crate) fn slots(plan: &Plan) -> Vec<u32> {
     reached.into_iter().collect()
 }
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Checked<()> {
+    if crate::routes::enabled(plan) { return crate::routes::script(plan,page,census); }
     if !plan.mutations.is_empty() {
         return crate::mutation::script(plan, page, census, census.development);
     }
@@ -462,4 +473,19 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     census.handler_count(plan, census.emitted_handlers)?;
     page.html.push_str(&js);
     Ok(())
+}
+
+fn heading_tag(plan:&Plan,node:&exact_plan::NodesRow)->Checked<Option<String>>{
+    let mut props=exact_kernel::PropList::default();
+    for id in node.bindings.iter(){let b=plan.binding(id);
+        if b.kind!=BindingKind::Prop||![PropId::AccessibilityRole as u16,PropId::AccessibilityHeadingLevel as u16].contains(&b.id){continue;}
+        let value=match crate::lowering::lower(plan,b.expr)?.value {
+            crate::lowering::Expr::Number(n)=>exact_plan::Value::Number(n),
+            crate::lowering::Expr::Text(s)=>exact_plan::Value::str(&s),
+            _=>return Err("Role and heading metadata need constant numbers or text".into()),
+        };
+        let (id,value)=exact_runner::bridge::prop_value(b.id,&value).map_err(|e|format!("{e:?}"))?;
+        props.set(id,value);
+    }
+    crate::projection::heading_tag(&props)
 }
