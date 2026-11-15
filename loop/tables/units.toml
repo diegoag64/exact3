@@ -42,9 +42,10 @@ reason = "Its record tests read every tracked path, the design record, the copy 
 
 [[unit]]
 check = "cd trials/single-source && bun test compiler.test.mjs boundaries.test.mjs"
+prepare = "cd trials/single-source && bun install --frozen-lockfile && bun compiler.mjs && cargo build -p single-source-trial"
 gate = false
 paths = ["trials"]
-reason = "A standalone trial outside the workspace; unmeasured here, so hourly."
+reason = "A standalone trial outside the workspace; generate its targets and build its native transport before the tests."
 
 [[unit]]
 check = "cd trials/scene-comparison && cargo test --no-fail-fast"

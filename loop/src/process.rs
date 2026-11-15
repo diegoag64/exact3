@@ -12,6 +12,15 @@ pub(crate) struct Output {
     pub(crate) elapsed_ms: u64,
 }
 
+pub(crate) fn command_output(result: Result<Output, String>) -> Result<Output, String> {
+    match result {
+        Err(log) if log.starts_with("budget-exceeded") => {
+            Ok(Output { success: false, timed_out: true, code: None, log, elapsed_ms: 0 })
+        }
+        result => result,
+    }
+}
+
 struct Group(Child, bool);
 impl Drop for Group {
     fn drop(&mut self) {
@@ -29,7 +38,15 @@ impl Drop for Group {
     }
 }
 
-fn run(mut command: Command, deadline: Option<Instant>, merged: bool) -> Result<Output, String> {
+fn run(command: Command, deadline: Option<Instant>, merged: bool) -> Result<Output, String> {
+    run_until(command, || deadline.is_some_and(|d| Instant::now() >= d), merged)
+}
+
+fn run_until(
+    mut command: Command,
+    mut expired: impl FnMut() -> bool,
+    merged: bool,
+) -> Result<Output, String> {
     #[cfg(unix)]
     let mut signals = signal_hook::iterator::Signals::new([libc::SIGINT, libc::SIGTERM])
         .map_err(|e| e.to_string())?;
@@ -44,7 +61,7 @@ fn run(mut command: Command, deadline: Option<Instant>, merged: bool) -> Result<
         command.process_group(0);
     }
     let start = Instant::now();
-    if deadline.is_some_and(|d| start >= d) {
+    if expired() {
         return Err("budget-exceeded: no time to start a command".into());
     }
     let mut child = Group(command.spawn().map_err(|e| format!("{command:?}: {e}"))?, true);
@@ -59,7 +76,7 @@ fn run(mut command: Command, deadline: Option<Instant>, merged: bool) -> Result<
         if exited(&mut child.0)? {
             break false;
         }
-        if deadline.is_some_and(|d| Instant::now() >= d) {
+        if expired() {
             break true;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -102,9 +119,17 @@ fn run(mut command: Command, deadline: Option<Instant>, merged: bool) -> Result<
 
 /// Runs a shell command as written, with the inherited environment.
 pub(crate) fn shell(root: &Path, command: &str, deadline: Instant) -> Result<Output, String> {
+    shell_until(root, command, || Instant::now() >= deadline)
+}
+
+pub(crate) fn shell_until(
+    root: &Path,
+    command: &str,
+    expired: impl FnMut() -> bool,
+) -> Result<Output, String> {
     let mut process = Command::new("sh");
     process.args(["-c", command]).current_dir(root);
-    run(process, Some(deadline), true)
+    run_until(process, expired, true)
 }
 
 /// Whether the child has exited, without reaping it.

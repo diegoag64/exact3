@@ -37,6 +37,8 @@ pub struct Verdict {
     pub failures: Vec<Finding>,
     pub not_started: Vec<Finding>,
     pub hourly: Vec<Finding>,
+    pub skipped: Vec<Finding>,
+    pub overhead_seconds: BTreeMap<String, f64>,
     pub checks: Option<CheckReport>,
     pub cost: Cost,
     pub unit_times: Vec<UnitTime>,
@@ -82,6 +84,13 @@ struct Receipt {
 
 /// One verdict, whatever fails. Revision checks and units both always run.
 pub fn gate(options: &GateOptions) -> Verdict {
+    gate_with(options, |root, command, budget| shell(root, command, Instant::now() + budget))
+}
+
+pub(crate) fn gate_with(
+    options: &GateOptions,
+    mut execute: impl FnMut(&Path, &str, Duration) -> Result<Output, String>,
+) -> Verdict {
     let start = Instant::now();
     let mut verdict = Verdict {
         schema: 1,
@@ -90,13 +99,11 @@ pub fn gate(options: &GateOptions) -> Verdict {
         base: options.base.clone(),
         ..Verdict::default()
     };
-    if let Err(reason) = run(options, start + options.budget, &mut verdict) {
+    if let Err(reason) = run(options, &mut execute, &mut verdict) {
         let command = format!("scripts/gate --base {}", options.base);
         verdict.failures.push(Finding { unit: "discovery".into(), command, reason });
     }
     verdict.wall_ms = start.elapsed().as_millis() as u64;
-    verdict.cost.test_seconds =
-        (start.elapsed().as_secs_f64() - verdict.cost.build_seconds).max(0.0);
     if verdict.cost.test_seconds >= options.budget.as_secs_f64()
         && !verdict.failures.iter().any(|f| f.unit == "budget-exceeded")
     {
@@ -110,9 +117,17 @@ pub fn gate(options: &GateOptions) -> Verdict {
     verdict
 }
 
-fn run(options: &GateOptions, mut deadline: Instant, verdict: &mut Verdict) -> Result<(), String> {
+fn run(
+    options: &GateOptions,
+    execute: &mut impl FnMut(&Path, &str, Duration) -> Result<Output, String>,
+    verdict: &mut Verdict,
+) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let start = Instant::now();
     let root = options.root.canonicalize().map_err(|e| e.to_string())?;
     let before = tree_id(&root, Some(deadline))?;
+    verdict.overhead_seconds.insert("tree_id".into(), start.elapsed().as_secs_f64());
+    let start = Instant::now();
     verdict.tree = Some(before.0.clone());
     let base = format!("{}^{{commit}}", options.base);
     let base = git(&root, &["rev-parse", "--verify", &base], Some(deadline))
@@ -124,6 +139,11 @@ fn run(options: &GateOptions, mut deadline: Instant, verdict: &mut Verdict) -> R
     )?;
     verdict.changed = diff.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
     let units = Units::load(&root, Some(deadline));
+    verdict.overhead_seconds.insert("discovery".into(), start.elapsed().as_secs_f64());
+    if let Ok(units) = &units {
+        verdict.overhead_seconds.insert("cargo_metadata".into(), units.metadata_seconds);
+    }
+    let start = Instant::now();
     let range = format!("{}..HEAD", options.base);
     let (report, failures) = checks::for_gate(
         &root,
@@ -133,6 +153,7 @@ fn run(options: &GateOptions, mut deadline: Instant, verdict: &mut Verdict) -> R
         units.as_ref().ok(),
         Some(deadline),
     );
+    verdict.overhead_seconds.insert("revision_checks".into(), start.elapsed().as_secs_f64());
     verdict.checks = report;
     verdict.failures.extend(failures);
     if verdict.failures.iter().any(|f| f.reason.starts_with("interrupted")) {
@@ -151,7 +172,15 @@ fn run(options: &GateOptions, mut deadline: Instant, verdict: &mut Verdict) -> R
     let selection = units.select(&verdict.changed.iter().cloned().collect(), prose, options.all);
     verdict.widened = selection.widened;
     for (index, reason) in selection.hourly {
-        verdict.hourly.push(finding(&units.units[index], reason));
+        let unit = &units.units[index];
+        let missing = unit.missing(&root, deadline)?;
+        if missing.is_empty() {
+            verdict.hourly.push(finding(unit, reason));
+        } else {
+            verdict
+                .skipped
+                .push(finding(unit, format!("missing requirements: {}", missing.join(", "))));
+        }
     }
     let mut selected: Vec<&Unit> = selection.gate.iter().map(|&i| &units.units[i]).collect();
     for directory in ["receipts", "timings"] {
@@ -166,9 +195,11 @@ fn run(options: &GateOptions, mut deadline: Instant, verdict: &mut Verdict) -> R
         estimates.insert(&unit.id, read_json::<u64>(&timing(unit))?.unwrap_or(0));
     }
     selected.sort_by_key(|u| (estimates[&u.id], u.id.clone()));
+    let start = Instant::now();
     let tools = tools(&root, Some(deadline))?;
+    verdict.overhead_seconds.insert("tools".into(), start.elapsed().as_secs_f64());
     let mut outcomes = BTreeMap::<String, (String, String)>::new();
-    let mut exhausted = false;
+    let mut stopped: Option<String> = None;
     let mut changed = false;
     for unit in selected {
         let command = text(unit);
@@ -180,10 +211,11 @@ fn run(options: &GateOptions, mut deadline: Instant, verdict: &mut Verdict) -> R
             tools.as_bytes(),
         ]);
         let receipt_path = options.cache.join("receipts").join(format!("{key}.json"));
-        if changed || exhausted || Instant::now() >= deadline {
-            verdict
-                .not_started
-                .push(finding(unit, "the tree changed or the budget ran out first".into()));
+        if changed || stopped.is_some() || verdict.cost.test_seconds >= options.budget.as_secs_f64()
+        {
+            let reason =
+                stopped.as_deref().unwrap_or("the tree changed or the budget ran out first");
+            verdict.not_started.push(finding(unit, reason.into()));
             continue;
         }
         if let Some(receipt) = read_json::<Receipt>(&receipt_path)? {
@@ -198,43 +230,63 @@ fn run(options: &GateOptions, mut deadline: Instant, verdict: &mut Verdict) -> R
             continue;
         }
         if let Some((command, reason)) = outcomes.get(&key) {
-            verdict.failures.push(Finding {
-                unit: unit.id.clone(),
-                command: command.clone(),
-                reason: reason.clone(),
-            });
+            verdict
+                .failures
+                .push(Finding { command: command.clone(), ..finding(unit, reason.clone()) });
             continue;
         }
         verdict.cost.units_run += 1;
-        let mut build_seconds = 0.0;
         let build = build_command(&unit.check);
-        let built = if let Some(build) = &build {
-            let start = Instant::now();
-            let remaining = options
-                .build_budget
-                .saturating_sub(Duration::from_secs_f64(verdict.cost.build_seconds));
-            let result = shell(&root, build, start + remaining);
-            let elapsed = start.elapsed();
-            deadline += elapsed;
-            build_seconds = elapsed.as_secs_f64();
-            verdict.cost.build_seconds += build_seconds;
-            Some(result?)
-        } else {
-            None
-        };
-        let (output, step, test_seconds) = match built {
-            Some(output) if !output.success => (output, build.as_deref().unwrap(), 0.0),
-            _ => {
-                let (output, step) =
-                    execute(&root, unit.prepare.as_deref(), &unit.check, deadline)?;
-                let seconds = output.elapsed_ms as f64 / 1000.0;
-                (output, step, seconds)
+        let (build_before, test_before) = (verdict.cost.build_seconds, verdict.cost.test_seconds);
+        let mut result = None;
+        for (step, building) in unit
+            .prepare
+            .as_deref()
+            .map(|s| (s, false))
+            .into_iter()
+            .chain(build.as_deref().map(|s| (s, true)))
+            .chain([(&*unit.check, false)])
+        {
+            let (limit, charged) = if building {
+                (options.build_budget, &mut verdict.cost.build_seconds)
+            } else {
+                (options.budget, &mut verdict.cost.test_seconds)
+            };
+            let remaining = limit.saturating_sub(Duration::from_secs_f64(*charged));
+            let output = if remaining.is_zero() {
+                Err("budget-exceeded: no time to start a command".into())
+            } else {
+                execute(&root, step, remaining)
+            };
+            let output = crate::process::command_output(output);
+            if let Ok(output) = &output {
+                *charged += output.elapsed_ms as f64 / 1000.0;
             }
-        };
+            let success = output.as_ref().is_ok_and(|o| o.success);
+            result = Some((output, step));
+            if !success || verdict.cost.test_seconds >= options.budget.as_secs_f64() {
+                break;
+            }
+        }
+        let (output, step) = result.unwrap();
+        let build_seconds = verdict.cost.build_seconds - build_before;
+        let test_seconds = verdict.cost.test_seconds - test_before;
         verdict.unit_times.push(UnitTime { unit: unit.id.clone(), build_seconds, test_seconds });
         let wall_ms = ((build_seconds + test_seconds) * 1000.0) as u64;
-        let failure = if output.timed_out {
-            Some(format!("budget-exceeded: the process group was stopped; reduce this step or declare an hourly suite with a blocking subset\n{}", tail(&output.log, 12000)))
+        let output = match output {
+            Ok(output) => output,
+            Err(reason) => {
+                verdict
+                    .failures
+                    .push(Finding { command: step.into(), ..finding(unit, reason.clone()) });
+                stopped = Some(reason);
+                continue;
+            }
+        };
+        let failure = if output.timed_out
+            || verdict.cost.test_seconds >= options.budget.as_secs_f64()
+        {
+            Some(format!("budget-exceeded: the command exhausted its budget; reduce this step or declare an hourly suite with a blocking subset\n{}", tail(&output.log, 12000)))
         } else if !output.success {
             Some(format!("command exited nonzero:\n{}", tail(&output.log, 12000)))
         } else {
@@ -242,13 +294,13 @@ fn run(options: &GateOptions, mut deadline: Instant, verdict: &mut Verdict) -> R
         };
         if let Some(reason) = &failure {
             outcomes.insert(key.clone(), (step.to_string(), reason.clone()));
-            verdict.failures.push(Finding {
-                unit: unit.id.clone(),
-                command: step.into(),
-                reason: reason.clone(),
-            });
+            verdict
+                .failures
+                .push(Finding { command: step.into(), ..finding(unit, reason.clone()) });
         }
-        exhausted = output.timed_out || Instant::now() >= deadline;
+        if output.timed_out || verdict.cost.test_seconds >= options.budget.as_secs_f64() {
+            stopped = failure.clone();
+        }
         // Verification must finish even after a timeout, to retain earlier true passes.
         changed = !unchanged(&root, &before, &unit.check, verdict)?;
         if changed {
@@ -272,8 +324,11 @@ fn unchanged(
     command: &str,
     verdict: &mut Verdict,
 ) -> Result<bool, String> {
-    let deadline = Some(Instant::now() + Duration::from_secs(30));
+    let start = Instant::now();
+    let deadline = Some(start + Duration::from_secs(30));
     let after = tree_id(root, deadline)?;
+    *verdict.overhead_seconds.entry("verification".into()).or_default() +=
+        start.elapsed().as_secs_f64();
     if after == *before {
         return Ok(true);
     }
@@ -303,29 +358,13 @@ pub(crate) fn build_command(check: &str) -> Option<String> {
     }
     let separator = regex::Regex::new(r"\s+--(?:\s|$)").unwrap();
     let cargo = separator.find(check).map_or(check, |m| &check[..m.start()]);
-    Some(format!("{} --no-run", cargo.trim()))
-}
-
-/// Runs prepare and check separately, each as written; shared by both lanes.
-pub(crate) fn execute<'a>(
-    root: &Path,
-    prepare: Option<&'a str>,
-    check: &'a str,
-    deadline: Instant,
-) -> Result<(Output, &'a str), String> {
-    let mut elapsed = 0;
-    for (step, command) in prepare.into_iter().map(|p| ("prepare", p)).chain([("check", check)]) {
-        let mut output = shell(root, command, deadline)?;
-        elapsed += output.elapsed_ms;
-        output.elapsed_ms = elapsed;
-        if !output.success || step == "check" {
-            if !output.success {
-                output.log = format!("{step}: {}", output.log);
-            }
-            return Ok((output, command));
-        }
+    if cargo
+        .split_whitespace()
+        .any(|w| matches!(w, "--doc" | "--no-run" | "--help" | "-h" | "--list"))
+    {
+        return None;
     }
-    unreachable!()
+    Some(format!("{} --no-run", cargo.trim()))
 }
 
 fn text(unit: &Unit) -> String {

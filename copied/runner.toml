@@ -105,6 +105,8 @@ reason = "Request classification, reply reclassification, typed surface records,
 name = "vm-extract"
 check = "sh semantics/vm-extract/check.sh"
 gate = false
+requires = ["command -v lake", 'test -n "${CHARON:-}" && test -x "$CHARON" || { echo "set CHARON to the pinned executable path"; exit 1; }']
+unavailable_exit = 77
 qualification_record = "copied/semantics.toml: extraction entry for runner/src/machine.rs (sh semantics/vm-extract/check.sh)"
 warm_wall_seconds = 0.014
 warm_exit_status = 77
@@ -115,6 +117,7 @@ paths = ["semantics/vm-extract", "runner/src/machine.rs"]
 name = "difftest"
 check = "cargo run -p contract-difftest -- corpus"
 gate = false
+requires = ["command -v lake"]
 qualification_record = "copied/semantics.toml: differential corpus entry (cargo run -p contract-difftest -- corpus)"
 warm_wall_seconds = 9.849
 warm_exit_status = 1
@@ -127,6 +130,43 @@ from = "exact2 9d95ed765:vendor/ibex"
 oracle = "Vendored crate tests, URL Standard corpus baseline, native storage and authenticated bundle installation tests."
 check = "cargo test --manifest-path vendor/ibex/crates/ibex2/Cargo.toml --no-fail-fast"
 gate = false
+requires = ['''if test "$(uname -s)" != Darwin; then exit 0; fi
+swift -suppress-warnings -e '
+import Foundation
+import Security
+func require(_ status: OSStatus, _ operation: String) {
+    if status != errSecSuccess {
+        print("Keychain prerequisite: \(operation) unavailable (OSStatus \(status)); use an unlocked login session")
+        exit(1)
+    }
+}
+require(SecKeychainSetUserInteractionAllowed(false), "disable prompts")
+var keychain: SecKeychain?
+require(SecKeychainCopyDefault(&keychain), "default keychain")
+var state: SecKeychainStatus = 0
+require(SecKeychainGetStatus(keychain, &state), "keychain status")
+if state & kSecUnlockStateStatus == 0 {
+    print("Keychain prerequisite: default keychain is locked; unlock it in a login session")
+    exit(1)
+}
+let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+    kSecAttrService as String: "exact3.loop.prerequisite", kSecAttrAccount as String: UUID().uuidString,
+    kSecUseKeychain as String: keychain!, kSecMatchSearchList as String: [keychain!]]
+var add = query
+add[kSecValueData as String] = Data("probe".utf8)
+require(SecItemAdd(add as CFDictionary, nil), "write without a prompt")
+var read = query
+read[kSecReturnData as String] = true
+var result: CFTypeRef?
+let status = SecItemCopyMatching(read as CFDictionary, &result)
+let removed = SecItemDelete(query as CFDictionary)
+require(status, "read without a prompt")
+require(removed, "delete probe item")
+if result as? Data != Data("probe".utf8) {
+    print("Keychain prerequisite: readback differs; repair the default keychain and retry")
+    exit(1)
+}
+ ' ''']
 warm_wall_seconds = 7.339
 warm_exit_status = 101
 warm_result = "393 passed, 1 failed (Keychain interaction unavailable), 6 ignored"

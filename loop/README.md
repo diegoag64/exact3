@@ -34,6 +34,15 @@ The gate reads these keys:
   package's dependency closure changes.
 - `prepare`: a command run before `check`; its time is the unit's.
 - `reason`: prose.
+- `requires`: hourly-only prerequisite commands, each run unchanged with `sh -c`
+  in the tree and the caller's environment. Exit 0 means present; every other
+  exit reports the command and its output as an absent requirement. Use
+  `command -v lake` for a program, `test -f path` for a file, and test the same
+  environment variable or path that `check` resolves.
+- `unavailable_exit`: an hourly-only nonzero shell exit code (1 to 255). A
+  prepare or check returning that code is skipped, with its output as the reason;
+  other nonzero exits fail. A timeout always fails. Blocking units refuse both
+  keys; their prerequisites must be available everywhere.
 
 Other keys of a copy table are measurements the gate does not read. A table
 with `check` and no `gate`, or any unit with neither `paths` nor `package`,
@@ -70,10 +79,14 @@ package without `block_on_dependency_change`, are listed in the verdict's
 
 Selected units run one at a time, cheapest first by last measured duration.
 A unit passes when `prepare` and `check` each exit 0. The test budget is 30 s
-for the run on a built tree, including discovery,
-revision checks, prepare commands and tree verification; `--budget-ms` sets it
-for measurement. Before a plain `cargo test …` check, the gate runs its Cargo
-arguments with `--no-run` appended, omitting `--` and the test harness arguments.
+of prepare and check commands; `--budget-ms` sets it for measurement. Discovery,
+Cargo metadata, revision checks and tree verification are gate overhead, reported
+in `overhead_seconds` and bounded separately by 30 s. The discovery figure includes
+Cargo metadata; its separate figure identifies that share. Before any build or check,
+`prepare` runs once and charges the test budget. A preparation reaching the test
+allowance fails its unit immediately; no build or check starts afterward.
+Before a plain `cargo test …`
+check, the gate runs its Cargo arguments with `--no-run` appended, omitting `--` and the test harness arguments.
 For example, `cargo test -p exact-loop -- --nocapture` builds with
 `cargo test -p exact-loop --no-run`, then tests with the original command.
 Cargo exposes building without testing through this flag; invoking artifacts
@@ -81,15 +94,21 @@ directly would change the declared test command and omit doctests. This is the
 only derived command. Derivation accepts only `cargo test` followed by letters,
 digits, spaces, tabs and `_ - . / : = , +`; quoting, substitutions, redirections,
 shell operators, newlines and other commands refuse derivation and run unchanged
-inside the test budget. A failed build reports its command and output and does
-not start its test. Builds share a total 20-minute bound (`--build-budget-ms`),
-and their time pauses the test deadline. A build timeout fails the run; it
+inside the test budget. Commands with `--doc`, `--no-run`, `--help`, `-h` or
+`--list` also run unchanged, since adding `--no-run` is inappropriate. A failed
+build reports its command and output and does not start its test. Builds share a total 20-minute bound (`--build-budget-ms`),
+and charge only the build budget. A build timeout fails the run; it
 never changes a tier. At the budget the running command's process group is killed
 before the child is reaped, the run fails with `budget-exceeded`, and
-`not_started` lists what did not run. Helper commands, including discovery and
-revision checks, use the test deadline. After a timeout the final tree read has
+`not_started` lists what did not run. An exhausted shared build budget fails
+the unit that needs it; later units are listed and final tree verification still
+runs. Helper commands, including discovery and revision checks, use the overhead deadline. Every verification tree read has
 a separate 30 s bound, so a verified earlier pass still earns its receipt.
-An interrupt, termination or early error stops and reaps the recorded process group before returning failure.
+An interrupt, termination or executor error stops scheduling. The active unit's
+failure retains the error, including its `interrupted` prefix, and `not_started`
+lists the remaining units with that reason. Gate and hourly share executor-result
+handling: only `budget-exceeded` errors become timed-out command outputs. The
+recorded process group is stopped and reaped before the executor returns.
 
 The tree's identity is the Git tree of the working tree, written through a
 temporary empty index, including untracked unignored files and force-adding
@@ -115,11 +134,11 @@ worktrees.
 
 Revision checks and units are independent: both always run and both are
 reported. The verdict carries `passed_units` (run or reused), `failures`,
-`not_started`, `hourly`, the changed paths, the tree id and the check report.
+`not_started`, `hourly`, `skipped`, the changed paths, the tree id and the check report.
 `unit_times` reports actual build and test seconds for executed units, including
-failures. `cost` totals build seconds, test seconds (including gate overhead),
+failures. `cost` totals build seconds, test seconds (prepare and check only),
 commands run and unit rows reused; reused receipts cost no command time.
-`wall_ms` includes both phases; a pass's legacy `wall_ms` is its original duration.
+`wall_ms` includes commands and overhead; a pass's legacy `wall_ms` is its original duration.
 
 ## Revision checks
 
@@ -186,10 +205,23 @@ records build seconds, test seconds, commands run and unit rows reused. Nothing 
 `scripts/hourly` runs in place with no budget: `cargo test --workspace
 --no-fail-fast`, `cargo clippy --workspace --all-targets --keep-going -- -D
 warnings`, `cargo fmt --all -- --check`, then every unit of both tiers, each
-command once. It uses the gate's executor: `prepare` and `check` run as
-separate commands and both must exit 0. It writes one JSON record to the cache's `hourly/<revision>.json`
-and stdout: per command its units, exit code, seconds and a log tail on
-failure, with the revision and tree id.
+command once. It uses the same process-group executor as the gate: `prepare` and
+`check` run separately, unchanged, and both must exit 0 to pass. It writes one JSON record to the cache's `hourly/<revision>.json`
+and stdout: per command its units, status (`passed`, `failed` or `skipped`),
+exit code, seconds and a log tail on failure or skip, with the revision and tree id.
+An interruption stops scheduling immediately, marks the active command and record
+`interrupted`, and lists every unstarted command in `not_started`; those command
+rows also carry status `not_started`. The record is written before returning.
+A normal record has status `complete`.
+`passed_count`, `failed_count` and `skipped_count` count commands, with shared
+commands counted once when their requirements and unavailable exit codes match. An absent requirement is
+named in the log tail; that command does not run, pass or earn a receipt. Skips
+also appear in `gate --all`, alongside the hourly commands that could run here.
+A record with skips or an interruption is incomplete and has `passed = false`.
+Strict web conformance requires reference `app.plan` targets under its default
+wasm root; the copy row retains that debt. The Ibex suite probes the default
+Keychain on macOS with prompts disabled: it must be unlocked and support a
+fresh temporary write, read and deletion. Other platforms need no Keychain.
 
 ## Limits
 

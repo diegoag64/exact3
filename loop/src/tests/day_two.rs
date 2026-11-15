@@ -1,52 +1,63 @@
 use super::*;
 
-/// A budget the gate's own work before its first command fits in on a loaded machine. The
-/// commands these tests time against it run well under it or well over it.
-const LOADED: Duration = Duration::from_secs(8);
+fn charged(success: bool, timed_out: bool, ms: u64) -> process::Output {
+    process::Output {
+        success,
+        timed_out,
+        code: Some(if success { 0 } else { 1 }),
+        log: String::new(),
+        elapsed_ms: ms,
+    }
+}
 
 #[test]
 fn a_pass_before_an_overrun_is_kept_and_resubmission_resumes() {
     let repo = Repo::new();
-    let marker = repo.cache.path().join("built");
-    repo.write("loop/tables/units.toml", &format!("[[unit]]\ncheck = \"true\"\ngate = true\npackage = \"leaf\"\n[[unit]]\ncheck = \"if test ! -e {}; then touch {}; sleep 30; fi\"\ngate = true\npackage = \"leaf\"\n", marker.display(), marker.display()));
+    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"true\"\ngate = true\npackage = \"leaf\"\n[[unit]]\ncheck = \"false\"\ngate = true\npackage = \"leaf\"\n");
     repo.commit();
     repo.write("leaf/edit.txt", "edit\n");
     let mut options = repo.options();
-    options.budget = LOADED;
-    let first = gate(&options);
+    options.budget = Duration::from_millis(10);
+    let first = crate::gate::gate_with(&options, |_, command, remaining| {
+        assert_eq!(remaining.as_millis(), if command == "true" { 10 } else { 9 });
+        Ok(charged(command == "true", command == "false", if command == "true" { 1 } else { 9 }))
+    });
     assert!(!first.passed, "{first:?}");
     assert_eq!(repo.receipts(), 1, "{first:?}");
-    let next = repo.gate();
+    let next = crate::gate::gate_with(&options, |_, command, _| {
+        assert_eq!(command, "false");
+        Ok(charged(true, false, 1))
+    });
     assert!(next.passed, "{next:?}");
-    assert!(next.passed_units.iter().any(|u| u.command == "true" && u.reused), "{next:?}");
+    assert!(next.passed_units.iter().any(|u| u.command == "true" && u.reused));
 }
 
 #[test]
 fn a_slow_build_is_outside_the_fast_test_budget() {
     let repo = Repo::new();
-    repo.write(
-        "leaf/build.rs",
-        "fn main() { std::thread::sleep(std::time::Duration::from_secs(10)); }\n",
-    );
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"cargo test -p leaf -- --nocapture\"\ngate = true\npackage = \"leaf\"\npaths = [\".\"]\n");
-    repo.commit();
     repo.write("leaf/edit.txt", "edit\n");
     let mut options = repo.options();
-    options.budget = LOADED;
-    let verdict = gate(&options);
+    options.budget = Duration::from_millis(10);
+    let verdict = crate::gate::gate_with(&options, |_, command, remaining| {
+        let build = command.ends_with("--no-run");
+        assert_eq!(remaining, if build { options.build_budget } else { options.budget });
+        Ok(charged(true, false, if build { 10_000 } else { 1 }))
+    });
     assert!(verdict.passed, "{verdict:?}");
+    assert_eq!(verdict.cost.build_seconds, 10.0);
+    assert_eq!(verdict.cost.test_seconds, 0.001);
 }
 
 #[test]
 fn a_slow_test_still_exceeds_the_test_budget() {
     let repo = Repo::new();
-    repo.write(
-        "leaf/src/lib.rs",
-        "#[test] fn slow() { std::thread::sleep(std::time::Duration::from_secs(4)); }\n",
-    );
+    repo.write("leaf/edit.txt", "edit\n");
     let mut options = repo.options();
-    options.budget = Duration::from_secs(2);
-    let verdict = gate(&options);
+    options.budget = Duration::from_millis(10);
+    let verdict = crate::gate::gate_with(&options, |_, command, _| {
+        let build = command.ends_with("--no-run");
+        Ok(charged(build, !build, 10))
+    });
     assert!(
         !verdict.passed && verdict.failures.iter().any(|f| f.reason.contains("budget-exceeded")),
         "{verdict:?}"
@@ -116,6 +127,8 @@ fn an_empty_index_detects_same_stat_content_changes_and_tracked_ignored_files() 
         .unwrap()
         .set_times(fs::FileTimes::new().set_modified(old))
         .unwrap();
+    repo.command(&["git", "config", "core.checkStat", "minimal"]);
+    repo.command(&["git", "config", "core.trustctime", "false"]);
     repo.command(&["git", "add", "leaf/src/lib.rs"]);
     let before = crate::gate::tree_id(root, None).unwrap();
     let path = root.join("leaf/src/lib.rs");
@@ -173,6 +186,12 @@ fn build_derivation_refuses_shell_programs_and_inserts_before_harness_arguments(
     use crate::gate::build_command;
     for command in [
         "cargo nextest run",
+        "cargo test -p leaf --doc",
+        "cargo test -p leaf --no-run",
+        "cargo test -p leaf --doc -- --nocapture",
+        "cargo test -p leaf --help",
+        "cargo test -p leaf -h",
+        "cargo test -p leaf --list",
         "cd leaf && cargo test",
         "cargo test -p leaf && true",
         "cargo test -p leaf; true",
@@ -202,13 +221,16 @@ fn build_derivation_refuses_shell_programs_and_inserts_before_harness_arguments(
 #[test]
 fn build_deadline_refuses_a_slow_build_with_its_output() {
     let repo = Repo::new();
-    repo.write("leaf/build.rs", "fn main() { println!(\"cargo:warning=seeded slow build\"); std::thread::sleep(std::time::Duration::from_secs(4)); }\n");
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"cargo test -p leaf\"\ngate = true\npackage = \"leaf\"\npaths = [\".\"]\n[[unit]]\ncheck = \"true\"\ngate = true\npackage = \"leaf\"\n");
+    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"cargo test -p leaf\"\ngate = true\npackage = \"leaf\"\n[[unit]]\ncheck = \"true\"\ngate = true\npackage = \"leaf\"\n");
     repo.commit();
     repo.write("leaf/edit.txt", "edit\n");
     let mut options = repo.options();
-    options.build_budget = Duration::from_secs(1);
-    let verdict = gate(&options);
+    options.build_budget = Duration::from_millis(10);
+    let verdict = crate::gate::gate_with(&options, |_, command, remaining| {
+        assert_eq!(command, "cargo test -p leaf --no-run");
+        assert_eq!(remaining, options.build_budget);
+        Ok(charged(false, true, 10))
+    });
     assert!(
         !verdict.passed
             && verdict
@@ -219,4 +241,101 @@ fn build_deadline_refuses_a_slow_build_with_its_output() {
     );
     assert_eq!(verdict.not_started.len(), 1, "{verdict:?}");
     assert_eq!(repo.receipts(), 0);
+}
+
+#[test]
+fn a_build_finishing_on_its_last_poll_leaves_a_unit_failure_and_final_tree_read() {
+    let repo = Repo::new();
+    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"cargo test -p leaf --lib\"\ngate = true\npackage = \"leaf\"\n[[unit]]\ncheck = \"cargo test -p leaf --tests\"\ngate = true\npackage = \"leaf\"\n[[unit]]\ncheck = \"true\"\ngate = true\npackage = \"leaf\"\n");
+    repo.commit();
+    repo.write("leaf/edit.txt", "edit\n");
+    let mut options = repo.options();
+    options.build_budget = Duration::from_millis(10);
+    let mut calls = 0;
+    let verdict = crate::gate::gate_with(&options, |_, _, _| {
+        calls += 1;
+        Ok(charged(true, false, if calls == 1 { 10 } else { 1 }))
+    });
+    assert_eq!(calls, 2, "{verdict:?}");
+    assert_eq!(verdict.passed_units.len(), 1);
+    assert_eq!(verdict.unit_times.len(), 2);
+    assert!(
+        verdict
+            .failures
+            .iter()
+            .any(|f| f.unit.ends_with("#unit[1]") && f.reason.contains("budget-exceeded")),
+        "{verdict:?}"
+    );
+    assert!(!failed(&verdict).contains(&"discovery"));
+    assert_eq!(verdict.not_started.len(), 1);
+    assert!(verdict.overhead_seconds["verification"] > 0.0);
+}
+
+#[test]
+fn prepare_supplies_the_build_input_once_and_doctests_run_as_declared() {
+    for flag in ["--lib", "--doc"] {
+        let repo = Repo::new();
+        let input = repo.directory.path().join("target/input.rs");
+        fs::create_dir_all(input.parent().unwrap()).unwrap();
+        let marker = repo.cache.path().join("prepared");
+        repo.write("leaf/src/lib.rs", "include!(\"../../target/input.rs\");\n");
+        repo.write(
+            "loop/tables/units.toml",
+            &format!(
+                r#"[[unit]]
+prepare = "test ! -e {} && touch {} && echo 'pub fn value() {{}}' > {}"
+check = "cargo test -p leaf {flag}"
+gate = true
+package = "leaf"
+paths = ["."]
+"#,
+                marker.display(),
+                marker.display(),
+                input.display()
+            ),
+        );
+        repo.commit();
+        repo.write("leaf/edit.txt", "edit\n");
+        let verdict = repo.gate();
+        assert!(verdict.passed, "{flag}: {verdict:?}");
+        assert_eq!(verdict.cost.units_run, 1);
+    }
+}
+
+#[test]
+fn requirements_are_present_absent_or_refused_on_blocking_units() {
+    let repo = Repo::new();
+    repo.write("Cargo.toml", "[workspace]\nmembers = [\"leaf\"]\nresolver = \"2\"\n");
+    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"true\"\ngate = false\npaths = [\"leaf\"]\nrequires = [\"command -v sh\", \"test -f leaf/src/lib.rs\"]\n[[unit]]\ncheck = \"exit 9\"\ngate = false\npaths = [\"leaf\"]\nrequires = [\"command -v exact_missing_fixture_tool\", \"test -f leaf/missing\"]\n");
+    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    assert!(record.commands.iter().any(|c| c.command == "true" && c.exit_code == Some(0)));
+    let skipped = record.commands.iter().find(|c| c.command == "exit 9").unwrap();
+    let json = serde_json::to_value(skipped).unwrap();
+    assert_eq!(json["status"], "skipped");
+    assert!(json["log_tail"].as_str().unwrap().contains("exact_missing_fixture_tool"));
+    assert!(json["log_tail"].as_str().unwrap().contains("leaf/missing"));
+    assert_eq!(skipped.exit_code, None);
+    let mut options = repo.options();
+    options.all = true;
+    let verdict = gate(&options);
+    let json = serde_json::to_value(&verdict).unwrap();
+    assert_eq!(json["skipped"].as_array().unwrap().len(), 1, "{verdict:?}");
+    repo.write(
+        "loop/tables/units.toml",
+        "[[unit]]\ncheck = \"true\"\ngate = true\npaths = [\"leaf\"]\nrequires = [\"sh\"]\n",
+    );
+    assert!(Units::load(repo.directory.path(), None).err().unwrap().contains("blocking"));
+}
+
+#[test]
+fn a_completed_check_at_the_test_deadline_earns_no_receipt() {
+    let repo = Repo::new();
+    repo.write("leaf/edit.txt", "edit\n");
+    let mut options = repo.options();
+    options.budget = Duration::from_millis(10);
+    let verdict = crate::gate::gate_with(&options, |_, command, _| {
+        Ok(charged(true, false, if command.ends_with("--no-run") { 1 } else { 10 }))
+    });
+    assert!(!verdict.passed, "{verdict:?}");
+    assert_eq!(repo.receipts(), 0, "{verdict:?}");
 }

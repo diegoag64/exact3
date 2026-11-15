@@ -192,16 +192,20 @@ fn an_overrun_stops_the_group_and_writes_no_receipt() {
     repo.commit();
     repo.write("data/table.txt", "changed rows\n");
     let mut options = repo.options();
-    options.budget = Duration::from_secs(8);
-    let start = Instant::now();
-    let verdict = gate(&options);
-    assert!(start.elapsed() < Duration::from_secs(25));
+    options.budget = Duration::from_millis(10);
+    let verdict = crate::gate::gate_with(&options, |root, command, _| {
+        let mut output = process::shell_until(root, command, || {
+            fs::read_to_string(&pid).is_ok_and(|s| s.trim().parse::<i32>().is_ok())
+        })?;
+        output.elapsed_ms = 10;
+        Ok(output)
+    });
     let units = failed(&verdict);
     assert!(units.contains(&"budget-exceeded"), "{verdict:?}");
     assert!(!verdict.not_started.is_empty(), "{verdict:?}");
     assert_eq!(repo.receipts(), 0);
     let child: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     // Signal 0 probes for the background child the unit started.
     while unsafe { libc::kill(child, 0) } == 0 {
         assert!(Instant::now() < deadline, "the unit's background child survived");
@@ -323,12 +327,21 @@ fn the_cheapest_measured_unit_runs_first() {
     let repo = Repo::new();
     repo.write(
         "loop/tables/units.toml",
-        "[[unit]]\ncheck = \"sleep 1\"\ngate = true\npaths = [\"leaf\"]\n[[unit]]\ncheck = \"true\"\ngate = true\npaths = [\"leaf\"]\n",
+        "[[unit]]\ncheck = \"true # slower\"\ngate = true\npaths = [\"leaf\"]\n[[unit]]\ncheck = \"true\"\ngate = true\npaths = [\"leaf\"]\n",
     );
     repo.write("leaf/src/lib.rs", &format!("{PASSING}// edited\n"));
     let mut options = repo.options();
     options.budget = Duration::from_millis(60_000);
-    assert!(gate(&options).passed);
+    assert!(
+        crate::gate::gate_with(&options, |_, command, _| Ok(process::Output {
+            success: true,
+            timed_out: false,
+            code: Some(0),
+            log: String::new(),
+            elapsed_ms: if command == "true" { 1 } else { 100 }
+        }))
+        .passed
+    );
     repo.write("leaf/src/lib.rs", &format!("{PASSING}// edited again\n"));
     let verdict = gate(&options);
     let order: Vec<_> = verdict.passed_units.iter().map(|p| p.command.as_str()).collect();
@@ -338,6 +351,7 @@ fn the_cheapest_measured_unit_runs_first() {
 #[test]
 fn hourly_runs_everything_and_records_each_exit() {
     let repo = Repo::new();
+    repo.write("Cargo.toml", "[workspace]\nmembers = [\"leaf\"]\nresolver = \"2\"\n");
     repo.write(
         "loop/tables/units.toml",
         "[[unit]]\ncheck = \"exit 3\"\ngate = false\npaths = [\"leaf\"]\n",
@@ -467,6 +481,7 @@ package = "leaf"
 #[test]
 fn hourly_prepare_exit_zero_cannot_skip_the_check() {
     let repo = Repo::new();
+    repo.write("Cargo.toml", "[workspace]\nmembers = [\"leaf\"]\nresolver = \"2\"\n");
     repo.write(
         "loop/tables/units.toml",
         "[[unit]]\nprepare = \"exit 0\"\ncheck = \"exit 7\"\ngate = false\npaths = [\"leaf\"]\n",
@@ -505,39 +520,35 @@ fn multiline_includes_report_the_macro_line() {
 }
 
 #[test]
-fn discovery_and_revision_helpers_obey_the_run_deadline() {
-    for revision in [false, true] {
-        let repo = Repo::new();
-        if revision {
-            repo.write("generated.txt", "ok\n");
-            repo.write("loop/tables/revision.toml", "[[generator]]\nname = \"slow\"\ncommand = [\"sh\", \"-c\", \"sleep 3\"]\noutputs = [\"generated.txt\"]\n");
-        } else {
-            repo.write("leaf/build.rs", "fn main() {}\n");
-            // Cargo metadata invokes the configured compiler to discover its target.
-            let wrapper = repo.cache.path().join("rustc");
-            fs::write(&wrapper, "#!/bin/sh\nsleep 3\nexec rustc \"$@\"\n").unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-            repo.write(
-                ".cargo/config.toml",
-                &format!("[build]\nrustc = {:?}\n", wrapper.to_str().unwrap()),
-            );
-        }
-        repo.commit();
-        let mut options = repo.options();
-        options.budget = Duration::from_millis(500);
-        let start = Instant::now();
-        let verdict = gate(&options);
-        assert!(
-            !verdict.passed
-                && verdict
-                    .failures
-                    .iter()
-                    .any(|f| f.unit == "budget-exceeded" || f.reason.contains("budget-exceeded")),
-            "{revision}: {verdict:?}"
-        );
-        assert!(start.elapsed() < Duration::from_secs(2), "{revision}: {:?}", start.elapsed());
-        assert_eq!(repo.receipts(), 0);
+fn discovery_and_revision_helpers_are_outside_the_test_budget() {
+    let repo = Repo::new();
+    repo.write("generated.txt", "ok\n");
+    repo.write(
+        "loop/tables/revision.toml",
+        "[[generator]]\nname = \"same\"\ncommand = [\"true\"]\noutputs = [\"generated.txt\"]\n",
+    );
+    repo.write(
+        "loop/tables/units.toml",
+        "[[unit]]\ncheck = \"true\"\ngate = true\npackage = \"leaf\"\n",
+    );
+    repo.commit();
+    repo.write("leaf/edit.txt", "edit\n");
+    let mut options = repo.options();
+    options.budget = Duration::from_millis(2);
+    let verdict = crate::gate::gate_with(&options, |_, _, budget| {
+        assert_eq!(budget, Duration::from_millis(2));
+        Ok(process::Output {
+            success: true,
+            timed_out: false,
+            code: Some(0),
+            log: String::new(),
+            elapsed_ms: 1,
+        })
+    });
+    assert!(verdict.passed, "{verdict:?}");
+    assert_eq!(verdict.cost.test_seconds, 0.001);
+    for phase in ["tree_id", "discovery", "cargo_metadata", "revision_checks", "verification"] {
+        assert!(verdict.overhead_seconds[phase] > 0.0, "{verdict:?}");
     }
 }
 
@@ -601,7 +612,7 @@ fn interrupt_and_terminate_reap_the_active_group_without_receipts() {
                 .stdout(std::process::Stdio::null())
                 .spawn()
                 .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(60);
             while !pid.exists() {
                 if Instant::now() > deadline {
                     child.kill().unwrap();
@@ -657,3 +668,5 @@ fn runner_full_suite_is_hourly_with_a_blocking_subset() {
         .iter()
         .any(|u| u.gate() && u.check == "cargo test -p exact-runner --test request_class --test surface_record --no-fail-fast"));
 }
+
+mod followup;

@@ -3,7 +3,7 @@
 //! A unit is a shell command. It is declared as a `[[unit]]` row of
 //! `loop/tables/units.toml`, or as any table with a `check` key in
 //! `copied/*.toml`; a workspace package no unit names gets `cargo test -p`.
-use crate::process::capture;
+use crate::process::{capture, shell, tail};
 use crate::{under, validate_path};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,8 +11,17 @@ use std::path::Path;
 use std::time::Instant;
 
 const UNITS: &str = "loop/tables/units.toml";
-const KEYS: [&str; 7] =
-    ["check", "gate", "paths", "package", "block_on_dependency_change", "prepare", "reason"];
+const KEYS: [&str; 9] = [
+    "check",
+    "gate",
+    "paths",
+    "package",
+    "block_on_dependency_change",
+    "prepare",
+    "reason",
+    "requires",
+    "unavailable_exit",
+];
 
 /// The keys the gate reads; other keys of a copy table are measurements.
 #[derive(Clone, Debug, Deserialize)]
@@ -24,6 +33,9 @@ pub struct Unit {
     gate: Option<bool>,
     #[serde(default)]
     pub paths: Vec<String>,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    pub unavailable_exit: Option<i32>,
     pub package: Option<String>,
     #[serde(default)]
     pub block_on_dependency_change: bool,
@@ -37,6 +49,17 @@ impl Unit {
     /// True blocks; false is hourly. Discovery refuses a unit without one.
     pub fn gate(&self) -> bool {
         self.gate == Some(true)
+    }
+
+    pub(crate) fn missing(&self, root: &Path, deadline: Instant) -> Result<Vec<String>, String> {
+        let mut missing = Vec::new();
+        for command in &self.requires {
+            let output = shell(root, command, deadline)?;
+            if !output.success {
+                missing.push(format!("{command}: {}", tail(output.log.trim(), 2000)));
+            }
+        }
+        Ok(missing)
     }
 }
 
@@ -63,6 +86,7 @@ pub(crate) struct Target {
 pub(crate) struct Units {
     pub(crate) units: Vec<Unit>,
     pub(crate) packages: BTreeMap<String, Package>,
+    pub(crate) metadata_seconds: f64,
     /// Paths declared by any unit naming a package; they select all its units.
     pub(crate) inputs: BTreeMap<String, BTreeSet<String>>,
 }
@@ -101,7 +125,9 @@ struct Node {
 impl Units {
     pub(crate) fn load(root: &Path, deadline: Option<Instant>) -> Result<Self, String> {
         let root = &root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
+        let start = Instant::now();
         let packages = packages(root, deadline)?;
+        let metadata_seconds = start.elapsed().as_secs_f64();
         let mut units = Vec::new();
         let rows = read(root, UNITS)?.unwrap_or_default();
         let rows: toml::Table = toml::from_str(&rows).map_err(|e| format!("{UNITS}: {e}"))?;
@@ -141,6 +167,8 @@ impl Units {
                 id: format!("default:{name}"),
                 check: format!("cargo test -p {name}"),
                 prepare: None,
+                requires: Vec::new(),
+                unavailable_exit: None,
                 gate: Some(true),
                 paths: Vec::new(),
                 package: Some(name.clone()),
@@ -164,7 +192,7 @@ impl Units {
                 inputs.entry(package.clone()).or_default().extend(unit.paths.iter().cloned());
             }
         }
-        Ok(Self { units, packages, inputs })
+        Ok(Self { units, packages, inputs, metadata_seconds })
     }
 
     /// The local package whose directory most closely contains `path`.
@@ -233,7 +261,7 @@ impl Units {
             });
             if unit.gate() && (hit || selection.widened.is_some()) {
                 selection.gate.push(index);
-            } else if hit {
+            } else if hit || all {
                 selection.hourly.push((index, "declared gate = false".into()));
             } else if let Some(package) = &unit.package {
                 let closure = self.closure(package);
@@ -295,6 +323,11 @@ fn unit(file: &str, at: &str, table: &toml::Value) -> Result<Unit, String> {
     }
     let refusal = match (unit.gate, &unit.package) {
         _ if unit.check.trim().is_empty() => Some("check is empty"),
+        (Some(true), _) if table.get("requires").is_some() || unit.unavailable_exit.is_some() => {
+            Some("a blocking unit may not declare requires or unavailable_exit; install its tools everywhere or declare it hourly")
+        }
+        _ if unit.requires.iter().any(|r| r.trim().is_empty()) => Some("requires must contain nonempty commands"),
+        _ if unit.unavailable_exit.is_some_and(|c| !(1..=255).contains(&c)) => Some("unavailable_exit must be a nonzero shell exit code (1..255)"),
         (None, _) => {
             Some("has check and no gate; add gate = true (blocks) or gate = false (hourly)")
         }

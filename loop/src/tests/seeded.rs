@@ -190,7 +190,16 @@ fn seeded_failure_fails_every_cargo_unit() {
 }
 
 fn saw_seed(reason: &str, name: &str) -> bool {
-    reason.split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':').any(|token| token == name)
+    let mut summary = false;
+    reason.lines().any(|line| {
+        let trimmed = line.trim();
+        if trimmed == format!("test {name} ... FAILED") || (summary && trimmed == name) {
+            return true;
+        }
+        summary =
+            trimmed == "failures:" || (summary && (trimmed.is_empty() || line.starts_with("    ")));
+        false
+    })
 }
 
 #[test]
@@ -199,5 +208,22 @@ fn census_refuses_another_seed_or_an_unrelated_failure() {
     assert!(!saw_seed("exact_seeded_2::valid::seeded_failure", own));
     assert!(!saw_seed("the same command failed above", own));
     assert!(!saw_seed("error: unrelated build failure", own));
+    assert!(!saw_seed(&format!("test {own} ... ok\ntest unrelated ... FAILED"), own));
     assert!(saw_seed(&format!("test {own} ... FAILED"), own));
+}
+
+#[test]
+fn census_recognizes_a_failure_summary_after_the_progress_line_is_truncated() {
+    let own = "exact_seeded_1::valid::seeded_failure";
+    let later = "test unrelated ... ok\n".repeat(1000);
+    let log =
+        format!("test {own} ... FAILED\n{later}failures:\n\n    {own}\n\ntest result: FAILED\n");
+    let tail = process::tail(&log, 12000);
+    assert_eq!(tail.chars().count(), 12000);
+    assert!(!tail.contains(&format!("test {own} ... FAILED")));
+    assert!(saw_seed(&tail, own));
+    let passed = format!("test {own} ... ok\n{later}diagnostic mentions {own}\n    {own}\nfailures:\n    unrelated\n\ntest result: FAILED\n");
+    assert!(!saw_seed(&process::tail(&passed, 12000), own));
+    assert!(!saw_seed(&format!("failures:\n    unrelated\n\ndiagnostic: {own}\n    {own}"), own));
+    assert!(!saw_seed(&format!("failures:\n    prefix::{own}\n    {own}::suffix\n"), own));
 }
