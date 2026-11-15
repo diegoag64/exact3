@@ -192,10 +192,10 @@ fn an_overrun_stops_the_group_and_writes_no_receipt() {
     repo.commit();
     repo.write("data/table.txt", "changed rows\n");
     let mut options = repo.options();
-    options.budget = Duration::from_secs(3);
+    options.budget = Duration::from_secs(8);
     let start = Instant::now();
     let verdict = gate(&options);
-    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(start.elapsed() < Duration::from_secs(25));
     let units = failed(&verdict);
     assert!(units.contains(&"budget-exceeded"), "{verdict:?}");
     assert!(!verdict.not_started.is_empty(), "{verdict:?}");

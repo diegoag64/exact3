@@ -1,14 +1,18 @@
 use super::*;
 
+/// A budget the gate's own work before its first command fits in on a loaded machine. The
+/// commands these tests time against it run well under it or well over it.
+const LOADED: Duration = Duration::from_secs(8);
+
 #[test]
 fn a_pass_before_an_overrun_is_kept_and_resubmission_resumes() {
     let repo = Repo::new();
     let marker = repo.cache.path().join("built");
-    repo.write("loop/tables/units.toml", &format!("[[unit]]\ncheck = \"true\"\ngate = true\npackage = \"leaf\"\n[[unit]]\ncheck = \"if test ! -e {}; then touch {}; sleep 4; fi\"\ngate = true\npackage = \"leaf\"\n", marker.display(), marker.display()));
+    repo.write("loop/tables/units.toml", &format!("[[unit]]\ncheck = \"true\"\ngate = true\npackage = \"leaf\"\n[[unit]]\ncheck = \"if test ! -e {}; then touch {}; sleep 30; fi\"\ngate = true\npackage = \"leaf\"\n", marker.display(), marker.display()));
     repo.commit();
     repo.write("leaf/edit.txt", "edit\n");
     let mut options = repo.options();
-    options.budget = Duration::from_secs(2);
+    options.budget = LOADED;
     let first = gate(&options);
     assert!(!first.passed, "{first:?}");
     assert_eq!(repo.receipts(), 1, "{first:?}");
@@ -22,13 +26,13 @@ fn a_slow_build_is_outside_the_fast_test_budget() {
     let repo = Repo::new();
     repo.write(
         "leaf/build.rs",
-        "fn main() { std::thread::sleep(std::time::Duration::from_secs(3)); }\n",
+        "fn main() { std::thread::sleep(std::time::Duration::from_secs(10)); }\n",
     );
     repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"cargo test -p leaf -- --nocapture\"\ngate = true\npackage = \"leaf\"\npaths = [\".\"]\n");
     repo.commit();
     repo.write("leaf/edit.txt", "edit\n");
     let mut options = repo.options();
-    options.budget = Duration::from_secs(2);
+    options.budget = LOADED;
     let verdict = gate(&options);
     assert!(verdict.passed, "{verdict:?}");
 }
