@@ -43,10 +43,10 @@ M0 is under way. On `main`:
 - the location value (`location/`);
 - `exact governs <path>`: the documents, properties and checks that govern a path;
 - the web fixture's bar and the Forma workload, as definitions (`apps/web-fixture`, `apps/forma-workload`);
-- the web side of the walking skeleton (`web/`);
+- the walking skeleton: hello on the web as a document with no script (`web/`), and on the iOS simulator through a scene record and a 144-line applier (`scene/`, `apple/`);
 - the single-source trial: rules written once and printed to Rust, JavaScript and Lean (`trials/single-source/`).
 
-Still to land in M0: the gate and the merge queue, and the iOS side of the skeleton.
+Still to land in M0: the gate and the merge queue.
 
 | Milestone | What it holds | State |
 |---|---|---|

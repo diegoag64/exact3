@@ -1,5 +1,7 @@
 [workspace]
 members = [
+    "apple",
+    "apple/tool",
     "apps/caltrain",
     "apps/caltrain/data",
     "apps/caltrain/logic",
@@ -40,6 +42,7 @@ members = [
     "plan",
     "route",
     "runner",
+    "scene",
     "semantics/difftest",
     "svg-filter",
     "textflow",

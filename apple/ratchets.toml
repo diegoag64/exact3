@@ -1,0 +1,11 @@
+# Device byte totals are ceilings: growth fails; shrinkage passes, with advice past 1%.
+# apple/ledger.toml attributes these bytes by group.
+applier_lines = 144
+
+[device.hello]
+executable_bytes = 3781880
+bundle_bytes = 3783634
+
+[device.reference]
+executable_bytes = 92128
+bundle_bytes = 93444

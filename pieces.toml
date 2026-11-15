@@ -52,6 +52,20 @@ interface = "diag/src/lib.rs"
 ceiling = 1050
 
 [[piece]]
+path = "scene"
+check = "cargo test -p exact-scene"
+seeded = "cargo test -p exact-scene snapshots_refuse_wrong_order_session_and_generation"
+interface = "scene/src/lib.rs"
+ceiling = 200
+
+[[piece]]
+path = "apple"
+check = "cargo test -p exact-apple-session -p exact-apple-tool"
+seeded = "cargo test -p exact-apple-session an_invalid_resize_is_refused_and_publishes_nothing"
+interface = "apple/include/Session.h"
+ceiling = 2600
+
+[[piece]]
 path = "apps"
 exception = "data"
 reason = "App sources and workload definitions are the acceptance corpus."

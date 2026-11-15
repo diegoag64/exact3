@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "kinds": [
+    { "name": "Layout", "tier": "Nothing" },
+    { "name": "Paint", "tier": "Layer" },
+    { "name": "Text", "tier": "View" }
+  ],
+  "tiers": ["Nothing", "Layer", "View"],
+  "records": [
+    { "name": "Header", "fields": [
+      ["schema", "u32"], ["generation", "u32"], ["session", "u64"],
+      ["sequence", "u64"], ["base", "u64"], ["node_count", "u32"], ["utf8_count", "u32"]
+    ]},
+    { "name": "Node", "fields": [
+      ["session", "u64"], ["node", "u32"], ["generation", "u32"],
+      ["parent", "u32"], ["order", "u32"],
+      ["x", "f32"], ["y", "f32"], ["width", "f32"], ["height", "f32"],
+      ["kind", "u32"], ["tier", "u32"], ["text_offset", "u32"], ["text_count", "u32"],
+      ["font_size", "f32"]
+    ]},
+    { "name": "Metrics", "fields": [
+      ["width", "f32"], ["height", "f32"], ["baseline", "f32"]
+    ]}
+  ]
+}

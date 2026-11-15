@@ -1,0 +1,244 @@
+//! SDK build operations for the walking skeleton (LLP 1177 §5).
+pub mod build;
+pub mod failure;
+pub mod ledger;
+pub mod ratchets;
+pub mod simulator;
+
+pub use failure::{Failure, Result};
+
+use exact_diag::ids;
+use exact_op::{Artifact, Envelope, Outcome, Receipt, Request};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Instant,
+};
+
+pub fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("workspace exists")
+}
+
+/// Runs a build step. A tool that will not start is the environment's failure; a refusal is a
+/// defect in the sources it was given.
+pub fn run(program: &str, args: &[String]) -> Result<String> {
+    let output = Command::new(program)
+        .args(args)
+        .current_dir(root())
+        .output()
+        .map_err(|e| {
+            Failure::environment(format!(
+                "cannot start {program}: {e}; install the pinned toolchain and the Xcode SDK"
+            ))
+        })?;
+    if !output.status.success() {
+        return Err(Failure::Internal(format!(
+            "{program} {} refused ({}):\n{}\n{}",
+            args.join(" "),
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().into())
+}
+
+/// Runs an SDK or simulator query whose refusal means the machine lacks what it names.
+pub fn sdk_tool(program: &str, args: &[String]) -> Result<String> {
+    run(program, args).map_err(|failure| match failure {
+        Failure::Internal(message) => Failure::Environment(message),
+        other => other,
+    })
+}
+
+pub fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|s| s.to_string()).collect()
+}
+
+pub fn artifact(path: &Path) -> Result<Artifact> {
+    let data = fs::read(path).map_err(|e| format!("read artifact {}: {e}", path.display()))?;
+    Ok(Artifact {
+        path: path
+            .strip_prefix(root())
+            .unwrap_or(path)
+            .display()
+            .to_string(),
+        bytes: data.len() as u64,
+        revision: format!("sha256:{:x}", Sha256::digest(&data)),
+    })
+}
+
+pub fn envelope(verb: &str, started: Instant, result: Result<Outcome>) -> Envelope {
+    let outcome = result.unwrap_or_else(Failure::outcome);
+    Envelope::new(
+        Some(verb),
+        outcome,
+        Receipt {
+            tool: "exact-apple-tool".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            argv: std::env::args().collect(),
+            input: serde_json::json!({"host": "ios"}),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        },
+        false,
+    )
+}
+
+/// Handler for the proposed `build ios hello` operation-table row.
+pub fn build_request(request: &Request) -> Outcome {
+    let result = (|| {
+        target(request, "build")?;
+        let options = build::Options {
+            simulator: request.flag("simulator"),
+            development: request.flag("development"),
+            reference: request.flag("reference"),
+        };
+        if !options.reference {
+            build::prebuild(options.simulator)?;
+        }
+        build::outcome(&build::build(options)?)
+    })();
+    result.unwrap_or_else(Failure::outcome)
+}
+
+/// The M0 Apple rows take only hello on ios.
+fn target(request: &Request, verb: &str) -> Result<()> {
+    if request.host != Some("ios") {
+        return Err(Failure::usage(
+            ids::CLI_HOST_UNSUPPORTED,
+            format!("the M0 Apple {verb} runs on ios; use exact {verb} ios hello"),
+        ));
+    }
+    match request.target.as_deref() {
+        Some(other) if other != "hello" => Err(Failure::usage(
+            ids::CLI_UNEXPECTED_ARGUMENT,
+            format!("the M0 Apple {verb} target is hello, not {other}; use exact {verb} ios hello"),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Handler for the proposed `test ios hello` operation-table row.
+pub fn test_request(request: &Request) -> Outcome {
+    target(request, "test")
+        .and_then(|()| qualify())
+        .unwrap_or_else(Failure::outcome)
+}
+
+/// Runs the single simulator qualification command and preserves its failing envelope.
+pub fn qualify() -> Result<Outcome> {
+    let path = root().join("target/skelios/qualification-envelope.json");
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| e.to_string())?;
+    }
+    let output = Command::new(SUITE[0])
+        .args(&SUITE[1..])
+        .current_dir(root())
+        .output()
+        .map_err(|e| {
+            Failure::environment(format!(
+                "cannot start cargo: {e}; install the pinned toolchain"
+            ))
+        })?;
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).map_err(|e| {
+        format!(
+            "qualification wrote no envelope: {e}; {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })?)
+    .map_err(|e| e.to_string())?;
+    let mut outcome = Outcome::new(
+        value["result"].clone(),
+        "The Apple simulator qualification ran.",
+    );
+    outcome.findings =
+        serde_json::from_value(value["findings"].clone()).map_err(|e| e.to_string())?;
+    if let Some(artifacts) = value["artifacts"].as_array() {
+        for item in artifacts {
+            let relative = item["path"].as_str().ok_or("artifact path missing")?;
+            outcome.artifacts.push(artifact(&root().join(relative))?);
+        }
+    }
+    if !output.status.success() && outcome.findings.is_empty() {
+        return Err(Failure::Internal(format!(
+            "simulator test exited {} without findings; inspect its test output",
+            output.status
+        )));
+    }
+    Ok(outcome)
+}
+
+/// The suite's command, which reruns every named check.
+pub const SUITE: &[&str] = &[
+    "cargo",
+    "test",
+    "-p",
+    "exact-apple-tool",
+    "--test",
+    "simulator",
+    "--",
+    "--ignored",
+    "--nocapture",
+];
+
+/// Failed qualification retains the evidence and artifacts each named check produced.
+/// A failed named check is a finding; what no check qualifies is listed under `unqualified`.
+pub fn qualification_outcome(evidence: serde_json::Value, artifacts: Vec<Artifact>) -> Outcome {
+    let unqualified = evidence["unqualified"].as_array().map_or(0, Vec::len);
+    let mut outcome = Outcome::new(
+        evidence,
+        format!(
+            "The walking skeleton's simulator checks ran; {unqualified} items are unqualified."
+        ),
+    );
+    outcome.artifacts = artifacts;
+    if let Some(cases) = outcome.result["cases"].as_array() {
+        for case in cases.iter().filter(|c| c["pass"] == false) {
+            let name = case["name"].as_str().unwrap_or("unnamed check");
+            let error = case["error"].as_str().unwrap_or("no error recorded");
+            outcome
+                .findings
+                .push(failure::check_failed(format!("{name}: {error}"), SUITE));
+        }
+    }
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_qualification_keeps_its_artifacts() {
+        let evidence =
+            serde_json::json!({"cases": [{"name": "url", "pass": false, "error": "no delivery"}]});
+        let outcome = qualification_outcome(
+            evidence.clone(),
+            vec![Artifact {
+                path: "tree.json".into(),
+                revision: "sha256:test".into(),
+                bytes: 19,
+            }],
+        );
+        assert_eq!(outcome.result, evidence);
+        assert_eq!(outcome.artifacts[0].bytes, 19);
+        assert_eq!(outcome.findings.len(), 1);
+        assert_eq!(outcome.findings[0].class, exact_diag::Class::Finding);
+    }
+
+    #[test]
+    fn a_tool_that_will_not_start_is_the_environment() {
+        let failure = run("exact-no-such-tool", &[]).unwrap_err();
+        assert_eq!(failure.class(), exact_diag::Class::Environment);
+        let refused = sdk_tool("/usr/bin/false", &[]).unwrap_err();
+        assert_eq!(refused.class(), exact_diag::Class::Environment);
+        assert_eq!(
+            run("/usr/bin/false", &[]).unwrap_err().class(),
+            exact_diag::Class::Internal
+        );
+    }
+}

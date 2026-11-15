@@ -1,0 +1,148 @@
+import UIKit
+#if OBSERVATION
+import os
+
+// Simulator checks wait for these events; a fixed checkpoint can read the screen before delivery.
+let entryLog = Logger(subsystem: "org.exact.skeleton", category: "entry")
+
+func logEvent(_ fields: [String: Any]) {
+    do {
+        let bytes = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes])
+        entryLog.log("\(String(decoding: bytes, as: UTF8.self), privacy: .public)")
+    } catch { entryLog.error("event refused: \(String(describing: error), privacy: .public)") }
+}
+#endif
+
+// With a scene manifest, UIKit sends URLs only to the scene delegate.
+@main
+final class AppDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: "Exact", sessionRole: session.role)
+        configuration.delegateClass = SceneDelegate.self
+        return configuration
+    }
+}
+
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    // A launch by URL carries it here, never to scene(_:openURLContexts:).
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        let url = options.urlContexts.first?.url.absoluteString
+#if OBSERVATION
+        logEvent(["event": "entry", "via": "willConnectTo", "url": url ?? ""])
+#endif
+        guard let scene = scene as? UIWindowScene else { return }
+        let controller = ScreenController()
+        controller.location = url ?? argument("--url") ?? "exact3:///"
+        let window = UIWindow(windowScene: scene)
+        window.backgroundColor = .systemBackground
+        window.rootViewController = controller
+        self.window = window
+        window.makeKeyAndVisible()
+    }
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        guard let url = contexts.first?.url else { return }
+#if OBSERVATION
+        logEvent(["event": "entry", "via": "openURLContexts", "url": url.absoluteString,
+                  "connected": window != nil])
+#endif
+        (window?.rootViewController as? ScreenController)?.open(url.absoluteString)
+    }
+#if DEVELOPMENT
+    // The system routes an app's open of its own URL to scene(_:openURLContexts:) without the
+    // confirmation it asks of a person for an open from another process; checks qualify the entry so.
+    var ownURL = argument("--open-own-url")
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        guard let text = ownURL else { return }
+        ownURL = nil
+        guard let url = URL(string: text) else {
+            NSLog("Exact refused: --open-own-url %@ is not a URL; pass one such as exact3:///", text)
+            return
+        }
+        // The launch location is handled before the URL leaves the app.
+        window?.layoutIfNeeded()
+#if OBSERVATION
+        logEvent(["event": "openOwnURL", "url": text])
+#endif
+        UIApplication.shared.open(url) { opened in
+#if OBSERVATION
+            logEvent(["event": "ownURLOpened", "url": text, "opened": opened])
+#endif
+            if !opened { NSLog("Exact refused: the system did not open %@; check the URL scheme in Info.plist", text) }
+        }
+    }
+#endif
+}
+
+func argument(_ name: String) -> String? {
+    guard let index = CommandLine.arguments.firstIndex(of: name), index + 1 < CommandLine.arguments.count else { return nil }
+    return CommandLine.arguments[index + 1]
+}
+
+final class ScreenController: UIViewController {
+    var location = "exact3:///"
+    var sessions: [SessionView] = []
+    private var count = 1
+#if OBSERVATION
+    var observer: FrameObserver?
+#endif
+    override func loadView() {
+        view = UIView()
+        view.backgroundColor = .systemBackground
+    }
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let area = view.safeAreaLayoutGuide.layoutFrame
+        guard area.width > 0 && area.height > 0 else { return }
+        // Every later layout carries the platform's size, safe area and text size to the sessions.
+        guard sessions.isEmpty else {
+            return resized(sessions.map { $0.resize(slot(Int($0.identity) - 1, of: area)) }.contains(true))
+        }
+        count = CommandLine.arguments.contains("--two") ? 2 : 1
+        for i in 0..<count {
+            let session = SessionView(frame: slot(i, of: area), identity: UInt64(i + 1))
+            sessions.append(session)
+            view.addSubview(session)
+            session.open(location)
+        }
+        handled(location)
+    }
+    // A text size change asks for a layout, which resizes the sessions.
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        if previous?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            view.setNeedsLayout()
+        }
+    }
+    private func slot(_ index: Int, of area: CGRect) -> CGRect {
+        CGRect(x: area.minX, y: area.minY + area.height * CGFloat(index) / CGFloat(count),
+               width: area.width, height: area.height / CGFloat(count))
+    }
+    func open(_ location: String) {
+        sessions.forEach { $0.open(location) }
+        handled(location)
+    }
+    private func resized(_ changed: Bool) {
+#if OBSERVATION
+        guard changed else { return }
+        logEvent(["event": "resized", "contentSize": traitCollection.preferredContentSizeCategory.rawValue,
+                  "sessions": sessions.map { $0.observation() }])
+#endif
+    }
+    private func handled(_ location: String) {
+#if OBSERVATION
+        logEvent(["event": "handled", "location": location, "main": Thread.isMainThread,
+                  "sessions": sessions.map { s -> [String: Any] in
+                      let o = s.observation()
+                      let nodes = o["nodes"] as? [[String: Any]] ?? []
+                      return ["session": o["session"] ?? 0, "revision": o["revision"] ?? 0,
+                              "label": nodes.first?["text"] ?? "", "refusal": o["refusal"] ?? ""]
+                  }])
+        if argument("--tree") != nil {
+            observer = FrameObserver(controller: self)
+            observer?.start()
+        }
+#endif
+    }
+}
