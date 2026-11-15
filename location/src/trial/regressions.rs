@@ -14,19 +14,14 @@ fn back_sequence(
     expected: Projection,
     order: Vec<Destination>,
 ) {
-    assert_eq!(table.project(value, width).unwrap(), expected);
-    let mut remaining = expected;
-    let mut actual = Vec::new();
-    while let Some(active) = remaining.active().cloned() {
-        actual.push(active.clone());
-        assert_eq!(remaining.pop(), Some(active));
-        if actual.len() == 1 {
-            assert_eq!(table.cold_back(value, width).unwrap(), remaining);
-        }
-    }
-    assert_eq!(actual, order);
-    assert_eq!(remaining, Projection::default());
+    super::seeded_tests::back_sequence(
+        table.project(value, width).unwrap(),
+        expected,
+        table.cold_back(value, width).unwrap(),
+        order,
+    );
 }
+
 #[test]
 fn complete_cold_projections_and_back_to_empty() {
     let table = design();

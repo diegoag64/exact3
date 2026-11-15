@@ -135,6 +135,47 @@ impl Workspace {
         Ok(())
     }
 
+    /// A piece names one test command or a resolved binary target.
+    pub fn resolve_piece(&self, command: &str) -> Result<(), String> {
+        let words: Vec<&str> = command.split_whitespace().collect();
+        if words.first() != Some(&"cargo") || command.contains(['&', '|', ';', '\n']) {
+            return Err(
+                "write one `cargo test -p <package>` or `cargo run -p <package>` command".into(),
+            );
+        }
+        let c = self.read_cargo(&words[1..])?;
+        match c.sub {
+            "test" => self.resolve_test(&c),
+            "run" if c.packages.len() == 1 => {
+                let (name, dir) = &c.packages[0];
+                let targets = discover::targets(dir)?;
+                let bins: Vec<_> = targets.iter().filter(|t| t.kind == Kind::Bin).collect();
+                let default = manifest(&dir.join("Cargo.toml")).and_then(|m| {
+                    m.get("package")?
+                        .get("default-run")?
+                        .as_str()
+                        .map(str::to_string)
+                });
+                let wanted = c.bins.first().copied().or(default.as_deref());
+                if c.bins.len() <= 1
+                    && match wanted {
+                        Some(w) => bins.iter().any(|b| b.name == w),
+                        None => bins.len() == 1,
+                    }
+                {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{name}: name an existing binary target with `--bin <name>`"
+                    ))
+                }
+            }
+            _ => Err(
+                "write `cargo test -p <package>` or `cargo run -p <package> --bin <name>`".into(),
+            ),
+        }
+    }
+
     fn read_cargo<'a>(&self, words: &[&'a str]) -> Result<Cargo<'a>, String> {
         let mut c = Cargo {
             sub: words.first().copied().unwrap_or(""),

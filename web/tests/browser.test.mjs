@@ -157,6 +157,7 @@ for (const [width, height, name] of [[390, 844, 'phone'], [1200, 800, 'desktop']
       const metrics = await page.evaluate(`(()=>{const e=document.createElement('div');e.style.cssText='font:1rem system-ui,sans-serif;width:max-content';e.textContent='Hello world';document.body.append(e);const b=e.getBoundingClientRect();e.remove();return {advance:b.width,line:b.height}})()`);
       const kernel = await (await fetch(`${site}/__kernel?w=${width}&h=${height}&advance=${metrics.advance}&line=${metrics.line}`)).json();
       await page.navigate(`${site}/`);
+      if (process.env.EXACT_WEB_GEOMETRY_SEED === '1') await page.evaluate(`document.body.querySelector('div').style.transform='translateX(1px)'`);
       const actual = await page.evaluate(`(()=>{const e=document.body.querySelector('div');const b=e.getBoundingClientRect();const s=getComputedStyle(e);return {x:b.x,y:b.y,width:b.width,height:b.height,text:e.innerText,visible:s.display!=='none'&&s.visibility==='visible'&&b.height>0}})()`);
       console.info(`${name} geometry: ${JSON.stringify({viewport:[width,height],browser:actual,kernel})}`);
       expect(actual.text).toBe('Hello world'); expect(actual.visible).toBe(true);

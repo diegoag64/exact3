@@ -103,9 +103,9 @@ The font measurement is a separate browser-native probe. Its metrics feed
 the copied kernel's text-measurer seam; the kernel lays out the same plan
 at 390 × 844 and 1200 × 800. No output-page box feeds the oracle.
 
-`ratchets.toml` holds exact delivered byte counts, including the document's
-inline CSS. A count above or below its recorded value fails and names the
-new number. Script tags, event attributes and module preloads fail, and the
+`ratchets.toml` holds delivered byte ceilings, including the document's
+inline CSS. A count above its recorded value fails and names the new number;
+shrinkage passes. Script tags, event attributes and module preloads fail, and the
 browser independently checks that no script runs. The dependency closure
 and the reason for each direct dependency are in `DEPENDENCIES.md`.
 

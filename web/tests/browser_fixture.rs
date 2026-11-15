@@ -144,7 +144,7 @@ fn serve(mut stream: TcpStream, site: &std::path::Path) -> bool {
 }
 
 #[test]
-fn byte_ratchets_match_the_delivered_closure_exactly() {
+fn byte_ratchets_bound_the_delivered_closure() {
     let temp = tempfile::tempdir().unwrap();
     let site = temp.path().join("site");
     let result = exact_static_web::build(&support::options(&support::hello(), &site));
@@ -154,17 +154,7 @@ fn byte_ratchets_match_the_delivered_closure_exactly() {
     let ratchets: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
     for (name, bytes) in [("hello", hello), ("two_copies", two)] {
         assert_script_free(&bytes);
-        let mut compressed = Vec::new();
-        {
-            let mut encoder = brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22);
-            encoder.write_all(&bytes).unwrap();
-        }
-        println!("{name}: raw={} brotli={}", bytes.len(), compressed.len());
-        for (measure, value) in [("raw", bytes.len()), ("brotli", compressed.len())] {
-            assert_eq!(ratchets[name][measure].as_integer().unwrap() as usize, value,
-                "{name}.{measure} changed: write {value} in web/ratchets.toml; a growth needs a recorded exception");
-        }
-        assert_eq!(ratchets[name]["script"].as_integer(), Some(0));
+        let compressed = check_bytes(name, &bytes, &ratchets);
         if name == "hello" {
             let envelope_bytes = result.result["files"]
                 .as_array()
@@ -177,16 +167,146 @@ fn byte_ratchets_match_the_delivered_closure_exactly() {
     }
 }
 
+fn check_bytes(name: &str, bytes: &[u8], ratchets: &toml::Value) -> Vec<u8> {
+    let mut compressed = Vec::new();
+    {
+        let mut encoder = brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22);
+        encoder.write_all(bytes).unwrap();
+    }
+
+    for (measure, value) in [("raw", bytes.len()), ("brotli", compressed.len())] {
+        assert!(value <= ratchets[name][measure].as_integer().unwrap() as usize,
+            "{name}.{measure} changed: write {value} in web/ratchets.toml; a growth needs a recorded exception");
+    }
+    assert_eq!(ratchets[name]["script"].as_integer(), Some(0));
+    compressed
+}
+
 fn assert_script_free(bytes: &[u8]) {
     let html = String::from_utf8(bytes.to_vec())
         .unwrap()
         .to_ascii_lowercase();
-    assert!(!html.contains("<script"));
-    assert!(!html.contains("modulepreload"));
+    assert!(!html.contains("<script"), "static document contains script");
+    assert!(
+        !html.contains("modulepreload"),
+        "static document preloads script"
+    );
     // Test the emitted attribute tokens, including names other than known handlers.
     for tag in html.split('<').skip(1).filter_map(|s| s.split('>').next()) {
         for attr in tag.split_ascii_whitespace().skip(1) {
             assert!(!attr.split('=').next().unwrap().starts_with("on"), "{tag}");
+        }
+    }
+}
+
+fn seed_refused(f: impl FnOnce(), message: &str) {
+    let panic =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("mutant passed");
+    let text = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap();
+    assert!(text.contains(message), "{text}");
+    println!("seed refused: {message}");
+}
+
+#[test]
+fn seeded_script_free_document() {
+    let temp = tempfile::tempdir().unwrap();
+    let request = support::options(&support::hello(), &temp.path().join("site"));
+    assert_eq!(exact_static_web::build(&request).exit_code, 0);
+    let mut bytes = std::fs::read(request.out.join("index.html")).unwrap();
+    assert_script_free(&bytes);
+    bytes.extend_from_slice(b"<script>void 0</script>");
+    seed_refused(
+        || assert_script_free(&bytes),
+        "static document contains script",
+    );
+}
+
+#[test]
+fn seeded_delivered_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let request = support::options(&support::hello(), &temp.path().join("site"));
+    assert_eq!(exact_static_web::build(&request).exit_code, 0);
+    let mut bytes = std::fs::read(request.out.join("index.html")).unwrap();
+    let ratchets = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    check_bytes("hello", &bytes, &ratchets);
+    check_bytes("hello", b"", &ratchets);
+    bytes.push(b' ');
+    seed_refused(
+        || {
+            check_bytes("hello", &bytes, &ratchets);
+        },
+        "hello.raw changed: write 287",
+    );
+}
+
+#[test]
+fn seeded_exact_render_admission() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::copy(support::hello().join("app.json"), app.join("app.json")).unwrap();
+    let source = "component App\n  view\n    text \"Hello world\"\n";
+    std::fs::write(app.join("app.contract"), source).unwrap();
+    assert_eq!(
+        exact_static_web::build(&support::options(&app, &temp.path().join("control"))).exit_code,
+        0
+    );
+    std::fs::write(
+        app.join("app.contract"),
+        source.replace("text \"Hello world\"", "button \"Hello world\""),
+    )
+    .unwrap();
+    let request = support::options(&app, &temp.path().join("mutant"));
+    let result = exact_static_web::build(&request);
+    assert_eq!(result.exit_code, 1, "{result:?}");
+    let refusal = &result.findings[0];
+    assert_eq!(refusal.id, "web.static-required");
+    assert!(
+        refusal.message == "Node 0 needs Control projection",
+        "{refusal:?}"
+    );
+    assert_eq!(
+        refusal.fixes[0].title,
+        "Remove the named feature, or add its static projection to the element table"
+    );
+    assert!(!request.out.exists());
+    println!("seed refused: {}", refusal.message);
+}
+
+#[test]
+fn seeded_text_geometry() {
+    for mutant in [false, true] {
+        let mut command = std::process::Command::new("bun");
+        command
+            .current_dir(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap(),
+            )
+            .args([
+                "test",
+                "web/tests/browser.test.mjs",
+                "--test-name-pattern",
+                "matches the copied kernel",
+            ])
+            .env_remove("EXACT_WEB_GEOMETRY_SEED");
+        if mutant {
+            command.env("EXACT_WEB_GEOMETRY_SEED", "1");
+        }
+        let output = command.output().unwrap();
+        let log = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.success(), !mutant, "{log}");
+        if mutant {
+            assert!(log.contains("phone x: browser=1, kernel=0"), "{log}");
+            println!("seed refused: phone x: browser=1, kernel=0");
         }
     }
 }

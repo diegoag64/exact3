@@ -5,7 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use exact_diag::catalog::{FixtureFile, ENTRIES, ID_BUDGET};
+use exact_diag::catalog::{Entry, FixtureFile, ENTRIES, ID_BUDGET};
+
+#[path = "support/seeded.rs"]
+mod seeded;
 use exact_diag::{ids, plan_edits, render_argv, Action, Applicability, Diagnostic};
 
 type Tree = BTreeMap<String, Vec<u8>>;
@@ -65,10 +68,12 @@ fn apply(fixes: &[&exact_diag::Fix], input: &Tree) -> Result<Tree, String> {
     Ok(out)
 }
 
-#[test]
-fn every_fix_in_the_table_applies() {
+fn check_entries(entries: &[Entry]) -> Vec<String> {
     let mut failures = Vec::new();
-    for entry in ENTRIES {
+    for entry in entries {
+        if entry.input.is_empty() {
+            failures.push(format!("{}: no input fixture; add input/", entry.id.name));
+        }
         let name = entry.id.name;
         let record: Diagnostic = match serde_json::from_str(entry.record) {
             Ok(record) => record,
@@ -111,6 +116,12 @@ fn every_fix_in_the_table_applies() {
             },
         }
     }
+    failures
+}
+
+#[test]
+fn every_fix_in_the_table_applies() {
+    let failures = check_entries(ENTRIES);
     assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
 }
 

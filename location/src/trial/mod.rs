@@ -5,6 +5,7 @@ mod owners;
 mod prefix;
 mod properties;
 mod regressions;
+mod seeded_tests;
 mod tie;
 
 use crate::*;
@@ -23,13 +24,12 @@ fn candidates() -> Vec<Box<dyn Spelling>> {
 fn round_trip(codec: &dyn Spelling, table: &Routes, value: &Location) {
     let url = codec.encode(table, value).unwrap();
     let opened = codec.parse(table, &url).unwrap();
-    assert_eq!(&opened, value, "{} {url}", codec.name());
+    assert_eq!(&opened, value, "URL round trip: {} {url}", codec.name());
     assert_eq!(codec.encode(table, &opened).unwrap(), url);
     // A fresh table and URL are the complete cold-launch inputs.
     let cold = codec.parse(&table.clone(), &url).unwrap();
-    assert_eq!(&cold, value);
-    let restored = table.restore(&value.serialize(table).unwrap()).unwrap();
-    assert_eq!(&restored, value);
+    assert_eq!(&cold, value, "cold URL round trip");
+    let restored = seeded_tests::check_restore(table, value, &value.serialize(table).unwrap());
     for width in [Width::Phone, Width::Wide] {
         let projection = table.project(&opened, width).unwrap();
         let expected: Vec<_> = projection

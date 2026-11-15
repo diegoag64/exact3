@@ -1,0 +1,282 @@
+# One row per piece; the longest matching directory prefix owns each file.
+# Source lines: tracked .rs, .swift, .c, .h, .js, .mjs and .ts files,
+# except directories named tests and files tests.rs, *_tests.rs or *.test.*.
+
+[[piece]]
+path = "model"
+check = "cargo test -p exact-model"
+seeded = "cargo test -p exact-model mutants_are_found_with_minimal_schedules"
+interface = "model/src/protocol.rs"
+ceiling = 3100
+
+[[piece]]
+path = "explore"
+check = "cargo test -p exact-explore -p exact-model"
+seeded = "cargo run -p exact-explore -- mutants"
+interface = "model/src/protocol.rs"
+ceiling = 1550
+
+[[piece]]
+path = "explore-runner"
+check = "cargo test -p exact-explore-runner"
+seeded = "cargo test -p exact-explore-runner --test conformance catalogue_rows_reproduce_under_their_named_host_and_are_single_deletion_minimal"
+interface = "model/src/protocol.rs"
+ceiling = 1550
+
+[[piece]]
+path = "location"
+check = "cargo test -p exact-location"
+seeded = "cargo test -p exact-location trial::seeded_tests::seeded_"
+interface = "location/src/lib.rs"
+ceiling = 3000
+
+[[piece]]
+path = "web"
+check = "cargo test -p exact-static-web"
+seeded = "cargo test -p exact-static-web --test browser_fixture seeded_"
+interface = "web/src/lib.rs"
+ceiling = 1250
+
+[[piece]]
+path = "cli"
+check = "cargo test -p exact-cli -p exact-governs"
+seeded = "cargo test -p exact-governs --test pieces seeded_"
+interface = "cli/op/src/lib.rs"
+ceiling = 5950
+
+[[piece]]
+path = "diag"
+check = "cargo test -p exact-diag"
+seeded = "cargo test -p exact-diag --test fixtures seeded::seeded_"
+interface = "diag/src/lib.rs"
+ceiling = 1050
+
+[[piece]]
+path = "apps"
+exception = "data"
+reason = "App sources and workload definitions are the acceptance corpus."
+
+[[piece]]
+path = "apps/duo-lab"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/fixture.toml)."
+
+[[piece]]
+path = "canvas"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/runner.toml)."
+
+[[piece]]
+path = "color"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/kernel.toml)."
+
+[[piece]]
+path = "contract"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/contract.toml)."
+
+[[piece]]
+path = "contract/analyze"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/contract.toml)."
+
+[[piece]]
+path = "contract/lower"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/contract.toml)."
+
+[[piece]]
+path = "contract/reference/docs"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/contract.toml)."
+
+[[piece]]
+path = "contract/syntax"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/contract.toml)."
+
+[[piece]]
+path = "contract/tests/reference"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/contract.toml)."
+
+[[piece]]
+path = "contract/types"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/contract.toml)."
+
+[[piece]]
+path = "copied"
+exception = "record"
+reason = "Copy records name provenance, behavioural oracles and checks."
+
+[[piece]]
+path = "data"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/contract.toml)."
+
+[[piece]]
+path = "data/tests/reference"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/contract.toml)."
+
+[[piece]]
+path = "filesystem"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/web.toml)."
+
+[[piece]]
+path = "forma"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/contract.toml)."
+
+[[piece]]
+path = "forma/tests/reference"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/contract.toml)."
+
+[[piece]]
+path = "grants"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/runner.toml)."
+
+[[piece]]
+path = "host"
+exception = "copied"
+reason = "Contains copied pieces whose oracles are recorded in copied/."
+
+[[piece]]
+path = "host/svg-file"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/contract.toml)."
+
+[[piece]]
+path = "host/web"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/web.toml)."
+
+[[piece]]
+path = "host/web-capabilities"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/web.toml)."
+
+[[piece]]
+path = "host/web-js"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/web.toml)."
+
+[[piece]]
+path = "host/web-js/motion"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/web.toml)."
+
+[[piece]]
+path = "js"
+exception = "copied"
+reason = "Contains copied pieces whose oracles are recorded in copied/."
+
+[[piece]]
+path = "js/value"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/runner.toml)."
+
+[[piece]]
+path = "kernel"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/kernel.toml)."
+
+[[piece]]
+path = "llp"
+exception = "record"
+reason = "The public design record states the properties and decisions."
+
+[[piece]]
+path = "logic"
+exception = "copied"
+reason = "Contains copied pieces whose oracles are recorded in copied/."
+
+[[piece]]
+path = "logic/abi"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/web.toml)."
+
+[[piece]]
+path = "markdown"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/web.toml)."
+
+[[piece]]
+path = "motion"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/kernel.toml)."
+
+[[piece]]
+path = "num"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/kernel.toml)."
+
+[[piece]]
+path = "plan"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/runner.toml)."
+
+[[piece]]
+path = "route"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/runner.toml)."
+
+[[piece]]
+path = "rules"
+exception = "record"
+reason = "Repository rules bind changes and name their checks."
+
+[[piece]]
+path = "runner"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/runner.toml)."
+
+[[piece]]
+path = "semantics"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/semantics.toml)."
+
+[[piece]]
+path = "svg-filter"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/kernel.toml)."
+
+[[piece]]
+path = "textflow"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/kernel.toml)."
+
+[[piece]]
+path = "tools"
+exception = "copied"
+reason = "Contains copied pieces whose oracles are recorded in copied/."
+
+[[piece]]
+path = "tools/browser"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/web.toml)."
+
+[[piece]]
+path = "trials"
+exception = "trial"
+reason = "Experiments settle designs before production pieces depend on them."
+
+[[piece]]
+path = "vendor"
+exception = "vendored"
+reason = "Third-party sources retain their licences and project tests."
+
+[[piece]]
+path = "vendor/ibex"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/runner.toml)."
+
+[[piece]]
+path = "vendor/taffy"
+exception = "copied"
+reason = "Changed in place against its oracle (copied/kernel.toml)."
