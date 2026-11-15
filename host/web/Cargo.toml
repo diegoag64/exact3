@@ -1,0 +1,29 @@
+# Shared DOM/CSS projection for the JS compiler; the native reference host is optional.
+[package]
+name = "exact-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "DOM and CSS projection shared by the JS compiler and its native reference tests"
+publish = false
+
+[lib]
+name = "exact_web"
+crate-type = ["rlib"]
+
+[dependencies]
+exact-kernel = { path = "../../kernel" }
+exact-motion = { path = "../../motion" }
+exact-num = { path = "../../num" }
+exact-plan = { path = "../../plan" }
+exact-runner = { path = "../../runner" }
+exact-route = { path = "../../route" }
+serde_json = "1.0"
+
+[features]
+# The native reference host is used only by cross-executor tests.
+reference-host = []
+
+[dev-dependencies]
+contract = { path = "../../contract/cli" }
+contract-lower = { path = "../../contract/lower" }

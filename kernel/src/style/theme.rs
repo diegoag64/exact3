@@ -6,7 +6,7 @@
 //! `brand` read the same colour. A name is read as a whole component (a row,
 //! a shadow's colour, a gradient stop, a palette entry), never inside a
 //! `light-dark()` half or another function, as LLP 1095 D1 says; names
-//! inside expressions are RFC 1121's synthetic tokens, built by the crate.
+//! inside expressions are LLP 1121's synthetic tokens, built by the crate.
 
 use std::cell::RefCell;
 use std::sync::Arc;

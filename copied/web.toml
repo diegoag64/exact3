@@ -1,0 +1,591 @@
+# Copies are references held to behavioral checks (LLP 1177 §3).
+# Wall samples are warm observations, not p95 estimates; browser checks need Chrome.
+
+[[copy]]
+path = "host/web-js"
+from = "exact2 9d95ed765:host/web-js"
+oracle = "Strict browser conformance and the JS differential executor"
+check = "bun host/web-js/conform.mjs --strict && cargo run -p contract-difftest --bin difftest -- corpus apps/hello/app.contract --js-only"
+gate = false
+warm_wall_seconds = 0.208
+warm_check = "bun host/web-js/conform.mjs --strict"
+warm_exit_status = 1
+native_tests = 218
+native_tests_warm_wall_seconds = 5.626
+status = "Native and Bun suites pass without supplemental sources. Strict conformance refuses zero targets until matching external wasm references are supplied; it remains hourly. The local hello JS difftest agrees."
+
+[[copy]]
+path = "host/web"
+from = "exact2 9d95ed765:host/web"
+oracle = "CSS and document projection tests, with the native Rust projection as a test-only reference"
+check = "cargo test -p exact-web --no-fail-fast"
+gate = true
+warm_wall_seconds = 8.199
+warm_check = "cargo test -p exact-web --no-fail-fast"
+warm_exit_status = 0
+status = "The complete retained suites pass without supplemental sources."
+
+[[copy]]
+path = "host/web-capabilities"
+from = "exact2 9d95ed765:host/web-capabilities"
+oracle = "Markdown pieces and material CSS tests"
+check = "cargo test -p exact-web-capabilities --no-fail-fast"
+gate = true
+warm_wall_seconds = 0.923
+warm_check = "cargo test -p exact-web-capabilities --no-fail-fast"
+warm_exit_status = 0
+status = "The complete retained suites pass without supplemental sources."
+
+[[copy]]
+path = "filesystem"
+from = "exact2 9d95ed765:filesystem"
+oracle = "Directory ownership, copying, locking and the helper protocol tests"
+check = "cargo test -p exact-filesystem --no-fail-fast"
+gate = true
+warm_wall_seconds = 3.795
+warm_check = "cargo test -p exact-filesystem --no-fail-fast"
+warm_exit_status = 0
+status = "The complete retained suites pass without supplemental sources."
+
+[[copy]]
+path = "markdown"
+from = "exact2 9d95ed765:markdown"
+oracle = "Markdown styling and optional editor tests"
+check = "cargo test -p exact-markdown -p exact-markdown-editor --no-fail-fast"
+gate = true
+warm_wall_seconds = 0.694
+warm_check = "cargo test -p exact-markdown -p exact-markdown-editor --no-fail-fast"
+warm_exit_status = 0
+status = "The complete retained suites pass without supplemental sources."
+
+[[copy]]
+path = "host/web-js/motion"
+from = "exact2 9d95ed765:host/web-js/motion"
+oracle = "The optional motion leaf's engine and ABI tests"
+check = "cargo test -p exact-web-js-motion --no-fail-fast"
+gate = true
+warm_wall_seconds = 0.12
+warm_check = "cargo test -p exact-web-js-motion --no-fail-fast"
+warm_exit_status = 0
+status = "The complete retained suites pass without supplemental sources."
+
+[[copy]]
+path = "host/web-js/conformance/grouped-list.contract"
+from = "exact2 9d95ed765:scripts/fixtures/grouped-list.contract"
+oracle = "The emitter tests that consume this fixture"
+check = "cargo test -p exact-web-js --no-fail-fast"
+gate = true
+warm_wall_seconds = 7.469
+warm_check = "cargo test -p exact-web-js --no-fail-fast"
+warm_exit_status = 0
+
+[[copy]]
+path = "host/web-js/testdata/theme/app.contract"
+from = "exact2 9d95ed765:apps/theme-fixture/app.contract"
+oracle = "The emitter tests that consume this fixture"
+check = "cargo test -p exact-web-js --no-fail-fast"
+gate = true
+warm_wall_seconds = 7.469
+warm_check = "cargo test -p exact-web-js --no-fail-fast"
+warm_exit_status = 0
+
+[[copy]]
+path = "host/web-js/testdata/theme/app.forma"
+from = "exact2 9d95ed765:apps/theme-fixture/app.forma"
+oracle = "The emitter tests that consume this fixture"
+check = "cargo test -p exact-web-js --no-fail-fast"
+gate = true
+warm_wall_seconds = 7.469
+warm_check = "cargo test -p exact-web-js --no-fail-fast"
+warm_exit_status = 0
+
+[[copy]]
+path = "host/web-js/testdata/Exciting-Black.ttf"
+from = "exact2 9d95ed765:apps/expose/assets/Exciting-Black.ttf"
+oracle = "The emitter tests that consume this fixture"
+check = "cargo test -p exact-web-js --no-fail-fast"
+gate = true
+warm_wall_seconds = 7.469
+warm_check = "cargo test -p exact-web-js --no-fail-fast"
+warm_exit_status = 0
+
+[[copy]]
+path = "host/web-js/testdata/LICENSE-ExcitingLilt.txt"
+from = "exact2 9d95ed765:apps/expose/assets/LICENSE-ExcitingLilt.txt"
+oracle = "The emitter tests that consume this fixture"
+check = "cargo test -p exact-web-js --no-fail-fast"
+gate = true
+warm_wall_seconds = 7.469
+warm_check = "cargo test -p exact-web-js --no-fail-fast"
+warm_exit_status = 0
+
+[[copy]]
+path = "tools/browser"
+from = "exact2 9d95ed765:scripts"
+oracle = "Web build and real-browser tests"
+check = "bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs ./tools/browser/test.test.mjs --timeout 15000"
+gate = false
+gate_reason = "Browser startup has no 30 s p95 qualification."
+warm_check = "bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs ./tools/browser/test.test.mjs --timeout 15000"
+warm_wall_seconds = 27.406
+warm_exit_status = 0
+
+[[copy]]
+path = "tools/browser/drag-bounds.mjs"
+from = "exact2 9d95ed765:host/apple/touches.mjs"
+oracle = "Browser pointer and drag tests"
+check = "bun test ./host/web-js/drag-bindings.test.mjs --timeout 15000"
+gate = false
+warm_check = "bun test ./host/web-js/drag-bindings.test.mjs --timeout 15000"
+warm_wall_seconds = 56.201
+warm_exit_status = 0
+
+[[copy]]
+path = "tools/browser/rustc/exact-rustc"
+from = "exact2 9d95ed765:scripts/rustc/exact-rustc"
+oracle = "Build the web compiler and filesystem helper"
+check = "bun host/web/build.mjs caltrain --out target/caltrain-web-pass2"
+gate = true
+warm_check = "bun host/web/build.mjs caltrain --out target/caltrain-web-pass2"
+warm_wall_seconds = 1.120
+warm_exit_status = 0
+
+[[copy]]
+path = "tools/browser/failures.mjs"
+from = "exact2 9d95ed765:scripts/async.mjs"
+oracle = "Conformance failure identity tests"
+check = "bun test ./host/web-js/conform.test.mjs --timeout 15000"
+gate = true
+warm_check = "bun test ./host/web-js/conform.test.mjs --timeout 15000"
+warm_wall_seconds = 6.382
+warm_exit_status = 0
+
+[[copy]]
+path = "host/web-js/testdata/InterVariable.ttf"
+from = "exact2 9d95ed765:host/apple/tests/fonts/InterVariable.ttf"
+oracle = "Browser font boot tests"
+check = "bun test ./host/web-js/fonts-boot.test.mjs --timeout 15000"
+gate = false
+warm_check = "bun test ./host/web-js/fonts-boot.test.mjs --timeout 15000"
+warm_wall_seconds = 34.202
+warm_exit_status = 0
+
+[[copy]]
+path = "host/web-js/testdata/Inter-LICENSE"
+from = "exact2 9d95ed765:host/apple/tests/fonts/Inter-LICENSE"
+oracle = "Font licence retained with fixture"
+check = "bun test ./host/web-js/fonts-boot.test.mjs --timeout 15000"
+gate = false
+warm_check = "bun test ./host/web-js/fonts-boot.test.mjs --timeout 15000"
+warm_wall_seconds = 34.202
+warm_exit_status = 0
+
+[[copy]]
+path = "host/web-js/testdata/tile.png"
+from = "exact2 9d95ed765:apps/canvas-gallery/assets/tile.png"
+oracle = "Browser picture-in-picture test"
+check = "bun test ./host/web-js/picture-in-picture.test.mjs --timeout 15000"
+gate = true
+warm_check = "bun test ./host/web-js/picture-in-picture.test.mjs --timeout 15000"
+warm_wall_seconds = 0.905
+warm_exit_status = 0
+
+[[copy]]
+path = "logic/abi"
+from = "exact2 9d95ed765:logic/abi"
+oracle = "Caltrain Rust module ABI and data delivery tests"
+check = "cargo test -p exact-logic-abi --no-fail-fast"
+gate = true
+warm_check = "cargo test -p exact-logic-abi --no-fail-fast"
+warm_wall_seconds = 10.513
+warm_exit_status = 0
+status = "The complete retained suites pass without supplemental sources."
+
+[[copy]]
+path = "package.json"
+from = "exact2 9d95ed765:package.json"
+oracle = "Pinned JavaScript installation"
+check = "bun install --frozen-lockfile"
+gate = true
+warm_check = "bun install --frozen-lockfile"
+warm_wall_seconds = 0.018
+warm_exit_status = 0
+
+[[copy]]
+path = "bun.lock"
+from = "exact2 9d95ed765:bun.lock"
+oracle = "Pinned JavaScript installation"
+check = "bun install --frozen-lockfile"
+gate = true
+warm_check = "bun install --frozen-lockfile"
+warm_wall_seconds = 0.018
+warm_exit_status = 0
+
+[[copy]]
+path = "host/web/tests/fixtures/timelines.contract"
+from = "exact2 9d95ed765:host/web/tests/fixtures/timelines.contract"
+oracle = "Recorded Chrome scroll-timeline behavior"
+check = "bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs --timeout 15000"
+gate = false
+warm_check = "bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs --timeout 15000"
+warm_wall_seconds = 65.664
+warm_exit_status = 0
+
+[[copy]]
+path = "host/web/tests/fixtures/timelines-steps.json"
+from = "exact2 9d95ed765:host/web/tests/fixtures/timelines-steps.json"
+oracle = "Recorded Chrome scroll-timeline behavior"
+check = "bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs --timeout 15000"
+gate = false
+warm_check = "bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs --timeout 15000"
+warm_wall_seconds = 65.664
+warm_exit_status = 0
+
+[[copy]]
+path = "host/web/tests/fixtures/browser-timelines.json"
+from = "exact2 9d95ed765:host/web/tests/fixtures/browser-timelines.json"
+oracle = "Recorded Chrome scroll-timeline behavior"
+check = "bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs --timeout 15000"
+gate = false
+warm_check = "bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs --timeout 15000"
+warm_wall_seconds = 65.664
+warm_exit_status = 0
+
+
+[[copy]]
+path = "host/web-js/bundle-context.mjs"
+from = "exact2 9d95ed765:js/bake/src/typescript.mjs"
+oracle = "Browser module lowering and answer-context runtime tests"
+check = "bun test ./host/web-js/answer-timers.test.mjs ./host/web-js/mapper-refusals.test.mjs ./host/web-js/canvas-capture.test.mjs --timeout 15000"
+gate = true
+warm_check = "bun test ./host/web-js/answer-timers.test.mjs ./host/web-js/mapper-refusals.test.mjs ./host/web-js/canvas-capture.test.mjs --timeout 15000"
+warm_wall_seconds = 3.351
+warm_exit_status = 0
+
+[[copy]]
+path = "host/web-js/module-packages.mjs"
+from = "exact2 9d95ed765:js/bake/src/typescript.mjs"
+oracle = "Contract module package selection and browser implementation tests"
+check = "bun test ./host/web-js/module-seam.test.mjs --timeout 15000"
+gate = true
+warm_check = "bun test ./host/web-js/module-seam.test.mjs --timeout 15000"
+warm_wall_seconds = 1.425
+warm_exit_status = 0
+
+[[copy]]
+path = "tools/browser/settings.mjs"
+from = "exact2 9d95ed765:js/bake/src/__exact_env.mjs"
+oracle = "Web build input and environment freshness tests"
+check = "bun test ./host/web-js/build.test.mjs --timeout 15000"
+gate = true
+warm_check = "bun test ./host/web-js/build.test.mjs --timeout 15000"
+warm_wall_seconds = 5.116
+warm_exit_status = 0
+
+[hello]
+build = "bun host/web/build.mjs hello --production --out target/hello-web-fix"
+bun = "1.4.2"
+compression = "Brotli quality 11, generic mode, lgwin 22; files compressed independently"
+measurement_scope = "Servable production files; build metadata and .gen excluded. Eager closure is every observed first-page request, with generation URLs mapped to output paths."
+eager_raw_bytes = 180882
+eager_brotli_bytes = 36970
+eager_script_raw_bytes = 75801
+eager_script_brotli_bytes = 25470
+output_raw_bytes = 391044
+output_brotli_bytes = 60104
+static_script_bar_met = false
+
+[[hello.file]]
+path = "index.html"
+raw_bytes = 105081
+brotli_bytes = 11500
+eager = true
+
+[[hello.file]]
+path = "shell.html"
+raw_bytes = 105081
+brotli_bytes = 11500
+eager = false
+
+[[hello.file]]
+path = "input-glue-Chov9umL.js"
+raw_bytes = 43567
+brotli_bytes = 13660
+eager = true
+
+[[hello.file]]
+path = "style.css"
+raw_bytes = 104390
+brotli_bytes = 11290
+eager = false
+
+[[hello.file]]
+path = "manifest.json"
+raw_bytes = 198
+brotli_bytes = 107
+eager = false
+
+[[hello.file]]
+path = "app.version.json"
+raw_bytes = 32
+brotli_bytes = 36
+eager = false
+
+[[hello.file]]
+path = "app.plan"
+raw_bytes = 442
+brotli_bytes = 178
+eager = false
+
+[[hello.file]]
+path = "app.js"
+raw_bytes = 30997
+brotli_bytes = 11295
+eager = true
+
+[[hello.file]]
+path = "routes.json"
+raw_bytes = 19
+brotli_bytes = 23
+eager = false
+
+[[hello.file]]
+path = "storage-environment-BPEm9fc0.js"
+raw_bytes = 1237
+brotli_bytes = 515
+eager = true
+
+[caltrain]
+build = "bun host/web/build.mjs caltrain --production --out target/caltrain-web-fix"
+bun = "1.4.2"
+compression = "Brotli quality 11, generic mode, lgwin 22; files compressed independently"
+measurement_scope = "Servable production files; build metadata and .gen excluded. Eager closure is every observed first-page request, with generation URLs mapped to output paths."
+eager_raw_bytes = 951061
+eager_brotli_bytes = 221315
+eager_script_raw_bytes = 361820
+eager_script_brotli_bytes = 97035
+output_raw_bytes = 1275906
+output_brotli_bytes = 262618
+
+[[caltrain.file]]
+path = "stations/index.html"
+raw_bytes = 78608
+brotli_bytes = 8798
+eager = false
+
+[[caltrain.file]]
+path = "frame-navigation-BO84cLqA.js"
+raw_bytes = 6082
+brotli_bytes = 2212
+eager = true
+
+[[caltrain.file]]
+path = "symbol-roles-BgSmBZpB.js"
+raw_bytes = 16563
+brotli_bytes = 3457
+eager = true
+
+[[caltrain.file]]
+path = "index.html"
+raw_bytes = 62690
+brotli_bytes = 7892
+eager = true
+
+[[caltrain.file]]
+path = "app.bind.plan"
+raw_bytes = 61728
+brotli_bytes = 9909
+eager = true
+
+[[caltrain.file]]
+path = "rust/wasm/app.module.wasm"
+raw_bytes = 348391
+brotli_bytes = 93325
+eager = true
+
+[[caltrain.file]]
+path = "shell.html"
+raw_bytes = 116709
+brotli_bytes = 12905
+eager = false
+
+[[caltrain.file]]
+path = "rust-data-Ch9Vvce2.js"
+raw_bytes = 31153
+brotli_bytes = 10452
+eager = true
+
+[[caltrain.file]]
+path = "canvas-capture-CATEAgNd.js"
+raw_bytes = 1404
+brotli_bytes = 685
+eager = true
+
+[[caltrain.file]]
+path = "canvas2d-oYUxwOFM.js"
+raw_bytes = 21226
+brotli_bytes = 7753
+eager = true
+
+[[caltrain.file]]
+path = "style.css"
+raw_bytes = 115733
+brotli_bytes = 12593
+eager = true
+
+[[caltrain.file]]
+path = "manifest.json"
+raw_bytes = 325
+brotli_bytes = 171
+eager = false
+
+[[caltrain.file]]
+path = "app.version.json"
+raw_bytes = 32
+brotli_bytes = 36
+eager = false
+
+[[caltrain.file]]
+path = "sitemap.xml"
+raw_bytes = 294
+brotli_bytes = 129
+eager = false
+
+[[caltrain.file]]
+path = "fragment-D9kbAD_i.js"
+raw_bytes = 4489
+brotli_bytes = 1783
+eager = true
+
+[[caltrain.file]]
+path = "robots.txt"
+raw_bytes = 75
+brotli_bytes = 77
+eager = false
+
+[[caltrain.file]]
+path = "input-glue-DyKcfyTY.js"
+raw_bytes = 43572
+brotli_bytes = 13670
+eager = true
+
+[[caltrain.file]]
+path = "assets/caltrain.png"
+raw_bytes = 699
+brotli_bytes = 561
+eager = true
+
+[[caltrain.file]]
+path = "app.plan"
+raw_bytes = 61728
+brotli_bytes = 9909
+eager = false
+
+[[caltrain.file]]
+path = "app.js"
+raw_bytes = 236094
+brotli_bytes = 56508
+eager = true
+
+[[caltrain.file]]
+path = "routes.json"
+raw_bytes = 471
+brotli_bytes = 127
+eager = false
+
+[[caltrain.file]]
+path = "deck/deck.mjs"
+raw_bytes = 159
+brotli_bytes = 127
+eager = false
+
+[[caltrain.file]]
+path = "deck/index.html"
+raw_bytes = 1755
+brotli_bytes = 664
+eager = false
+
+[[caltrain.file]]
+path = "deck/deck.json"
+raw_bytes = 28
+brotli_bytes = 32
+eager = false
+
+[[caltrain.file]]
+path = "deck/deck-chunk.mjs"
+raw_bytes = 203
+brotli_bytes = 138
+eager = false
+
+[[caltrain.file]]
+path = "deck/deck.css"
+raw_bytes = 23
+brotli_bytes = 27
+eager = false
+
+[[caltrain.file]]
+path = "web-deck/index.html"
+raw_bytes = 64435
+brotli_bytes = 8163
+eager = false
+
+[[caltrain.file]]
+path = "storage-environment-BPEm9fc0.js"
+raw_bytes = 1237
+brotli_bytes = 515
+eager = true
+
+[hello.exception]
+name = "mounted-clock-zero-origin"
+raw_bytes = 10
+brotli_bytes = 10
+optional_cost = "A per-app switch for this clock validity check adds dispatch and bytes."
+prevalence = "Every app mounting the current JS runtime shares its clock; the zero-script walking skeleton is separate work."
+reason = "A mounted page at performance.now() zero must arm resumed answer timers for their full delay."
+
+[qualification]
+local_rust_passed = 516
+clean_rust_passed = 516
+rust_ignored = 2
+local_bun_passed = 778
+clean_bun_passed = 778
+bun_failed = 0
+bun_skipped = 0
+bun_files = 114
+checkpoint_repetitions_passed = 20
+strict_conformance_passed = false
+strict_conformance_targets = 0
+strict_conformance_clean_wall_seconds = 0.226
+strict_conformance_clean_exit_status = 1
+hello_js_difftest_agreements = 1
+hello_js_difftest_divergences = 0
+
+[public_prose_audit]
+files_read = 845
+text_files = 836
+binary_files = 9
+prose_files_changed = 126
+prose_lines_added = 271
+prose_lines_removed = 346
+changed_javascript_files_with_identical_transpiled_output = 69
+scan_remaining_lines = 54
+scan_unaccounted_lines = 0
+license_bytes_preserved = true
+
+[public_prose_audit.scan]
+private_ref = 9
+home = 3
+feedback = 1
+approval = 3
+product = 5
+issue_bare = 32
+clone = 1
+
+[build_and_browser_regressions]
+check_preserves_output = true
+check_with_out_preserves_output = true
+optional_backend_failure_is_advice = true
+required_client_backend_failure_is_fatal = true
+failed_app_test_reports_name_and_detail = true
+local_checkpoint_repetitions_passed = 20
+clean_checkpoint_repetitions_passed = 20

@@ -1,0 +1,10 @@
+Ops      a target is a testId, else a view's exact text or label
+  tree [<target>|--ax] · logs · layout|perf [<target>] · resize <w>x<h> · close · back
+  state [<name>] [--full]  a state, resource or field, dotted: groceries.0.done; >8 KB: sizes
+  tap <target> [contextmenu|hover|drag <dx> <dy>|down|…] · tap up
+  type <target> <text>|key <Name>   (a select, date or checkbox: its value)
+  clock data|settle|held|+<ms> [real]    replies · transitions · push
+  check [dark|both]  what is wrong · screenshot <png> [over <ms> every <ms>] [window]  window: bars
+  screenshot <png> compare <ref> · prefer <feature> <value> · fail|pass fetch <prefix>`,
+verify: {
+usage: 'bun exact.mjs verify [web|ios|windows|android] [--sim <udid|name>] [--shots <dir>] [--rescroll] [--strict] [--json]'

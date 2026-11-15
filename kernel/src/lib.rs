@@ -1,7 +1,7 @@
 //! Exact kernel.
 //!
 //! A copied-in, borrow-parsed binary command stream with transactional apply,
-//! Taffy layout, and columnar binary exports (LLP 0491):
+//! Taffy layout, and columnar binary exports:
 //!
 //! - **One declaration authority.** `tables/schema.json` generates every node
 //!   type, prop id and kind, style row, enum vocabulary, opcode, and the schema

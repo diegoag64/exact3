@@ -1,0 +1,145 @@
+# Reference copies from exact2; behavior remains their oracle (LLP 1177 §3).
+# Measurements use runner source d0f4db6 and clean integration d51df4b.
+# Each warm sample immediately repeats the same command after a preparation run.
+# Both trees retain caches and use this lane's target directory for Rust output.
+# Wall times use a monotonic clock and include process startup; no p95 is claimed.
+# Gate flags retain scheduling; failures and unavailable checks never qualify.
+
+[[copy]]
+path = "plan"
+from = "exact2 9d95ed765:plan"
+oracle = "Captured plan behavior, codec validation and round-trip tests; differential runner traces."
+format_compatibility = "Exact3 hashes only declarations, excluding keys beginning with _ at every depth: 0x65ad6ab6c2cc747d differs by construction from exact2 0xafe3eb0915491423. Exact3 plans are compiled by exact3; a plan file from exact2 is refused intentionally."
+check = "cargo test -p exact-plan --no-fail-fast"
+gate = true
+warm_wall_seconds = 0.892
+warm_exit_status = 0
+warm_result = "57 passed"
+
+[[copy]]
+path = "route"
+from = "exact2 9d95ed765:route"
+oracle = "Pure router corpus, its runner integration, and differential route traces."
+check = "cargo test -p exact-route --no-fail-fast"
+gate = true
+warm_wall_seconds = 0.145
+warm_exit_status = 0
+warm_result = "24 passed"
+
+[[copy]]
+path = "grants"
+from = "exact2 9d95ed765:grants"
+oracle = "Crate tests and parity with the independent Ibex grant grammar."
+check = "cargo test -p exact-grants --no-fail-fast"
+gate = true
+warm_wall_seconds = 0.124
+warm_exit_status = 0
+warm_result = "40 passed"
+
+[[copy]]
+path = "js/value"
+from = "exact2 9d95ed765:js/value"
+oracle = "Value codec tests against serde_json and full-decode behavior."
+check = "cargo test -p exact-js-value --no-fail-fast"
+gate = true
+warm_wall_seconds = 0.860
+warm_exit_status = 0
+warm_result = "19 passed"
+
+[[copy]]
+path = "canvas"
+from = "exact2 9d95ed765:canvas"
+oracle = "Shared Canvas 2D cases captured from Chrome, Rust/Bun recorder parity and crate tests."
+check = "cargo test -p exact-canvas --no-fail-fast"
+gate = true
+warm_wall_seconds = 0.133
+warm_exit_status = 0
+warm_result = "23 passed"
+
+[[copy.verification]]
+name = "bun"
+check = "bun test canvas/tests/recorder.test.mjs"
+gate = true
+warm_wall_seconds = 0.749
+warm_exit_status = 0
+warm_result = "6 passed; 182 assertions"
+
+[[copy.verification]]
+name = "chrome"
+check = "bun canvas/tests/cases.mjs --chrome"
+gate = false
+warm_wall_seconds = 0.011
+warm_exit_status = 1
+warm_result = "Blocked before cases: tools/browser/launch.mjs is absent"
+
+[[copy]]
+path = "runner"
+from = "exact2 9d95ed765:runner"
+oracle = "VM extraction proof for runner/src/machine.rs; Lean differential tests and the runner test suite."
+check = "cargo test -p exact-runner --no-fail-fast"
+gate = true
+warm_wall_seconds = 4.073
+warm_exit_status = 0
+warm_result = "1230 passed, 1 ignored"
+
+[[copy.verification]]
+name = "vm-extract"
+check = "sh semantics/vm-extract/check.sh"
+gate = false
+qualification_record = "copied/semantics.toml: extraction entry for runner/src/machine.rs (sh semantics/vm-extract/check.sh)"
+warm_wall_seconds = 0.014
+warm_exit_status = 77
+warm_result = "Unavailable: Charon executable not available (exit 77)"
+
+[[copy.verification]]
+name = "difftest"
+check = "cargo run -p contract-difftest -- corpus"
+gate = false
+qualification_record = "copied/semantics.toml: differential corpus entry (cargo run -p contract-difftest -- corpus)"
+warm_wall_seconds = 9.849
+warm_exit_status = 1
+warm_result = "635 cases: 607 agree, 0 diverge, 2 compiler-refused, 26 outside the semantics; exit 1 because two module fixtures require absent @exact/geolocation"
+
+[[copy]]
+path = "vendor/ibex"
+from = "exact2 9d95ed765:vendor/ibex"
+oracle = "Vendored crate tests, URL Standard corpus baseline, native storage and authenticated bundle installation tests."
+check = "cargo test --manifest-path vendor/ibex/crates/ibex2/Cargo.toml --no-fail-fast"
+gate = false
+warm_wall_seconds = 7.339
+warm_exit_status = 101
+warm_result = "393 passed, 1 failed (Keychain interaction unavailable), 6 ignored"
+
+[[copy.verification]]
+name = "hermes"
+check = "cargo test --manifest-path vendor/ibex/crates/hermes-lean-sys/Cargo.toml --no-fail-fast"
+gate = false
+warm_wall_seconds = 0.773
+warm_exit_status = 101
+warm_result = "45 passed, 1 failed: x86_64-apple-ios Rust standard library unavailable"
+
+[[copy.verification]]
+name = "sqlite"
+check = "cargo test --manifest-path vendor/ibex/crates/ibex2-sqlite/Cargo.toml --no-fail-fast"
+gate = true
+warm_wall_seconds = 5.580
+warm_exit_status = 0
+warm_result = "17 passed"
+
+[[copy.verification]]
+name = "installer"
+check = "cargo test --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml --no-fail-fast"
+gate = false
+warm_wall_seconds = 29.143
+warm_exit_status = 0
+warm_result = "24 passed; temporary offline consumer builds run inside the suite"
+
+[[copy]]
+path = "runner/src/runner/modules/processes.json"
+from = "exact2 9d95ed765:packages/child-process/exact.json"
+oracle = "The process operation and origin-admission tests in the runner suite."
+check = "cargo test -p exact-runner --no-fail-fast"
+gate = true
+warm_wall_seconds = 4.073
+warm_exit_status = 0
+warm_result = "1230 passed, 1 ignored"

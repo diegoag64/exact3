@@ -1,0 +1,156 @@
+# Reference copies and their behavioral checks (LLP 1177 §3).
+# Warm wall durations are single observations on the shared host after warming each command.
+# Gate assignment uses the 30-second per-check boundary; aggregate p95 awaits the repository gate.
+# The explicit Forma optimization preserves its bounded-stack checks without a root profile override.
+
+[[copy]]
+path = "contract"
+from = "exact2 9d95ed765:contract"
+oracle = "Captured corpus observations after plan encode/decode, with 245 typed rejection fixtures"
+check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --test behavior"
+gate = true
+warm_wall_seconds = 0.207
+passed = 35
+hourly = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --no-fail-fast"
+hourly_warm_wall_seconds = 35.07
+hourly_passed = 2957
+hourly_ignored = 2
+behavior_tests = 35
+rejection_fixtures = 245
+
+[[copy]]
+path = "contract/syntax"
+from = "exact2 9d95ed765:contract/syntax"
+oracle = "Parser, expansion and syntax tests"
+check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract-syntax"
+gate = true
+warm_wall_seconds = 0.471
+passed = 73
+
+[[copy]]
+path = "contract/types"
+from = "exact2 9d95ed765:contract/types"
+oracle = "Closed-type inference tests"
+check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract-types"
+gate = true
+warm_wall_seconds = 0.31
+passed = 28
+
+[[copy]]
+path = "forma"
+from = "exact2 9d95ed765:forma"
+oracle = "Design checking, folding, import/export round trips and kernel parity tests"
+check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p exact-forma"
+gate = true
+warm_wall_seconds = 11.784
+passed = 268
+
+[[copy]]
+path = "host/svg-file"
+from = "exact2 9d95ed765:host/svg-file"
+oracle = "SVG parsing and kernel scene resolution tests"
+check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p exact-svg-file"
+gate = true
+warm_wall_seconds = 3.386
+passed = 43
+ignored = 1
+
+[[copy]]
+path = "data"
+from = "exact2 9d95ed765:data"
+oracle = "Data seam, persistence, crypto, image and embedded runtime tests"
+check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p exact-data -p exact-data-host"
+gate = true
+warm_wall_seconds = 1.48
+passed = 188
+
+[[copy]]
+path = "apps"
+from = "exact2 9d95ed765:apps/{hello,caltrain}"
+oracle = "Authored Caltrain compile, bake, codec round-trip and runner observations, with app data tests"
+check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p caltrain -p caltrain-data -p hello-data"
+gate = true
+warm_wall_seconds = 0.582
+passed = 17
+plan_checks = ["cargo run --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract -- build apps/hello/app.contract -o target/hello.plan", "cargo run --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract -- build apps/caltrain/app.contract -o target/caltrain.plan"]
+hello_plan_warm_wall_seconds = 1.003
+caltrain_plan_warm_wall_seconds = 1.104
+hello_plan_bytes = 442
+caltrain_plan_bytes = 61728
+qualification = "The independent caltrain-logic module awaits logic/abi; app tests and plans use caltrain-data directly"
+
+[[copy]]
+path = "contract/reference/docs"
+from = "exact2 9d95ed765:docs/{contract-grammar.md,reference.md,recipes,patterns}"
+oracle = "Compiler vocabulary tables and vocabulary CLI tests"
+check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --bin contract --test it vocab"
+gate = true
+warm_wall_seconds = 1.404
+passed = 63
+
+[[copy]]
+path = "contract/reference/docs"
+from = "exact2 9d95ed765:docs/{contract-grammar.md,reference.md,recipes,patterns}"
+oracle = "Guide Contract and Forma examples, assembled guide apps, starter patterns and recipe runner observations"
+check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --test it docs::"
+gate = true
+warm_wall_seconds = 0.28
+passed = 6
+
+[[copy]]
+path = "contract/reference/operations.txt"
+from = "exact2 9d95ed765:scripts/help.mjs"
+oracle = "Vocabulary card operation text and verify usage tests"
+check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --bin contract vocab::card"
+gate = true
+warm_wall_seconds = 0.143
+passed = 7
+
+[[copy]]
+path = "contract/tests/reference"
+from = "exact2 9d95ed765:{apps/markdown/assets/monitor.png,packages/camera/{exact.json,fixture/card.jpg},packages/maps/exact.json,host/apple/tests/ExactKitTests/SnapshotFixtures/{activity-envelope.json,activity-numbers.json}}"
+oracle = "Asset sniffing, module-view admission and snapshot envelope compiler tests"
+check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --no-fail-fast"
+gate = false
+warm_wall_seconds = 35.07
+passed = 2957
+ignored = 2
+
+[[copy]]
+path = "forma/tests/reference"
+from = "exact2 9d95ed765:apps/theme-fixture/app.forma"
+oracle = "Forma edit and DTCG export round trips"
+check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p exact-forma"
+gate = true
+warm_wall_seconds = 11.784
+passed = 268
+
+[[copy]]
+path = "data/tests/reference"
+from = "exact2 9d95ed765:scripts/fixtures/picker/{compress-trials.json,oriented-gps.jpg,photo.heic,photo.png,every-tag.jpg}"
+oracle = "Image search trials, orientation, metadata removal and transform tests"
+check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p exact-data -p exact-data-host"
+gate = true
+warm_wall_seconds = 1.48
+passed = 188
+
+[[copy]]
+path = "contract/analyze"
+from = "exact2 9d95ed765:contract/analyze"
+oracle = "Compiler analysis exercised by the captured corpus observation and rejection target"
+check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --test behavior"
+gate = true
+warm_wall_seconds = 0.207
+passed = 35
+unit_check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract-analyze"
+unit_warm_wall_seconds = 0.123
+unit_passed = 0
+
+[[copy]]
+path = "contract/lower"
+from = "exact2 9d95ed765:contract/lower"
+oracle = "Lowering unit tests"
+check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract-lower"
+gate = true
+warm_wall_seconds = 0.457
+passed = 58

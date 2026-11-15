@@ -749,7 +749,7 @@ fn compute_constants(
     }
 }
 
-// EXACT PATCH (RFC 0491 WS-A allocation axes): a thread-local pool of
+// EXACT PATCH (allocation axes): a thread-local pool of
 // `Vec<FlexItem>` scratch buffers.
 //
 // `compute_preliminary` builds one `Vec<FlexItem>` per flex container per
