@@ -167,4 +167,34 @@ theorem num2_rev {v : alloc.vec.Vec Value} {S : List Value} (hv : v.val = S.reve
              simp [hv2]
            · simp at h)
 
+theorem cmp2_rev {v : alloc.vec.Vec Value} {S : List Value} (hv : v.val = S.reverse)
+    (op : machine.Num) (opcode : Op) (pc : Usize) {r v'}
+    (h : machine.cmp2 valInst v op opcode pc = ok (r, v')) :
+    match S with
+    | b :: a :: s =>
+      (match a, b with
+       | .num x, .num y => r = .Ok () ∧ v'.val = (numOp op x y :: s).reverse
+       | .str x, .str y => r = .Ok () ∧ v'.val = (.bool (strCmp op (.str x) (.str y)) :: s).reverse
+       | _, _ => r = .Err (.TypeMismatch pc opcode))
+    | _ => r = .Err (.StackUnderflow pc) := by
+  obtain ⟨v1, hv1, hp1⟩ := pop_rev hv pc
+  simp only [machine.cmp2, hp1, bind_ok, uncurry_apply_pair] at h
+  rcases S with _ | ⟨b, S⟩
+  · simp at h; exact h.1.symm
+  · obtain ⟨v2, hv2, hp2⟩ := pop_rev (S := S) (by simpa using hv1) pc
+    simp only [List.head?_cons, branch_ok, bind_ok, uncurry_apply_pair, hp2] at h
+    rcases S with _ | ⟨a, s⟩
+    · simp at h; exact h.1.symm
+    · simp only [List.head?_cons, branch_ok, bind_ok, uncurry_apply_pair, kindOf_bind] at h
+      simp only [List.tail_cons] at hv2
+      cases a <;> cases b <;> simp [KindOf, push_eq] at h <;>
+        first
+        | exact h.1.symm
+        | (obtain ⟨_, h⟩ := h; exact h.1.symm)
+        | (split at h
+           · simp at h
+             obtain ⟨rfl, rfl⟩ := h
+             simp [hv2]
+           · simp at h)
+
 end VmExtract

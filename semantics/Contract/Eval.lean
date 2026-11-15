@@ -103,41 +103,10 @@ def inLocale (tables : Format.Tables) (loc : String)
   | .some s => .ok (.str s)
   | .none => .error (.unsupported s!"a format in `{loc}`, which no table's format data names")
 
-/-- A format entry on evaluated arguments, a localized entry's format
-locale last (LLP 1054.000.003 D6): `""` is `en-US`, another a table's data.
-A style the compiler would have refused is refused as unsupported. -/
-def formatting (tables : Format.Tables) (f : String) (args : List Value) : Result Value :=
+/-- Keep the localized and fixed-digit fallback separate: generating a splitter
+for all 34 overlapping format arms exceeds Lean 4.31.0's default heartbeat budget. -/
+private def formattingOther (tables : Format.Tables) (f : String) (args : List Value) : Result Value :=
   match f, args with
-  | "formatTime", [.num e, .num o, .str "short", .str ""] => .ok (.str (Format.formatTime e o))
-  | "formatTime", [.num e, .num o, .str "2-digit", .str ""] => .ok (.str (Format.formatTime e o true))
-  | "formatDate", [.num e, .num o, .str "month-day", .str ""] => .ok (.str (Format.formatMonthDay e o))
-  | "formatDate", [.str k, .num o, .str "month-day", .str ""] =>
-    .ok (.str ((Format.dayKeyWall k o).elim "" (Format.formatMonthDay · 0)))
-  | "formatDate", [.num e, .num o, .str "medium", .str ""] => .ok (.str (Format.formatDate e o false))
-  | "formatDate", [.num e, .num o, .str "month-year", .str ""] => .ok (.str (Format.formatDate e o true))
-  | "formatDate", [.num e, .num o, .str "iso", .str ""] => .ok (.str (Format.formatIsoDate e o))
-  | "formatDate", [.str k, .num o, .str "medium", .str ""] =>
-    .ok (.str ((Format.dayKeyWall k o).elim "" (Format.formatDate · 0 false)))
-  | "formatDate", [.str k, .num o, .str "month-year", .str ""] =>
-    .ok (.str ((Format.dayKeyWall k o).elim "" (Format.formatDate · 0 true)))
-  | "formatDate", [.str k, .num o, .str "iso", .str ""] =>
-    .ok (.str ((Format.dayKeyWall k o).elim "" (Format.formatIsoDate · 0)))
-  -- LLP 1116.020 D8: a day's label, relative to the `now` the app passes.
-  | "formatDay", [.num t, .num n, .num o, .str "day", .str ""] => .ok (.str (Format.formatDay t n o "day"))
-  | "formatDay", [.num t, .num n, .num o, .str "day-time", .str ""] => .ok (.str (Format.formatDay t n o "day-time"))
-  | "formatDay", [.num t, .num n, .num o, .str "list", .str ""] => .ok (.str (Format.formatDay t n o "list"))
-  | "formatDay", [.num t, .num n, .num o, .str "section", .str ""] => .ok (.str (Format.formatDay t n o "section"))
-  | "formatNumber", [.num n, .str "compact", _, .str ""] => .ok (.str (Format.compact n))
-  -- LLP 1116 D8: `decimal`, `percent`, and `currency` with its code; a
-  -- `decimal` with a digit count the compiler admitted.
-  | "formatNumber", [.num n, .str "decimal", .num d, .str ""] =>
-    match (Format.digitsOf d 100).bind (Format.styled n "decimal" "" ·) with
-    | .some s => .ok (.str s)
-    | .none => .error (.unsupported "`formatNumber` of digits it does not take")
-  | "formatNumber", [.num n, .str style, .str code, .str ""] =>
-    match Format.styled n style code with
-    | .some s => .ok (.str s)
-    | .none => .error (.unsupported "`formatNumber` of a style or code it does not take")
   -- LLP 1054.000.003 D6: in a table's locale.
   | "formatTime", [.num e, .num o, .str "short", .str loc] =>
     inLocale tables loc fun r c => .some ((Format.wallMs e o).elim "" (Format.timeIn r · c))
@@ -182,6 +151,43 @@ def formatting (tables : Format.Tables) (f : String) (args : List Value) : Resul
     | .none => .error (.unsupported "`formatDecimal` of digits it does not take")
   | f, _ => .error (.unsupported s!"roster entry `{f}` of arguments it does not take")
 
+/-- A format entry on evaluated arguments, a localized entry's format
+locale last (LLP 1054.000.003 D6): `""` is `en-US`, another a table's data.
+A style the compiler would have refused is refused as unsupported. -/
+def formatting (tables : Format.Tables) (f : String) (args : List Value) : Result Value :=
+  match f, args with
+  | "formatTime", [.num e, .num o, .str "short", .str ""] => .ok (.str (Format.formatTime e o))
+  | "formatTime", [.num e, .num o, .str "2-digit", .str ""] => .ok (.str (Format.formatTime e o true))
+  | "formatDate", [.num e, .num o, .str "month-day", .str ""] => .ok (.str (Format.formatMonthDay e o))
+  | "formatDate", [.str k, .num o, .str "month-day", .str ""] =>
+    .ok (.str ((Format.dayKeyWall k o).elim "" (Format.formatMonthDay · 0)))
+  | "formatDate", [.num e, .num o, .str "medium", .str ""] => .ok (.str (Format.formatDate e o false))
+  | "formatDate", [.num e, .num o, .str "month-year", .str ""] => .ok (.str (Format.formatDate e o true))
+  | "formatDate", [.num e, .num o, .str "iso", .str ""] => .ok (.str (Format.formatIsoDate e o))
+  | "formatDate", [.str k, .num o, .str "medium", .str ""] =>
+    .ok (.str ((Format.dayKeyWall k o).elim "" (Format.formatDate · 0 false)))
+  | "formatDate", [.str k, .num o, .str "month-year", .str ""] =>
+    .ok (.str ((Format.dayKeyWall k o).elim "" (Format.formatDate · 0 true)))
+  | "formatDate", [.str k, .num o, .str "iso", .str ""] =>
+    .ok (.str ((Format.dayKeyWall k o).elim "" (Format.formatIsoDate · 0)))
+  -- LLP 1116.020 D8: a day's label, relative to the `now` the app passes.
+  | "formatDay", [.num t, .num n, .num o, .str "day", .str ""] => .ok (.str (Format.formatDay t n o "day"))
+  | "formatDay", [.num t, .num n, .num o, .str "day-time", .str ""] => .ok (.str (Format.formatDay t n o "day-time"))
+  | "formatDay", [.num t, .num n, .num o, .str "list", .str ""] => .ok (.str (Format.formatDay t n o "list"))
+  | "formatDay", [.num t, .num n, .num o, .str "section", .str ""] => .ok (.str (Format.formatDay t n o "section"))
+  | "formatNumber", [.num n, .str "compact", _, .str ""] => .ok (.str (Format.compact n))
+  -- LLP 1116 D8: `decimal`, `percent`, and `currency` with its code; a
+  -- `decimal` with a digit count the compiler admitted.
+  | "formatNumber", [.num n, .str "decimal", .num d, .str ""] =>
+    match (Format.digitsOf d 100).bind (Format.styled n "decimal" "" ·) with
+    | .some s => .ok (.str s)
+    | .none => .error (.unsupported "`formatNumber` of digits it does not take")
+  | "formatNumber", [.num n, .str style, .str code, .str ""] =>
+    match Format.styled n style code with
+    | .some s => .ok (.str s)
+    | .none => .error (.unsupported "`formatNumber` of a style or code it does not take")
+  | f, args => formattingOther tables f args
+
 /-- The name/value pairs of a `t` call: one list (the VM's) or the
 arguments themselves (the embedding's); a value that is not a string
 fills nothing. -/
@@ -208,10 +214,22 @@ theorem inLocale_str {tables loc k v} (h : inLocale tables loc k = .ok v) : ∃ 
 theorem inLocale_err {tables loc k e} (h : inLocale tables loc k = .error e) : ∃ w, e = .unsupported w := by
   unfold inLocale at h; split at h <;> simp at h; exact ⟨_, h.symm⟩
 
+private theorem formattingOther_str {tables f args v}
+    (h : formattingOther tables f args = .ok v) : ∃ s, v = .str s := by
+  unfold formattingOther at h
+  split at h <;> (try split at h) <;> (try simp at h) <;>
+    first | exact ⟨_, h.symm⟩ | exact inLocale_str h
+
+private theorem formattingOther_err {tables f args e}
+    (h : formattingOther tables f args = .error e) : ∃ w, e = .unsupported w := by
+  unfold formattingOther at h
+  split at h <;> (try split at h) <;> (try simp at h) <;>
+    first | exact ⟨_, h.symm⟩ | exact inLocale_err h
+
 theorem formatting_str {tables f args v} (h : formatting tables f args = .ok v) : ∃ s, v = .str s := by
   unfold formatting at h
   split at h <;> (try split at h) <;> (try simp at h) <;>
-    first | exact ⟨_, h.symm⟩ | exact inLocale_str h
+    first | exact ⟨_, h.symm⟩ | exact formattingOther_str h
 
 theorem text_str {tables args v} (h : text tables args = .ok v) : ∃ s, v = .str s := by
   unfold text at h; split at h
@@ -222,7 +240,7 @@ theorem formatting_err {tables f args e} (h : formatting tables f args = .error 
     ∃ w, e = .unsupported w := by
   unfold formatting at h
   split at h <;> (try split at h) <;> (try simp at h) <;>
-    first | exact ⟨_, h.symm⟩ | exact inLocale_err h
+    first | exact ⟨_, h.symm⟩ | exact formattingOther_err h
 
 theorem text_err {tables args e} (h : text tables args = .error e) :
     (∃ w, e = .refused w) ∨ ∃ w, e = .unsupported w := by

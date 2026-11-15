@@ -60,6 +60,8 @@ of range, an arithmetic overflow, a vector past `usize::MAX`) is not proved.
      `difftest arith` checks against the hardware's `f64`;
    - `kind` is the constructor view, `str_eq` string equality (the runner's
      shared-allocation shortcut answers the same), `concat` string append;
+   - `str_cmp` uses UTF-16 order (`Contract.Str.lt`), with the number-or-string
+     `cmp2` helper refining all four comparison opcodes;
    - the loads read what `difftest lowering` maps the runner's `Env` to
      (`Contract.Vm.Env`); `call` is `Contract.stdlib` (the corpus and random
      sweeps); `fetch` decodes as `Contract.Vm.decode` does, a jump's byte
@@ -98,3 +100,20 @@ Generated `Types.lean` and `Funs.lean` are outputs, not inputs or files to
 edit. The check reads the runner's machine directly through `#[path]`.
 The complete input set and measured scheduling classification are in
 `copied/semantics.toml`.
+
+`Contract.Eval.formatting` keeps its empty-locale arms ahead of a separate
+localized and fixed-digit fallback, with a result-shape lemma for each fallback
+outcome. One matcher over all 34 arms makes Lean 4.31.0 generate overlapping
+string and list-pattern splitters beyond the default 200,000-heartbeat budget
+under both Lean 4.31.0 and 4.34.1.
+The separate matchers check at that default under both Lean versions; no
+theorem statement or formatting arm changes. The semantics' ordinary build
+also has a larger command budget for lazy equation generation, so its successful
+build alone does not establish compatibility with the extraction's defaults.
+
+`sh semantics/vm-extract/test-proofs.sh` first requires a successful extraction
+check, then seeds a numeric result in `formatTime` and a `pending` error in the
+fallback, separately. Each must fail through `check.sh` at `Contract.Eval`.
+It also reverses string less-than in the value adapter, which must fail at
+`VmExtract.ExecArith`. The test restores both sources on exit; run it without
+another build in progress.

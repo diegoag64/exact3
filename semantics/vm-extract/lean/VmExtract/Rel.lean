@@ -83,6 +83,7 @@ def Out (code : Contract.Vm.Code) (env : Contract.Vm.Env)
 @[simp] theorem valInst_unit : valInst.unit = ok .unit := rfl
 @[simp] theorem valInst_none : valInst.none = ok .none := rfl
 @[simp] theorem valInst_num (op x y) : valInst.num op x y = ok (numOp op x y) := rfl
+@[simp] theorem valInst_str_cmp (op a b) : valInst.str_cmp op a b = ok (strCmp op a b) := rfl
 @[simp] theorem valInst_negate (x : F64) : valInst.negate x = ok (.num (-x)) := rfl
 @[simp] theorem valInst_index (n : Usize) : valInst.index n = ok (.num (Contract.F64.ofNat n.val)) := rfl
 @[simp] theorem valInst_concat (a b : Value) : valInst.concat a b = ok (concatOf a b) := rfl

@@ -41,6 +41,16 @@ def strEq : Value → Value → Bool
   | .str s, .str t => s == t
   | _, _ => false
 
+/-- String comparison by UTF-16 units, as the model's comparison opcodes. -/
+def strCmp (op : machine.Num) (a b : Value) : Bool :=
+  let x := match a with | .str s => s | _ => ""
+  let y := match b with | .str s => s | _ => ""
+  match op with
+  | .Lt => Contract.Str.lt x y
+  | .Le => !(Contract.Str.lt y x)
+  | .Gt => Contract.Str.lt y x
+  | _ => !(Contract.Str.lt x y)
+
 def concatOf : Value → Value → Option Value
   | .str s, .str t => some (.str (s ++ t))
   | _, _ => none
@@ -58,6 +68,7 @@ def valInst : machine.Val Value where
   negate := fun x => ok (.num (-x))
   num_eq := fun x y => ok (x == y)
   str_eq := fun a b => ok (strEq a b)
+  str_cmp := fun op a b => ok (strCmp op a b)
   concat := fun a b => ok (concatOf a b)
 
 end VmExtract
