@@ -1,36 +1,136 @@
 use super::*;
 
 #[test]
-fn schema_owns_tiering_and_debug_fields() {
-    assert_eq!(Kind::Layout.tier(), Tier::Nothing);
-    assert_eq!(Kind::Paint.tier(), Tier::Layer);
-    assert_eq!(Kind::Text.tier(), Tier::View);
-    let node = Node {
-        node: 7,
-        ..Node::default()
-    };
-    assert_eq!(serde_json::to_value(node).unwrap()["node"], 7);
-    assert!(C_HEADER.contains("uint64_t session;"));
-    assert!(SWIFT.contains("raw.pointee.session"));
+fn schema_owns_tiering_roles_and_debug_fields() {
+    assert_eq!(Kind::Box.tier(Host::Uikit, 0), Tier::Nothing);
+    assert_eq!(Kind::Box.tier(Host::Uikit, flag::FOCUSABLE), Tier::View);
+    assert_eq!(Kind::Text.tier(Host::Uikit, 0), Tier::View);
+    assert_eq!(Kind::Text.tier(Host::Painted, 0), Tier::Layer);
+    assert_eq!(Kind::Pressable.tier(Host::Painted, Kind::Pressable.flags()), Tier::Nothing);
+    assert_eq!(Kind::Pressable.role(), Role::Button);
+    assert!(Role::Button.from_content() && !Role::Textbox.from_content());
+    assert_ne!(Kind::Field.flags() & flag::EDITABLE, 0);
+    assert_eq!(Role::named("textbox"), Some(Role::Textbox));
+    assert_eq!(Role::of(Role::List as u32), Some(Role::List));
+    assert_eq!(Presentation::from_kernel("modal"), Some(Presentation::Sheet));
+    assert_eq!(Presentation::from_kernel(""), Some(Presentation::Push));
+    assert_eq!(Presentation::from_kernel("fullscreen"), None);
+    assert_eq!(kind_of(exact_kernel::NodeType::Control, Some("button")), Some(Kind::Button));
+    assert_eq!(kind_of(exact_kernel::NodeType::Control, Some("switch")), None);
+    assert_eq!(serde_json::to_value(Node { node: 7, ..Node::default() }).unwrap()["node"], 7);
+    assert!(C_HEADER.contains("uint64_t session;") && C_HEADER.contains("uint32_t text_offset;"));
+    assert!(SWIFT.contains("var texts: UnsafeBufferPointer<ExactSceneText>"));
+    assert!(SWIFT.contains("case .button: return .button"));
+    assert!(SWIFT.contains("case .box: t = .nothing"));
+}
+
+#[test]
+fn a_revision_reads_back_from_its_serialized_form() {
+    let mut sides = Sides::default();
+    let text = Text { node: 3, ..Text::default() };
+    sides.texts.insert(3, (text, "Hello".into()));
+    let item = Item { node: Node { node: 3, generation: 1, ..Node::default() }, children: vec![] };
+    let header = Header { schema: SCHEMA, session: 2, revision: 1, whole: 1, ..Header::default() };
+    let revision = encode(header, &[3], &[&item], &sides, vec![]).unwrap();
+    assert_eq!(revision.header.tables, 1 << Table::Node as u32 | 1 << Table::Text as u32);
+    let back: Revision = serde_json::from_value(serde_json::to_value(&revision).unwrap()).unwrap();
+    assert_eq!(back, revision);
+    assert_eq!(Tables::of(&back).unwrap().sides.texts[&3].1, "Hello");
 }
 
 #[test]
 fn snapshots_refuse_wrong_order_session_and_generation() {
-    let revision = Revision {
-        header: Header {
-            schema: SCHEMA,
-            session: 4,
-            generation: 2,
-            sequence: 8,
-            base: 7,
-            ..Header::default()
-        },
-        nodes: vec![],
-        utf8: vec![],
+    let header = Header {
+        schema: SCHEMA,
+        session: 4,
+        generation: 2,
+        revision: 9,
+        base: 7,
+        ..Header::default()
     };
-    assert!(revision.follows(4, 2, 7));
-    assert!(!revision.follows(5, 2, 7));
-    assert!(!revision.follows(4, 1, 7));
-    assert!(!revision.follows(4, 2, 6));
-    assert!(!revision.follows(4, 2, u64::MAX));
+    let follows = |r: &Revision, (session, generation, revision)| {
+        let header = Header { session, generation, revision, ..header };
+        Snapshot { header, ..Snapshot::default() }.apply(r).is_ok()
+    };
+    let change = Revision { header, ..Revision::default() };
+    assert!(follows(&change, (4, 2, 7)), "a change need not be its base plus one");
+    assert!(!follows(&change, (5, 2, 7)));
+    assert!(!follows(&change, (4, 1, 7)));
+    assert!(!follows(&change, (4, 2, 6)));
+    assert!(!follows(&change, (4, 2, 8)));
+    let whole = Revision { header: Header { whole: 1, ..header }, ..Revision::default() };
+    assert!(follows(&whole, (4, 2, 3)) && !follows(&whole, (4, 2, 9)));
+}
+
+/// Root 1 over node 2, which shows `text`.
+fn text(text: &str) -> Tables {
+    let item = |node, children: Vec<u32>| Item {
+        node: Node { node, generation: 1, ..Node::default() },
+        children,
+    };
+    let mut tables = Tables {
+        roots: vec![1],
+        items: vec![item(1, vec![2]), item(2, vec![])],
+        ..Tables::default()
+    };
+    tables.sides.texts.insert(2, (Text { node: 2, ..Text::default() }, text.into()));
+    tables
+}
+
+fn ack(revision: u64) -> Acknowledgement {
+    Acknowledgement { session: 1, generation: 1, revision }
+}
+
+/// Hold 1, take 2 and apply it, change twice, acknowledge 2: one change follows, against 2.
+/// Seeded, the producer forgets what is in flight, and so publishes while it is.
+fn in_flight(seeded: bool) -> Refusal {
+    let (mut producer, mut consumer) = (Producer::new(1, 1)?, Snapshot::default());
+    consumer.apply(&producer.next(text("a"))?.ok_or("whole")?)?;
+    producer.acknowledge(&ack(1))?;
+    consumer.apply(&producer.next(text("b"))?.ok_or("a change")?)?;
+    for t in ["c", "d"] {
+        if seeded {
+            producer.out = None;
+        }
+        if let Some(r) = producer.next(text(t))? {
+            consumer.apply(&r)?;
+        }
+    }
+    producer.acknowledge(&ack(2))?;
+    let change = producer.take().ok_or("the change made on the acknowledgement")?;
+    assert_eq!((change.header.revision, change.header.base, producer.take()), (3, 2, None));
+    consumer.apply(&change)?;
+    match consumer.tables() == text("d") {
+        true => Ok(()),
+        false => Err("revision 3 applied is not the fresh walk".into()),
+    }
+}
+
+#[test]
+fn one_revision_is_in_flight_and_what_changes_meanwhile_coalesces() {
+    assert_eq!(in_flight(false), Ok(()));
+}
+
+#[test]
+fn seeded_a_producer_that_publishes_while_one_is_in_flight() {
+    let refusal = in_flight(true).unwrap_err();
+    assert!(refusal.contains("revision 3 on base 1 does not follow the held 2"), "{refusal}");
+}
+
+#[test]
+fn an_acknowledgement_of_a_replaced_revision_is_refused_by_name() {
+    let mut producer = Producer::new(1, 1).unwrap();
+    producer.next(text("a")).unwrap();
+    producer.acknowledge(&ack(1)).unwrap();
+    producer.offer(text("b")).unwrap();
+    producer.offer(text("c")).unwrap();
+    let refusal = producer.acknowledge(&ack(2)).unwrap_err();
+    assert!(refusal.contains("revision 2 was replaced before it was taken"), "{refusal}");
+    let refusal = producer.acknowledge(&ack(3)).unwrap_err();
+    assert!(refusal.contains("revision 3 was published but not taken"), "{refusal}");
+    let taken = producer.take().unwrap();
+    assert_eq!((taken.header.revision, taken.header.base), (3, 1));
+    producer.acknowledge(&ack(3)).unwrap();
+    producer.offer(text("a")).unwrap();
+    assert!(producer.acknowledge(&ack(2)).unwrap_err().contains("not published since"));
 }

@@ -7,11 +7,12 @@ mod token_tests;
 
 use contract_syntax::Span;
 use exact_engine_api::*;
-use exact_kernel::Kernel;
+use exact_kernel::{Kernel, Offer};
 use exact_location::Reason;
 use exact_plan::{Plan, Value};
 use exact_runner::runner::{router::launch_matches, ControlValue, Event as Raw, RunnerError};
 use exact_runner::{agent, DataError, DataSource, FailureKind, Outcome, Response, Runner};
+use exact_scene::{Acknowledgement, Facts, Producer, Tables};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -37,6 +38,7 @@ pub struct Interim {
     map: contract::SourceMap,
     runner: Option<Runner<Declared>>,
     at: Ledger,
+    scene: Producer,
 }
 
 /// What the interim keeps beside the runner.
@@ -51,7 +53,8 @@ struct Ledger {
     turns: Vec<Turn>,
     url: String,
     top: u64,
-    taken: u64,
+    /// The router's retained visits, each with its canonical URL.
+    visits: Vec<(u64, String)>,
     /// The kernel epoch at the last take; it moves only on a commit that changed something.
     shown: u64,
 }
@@ -63,6 +66,7 @@ impl Interim {
         let (plan, map) = contract::compile_path_mapped(app).map_err(|e| e.to_string())?;
         let dir = app.parent().ok_or("name the app's app.contract")?;
         let (app, runner, at) = (dir.to_path_buf(), None, Ledger::default());
+        let scene = Producer::new(session, 1)?;
         Ok(Self {
             app,
             session,
@@ -70,7 +74,19 @@ impl Interim {
             map,
             runner,
             at,
+            scene,
         })
+    }
+
+    /// The fresh walk of what the last take published, for the scene's acceptance check.
+    pub fn walk(&self) -> Result<Option<Tables>, String> {
+        let facts = Facts {
+            visits: &self.at.visits,
+            ..Facts::default()
+        };
+        (self.runner.as_ref())
+            .map(|r| exact_scene::walk(r.kernel(), &facts))
+            .transpose()
     }
 
     /// The posted input not yet run, oldest first.
@@ -96,6 +112,7 @@ impl Interim {
         if let Some(runner) = self.runner.as_mut() {
             if let Some(change) = runner.take_router_change() {
                 (at.url, at.top) = (change.location(), change.top);
+                at.visits = change.visits;
             }
             for out in runner.take_requests() {
                 let (ticket, session) = (out.ticket, self.session);
@@ -350,15 +367,28 @@ impl Engine for Interim {
     }
 
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
-        let runner = self.runner.as_ref();
+        let runner = self.runner.as_mut();
         let Some(runner) = runner.filter(|r| r.kernel().epoch() != self.at.shown) else {
             return Ok(None);
         };
-        // A take reports what was published once, refused or not.
+        // Laid out at a phone's viewport, as a host lays out before it applies.
+        for root in runner.roots() {
+            let offer = Offer::definite(390., 844.);
+            (runner.kernel_mut().compute_layout(root, offer)).map_err(|e| e.to_string())?;
+        }
+        // A take reports what was published once, refused or not, and acknowledges it.
         self.at.shown = runner.kernel().epoch();
-        let revision = Revision::after(runner.kernel(), self.session, self.at.taken)?;
-        self.at.taken = revision.header.sequence;
-        Ok(Some(revision))
+        let facts = Facts {
+            visits: &self.at.visits,
+            ..Facts::default()
+        };
+        let revision = self.scene.publish(runner.kernel(), &facts)?;
+        let taken = revision.as_ref().map(|r| r.header.revision);
+        taken.map_or(Ok(()), |r| {
+            self.scene
+                .acknowledge(&Acknowledgement::new(self.session, r, 1))
+        })?;
+        Ok(revision)
     }
 
     fn open(&mut self, url: &str) -> Result<String, Refusal> {

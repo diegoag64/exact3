@@ -854,7 +854,13 @@ dependencies = [
 name = "exact-scene"
 version = "0.1.0"
 dependencies = [
+ "contract",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-engine-slice",
  "exact-kernel",
+ "exact-plan",
+ "exact-runner",
  "serde",
  "serde_json",
 ]

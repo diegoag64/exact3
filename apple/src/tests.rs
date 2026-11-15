@@ -17,12 +17,18 @@ fn hello_at(id: u64, width: f32, height: f32, font: f32) -> Session {
     .unwrap()
 }
 
-fn frames(revision: &Revision) -> Vec<[f32; 5]> {
+fn frames(revision: &Revision) -> Vec<[f32; 4]> {
     revision
         .nodes
         .iter()
-        .map(|n| [n.x, n.y, n.width, n.height, n.font_size])
+        .map(|n| [n.x, n.y, n.width, n.height])
         .collect()
+}
+
+/// Whether a consumer holding `held` applies `next`.
+fn follows(held: &Revision, next: &Revision) -> bool {
+    let mut consumer = exact_scene::Snapshot::default();
+    consumer.apply(held).is_ok() && consumer.apply(next).is_ok()
 }
 
 #[test]
@@ -31,13 +37,13 @@ fn a_resized_session_publishes_the_kernels_layout_at_the_new_viewport() {
     let first = session.take().unwrap();
     session.resize(60., 500., 17.).unwrap();
     let second = session.take().unwrap();
-    assert!(second.follows(5, 1, first.header.sequence));
+    assert!(follows(&first, &second));
     let booted = hello_at(6, 60., 500., 17.).take().unwrap();
     assert_eq!(frames(&second), frames(&booted));
     assert_ne!(frames(&second), frames(&first));
     session.resize(60., 500., 23.).unwrap();
     let third = session.take().unwrap();
-    assert!(third.follows(5, 1, second.header.sequence));
+    assert!(follows(&second, &third));
     let booted = hello_at(7, 60., 500., 23.).take().unwrap();
     assert_eq!(frames(&third), frames(&booted));
     assert_ne!(frames(&third), frames(&second));
@@ -50,7 +56,7 @@ fn an_untaken_revision_is_replaced_and_still_follows_the_last_taken() {
     session.resize(200., 500., 17.).unwrap();
     session.resize(300., 500., 17.).unwrap();
     let latest = session.take().unwrap();
-    assert!(latest.follows(8, 1, first.header.sequence));
+    assert!(follows(&first, &latest));
     assert_eq!(
         frames(&latest),
         frames(&hello_at(9, 300., 500., 17.).take().unwrap())
@@ -75,7 +81,7 @@ fn an_invalid_resize_is_refused_and_publishes_nothing() {
             .contains("positive finite"));
         assert!(exact_session_resize(raw, 300., 500., 17.));
         let revision = exact_session_take(raw);
-        assert_eq!((*exact_revision_header(revision)).sequence, 2);
+        assert_eq!((*exact_revision_header(revision)).revision, 2);
         exact_revision_release(revision);
         exact_session_free(raw);
     }
@@ -137,10 +143,22 @@ fn c_revision_outlives_its_session_until_release() {
         exact_session_free(raw);
         let header = &*exact_revision_header(revision);
         assert_eq!(header.session, 4);
-        assert_eq!(header.node_count, 1);
-        let bytes =
-            slice::from_raw_parts(exact_revision_utf8(revision), header.utf8_count as usize);
-        assert_eq!(bytes, b"Hello world");
+        let mut count = 0;
+        assert!(!exact_revision_rows(revision, Array::Nodes as u32, &mut count).is_null());
+        assert_eq!(count, 1);
+        let text = &*exact_revision_rows(revision, Array::Texts as u32, &mut count)
+            .cast::<exact_scene::Text>();
+        assert_eq!(count, 1);
+        let utf8 = exact_revision_rows(revision, Array::Utf8 as u32, &mut count).cast::<u8>();
+        let utf8 = utf8.add(text.text_offset as usize);
+        assert_eq!(
+            slice::from_raw_parts(utf8, text.text_count as usize),
+            b"Hello world"
+        );
+        assert!(
+            exact_revision_rows(revision, Array::Fonts as u32, &mut count).is_null() || count == 0
+        );
+        assert!(exact_revision_rows(revision, 99, &mut count).is_null() && count == 0);
         exact_revision_release(revision);
     }
 }

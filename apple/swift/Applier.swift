@@ -1,16 +1,11 @@
 import UIKit
 
-final class Snapshot {
+final class Snapshot: SceneRevision {
     let raw: UnsafeMutableRawPointer
-    var header: SceneHeader { SceneHeader(raw: exact_revision_header(raw)) }
-    var count: Int { Int(header.node_count) }
+    var header: ExactSceneHeader { exact_revision_header(raw).pointee }
     init(_ raw: UnsafeMutableRawPointer) { self.raw = raw }
     deinit { exact_revision_release(raw) }
-    func node(_ index: Int) -> SceneNode {
-        precondition(index >= 0 && index < count)
-        return SceneNode(raw: exact_revision_nodes(raw).advanced(by: index))
-    }
-    func text(_ node: SceneNode) -> String { node.text(in: exact_revision_utf8(raw)) }
+    func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer? { exact_revision_rows(raw, array.rawValue, &count) }
 }
 
 private func measureText(_ bytes: UnsafePointer<UInt8>?, _ count: Int, _ size: Float,
@@ -85,14 +80,15 @@ final class SessionView: UIView {
 
     private func apply(_ next: Snapshot) throws {
         let h = next.header
-        let base = snapshot?.header.sequence ?? 0
+        let base = snapshot?.header.revision ?? 0
         guard h.schema == sceneSchema, h.session == identity, h.generation == 1,
-              h.base == base, h.sequence == base + 1 else {
+              h.whole == 1, h.revision > base else {
             throw NSError(domain: "revision identity or order refused; restart this session", code: 1)
         }
-        for i in 0..<next.count {
-            let node = next.node(i)
-            switch node.sceneTier {
+        // Hello's rows are few, so a node's text and font are found by scanning their tables.
+        let (texts, fonts) = (next.texts, next.fonts)
+        for node in next.nodes {
+            switch node.tier {
             case .nothing: break
             case .layer:
                 let item = layers[node.node] ?? CALayer()
@@ -101,11 +97,14 @@ final class SessionView: UIView {
                 layers[node.node] = item
             case .view:
                 let label = (views[node.node] as? UILabel) ?? UILabel()
-                // The session follows Dynamic Type through resize, so the label does not rescale itself.
-                label.font = UIFont.preferredFont(forTextStyle: .body).withSize(CGFloat(node.font_size))
+                // The session follows Dynamic Type through resize, so the label does not rescale itself;
+                // a size no author wrote is the body size the session was given.
+                let size = fonts.first { $0.node == node.node }?.size ?? font
+                label.font = UIFont.preferredFont(forTextStyle: .body).withSize(CGFloat(size))
                 label.textColor = .label
                 label.numberOfLines = 0
-                label.text = next.text(node)
+                let text = texts.first { $0.node == node.node }
+                label.text = text.map { sceneString(next.utf8, $0.text_offset, $0.text_count) } ?? ""
                 label.frame = node.frame
                 addSubview(label)
                 views[node.node] = label

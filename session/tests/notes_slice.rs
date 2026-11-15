@@ -27,7 +27,7 @@ fn notes_slice() {
     assert_eq!(outcomes(&report), outcomes(&direct));
     assert_eq!(client.refusals(), []);
     let holding = report.0.iter().filter(|o| o.failed.is_empty()).count();
-    assert_eq!((holding, report.0.len() - holding), (28, 2));
+    assert_eq!((holding, report.0.len() - holding), (29, 1));
 }
 
 /// The carrier delivers a post after the request behind it: the session refuses the

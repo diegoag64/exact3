@@ -1,0 +1,147 @@
+//! The fresh walk: the settled kernel as the scene's tables. It records facts (kind, flags,
+//! frame, child list, and the side rows a node has) and nothing a consumer derives from
+//! them (tier, name, hit region, inertness).
+use crate::*;
+use exact_kernel::generated::StyleId;
+use exact_kernel::{Kernel, NodeRef, PropId};
+
+/// What the engine knows beside the kernel.
+#[derive(Default)]
+pub struct Facts<'a> {
+    /// The router's retained visits in stack order, each with its canonical URL.
+    pub visits: &'a [(u64, String)],
+    /// Development builds: the plan site a node came from.
+    pub site: Option<&'a dyn Fn(u32) -> Option<u32>>,
+}
+
+/// Where a walk puts what it finds.
+pub(crate) trait Sink {
+    /// The side tables this sink takes, one bit each. The walk's code for any other is not
+    /// reached for it, and a node with a fact for one is refused.
+    const TABLES: u32;
+    fn roots(&mut self, roots: Vec<u32>) -> Refusal;
+    fn item(&mut self, item: Item) -> Refusal;
+    fn row<R: Side>(&mut self, row: R, text: String) -> Refusal;
+}
+
+fn takes<S: Sink, R: Side>() -> bool {
+    S::TABLES & 1 << R::TABLE as u32 != 0
+}
+
+fn row<S: Sink, R: Side>(sink: &mut S, row: R, text: impl FnOnce() -> String) -> Refusal {
+    if !takes::<S, R>() {
+        let (key, table) = (row.key(), R::TABLE);
+        return Err(format!("{key} has a {table:?} row, which these tables leave out; publish it through a producer"));
+    }
+    sink.row(row, text())
+}
+
+/// Whether the node or an ancestor writes a font size. One no author wrote is the platform's
+/// to choose, so it is absent from the record.
+fn authored_size(kernel: &Kernel, node: u32) -> bool {
+    let mut at = kernel.node(node);
+    while let Some(n) = at.filter(|n| !n.style.mask.has(StyleId::FontSize)) {
+        at = n.parent.and_then(|p| kernel.node(p));
+    }
+    at.is_some()
+}
+
+/// One node's record, and its rows in the side tables it has.
+fn record<S: Sink>(kernel: &Kernel, n: &NodeRef<'_>, facts: &Facts, sink: &mut S) -> Refused<Item> {
+    let (control, node, props) = (n.props.str(PropId::Type), n.id, &n.props);
+    let kind = kind_of(n.node_type, control).ok_or_else(|| {
+        let what = format!("{:?} {}", n.node_type, control.unwrap_or_default());
+        format!("the scene has no kind for {what}; add its row to scene/tables/scene.json")
+    })?;
+    let mut flags = kind.flags();
+    match props.bool(PropId::Focusable) {
+        Some(true) => flags |= flag::FOCUSABLE,
+        Some(false) => flags &= !flag::FOCUSABLE,
+        None => {}
+    }
+    if props.bool(PropId::Disabled) == Some(true) {
+        flags |= flag::DISABLED;
+    }
+    if let Some(r) = props.str(PropId::AccessibilityRole) {
+        let fix = "add it to scene/tables/scene.json";
+        let role =
+            Role::named(r).ok_or_else(|| format!("role {r} is not in the scene's table; {fix}"))?;
+        if role != kind.role() {
+            row(sink, Authored::new(node, role as u32), String::new)?;
+        }
+    }
+    if let Some(label) = props.str(PropId::AccessibilityLabel) {
+        row(sink, Label::new(node), || label.to_string())?;
+    }
+    let text = match kind {
+        Kind::Text => n.text_runs().iter().map(|r| r.text.as_ref()).collect(),
+        Kind::Field => props.str(PropId::Value).unwrap_or_default().to_string(),
+        _ => String::new(),
+    };
+    if matches!(kind, Kind::Text | Kind::Field) && authored_size(kernel, node) {
+        row(sink, Font::new(node, n.text_style().font_size), String::new)?;
+    }
+    if !text.is_empty() {
+        row(sink, Text::new(node), || text)?;
+    }
+    if flags & (flag::PRESSABLE | flag::EDITABLE) != 0 {
+        let [top, right, bottom, left] = n.style.hit_slop(kernel.arena().env());
+        if [top, right, bottom, left] != [0.; 4] {
+            row(sink, Slop::new(node, top, right, bottom, left), String::new)?;
+        }
+    }
+    if let Some(site) = facts.site.and_then(|site| site(node)) {
+        row(sink, Site::new(node, site), String::new)?;
+    }
+    let (f, parent) = (n.frame, n.parent.and_then(|p| kernel.node(p)));
+    let (x, y) = parent.map_or((f.x, f.y), |p| (f.x - p.frame.x, f.y - p.frame.y));
+    let record = Node::new(node, n.key.generation, kind as u32, flags, x, y, f.width, f.height);
+    let inline = |c: &u32| kernel.node(*c).is_some_and(|c| c.is_inline_run());
+    let children = n.children().into_iter().filter(|c| !inline(c)).collect();
+    Ok(Item { node: record, children })
+}
+
+/// The settled kernel's tables, in preorder.
+pub fn walk(kernel: &Kernel, facts: &Facts) -> Refused<Tables> {
+    let header = Header { whole: 1, ..Header::default() };
+    let mut pack = Pack::<{ !0 }>(Revision { header, ..Revision::default() });
+    walk_into(kernel, facts, &mut pack)?;
+    Tables::of(&pack.0)
+}
+
+/// The walk into a sink. Entries are the router's visits, each bound to the node that
+/// realises its content: one carrying the visit's navigation key below an outlet (a node
+/// naming a Back).
+pub(crate) fn walk_into<S: Sink>(kernel: &Kernel, facts: &Facts, sink: &mut S) -> Refusal {
+    let roots = kernel.roots();
+    let entries = takes::<S, Entry>();
+    if !entries && !facts.visits.is_empty() {
+        return Err("these tables leave out entries; publish visits through a producer".into());
+    }
+    let mut realised = entries.then(BTreeMap::new);
+    let mut stack: Vec<(u32, u32)> = roots.iter().rev().map(|&r| (r, 0)).collect();
+    sink.roots(roots)?;
+    while let Some((id, outlet)) = stack.pop() {
+        let n = kernel.node(id).ok_or("a settled node disappeared; publish after the commit")?;
+        let item = record(kernel, &n, facts, sink)?;
+        let key = n.props.str(PropId::NavigationKey).filter(|_| entries && outlet != 0);
+        let visit = key.and_then(|k| k.parse::<u64>().ok());
+        if let (Some(visit), Some(realised)) = (visit, &mut realised) {
+            let p = n.props.str(PropId::NavigationPresentation).unwrap_or_default();
+            let fix = "add it to scene/tables/scene.json";
+            let presentation = Presentation::from_kernel(p)
+                .ok_or_else(|| format!("presentation {p} is not in the scene's table; {fix}"))?;
+            realised.entry(visit).or_insert((id, outlet, presentation));
+        }
+        let below = if n.props.contains(PropId::NavigationBack) { id } else { outlet };
+        stack.extend(item.children.iter().rev().map(|&c| (c, below)));
+        sink.item(item)?;
+    }
+    for (order, (visit, url)) in facts.visits.iter().enumerate() {
+        let bound = realised.as_ref().and_then(|r| r.get(visit).copied());
+        let (node, outlet, p) = bound.unwrap_or((0, 0, Presentation::Push));
+        let entry = Entry::new(*visit, node, outlet, len32(order)?, p as u32);
+        row(sink, entry, || url.clone())?;
+    }
+    Ok(())
+}

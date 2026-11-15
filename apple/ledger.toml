@@ -5,34 +5,34 @@
 # or disappearing groups pass. Size failures print the table to write after attribution.
 
 [hello]
-"headers-alignment-and-linkedit" = 77755
-"linker-synthesized" = 21491
+"headers-alignment-and-linkedit" = 71595
+"linker-synthesized" = 21480
 "resource:Info.plist" = 1312
 "resource:hello.plan" = 442
-"rust-unnamed-data" = 464880
+"rust-unnamed-data" = 467895
 "rust:___rust" = 472
 "rust:addr2line" = 10620
-"rust:alloc" = 200396
+"rust:alloc" = 200500
 "rust:arcstr" = 212
 "rust:compiler_builtins" = 1324
-"rust:core" = 482205
+"rust:core" = 482377
 "rust:cssparser" = 25912
 "rust:dtoa" = 112
-"rust:exact_apple_session" = 7504
+"rust:exact_apple_session" = 7520
 "rust:exact_color" = 10152
-"rust:exact_grants" = 14432
+"rust:exact_grants" = 14440
 "rust:exact_js_value" = 4892
 "rust:exact_kernel" = 866316
-"rust:exact_motion" = 22704
-"rust:exact_num" = 11364
-"rust:exact_plan" = 46000
+"rust:exact_motion" = 22708
+"rust:exact_num" = 11336
+"rust:exact_plan" = 45996
 "rust:exact_route" = 492
-"rust:exact_runner" = 755124
-"rust:exact_scene" = 1704
+"rust:exact_runner" = 755072
+"rust:exact_scene" = 4880
 "rust:exact_textflow" = 7068
 "rust:gimli" = 28088
 "rust:hashbrown" = 65508
-"rust:icu_collections" = 2052
+"rust:icu_collections" = 2056
 "rust:icu_normalizer" = 2910
 "rust:icu_properties" = 64
 "rust:idna" = 6860
@@ -42,19 +42,19 @@
 "rust:percent_encoding" = 340
 "rust:rustc_demangle" = 17068
 "rust:serde_core" = 28
-"rust:serde_json" = 36040
+"rust:serde_json" = 36056
 "rust:slotmap" = 3176
 "rust:smallvec" = 5744
 "rust:smol_str" = 1224
-"rust:std" = 61892
+"rust:std" = 61888
 "rust:taffy" = 458256
 "rust:triomphe" = 736
-"rust:url" = 17576
+"rust:url" = 17568
 "rust:utf8_iter" = 796
 "rust:zerovec" = 92
 "rust:zmij" = 1460
-"swift:ExactHello" = 26819
-"system-imports" = 3508
+"swift:ExactHello" = 26639
+"system-imports" = 3528
 
 [reference]
 "headers-alignment-and-linkedit" = 66024

@@ -1,101 +1,155 @@
-//! Immutable M0 snapshots. The table owns the ABI and its readers (LLP 1177 §2).
+//! The scene: one retained description of what is shown, published as typed revisions
+//! (LLP 1172.023.000). The table owns the records and their readers.
 #![forbid(unsafe_code)]
+use std::collections::BTreeMap;
 
 include!(concat!(env!("OUT_DIR"), "/scene.rs"));
 pub const C_HEADER: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene.h"));
 pub const SWIFT: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene.swift"));
 
-/// Rust retains these arenas until the consumer releases the entire revision.
-#[derive(Debug)]
-pub struct Revision {
-    pub header: Header,
-    pub nodes: Vec<Node>,
-    pub utf8: Vec<u8>,
+mod producer;
+mod read;
+mod sides;
+mod snapshot;
+mod walk;
+pub use producer::Producer;
+pub use snapshot::Snapshot;
+pub use walk::{walk, Facts};
+use walk::{walk_into, Sink};
+
+/// A side table's rows by key, each with its string (the record's string range is empty).
+pub type Rows<R> = BTreeMap<u64, (R, String)>;
+/// A value, or a refusal that names its fix.
+pub(crate) type Refused<T> = Result<T, String>;
+/// Done, or a refusal that names its fix.
+pub(crate) type Refusal = Refused<()>;
+/// A set of node ids.
+type Ids = std::collections::BTreeSet<u32>;
+
+/// A table keyed by node or visit, beside the node table. Generated for each from the table.
+pub trait Side: Copy + PartialEq + std::fmt::Debug + Default {
+    const TABLE: Table;
+    /// Keyed by node: removing the node removes its row.
+    const BY_NODE: bool;
+    fn key(&self) -> u64;
+    /// The record's string as an offset and count in the UTF-8 arena; `(0, 0)` for none.
+    fn text(&self) -> (u32, u32);
+    fn set_text(&mut self, at: (u32, u32));
+    fn rows(r: &Revision) -> &Vec<Self>;
+    fn rows_mut(r: &mut Revision) -> &mut Vec<Self>;
+    fn of(s: &Sides) -> &Rows<Self>;
+    fn of_mut(s: &mut Sides) -> &mut Rows<Self>;
+}
+
+/// An operation over every side table ([`each_side`]).
+pub trait Visit {
+    fn side<R: Side>(&mut self);
+}
+
+impl Node {
+    /// A node's key: its id and its id's generation.
+    pub fn key(&self) -> u64 {
+        u64::from(self.node) | u64::from(self.generation) << 32
+    }
+}
+
+/// A node as the producer and a consumer hold it: its record, with its child list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Item {
+    pub node: Node,
+    pub children: Vec<u32>,
+}
+
+/// The content of a whole snapshot: the nodes in preorder and every side table.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tables {
+    pub roots: Vec<u32>,
+    pub items: Vec<Item>,
+    pub sides: Sides,
+}
+
+impl Tables {
+    /// The tables a whole snapshot carries.
+    pub fn of(whole: &Revision) -> Refused<Self> {
+        if whole.header.whole == 0 {
+            return Err("a change carries part of the tables; read a whole snapshot".into());
+        }
+        let (roots, items, sides) = sides::decode(whole)?;
+        Ok(Self { roots, items, sides })
+    }
+}
+
+fn len32(n: usize) -> Refused<u32> {
+    u32::try_from(n).map_err(|_| "a revision table exceeds u32; split the screen".into())
+}
+
+/// A revision written as the walk or the producer goes, with no table kept beside it. It
+/// takes the side tables `T` names.
+struct Pack<const T: u32>(Revision);
+
+/// What hello's records need: the node, text and font tables, which nearly every app uses.
+const CORE: u32 = 1 << Table::Text as u32 | 1 << Table::Font as u32;
+
+impl<const T: u32> Sink for Pack<T> {
+    const TABLES: u32 = T;
+    fn roots(&mut self, roots: Vec<u32>) -> Refusal {
+        self.0.header.roots = len32(roots.len())?;
+        self.0.children = roots;
+        Ok(())
+    }
+    fn item(&mut self, item: Item) -> Refusal {
+        let (r, mut n) = (&mut self.0, item.node);
+        n.children_offset = len32(r.children.len())?;
+        n.children_count = len32(item.children.len())?;
+        r.children.extend(&item.children);
+        r.nodes.push(n);
+        r.header.tables |= 1 << Table::Node as u32;
+        Ok(())
+    }
+    fn row<R: Side>(&mut self, mut row: R, text: String) -> Refusal {
+        let r = &mut self.0;
+        row.set_text((len32(r.utf8.len())?, len32(text.len())?));
+        r.utf8.extend_from_slice(text.as_bytes());
+        R::rows_mut(r).push(row);
+        r.header.tables |= 1 << R::TABLE as u32;
+        Ok(())
+    }
+}
+
+/// Pack records and arenas: `items` and `sides` are the rows carried, `removals` the keys.
+fn encode(
+    header: Header,
+    roots: &[u32],
+    items: &[&Item],
+    sides: &Sides,
+    removals: Vec<Removal>,
+) -> Refused<Revision> {
+    let mut pack = Pack::<{ !0 }>(Revision { header, ..Revision::default() });
+    pack.roots(roots.to_vec())?;
+    items.iter().try_for_each(|&i| pack.item(i.clone()))?;
+    let mut feed = sides::Feed(&mut pack, sides, Ok(()));
+    each_side(&mut feed);
+    feed.2?;
+    pack.0.header.tables |= removals.iter().fold(0, |m, r| m | 1 << r.table);
+    pack.0.removals = removals;
+    Ok(pack.0)
 }
 
 impl Revision {
-    /// The session's first revision.
-    pub fn first(kernel: &exact_kernel::Kernel, session: u64) -> Result<Self, String> {
-        Self::after(kernel, session, 0)
-    }
-
-    /// A whole snapshot of the settled kernel that follows revision `base`. M0 walks the tree
-    /// on every revision; M1 replaces the walk with change receipts.
-    pub fn after(kernel: &exact_kernel::Kernel, session: u64, base: u64) -> Result<Self, String> {
-        let sequence = base
-            .checked_add(1)
-            .ok_or("revision sequence exhausted; restart the session")?;
+    /// A whole snapshot of the settled kernel that follows revision `base` (0 for the first),
+    /// in generation 1, carrying the core tables only. A [`Producer`] sends changes.
+    pub fn after(kernel: &exact_kernel::Kernel, session: u64, base: u64) -> Refused<Self> {
         if session == 0 {
             return Err("session identity is zero; supply a nonzero session identity".into());
         }
-        let mut nodes = Vec::new();
-        let mut utf8 = Vec::new();
-        let roots = kernel.roots();
-        for id in kernel.preorder_where(&roots, |_, _| true) {
-            let n = kernel.node(id).ok_or("settled node disappeared")?;
-            if n.node_type != exact_kernel::NodeType::Text {
-                return Err(format!(
-                    "M0 cannot present {:?}; use one text node",
-                    n.node_type
-                ));
-            }
-            let text: String = n.text_runs().iter().map(|r| r.text.as_ref()).collect();
-            let text_offset = u32::try_from(utf8.len()).map_err(|_| "text arena exceeds u32")?;
-            let text_count = u32::try_from(text.len()).map_err(|_| "text exceeds u32")?;
-            utf8.extend_from_slice(text.as_bytes());
-            let siblings = match n.parent {
-                Some(parent) => kernel.node(parent).ok_or("missing parent")?.children(),
-                None => roots.clone(),
-            };
-            let order = siblings
-                .iter()
-                .position(|&s| s == id)
-                .ok_or("missing sibling")?;
-            nodes.push(Node {
-                session,
-                node: id,
-                generation: n.key.generation,
-                parent: n.parent.unwrap_or(0),
-                order: u32::try_from(order).map_err(|_| "sibling count exceeds u32")?,
-                x: n.frame.x,
-                y: n.frame.y,
-                width: n.frame.width,
-                height: n.frame.height,
-                kind: Kind::Text as u32,
-                tier: Kind::Text.tier() as u32,
-                text_offset,
-                text_count,
-                font_size: n.text_style().font_size,
-            });
-        }
-        if nodes.len() != 1 {
-            return Err("M0 requires exactly one text node; compile hello".into());
-        }
-        Ok(Self {
-            header: Header {
-                schema: SCHEMA,
-                generation: 1,
-                session,
-                sequence,
-                base,
-                node_count: nodes.len() as u32,
-                utf8_count: utf8.len() as u32,
-            },
-            nodes,
-            utf8,
-        })
-    }
-
-    pub fn json(&self) -> serde_json::Value {
-        serde_json::json!({"revision": self.header, "nodes": self.nodes, "utf8": self.utf8})
-    }
-
-    pub fn follows(&self, session: u64, generation: u32, sequence: u64) -> bool {
-        self.header.schema == SCHEMA
-            && self.header.session == session
-            && self.header.generation == generation
-            && self.header.base == sequence
-            && Some(self.header.sequence) == sequence.checked_add(1)
+        let exhausted = "revision sequence exhausted; restart the session";
+        let revision = base.checked_add(1).ok_or(exhausted)?;
+        let (schema, generation, whole) = (SCHEMA, 1, 1);
+        let header =
+            Header { session, revision, base, schema, generation, whole, ..<_>::default() };
+        let mut pack = Pack::<CORE>(Revision { header, ..Revision::default() });
+        walk_into(kernel, &Facts::default(), &mut pack)?;
+        Ok(pack.0)
     }
 }
 

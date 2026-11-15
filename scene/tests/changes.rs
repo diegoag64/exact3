@@ -1,0 +1,433 @@
+//! A change equals a fresh walk. After every turn a consumer applies the change published to
+//! what it held, and the result must be the fresh walk byte for byte. Each seed mutates one
+//! behaviour of the published change and must be refused here.
+use exact_engine_api::*;
+use exact_engine_interim::{Capability, Interim};
+use exact_scene::Node;
+use exact_scene::*;
+use std::path::Path;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Seed {
+    Unseeded,
+    /// A node that moved is left out of the change.
+    OmitsMovedNode,
+    /// The change names a base other than the revision it was made against.
+    WrongBase,
+    /// A node is published with an older generation than the one the consumer holds.
+    StaleGeneration,
+    /// The same, in a whole snapshot that replaces what the consumer holds.
+    StaleGenerationWhole,
+    /// A row keeps its old frame, and so its old hit region, when its box moved or grew.
+    StaleHitRegion,
+    /// The entry a push added is missing.
+    MissingEntry,
+    /// The pushed entry is published unrealised, so the list it covers stays on top.
+    CoveredEntryOnTop,
+}
+
+/// A producer and a consumer, and what the run published.
+pub struct Check {
+    pub producer: Producer,
+    consumer: Snapshot,
+    seed: Seed,
+    /// Changes, records and bytes they published, and nodes their walks visited.
+    pub published: (usize, usize, usize, usize),
+    pub refused: Option<String>,
+    /// What the consumer held after each revision.
+    pub applied: Vec<Tables>,
+}
+
+/// Records in a revision: rows of every table, and removals.
+pub fn records(r: &Revision) -> usize {
+    let tables = (0..).map_while(Table::of).filter_map(|t| Array::of(t as u32));
+    let rows: usize = tables.map(|a| r.array(a).1).sum();
+    rows + r.removals.len()
+}
+
+impl Check {
+    pub fn new(seed: Seed) -> Self {
+        let (consumer, published, refused, applied) =
+            (Snapshot::default(), (0, 0, 0, 0), None, vec![]);
+        let producer = Producer::new(1, 1).unwrap();
+        Self { producer, consumer, seed, published, refused, applied }
+    }
+
+    /// Publish this fresh walk from the check's own producer, apply it and acknowledge it.
+    pub fn turn(&mut self, fresh: Tables) {
+        let published = self.producer.next(fresh.clone()).expect("the producer publishes");
+        if let Some(change) = published.filter(|_| self.refused.is_none()) {
+            let revision = change.header.revision;
+            self.receive(change, fresh);
+            let ack = Acknowledgement { session: 1, generation: 1, revision };
+            self.producer.acknowledge(&ack).expect("published");
+        }
+    }
+
+    /// Apply a published revision and compare it with the fresh walk; a refusal is kept.
+    pub fn receive(&mut self, mut change: Revision, fresh: Tables) {
+        if self.refused.is_some() {
+            return;
+        }
+        if let Err(refusal) = self.apply(&mut change, &fresh) {
+            self.refused = Some(refusal);
+        }
+    }
+
+    fn apply(&mut self, change: &mut Revision, fresh: &Tables) -> Result<(), String> {
+        if change.header.whole == 0 {
+            mutate(self.seed, &self.consumer, change);
+            let p = &mut self.published;
+            *p = (p.0 + 1, p.1 + records(change), p.2 + change.size(), p.3 + fresh.items.len());
+        }
+        self.consumer.apply(change)?;
+        self.applied.push(self.consumer.tables());
+        match self.consumer.tables() == *fresh {
+            true => Ok(()),
+            false => {
+                Err(format!("revision {} applied is not the fresh walk", change.header.revision))
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.consumer
+    }
+}
+
+/// The first node record the predicate picks among those the consumer holds.
+fn held<'a>(
+    held: &'a Snapshot,
+    change: &Revision,
+    pick: impl Fn(&Item, &Node) -> bool,
+) -> Option<(usize, &'a Item)> {
+    change.nodes.iter().enumerate().find_map(|(i, n)| {
+        let item = held.item(n.node)?;
+        pick(item, n).then_some((i, item))
+    })
+}
+
+fn mutate(seed: Seed, consumer: &Snapshot, change: &mut Revision) {
+    let gone = |n: &Node| change.removals.iter().any(|r| r.table == 0 && r.key as u32 == n.node);
+    let frame = |n: &Node| (n.x, n.y, n.width, n.height);
+    match seed {
+        Seed::Unseeded | Seed::StaleGenerationWhole => {}
+        Seed::OmitsMovedNode => {
+            if let Some((at, _)) =
+                held(consumer, change, |i, n| frame(&i.node) != frame(n) && !gone(n))
+            {
+                change.nodes.remove(at);
+            }
+        }
+        Seed::WrongBase => change.header.base = change.header.base.saturating_sub(1),
+        Seed::StaleGeneration => stale(consumer, change),
+        Seed::StaleHitRegion => {
+            if let Some((at, item)) =
+                held(consumer, change, |i, n| frame(&i.node) != frame(n) && !gone(n))
+            {
+                let n = &mut change.nodes[at];
+                (n.x, n.y, n.width, n.height) = frame(&item.node);
+            }
+        }
+        Seed::MissingEntry => {
+            let held = |e: &Entry| consumer.entries().iter().any(|(h, _)| h.visit == e.visit);
+            change.entries.retain(held);
+        }
+        Seed::CoveredEntryOnTop => {
+            for e in change.entries.iter_mut().filter(|e| e.order > 0) {
+                (e.node, e.outlet) = (0, 0);
+            }
+        }
+    }
+}
+
+/// A held node's record published one generation back.
+pub fn stale(consumer: &Snapshot, change: &mut Revision) {
+    let replaced =
+        |n: &Node| change.removals.iter().any(|r| r.table == 0 && r.key as u32 == n.node);
+    let pick = |i: &Item, n: &Node| i.node.generation == n.generation && !replaced(n);
+    if let Some((at, item)) = held(consumer, change, pick) {
+        change.nodes[at].generation = item.node.generation - 1;
+    }
+}
+
+/// The interim engine, with each revision it publishes applied and checked.
+struct Walked(Interim, Check, Option<Revision>);
+
+impl Walked {
+    fn walk(&mut self) {
+        if let Some(change) = self.0.take_revision().expect("the interim publishes") {
+            let fresh = self.0.walk().expect("the interim walks").expect("it booted");
+            if self.1.seed == Seed::StaleGenerationWhole && change.header.whole == 0 {
+                // As if the consumer refused: the producer answers with a whole snapshot.
+                let mut whole = Producer::new(1, 1).unwrap().next(fresh.clone()).unwrap().unwrap();
+                whole.header.revision = self.1.consumer.header.revision + 1;
+                stale(&self.1.consumer, &mut whole);
+                self.1.receive(whole, fresh);
+            } else {
+                self.1.receive(change.clone(), fresh);
+            }
+            self.2 = Some(change);
+        }
+    }
+}
+
+impl Engine for Walked {
+    type Capability = Capability;
+    fn info(c: &Capability) -> CapabilityInfo {
+        Interim::info(c)
+    }
+    fn post(&mut self, event: Event) -> Verdict {
+        self.0.post(event)
+    }
+    fn run(&mut self) -> Verdict {
+        let verdict = self.0.run();
+        self.walk();
+        verdict
+    }
+    fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
+        let answer = self.0.sync(question);
+        self.walk();
+        answer
+    }
+    fn deliver(&mut self, c: &Capability, reply: Reply) -> Verdict {
+        let verdict = self.0.deliver(c, reply);
+        self.walk();
+        verdict
+    }
+    fn take_work(&mut self) -> Vec<Work<Capability>> {
+        self.0.take_work()
+    }
+    fn take_cancelled(&mut self) -> Vec<Ticket> {
+        self.0.take_cancelled()
+    }
+    /// What the turns since the last take published, as the slice asks for it.
+    fn take_revision(&mut self) -> Result<Option<Revision>, String> {
+        self.walk();
+        Ok(self.2.take())
+    }
+    fn open(&mut self, url: &str) -> Result<String, Refusal> {
+        let opened = self.0.open(url);
+        self.walk();
+        opened
+    }
+    fn url(&self) -> String {
+        self.0.url()
+    }
+    fn turns(&self, from: u64) -> Vec<Turn> {
+        self.0.turns(from)
+    }
+}
+
+/// A copy of the notes app for this test thread: the slice edits its design in place.
+fn app() -> std::path::PathBuf {
+    let thread = std::thread::current().name().unwrap_or("slice").replace("::", "-");
+    let app =
+        std::env::temp_dir().join(format!("exact-scene-notes-{}-{thread}", std::process::id()));
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes");
+    std::fs::create_dir_all(app.join("data")).unwrap();
+    for name in ["app.contract", "app.forma", "slice.toml"] {
+        std::fs::copy(source.join(name), app.join(name)).unwrap();
+    }
+    for file in std::fs::read_dir(source.join("data")).unwrap().map(Result::unwrap) {
+        std::fs::copy(file.path(), app.join("data").join(file.file_name())).unwrap();
+    }
+    app
+}
+
+/// The notes slice through the interim engine, checked after every turn.
+pub fn notes(seed: Seed) -> Check {
+    let app = app();
+    let interim = Interim::new(&app.join("app.contract"), 1).expect("the notes app compiles");
+    let mut walked = Walked(interim, Check::new(seed), None);
+    let report = exact_engine_slice::run(&mut walked, &app).expect("slice.toml reads");
+    std::fs::remove_dir_all(&app).unwrap();
+    let failures = report.failures();
+    assert!(failures.is_empty(), "{failures:#?}");
+    walked.1
+}
+
+#[path = "changes/laid_out.rs"]
+mod laid_out;
+
+#[path = "changes/order.rs"]
+mod order;
+
+#[test]
+fn changes_equal_a_fresh_walk() {
+    for check in [notes(Seed::Unseeded), laid_out::run(Seed::Unseeded)] {
+        assert_eq!(check.refused, None);
+        let (changes, records, bytes, walked) = check.published;
+        println!("{changes} changes: {records} records and {bytes} bytes published, {walked} nodes walked");
+        assert!(changes > 0 && records < walked);
+    }
+}
+
+#[test]
+fn the_notes_slice_publishes_entries_names_and_roles() {
+    let held = snapshots(&notes(Seed::Unseeded));
+    let named = |s: &Snapshot, name: &str| {
+        s.reading_order().into_iter().find(|&n| s.name(n).as_deref() == Some(name))
+    };
+    let list = held.iter().find(|s| named(s, "Groceries").is_some()).expect("the list was applied");
+    let row = named(list, "Groceries").expect("the first row is named by its title");
+    let node = list.item(row).unwrap().node;
+    assert_eq!((Kind::of(node.kind), list.role(row)), (Some(Kind::Pressable), Some(Role::Button)));
+    assert!(node.flags & flag::PRESSABLE != 0 && node.height > 0.);
+    let entries = list.entries();
+    assert_eq!(entries.len(), 1, "the list alone");
+    assert_eq!((entries[0].0.node != 0, entries[0].1.as_str()), (true, "/"));
+    let detail = held.iter().find(|s| named(s, "Title").is_some()).expect("the detail was applied");
+    let field = named(detail, "Title").unwrap();
+    assert_eq!(
+        (detail.role(field), detail.tier(field, Host::Uikit)),
+        (Some(Role::Textbox), Some(Tier::View))
+    );
+    let entries: Vec<_> = detail
+        .entries()
+        .into_iter()
+        .map(|(e, url)| (e.outlet, e.order, url.clone(), e.presentation))
+        .collect();
+    assert_eq!(entries.len(), 2, "the list and its pushed detail");
+    assert!(entries[0].0 == entries[1].0 && entries[1].1 == 1);
+    assert!(entries[1].2.starts_with("/notes/") && entries[1].3 == Presentation::Push as u32);
+}
+
+fn refused(check: Check, by: &str) {
+    let refusal = check.refused.expect("the seed is refused");
+    println!("refused: {refusal}");
+    assert!(refusal.contains(by), "{refusal}");
+}
+
+#[test]
+fn seeded_a_change_that_omits_a_moved_node() {
+    refused(laid_out::run(Seed::OmitsMovedNode), "is not the fresh walk");
+}
+
+#[test]
+fn seeded_a_revision_that_names_the_wrong_base() {
+    refused(notes(Seed::WrongBase), "does not follow");
+}
+
+#[test]
+fn seeded_a_node_published_with_a_stale_generation() {
+    refused(notes(Seed::StaleGeneration), "is stale against the held");
+    refused(notes(Seed::StaleGenerationWhole), "is stale against the held");
+}
+
+#[test]
+fn seeded_a_rows_hit_region_left_at_its_old_frame() {
+    refused(laid_out::run(Seed::StaleHitRegion), "is not the fresh walk");
+}
+
+#[test]
+fn seeded_a_navigation_entry_missing_after_a_push() {
+    refused(notes(Seed::MissingEntry), "is not the fresh walk");
+}
+
+#[test]
+fn seeded_a_covered_entry_left_on_top() {
+    refused(notes(Seed::CoveredEntryOnTop), "is not the fresh walk");
+}
+
+/// The node's frame in the screen's space, with no scroll offset.
+fn absolute(s: &Snapshot, node: u32) -> (f32, f32, f32, f32) {
+    let n = s.item(node).unwrap().node;
+    let (mut x, mut y, mut at) = (n.x, n.y, node);
+    while let Some(p) = s.parent(at) {
+        let p_node = s.item(p).unwrap().node;
+        (x, y, at) = (x + p_node.x, y + p_node.y, p);
+    }
+    (x, y, n.width, n.height)
+}
+
+/// Each revision the consumer held, as a snapshot.
+fn snapshots(check: &Check) -> Vec<Snapshot> {
+    let snapshot = |t: &Tables| {
+        let mut s = Snapshot::default();
+        s.apply(&Producer::new(1, 1).unwrap().next(t.clone()).unwrap().unwrap()).unwrap();
+        s
+    };
+    check.applied.iter().map(snapshot).collect()
+}
+
+/// Whether every list row is covered in `detail`: at a point outside the detail's own
+/// inputs it takes input on the list and not in the detail, where it is shown, inert, unread
+/// and refused as a target. The number of rows tried.
+fn covered(list: &Snapshot, detail: &Snapshot) -> Result<usize, String> {
+    let still = |_| (0., 0.);
+    let takes =
+        |n: u32| detail.item(n).unwrap().node.flags & (flag::PRESSABLE | flag::EDITABLE) != 0;
+    let ids = detail.tables().items.into_iter().map(|i| i.node.node);
+    let own: Vec<_> = ids.filter(|&n| list.item(n).is_none() && takes(n)).collect();
+    assert_eq!(own.len(), 2, "the detail's field and button");
+    let taken: Vec<_> = own.iter().map(|&n| absolute(detail, n)).collect();
+    let outside = |(x, y): (f32, f32)| {
+        taken.iter().all(|f| !(x >= f.0 && x < f.0 + f.2 && y >= f.1 && y < f.1 + f.3))
+    };
+    let (read, mut tried) = (detail.reading_order(), 0);
+    for row in list.reading_order().into_iter().filter(|&n| list.role(n) == Some(Role::Button)) {
+        let f = absolute(list, row);
+        let ys = (0..f.3 as u32).map(|dy| (f.0 + 1., f.1 + dy as f32 + 0.5));
+        let Some((x, y)) = ys.into_iter().find(|&p| outside(p)) else {
+            continue;
+        };
+        tried += 1;
+        assert_eq!(list.hit(x, y, &still), Some(row), "the row takes input while it is on top");
+        let generation = detail.item(row).ok_or("the covered row is still shown")?.node.generation;
+        let target = Target::new(detail.header.revision, row, generation);
+        let refused = detail.resolve(&target).is_err_and(|e| e.contains("covered"));
+        if !detail.inert(row) || read.contains(&row) || !refused {
+            return Err(format!("row {row} under the detail is not inert"));
+        }
+        if let Some(hit) = detail.hit(x, y, &still) {
+            return Err(format!("the covered list takes input at ({x}, {y}): node {hit}"));
+        }
+    }
+    assert!(tried > 0, "some row lies outside the detail's field and button");
+    assert!(read.iter().all(|&n| !detail.inert(n)) && read.len() < detail.tables().items.len());
+    Ok(tried)
+}
+
+/// The index of the first revision applied with the detail pushed.
+fn pushed(check: &Check) -> usize {
+    let realised = |t: &Tables| t.sides.entries.values().filter(|(e, _)| e.node != 0).count();
+    check.applied.iter().position(|t| realised(t) == 2).expect("the detail was pushed")
+}
+
+#[test]
+fn only_the_top_entry_takes_input() {
+    let check = notes(Seed::Unseeded);
+    let (at, held) = (pushed(&check), snapshots(&check));
+    assert_eq!(covered(&held[at - 1], &held[at]).map(|n| n > 0), Ok(true));
+}
+
+/// The detail pushed with its content not realised yet: its entry still covers the list.
+/// Seeded, the pushed entry is left out of the stack, as a rule that skipped unrealised
+/// entries would see it.
+fn under_an_unrealised_push(seeded: bool) -> Result<usize, String> {
+    let check = notes(Seed::Unseeded);
+    let at = pushed(&check);
+    let mut detail = check.applied[at].clone();
+    let entries = &mut detail.sides.entries;
+    let visit = *entries.iter().find(|(_, (e, _))| e.order == 1).expect("the pushed entry").0;
+    match seeded {
+        true => _ = entries.remove(&visit),
+        false => entries.get_mut(&visit).map(|(e, _)| (e.node, e.outlet) = (0, 0)).unwrap(),
+    }
+    let mut held = snapshots(&check);
+    let mut unrealised = Snapshot::default();
+    unrealised.apply(&Producer::new(1, 1)?.next(detail)?.ok_or("whole")?)?;
+    covered(&held.swap_remove(at - 1), &unrealised)
+}
+
+#[test]
+fn a_top_entry_not_yet_realised_covers_the_screen_beneath() {
+    assert_eq!(under_an_unrealised_push(false).map(|n| n > 0), Ok(true));
+}
+
+#[test]
+fn seeded_a_top_entry_not_yet_realised_left_out_of_its_stack() {
+    let refusal = under_an_unrealised_push(true).unwrap_err();
+    assert!(refusal.contains("is not inert"), "{refusal}");
+}

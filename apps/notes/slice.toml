@@ -192,9 +192,7 @@ site = ["app.contract", """button press=open(n.id) appearance="none" testId=`row
 
 [[step]]
 name = "the scene publishes the list"
-holds = false
-fails = "revision"
-awaits = "scene/src/lib.rs:38: a revision holds one text node"
+holds = true
 revision = true
 
 [[step]]

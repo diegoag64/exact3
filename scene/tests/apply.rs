@@ -1,0 +1,159 @@
+//! Applying a change: replacements, roots and generations, on hand-built tables. Each test
+//! holds one rule of `Snapshot::apply` or `Snapshot::resolve`; each seed breaks it.
+use exact_scene::*;
+
+/// Nodes as (id, generation, children, text), in preorder, under root 1.
+fn tables(nodes: &[(u32, u32, &[u32], &str)]) -> Tables {
+    let mut t = Tables { roots: vec![1], ..Tables::default() };
+    for &(node, generation, children, text) in nodes {
+        let item = Item {
+            node: Node { node, generation, ..Node::default() },
+            children: children.to_vec(),
+        };
+        t.items.push(item);
+        if !text.is_empty() {
+            t.sides.texts.insert(node.into(), (Text { node, ..Text::default() }, text.into()));
+        }
+    }
+    t
+}
+
+/// Hold `from`, publish `to` as a change, mutate it, apply it and compare with `to`.
+fn change(
+    from: &Tables,
+    to: &Tables,
+    mutate: impl Fn(&mut Revision),
+) -> (Snapshot, Result<(), String>) {
+    let mut producer = Producer::new(1, 1).unwrap();
+    let mut consumer = Snapshot::default();
+    let first = producer.next(from.clone()).unwrap().unwrap();
+    consumer.apply(&first).unwrap();
+    producer.acknowledge(&Acknowledgement { session: 1, generation: 1, revision: 1 }).unwrap();
+    let mut change = producer.next(to.clone()).unwrap().unwrap();
+    mutate(&mut change);
+    let applied = consumer.apply(&change).and_then(|()| match consumer.tables() == *to {
+        true => Ok(()),
+        false => Err("the change applied is not the fresh walk".into()),
+    });
+    (consumer, applied)
+}
+
+fn row_a() -> Tables {
+    tables(&[(1, 1, &[4], ""), (4, 1, &[], "a")])
+}
+
+/// Node 4's id reused for another item, at the next generation, under an unchanged parent.
+fn row_x() -> Tables {
+    tables(&[(1, 1, &[4], ""), (4, 2, &[], "x")])
+}
+
+#[test]
+fn a_child_replaced_under_an_unchanged_parent_applies() {
+    let (_, applied) = change(&row_a(), &row_x(), |c| assert!(c.nodes.iter().all(|n| n.node == 4)));
+    assert_eq!(applied, Ok(()));
+}
+
+#[test]
+fn seeded_a_replacement_that_does_not_remove_the_old_node() {
+    let (_, applied) = change(&row_a(), &row_x(), |c| c.removals.clear());
+    assert!(applied.unwrap_err().contains("replaces the held 1 without removing it"));
+}
+
+#[test]
+fn an_input_aimed_at_a_rebound_row_is_refused_by_its_generation() {
+    let (consumer, applied) = change(&row_a(), &row_x(), |_| {});
+    applied.unwrap();
+    let target = |generation| Target { revision: 1, node: 4, generation };
+    let refusal = consumer.resolve(&target(1)).unwrap_err();
+    assert!(refusal.contains("generation 1 is stale against the held 2"), "{refusal}");
+    assert_eq!(consumer.resolve(&target(2)), Ok(4));
+    assert!(consumer
+        .resolve(&Target { revision: 3, ..target(2) })
+        .unwrap_err()
+        .contains("ahead of"));
+}
+
+/// A consumer cannot tell a row rebound at its old generation from an edit of that row: it
+/// applies the change, and the old generation still resolves. What refuses it is the
+/// comparison with a fresh walk, which carries the kernel's generation.
+#[test]
+fn seeded_a_rebound_row_at_its_old_generation_is_refused_by_the_fresh_walk_alone() {
+    let (consumer, applied) = change(&row_a(), &row_x(), |c| {
+        c.removals.clear();
+        c.nodes[0].generation = 1;
+    });
+    assert_eq!(applied, Err("the change applied is not the fresh walk".into()));
+    assert_eq!(consumer.header.revision, 2, "the consumer applied it");
+    let old = Target { revision: 1, node: 4, generation: 1 };
+    assert_eq!(consumer.resolve(&old), Ok(4), "and cannot know the row was rebound");
+}
+
+fn nested() -> Tables {
+    tables(&[(1, 1, &[2], ""), (2, 1, &[3], ""), (3, 1, &[], "c")])
+}
+
+#[test]
+fn a_child_made_a_root_while_its_parent_still_lists_it_is_refused() {
+    let mut lifted = nested();
+    lifted.roots.push(3);
+    lifted.items[1].children.clear();
+    assert_eq!(change(&nested(), &lifted, |_| {}).1, Ok(()));
+    let (_, applied) = change(&nested(), &lifted, |c| c.nodes.retain(|n| n.node != 2));
+    assert!(applied.unwrap_err().contains("node 3 is listed more than once"));
+    let (_, twice) = change(&nested(), &lifted, |c| {
+        c.children.insert(0, 1);
+        c.header.roots += 1;
+    });
+    assert!(twice.unwrap_err().contains("node 1 is listed more than once"));
+}
+
+#[test]
+fn a_cycle_is_refused() {
+    let looped = tables(&[(1, 1, &[], ""), (2, 1, &[3], ""), (3, 1, &[2], "c")]);
+    let (_, applied) = change(&nested(), &looped, |_| {});
+    assert!(applied.unwrap_err().contains("is its own ancestor"));
+}
+
+/// Hold `held`, then apply `whole` as a whole snapshot that replaces it.
+fn replace(held: &Tables, whole: &Tables) -> Result<(), String> {
+    let mut consumer = Snapshot::default();
+    consumer.apply(&Producer::new(1, 1)?.next(held.clone())?.unwrap())?;
+    let mut r = Producer::new(1, 1)?.next(whole.clone())?.unwrap();
+    r.header.revision = 2;
+    consumer.apply(&r)
+}
+
+#[test]
+fn a_whole_snapshot_replaces_a_node_only_with_a_newer_generation() {
+    assert_eq!(replace(&row_a(), &row_x()), Ok(()));
+    assert!(replace(&row_x(), &row_a())
+        .unwrap_err()
+        .contains("generation 1 is stale against the held 2"));
+}
+
+#[test]
+fn seeded_a_removal_from_a_table_the_scene_does_not_name() {
+    let (consumer, applied) = change(&row_a(), &row_x(), |c| c.removals.push(Removal::new(4, 99)));
+    let refusal = applied.unwrap_err();
+    assert!(refusal.contains("table 99, which the scene does not name"), "{refusal}");
+    assert_eq!((consumer.header.revision, consumer.tables()), (1, row_a()), "nothing changed");
+}
+
+/// Node 3 moved from under node 2 to under the root, its own record otherwise unchanged.
+fn moved() -> Tables {
+    tables(&[(1, 1, &[2, 3], ""), (2, 1, &[], ""), (3, 1, &[], "c")])
+}
+
+#[test]
+fn a_node_moved_to_another_parent_is_published_with_its_record() {
+    let (_, applied) =
+        change(&nested(), &moved(), |c| assert!(c.nodes.iter().any(|n| n.node == 3)));
+    assert_eq!(applied, Ok(()));
+}
+
+#[test]
+fn seeded_a_change_that_omits_a_moved_nodes_record() {
+    let (_, applied) = change(&nested(), &moved(), |c| c.nodes.retain(|n| n.node != 3));
+    let refusal = applied.unwrap_err();
+    assert!(refusal.contains("node 3 moved to another parent without its record"), "{refusal}");
+}

@@ -337,22 +337,28 @@ impl Stub {
 pub fn revision() -> Revision {
     let header = exact_scene::Header {
         session: 9,
-        sequence: 7,
-        node_count: 1,
-        utf8_count: 2,
+        revision: 7,
+        whole: 1,
+        roots: 1,
         ..Default::default()
     };
     let node = exact_scene::Node {
-        session: 9,
-        text_count: 2,
-        font_size: 13.0,
+        node: 3,
+        width: 13.0,
         ..Default::default()
     };
-    let (nodes, utf8) = (vec![node], b"hi".to_vec());
+    let text = exact_scene::Text {
+        node: 3,
+        text_count: 2,
+        ..Default::default()
+    };
     Revision {
         header,
-        nodes,
-        utf8,
+        children: vec![3],
+        nodes: vec![node],
+        texts: vec![text],
+        utf8: b"hi".to_vec(),
+        ..Default::default()
     }
 }
 

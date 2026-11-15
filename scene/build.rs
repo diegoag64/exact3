@@ -1,91 +1,248 @@
+//! Generates the scene's Rust records, C header and Swift readers from `tables/scene.json`.
+use serde_json::Value;
 use std::{env, fmt::Write, fs, path::PathBuf};
+
+/// Write to a `String`, which cannot fail.
+macro_rules! w {
+    ($($t:tt)*) => {
+        write!($($t)*).unwrap()
+    };
+}
+
+fn camel(name: &str) -> String {
+    let mut c = name.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+fn list(v: &Value) -> &Vec<Value> {
+    v.as_array().unwrap()
+}
+
+fn s(v: &Value) -> &str {
+    v.as_str().or(v["name"].as_str()).unwrap()
+}
+
+/// `f(item)` for each item, each followed by a newline.
+fn lines<T>(items: impl IntoIterator<Item = T>, f: impl Fn(T) -> String) -> String {
+    items.into_iter().map(|i| f(i) + "\n").collect()
+}
+
+/// The stored fields of a declared one: a `str` or a `list` is an offset and a count.
+fn stored(field: &Value) -> Vec<(String, &str)> {
+    match (s(&field[0]), s(&field[1])) {
+        (name, "str" | "list") => {
+            ["offset", "count"].map(|p| (format!("{name}_{p}"), "u32")).into()
+        }
+        (name, ty) => vec![(name.to_string(), ty)],
+    }
+}
+
+/// A `#[repr(u32)]` enum in Rust and Swift, read from the table's spelling or a record.
+fn enumeration(rust: &mut String, swift: &mut String, name: &str, values: &[Value]) {
+    let values: Vec<(usize, &str)> = values.iter().map(s).enumerate().collect();
+    let cases = lines(&values, |(i, v)| format!("{} = {i},", camel(v)));
+    let named = lines(&values, |(_, v)| format!("{v:?} => Some(Self::{}),", camel(v)));
+    let of = lines(&values, |(i, v)| format!("{i} => Some(Self::{}),", camel(v)));
+    let derive = "Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize";
+    w!(
+        rust,
+        "#[derive({derive})]\n#[repr(u32)]\npub enum {name} {{\n{cases}}}\nimpl {name} {{\n\
+         /// The table's spelling.\npub fn named(name: &str) -> Option<Self> {{ match name {{\n{named}_ => None }} }}\n\
+         /// The value a record carries.\npub fn of(value: u32) -> Option<Self> {{ match value {{\n{of}_ => None }} }}\n}}\n"
+    );
+    let cases = lines(&values, |(i, v)| format!("case {} = {i}", v.to_lowercase()));
+    w!(swift, "enum Scene{name}: UInt32 {{\n{cases}}}\n");
+}
+
+/// A record in Rust and C (which Swift imports), with a constructor of its plain fields.
+fn record(rust: &mut String, c: &mut String, name: &str, fields: &[Value]) {
+    let all: Vec<(String, &str)> = fields.iter().flat_map(stored).collect();
+    let declared = fields.iter().map(|f| (s(&f[0]), s(&f[1])));
+    let plain: Vec<_> = declared.filter(|f| !matches!(f.1, "str" | "list")).collect();
+    let params = plain.iter().map(|(f, t)| format!("{f}: {t}, ")).collect::<String>();
+    let names = plain.iter().map(|(f, _)| format!("{f}, ")).collect::<String>();
+    let rest = if plain.len() < all.len() { "..Self::default()" } else { "" };
+    let derive = "Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize";
+    let pub_fields = lines(&all, |(f, ty)| format!("pub {f}: {ty},"));
+    w!(
+        rust,
+        "#[derive({derive})]\n#[repr(C)]\npub struct {name} {{\n{pub_fields}}}\nimpl {name} {{\n\
+         /// A record of these values, its arena ranges empty.\n#[allow(clippy::too_many_arguments)]\n\
+         pub fn new({params}) -> Self {{ Self {{ {names}{rest} }} }}\n}}\n"
+    );
+    let c_type = |ty: &str| match ty {
+        "u64" => "uint64_t",
+        "f32" => "float",
+        _ => "uint32_t",
+    };
+    let fields = lines(&all, |(f, ty)| format!("{} {f};", c_type(ty)));
+    w!(c, "typedef struct ExactScene{name} {{\n{fields}}} ExactScene{name};\n");
+}
+
+/// Each kind's role, flags, kernel node types and tier per host; its UIKit tier in Swift.
+fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
+    let kinds = list(&table["kinds"]);
+    let role = lines(kinds, |k| format!("Self::{} => Role::{},", s(k), camel(s(&k["role"]))));
+    let flag = |f: &Value| format!("flag::{} | ", s(f).to_uppercase());
+    let bits = |k: &Value| list(&k["flags"]).iter().map(flag).collect::<String>();
+    let flags = lines(kinds, |k| format!("Self::{} => {}0,", s(k), bits(k)));
+    let hosts = list(&table["hosts"]);
+    let pairs = kinds.iter().flat_map(|k| hosts.iter().map(move |h| (s(k), s(h), &k["tier"])));
+    let tier =
+        lines(pairs, |(k, h, t)| format!("(Self::{k}, Host::{}) => Tier::{},", camel(h), s(&t[h])));
+    let from = kinds.iter().flat_map(|k| list(&k["from"]).iter().map(move |f| (s(k), s(f))));
+    let from = lines(from, |(k, f)| {
+        let guard = |(t, c)| (t, format!("Some({c:?})"));
+        let (node_type, guard) = f.split_once(':').map_or((f, "None | Some(_)".into()), guard);
+        format!("(NodeType::{node_type}, {guard}) => Some(Kind::{k}),")
+    });
+    let floor = |h: &Value| format!("Host::{} => Tier::{},", camel(s(h)), s(&h["focusable"]));
+    let floor = lines(hosts, floor);
+    w!(
+        rust,
+        "impl Kind {{\n/// The role a node of this kind has unless its author names one.\n\
+         pub fn role(self) -> Role {{ match self {{\n{role}}} }}\n#[allow(clippy::identity_op)]\npub fn flags(self) -> u32 {{ match self {{\n{flags}}} }}\n\
+         /// The object a host makes for a node of this kind with these flags: the kind's column for\n\
+         /// the host, raised to what the host's responder needs for a focusable node.\n\
+         pub fn tier(self, host: Host, flags: u32) -> Tier {{\nlet t = match (self, host) {{\n{tier}}};\n\
+         let floor = match host {{\n{floor}}};\n\
+         if flags & flag::FOCUSABLE != 0 && (floor as u32) > (t as u32) {{ floor }} else {{ t }}\n}}\n}}\n\
+         /// The kind a kernel node presents as, or none when the table has no row for it.\n\
+         pub fn kind_of(node_type: exact_kernel::NodeType, control: Option<&str>) -> Option<Kind> {{\n\
+         use exact_kernel::NodeType;\nmatch (node_type, control) {{\n{from}_ => None,\n}}\n}}\n"
+    );
+    let low = |v: &Value| s(v).to_lowercase();
+    let uikit = lines(kinds, |k| format!("case .{}: t = .{}", low(k), low(&k["tier"]["uikit"])));
+    let floor = low(&table["hosts"][0]["focusable"]);
+    w!(
+        swift,
+        "extension SceneKind {{\n    func tier(_ flags: UInt32) -> SceneTier {{\n        let t: SceneTier\n        \
+         switch self {{\n{uikit}        }}\n        \
+         return flags & SceneFlag.focusable != 0 && t.rawValue < SceneTier.{floor}.rawValue ? .{floor} : t\n    }}\n}}\n"
+    );
+}
+
+/// The side tables' generic access.
+fn side(t: &Value) -> String {
+    let (name, plural, key) = (s(t), s(&t["rows"]), s(&list(&t["key"])[0]));
+    let text = list(&t["fields"]).iter().find(|f| f[1] == "str").map(|f| s(&f[0]));
+    let range = text.map(|f| format!("(self.{f}_offset, self.{f}_count)"));
+    let (get, set) = range
+        .map_or(("(0, 0)".into(), "let _ = at;".into()), |r| (r.clone(), format!("{r} = at;")));
+    format!(
+        "impl Side for {name} {{\nconst TABLE: Table = Table::{name};\nconst BY_NODE: bool = {};\n\
+         #[allow(clippy::unnecessary_cast)]\nfn key(&self) -> u64 {{ self.{key} as u64 }}\nfn text(&self) -> (u32, u32) {{ {get} }}\n\
+         fn set_text(&mut self, at: (u32, u32)) {{ {set} }}\n\
+         fn rows(r: &Revision) -> &Vec<Self> {{ &r.{plural} }}\nfn rows_mut(r: &mut Revision) -> &mut Vec<Self> {{ &mut r.{plural} }}\n\
+         fn of(s: &Sides) -> &Rows<Self> {{ &s.{plural} }}\nfn of_mut(s: &mut Sides) -> &mut Rows<Self> {{ &mut s.{plural} }}\n}}",
+        key == "node"
+    )
+}
+
+/// The revision: one array per table, then each arena, each read by one rule and named by
+/// its field; and the side tables' rows.
+fn revision(table: &Value, rust: &mut String, swift: &mut String) {
+    let tables = list(&table["tables"]);
+    let sides: Vec<&Value> = tables.iter().filter(|t| s(t) != "Node").collect();
+    let c = |t| format!("ExactScene{}", s(t));
+    let by_table = tables.iter().map(|t| (s(&t["rows"]), s(t), c(t), format!("{} rows.", s(t))));
+    let arenas = list(&table["arenas"]).iter();
+    let arenas = arenas.map(|a| (s(a), s(&a["rust"]), s(&a["swift"]).into(), s(&a["doc"]).into()));
+    let arrays: Vec<_> = by_table.chain(arenas).collect();
+    let names: Vec<Value> = arrays.iter().map(|a| camel(a.0).into()).collect();
+    enumeration(rust, swift, "Array", &names);
+    let fields = lines(&arrays, |(f, ty, _, doc)| format!("/// {doc}\npub {f}: Vec<{ty}>,"));
+    let at = lines(&arrays, |a| {
+        format!("Array::{} => (self.{f}.as_ptr().cast(), self.{f}.len()),", camel(a.0), f = a.0)
+    });
+    let size = lines(&arrays, |(f, ty, ..)| format!("+ self.{f}.len() * size_of::<{ty}>()"));
+    let rows = lines(&sides, |t| format!("pub {}: Rows<{}>,", s(&t["rows"]), s(t)));
+    let each = lines(&sides, |t| format!("v.side::<{}>();", s(t)));
+    let derive =
+        "#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]";
+    w!(
+        rust,
+        "/// One revision: a whole snapshot, or a change against the revision `header.base` names.\n\
+         /// Rust retains these arrays until the consumer releases the entire revision.\n\
+         {derive}\npub struct Revision {{\npub header: Header,\n{fields}}}\n\
+         impl Revision {{\n/// An array's elements for a C reader: their address and count.\n\
+         pub fn array(&self, array: Array) -> (*const u8, usize) {{ match array {{\n{at}}} }}\n\
+         /// The bytes a consumer reads: the header and every array.\n\
+         pub fn size(&self) -> usize {{ use std::mem::size_of;\nsize_of::<Header>()\n{size}}}\n}}\n\
+         /// Each side table's rows by key, with the string each carries.\n{derive}\npub struct Sides {{\n{rows}}}\n\
+         /// Visit every side table.\npub fn each_side<V: Visit>(v: &mut V) {{\n{each}}}\n{}",
+        lines(&sides, |t| side(t))
+    );
+    let typed = lines(&arrays, |(f, _, ty, _)| {
+        format!("var {f}: UnsafeBufferPointer<{ty}> {{ rows(.{f}) }}")
+    });
+    w!(
+        swift,
+        "protocol SceneRevision {{\n    func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer?\n}}\n\
+         extension SceneRevision {{\n    private func rows<T>(_ array: SceneArray) -> UnsafeBufferPointer<T> {{\n        var n = 0\n        \
+         return UnsafeBufferPointer(start: rows(array, &n)?.assumingMemoryBound(to: T.self), count: n)\n    }}\n{typed}}}\n"
+    );
+}
 
 fn main() {
     println!("cargo:rerun-if-changed=tables/scene.json");
-    let table: serde_json::Value =
+    let table: Value =
         serde_json::from_str(&fs::read_to_string("tables/scene.json").unwrap()).unwrap();
-    let mut rust = format!("pub const SCHEMA: u32 = {};\n", table["version"]);
+    let version = &table["version"];
+    let mut rust = format!("pub const SCHEMA: u32 = {version};\n");
     let mut c = String::from("#pragma once\n#include <stdint.h>\n");
-    let mut swift = String::from("// Generated from scene/tables/scene.json.\nimport Foundation\n");
-    writeln!(swift, "let sceneSchema: UInt32 = {}", table["version"]).unwrap();
-    for (name, values) in [
-        ("Tier", table["tiers"].as_array().unwrap().clone()),
-        (
-            "Kind",
-            table["kinds"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|k| k["name"].clone())
-                .collect(),
-        ),
-    ] {
-        writeln!(
-            rust,
-            "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n#[repr(u32)]\npub enum {name} {{"
-        )
-        .unwrap();
-        writeln!(swift, "enum Scene{name}: UInt32 {{").unwrap();
-        for (i, value) in values.iter().enumerate() {
-            let value = value.as_str().unwrap();
-            writeln!(rust, "{value} = {i},").unwrap();
-            writeln!(swift, "case {} = {i}", value.to_lowercase()).unwrap();
-        }
-        rust.push_str("}\n");
-        swift.push_str("}\n");
+    let mut swift = format!("// Generated from scene/tables/scene.json.\nimport CoreGraphics\nimport Foundation\nlet sceneSchema: UInt32 = {version}\n");
+    let enums = [("Tier", "tiers"), ("Role", "roles"), ("Presentation", "presentations")];
+    let more = [("Host", "hosts"), ("Kind", "kinds"), ("Table", "tables"), ("Phase", "phases")];
+    for (name, key) in enums.into_iter().chain(more).chain([("Observed", "observations")]) {
+        enumeration(&mut rust, &mut swift, name, list(&table[key]));
     }
-    rust.push_str("impl Kind { pub fn tier(self) -> Tier { match self {\n");
-    for kind in table["kinds"].as_array().unwrap() {
-        writeln!(
-            rust,
-            "Self::{} => Tier::{},",
-            kind["name"].as_str().unwrap(),
-            kind["tier"].as_str().unwrap()
-        )
-        .unwrap();
+    let flags: Vec<(usize, &str)> = list(&table["flags"]).iter().map(s).enumerate().collect();
+    let bits = lines(&flags, |(i, f)| format!("pub const {}: u32 = 1 << {i};", f.to_uppercase()));
+    w!(rust, "/// Node flags, one bit each.\npub mod flag {{\n{bits}}}\n");
+    let bits = lines(&flags, |(i, f)| format!("static let {f}: UInt32 = 1 << {i}"));
+    w!(swift, "enum SceneFlag {{\n{bits}}}\n");
+    kinds(&table, &mut rust, &mut swift);
+    let roles = list(&table["roles"]);
+    let content = lines(roles, |r| format!("Self::{} => {},", camel(s(r)), r["content"]));
+    let from = |p: &Value| {
+        list(&p["from"]).iter().map(|f| format!("{:?}", s(f))).collect::<Vec<_>>().join(" | ")
+    };
+    let kernel = lines(list(&table["presentations"]), |p| {
+        format!("{} => Some(Self::{}),", from(p), camel(s(p)))
+    });
+    w!(
+        rust,
+        "impl Role {{\n/// Whether a node of this role is named by its text content when its author gave no label.\n\
+         pub fn from_content(self) -> bool {{ match self {{\n{content}}} }}\n}}\n\
+         impl Presentation {{\n/// The presentation the kernel's spelling names.\n\
+         pub fn from_kernel(name: &str) -> Option<Self> {{ match name {{\n{kernel}_ => None }} }}\n}}\n"
+    );
+    let trait_of = |r: &Value| {
+        Some(s(&r["uikit"])).filter(|t| !t.is_empty()).map_or("[]".into(), |t| format!(".{t}"))
+    };
+    let traits = lines(roles, |r| format!("        case .{}: return {}", s(r), trait_of(r)));
+    w!(
+        swift,
+        "#if canImport(UIKit)\nimport UIKit\nextension SceneRole {{\n    var traits: UIAccessibilityTraits {{\n        \
+         switch self {{\n{traits}        }}\n    }}\n}}\n#endif\n"
+    );
+    for r in list(&table["records"]).iter().chain(list(&table["tables"])) {
+        record(&mut rust, &mut c, s(r), list(&r["fields"]));
     }
-    rust.push_str("}}}\n");
-    for record in table["records"].as_array().unwrap() {
-        let name = record["name"].as_str().unwrap();
-        writeln!(rust, "#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]\n#[repr(C)]\npub struct {name} {{").unwrap();
-        writeln!(c, "typedef struct ExactScene{name} {{").unwrap();
-        writeln!(
-            swift,
-            "struct Scene{name} {{\nlet raw: UnsafePointer<ExactScene{name}>"
-        )
-        .unwrap();
-        for field in record["fields"].as_array().unwrap() {
-            let field_name = field[0].as_str().unwrap();
-            let ty = field[1].as_str().unwrap();
-            let (ct, st) = match ty {
-                "u32" => ("uint32_t", "UInt32"),
-                "u64" => ("uint64_t", "UInt64"),
-                "f32" => ("float", "Float"),
-                _ => panic!("unknown schema type {ty}"),
-            };
-            writeln!(rust, "pub {field_name}: {ty},").unwrap();
-            writeln!(c, "{ct} {field_name};").unwrap();
-            writeln!(
-                swift,
-                "var {field_name}: {st} {{ raw.pointee.{field_name} }}"
-            )
-            .unwrap();
-        }
-        rust.push_str("}\n");
-        writeln!(c, "}} ExactScene{name};").unwrap();
-        swift.push_str("}\n");
-    }
-    swift.push_str(r#"
-extension SceneNode {
-    var sceneTier: SceneTier { SceneTier(rawValue: tier)! }
-    var frame: CGRect { CGRect(x: Double(x), y: Double(y), width: Double(width), height: Double(height)) }
-    func text(in arena: UnsafePointer<UInt8>) -> String {
-        String(decoding: UnsafeBufferPointer(start: arena.advanced(by: Int(text_offset)), count: Int(text_count)), as: UTF8.self)
-    }
+    revision(&table, &mut rust, &mut swift);
+    swift.push_str(
+        r#"func sceneString(_ arena: UnsafeBufferPointer<UInt8>, _ offset: UInt32, _ count: UInt32) -> String {
+    String(decoding: UnsafeBufferPointer(rebasing: arena[Int(offset)..<Int(offset + count)]), as: UTF8.self)
 }
-"#);
+extension ExactSceneNode {
+    var tier: SceneTier { SceneKind(rawValue: kind)!.tier(flags) }
+    var frame: CGRect { CGRect(x: Double(x), y: Double(y), width: Double(width), height: Double(height)) }
+}
+"#,
+    );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    fs::write(out.join("scene.rs"), rust).unwrap();
-    fs::write(out.join("Scene.h"), c).unwrap();
-    fs::write(out.join("Scene.swift"), swift).unwrap();
+    for (name, text) in [("scene.rs", rust), ("Scene.h", c), ("Scene.swift", swift)] {
+        fs::write(out.join(name), text).unwrap();
+    }
 }

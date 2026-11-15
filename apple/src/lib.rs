@@ -4,7 +4,7 @@ use exact_kernel::{Kernel, Offer, TextMeasureRequest, TextMeasurer, TextMetrics}
 use exact_plan::{Plan, Value};
 use exact_runner::runner::RunnerLinks;
 use exact_runner::{DataError, DataSource, Runner, Viewport};
-use exact_scene::{Header, Metrics, Node, Revision};
+use exact_scene::{Array, Header, Metrics, Revision};
 use std::{ffi::c_void, ptr, slice};
 
 pub type Measure = unsafe extern "C" fn(*const u8, usize, f32, f32, *mut Metrics);
@@ -53,7 +53,7 @@ impl DataSource for NoData {
 pub struct Session {
     runner: Option<Runner<NoData>>,
     id: u64,
-    /// The sequence of the last revision the host took; a published revision follows it.
+    /// The last revision the host took; a published revision follows it.
     taken: u64,
     pending: Option<Revision>,
     error: String,
@@ -108,7 +108,7 @@ impl Session {
             .set_root_font_size(font as f64)
             .map_err(|e| format!("{e:?}"))?;
         lay_out(&mut runner, width, height)?;
-        let revision = Revision::first(runner.kernel(), id)?;
+        let revision = Revision::after(runner.kernel(), id, 0)?;
         Ok(Self {
             runner: Some(runner),
             id,
@@ -155,7 +155,7 @@ impl Session {
 
     pub fn take(&mut self) -> Option<Revision> {
         let revision = self.pending.take()?;
-        self.taken = revision.header.sequence;
+        self.taken = revision.header.revision;
         Some(revision)
     }
 
@@ -280,17 +280,18 @@ pub unsafe extern "C" fn exact_revision_header(revision: *const c_void) -> *cons
 }
 
 /// # Safety
-/// Revision must be live. Read only header.node_count elements, until release.
+/// Revision must be live and count writable. Read only `*count` elements of the array's
+/// generated type, until release; an unknown array has none.
 #[no_mangle]
-pub unsafe extern "C" fn exact_revision_nodes(revision: *const c_void) -> *const Node {
-    (*revision.cast::<Revision>()).nodes.as_ptr()
-}
-
-/// # Safety
-/// Revision must be live. Read only header.utf8_count bytes, until release.
-#[no_mangle]
-pub unsafe extern "C" fn exact_revision_utf8(revision: *const c_void) -> *const u8 {
-    (*revision.cast::<Revision>()).utf8.as_ptr()
+pub unsafe extern "C" fn exact_revision_rows(
+    revision: *const c_void,
+    array: u32,
+    count: *mut usize,
+) -> *const c_void {
+    let revision = &*revision.cast::<Revision>();
+    let (rows, n) = Array::of(array).map_or((ptr::null(), 0), |a| revision.array(a));
+    *count = n;
+    rows.cast()
 }
 
 /// # Safety

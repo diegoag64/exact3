@@ -9,7 +9,6 @@ use exact_engine_api::{
     Turn, Verdict, Work,
 };
 use exact_location::Reason;
-use exact_scene::{Header, Node};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, BufRead};
 
@@ -83,7 +82,7 @@ pub enum Answer {
     Answered(Answered),
     Work(Vec<Work<CapabilityInfo>>),
     Tickets(Vec<Ticket>),
-    Revision(Result<Option<Published>, String>),
+    Revision(Result<Option<Box<Published>>, String>),
     Opened(Result<String, Unrouted>),
     Url(String),
     Turns(Vec<Turn>),
@@ -148,44 +147,7 @@ pub fn receive<T: DeserializeOwned>(from: &mut impl BufRead) -> io::Result<Optio
 }
 
 /// A published scene revision, as its records.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Published {
-    pub header: Header,
-    pub nodes: Vec<Node>,
-    pub utf8: Vec<u8>,
-}
-
-impl From<Revision> for Published {
-    fn from(
-        Revision {
-            header,
-            nodes,
-            utf8,
-        }: Revision,
-    ) -> Self {
-        Self {
-            header,
-            nodes,
-            utf8,
-        }
-    }
-}
-
-impl From<Published> for Revision {
-    fn from(
-        Published {
-            header,
-            nodes,
-            utf8,
-        }: Published,
-    ) -> Self {
-        Self {
-            header,
-            nodes,
-            utf8,
-        }
-    }
-}
+pub type Published = Revision;
 
 /// A URL no route matched: the router's refusal, its fix as owned text, since the engine
 /// keeps it as static text.

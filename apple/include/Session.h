@@ -11,7 +11,6 @@ const uint8_t *exact_session_error(const void *, size_t *);
 void *exact_session_take(void *);
 void exact_session_free(void *);
 const ExactSceneHeader *exact_revision_header(const void *);
-const ExactSceneNode *exact_revision_nodes(const void *);
-const uint8_t *exact_revision_utf8(const void *);
+const void *exact_revision_rows(const void *, uint32_t, size_t *);
 void exact_revision_release(void *);
 uint32_t exact_session_site(const void *, uint32_t);

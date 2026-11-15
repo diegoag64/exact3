@@ -145,7 +145,7 @@ impl Engine for Client {
     }
 
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
-        let revision = pick!(Answer::Revision, r => r.map(|r| r.map(Into::into)));
+        let revision = pick!(Answer::Revision, r => r.map(|r| r.map(|r| *r)));
         let asked = self.ask(Op::TakeRevision, revision);
         asked.unwrap_or_else(|| Err("the session refused the request".into()))
     }

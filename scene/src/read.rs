@@ -1,0 +1,133 @@
+//! What a consumer may ask of the last revision it applied. Each answer is derived here from
+//! the records, once, so no host decides it again.
+use crate::*;
+
+/// Each scroller's live offset, which the platform owns while it scrolls.
+pub type Offset<'a> = &'a dyn Fn(u32) -> (f32, f32);
+
+impl Snapshot {
+    pub fn item(&self, node: u32) -> Option<&Item> {
+        self.items.get(&node)
+    }
+
+    /// The node's parent; none for a root.
+    pub fn parent(&self, node: u32) -> Option<u32> {
+        self.parents.get(&node).copied()
+    }
+
+    /// A node's row in a side table.
+    pub fn row<R: Side>(&self, node: u32) -> Option<&(R, String)> {
+        R::of(&self.sides).get(&u64::from(node))
+    }
+
+    /// The navigation entries, each with its URL, in the router's order.
+    pub fn entries(&self) -> Vec<&(Entry, String)> {
+        let mut entries: Vec<_> = self.sides.entries.values().collect();
+        entries.sort_by_key(|(e, _)| e.order);
+        entries
+    }
+
+    /// The applied tables, in preorder, as a fresh walk would make them.
+    pub fn tables(&self) -> Tables {
+        let ids = self.roots.iter().flat_map(|&r| self.preorder(r, false));
+        let items = ids.map(|n| self.items[&n].clone()).collect();
+        Tables { roots: self.roots.clone(), items, sides: self.sides.clone() }
+    }
+
+    /// The authored role, else the kind's.
+    pub fn role(&self, node: u32) -> Option<Role> {
+        let authored = self.row::<Authored>(node).and_then(|(r, _)| Role::of(r.role));
+        Some(authored.unwrap_or(Kind::of(self.items.get(&node)?.node.kind)?.role()))
+    }
+
+    /// The object `host` makes for the node.
+    pub fn tier(&self, node: u32, host: Host) -> Option<Tier> {
+        let n = self.items.get(&node)?.node;
+        Some(Kind::of(n.kind)?.tier(host, n.flags))
+    }
+
+    /// The accessible name: the authored label, else, for a role named by its content, its
+    /// text or the texts below it in reading order, joined by spaces.
+    pub fn name(&self, node: u32) -> Option<String> {
+        if let Some((_, label)) = self.row::<Label>(node) {
+            return Some(label.clone());
+        }
+        let content = self.role(node)?.from_content().then(|| self.preorder(node, true));
+        let texts = content.into_iter().flatten().filter_map(|n| self.row::<Text>(n));
+        Some(texts.map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" "))
+    }
+
+    /// Whether the node is inside a covered entry's content: shown, but taking no input and
+    /// not read.
+    pub fn inert(&self, node: u32) -> bool {
+        let mut at = Some(node);
+        while let Some(n) = at.filter(|n| !self.covered.contains(n)) {
+            at = self.parent(n);
+        }
+        at.is_some()
+    }
+
+    /// The subtree under `node` in preorder, without inert subtrees when `live`.
+    fn preorder(&self, node: u32, live: bool) -> Vec<u32> {
+        let (mut out, mut stack) = (vec![], vec![node]);
+        while let Some(id) = stack.pop() {
+            if let Some(item) = self.items.get(&id).filter(|_| !live || !self.covered.contains(&id))
+            {
+                stack.extend(item.children.iter().rev());
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    /// Reading order, which is also sequential focus order: the child lists in preorder,
+    /// without inert entries.
+    pub fn reading_order(&self) -> Vec<u32> {
+        self.roots.iter().flat_map(|&r| self.preorder(r, true)).collect()
+    }
+
+    /// The topmost node that takes input whose hit region (its frame and slop) holds the
+    /// point, given each scroller's live offset, which the platform owns while it scrolls.
+    pub fn hit(&self, x: f32, y: f32, offset: Offset) -> Option<u32> {
+        self.roots.iter().rev().find_map(|&r| self.hit_in(r, (0., 0.), (x, y), offset))
+    }
+
+    fn hit_in(&self, id: u32, origin: (f32, f32), at: (f32, f32), offset: Offset) -> Option<u32> {
+        let item = self.items.get(&id).filter(|_| !self.covered.contains(&id))?;
+        let (n, s) = (&item.node, self.row::<Slop>(id).map_or(Slop::default(), |(s, _)| *s));
+        let (ox, oy) = (origin.0 + n.x, origin.1 + n.y);
+        let within =
+            |x: f32, y: f32, w: f32, h: f32| at.0 >= x && at.0 < x + w && at.1 >= y && at.1 < y + h;
+        let scrolls = n.flags & flag::SCROLLS != 0;
+        if !scrolls || within(ox, oy, n.width, n.height) {
+            let (sx, sy) = if scrolls { offset(id) } else { (0., 0.) };
+            let mut hits = item
+                .children
+                .iter()
+                .rev()
+                .filter_map(|&c| self.hit_in(c, (ox - sx, oy - sy), at, offset));
+            if let Some(hit) = hits.next() {
+                return Some(hit);
+            }
+        }
+        let takes =
+            n.flags & (flag::PRESSABLE | flag::EDITABLE) != 0 && n.flags & flag::DISABLED == 0;
+        let (w, h) = (n.width + s.left + s.right, n.height + s.top + s.bottom);
+        (takes && within(ox - s.left, oy - s.top, w, h)).then_some(id)
+    }
+
+    /// The node an input names, if it is still what was shown: held at the generation the
+    /// input saw, and not inert. A row rebound to another item since has another generation.
+    pub fn resolve(&self, target: &Target) -> Refused<u32> {
+        let (node, seen, held) = (target.node, target.generation, self.header.revision);
+        if target.revision > held {
+            return Err(format!("input against revision {} is ahead of the held {held}; resolve it after that revision applies", target.revision));
+        }
+        match self.items.get(&node).map(|i| i.node.generation) {
+            None => Err(format!("node {node} is gone; the input is dropped")),
+            Some(g) if g != seen => Err(format!("node {node} generation {seen} is stale against the held {g}: it was rebound; the input is dropped")),
+            Some(_) if self.inert(node) => Err(format!("node {node} is covered by a later entry; only the top entry takes input")),
+            Some(_) => Ok(node),
+        }
+    }
+}

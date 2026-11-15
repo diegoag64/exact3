@@ -1,0 +1,113 @@
+//! What every side table shares, written once over [`Side`]: unpack, bytes, the change
+//! between two, and applying a change.
+use crate::walk::Sink;
+use crate::*;
+
+pub(crate) fn range<T>(table: &[T], offset: u32, count: u32) -> Refused<&[T]> {
+    let range = table.get(offset as usize..offset as usize + count as usize);
+    range.ok_or_else(|| "a record points outside its revision's arena; republish whole".into())
+}
+
+/// Each side row into a sink.
+pub(crate) struct Feed<'a, S>(pub &'a mut S, pub &'a Sides, pub Refusal);
+
+impl<S: Sink> Visit for Feed<'_, S> {
+    fn side<R: Side>(&mut self) {
+        for (row, text) in R::of(self.1).values() {
+            self.2 = self.2.clone().and_then(|()| self.0.row(*row, text.clone()));
+        }
+    }
+}
+
+/// A revision's side rows by key, with their strings.
+struct Decode<'a>(&'a Revision, Sides, Refusal);
+
+impl Visit for Decode<'_> {
+    fn side<R: Side>(&mut self) {
+        for row in R::rows(self.0) {
+            let (offset, count) = row.text();
+            let bytes = range(&self.0.utf8, offset, count).map(<[u8]>::to_vec);
+            let text = bytes
+                .and_then(|b| String::from_utf8(b).map_err(|_| "a string is not UTF-8".into()));
+            let (mut r, table) = (*row, R::TABLE);
+            r.set_text((0, 0));
+            match text.map(|t| R::of_mut(&mut self.1).insert(r.key(), (r, t))) {
+                Ok(None) => {}
+                Ok(Some(_)) => self.2 = Err(format!("{table:?} {} has two rows", r.key())),
+                Err(e) => self.2 = Err(e),
+            }
+        }
+    }
+}
+
+/// Roots, nodes with their child lists, and side rows.
+pub(crate) type Decoded = (Vec<u32>, Vec<Item>, Sides);
+
+pub(crate) fn decode(r: &Revision) -> Refused<Decoded> {
+    let roots = range(&r.children, 0, r.header.roots)?.to_vec();
+    let mut items = Vec::with_capacity(r.nodes.len());
+    for n in &r.nodes {
+        let children = range(&r.children, n.children_offset, n.children_count)?.to_vec();
+        let node = Node { children_offset: 0, children_count: 0, ..*n };
+        items.push(Item { node, children });
+    }
+    let mut decode = Decode(r, Sides::default(), Ok(()));
+    each_side(&mut decode);
+    decode.2.map(|()| (roots, items, decode.1))
+}
+
+/// The rows to send and the keys to remove for `new` against `old`. A row of a node that
+/// was removed or replaced went with the node (`wiped`), so it is sent again if it remains.
+pub(crate) struct Diff<'a> {
+    pub old: &'a Sides,
+    pub new: &'a Sides,
+    pub wiped: &'a Ids,
+    pub rows: Sides,
+    pub removals: Vec<Removal>,
+}
+
+impl Visit for Diff<'_> {
+    fn side<R: Side>(&mut self) {
+        let (old, new) = (R::of(self.old), R::of(self.new));
+        let wiped = |k: &u64| R::BY_NODE && self.wiped.contains(&(*k as u32));
+        for (k, row) in new.iter().filter(|(k, row)| wiped(k) || old.get(k) != Some(row)) {
+            R::of_mut(&mut self.rows).insert(*k, row.clone());
+        }
+        let gone = old.keys().filter(|k| !new.contains_key(k) && !wiped(k));
+        let table = R::TABLE as u32;
+        self.removals.extend(gone.map(|&key| Removal { key, table }));
+    }
+}
+
+/// A change's side rows, each table checked against what is held and then applied to it: a
+/// copy, which a refusal discards.
+pub(crate) struct Apply<'a> {
+    pub held: &'a mut Sides,
+    pub rows: &'a Sides,
+    pub removals: &'a [Removal],
+    /// Nodes this change removes; their rows go with them.
+    pub gone: &'a Ids,
+    /// Whether a node exists once the change is applied.
+    pub after: &'a dyn Fn(u32) -> bool,
+    pub result: Refusal,
+}
+
+impl Visit for Apply<'_> {
+    fn side<R: Side>(&mut self) {
+        let removals = self.removals.iter().filter(|r| r.table == R::TABLE as u32);
+        let (held, table) = (R::of_mut(self.held), R::TABLE);
+        let wiped = |k: u64| R::BY_NODE && self.gone.contains(&(k as u32));
+        let stale = removals.clone().map(|r| r.key).find(|&k| !held.contains_key(&k) || wiped(k));
+        let orphan = R::of(self.rows).keys().find(|k| R::BY_NODE && !(self.after)(**k as u32));
+        if let Some(k) = stale {
+            return self.result = Err(format!("removes {table:?} {k}, not held; republish whole"));
+        } else if let Some(k) = orphan {
+            return self.result = Err(format!("{table:?} row of {k} has no node; publish it"));
+        }
+        if R::BY_NODE {
+            self.gone.iter().for_each(|&g| _ = held.remove(&u64::from(g)));
+        }
+        removals.for_each(|r| _ = held.remove(&r.key));
+        held.extend(R::of(self.rows).iter().map(|(k, v)| (*k, v.clone())));
+    }
+}

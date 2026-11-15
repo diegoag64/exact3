@@ -3,8 +3,8 @@
 applier_lines = 144
 
 [device.hello]
-executable_bytes = 3781880
-bundle_bytes = 3783634
+executable_bytes = 3781968
+bundle_bytes = 3783722
 
 [device.reference]
 executable_bytes = 92128

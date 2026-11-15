@@ -146,7 +146,7 @@ impl<E: Engine> State<E> {
             Op::TakeWork => Answer::Work(std::mem::take(&mut self.work)),
             Op::TakeCancelled => Answer::Tickets(std::mem::take(&mut self.cancelled)),
             Op::TakeRevision => {
-                Answer::Revision(self.engine.take_revision().map(|r| r.map(Into::into)))
+                Answer::Revision(self.engine.take_revision().map(|r| r.map(Box::new)))
             }
             Op::Open(url) => Answer::Opened(self.engine.open(&url).map_err(Into::into)),
             Op::Url => Answer::Url(self.engine.url()),

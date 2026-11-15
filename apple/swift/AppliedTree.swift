@@ -5,8 +5,7 @@ extension SessionView {
     func observation() -> [String: Any] {
         var nodes: [[String: Any]] = []
         if let snapshot = snapshot {
-            for i in 0..<snapshot.count {
-                let n = snapshot.node(i)
+            for n in snapshot.nodes {
                 var why: Any = NSNull()
 #if DEVELOPMENT
                 if let session = session { why = sourceOrigin(exact_session_site(session, n.node)) }
@@ -19,7 +18,7 @@ extension SessionView {
                               "fontSize": (views[n.node] as? UILabel)?.font.pointSize ?? 0])
             }
         }
-        return ["session": identity, "revision": snapshot?.header.sequence ?? 0,
+        return ["session": identity, "revision": snapshot?.header.revision ?? 0,
                 "generation": snapshot?.header.generation ?? 0, "nodes": nodes,
                 "viewport": rect(frame), "refusal": failure?.text ?? ""]
     }

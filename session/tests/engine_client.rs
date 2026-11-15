@@ -38,11 +38,7 @@ fn a_published_revision_reaches_an_engine_client_whole() {
         .take_revision()
         .expect("taken")
         .expect("one was published");
-    let sent = support::revision();
-    assert_eq!(
-        (taken.header, taken.nodes, taken.utf8),
-        (sent.header, sent.nodes, sent.utf8)
-    );
+    assert_eq!(taken, support::revision());
     assert!(client.take_revision().expect("taken").is_none());
 }
 

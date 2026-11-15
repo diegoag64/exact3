@@ -1,25 +1,66 @@
 {
-  "version": 1,
-  "kinds": [
-    { "name": "Layout", "tier": "Nothing" },
-    { "name": "Paint", "tier": "Layer" },
-    { "name": "Text", "tier": "View" }
+  "version": 3,
+  "hosts": [
+    { "name": "uikit", "focusable": "View" },
+    { "name": "painted", "focusable": "Nothing" }
   ],
   "tiers": ["Nothing", "Layer", "View"],
+  "flags": ["pressable", "editable", "focusable", "scrolls", "disabled"],
+  "roles": [
+    { "name": "none", "uikit": "", "content": false },
+    { "name": "text", "uikit": "staticText", "content": true },
+    { "name": "button", "uikit": "button", "content": true },
+    { "name": "textbox", "uikit": "", "content": false },
+    { "name": "list", "uikit": "", "content": false }
+  ],
+  "presentations": [
+    { "name": "push", "from": [""] },
+    { "name": "sheet", "from": ["modal"] }
+  ],
+  "observations": ["focus", "composition", "navigation", "scroll", "value"],
+  "phases": ["began", "changed", "cancelled", "completed"],
+  "kinds": [
+    { "name": "Box", "from": ["View"], "role": "none", "flags": [], "tier": { "uikit": "Nothing", "painted": "Nothing" } },
+    { "name": "Text", "from": ["Text"], "role": "text", "flags": [], "tier": { "uikit": "View", "painted": "Layer" } },
+    { "name": "Pressable", "from": ["Pressable"], "role": "button", "flags": ["pressable", "focusable"], "tier": { "uikit": "View", "painted": "Nothing" } },
+    { "name": "Button", "from": ["Control:button"], "role": "button", "flags": ["pressable", "focusable"], "tier": { "uikit": "View", "painted": "Layer" } },
+    { "name": "Field", "from": ["TextInput"], "role": "textbox", "flags": ["editable", "focusable"], "tier": { "uikit": "View", "painted": "View" } },
+    { "name": "Scroll", "from": ["ScrollView", "List"], "role": "none", "flags": ["scrolls"], "tier": { "uikit": "View", "painted": "Layer" } }
+  ],
+  "tables": [
+    { "name": "Node", "rows": "nodes", "key": ["node", "generation"], "fields": [
+      ["node", "u32"], ["generation", "u32"], ["kind", "u32"], ["flags", "u32"],
+      ["x", "f32"], ["y", "f32"], ["width", "f32"], ["height", "f32"], ["children", "list"]
+    ]},
+    { "name": "Text", "rows": "texts", "key": ["node"], "fields": [["node", "u32"], ["text", "str"]] },
+    { "name": "Label", "rows": "labels", "key": ["node"], "fields": [["node", "u32"], ["label", "str"]] },
+    { "name": "Authored", "rows": "roles", "key": ["node"], "fields": [["node", "u32"], ["role", "u32"]] },
+    { "name": "Font", "rows": "fonts", "key": ["node"], "fields": [["node", "u32"], ["size", "f32"]] },
+    { "name": "Slop", "rows": "slops", "key": ["node"], "fields": [
+      ["node", "u32"], ["top", "f32"], ["right", "f32"], ["bottom", "f32"], ["left", "f32"]
+    ]},
+    { "name": "Entry", "rows": "entries", "key": ["visit"], "fields": [
+      ["visit", "u64"], ["node", "u32"], ["outlet", "u32"], ["order", "u32"], ["presentation", "u32"], ["url", "str"]
+    ]},
+    { "name": "Site", "rows": "sites", "key": ["node"], "fields": [["node", "u32"], ["site", "u32"]] }
+  ],
+  "arenas": [
+    { "name": "children", "rust": "u32", "swift": "UInt32", "doc": "The roots (`header.roots` of them), then each node record's child list." },
+    { "name": "removals", "rust": "Removal", "swift": "ExactSceneRemoval", "doc": "The keys a change removes, each with its table." },
+    { "name": "utf8", "rust": "u8", "swift": "UInt8", "doc": "The strings records name by offset and count." }
+  ],
   "records": [
     { "name": "Header", "fields": [
-      ["schema", "u32"], ["generation", "u32"], ["session", "u64"],
-      ["sequence", "u64"], ["base", "u64"], ["node_count", "u32"], ["utf8_count", "u32"]
+      ["session", "u64"], ["revision", "u64"], ["base", "u64"],
+      ["schema", "u32"], ["generation", "u32"], ["whole", "u32"], ["tables", "u32"], ["roots", "u32"]
     ]},
-    { "name": "Node", "fields": [
-      ["session", "u64"], ["node", "u32"], ["generation", "u32"],
-      ["parent", "u32"], ["order", "u32"],
-      ["x", "f32"], ["y", "f32"], ["width", "f32"], ["height", "f32"],
-      ["kind", "u32"], ["tier", "u32"], ["text_offset", "u32"], ["text_count", "u32"],
-      ["font_size", "f32"]
+    { "name": "Removal", "fields": [["key", "u64"], ["table", "u32"]] },
+    { "name": "Target", "fields": [["revision", "u64"], ["node", "u32"], ["generation", "u32"]] },
+    { "name": "Observation", "fields": [
+      ["session", "u64"], ["revision", "u64"], ["generation", "u32"], ["node", "u32"], ["node_generation", "u32"],
+      ["interaction", "u32"], ["kind", "u32"], ["phase", "u32"], ["value", "str"]
     ]},
-    { "name": "Metrics", "fields": [
-      ["width", "f32"], ["height", "f32"], ["baseline", "f32"]
-    ]}
+    { "name": "Acknowledgement", "fields": [["session", "u64"], ["revision", "u64"], ["generation", "u32"]] },
+    { "name": "Metrics", "fields": [["width", "f32"], ["height", "f32"], ["baseline", "f32"]] }
   ]
 }
