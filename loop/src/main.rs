@@ -39,6 +39,7 @@ fn execute() -> Result<(serde_json::Value, bool), String> {
         budget: Duration::from_secs(30),
         deny: default_deny(),
         all: false,
+        remeasure: None,
     };
     let mut range = None;
     let mut message = None;
@@ -63,6 +64,7 @@ fn execute() -> Result<(serde_json::Value, bool), String> {
             (_, "--cache") => options.cache = current.join(value),
             ("gate" | "check" | "queue", "--deny") => options.deny = Some(current.join(value)),
             ("gate", "--base") => options.base = value,
+            ("gate", "--remeasure") => options.remeasure = Some(value),
             ("gate", "--budget-ms" | "--build-budget-ms") => {
                 let ms = value
                     .parse::<u64>()

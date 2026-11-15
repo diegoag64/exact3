@@ -165,6 +165,7 @@ fn integrate(
         budget: Duration::from_secs(30),
         deny: options.deny.clone(),
         all: false,
+        remeasure: None,
     };
     let mut result = run_gate(&gate_options);
     if !result.failures.is_empty()
@@ -298,3 +299,11 @@ fn integration(root: &Path, common: &Path, cache: &Path, main: &str) -> Result<P
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "queue/merge_tests.rs"]
+mod merge_cases;
+
+#[cfg(test)]
+#[path = "queue/owner_coverage_tests.rs"]
+mod owner_coverage;

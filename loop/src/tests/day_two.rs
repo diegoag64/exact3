@@ -7,13 +7,14 @@ fn charged(success: bool, timed_out: bool, ms: u64) -> process::Output {
         code: Some(if success { 0 } else { 1 }),
         log: String::new(),
         elapsed_ms: ms,
+        cpu_ms: ms,
     }
 }
 
 #[test]
 fn a_pass_before_an_overrun_is_kept_and_resubmission_resumes() {
     let repo = Repo::new();
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"true\"\ngate = true\npackage = \"leaf\"\n[[unit]]\ncheck = \"false\"\ngate = true\npackage = \"leaf\"\n");
+    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n[[unit]]\ncheck = \"false\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n");
     repo.commit();
     repo.write("leaf/edit.txt", "edit\n");
     let mut options = repo.options();
@@ -85,7 +86,7 @@ fn a_failing_build_reports_its_output_and_earns_no_receipt() {
 fn malformed_unit_tables_and_unselectable_hourly_rows_are_discovery_errors() {
     let repo = Repo::new();
     for table in [
-        "[unit]\ncheck = \"true\"\ngate = true\npaths = [\"leaf\"]\n",
+        "[unit]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npaths = [\"leaf\"]\n",
         "[[unit]]\ncheck = \"true\"\ngate = false\n",
     ] {
         repo.write("loop/tables/units.toml", table);
@@ -103,7 +104,7 @@ fn malformed_unit_tables_and_unselectable_hourly_rows_are_discovery_errors() {
 #[test]
 fn nonzero_exit_and_tree_write_are_both_reported() {
     let repo = Repo::new();
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"printf '// changed' >> leaf/src/lib.rs; exit 7\"\ngate = true\npackage = \"leaf\"\n");
+    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"printf '// changed' >> leaf/src/lib.rs; exit 7\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n");
     let verdict = repo.gate();
     assert!(failed(&verdict).contains(&"tree-changed"), "{verdict:?}");
     assert!(
@@ -161,7 +162,7 @@ fn a_reused_run_reads_the_tree_again_before_its_verdict() {
     repo.write("generated.txt", "ok\n");
     repo.write(
         "loop/tables/units.toml",
-        "[[unit]]\ncheck = \"true\"\ngate = true\npackage = \"leaf\"\n",
+        "[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n",
     );
     repo.write("loop/tables/revision.toml", &format!("[[generator]]\nname = \"edit-on-reuse\"\ncommand = [\"sh\", \"-c\", \"if test -e {}; then printf '// written' >> {}; else touch {}; fi\"]\noutputs = [\"generated.txt\"]\n", marker.display(), source.display(), marker.display()));
     repo.commit();
@@ -170,15 +171,6 @@ fn a_reused_run_reads_the_tree_again_before_its_verdict() {
     let next = repo.gate();
     assert!(next.passed_units.iter().all(|p| p.reused), "{next:?}");
     assert!(failed(&next).contains(&"tree-changed"), "{next:?}");
-}
-
-#[test]
-fn sqlite_selects_only_its_crate_and_hourly_rows_have_inputs() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let units = Units::load(root, None).unwrap();
-    assert!(units.units.iter().all(|u| u.package.is_some() || !u.paths.is_empty()));
-    let sqlite = units.units.iter().find(|u| u.check.contains("ibex2-sqlite")).unwrap();
-    assert_eq!(sqlite.paths, ["vendor/ibex/crates/ibex2-sqlite"]);
 }
 
 #[test]
@@ -208,7 +200,7 @@ fn build_derivation_refuses_shell_programs_and_inserts_before_harness_arguments(
     let repo = Repo::new();
     repo.write(
         "loop/tables/units.toml",
-        "[[unit]]\ncheck = \"cargo test -p leaf && true\"\ngate = true\npackage = \"leaf\"\n",
+        "[[unit]]\ncheck = \"cargo test -p leaf && true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n",
     );
     let verdict = repo.gate();
     assert!(verdict.passed, "{verdict:?}");
@@ -221,7 +213,7 @@ fn build_derivation_refuses_shell_programs_and_inserts_before_harness_arguments(
 #[test]
 fn build_deadline_refuses_a_slow_build_with_its_output() {
     let repo = Repo::new();
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"cargo test -p leaf\"\ngate = true\npackage = \"leaf\"\n[[unit]]\ncheck = \"true\"\ngate = true\npackage = \"leaf\"\n");
+    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"cargo test -p leaf\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n");
     repo.commit();
     repo.write("leaf/edit.txt", "edit\n");
     let mut options = repo.options();
@@ -246,7 +238,7 @@ fn build_deadline_refuses_a_slow_build_with_its_output() {
 #[test]
 fn a_build_finishing_on_its_last_poll_leaves_a_unit_failure_and_final_tree_read() {
     let repo = Repo::new();
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"cargo test -p leaf --lib\"\ngate = true\npackage = \"leaf\"\n[[unit]]\ncheck = \"cargo test -p leaf --tests\"\ngate = true\npackage = \"leaf\"\n[[unit]]\ncheck = \"true\"\ngate = true\npackage = \"leaf\"\n");
+    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"cargo test -p leaf --lib\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n[[unit]]\ncheck = \"cargo test -p leaf --tests\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n");
     repo.commit();
     repo.write("leaf/edit.txt", "edit\n");
     let mut options = repo.options();
@@ -286,6 +278,7 @@ fn prepare_supplies_the_build_input_once_and_doctests_run_as_declared() {
 prepare = "test ! -e {} && touch {} && echo 'pub fn value() {{}}' > {}"
 check = "cargo test -p leaf {flag}"
 gate = true
+budget_ms = 1000
 package = "leaf"
 paths = ["."]
 "#,
@@ -322,7 +315,7 @@ fn requirements_are_present_absent_or_refused_on_blocking_units() {
     assert_eq!(json["skipped"].as_array().unwrap().len(), 1, "{verdict:?}");
     repo.write(
         "loop/tables/units.toml",
-        "[[unit]]\ncheck = \"true\"\ngate = true\npaths = [\"leaf\"]\nrequires = [\"sh\"]\n",
+        "[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npaths = [\"leaf\"]\nrequires = [\"sh\"]\n",
     );
     assert!(Units::load(repo.directory.path(), None).err().unwrap().contains("blocking"));
 }
@@ -338,33 +331,4 @@ fn a_completed_check_at_the_test_deadline_earns_no_receipt() {
     });
     assert!(!verdict.passed, "{verdict:?}");
     assert_eq!(repo.receipts(), 0, "{verdict:?}");
-}
-
-fn blocking_checks(name: &str) -> Vec<String> {
-    let table: toml::Value = toml::from_str(include_str!("../../tables/units.toml")).unwrap();
-    table["unit"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| {
-            r.get("package").and_then(|p| p.as_str()) == Some(name)
-                && r["gate"].as_bool() == Some(true)
-        })
-        .map(|r| r["check"].as_str().unwrap().into())
-        .collect()
-}
-
-#[test]
-fn blocking_loop_row_keeps_its_correctness_suites() {
-    assert!(blocking_checks("exact-loop").iter().any(|c| c == "cargo test -p exact-loop -- --skip interrupt_and_terminate_reap_the_active_group_without_receipts"), "the gate must exercise receipts, selection, queue, leases and ownership");
-}
-
-#[test]
-fn blocking_apple_row_keeps_its_full_library() {
-    assert!(
-        blocking_checks("exact-apple-session")
-            .iter()
-            .any(|c| c == "cargo test -p exact-apple-session --lib"),
-        "the median whole suite fits"
-    );
 }

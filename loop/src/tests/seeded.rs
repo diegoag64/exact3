@@ -62,7 +62,7 @@ fn step_site(units: &Units, step: &str, package: Option<&str>) -> Option<(String
 }
 
 // Returns every unit the census cannot seed and has no recorded exception for.
-fn omissions(units: &Units, table: &str) -> Result<Vec<String>, String> {
+pub(crate) fn omissions(units: &Units, table: &str) -> Result<Vec<String>, String> {
     #[derive(Default, serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Table {
@@ -117,16 +117,6 @@ fn unseedable_cargo_units_require_a_named_reason() {
 }
 
 #[test]
-fn every_cargo_unit_has_a_seed_or_a_reason() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let units = Units::load(root, None).unwrap();
-    let table =
-        fs::read_to_string(root.join("loop/tables/seed-exemptions.toml")).unwrap_or_default();
-    let missing = omissions(&units, &table).unwrap();
-    assert!(missing.is_empty(), "unseedable units need a reason: {missing:?}");
-}
-
-#[test]
 #[ignore = "builds the whole workspace in a scratch worktree; run by hand"]
 fn seeded_failure_fails_every_cargo_unit() {
     let start = Instant::now();
@@ -171,6 +161,7 @@ fn seeded_failure_fails_every_cargo_unit() {
         budget: Duration::from_secs(3600),
         deny: None,
         all: true,
+        remeasure: None,
     });
     for (id, name) in &expected {
         let failure = verdict.failures.iter().find(|f| &f.unit == id);

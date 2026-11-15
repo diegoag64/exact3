@@ -8,9 +8,9 @@ unit = "copied/semantics.toml#check[6]"
 reason = "Runs the recorded differential corpus through cargo run; expectation mismatches fail the command."
 
 [[exemption]]
-unit = "default:caltrain-logic"
+unit = "loop/tables/units.toml#unit[54]"
 reason = "Its library declares test = false; no Cargo test harness executes a seeded test."
 
 [[exemption]]
-unit = "default:hello-data"
+unit = "loop/tables/units.toml#unit[61]"
 reason = "Its library declares test = false; no Cargo test harness executes a seeded test."

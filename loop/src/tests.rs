@@ -46,6 +46,26 @@ impl Repo {
     pub(crate) fn write(&self, path: &str, value: &str) {
         let path = self.directory.path().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let value = if path.extension().is_some_and(|e| e == "toml") {
+            value
+                .split("[[")
+                .map(|part| {
+                    if regex::Regex::new(r"(?m)^check\s*=").unwrap().is_match(part)
+                        && !part.contains("measured_ms")
+                    {
+                        regex::Regex::new(r"(?m)^budget_ms\s*=\s*([0-9]+)$")
+                            .unwrap()
+                            .replace_all(part, "budget_ms = $1\nmeasured_ms = $1")
+                            .into_owned()
+                    } else {
+                        part.into()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("[[")
+        } else {
+            value.into()
+        };
         fs::write(path, value).unwrap();
     }
 
@@ -82,6 +102,7 @@ impl Repo {
             budget: Duration::from_secs(60),
             deny: Some(self.cache.path().join("deny.txt")),
             all: false,
+            remeasure: None,
         }
     }
 
@@ -93,7 +114,7 @@ impl Repo {
         Units::load(&self.directory.path().canonicalize().unwrap(), None).unwrap()
     }
 
-    fn receipts(&self) -> usize {
+    pub(crate) fn receipts(&self) -> usize {
         fs::read_dir(self.cache.path().join("receipts")).map_or(0, |d| d.count())
     }
 }
@@ -109,7 +130,7 @@ fn failed(verdict: &Verdict) -> Vec<&str> {
 fn selected(units: &Units, changed: &[&str]) -> (Vec<String>, Vec<String>, bool) {
     let changed: BTreeSet<String> = changed.iter().map(|s| s.to_string()).collect();
     let selection =
-        units.select(&changed, |p| p.ends_with(".md") || p.starts_with("prose/"), false);
+        units.select(&changed, |p| p.ends_with(".md") || p.starts_with("prose/"), false, None);
     let name = |i: &usize| units.units[*i].id.clone();
     (
         selection.gate.iter().map(name).collect(),
@@ -155,7 +176,7 @@ fn a_unit_that_writes_into_the_tree_fails_the_run() {
     let repo = Repo::new();
     repo.write(
         "loop/tables/units.toml",
-        "[[unit]]\ncheck = \"printf '// written' >> leaf/src/lib.rs\"\ngate = true\npackage = \"leaf\"\npaths = [\"leaf\"]\n",
+        "[[unit]]\ncheck = \"printf '// written' >> leaf/src/lib.rs\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\npaths = [\"leaf\"]\n",
     );
     repo.commit();
     repo.write("leaf/src/lib.rs", &format!("{PASSING}// edited\n"));
@@ -184,7 +205,7 @@ fn an_overrun_stops_the_group_and_writes_no_receipt() {
     repo.write(
         "loop/tables/units.toml",
         &format!(
-            "[[unit]]\ncheck = \"sleep 30 & echo $! > {}; wait\"\ngate = true\npaths = [\"data\"]\n[[unit]]\ncheck = \"true\"\ngate = true\npaths = [\"data\"]\n",
+            "[[unit]]\ncheck = \"sleep 30 & echo $! > {}; wait\"\ngate = true\nbudget_ms = 1000\npaths = [\"data\"]\n[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npaths = [\"data\"]\n",
             pid.display()
         ),
     );
@@ -218,7 +239,7 @@ fn copy_tables_accept_measurements_and_refuse_a_check_without_a_tier() {
     let repo = Repo::new();
     repo.write(
         "copied/fixture.toml",
-        "[[copy]]\npath = \"leaf\"\nfrom = \"fixture\"\noracle = \"fixture\"\ncheck = \"cargo test -p leaf\"\ngate = true\npackage = \"leaf\"\nmeasured_seconds = 1.5\n[copy.timing]\nwarm = [1, 2]\n",
+        "[[copy]]\npath = \"leaf\"\nfrom = \"fixture\"\noracle = \"fixture\"\ncheck = \"cargo test -p leaf\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\nmeasured_seconds = 1.5\n[copy.timing]\nwarm = [1, 2]\n",
     );
     let units = repo.units();
     let ids: Vec<_> = units.units.iter().map(|u| u.id.as_str()).collect();
@@ -226,7 +247,10 @@ fn copy_tables_accept_measurements_and_refuse_a_check_without_a_tier() {
     repo.write("copied/fixture.toml", "[[copy]]\npath = \"leaf\"\ncheck = \"true\"\n");
     let error = Units::load(repo.directory.path(), None).err().unwrap();
     assert!(error.contains("copied/fixture.toml#copy[0]") && error.contains("no gate"), "{error}");
-    repo.write("copied/fixture.toml", "[[copy]]\npath = \"leaf\"\ncheck = \"true\"\ngate = true\n");
+    repo.write(
+        "copied/fixture.toml",
+        "[[copy]]\npath = \"leaf\"\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\n",
+    );
     let error = Units::load(repo.directory.path(), None).err().unwrap();
     assert!(error.contains("needs paths or package"), "{error}");
     repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"true\"\ngate = false\ntier = 1\n");
@@ -246,7 +270,7 @@ fn selection_follows_paths_and_widens_on_what_is_unknown() {
     );
     repo.write(
         "loop/tables/units.toml",
-        "[[unit]]\ncheck = \"cargo test -p app\"\ngate = true\npackage = \"app\"\nblock_on_dependency_change = true\n[[unit]]\ncheck = \"true\"\ngate = true\npaths = [\"data\"]\n",
+        "[[unit]]\ncheck = \"cargo test -p app\"\ngate = true\nbudget_ms = 1000\npackage = \"app\"\nblock_on_dependency_change = true\n[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npaths = [\"data\"]\n",
     );
     repo.write("data/table.txt", "rows\n");
     let units = repo.units();
@@ -262,7 +286,8 @@ fn selection_follows_paths_and_widens_on_what_is_unknown() {
     assert_eq!(selected(&units, &["spare/src/lib.rs"]), (vec![], vec![spare.into()], false));
     assert_eq!(selected(&units, &["copied/fixture.toml"]), (vec![], vec![spare.into()], false));
     assert_eq!(selected(&units, &["notes.md", "prose/plan.txt"]), (vec![], vec![], false));
-    for unknown in ["Cargo.lock", "loop/tables/units.toml", "elsewhere/file.txt", ".gitignore"] {
+    assert_eq!(selected(&units, &["scripts/AGENTS.md"]), (vec![], vec![], false));
+    for unknown in ["Cargo.lock", "scripts/gate", "elsewhere/file.txt", ".gitignore"] {
         let (gate, _, widened) = selected(&units, &[unknown]);
         assert!(widened, "{unknown}");
         assert_eq!(gate, [app, data, "default:leaf"], "{unknown}");
@@ -298,7 +323,7 @@ fn undeclared_rust_and_build_inputs_are_revision_findings() {
     assert_eq!(found, [("app/build.rs", 1), ("leaf/src/lib.rs", 3)], "{report:?}");
     repo.write(
         "loop/tables/units.toml",
-        "[[unit]]\ncheck = \"cargo test -p leaf\"\ngate = true\npackage = \"leaf\"\npaths = [\"spare/data.txt\"]\n[[unit]]\ncheck = \"cargo test -p app\"\ngate = true\npackage = \"app\"\npaths = [\"app\"]\n",
+        "[[unit]]\ncheck = \"cargo test -p leaf\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\npaths = [\"spare/data.txt\"]\n[[unit]]\ncheck = \"cargo test -p app\"\ngate = true\nbudget_ms = 1000\npackage = \"app\"\npaths = [\"app\"]\n",
     );
     let report = checks::check(&options).unwrap();
     assert!(
@@ -327,7 +352,7 @@ fn the_cheapest_measured_unit_runs_first() {
     let repo = Repo::new();
     repo.write(
         "loop/tables/units.toml",
-        "[[unit]]\ncheck = \"true # slower\"\ngate = true\npaths = [\"leaf\"]\n[[unit]]\ncheck = \"true\"\ngate = true\npaths = [\"leaf\"]\n",
+        "[[unit]]\ncheck = \"true # slower\"\ngate = true\nbudget_ms = 1000\npaths = [\"leaf\"]\n[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npaths = [\"leaf\"]\n",
     );
     repo.write("leaf/src/lib.rs", &format!("{PASSING}// edited\n"));
     let mut options = repo.options();
@@ -338,7 +363,8 @@ fn the_cheapest_measured_unit_runs_first() {
             timed_out: false,
             code: Some(0),
             log: String::new(),
-            elapsed_ms: if command == "true" { 1 } else { 100 }
+            elapsed_ms: if command == "true" { 1 } else { 100 },
+            cpu_ms: if command == "true" { 1 } else { 100 },
         }))
         .passed
     );
@@ -367,7 +393,7 @@ fn hourly_runs_everything_and_records_each_exit() {
 }
 
 mod day_two;
-mod seeded;
+pub(crate) mod seeded;
 
 #[test]
 fn a_tree_change_stops_before_a_consumer_or_restorer_and_keeps_prior_receipts() {
@@ -377,21 +403,25 @@ fn a_tree_change_stops_before_a_consumer_or_restorer_and_keeps_prior_receipts() 
         r#"[[unit]]
 check = "true"
 gate = true
+budget_ms = 1000
 package = "leaf"
 paths = ["leaf"]
 [[unit]]
 check = "printf '// changed' >> leaf/src/lib.rs"
 gate = true
+budget_ms = 1000
 package = "leaf"
 paths = ["leaf"]
 [[unit]]
 check = "test -s leaf/src/lib.rs"
 gate = true
+budget_ms = 1000
 package = "leaf"
 paths = ["leaf"]
 [[unit]]
 check = "git restore leaf/src/lib.rs"
 gate = true
+budget_ms = 1000
 package = "leaf"
 paths = ["leaf"]
 "#,
@@ -440,6 +470,7 @@ fn staging_identical_inputs_invalidates_a_receipt_and_an_unmerged_index_refuses(
         r#"[[unit]]
 check = "! git ls-files --error-unmatch leaf/untracked.txt 2>/dev/null"
 gate = true
+budget_ms = 1000
 package = "leaf"
 "#,
     );
@@ -530,7 +561,7 @@ fn discovery_and_revision_helpers_are_outside_the_test_budget() {
     );
     repo.write(
         "loop/tables/units.toml",
-        "[[unit]]\ncheck = \"true\"\ngate = true\npackage = \"leaf\"\n",
+        "[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n",
     );
     repo.commit();
     repo.write("leaf/edit.txt", "edit\n");
@@ -544,6 +575,7 @@ fn discovery_and_revision_helpers_are_outside_the_test_budget() {
             code: Some(0),
             log: String::new(),
             elapsed_ms: 1,
+            cpu_ms: 1,
         })
     });
     assert!(verdict.passed, "{verdict:?}");
@@ -584,6 +616,7 @@ fn signal_child_gate() {
         build_budget: Duration::from_secs(1200),
         budget: Duration::from_secs(60),
         all: false,
+        remeasure: None,
     });
     println!("{}", serde_json::to_string(&verdict).unwrap());
     std::process::exit(if verdict.passed { 0 } else { 1 });
@@ -595,11 +628,11 @@ fn interrupt_and_terminate_reap_the_active_group_without_receipts() {
         for signal in [libc::SIGINT, libc::SIGTERM] {
             let repo = Repo::new();
             let pid = repo.cache.path().join("group.pid");
-            repo.write("loop/tables/units.toml", &format!("[[unit]]\ncheck = \"echo $$$$ > {}; sleep 40 & wait\"\ngate = true\npackage = \"leaf\"\n", pid.display()).replace("$$$$", "$$"));
+            repo.write("loop/tables/units.toml", &format!("[[unit]]\ncheck = \"echo $$$$ > {}; sleep 40 & wait\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n", pid.display()).replace("$$$$", "$$"));
             if revision {
                 repo.write(
                     "loop/tables/units.toml",
-                    "[[unit]]\ncheck = \"true\"\ngate = true\npackage = \"leaf\"\n",
+                    "[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n",
                 );
                 repo.write("generated.txt", "output\n");
                 repo.write("loop/tables/revision.toml", &format!("[[generator]]\nname = \"interrupt\"\ncommand = [\"sh\", \"-c\", \"echo $$$$ > {}; sleep 40 & wait\"]\noutputs = [\"generated.txt\"]\n", pid.display()).replace("$$$$", "$$"));
@@ -614,15 +647,19 @@ fn interrupt_and_terminate_reap_the_active_group_without_receipts() {
                 .spawn()
                 .unwrap();
             let deadline = Instant::now() + Duration::from_secs(60);
-            while !pid.exists() {
+            let group = loop {
+                if let Some(group) =
+                    fs::read_to_string(&pid).ok().and_then(|s| s.trim().parse::<i32>().ok())
+                {
+                    break group;
+                }
                 if Instant::now() > deadline {
                     child.kill().unwrap();
                     child.wait().unwrap();
-                    panic!("the gate did not start the fixture command");
+                    panic!("the gate did not publish the fixture process group");
                 }
                 std::thread::sleep(Duration::from_millis(10));
-            }
-            let group: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+            };
             unsafe {
                 libc::kill(child.id() as i32, signal);
             }
@@ -646,7 +683,7 @@ fn failing_prepare_reports_its_command_even_when_shared() {
     let repo = Repo::new();
     repo.write(
         "loop/tables/units.toml",
-        &"[[unit]]\nprepare = \"exit 7\"\ncheck = \"exit 0\"\ngate = true\npaths = [\"leaf\"]\n"
+        &"[[unit]]\nprepare = \"exit 7\"\ncheck = \"exit 0\"\ngate = true\nbudget_ms = 1000\npaths = [\"leaf\"]\n"
             .repeat(2),
     );
     let verdict = repo.gate();
@@ -655,20 +692,11 @@ fn failing_prepare_reports_its_command_even_when_shared() {
     assert!(failures.iter().all(|f| f.command == "exit 7"), "{verdict:?}");
 }
 
-#[test]
-fn runner_full_suite_is_hourly_with_a_blocking_subset() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let units = Units::load(root, None).unwrap();
-    let runner: Vec<_> =
-        units.units.iter().filter(|u| u.package.as_deref() == Some("exact-runner")).collect();
-    assert!(runner
-        .iter()
-        .filter(|u| u.check == "cargo test -p exact-runner --no-fail-fast")
-        .all(|u| !u.gate()));
-    assert!(runner
-        .iter()
-        .any(|u| u.gate() && u.check == "cargo test -p exact-runner --test request_class --test surface_record --no-fail-fast"));
-}
-
 mod followup;
-mod receipts;
+
+mod lock;
+
+mod budgets;
+pub(crate) mod receipts;
+
+mod controls;

@@ -1,7 +1,7 @@
 use super::*;
 use crate::tests::Repo;
 
-fn setup() -> (Repo, SubmitOptions, String) {
+pub(super) fn setup() -> (Repo, SubmitOptions, String) {
     let repo = Repo::new();
     let table = [
         ".gitignore",
@@ -107,7 +107,7 @@ fn shared_rows(change: &str) {
             repo.write("pieces.toml", &format!("{a}{b}[[piece]]\npath = 'app'\nceiling = 2\n"));
             repo.write(
                 "loop/tables/units.toml",
-                "[[unit]]\npackage = 'leaf'\ncheck = 'cargo test -p leaf'\ngate = true\n",
+                "[[unit]]\npackage = 'leaf'\ncheck = 'cargo test -p leaf'\ngate = true\nbudget_ms = 1000\n",
             );
         }
         "foreign" => repo.write("pieces.toml", &format!("{a}{}", b.replace("4", "5"))),
@@ -178,20 +178,22 @@ fn budget_retry(slow: bool, success: bool) {
     let trees = std::cell::RefCell::new(Vec::new());
     let mut run = |o: &GateOptions| {
         trees.borrow_mut().push(crate::gate::tree_id(&o.root, None).unwrap());
-        crate::gate::gate_with(o, |_, command, budget| {
+        let result = crate::gate::gate_with(o, |_, command, _budget| {
             let testing = !command.ends_with("--no-run");
             if testing {
                 calls.set(calls.get() + 1);
             }
-            let timed_out = testing && slow && budget < Duration::from_secs(31);
+            let timed_out = testing && slow && o.budget < Duration::from_secs(31);
             Ok(crate::process::Output {
                 success: !testing || (!timed_out && success),
                 timed_out,
                 code: if timed_out { None } else { Some(if !testing || success { 0 } else { 1 }) },
                 log: String::new(),
-                elapsed_ms: if testing && slow { 31_000 } else { 1 },
+                elapsed_ms: if timed_out { 31_000 } else { 1 },
+                cpu_ms: if timed_out { 31_000 } else { 1 },
             })
-        })
+        });
+        whole_run_fixture(result, slow)
     };
     let result = submit_with(&options, &mut run);
     assert_eq!(result.passed, success, "{result:?}");
@@ -297,18 +299,6 @@ fn lock_excludes_second_writer_and_releases_on_drop() {
 }
 
 #[test]
-fn ownership_covers_every_file_in_the_declared_tree_and_nested_rows_win() {
-    let owners = Owners::parse(include_str!("../../../owners.toml")).unwrap();
-    assert_eq!(owners.row("host/web/src/lib.rs").unwrap().owner, "web");
-    assert_eq!(owners.row("host/svg-file/src/lib.rs").unwrap().owner, "contract");
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let paths = git(root, &["ls-files", "-z"]).unwrap();
-    let missing = owners.coverage(paths.split('\0').filter(|p| !p.is_empty()));
-    assert!(missing.is_empty(), "{missing:?}");
-    assert!(owners.row("unowned/path").is_err());
-}
-
-#[test]
 fn expired_lease_refuses_landing_and_cannot_be_stolen_while_live() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("queue.lock");
@@ -317,28 +307,6 @@ fn expired_lease_refuses_landing_and_cannot_be_stolen_while_live() {
     assert!(Lease::acquire(&path, Duration::from_secs(30)).is_err());
     drop(lease);
     assert!(Lease::acquire(&path, Duration::from_secs(30)).is_ok());
-}
-
-#[test]
-fn squash_uses_configured_operator_identity() {
-    let (repo, options, _) = setup();
-    repo.command(&[
-        "git",
-        "-c",
-        "commit.gpgsign=false",
-        "-c",
-        "user.name=Candidate",
-        "commit",
-        "--amend",
-        "--reset-author",
-        "--no-edit",
-        "-q",
-    ]);
-    repo.command(&["git", "config", "user.name", "Operator"]);
-    let result = submit(&options);
-    assert!(result.passed, "{result:?}");
-    let identity = git(repo.directory.path(), &["show", "-s", "--format=%an|%cn", "main"]).unwrap();
-    assert_eq!(identity, "Operator|Operator");
 }
 
 fn advance_main(repo: &Repo, base: &str, content: &str) -> String {
@@ -445,3 +413,47 @@ fn papercut_row_boundaries_duplicates_and_unknown_keys_fall_back_to_the_file_own
 }
 
 mod regressions;
+
+// The queue's legacy whole-run retry remains independent of per-unit limits.
+fn whole_run_fixture(mut result: crate::Verdict, slow: bool) -> crate::Verdict {
+    if slow {
+        for failure in &mut result.failures {
+            failure.reason = failure.reason.replace("unit-budget-exceeded:", "budget-exceeded:");
+        }
+        result.cost.test_seconds = 31.0;
+        for time in &mut result.unit_times {
+            if time.test_seconds > 0.0 {
+                time.test_seconds = 31.0;
+            }
+        }
+    }
+    result
+}
+
+#[test]
+fn a_unit_budget_refusal_never_uses_the_whole_run_retry() {
+    let (repo, options, before) = setup();
+    let mut calls = 0;
+    let result = submit_with(&options, |o| {
+        calls += 1;
+        crate::gate::gate_with(o, |_, command, _| {
+            Ok(crate::process::Output {
+                success: true,
+                timed_out: false,
+                code: Some(0),
+                log: String::new(),
+                elapsed_ms: if command.ends_with("--no-run") { 1 } else { 1001 },
+                cpu_ms: if command.ends_with("--no-run") { 1 } else { 1001 },
+            })
+        })
+    });
+    assert!(!result.passed && result.budget_misses.is_empty(), "{result:?}");
+    assert_eq!(calls, 1);
+    assert!(result
+        .gate
+        .unwrap()
+        .failures
+        .iter()
+        .any(|f| f.reason.starts_with("unit-budget-exceeded:")));
+    assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), before);
+}

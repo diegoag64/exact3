@@ -32,7 +32,15 @@ The gate reads these keys:
   belongs to the package whose directory contains it most closely.
 - `block_on_dependency_change`: also select the unit when a package in its
   package's dependency closure changes.
-- `prepare`: a command run before `check`; its time is the unit's.
+- `prepare`: a command run before `check`. A preparation containing a recognized
+  Cargo build or test runs unchanged under the build allowance; other preparation
+  charges the unit. The complete command is one preparation action.
+- `measured_ms`: required on blocking rows, the largest of five process-tree user
+  plus system time readings on the shared machine, excluding Cargo preparation.
+- `budget_ms`: required on blocking rows, twice `measured_ms`, rounded up to
+  100 ms, within 1..60000 (or the named loop exception). Identical prepare/check
+  commands have identical measurements and budgets.
+- `whole_tables`: the table validator reads complete control tables, including all rows.
 - `reason`: prose.
 - `requires`: hourly-only prerequisite commands, each run unchanged with `sh -c`
   in the tree and the caller's environment. Exit 0 means present; every other
@@ -59,25 +67,51 @@ they select all of its units. A package with a build script must declare them
 target declared the same way, including includes written across lines. Both are revision-check findings
 (`undeclared-input`).
 
-The loop's blocking row runs its correctness suite, omitting only the signal
-subprocess cleanup test; the full suite remains hourly. The Apple session's full
-library blocks because its whole-suite median fits. Forma's limit and scale
-sweeps and the runner's full corpus boots and minimal-schedule replay remain
-hourly: their whole-suite medians exceed eight seconds. The blocking subsets
-retain design admission, edit/undo, import/export and kernel parity, and runner
-isolation, timer retirement, refusal and asynchronous lifetime conformance.
+The loop's core, receipt reuse and refusal, queue correctness and regressions,
+revision checks, operation formatting and queue CLI receipts block. The hourly
+no-receipt audit, configured commit identity and signal cleanup run hourly.
+Owner coverage has a separate blocking command because it reads tracked names
+and `owners.toml`. The table names the loop's measured processor-time exception;
+no other path has an exception. The Apple session's full library blocks. Forma,
+painted-reader, bounded shell and web browser-fixture partitions stay hourly
+where their shared inputs would push a single path over 30 s; the kernel library,
+scene, interim, worker and web library/binaries retain blocking checks.
+The full host suite is hourly because kernel inputs exceed the measured bound.
+The full CLI suite is hourly because kernel/tables/schema.json otherwise selects
+31221 measured ms; the notes CLI slice and loop operation formatting block.
+The complete lowering unit suite blocks alongside captured-corpus behavior and
+the bounded engine-cost check. The serial full-web suite uses 36097 measured
+processor ms by itself and runs hourly; the hostless library and binaries, route
+carriers and recorder checks block.
+The copied emitter suite is hourly because the paint-order fixture selects
+more than 30 s with it; the module-seam suite blocks. Browser conformance, answer
+and picture tests remain hourly. Every command and assertion stays in its declared tier.
 
 ## Selection
 
 Changed files are the working tree against `--base` (default `main`): edits,
 deletions and untracked unignored files. A unit is selected when a changed
-path is under one of its paths or in its package, or when the copy file that
-declares it changed. Every gate unit is selected by `--all`, by a change to a
-workspace control file (the root `Cargo.toml`, `Cargo.lock`,
-`rust-toolchain.toml`, `.cargo/`, `package.json`, `bun.lock`, `loop/tables/`),
-and by a changed path that no unit covers and that is not prose. Prose is a
-`*.md` file or a path under an `owners.toml` row with `prose = true`. Units
-that declare `paths = ["."]` cover nothing for this rule.
+path is under one of its paths or in its package. Selection and receipt keys
+use the same reading in `Units::reads`:
+
+- `loop/tables/units.toml`: the unit's own row and global settings.
+- `copied/*.toml`: the rows declaring that unit; comments are unread.
+- Root `Cargo.toml`: globals (profiles, patches, resolver and workspace lints),
+  its own packages' membership and workspace dependency entries used by their
+  closure. Globbed membership conservatively reads the entire manifest.
+- `Cargo.lock`: its packages' resolved dependency closure, in both resolutions;
+  an unreadable resolution selects everything.
+- `pieces.toml` and `owners.toml`: explicit declared readers, excluding `"."`.
+
+Table validators declare `whole_tables = true` and read every table in full.
+The loop policy assertions keep their blocking tier in the separate table command.
+Control-file budgets are reported by their selected rows; the per-path distribution
+covers package directories and non-control path prefixes.
+A global setting change selects every unit and invalidates every receipt.
+`--all`, toolchain, `.cargo/`, script, JS runtime control and other loop-table
+changes select everything. An unknown nonprose path also selects everything.
+Prose is `*.md` or an owner row with `prose = true`; `"."` declares no reader for
+this fallback. Hourly runs every unit without receipts, catching wrong narrowing.
 
 Selected `gate = false` units, and units of packages that depend on a changed
 package without `block_on_dependency_change`, are listed in the verdict's
@@ -86,24 +120,44 @@ package without `block_on_dependency_change`, are listed in the verdict's
 ## Execution and receipts
 
 Selected units run one at a time, cheapest first by last measured duration.
-A unit passes when `prepare` and `check` each exit 0. The test budget is 30 s
+A unit passes when `prepare` and `check` each exit 0 within its processor budget.
+A landing using the loop exception prints its name in `exceptions` and uses its
+declared run allowance. A larger caller allowance remains in effect.
+An overrun fails by unit name with observed and allowed milliseconds; later units
+still run within the whole-run allowance. The table check applies `Units::select`
+to every package and non-package unit path, without widening, and refuses each
+selection whose unique prepare/check measurements sum above 30000 ms, naming the path,
+sum and units. Its JSON reports the largest five, median, path count and wide cost.
+Control files the lock rule cannot narrow and paths with no declared reader widen
+to every blocking unit; their wide cost is reported but is outside this bound.
+Each copied declaration also bounds its command and whole-table validators.
+Unit charges use `wait4`'s user plus system time for the reaped process tree;
+sleep and waits are bounded only by the whole run's wall time. Each row records five processor readings' maximum and twice that amount of
+headroom. `scripts/gate --all --remeasure all --budget-ms 3600000` runs fresh
+readings while retaining all checks and declared tiers. `--remeasure exact-loop`
+ignores only receipts for commands naming that package; a complete row id also
+selects which receipt to ignore. Other unchanged receipts remain reusable.
+An overrun names observed, recorded and budget milliseconds and its remeasurement
+command. Exactly twice a measurement remains within its declared budget.
+Budgets and tiers stay fixed when `--budget-ms` changes the whole-run allowance. The test budget is 30 s
 of prepare and check commands; `--budget-ms` sets it for measurement. Discovery,
 Cargo metadata, revision checks and tree verification are gate overhead, reported
 in `overhead_seconds` and bounded separately by 30 s. The discovery figure includes
 Cargo metadata; its separate figure identifies that share. Before any build or check,
-`prepare` runs once and charges the test budget. A preparation reaching the test
+`prepare` runs once under its build or test allowance. A preparation reaching the test
 allowance fails its unit immediately; no build or check starts afterward.
-Before a plain `cargo test …`
-check, the gate runs its Cargo arguments with `--no-run` appended, omitting `--` and the test harness arguments.
-For example, `cargo test -p exact-loop -- --nocapture` builds with
-`cargo test -p exact-loop --no-run`, then tests with the original command.
-Cargo exposes building without testing through this flag; invoking artifacts
-directly would change the declared test command and omit doctests. This is the
-only derived command. Derivation accepts only `cargo test` followed by letters,
-digits, spaces, tabs and `_ - . / : = , +`; quoting, substitutions, redirections,
-shell operators, newlines and other commands refuse derivation and run unchanged
-inside the test budget. Commands with `--doc`, `--no-run`, `--help`, `-h` or
-`--list` also run unchanged, since adding `--no-run` is inappropriate. A failed
+Before a plain `cargo test …` check, the gate runs its Cargo arguments with
+`--no-run` appended, omitting `--` and the test harness arguments. For example,
+`cargo test -p exact-loop -- --nocapture` builds with
+`cargo test -p exact-loop --no-run`, then tests with the original command. A
+Cargo build check runs once, unchanged, under the build allowance. A chain of
+recognized Cargo commands joined by ` && ` prepares each in order before the
+original check runs. This derives only preparation; declared commands run unchanged.
+Derivation accepts letters, digits, spaces, tabs and `_ - . / : = , +`; quoting,
+substitutions, redirections, other shell operators, newlines and mixed commands
+refuse derivation. Tests with `--doc`, `--no-run`, `--help`, `-h` or `--list`
+refuse derivation because adding `--no-run` is inappropriate.
+A failed
 build reports its command and output and does not start its test. Builds share a total 20-minute bound (`--build-budget-ms`),
 and charge only the build budget. A build timeout fails the run; it
 never changes a tier. At the budget the running command's process group is killed
@@ -134,7 +188,7 @@ A receipt keys the sorted paths, worktree and index blob ids and modes (or
 absent markers) of the unit's declared
 inputs, its package and blocking dependency closure, its copy source, and every
 workspace control file and undeclared non-prose input, together with `prepare`,
-`check`, `rustc -V`, `bun --version`, OS name and version, architecture and, on
+`check`, the unit budget, `rustc -V`, `bun --version`, OS name and version, architecture and, on
 macOS, both lines of `xcodebuild -version` or `absent`; `"."` includes the whole tree.
 OS version comes from `sw_vers -productVersion` on macOS and `uname -r` elsewhere.
 It is written immediately after a complete clean pass with the working tree and
@@ -149,8 +203,8 @@ receipts and timings live under `$HOME/.cache/exact3/gate`
 Revision checks and units are independent: both always run and both are
 reported. The verdict carries `passed_units` (run or reused), `failures`,
 `not_started`, `hourly`, `skipped`, the changed paths, the tree id and the check report.
-`unit_times` reports actual build and test seconds for executed units, including
-failures. `cost` totals build seconds, test seconds (prepare and check only),
+`unit_times` reports charged processor `measured_ms` and actual build and test seconds for executed units, including
+failures. `cost` totals build seconds, test seconds (charged preparation and checks only),
 commands run and unit rows reused; reused receipts cost no command time.
 `wall_ms` includes commands and overhead; a pass's legacy `wall_ms` is its original duration.
 

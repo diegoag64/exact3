@@ -10,13 +10,19 @@ pub(crate) struct Output {
     pub(crate) code: Option<i32>,
     pub(crate) log: String,
     pub(crate) elapsed_ms: u64,
+    pub(crate) cpu_ms: u64,
 }
 
 pub(crate) fn command_output(result: Result<Output, String>) -> Result<Output, String> {
     match result {
-        Err(log) if log.starts_with("budget-exceeded") => {
-            Ok(Output { success: false, timed_out: true, code: None, log, elapsed_ms: 0 })
-        }
+        Err(log) if log.starts_with("budget-exceeded") => Ok(Output {
+            success: false,
+            timed_out: true,
+            code: None,
+            log,
+            elapsed_ms: 0,
+            cpu_ms: 0,
+        }),
         result => result,
     }
 }
@@ -36,10 +42,6 @@ impl Drop for Group {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn run(command: Command, deadline: Option<Instant>, merged: bool) -> Result<Output, String> {
-    run_until(command, || deadline.is_some_and(|d| Instant::now() >= d), merged)
 }
 
 fn run_until(
@@ -89,7 +91,23 @@ fn run_until(
     if timed_out {
         let _ = child.0.kill();
     }
-    let status = child.0.wait().map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    let (status, cpu_ms) = {
+        use std::os::unix::process::ExitStatusExt;
+        let mut status = 0;
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        if unsafe { libc::wait4(child.0.id() as i32, &mut status, 0, &mut usage) } < 0 {
+            return Err(format!("wait4: {}", std::io::Error::last_os_error()));
+        }
+        let micros = |t: libc::timeval| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64;
+        (
+            std::process::ExitStatus::from_raw(status),
+            (micros(usage.ru_utime) + micros(usage.ru_stime)).div_ceil(1000),
+        )
+    };
+    #[cfg(not(unix))]
+    let (status, cpu_ms): (std::process::ExitStatus, u64) =
+        Err("processor accounting needs wait4; run the gate on Unix".to_string())?;
     // The guard has reaped its child; do not signal a possibly reused id on drop.
     child.1 = false;
     let mut bytes = Vec::new();
@@ -114,6 +132,7 @@ fn run_until(
         code: status.code(),
         log: text,
         elapsed_ms: start.elapsed().as_millis() as u64,
+        cpu_ms,
     })
 }
 
@@ -168,7 +187,7 @@ pub(crate) fn capture(
 ) -> Result<String, String> {
     let mut command = Command::new(args[0]);
     command.args(&args[1..]).current_dir(root).envs(envs.iter().map(|(k, v)| (k, v)));
-    let output = run(command, deadline, false)?;
+    let output = run_until(command, || deadline.is_some_and(|d| Instant::now() >= d), false)?;
     if output.timed_out {
         return Err(format!(
             "budget-exceeded: {} was stopped with its process group",

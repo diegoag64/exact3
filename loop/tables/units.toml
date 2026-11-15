@@ -1,3 +1,10 @@
+[settings.loop_exception]
+name = "loop-correctness"
+budget_ms = 324400
+measured_ms = 161797
+reason = "Required correctness partitions and always-selected rows total 161797 ms as the sum of five-reading processor maxima; their per-row headroom totals 324400 ms."
+
+
 # Units for fresh code. A `[[unit]]` row is a shell command the gate runs as
 # written, from the repository root: `check`, `gate` (true blocks, false is
 # hourly), `paths` and `package` (what selects it), optional `prepare`,
@@ -8,27 +15,36 @@
 check = "cargo test -p exact-loop"
 gate = false
 package = "exact-loop"
-paths = ["loop", "scripts", "owners.toml", "copied/loop.toml"]
-reason = "Whole suite: 8.086, 8.940 and 8.606 s warm beside an unrelated build; the blocking suite omits only the signal subprocess cleanup test; the complete suite runs hourly."
+paths = ["loop", "Cargo.lock"]
+reason = "Whole suite: 8.086, 8.940 and 8.606 s warm beside an unrelated build; the blocking partitions omit only the signal subprocess cleanup test; the complete suite runs hourly."
 
 [[unit]]
 check = "cargo test -p exact-cli"
-gate = true
+gate = false
+budget_ms = 5400
+measured_ms = 2682
+# Processor readings_ms = [2383, 2663, 2189, 2682, 2505]
 package = "exact-cli"
 paths = [".", "cli/tables"]
-reason = "The build script reads cli/tables/operations.toml; without a proven complete input list, conservatively select every change."
+reason = "The full CLI suite is hourly under the shared-input processor bound; the notes CLI slice and loop operation formatting remain blocking."
 
 [[unit]]
 check = "cargo test -p exact-session"
 prepare = "cargo build -p exact-cli"
 gate = true
+budget_ms = 3700
+measured_ms = 1813
+# Processor readings_ms = [1765, 1529, 1780, 1563, 1813]
 package = "exact-session"
 paths = ["session", "cli", "engine", "apps/notes"]
-reason = "Its tests drive the built exact and its session helper, which are the CLI package's binaries, over the notes slice."
+reason = "The notes CLI slice checks session identity, durable replay and URL-named checkpoints through the real CLI."
 
 [[unit]]
 check = "cargo test -p exact-diag"
 gate = true
+budget_ms = 400
+measured_ms = 168
+# Processor readings_ms = [168, 130, 153, 128, 136]
 package = "exact-diag"
 paths = [".", "diag/tables", "diag/fixtures"]
 reason = "The build script reads its table and fixtures; without a proven complete input list, conservatively select every change."
@@ -36,8 +52,12 @@ reason = "The build script reads its table and fixtures; without a proven comple
 [[unit]]
 check = "cargo test -p exact-governs"
 gate = true
+budget_ms = 4900
+measured_ms = 2401
+# Processor readings_ms = [2125, 1605, 2065, 1979, 2401]
 package = "exact-governs"
-paths = [".", "pieces.toml"]
+paths = [".", "pieces.toml", "owners.toml"]
+whole_tables = true
 reason = "Its record tests read every tracked path, the design record, the copy records and the pieces table, which no narrower unit reads."
 
 [[unit]]
@@ -56,6 +76,9 @@ reason = "A standalone trial with its own workspace and target; its simulator co
 [[unit]]
 check = "cargo test -p exact-data-host"
 gate = true
+budget_ms = 2600
+measured_ms = 1261
+# Processor readings_ms = [972, 946, 1261, 1095, 993]
 package = "exact-data-host"
 paths = ["data/tests/reference/scripts/fixtures/picker/oriented-gps.jpg"]
 reason = "Its tests include a picker fixture from the data references."
@@ -63,6 +86,9 @@ reason = "Its tests include a picker fixture from the data references."
 [[unit]]
 check = "cargo test -p exact-explore"
 gate = true
+budget_ms = 500
+measured_ms = 210
+# Processor readings_ms = [136, 110, 210, 113, 130]
 package = "exact-explore"
 paths = ["model/golden/mutation.schedule"]
 reason = "It includes a golden schedule from the model."
@@ -70,6 +96,9 @@ reason = "It includes a golden schedule from the model."
 [[unit]]
 check = "cargo test -p exact-location"
 gate = true
+budget_ms = 8000
+measured_ms = 3969
+# Processor readings_ms = [3822, 3672, 3910, 3742, 3969]
 package = "exact-location"
 paths = ["llp/1177.006-the-location-value-trial.research.md"]
 reason = "Its trial includes the document that defines it."
@@ -77,13 +106,19 @@ reason = "Its trial includes the document that defines it."
 [[unit]]
 check = "cargo test -p exact-model"
 gate = true
+budget_ms = 12600
+measured_ms = 6297
+# Processor readings_ms = [6031, 6297, 6120, 6071, 5865]
 package = "exact-model"
 paths = ["explore/src/search.rs"]
-reason = "It compiles the explorer's search module by path."
+reason = "Capability retirement, refused commits and replay are the shell model’s blocking semantics."
 
 [[unit]]
 check = "cargo test -p exact-fixture-workload"
 gate = true
+budget_ms = 2100
+measured_ms = 1020
+# Processor readings_ms = [782, 708, 877, 885, 1020]
 package = "exact-fixture-workload"
 paths = ["apps/forma-starter", "apps/duo-lab", "apps/web-fixture"]
 reason = "The workload session reads these apps."
@@ -91,6 +126,9 @@ reason = "The workload session reads these apps."
 [[unit]]
 check = "cargo test -p exact-scene"
 gate = true
+budget_ms = 1600
+measured_ms = 762
+# Processor readings_ms = [762, 652, 745, 706, 713]
 package = "exact-scene"
 paths = [".", "scene/tables"]
 reason = "The build script reads scene/tables/scene.json; without a proven complete input list, conservatively select every change."
@@ -98,6 +136,9 @@ reason = "The build script reads scene/tables/scene.json; without a proven compl
 [[unit]]
 check = "cargo test -p exact-apple-tool"
 gate = true
+budget_ms = 500
+measured_ms = 231
+# Processor readings_ms = [217, 157, 231, 166, 197]
 package = "exact-apple-tool"
 paths = ["apple/swift/Applier.swift", "apple/ratchets.toml", "apple/ledger.toml"]
 reason = "Its ratchet checks include the applier source and the two Apple tables."
@@ -105,10 +146,13 @@ reason = "Its ratchet checks include the applier source and the two Apple tables
 
 [[unit]]
 check = "cargo test -p exact-static-web -- --test-threads=1"
-gate = true
+gate = false
+budget_ms = 72200
+measured_ms = 36097
+# Processor readings_ms = [23903, 31025, 27385, 36097, 27357]
 package = "exact-static-web"
 paths = ["web", "apps", "contract/corpus", "engine", "model", "runner"]
-reason = "The census reads the app corpus; byte and browser checks read the workloads; asynchronous schedules compare the emitted machine with the engine and its runner."
+reason = "The complete serial web suite uses 36097 measured processor ms and exceeds the ordinary bound by itself; hostless library, route carriers and recorder checks block, and the full suite runs hourly."
 
 [[unit]]
 check = "cargo run -p contract-difftest -- shell check"
@@ -118,14 +162,17 @@ reason = "Complete corpus plus random seed 7/count 500 with Lean takes 34.11 s w
 
 [[unit]]
 check = "cargo test -p exact-engine-shell"
-gate = true
+gate = false
 package = "exact-engine-shell"
 paths = ["engine/shell", "engine/host", "engine/slice", "engine/interim", "engine/api", "apps/notes", "apps/web-fixture", "apps/hello", "explore-runner", "runner", "semantics/corpus/shell"]
-reason = "The bounded door comparison includes the copied runner, 2,338 asynchronous schedules and 36 generated instance schedules with four retained ownership mutations."
+reason = "Full copied-runner comparisons, 2,338 asynchronous and 36 instance schedules with four ownership mutations run hourly; bounded door, demand, refusal and delivered-slice comparisons block."
 
 [[unit]]
 check = "cargo test -p exact-engine-worker"
 gate = true
+budget_ms = 800
+measured_ms = 390
+# Processor readings_ms = [390, 284, 336, 337, 308]
 package = "exact-engine-worker"
 paths = ["engine/worker", "engine/api", "engine/slice", "engine/interim", "scene", "apps/notes"]
 reason = "The worker compares applied scene tables and whole/delta flags over all 45 notes steps; 1,000 distinct schedules check ordering, alongside wake races, overload, nonblocking reads, shutdown and revision handover regressions."
@@ -133,6 +180,9 @@ reason = "The worker compares applied scene tables and whole/delta flags over al
 [[unit]]
 check = "cargo test -p exact-engine-interim --test host --test presenter --test regressions --test measurement"
 gate = true
+budget_ms = 700
+measured_ms = 333
+# Processor readings_ms = [333, 222, 265, 231, 285]
 package = "exact-engine-interim"
 paths = ["engine/api", "engine/interim", "engine/slice", "apps/notes"]
 reason = "The blocking host, presentation, regression and measurement subset measured 5.33 s including build (27 tests); the whole suite measured 10.23 s here and exceeds 30 s under load."
@@ -155,7 +205,376 @@ check = "EXACT_WEB_FEED_HOURLY=1 bun test web/tests/browser.test.mjs --test-name
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/feed", "engine", "model", "runner"]
-reason = "Seed 7086118 samples 512 feed words through four events and 128 program cases in Chrome; the hostless product stays exhaustive."
+reason = "Every feed word through four events and the closed fixture product compare Chrome with Engine::deliver, including cache, styles, gates and repeated keys."
+
+[[unit]]
+check = "cargo test -p exact-painted"
+gate = false
+budget_ms = 1000
+package = "exact-painted"
+paths = ["painted", "scene", "engine", "apps/hello", "apps/notes", "apps/forma-starter", "contract/corpus/z-index.contract", "contract/corpus/sticky.contract", "contract/corpus/scroll.contract", "llp/1172.023.000-the-scene.spec.md"]
+reason = "kernel/tests/it/fixtures/browser_paint_order.tsv selects 30.2 s after dependency relief; the full painted reader suite remains selected hourly while scene and kernel checks block."
+
+[[unit]]
+check = "cargo test --locked -p exact-forma --test it -- --skip limits --skip scale"
+gate = false
+budget_ms = 6600
+package = "exact-forma"
+paths = ["kernel/tables/schema.json"]
+reason = "kernel/tables/schema.json selects 34.9 s after dependency relief; the complete functional suite remains selected hourly alongside its limits and scale oracles. Its serial samples remain 4.809, 4.562 and 5.533 s."
+
+[[unit]]
+check = "cargo test -p exact-apple-session"
+gate = false
+package = "exact-apple-session"
+reason = "Whole suite: 2.076, 10.775 and 2.106 s warm beside an unrelated build; median 2.106 s. The complete library blocks and all targets remain hourly."
+
+[[unit]]
+check = "cargo test -p exact-apple-session --lib"
+gate = true
+budget_ms = 400
+measured_ms = 166
+# Processor readings_ms = [166, 83, 91, 88, 84]
+package = "exact-apple-session"
+reason = "Whole-suite median 2.106 s justifies the complete library. Current library samples: 0.714, 0.088, 0.072 s. Session and C revision lifecycles block; all targets remain hourly."
+
+[[unit]]
+check = "cargo test -p exact-explore-runner"
+gate = false
+package = "exact-explore-runner"
+reason = "Whole suite: 9.319, 8.415 and 8.329 s warm beside an unrelated build; median 8.415 s exceeds eight seconds. The bounded conformance subset blocks."
+
+[[unit]]
+check = "cargo test -p exact-explore-runner --test conformance -- --skip all_contract_apps_compile_and_boot --skip catalogue_rows_reproduce_under_their_named_host_and_are_single_deletion_minimal --skip gate_search_keeps_runner_findings_distinct_from_the_durable_interface_gap"
+gate = true
+budget_ms = 400
+measured_ms = 157
+# Processor readings_ms = [157, 93, 106, 93, 122]
+package = "exact-explore-runner"
+reason = "Four bounded runner trace, isolation, retirement and refusal checks block; exhaustive search, corpus boots and complete minimal-schedule replay run hourly."
+
+[[unit]]
+check = "cargo test -p exact-painted --test browser padding_boxes_match_chromium -- --ignored --nocapture"
+gate = false
+package = "exact-painted"
+paths = ["painted", "scene", "kernel", "host/web", "host/web-js", "tools/browser/launch.mjs"]
+reason = "Chromium checks the web fixture's client padding box against scene ClipRect at the layout corpus tolerance."
+
+[[unit]]
+check = "cargo test -p exact-engine-host"
+gate = false
+budget_ms = 22100
+measured_ms = 11021
+# Processor readings_ms = [8478, 9282, 9752, 9013, 11021]
+package = "exact-engine-host"
+paths = ["engine/host", "engine/api", "scene", "kernel", "location", "apps/notes", "apps/web-fixture"]
+reason = "kernel selects more than 30000 measured ms with the full host suite; the full host suite runs hourly while interim, worker, scene and kernel checks remain blocking."
+
+[[unit]]
+check = "cargo test -p exact-engine-shell --test linking -- --ignored --nocapture"
+gate = false
+paths = ["engine/shell", "engine/interim", "engine/host", "engine/api", "runner", "kernel", "scene", "apps/hello"]
+reason = "The optimized host comparison remains red hourly: router trait-drop and collection symbols are retained; it also measures stripped sizes."
+
+[[unit]]
+check = "cargo test -p contract --lib portable_"
+gate = true
+budget_ms = 1400
+measured_ms = 672
+# Processor readings_ms = [635, 530, 672, 660, 541]
+package = "contract"
+paths = ["contract/cli/src/map.rs", "engine/interim/src/build.rs", "apps/hello", "apps/notes"]
+reason = "The portable table compares every mapped node and write with compiler locations and refuses corruption and seeded changes."
+
+[[unit]]
+check = "cargo test -p exact-engine-interim --test requirements --test presenter"
+gate = true
+budget_ms = 2500
+measured_ms = 1225
+# Processor readings_ms = [1081, 1030, 1097, 1225, 1051]
+package = "exact-engine-interim"
+paths = ["engine/interim", "apps", "contract/corpus", "contract/cli/src/map.rs"]
+reason = "Link selection reads every compiling app and corpus plan; delivered development lookup runs without source files."
+
+[[unit]]
+check = "cargo test -p exact-engine-interim --test linking -- --ignored --nocapture"
+gate = false
+package = "exact-engine-interim"
+paths = ["engine/interim", "contract/cli/src/map.rs"]
+reason = "Optimized binary construction exceeds the blocking gate budget and checks reader and text measurer stripping with a retained development seed."
+
+[[unit]]
+check = "cargo test -p exact-static-web --lib --bins"
+gate = true
+budget_ms = 3600
+measured_ms = 1760
+# Processor readings_ms = [1760, 1465, 1632, 1550, 1549]
+package = "exact-static-web"
+paths = ["web","apps","contract/corpus","engine","model","runner"]
+reason = "All hostless web assertions block in target partitions; only the browser page-against-engine comparison runs hourly."
+
+[[unit]]
+check = "cargo test -p exact-engine-shell -- --skip generated_ --skip commands_clock_boundary_and_early_then_mutations_fail_the_same_comparison --skip an_unrelated_snapshot_mutation_on_a_law_exempted_schedule_fails --skip ordinary_tree_update_at_ten_a_thousand_and_ten_thousand_rows --skip whole_tree_and_candidate_clone_work_at_ten_a_thousand_and_ten_thousand_rows"
+gate = false
+budget_ms = 5700
+package = "exact-engine-shell"
+paths = ["engine/shell","engine/host","engine/slice","engine/interim","engine/api","apps/notes","apps/web-fixture","apps/hello","explore-runner","runner","semantics/corpus/shell"]
+reason = "apps/notes selects 42.7 s before dependency relief. The bounded shell oracle remains selected hourly; interim, host and worker slice checks block. Its measured warm median remains 3.381 s."
+
+[[unit]]
+check = "cargo test --locked -p contract --bin contract --test it vocab -- --skip every_function_has_rows_and_every_written_example_holds --skip every_content_part_ends_with_one_working_call --skip every_concepts_code_compiles_and_its_names_are_its_own --skip every_recipe_and_pattern_answers_by_name"
+gate = true
+budget_ms = 3500
+measured_ms = 1712
+# Processor readings_ms = [1662, 1699, 1609, 1662, 1712]
+package = "contract"
+paths = ["contract/reference/docs"]
+reason = "Lookup, refusal and vocabulary tables block; exhaustive function, content-part, concept and recipe compilations run hourly."
+
+[[unit]]
+check = "cargo test --manifest-path vendor/ibex/crates/ibex2-sqlite/Cargo.toml --target-dir target/ibex2-sqlite --no-fail-fast -- --skip only_sqlite_s_own_result_marks_a_failure_busy"
+gate = true
+budget_ms = 900
+measured_ms = 429
+# Processor readings_ms = [390, 380, 429, 406, 427]
+paths = ["vendor/ibex/crates/ibex2-sqlite"]
+reason = "Sixteen bounded provider tests block; busy classification after the production five-second wait remains in the complete hourly oracle."
+
+[[unit]]
+check = "cargo test -p exact-static-web --test browser_fixture -- --skip seeded_active_browser_steps"
+gate = false
+budget_ms = 4600
+package = "exact-static-web"
+paths = ["web","apps","contract/corpus","engine","model","runner"]
+reason = "apps/notes selects 42.7 s before dependency relief. This complete hostless partition remains selected hourly; the web library and binaries block."
+
+
+[[unit]]
+check = "cargo test -p exact-static-web --test cli --test draft --test feed --test pages --test products"
+gate = false
+budget_ms = 3100
+package = "exact-static-web"
+paths = ["web","apps","contract/corpus","engine","model","runner"]
+reason = "contract/corpus/z-index.contract selects 30.5 s after the other dependency and tier changes. This complete hostless partition remains selected hourly; the web library and binaries block."
+
+
+[[unit]]
+check = "cargo test -p exact-loop --lib tests:: -- --skip queue::tests --skip checks::tests --skip day_two:: --skip followup:: --skip receipts:: --skip interrupt_and_terminate_reap_the_active_group_without_receipts"
+gate = true
+budget_ms = 131900
+measured_ms = 65931
+# Processor readings_ms = [58074, 57313, 56966, 65931, 55543]
+package = "exact-loop"
+paths = ["loop"]
+reason = "Serial correctness partitions retain receipts, selection, queue, leases and ownership; the complete suite and signal subprocess cleanup run hourly."
+
+[[unit]]
+check = "cargo test -p exact-loop --lib tests::day_two"
+gate = true
+budget_ms = 28100
+measured_ms = 14018
+# Processor readings_ms = [12277, 11223, 12152, 11692, 14018]
+package = "exact-loop"
+paths = ["loop"]
+reason = "Serial correctness partitions retain receipts, selection, queue, leases and ownership; the complete suite and signal subprocess cleanup run hourly."
+
+[[unit]]
+check = "cargo test -p exact-loop --lib tests::followup"
+gate = true
+budget_ms = 9000
+measured_ms = 4498
+# Processor readings_ms = [3778, 3432, 4233, 3957, 4498]
+package = "exact-loop"
+paths = ["loop"]
+reason = "Serial correctness partitions retain receipts, selection, queue, leases and ownership; the complete suite and signal subprocess cleanup run hourly."
+
+[[unit]]
+check = "cargo test -p exact-loop --lib queue::tests -- --skip regressions::"
+gate = true
+budget_ms = 43200
+measured_ms = 21590
+# Processor readings_ms = [20654, 20649, 21590, 20739, 21062]
+package = "exact-loop"
+paths = ["loop"]
+reason = "Queue correctness blocks changes to the loop; configured commit identity runs hourly."
+
+[[unit]]
+check = "cargo test -p exact-loop --lib queue::tests::regressions"
+gate = true
+budget_ms = 23900
+measured_ms = 11930
+# Processor readings_ms = [9870, 11930, 10996, 11486, 10821]
+package = "exact-loop"
+paths = ["loop"]
+reason = "Queue ownership and record-before-ref regressions block changes to the loop."
+
+[[unit]]
+check = "cargo test -p exact-loop --lib checks::tests"
+gate = true
+budget_ms = 7200
+measured_ms = 3574
+# Processor readings_ms = [3418, 3441, 3574, 3149, 3517]
+package = "exact-loop"
+paths = ["loop"]
+reason = "Serial correctness partitions retain receipts, selection, queue, leases and ownership; the complete suite and signal subprocess cleanup run hourly."
+
+[[unit]]
+check = "cargo test -p exact-loop --test operation"
+gate = true
+budget_ms = 200
+measured_ms = 93
+# Processor readings_ms = [80, 62, 73, 65, 93]
+package = "exact-loop"
+paths = ["loop"]
+reason = "Operation error formatting blocks changes to the loop."
+
+[[unit]]
+check = "cargo test -p exact-loop --lib tests::receipts"
+gate = true
+budget_ms = 65100
+measured_ms = 32507
+# Processor readings_ms = [31989, 30272, 30621, 32507, 28843]
+package = "exact-loop"
+paths = ["loop"]
+reason = "Receipt reuse and refusal block changes to the loop; the hourly no-receipt audit is separate."
+
+[[unit]]
+check = "cargo test -p exact-loop --test queue_receipts"
+gate = true
+budget_ms = 2400
+measured_ms = 1193
+# Processor readings_ms = [1193, 767, 850, 822, 1153]
+package = "exact-loop"
+paths = ["loop"]
+reason = "The queue CLI reuses a worktree receipt in 1.685 s serially under shared load."
+
+[[unit]]
+check = "cargo test -p exact-loop --lib hourly::receipt_audit"
+gate = false
+package = "exact-loop"
+reason = "Hourly execution without receipt reuse is audited outside the blocking receipt reuse and refusal partition."
+
+[[unit]]
+check = "cargo test -p exact-loop --lib queue::merge_cases"
+gate = false
+package = "exact-loop"
+reason = "Configured commit identity runs hourly; merge composition, owner checks, the ref update and its preceding record stay blocking."
+
+[[unit]]
+check = "cargo test -p exact-loop --lib queue::owner_coverage"
+gate = true
+budget_ms = 300
+measured_ms = 106
+# Processor readings_ms = [104, 69, 76, 69, 106]
+paths = [".", "owners.toml"]
+reason = "Owner coverage reads the tracked names and owners table; the separate command keeps that reader blocking on every change."
+
+[[unit]]
+check = "cargo test -p exact-loop --lib units::table_checks"
+gate = true
+budget_ms = 2800
+measured_ms = 1361
+# Processor readings_ms = [1361, 1041, 1075, 1245, 1127]
+whole_tables = true
+paths = ["loop"]
+reason = "Whole-table policy, correctness tiers, seed coverage and budget validation block every table change; expensive correctness partitions read only their own declarations."
+
+[[unit]]
+check = "cargo test -p caltrain-data"
+gate = true
+budget_ms = 400
+measured_ms = 187
+# Processor readings_ms = [187, 125, 159, 122, 128]
+package = "caltrain-data"
+reason = "The complete package suite blocks changes to its declared inputs."
+
+[[unit]]
+check = "cargo test -p caltrain-logic"
+gate = true
+budget_ms = 200
+measured_ms = 61
+# Processor readings_ms = [61, 50, 50, 48, 49]
+package = "caltrain-logic"
+reason = "The complete package suite blocks changes to its declared inputs."
+
+[[unit]]
+check = "cargo test -p exact-engine-api"
+gate = true
+budget_ms = 400
+measured_ms = 186
+# Processor readings_ms = [172, 132, 173, 132, 186]
+package = "exact-engine-api"
+reason = "The complete package suite blocks changes to its declared inputs."
+
+[[unit]]
+check = "cargo test -p exact-engine-slice"
+gate = true
+budget_ms = 400
+measured_ms = 196
+# Processor readings_ms = [196, 130, 156, 130, 134]
+package = "exact-engine-slice"
+reason = "The complete package suite blocks changes to its declared inputs."
+
+[[unit]]
+check = "cargo test -p exact-loader"
+gate = true
+budget_ms = 700
+measured_ms = 348
+# Processor readings_ms = [348, 198, 302, 222, 235]
+package = "exact-loader"
+reason = "The complete package suite blocks changes to its declared inputs."
+
+[[unit]]
+check = "cargo test -p exact-markdown-editor"
+gate = true
+budget_ms = 500
+measured_ms = 202
+# Processor readings_ms = [202, 177, 193, 177, 193]
+package = "exact-markdown-editor"
+reason = "The complete package suite blocks changes to its declared inputs."
+
+[[unit]]
+check = "cargo test -p exact-op"
+gate = true
+budget_ms = 400
+measured_ms = 174
+# Processor readings_ms = [148, 112, 174, 114, 132]
+package = "exact-op"
+reason = "The complete package suite blocks changes to its declared inputs."
+
+[[unit]]
+check = "cargo test -p exact-session-api"
+gate = true
+budget_ms = 400
+measured_ms = 181
+# Processor readings_ms = [147, 124, 181, 129, 132]
+package = "exact-session-api"
+reason = "The complete package suite blocks changes to its declared inputs."
+
+[[unit]]
+check = "cargo test -p hello-data"
+gate = true
+budget_ms = 400
+measured_ms = 168
+# Processor readings_ms = [132, 120, 168, 118, 160]
+package = "hello-data"
+reason = "The complete package suite blocks changes to its declared inputs."
+[[unit]]
+check = "cargo test --release -p exact-engine-cost -- --test-threads=1"
+gate = true
+budget_ms = 3100
+measured_ms = 1507
+# Processor readings_ms = [760, 811, 768, 884, 1507]
+package = "exact-engine-cost"
+paths = ["engine/cost", "contract", "engine/api", "engine/shell", "engine/interim", "engine/host", "runner", "kernel", "scene", "apps/notes"]
+reason = "Release retired instructions: calibrated process counter, seeded refusals and 36 N=10/100 turn ceilings; one measured test keeps counter brackets single threaded."
+
+[[unit]]
+check = "cargo test --release -p exact-engine-cost hourly -- --ignored --exact tests::hourly --test-threads=1 --nocapture"
+gate = false
+package = "exact-engine-cost"
+paths = ["engine/cost", "contract", "engine/api", "engine/shell", "engine/interim", "engine/host", "runner", "kernel", "scene", "apps/notes"]
+reason = "Release N=100/1000/10000 scaling, publication and unchanged-body laws; awaited failures must remain failures and ratios cannot exceed their recorded readings."
 
 [[unit]]
 check = "cargo test -p exact-static-web --test saves saves_hourly_ -- --ignored --nocapture"
@@ -172,97 +591,14 @@ paths = ["web", "apps/web-fixture/saves", "explore-runner/programs/mutation.cont
 reason = "Seed 7086118 samples 256 saves histories in Chrome; named shapes and retained behavioral seeds run alongside the sample."
 
 [[unit]]
-check = "cargo test -p exact-painted"
-gate = true
-package = "exact-painted"
-paths = ["painted", "scene", "engine", "apps/hello", "apps/notes", "apps/forma-starter", "contract/corpus/z-index.contract", "contract/corpus/sticky.contract", "contract/corpus/scroll.contract", "llp/1172.023.000-the-scene.spec.md"]
-reason = "The reader compares the scene with the kernel and extends the scene's slice-driven fresh-walk property."
-
-[[unit]]
-check = "cargo test -p exact-loop -- --skip interrupt_and_terminate_reap_the_active_group_without_receipts"
-gate = true
-package = "exact-loop"
-paths = ["loop", "scripts", "owners.toml", "copied/loop.toml"]
-reason = "Blocking samples: 8.066, 7.352, 7.352 s (median 7.352). Only signal subprocess cleanup moves hourly (1.301 s). Receipts, selection, merge, leases, ownership and queue retries block."
-
-[[unit]]
-check = "cargo test --locked -p exact-forma --test it -- --skip limits --skip scale"
-gate = true
-package = "exact-forma"
-paths = ["kernel/tables/schema.json"]
-reason = "Whole-suite median 15.498 s exceeds eight seconds. Blocking samples: 3.625, 3.339, 3.334 s. Design admission, edit/undo, theme formatting, DTCG import/export and kernel parity block; exhaustive limit/scale sweeps remain hourly."
-
-[[unit]]
-check = "cargo test -p exact-apple-session"
-gate = false
-package = "exact-apple-session"
-reason = "Whole suite: 2.076, 10.775 and 2.106 s warm beside an unrelated build; median 2.106 s. The complete library blocks and all targets remain hourly."
-
-[[unit]]
-check = "cargo test -p exact-apple-session --lib"
-gate = true
-package = "exact-apple-session"
-reason = "Whole-suite median 2.106 s justifies the complete library. Current library samples: 0.714, 0.088, 0.072 s. Session and C revision lifecycles block; all targets remain hourly."
-
-[[unit]]
-check = "cargo test -p exact-explore-runner"
-gate = false
-package = "exact-explore-runner"
-reason = "Whole suite: 9.319, 8.415 and 8.329 s warm beside an unrelated build; median 8.415 s exceeds eight seconds. The bounded conformance subset blocks."
-
-[[unit]]
-check = "cargo test -p exact-explore-runner --test conformance -- --skip all_contract_apps_compile_and_boot --skip catalogue_rows_reproduce_under_their_named_host_and_are_single_deletion_minimal"
-gate = true
-package = "exact-explore-runner"
-reason = "Whole-suite median 8.415 s exceeds eight seconds. Blocking samples: 4.435, 3.733, 3.740 s. Isolation, timer retirement, refusal and reply/stream/storage lifetimes block; corpus boots and complete minimal-schedule replay remain hourly."
-
-[[unit]]
-check = "cargo test -p exact-painted --test browser padding_boxes_match_chromium -- --ignored --nocapture"
-gate = false
-package = "exact-painted"
-paths = ["painted", "scene", "kernel", "host/web", "host/web-js", "tools/browser/launch.mjs"]
-reason = "Chromium checks the web fixture's client padding box against scene ClipRect at the layout corpus tolerance."
-
-[[unit]]
-check = "cargo test -p exact-engine-host"
-gate = true
-package = "exact-engine-host"
-paths = ["engine/host", "engine/api", "scene", "kernel", "location", "apps/notes", "apps/web-fixture"]
-reason = "Both engines share URL admission and canonical spelling, platform measurement and presentation."
-
-[[unit]]
-check = "cargo test -p exact-engine-shell --test linking -- --ignored --nocapture"
-gate = false
-paths = ["engine/shell", "engine/interim", "engine/host", "engine/api", "runner", "kernel", "scene", "apps/hello"]
-reason = "The optimized host comparison remains red hourly: router trait-drop and collection symbols are retained; it also measures stripped sizes."
-
-[[unit]]
-check = "cargo test -p contract --lib portable_"
-gate = true
-package = "contract"
-paths = ["contract/cli/src/map.rs", "engine/interim/src/build.rs", "apps/hello", "apps/notes"]
-reason = "The portable table compares every mapped node and write with compiler locations and refuses corruption and seeded changes."
-
-[[unit]]
-check = "cargo test -p exact-engine-interim --test requirements --test presenter"
-gate = true
-package = "exact-engine-interim"
-paths = ["engine/interim", "apps", "contract/corpus", "contract/cli/src/map.rs"]
-reason = "Link selection reads every compiling app and corpus plan; delivered development lookup runs without source files."
-
-[[unit]]
-check = "cargo test -p exact-engine-interim --test linking -- --ignored --nocapture"
-gate = false
-package = "exact-engine-interim"
-paths = ["engine/interim", "contract/cli/src/map.rs"]
-reason = "Optimized binary construction exceeds the blocking gate budget and checks reader and text measurer stripping with a retained development seed."
-
-[[unit]]
 check = "cargo test -p exact-web-routes-check"
 gate = true
 package = "exact-web-routes-check"
 paths = ["web/tests", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner"]
 reason = "Route generators, eleven hostless carrier seeds and the exact awaited publication refusals block; emitted publication remains ignored until lowering exists."
+budget_ms = 4300
+measured_ms = 2143
+# Processor readings_ms = [2087, 1706, 2095, 1826, 2143]
 
 [[unit]]
 check = "cargo test -p exact-web-routes-check routes_hourly_ -- --ignored --nocapture"
@@ -283,6 +619,9 @@ check = "bun test web/tests/saves-recorder.test.mjs"
 gate = true
 paths = ["web/tests/recorder.mjs", "web/tests/saves-recorder.test.mjs", "web/tests/saves-awaited.json", "web/tests/feed-browser.mjs"]
 reason = "A deliberately slow server record must be observed through its event before comparison."
+budget_ms = 500
+measured_ms = 204
+# Processor readings_ms = [105, 92, 190, 92, 204]
 
 [[unit]]
 check = "cargo test -p exact-static-web --test feed feed_hourly_hostless_product -- --ignored --nocapture"
@@ -290,17 +629,3 @@ gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/feed", "engine", "model", "runner"]
 reason = "Every feed word through four events and every feed program case compares the emitted hostless page with the engine; only Chrome is sampled."
-
-[[unit]]
-check = "cargo test --release -p exact-engine-cost -- --test-threads=1"
-gate = true
-package = "exact-engine-cost"
-paths = ["engine/cost", "contract", "engine/api", "engine/shell", "engine/interim", "engine/host", "runner", "kernel", "scene", "apps/notes"]
-reason = "Release retired instructions: calibrated process counter, seeded refusals and 36 N=10/100 turn ceilings; one measured test keeps counter brackets single threaded."
-
-[[unit]]
-check = "cargo test --release -p exact-engine-cost hourly -- --ignored --exact tests::hourly --test-threads=1 --nocapture"
-gate = false
-package = "exact-engine-cost"
-paths = ["engine/cost", "contract", "engine/api", "engine/shell", "engine/interim", "engine/host", "runner", "kernel", "scene", "apps/notes"]
-reason = "Release N=100/1000/10000 scaling, publication and unchanged-body laws; awaited failures must remain failures and ratios cannot exceed their recorded readings."

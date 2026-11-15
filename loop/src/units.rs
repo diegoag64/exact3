@@ -5,13 +5,14 @@
 //! `copied/*.toml`; a workspace package no unit names gets `cargo test -p`.
 use crate::process::{capture, shell, tail};
 use crate::{under, validate_path};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
 
 const UNITS: &str = "loop/tables/units.toml";
-pub(crate) const KEYS: [&str; 9] = [
+pub(crate) const KEYS: [&str; 12] = [
+    "whole_tables",
     "check",
     "gate",
     "paths",
@@ -21,15 +22,21 @@ pub(crate) const KEYS: [&str; 9] = [
     "reason",
     "requires",
     "unavailable_exit",
+    "budget_ms",
+    "measured_ms",
 ];
 
 /// The keys the gate reads; other keys of a copy table are measurements.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct Unit {
     #[serde(skip)]
     pub id: String,
+    #[serde(default)]
+    pub(crate) whole_tables: bool,
     pub check: String,
     pub prepare: Option<String>,
+    pub budget_ms: Option<u64>,
+    pub measured_ms: Option<u64>,
     gate: Option<bool>,
     #[serde(default)]
     pub paths: Vec<String>,
@@ -69,6 +76,7 @@ pub(crate) struct Package {
     pub(crate) member: bool,
     pub(crate) targets: Vec<Target>,
     dependencies: BTreeSet<String>,
+    pub(crate) workspace_keys: BTreeSet<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -85,10 +93,33 @@ pub(crate) struct Target {
 
 pub(crate) struct Units {
     pub(crate) units: Vec<Unit>,
+    pub(crate) exception: Option<BudgetException>,
     pub(crate) packages: BTreeMap<String, Package>,
     pub(crate) metadata_seconds: f64,
     /// Paths declared by any unit naming a package; they select all its units.
     pub(crate) inputs: BTreeMap<String, BTreeSet<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BudgetException {
+    pub(crate) name: String,
+    pub(crate) budget_ms: u64,
+    pub(crate) measured_ms: u64,
+    pub(crate) reason: String,
+}
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    loop_exception: Option<BudgetException>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BudgetDistribution {
+    pub largest: Vec<(String, u64)>,
+    pub median_ms: f64,
+    pub count: usize,
+    pub wide_ms: u64,
 }
 
 pub(crate) struct Selection {
@@ -131,8 +162,23 @@ impl Units {
         let mut units = Vec::new();
         let rows = read(root, UNITS)?.unwrap_or_default();
         let rows: toml::Table = toml::from_str(&rows).map_err(|e| format!("{UNITS}: {e}"))?;
-        if let Some(key) = rows.keys().find(|k| *k != "unit") {
+        if let Some(key) = rows.keys().find(|k| !["unit", "settings"].contains(&k.as_str())) {
             return Err(format!("{UNITS}: unknown key {key:?}; declare units as [[unit]]"));
+        }
+        let settings: Settings = rows
+            .get("settings")
+            .cloned()
+            .map(|v| v.try_into())
+            .transpose()
+            .map_err(|e| format!("{UNITS}: {e}"))?
+            .unwrap_or_default();
+        if settings.loop_exception.as_ref().is_some_and(|e| {
+            e.name.trim().is_empty()
+                || e.reason.trim().is_empty()
+                || e.measured_ms <= 30000
+                || e.budget_ms < e.measured_ms
+        }) {
+            return Err(format!("{UNITS}: settings need a named, measured loop exception with reason and sufficient budget"));
         }
         if rows.get("unit").is_some_and(|u| !u.is_array()) {
             return Err(format!("{UNITS}: unit must be an array; use [[unit]]"));
@@ -159,22 +205,21 @@ impl Units {
         for file in copies {
             let text = read(root, &file)?.unwrap_or_default();
             let table: toml::Value = toml::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
-            visit(&file, "", &table, &mut units)?;
+            let mut rows = Vec::new();
+            visit("", &table, &mut rows);
+            for (at, row) in rows {
+                units.push(unit(&file, &at, &row)?);
+            }
         }
         let named: BTreeSet<_> = units.iter().filter_map(|u| u.package.clone()).collect();
         for (name, _) in packages.iter().filter(|(n, p)| p.member && !named.contains(*n)) {
             units.push(Unit {
                 id: format!("default:{name}"),
                 check: format!("cargo test -p {name}"),
-                prepare: None,
-                requires: Vec::new(),
-                unavailable_exit: None,
+                budget_ms: Some(1000),
                 gate: Some(true),
-                paths: Vec::new(),
                 package: Some(name.clone()),
-                block_on_dependency_change: false,
-                reason: Some("A package no unit names runs its whole suite.".into()),
-                source: None,
+                ..Unit::default()
             });
         }
         let mut inputs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -192,7 +237,80 @@ impl Units {
                 inputs.entry(package.clone()).or_default().extend(unit.paths.iter().cloned());
             }
         }
-        Ok(Self { units, packages, inputs, metadata_seconds })
+        Ok(Self { units, packages, inputs, metadata_seconds, exception: settings.loop_exception })
+    }
+
+    pub(crate) fn budget_sum(&self, selected: &[usize]) -> u64 {
+        selected
+            .iter()
+            .map(|&i| &self.units[i])
+            .map(|u| ((&u.prepare, &u.check), u.measured_ms.unwrap_or(u.budget_ms.unwrap())))
+            .collect::<BTreeMap<_, _>>()
+            .values()
+            .sum()
+    }
+
+    pub(crate) fn budget_report(&self) -> (BudgetDistribution, Vec<String>) {
+        let mut commands = BTreeMap::new();
+        let mut errors = Vec::new();
+        for u in self.units.iter().filter(|u| u.gate()) {
+            if commands
+                .insert((&u.prepare, &u.check), (u.measured_ms, u.budget_ms))
+                .is_some_and(|b| b != (u.measured_ms, u.budget_ms))
+            {
+                errors.push(format!(
+                    "{}: identical commands need identical measured_ms and budget_ms",
+                    u.id
+                ));
+            }
+        }
+        let paths: BTreeSet<_> = self
+            .packages
+            .values()
+            .map(|p| p.directory.clone())
+            .chain(self.units.iter().flat_map(|u| u.paths.clone()))
+            .chain(self.units.iter().filter_map(|u| u.source.clone()))
+            .filter(|p| p != "." && !crate::receipt::partial(p))
+            .collect();
+        let mut cases = Vec::new();
+        for path in paths {
+            let selected = self.select(&[path.clone()].into(), |_| false, false, None);
+            if selected.widened.is_some() {
+                continue;
+            }
+            let sum = self.budget_sum(&selected.gate);
+            let bound =
+                self.exception.as_ref().filter(|_| path == "loop").map_or(30000, |e| e.measured_ms);
+            if sum > bound {
+                let units: Vec<_> = selected.gate.iter().map(|&i| &self.units[i].check).collect();
+                errors.push(format!("{path}: blocking measurements sum to {sum} ms; ceiling {bound} ms; units: {units:?}; move dependent checks hourly or split the blocking subset"));
+            }
+            cases.push((path, sum));
+        }
+        for u in self.units.iter().filter(|u| u.source.is_some()) {
+            let selected = self
+                .units
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| {
+                    v.gate() && (v.whole_tables || (v.check == u.check && v.prepare == u.prepare))
+                })
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>();
+            let sum = self.budget_sum(&selected);
+            if sum > 30000 {
+                errors.push(format!("{}: copied declaration selects {sum} measured ms; ceiling 30000 ms; split its blocking subset", u.id));
+            }
+            cases.push((u.id.clone(), sum));
+        }
+        cases.sort_by_key(|(p, sum)| (std::cmp::Reverse(*sum), p.clone()));
+        let count = cases.len();
+        let median_ms = cases
+            .get(count / 2)
+            .map_or(0.0, |(_, hi)| (hi + cases[(count - 1) / 2].1) as f64 / 2.0);
+        let wide_ms = commands.values().map(|(m, b)| m.or(*b).unwrap()).sum();
+        cases.truncate(5);
+        (BudgetDistribution { largest: cases, median_ms, count, wide_ms }, errors)
     }
 
     /// The local package whose directory most closely contains `path`.
@@ -215,9 +333,11 @@ impl Units {
     }
 
     pub(crate) fn undeclared(&self, path: &str, prose: &impl Fn(&str) -> bool) -> bool {
-        !self
-            .owner(path)
-            .is_some_and(|p| self.units.iter().any(|u| u.package.as_deref() == Some(p)))
+        !crate::receipt::partial(path)
+            && !["pieces.toml", "owners.toml"].contains(&path)
+            && !self
+                .owner(path)
+                .is_some_and(|p| self.units.iter().any(|u| u.package.as_deref() == Some(p)))
             && !self.units.iter().any(|u| {
                 u.source.as_deref() == Some(path)
                     || u.paths.iter().any(|p| p != "." && under(path, p))
@@ -230,12 +350,18 @@ impl Units {
         changed: &BTreeSet<String>,
         prose: impl Fn(&str) -> bool,
         all: bool,
+        controls: Option<&BTreeMap<String, Vec<bool>>>,
     ) -> Selection {
         let owners: BTreeMap<&str, Option<&str>> =
             changed.iter().map(|c| (c.as_str(), self.owner(c))).collect();
         let widened = if all {
             Some("--all selects every gate unit".to_string())
-        } else if let Some(path) = changed.iter().find(|p| control(p)) {
+        } else if let Some(path) = changed.iter().find(|p| {
+            control(p)
+                && controls
+                    .and_then(|m| m.get(*p))
+                    .is_none_or(|hit| p.as_str() == "Cargo.lock" && hit.iter().all(|r| *r))
+        }) {
             Some(format!("{path} is a workspace control file"))
         } else {
             let unknown = changed.iter().find(|p| self.undeclared(p, &prose));
@@ -245,8 +371,11 @@ impl Units {
         };
         let mut selection = Selection { gate: Vec::new(), hourly: Vec::new(), widened };
         for (index, unit) in self.units.iter().enumerate() {
-            let reads = self.reads(unit);
-            let hit = changed.iter().any(|c| reads(c));
+            let hit = changed.iter().any(|c| {
+                controls
+                    .and_then(|m| m.get(c))
+                    .map_or_else(|| self.reads(unit, c, None).is_some(), |hit| hit[index])
+            });
             if unit.gate() && (hit || selection.widened.is_some()) {
                 selection.gate.push(index);
             } else if hit || all {
@@ -272,32 +401,24 @@ fn read(root: &Path, file: &str) -> Result<Option<String>, String> {
     }
 }
 
-fn visit(file: &str, at: &str, value: &toml::Value, units: &mut Vec<Unit>) -> Result<(), String> {
-    let join = |key: &str| {
-        if at.is_empty() {
-            key.to_string()
-        } else {
-            format!("{at}.{key}")
-        }
-    };
+pub(crate) fn visit(at: &str, value: &toml::Value, rows: &mut Vec<(String, toml::Value)>) {
+    let separator = if at.is_empty() { "" } else { "." };
     match value {
         toml::Value::Table(table) => {
-            // `[[check]]` names an array of unit tables, not a command.
             if table.get("check").is_some_and(|c| !c.is_array() && !c.is_table()) {
-                units.push(unit(file, at, value)?);
+                rows.push((at.into(), value.clone()));
             }
             for (key, value) in table {
-                visit(file, &join(key), value, units)?;
+                visit(&format!("{at}{separator}{key}"), value, rows);
             }
         }
         toml::Value::Array(array) => {
             for (index, value) in array.iter().enumerate() {
-                visit(file, &format!("{at}[{index}]"), value, units)?;
+                visit(&format!("{at}[{index}]"), value, rows);
             }
         }
         _ => {}
     }
-    Ok(())
 }
 
 fn unit(file: &str, at: &str, table: &toml::Value) -> Result<Unit, String> {
@@ -311,6 +432,8 @@ fn unit(file: &str, at: &str, table: &toml::Value) -> Result<Unit, String> {
     }
     let refusal = match (unit.gate, &unit.package) {
         _ if unit.check.trim().is_empty() => Some("check is empty"),
+        (Some(true), _) if unit.budget_ms.is_none_or(|b| b == 0 || b > 60000 && unit.package.as_deref() != Some("exact-loop")) => Some("a blocking row needs budget_ms within 1..60000, or exact-loop under its named exception"),
+        (Some(true), _) if unit.measured_ms.is_none() => Some("a blocking row needs measured_ms; run scripts/gate --all --remeasure all --budget-ms 3600000 and record five readings"),
         (Some(true), _) if table.get("requires").is_some() || unit.unavailable_exit.is_some() => {
             Some("a blocking unit may not declare requires or unavailable_exit; install its tools everywhere or declare it hourly")
         }
@@ -357,20 +480,48 @@ fn packages(root: &Path, deadline: Option<Instant>) -> Result<BTreeMap<String, P
         let dependencies =
             dependencies.filter_map(|d| local.get(d).map(|p| p.name.clone())).collect();
         let member = metadata.workspace_members.contains(id);
-        packages.insert(package.name.clone(), Package { directory, member, targets, dependencies });
+        let manifest: toml::Value = toml::from_str(
+            &std::fs::read_to_string(&package.manifest_path).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut workspace_keys = BTreeSet::new();
+        inherited(&manifest, &mut workspace_keys);
+        packages.insert(
+            package.name.clone(),
+            Package { directory, member, targets, dependencies, workspace_keys },
+        );
     }
     Ok(packages)
 }
 
 /// A change to one of these can affect any unit.
 pub(crate) fn control(path: &str) -> bool {
-    let files = [
-        "Cargo.toml",
-        "Cargo.lock",
-        "rust-toolchain",
-        "rust-toolchain.toml",
-        "package.json",
-        "bun.lock",
-    ];
-    files.contains(&path) || path.starts_with(".cargo/") || path.starts_with("loop/tables/")
+    let files = ["Cargo.lock", "rust-toolchain", "rust-toolchain.toml", "package.json", "bun.lock"];
+    files.contains(&path)
+        || path.starts_with(".cargo/")
+        || ["scripts/gate", "scripts/hourly", "scripts/queue"].contains(&path)
+        || (path.starts_with("loop/tables/") && path != UNITS)
 }
+
+fn inherited(value: &toml::Value, keys: &mut BTreeSet<String>) {
+    if let Some(table) = value.as_table() {
+        for (key, value) in table {
+            if key.ends_with("dependencies") {
+                keys.extend(
+                    value
+                        .as_table()
+                        .into_iter()
+                        .flat_map(|t| t.iter())
+                        .filter(|(_, v)| v.get("workspace").and_then(|v| v.as_bool()) == Some(true))
+                        .map(|(k, _)| k.clone()),
+                );
+            } else {
+                inherited(value, keys);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "table_tests.rs"]
+mod table_checks;

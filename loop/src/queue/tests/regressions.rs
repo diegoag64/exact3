@@ -18,7 +18,7 @@ fn trust_units(repo: &Repo) {
 }
 
 fn unit(package: &str, check: &str) -> String {
-    format!("[[unit]]\npackage='{package}'\ncheck='{check}'\ngate=true\n")
+    format!("[[unit]]\npackage='{package}'\ncheck='{check}'\ngate=true\nbudget_ms=1000\n")
 }
 
 #[test]
@@ -150,22 +150,26 @@ fn inserted_row_preserves_budget_history_without_false_repeats() {
     repo.commit();
     let target = std::cell::Cell::new("cargo test -p leaf");
     let run = |o: &GateOptions| {
-        crate::gate::gate_with(o, |_, command, budget| {
+        let result = crate::gate::gate_with(o, |_, command, _budget| {
             let testing = command == target.get();
-            let timed_out = testing && budget < Duration::from_secs(31);
+            let timed_out = testing && o.budget < Duration::from_secs(31);
             Ok(crate::process::Output {
                 success: !timed_out,
                 timed_out,
                 code: (!timed_out).then_some(0),
                 log: String::new(),
-                elapsed_ms: if testing { 31_000 } else { 1 },
+                elapsed_ms: if timed_out { 31_000 } else { 1 },
+                cpu_ms: if timed_out { 31_000 } else { 1 },
             })
-        })
+        });
+        whole_run_fixture(result, true)
     };
     let first = submit_with(&options, run);
     assert!(first.passed, "{first:?}");
     assert!(first.findings.is_empty());
     repo.command(&["git", "reset", "--hard", "main"]);
+    // The row insertion is unread by leaf; its input edit exercises the same miss identity.
+    repo.write("leaf/src/lib.rs", "pub fn value() -> u8 { 3 }\n");
     // The inserted hourly row occupies the old display location but never runs.
     repo.write(
         "loop/tables/units.toml",

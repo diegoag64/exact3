@@ -162,3 +162,7 @@ pub(crate) fn hourly_with(
     write_json(&path, &record)?;
     Ok((record, path))
 }
+
+#[cfg(test)]
+#[path = "tests/receipt_audit.rs"]
+mod receipt_audit;

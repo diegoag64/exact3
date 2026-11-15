@@ -102,8 +102,8 @@ path = "loop"
 check = "cargo test -p exact-loop"
 seeded = "cargo test -p exact-loop seeded_failure_fails_every_cargo_unit -- --ignored"
 interface = "loop/src/lib.rs"
-# Nine added lines key each input's worktree and index entries, including absence.
-ceiling = 2904
+# Row projections and a named loop budget exception buy 240 lines.
+ceiling = 3300
 
 [[piece]]
 path = "scripts"

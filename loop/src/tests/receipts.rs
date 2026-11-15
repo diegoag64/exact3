@@ -1,6 +1,6 @@
 use super::*;
 
-fn fixture(block: bool) -> Repo {
+pub(crate) fn fixture(block: bool) -> Repo {
     let repo = Repo::new();
     repo.write("data/leaf.txt", "input\n");
     repo.write(
@@ -9,11 +9,13 @@ fn fixture(block: bool) -> Repo {
             r#"[[unit]]
 check = "test -s leaf/src/lib.rs"
 gate = true
+budget_ms = 1000
 package = "leaf"
 paths = ["data/leaf.txt"]
 [[unit]]
 check = "test -s app/src/lib.rs"
 gate = true
+budget_ms = 1000
 package = "app"
 block_on_dependency_change = {block}
 [[unit]]
@@ -27,7 +29,7 @@ package = "spare"
     repo
 }
 
-fn all(repo: &Repo) -> Verdict {
+pub(crate) fn all(repo: &Repo) -> Verdict {
     let mut options = repo.options();
     options.all = true;
     let verdict = gate(&options);
@@ -176,31 +178,6 @@ fn untracked_inputs_and_mode_changes_invalidate_the_reader() {
     )
     .unwrap();
     assert_eq!(reuse(&all(&repo)), [false, true]);
-}
-
-#[test]
-fn hourly_executes_even_when_every_blocking_receipt_exists() {
-    let repo = fixture(false);
-    all(&repo);
-    let before = repo.receipts();
-    let mut commands = Vec::new();
-    let (record, _) =
-        hourly::hourly_with(repo.directory.path(), repo.cache.path(), |root, command, _| {
-            assert_eq!(root, repo.directory.path().canonicalize().unwrap());
-            commands.push(command.to_string());
-            Ok(process::Output {
-                success: true,
-                timed_out: false,
-                code: Some(0),
-                log: String::new(),
-                elapsed_ms: 1,
-            })
-        })
-        .unwrap();
-    assert!(record.passed, "{record:?}");
-    assert!(commands.iter().any(|c| c == "test -s leaf/src/lib.rs"));
-    assert!(commands.iter().any(|c| c == "test -s app/src/lib.rs"));
-    assert_eq!(repo.receipts(), before);
 }
 
 #[test]
@@ -354,7 +331,7 @@ fn a_copy_source_and_a_packages_shared_declarations_are_inputs() {
     let repo = fixture(false);
     repo.write(
         "copied/leaf.toml",
-        "[[copy]]\ncheck = 'test -s data/leaf.txt'\ngate = true\npackage = 'leaf'\n",
+        "[[copy]]\ncheck = 'test -s data/leaf.txt'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n",
     );
     repo.commit();
     all(&repo);
@@ -362,7 +339,13 @@ fn a_copy_source_and_a_packages_shared_declarations_are_inputs() {
     let changed = all(&repo);
     assert_eq!(changed.cost.units_run, 2, "{changed:?}");
     assert_eq!(changed.cost.units_reused, 1, "{changed:?}");
-    repo.write("copied/leaf.toml", "# source changed\n[[copy]]\ncheck = 'test -s data/leaf.txt'\ngate = true\npackage = 'leaf'\n");
+    repo.write("copied/leaf.toml", "# source changed\n[[copy]]\ncheck = 'test -s data/leaf.txt'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n");
+    let changed = all(&repo);
+    // Comments do not change the row the command reads.
+    assert_eq!(changed.cost.units_run, 0, "{changed:?}");
+    assert_eq!(changed.cost.units_reused, 3, "{changed:?}");
+    let table = fs::read_to_string(repo.directory.path().join("copied/leaf.toml")).unwrap();
+    repo.write("copied/leaf.toml", &table.replace("1000", "1100"));
     let changed = all(&repo);
     assert_eq!(changed.cost.units_run, 1, "{changed:?}");
     assert_eq!(changed.cost.units_reused, 2, "{changed:?}");

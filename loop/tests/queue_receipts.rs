@@ -24,7 +24,7 @@ fn the_queue_cli_reports_landing_cost_and_reuses_the_worktree_pass() {
     fs::write(root.join("input/value"), "original\n").unwrap();
     fs::write(
         root.join("loop/tables/units.toml"),
-        "[[unit]]\ncheck = 'test -s input/value'\ngate = true\npaths = ['input']\n",
+        "[[unit]]\ncheck = 'test -s input/value'\ngate = true\nbudget_ms = 1000\nmeasured_ms = 500\npaths = ['input']\n",
     )
     .unwrap();
     fs::write(

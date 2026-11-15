@@ -9,10 +9,12 @@ fn preparation_at_the_test_deadline_starts_no_build_or_check() {
 prepare = "true"
 check = "cargo test -p leaf"
 gate = true
+budget_ms = 1000
 package = "leaf"
 [[unit]]
 check = "true"
 gate = true
+budget_ms = 1000
 package = "leaf"
 "#,
     );
@@ -29,6 +31,7 @@ package = "leaf"
             code: Some(0),
             log: String::new(),
             elapsed_ms: 10,
+            cpu_ms: 10,
         })
     });
     assert_eq!(calls, ["true"], "{verdict:?}");
@@ -88,6 +91,7 @@ fn interruption_during_the_second_of_four_commands_leaves_two_unstarted() {
                 code: Some(0),
                 log: String::new(),
                 elapsed_ms: 1,
+                cpu_ms: 1,
             })
         })
         .unwrap();
@@ -150,6 +154,7 @@ fn repeated_preparation_is_refused_by_the_same_gate_path() {
 prepare = "test ! -e {} && touch {}"
 check = "true"
 gate = true
+budget_ms = 1000
 package = "leaf"
 "#,
             marker.display(),
@@ -220,14 +225,17 @@ fn interruption_during_the_first_of_three_units_leaves_two_unstarted() {
 prepare = "prepare"
 check = "cargo test -p leaf"
 gate = true
+budget_ms = 1000
 package = "leaf"
 [[unit]]
 check = "later"
 gate = true
+budget_ms = 1000
 package = "leaf"
 [[unit]]
 check = "last"
 gate = true
+budget_ms = 1000
 package = "leaf"
 "#,
         );
@@ -245,6 +253,7 @@ package = "leaf"
                 code: Some(0),
                 log: String::new(),
                 elapsed_ms: 1,
+                cpu_ms: 1,
             })
         });
         assert_eq!(calls.last().unwrap(), interrupted_step, "{verdict:?}");

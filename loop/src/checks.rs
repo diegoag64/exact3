@@ -22,6 +22,8 @@ pub struct CheckOptions {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CheckReport {
     pub schema: u32,
+    #[serde(default)]
+    pub budgets: Option<crate::units::BudgetDistribution>,
     pub reused: bool,
     #[serde(default)]
     pub exemptions: Vec<exemptions::Count>,
@@ -80,6 +82,12 @@ impl CheckReport {
     pub(crate) fn declare(&mut self, units: &Units, inputs: &Inputs) {
         for (file, line, fix) in declared::undeclared(units, inputs) {
             self.finding(&file, line, "undeclared-input", "scripts/gate check");
+            self.findings.last_mut().unwrap().fix = Some(fix);
+        }
+        let (distribution, errors) = units.budget_report();
+        self.budgets = Some(distribution);
+        for fix in errors {
+            self.finding("loop/tables/units.toml", 1, "blocking-budget", "scripts/gate check");
             self.findings.last_mut().unwrap().fix = Some(fix);
         }
         self.passed = self.findings.is_empty();
@@ -328,35 +336,13 @@ fn inspect_file(
 }
 
 fn is_binary(name: &str) -> bool {
-    matches!(
-        Path::new(name)
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str(),
-        "wav"
-            | "der"
-            | "heic"
-            | "heif"
-            | "png"
-            | "jpg"
-            | "jpeg"
-            | "gif"
-            | "webp"
-            | "ico"
-            | "avif"
-            | "ttf"
-            | "otf"
-            | "woff"
-            | "woff2"
-            | "wasm"
-            | "pdf"
-            | "zip"
-            | "gz"
-            | "mp3"
-            | "mp4"
-    )
+    let extension =
+        Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    [
+        "wav", "der", "heic", "heif", "png", "jpg", "jpeg", "gif", "webp", "ico", "avif", "ttf",
+        "otf", "woff", "woff2", "wasm", "pdf", "zip", "gz", "mp3", "mp4",
+    ]
+    .contains(&extension.as_str())
 }
 
 fn is_text(name: &str) -> bool {
@@ -368,39 +354,13 @@ fn is_text(name: &str) -> bool {
 
 fn is_source(name: &str, bytes: &[u8]) -> bool {
     let extension = Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or("");
-    matches!(
-        extension,
-        "rs" | "js"
-            | "mjs"
-            | "cjs"
-            | "jsx"
-            | "ts"
-            | "tsx"
-            | "py"
-            | "sh"
-            | "bash"
-            | "zsh"
-            | "c"
-            | "h"
-            | "cc"
-            | "cpp"
-            | "hpp"
-            | "m"
-            | "mm"
-            | "swift"
-            | "kt"
-            | "java"
-            | "go"
-            | "lean"
-            | "css"
-            | "html"
-            | "wgsl"
-            | "glsl"
-            | "contract"
-            | "ex"
-            | "sql"
-            | "rb"
-    ) || bytes.starts_with(b"#!")
+    [
+        "rs", "js", "mjs", "cjs", "jsx", "ts", "tsx", "py", "sh", "bash", "zsh", "c", "h", "cc",
+        "cpp", "hpp", "m", "mm", "swift", "kt", "java", "go", "lean", "css", "html", "wgsl",
+        "glsl", "contract", "ex", "sql", "rb",
+    ]
+    .contains(&extension)
+        || bytes.starts_with(b"#!")
 }
 
 struct Patterns {

@@ -3,6 +3,7 @@ pub mod checks;
 mod gate;
 pub mod hourly;
 mod lease;
+mod lock;
 pub mod owners;
 mod process;
 pub mod queue;
