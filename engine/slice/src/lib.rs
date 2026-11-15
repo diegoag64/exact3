@@ -5,6 +5,7 @@ use exact_scene::Snapshot;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
+type Checked<T> = Result<T, String>;
 type Tokens = Vec<(String, String)>;
 #[derive(Deserialize)]
 struct Slice {
@@ -36,6 +37,8 @@ struct Step {
     posted: bool,
     resize: Option<(f32, f32, f32)>,
     acknowledge: bool,
+    refuse: bool,
+    whole: Option<bool>,
     withhold: bool,
     shown: Option<u32>,
     root_width: Option<f32>,
@@ -46,6 +49,7 @@ enum Input {
     Press(String),
     Text(String, String),
     Back(bool),
+    Observed(String, exact_scene::Observed, exact_scene::Phase, String),
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -102,7 +106,7 @@ impl Report {
         steps.filter_map(wrong).collect()
     }
 }
-pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Result<Report, String> {
+pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Checked<Report> {
     let read = |name: &str| std::fs::read(app.join(name)).map_err(|e| format!("{name}: {e}"));
     let text = String::from_utf8(read("slice.toml")?).map_err(|e| e.to_string())?;
     let slice: Slice = toml::from_str(&text).map_err(|e| format!("slice.toml: {e}"))?;
@@ -120,7 +124,7 @@ pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Result<Report, String> {
         let mut verdicts = vec![];
         if step.revision == Some(false) {
             // What earlier steps published, refused or not, is not this step's.
-            if let Err(e) = take(engine, &mut snapshot, true) {
+            if let Err(e) = take(engine, &mut snapshot, true, None) {
                 fail("revision", e);
             }
         }
@@ -145,6 +149,30 @@ pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Result<Report, String> {
                         node: find(engine, id)?,
                         text: text.clone(),
                     },
+                    Input::Observed(id, kind, phase, text) => {
+                        let node = find(engine, id)?;
+                        let h = snapshot.header;
+                        let generation = snapshot
+                            .item(node)
+                            .ok_or("take the node first")?
+                            .node
+                            .generation;
+                        let mut record = Observation::new(
+                            h.session,
+                            h.revision,
+                            h.generation,
+                            node,
+                            generation,
+                            1,
+                            *kind as u32,
+                            *phase as u32,
+                        );
+                        record.value_count = text.len() as u32;
+                        Event::Observed {
+                            record,
+                            value: text.as_bytes().to_vec(),
+                        }
+                    }
                     Input::Back(true) => Event::Back,
                     Input::Back(false) => return Err("write back = true".into()),
                 };
@@ -185,12 +213,15 @@ pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Result<Report, String> {
                 })
             ));
         }
-        if step.acknowledge {
+        if step.acknowledge || step.refuse {
             let h = snapshot.header;
-            verdicts.push(format!(
-                "{:?}",
-                engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation))
-            ));
+            let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+            let v = if step.refuse {
+                engine.refuse(ack)
+            } else {
+                engine.acknowledge(ack)
+            };
+            verdicts.push(format!("{v:?}"));
         }
         if let Some(r) = &step.reply {
             let body = r.body.as_deref().map_or(Ok(vec![]), read);
@@ -257,7 +288,7 @@ pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Result<Report, String> {
                 + step.open.iter().len()
                 + step.reply.iter().len()
                 + step.resize.iter().len()
-                + usize::from(step.acknowledge);
+                + usize::from(step.acknowledge || step.refuse);
         if !all || verdicts.iter().any(|v| v != want) {
             fail("verdict", format!("{verdicts:?}"));
         }
@@ -326,7 +357,7 @@ pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Result<Report, String> {
             fail("restored", "differs from its bytes at the start".into());
         }
         if let Some(want) = step.revision {
-            match take(engine, &mut snapshot, !step.withhold) {
+            match take(engine, &mut snapshot, !step.withhold, step.whole) {
                 Ok(seen) if seen == want => {}
                 Ok(seen) => fail("published", seen.to_string()),
                 Err(e) => fail("revision", e),
@@ -357,12 +388,12 @@ fn at<E: Engine>(engine: &mut E, app: &Path, s: Source) -> Option<(String, Strin
         text.get(s.start as usize..s.end as usize)?.to_string(),
     ))
 }
-fn ask<E: Engine>(engine: &mut E, question: Question) -> Result<Answered, String> {
+fn ask<E: Engine>(engine: &mut E, question: Question) -> Checked<Answered> {
     engine
         .sync(question)
         .map_err(|v| format!("{v:?}: {}", v.fix()))
 }
-fn find<E: Engine>(engine: &mut E, test_id: &str) -> Result<u32, String> {
+fn find<E: Engine>(engine: &mut E, test_id: &str) -> Checked<u32> {
     let question = Question::Find {
         test_id: test_id.into(),
     };
@@ -371,14 +402,17 @@ fn find<E: Engine>(engine: &mut E, test_id: &str) -> Result<u32, String> {
         other => Err(format!("no node has test id {test_id}: {other:?}")),
     }
 }
-fn take<E: Engine>(engine: &mut E, held: &mut Snapshot, ack: bool) -> Result<bool, String> {
-    let Some(r) = engine.take_revision()? else {
+fn take<E: Engine>(e: &mut E, held: &mut Snapshot, ack: bool, full: Option<bool>) -> Checked<bool> {
+    let Some(r) = e.take_revision()? else {
         return Ok(false);
     };
+    if full.is_some_and(|want| (r.header.whole != 0) != want) {
+        return Err("revision has the wrong full flag".into());
+    }
     held.apply(&r)?;
     let h = r.header;
     let shown = Acknowledgement::new(h.session, h.revision, h.generation);
-    if ack && engine.acknowledge(shown) != Verdict::Accepted {
+    if ack && e.acknowledge(shown) != Verdict::Accepted {
         return Err("presentation acknowledgement refused".into());
     }
     Ok(true)

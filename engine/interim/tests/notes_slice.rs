@@ -56,6 +56,9 @@ enum Seed {
     IgnoresGeneration,
     IgnoresInertness,
     KeepsViewport,
+    IgnoresRefusal,
+    CommitsMarkedText,
+    BacksOnCancellation,
 }
 
 impl Engine for Seeded {
@@ -65,6 +68,22 @@ impl Engine for Seeded {
     }
     fn post(&mut self, event: Event) -> Verdict {
         let event = match event {
+            Event::Observed { record, value }
+                if self.1 == Seed::CommitsMarkedText
+                    && record.phase == exact_scene::Phase::Changed as u32 =>
+            {
+                Event::Text {
+                    node: record.node,
+                    text: String::from_utf8(value).unwrap(),
+                }
+            }
+            Event::Observed { record, .. }
+                if self.1 == Seed::BacksOnCancellation
+                    && record.kind == exact_scene::Observed::Navigation as u32
+                    && record.phase == exact_scene::Phase::Cancelled as u32 =>
+            {
+                Event::Back
+            }
             Event::Shown {
                 input,
                 generation,
@@ -141,6 +160,13 @@ impl Engine for Seeded {
             Verdict::Accepted
         } else {
             self.0.resize(viewport)
+        }
+    }
+    fn refuse(&mut self, shown: exact_engine_api::Acknowledgement) -> Verdict {
+        if self.1 == Seed::IgnoresRefusal {
+            Verdict::Accepted
+        } else {
+            self.0.refuse(shown)
         }
     }
     fn acknowledge(&mut self, shown: exact_engine_api::Acknowledgement) -> Verdict {
@@ -352,4 +378,23 @@ fn seeded_old_viewport_is_kept() {
             .any(|(s, _)| s == "resize to 320 by 568 and withhold presentation"),
         "{failures:?}"
     );
+}
+
+#[test]
+fn seeded_refusal_does_not_recover() {
+    assert!(refused(Seed::IgnoresRefusal)
+        .iter()
+        .any(|(s, _)| s == "a refused change is answered whole without another write"));
+}
+#[test]
+fn seeded_marked_text_commits() {
+    assert!(refused(Seed::CommitsMarkedText)
+        .iter()
+        .any(|(s, _)| s == "composition changed keeps the authored field text"));
+}
+#[test]
+fn seeded_cancelled_navigation_runs_back() {
+    assert!(refused(Seed::BacksOnCancellation)
+        .iter()
+        .any(|(s, _)| s == "cancelled interactive navigation keeps entries and URL"));
 }

@@ -115,7 +115,8 @@ impl<E: Engine> State<E> {
         api::checkpoint(n as u64, digest)
     }
     pub fn handle(&mut self, op: Op) -> Result<Answer, Refused> {
-        let host = matches!(&op, Op::Resize(_) | Op::Acknowledge(_) | Op::TakeRevision)
+        use Op::{Acknowledge, Refuse, Resize, TakeRevision};
+        let host = matches!(&op, Resize(_) | Acknowledge(_) | Refuse(_) | TakeRevision)
             .then(|| op.clone());
         let (mut reply, mut edit) = (None, None);
         let answer = match op {
@@ -125,6 +126,7 @@ impl<E: Engine> State<E> {
                 refused => refused,
             }),
             Op::Resize(viewport) => Answer::Verdict(self.engine.resize(viewport)),
+            Op::Refuse(shown) => Answer::Verdict(self.engine.refuse(shown)),
             Op::Acknowledge(shown) => Answer::Verdict(self.engine.acknowledge(shown)),
             Op::Run => Answer::Verdict(self.engine.run()),
             Op::Sync(question) => {
@@ -252,6 +254,9 @@ impl<E: Engine> State<E> {
                     }
                     Op::Resize(v) => {
                         engine.resize(*v);
+                    }
+                    Op::Refuse(a) => {
+                        engine.refuse(*a);
                     }
                     Op::Acknowledge(a) => {
                         engine.acknowledge(*a);

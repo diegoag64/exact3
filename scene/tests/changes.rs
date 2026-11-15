@@ -208,6 +208,9 @@ impl Engine for Walked {
     fn acknowledge(&mut self, _: Acknowledgement) -> Verdict {
         Verdict::Accepted
     }
+    fn refuse(&mut self, shown: Acknowledgement) -> Verdict {
+        self.0.refuse(shown)
+    }
     fn take_work(&mut self) -> Vec<Work<Capability>> {
         self.0.take_work()
     }

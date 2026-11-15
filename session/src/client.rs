@@ -1,6 +1,5 @@
 //! A client of a session. It implements [`Engine`]: each method is one request over the
 //! transport, so whatever drives an engine drives a session the same way.
-
 use crate::api::{self, Answer, Code, Op, Refused, Request};
 use exact_engine_api::{
     Acknowledgement, Answered, CapabilityInfo, Engine, Event, Question, Refusal, Reply, Revision,
@@ -10,9 +9,7 @@ use std::cell::RefCell;
 use std::io::{self, BufReader};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-
 pub struct Client(RefCell<Line>);
-
 struct Line {
     from: BufReader<UnixStream>,
     to: UnixStream,
@@ -20,7 +17,6 @@ struct Line {
     checkpoint: String,
     refused: Vec<Refused>,
 }
-
 impl Client {
     /// Attach to the session whose directory is `dir`.
     pub fn connect(dir: &Path) -> io::Result<Client> {
@@ -146,6 +142,9 @@ impl Engine for Client {
 
     fn resize(&mut self, viewport: Viewport) -> Verdict {
         self.verdict(Op::Resize(viewport))
+    }
+    fn refuse(&mut self, shown: Acknowledgement) -> Verdict {
+        self.verdict(Op::Refuse(shown))
     }
     fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {
         self.verdict(Op::Acknowledge(shown))

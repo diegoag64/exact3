@@ -62,6 +62,9 @@ impl Engine for Stub {
     fn resize(&mut self, _: Viewport) -> Verdict {
         Verdict::Accepted
     }
+    fn refuse(&mut self, _: exact_engine_api::Acknowledgement) -> Verdict {
+        Verdict::Accepted
+    }
     fn acknowledge(&mut self, _: Acknowledgement) -> Verdict {
         Verdict::Accepted
     }
@@ -768,8 +771,14 @@ fn typed_failures(seed: bool) {
             times: None,
         };
         let (mut l, mut faults) = (Loader::new(1024), Faults::new(vec![fault]).unwrap());
-        let mut e =
-            Interim::from_plan(&plan.encode(), 7, Box::new(Fixed), DEFAULT_VIEWPORT).unwrap();
+        let mut e = Interim::from_plan(
+            &plan.encode(),
+            7,
+            Box::new(Fixed),
+            DEFAULT_VIEWPORT,
+            exact_engine_interim::Links::ALL,
+        )
+        .unwrap();
         e.open("/").unwrap();
         l.pump(&mut e, &mut faults, 0);
         let settled = faults.settle(0);

@@ -19,3 +19,11 @@ serde_json = "1"
 
 [dev-dependencies]
 exact-engine-slice = { path = "../slice" }
+
+[[example]]
+name = "core-host"
+path = "tests/fixtures/core_host.rs"
+
+[[example]]
+name = "all-host"
+path = "tests/fixtures/all_host.rs"

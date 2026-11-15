@@ -1,0 +1,114 @@
+use std::{path::Path, process::Command};
+fn symbols(path: &Path) -> String {
+    let out = Command::new("nm").arg(path).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+/// What a core construction must not link today.
+const ABSENT: &[&str] = &[
+    "exact_runner6format",
+    "exact_runner8geometry",
+    "contract3map",
+    "contract5build",
+    "contract7compile",
+    "compile_path",
+    "contract_lower5lower",
+    "9SourceMap",
+    "contract_syntax5parse",
+    "development_sites",
+];
+/// What the copied runner still reaches from every construction. The check requires these to
+/// be present, so that the change which removes one fails here and moves it to `ABSENT`.
+const AWAITED: &[&str] = &[
+    "exact_runner6runner6router",
+    "exact_runner8instance10collection",
+    "exact_runner8instance4list",
+    "exact_runner6runner8canvas2d",
+];
+fn absent(symbols: &str) -> Result<(), Vec<&'static str>> {
+    let found: Vec<_> = ABSENT
+        .iter()
+        .copied()
+        .filter(|s| symbols.contains(s))
+        .collect();
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(found)
+    }
+}
+#[test]
+#[ignore = "builds and measures optimized host binaries"]
+fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is_refused() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut build = Command::new("cargo");
+    build.current_dir(&root).args([
+        "build",
+        "-p",
+        "exact-engine-interim",
+        "--release",
+        "--examples",
+        "--config",
+        "profile.release.lto=\"fat\"",
+        "--config",
+        "profile.release.opt-level=\"z\"",
+        "--config",
+        "profile.release.strip=false",
+    ]);
+    for p in ["exact-kernel", "exact-runner", "taffy"] {
+        build.args([
+            "--config",
+            &format!("profile.release.package.{p}.opt-level=3"),
+        ]);
+    }
+    assert!(build.status().unwrap().success());
+    let plan = contract::compile_path(&root.join("apps/hello/app.contract")).unwrap();
+    let delivered = root.join("target/hostseam-hello.plan");
+    std::fs::write(&delivered, plan.encode()).unwrap();
+    let mut core = None;
+    for name in ["core-host", "all-host"] {
+        let binary = root.join(format!("target/release/examples/{name}"));
+        assert!(Command::new(&binary)
+            .arg(&delivered)
+            .status()
+            .unwrap()
+            .success());
+        let seen = symbols(&binary);
+        let bytes = std::fs::metadata(&binary).unwrap().len();
+        println!(
+            "{name}: {bytes} unstripped bytes, symbols: {:?}",
+            absent(&seen)
+        );
+        let stripped = root.join(format!("target/{name}-stripped"));
+        std::fs::copy(&binary, &stripped).unwrap();
+        assert!(Command::new("xcrun")
+            .arg("strip")
+            .arg(&stripped)
+            .status()
+            .unwrap()
+            .success());
+        println!(
+            "{name}: {} stripped bytes",
+            std::fs::metadata(&stripped).unwrap().len()
+        );
+        if name == "core-host" {
+            let reached: Vec<_> = AWAITED.iter().filter(|s| seen.contains(**s)).collect();
+            assert_eq!(
+                reached.len(),
+                AWAITED.len(),
+                "an awaited symbol is gone: move it to ABSENT"
+            );
+            core = Some(absent(&seen));
+        } else {
+            assert!(
+                absent(&seen).is_err(),
+                "ALL seed must fail the same absence check"
+            );
+        }
+    }
+    assert_eq!(core.unwrap(), Ok(()));
+}

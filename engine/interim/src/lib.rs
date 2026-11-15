@@ -5,12 +5,15 @@ mod build;
 mod token_tests;
 pub use build::DEFAULT_VIEWPORT;
 mod host;
+mod links;
+mod observed;
 use contract_syntax::Span;
 use exact_engine_api::*;
 use exact_kernel::Kernel;
 use exact_location::Reason;
 use exact_plan::{Plan, Value};
-use exact_runner::runner::{router::launch_matches, ControlValue, Event as Raw, RunnerError};
+use exact_runner::runner::{ControlValue, Event as Raw, RunnerError};
+pub use exact_runner::RunnerLinks as Links;
 use exact_runner::{
     agent, DataError, DataSource, FailureKind as RunnerFailure, Outcome, Response, Runner,
 };
@@ -32,9 +35,10 @@ pub struct Interim {
     app: PathBuf,
     session: u64,
     plan: Plan,
-    map: Option<contract::SourceMap>,
+    links: Links,
+    map: Option<Box<build::Sites>>,
     edit: Option<Edit>,
-    host: std::rc::Rc<dyn Platform>,
+    host: Option<std::rc::Rc<dyn Platform>>,
     viewport: Viewport,
     snapshot: Snapshot,
     flight: bool,
@@ -54,6 +58,7 @@ struct Ledger {
     top: u64,
     visits: Vec<(u64, String)>,
     laid_out: Option<u64>,
+    composing: BTreeMap<Node, (u32, u32, String)>,
 }
 impl Interim {
     /// Construct from a delivered plan, without compiling or loading source files.
@@ -62,15 +67,18 @@ impl Interim {
         session: u64,
         host: Box<dyn Platform>,
         viewport: Viewport,
+        links: Links,
     ) -> Result<Self, String> {
         let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
-        Self::planned(plan, session, host, viewport)
+        links::check(&plan, links)?;
+        Self::planned(plan, session, Some(host), viewport, links)
     }
     fn planned(
         plan: Plan,
         session: u64,
-        host: Box<dyn Platform>,
+        host: Option<Box<dyn Platform>>,
         viewport: Viewport,
+        links: Links,
     ) -> Result<Self, String> {
         if !host::valid(viewport) {
             return Err("supply a positive finite viewport and font".into());
@@ -79,9 +87,10 @@ impl Interim {
             app: PathBuf::new(),
             session,
             plan,
+            links,
             map: None,
             edit: None,
-            host: host.into(),
+            host: host.map(Into::into),
             viewport,
             runner: None,
             at: Ledger::default(),
@@ -90,15 +99,24 @@ impl Interim {
             flight: false,
         })
     }
-    /// The fresh walk of what the last take published, for the scene's acceptance check.
     pub fn walk(&self) -> Result<Option<Tables>, String> {
         let facts = Facts {
             visits: &self.at.visits,
             ..Facts::default()
         };
-        (self.runner.as_ref())
-            .map(|r| exact_scene::walk(r.kernel(), &facts))
-            .transpose()
+        let Some(runner) = &self.runner else {
+            return Ok(None);
+        };
+        let mut tables = exact_scene::walk(runner.kernel(), &facts)?;
+        for (&node, (generation, _, text)) in &self.at.composing {
+            let current = runner.kernel().node(node).map(|n| n.key.generation);
+            if current == Some(*generation) {
+                if let Some((_, value)) = tables.sides.texts.get_mut(&u64::from(node)) {
+                    value.clone_from(text);
+                }
+            }
+        }
+        Ok(Some(tables))
     }
     pub fn posted(&mut self) -> &mut VecDeque<Event> {
         &mut self.at.queue
@@ -116,6 +134,12 @@ impl Interim {
     fn turn(&mut self, cause: Cause, act: impl FnOnce(&mut Self) -> Verdict) -> Verdict {
         let before = self.slots();
         let verdict = act(self);
+        if let Some(runner) = &self.runner {
+            let kernel = runner.kernel();
+            self.at
+                .composing
+                .retain(|&node, (g, ..)| kernel.node(node).is_some_and(|n| n.key.generation == *g));
+        }
         let (released, cancelled) = self.effects();
         let assignments = self
             .runner
@@ -133,8 +157,9 @@ impl Interim {
                     .find(|(_, s, v)| {
                         self.plan.str(self.plan.slots[*s as usize].name) == slot && json(v) == value
                     })
-                    .and_then(|(pc, _, _)| self.map.as_ref()?.write(*pc))
-                    .and_then(|(file, span)| source(&mut self.at.files, file, span)),
+                    .and_then(|(pc, _, _)| {
+                        self.map.as_ref()?(build::At::Write(*pc), &mut self.at.files)
+                    }),
                 slot,
                 value,
             })
@@ -171,7 +196,6 @@ impl Interim {
                 });
                 at.issued.insert(ticket, Verdict::Queued);
                 released.push(ticket);
-
                 at.work.push(Work {
                     capability,
                     target: out.target,
@@ -221,20 +245,15 @@ impl Interim {
     }
     fn site(&mut self, node: Node) -> Option<Site> {
         let runner = self.runner.as_ref()?;
-        let (file, span) = self
-            .map
-            .as_ref()?
-            .node_extent(runner.site_of(node)?.0 .0 as usize)?;
+        let at = build::At::Node(runner.site_of(node)?.0 .0 as usize);
+        let source = self.map.as_ref()?(at, &mut self.at.files)?;
         let style: Json = serde_json::from_str(&agent::node(runner, node)).ok()?;
         let tokens = style["style"]
             .as_object()?
             .iter()
             .filter_map(|(k, v)| Some((k.clone(), v["token"]["text"].as_str()?.into())))
             .collect();
-        Some(Site {
-            source: source(&mut self.at.files, file, span)?,
-            tokens,
-        })
+        Some(Site { source, tokens })
     }
 }
 fn source(files: &mut Vec<PathBuf>, file: &Path, (span, end): (Span, Span)) -> Option<Source> {
@@ -288,15 +307,8 @@ impl Engine for Interim {
                     Event::Press { node } | Event::Text { node, .. } => node,
                     _ => return Verdict::Dropped,
                 };
-                let target = Target {
-                    revision,
-                    node,
-                    generation,
-                };
-                let current = Target {
-                    revision: 0,
-                    ..target
-                };
+                let target = Target::new(revision, node, generation);
+                let current = Target::new(0, node, generation);
                 if me.snapshot.resolve(&target).is_err()
                     || me.current().and_then(|s| s.resolve(&current)).is_err()
                 {
@@ -306,6 +318,9 @@ impl Engine for Interim {
             } else {
                 event
             };
+            if let Event::Observed { record, value } = event {
+                return me.observed(record, &value);
+            }
             let Some(runner) = me.runner.as_mut() else {
                 return Verdict::Ended;
             };
@@ -316,7 +331,7 @@ impl Engine for Interim {
                     committed(runner.dispatch(node, raw))
                 }
                 Event::Back => committed(runner.host_back(me.at.top)),
-                Event::Shown { .. } => unreachable!(),
+                Event::Shown { .. } | Event::Observed { .. } => unreachable!(),
             }
         })
     }
@@ -410,15 +425,30 @@ impl Engine for Interim {
         self.flight = shown.revision != self.snapshot.header.revision;
         Verdict::Accepted
     }
+    fn refuse(&mut self, shown: Acknowledgement) -> Verdict {
+        if shown.session != self.session {
+            return Verdict::WrongSession;
+        }
+        if shown.generation != 1 {
+            return Verdict::StaleGeneration;
+        }
+        if !self.flight || shown.revision != self.snapshot.header.revision {
+            return Verdict::OutOfOrder;
+        }
+        self.scene.refused();
+        self.flight = false;
+        Verdict::Accepted
+    }
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
         if self.flight {
             return Ok(None);
         }
         self.layout()?;
-        let Some(tables) = self.walk()? else {
-            return Ok(None);
-        };
-        let revision = self.scene.next(tables)?;
+        let revision = self
+            .walk()?
+            .map(|t| self.scene.next(t))
+            .transpose()?
+            .flatten();
         if let Some(r) = &revision {
             self.snapshot.apply(r)?;
             self.flight = true;
@@ -426,9 +456,19 @@ impl Engine for Interim {
         Ok(revision)
     }
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
+        if self.plan.router.is_none() && url == "/" && self.runner.is_some() {
+            return Ok(self.at.url.clone());
+        }
         let matches = match &self.runner {
             Some(runner) => runner.route_matches(url),
-            None => launch_matches(&self.plan, url).unwrap_or(false),
+            None if self.plan.router.is_none() => url == "/",
+            None => self.links.router.expect("checked router link")(&self.plan)
+                .map_err(|e| Refusal {
+                    reason: Reason::Table,
+                    detail: format!("{e:?}"),
+                    fix: "Supply a valid routes table.",
+                })?
+                .is_some_and(|r| r.matches_pattern(url)),
         };
         if !matches {
             let (reason, detail) = (Reason::UnknownRoute, format!("no route matches {url}"));
@@ -441,11 +481,19 @@ impl Engine for Interim {
         let verdict = self.turn(Cause::Open(url.into()), |me| match me.runner.as_mut() {
             Some(runner) => committed(runner.host_go(url)),
             None => {
-                let kernel = Kernel::new(Box::new(host::Measure(me.host.clone())));
-                let booted = Runner::boot(
+                let measurer: Box<dyn exact_kernel::TextMeasurer> = match &me.host {
+                    Some(host) => Box::new(host::Measure(host.clone())),
+                    None => Box::new(exact_kernel::MonospaceMeasurer::default()),
+                };
+                let kernel = Kernel::new(measurer);
+                let booted = Runner::boot_with_delivery_linked(
+                    me.links,
                     me.plan.clone(),
                     Declared,
                     kernel,
+                    None,
+                    vec![],
+                    Default::default(),
                     exact_runner::Viewport::sized(
                         me.viewport.width as f64,
                         me.viewport.height as f64,
@@ -453,6 +501,9 @@ impl Engine for Interim {
                     url,
                 );
                 me.runner = booted.map(Runner::observing_assignments).ok();
+                if me.runner.is_some() && me.plan.router.is_none() {
+                    me.at.url = "/".into();
+                }
                 me.runner
                     .as_ref()
                     .map_or(Verdict::CommitRefused, |_| Verdict::Accepted)

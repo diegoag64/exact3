@@ -46,6 +46,9 @@ impl Engine for Seeded {
         self.resized = true;
         self.inner.resize(v)
     }
+    fn refuse(&mut self, shown: exact_engine_api::Acknowledgement) -> Verdict {
+        self.inner.refuse(shown)
+    }
     fn acknowledge(&mut self, a: Acknowledgement) -> Verdict {
         self.inner.acknowledge(a)
     }
@@ -79,7 +82,14 @@ impl Platform for Words {
 fn engine(source: &str, seed: Option<Seed>) -> Seeded {
     let plan = contract::compile(source).unwrap();
     Seeded {
-        inner: Interim::from_plan(&plan.encode(), 7, Box::new(Words), DEFAULT_VIEWPORT).unwrap(),
+        inner: Interim::from_plan(
+            &plan.encode(),
+            7,
+            Box::new(Words),
+            DEFAULT_VIEWPORT,
+            exact_engine_interim::Links::ALL,
+        )
+        .unwrap(),
         seed,
         resized: false,
     }

@@ -392,6 +392,9 @@ impl Engine for Stub {
     fn resize(&mut self, viewport: exact_engine_api::Viewport) -> Verdict {
         self.0.resize(viewport)
     }
+    fn refuse(&mut self, shown: exact_engine_api::Acknowledgement) -> Verdict {
+        self.0.refuse(shown)
+    }
     fn acknowledge(&mut self, shown: exact_engine_api::Acknowledgement) -> Verdict {
         self.0.acknowledge(shown)
     }

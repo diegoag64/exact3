@@ -292,3 +292,49 @@ holds = true
 resize = [0, 568, 17]
 verdict = "AppRefused"
 revision = false
+
+[[step]]
+name = "withhold a change before refusing it"
+holds = true
+events = [{ text = ["title", "Before refusal"] }]
+revision = true
+withhold = true
+
+[[step]]
+name = "a refused change is answered whole without another write"
+holds = true
+refuse = true
+revision = true
+whole = true
+shows = { title = ["Before refusal"] }
+
+[[step]]
+name = "composition changed keeps the authored field text"
+holds = true
+events = [{ observed = ["title", "Composition", "Changed", "Marked"] }]
+revision = false
+writes = []
+shows = { title = ["Before refusal"] }
+
+[[step]]
+name = "composition completion commits the field text"
+holds = true
+events = [{ observed = ["title", "Composition", "Completed", "Committed"] }]
+revision = true
+shows = { title = ["Committed"] }
+
+[[step]]
+name = "interactive navigation begins without an engine Back"
+holds = true
+events = [{ observed = ["title", "Navigation", "Began", ""] }]
+revision = false
+writes = []
+url = "/notes/1"
+
+[[step]]
+name = "cancelled interactive navigation keeps entries and URL"
+holds = true
+events = [{ observed = ["title", "Navigation", "Cancelled", ""] }]
+revision = false
+writes = []
+url = "/notes/1"

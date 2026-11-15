@@ -78,6 +78,7 @@ fn compare(seed: bool) {
                 narrow: narrow.clone(),
             }),
             v,
+            exact_engine_interim::Links::ALL,
         )
         .unwrap();
         e.open(url).unwrap();

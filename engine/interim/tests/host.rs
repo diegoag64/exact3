@@ -27,7 +27,14 @@ fn engine() -> (Interim, Calls) {
     let plan = contract::compile("component App\n  state draft = \"start\"\n  action edit(v: string)\n    draft = v\n  view\n    column\n      input value=draft input=edit testId=\"field\"\n      text draft\n").unwrap();
     let calls = Rc::new(RefCell::new(vec![]));
     let host = Box::new(Measured(calls.clone()));
-    let engine = Interim::from_plan(&plan.encode(), 7, host, viewport()).unwrap();
+    let engine = Interim::from_plan(
+        &plan.encode(),
+        7,
+        host,
+        viewport(),
+        exact_engine_interim::Links::ALL,
+    )
+    .unwrap();
     (engine, calls)
 }
 fn field(e: &mut Interim) -> u32 {
@@ -231,6 +238,7 @@ fn text_queries_preserve_password_masking_and_descendant_order() {
         7,
         Box::new(Measured(Rc::default())),
         viewport(),
+        exact_engine_interim::Links::ALL,
     )
     .unwrap();
     e.open("/").unwrap();

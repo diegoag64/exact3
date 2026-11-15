@@ -248,3 +248,31 @@ fn checkpoint_after_resize_excludes_a_later_take() {
         .expect("take occurred after capture");
     assert!(r.nodes.iter().any(|n| n.width == 320.));
 }
+
+#[test]
+fn refusal_recovery_replays_at_its_presentation_cursor() {
+    use exact_engine_api::Acknowledgement;
+    let scratch = Scratch::new("refusal-replay");
+    let mut client = scratch.session();
+    client.open("/").unwrap();
+    let first = client.take_revision().unwrap().unwrap();
+    let ack = Acknowledgement::new(
+        first.header.session,
+        first.header.revision,
+        first.header.generation,
+    );
+    let before = client.checkpoint();
+    assert_eq!(client.refuse(ack), Verdict::Accepted);
+    let recovered = client.take_revision().unwrap().unwrap();
+    assert_eq!(recovered.header.whole, 1);
+    assert!(recovered.header.revision > first.header.revision);
+    let after = client.checkpoint();
+    assert!(matches!(client.call(Op::Reopen(after)), Ok(Answer::Url(_))));
+    assert_eq!(client.refuse(ack), Verdict::OutOfOrder);
+    assert!(matches!(
+        client.call(Op::Reopen(before)),
+        Ok(Answer::Url(_))
+    ));
+    assert_eq!(client.refuse(ack), Verdict::Accepted);
+    assert_eq!(client.take_revision().unwrap().unwrap(), recovered);
+}

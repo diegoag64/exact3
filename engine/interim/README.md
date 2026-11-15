@@ -4,38 +4,76 @@ This interim implements `exact-engine-api::Engine` over the copied runner. The s
 retires it when it passes `apps/notes/slice.toml` (LLP 1177 §5).
 
 A presenter starts with `engine/api/src/lib.rs`, then `tests/host.rs` and the host steps
-in `apps/notes/slice.toml`. Construct with `Interim::from_plan`, a session identity,
-`Box<dyn Platform>` and a positive finite `Viewport`. Open a URL, take a revision, present it,
-and acknowledge its header. Nothing else can be taken while it is in flight. Changes
-coalesce against the acknowledged revision and equal a fresh walk.
+in `apps/notes/slice.toml`. Construct with
+`Interim::from_plan(bytes, session, Box<dyn Platform>, Viewport, Links)`.
+`Links` re-exports the runner's link record: name `CORE`, `ALL`, or individual links.
+Construction refuses missing router, lists, canvas, format, geometry, surface and keyframes
+links by name, together. The guard scans the decoded plan, including action bytecode.
+Text-axis animation admission still needs the runner's generated requirement declaration.
+
+Open a URL, take a revision, present it, and acknowledge its header. Until acknowledgement,
+changes coalesce and takes return nothing. A consumer that refuses the revision calls
+`Engine::refuse(Acknowledgement)`: the next take is whole, even without another write.
+Wrong sessions, document generations and revisions return `WrongSession`,
+`StaleGeneration` and `OutOfOrder`. Refusing a settled revision is out of order.
+A route-free engine opens `/`, reports `/`, and reopening it is an identity, without a turn
+or publication. The location table currently refuses a `/` route pattern; the presenter
+test records that disagreement without changing the location rules.
 
 `Platform::measure` answers the kernel's synchronous text questions during host calls.
 Its width is the widest allowed line: infinity is unwrapped and zero is the narrowest
-wrapping, at every word boundary.
-`resize` drains earlier posted input and lays out at the supplied viewport and font.
-Layout collects requests, cancellations and route changes through the same path as a turn,
-including layout during `take_revision`.
+wrapping, at every word boundary. Supply a positive finite viewport and font.
+`resize` drains earlier posted input and lays out at the supplied viewport and font;
+invalid components return `AppRefused`. Layout collects requests, cancellations and route
+changes through the same path as a turn, including layout during `take_revision`.
+
+`Event::Observed { record: Observation, value: Vec<u8> }` carries the generated record and
+its value arena through the existing posted queue. It shares ordering, overload refusal,
+turn records and session replay with `Text`, `Back` and `Press`; those events remain for
+callers that need no platform interaction protocol. Identity errors and malformed value
+ranges or UTF-8 are recorded without a write. Composition began/changed keeps that field's
+published authored text while the platform owns marked text. Completion dispatches the
+committed value; cancellation releases the latest authored value without dispatching the
+marked text. Removed or replaced nodes retire their composition holds. A navigation
+cancellation records the observation without posting Back or changing entries or URL;
+completion runs Back. Focus and scroll observations record the platform's report without
+creating authored writes.
+
 `Shown` preserves its wrapper as the turn's cause and resolves through
 `exact_scene::Snapshot::resolve` against both the last taken revision and a fresh projection
 of the current kernel. Removed, rebound, covered, plain and disabled targets are dropped.
+`post` returns `Queued` or `QueueFull`; `run` processes the oldest input or returns `Idle`.
+Every synchronous question drains earlier input. A refused completion commits nothing.
 
 `Reply::Failed` carries `kind: FailureKind` beside its message. The closed kinds are
 `Network`, `Timeout`, `Refused`, `Status` and `Decode`. The first three map to the copied
 runner's corresponding transport failures. Status and decode faults map to its general
-`error` classification, as its declared-source parser does for those faults. The loader
-preserves a transport's kind; its body ceiling and teardown produce `Refused`.
+`error` classification. The loader preserves a transport's kind; its body ceiling and
+teardown produce `Refused`.
 
-`Interim::new` compiles source and supplies `DEFAULT_VIEWPORT` and the kernel's test
-measurer through the host interface. Source construction and token editing live in
-`src/build.rs`; only `new` installs the edit function pointer. `from_plan` decodes bytes
-and installs no source map or editor. `Site` and `SetToken` return `AppRefused`, and
-`Sources` returns no files. The compiler is absent from a linked plan-only consumer.
+`Interim::new` compiles source and uses the kernel's monospace measurer at `DEFAULT_VIEWPORT`.
+Source construction and token editing live in `src/build.rs`; only `new` installs the
+editor. A development consumer of delivered bytes calls
+`Interim::development_sites(contract::SourceMap)` with that plan's source table. The
+lookup closure owns the table; a release consumer installs none and links none of its
+lookup or destruction code. There is no `provenance/` crate in this tree; adopting its
+shared record awaits that crate. Without a table, `Site` returns `AppRefused` and `Sources`
+is empty. `SetToken` needs source-backed construction and returns the diff's changed lines.
 
 Turns carry writes with assignment ranges when a source map exists, released work,
-cancellations and the URL. The copied runner evaluates eagerly and keeps no account of
-reads; the slice records that observation as awaited. No other slice step is awaited.
+cancellations and the URL. Read scopes are owning instance keys joined by `/`, empty at
+the root. The copied runner evaluates eagerly and keeps no account of reads; the slice
+records that observation as awaited. No other slice step is awaited.
 
 Acceptance: `cargo test -p exact-engine-interim -p exact-engine-slice`.
-The retained seeds in `tests/notes_slice.rs`, `tests/regressions.rs` and
-`tests/measurement.rs` mutate the same acceptance paths. The latter compares frames on
-both notes screens and a shrinking flex row with the kernel using the same word metrics.
+Retained seeds in `tests/notes_slice.rs`, `tests/regressions.rs`, `tests/presenter.rs` and
+`tests/measurement.rs` mutate the same acceptance paths. The measurement comparison uses
+the kernel's frames on both notes screens and a shrinking flex row with the same metrics.
+
+The optimized binary check is explicit because it exceeds the blocking gate's bound:
+`cargo test -p exact-engine-interim --test linking -- --ignored --nocapture`.
+It builds hello consumers with the Apple tool's optimization settings, runs them, checks
+symbols before stripping, then measures stripped copies. `all-host` is the retained
+`ALL` construction seed. The check still refuses `core-host`: generic router/canvas code
+and collection/reorder code remain reachable in the runner even with core links. The
+runner must remove those references before the unused-capability obligation passes.

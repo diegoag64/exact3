@@ -3,7 +3,6 @@
 //! first is a Unix domain socket; a session on another machine is the same records over
 //! another stream. Every reply carries the checkpoint the session stood at after it.
 #![forbid(unsafe_code)]
-
 use exact_engine_api::{
     Acknowledgement, Answered, CapabilityInfo, Event, Question, Refusal, Reply as Completion,
     Revision, Ticket, Turn, Verdict, Viewport, Work,
@@ -11,7 +10,6 @@ use exact_engine_api::{
 use exact_location::Reason;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, BufRead};
-
 /// A request on one connection. `seq` is one more than the connection's last; any other is
 /// refused unread, so a carrier that reorders or repeats is caught where it happens.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -19,7 +17,6 @@ pub struct Request {
     pub seq: u64,
     pub op: Op,
 }
-
 /// The engine's methods (LLP 1172.005), one each, then what the session adds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +34,7 @@ pub enum Op {
     TakeRevision,
     Resize(Viewport),
     Acknowledge(Acknowledgement),
+    Refuse(Acknowledgement),
     Open(String),
     Url,
     Turns(u64),
@@ -54,10 +52,8 @@ pub enum Op {
     Reopen(String),
     Close,
 }
-
 /// The longest bound a wait takes: a day.
 pub const LONGEST_WAIT_MS: u64 = 86_400_000;
-
 /// What a wait waits for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

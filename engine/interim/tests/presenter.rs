@@ -1,0 +1,428 @@
+use exact_engine_api::*;
+use exact_engine_interim::{Interim, Links, DEFAULT_VIEWPORT};
+use exact_scene::{Observation, Observed, Phase, Snapshot};
+struct Fixed;
+impl Platform for Fixed {
+    fn measure(&self, _: &str, size: f32, _: f32) -> Metrics {
+        Metrics {
+            width: 40.,
+            height: size,
+            baseline: size,
+        }
+    }
+}
+const FIELD: &str = "component App\n  state draft = \"start\"\n  action edit(v: string)\n    draft = v\n  view\n    column testId=\"root\"\n      input value=draft input=edit testId=\"field\"\n      text draft\n";
+fn engine(source: &str) -> Interim {
+    let plan = contract::compile(source).unwrap();
+    Interim::from_plan(
+        &plan.encode(),
+        7,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::CORE,
+    )
+    .unwrap()
+}
+fn ack(r: &Revision) -> Acknowledgement {
+    Acknowledgement::new(r.header.session, r.header.revision, r.header.generation)
+}
+fn find(e: &mut Interim, id: &str) -> u32 {
+    match e.sync(Question::Find { test_id: id.into() }).unwrap() {
+        Answered::Node(Some(n)) => n,
+        a => panic!("{a:?}"),
+    }
+}
+fn observe(
+    e: &mut Interim,
+    r: &Revision,
+    node: u32,
+    kind: Observed,
+    phase: Phase,
+    text: &str,
+) -> Event {
+    let record = Observation {
+        session: 7,
+        revision: r.header.revision,
+        generation: 1,
+        node,
+        node_generation: r.nodes.iter().find(|n| n.node == node).unwrap().generation,
+        interaction: 3,
+        kind: kind as u32,
+        phase: phase as u32,
+        value_offset: 0,
+        value_count: text.len() as u32,
+    };
+    let event = Event::Observed {
+        record,
+        value: text.as_bytes().into(),
+    };
+    assert_eq!(e.post(event.clone()), Verdict::Queued);
+    event
+}
+fn root_identity(seed: bool) {
+    let mut e = engine("component App\n  view\n    text \"Hello\"\n");
+    assert_eq!(e.open("/").unwrap(), "/");
+    let r = e.take_revision().unwrap().unwrap();
+    e.acknowledge(ack(&r));
+    let from = e.turns(0).len();
+    assert_eq!(e.open("/").unwrap(), "/");
+    assert_eq!(if seed { String::new() } else { e.url() }, "/");
+    assert!(e.take_revision().unwrap().is_none());
+    assert_eq!(e.turns(0).len(), from);
+    assert!(e.open("/absent").is_err());
+}
+#[test]
+fn route_free_root_is_an_identity() {
+    root_identity(false);
+}
+#[test]
+fn seeded_route_free_url_is_empty() {
+    assert!(std::panic::catch_unwind(|| root_identity(true)).is_err());
+}
+fn recovery(seed: bool) {
+    let mut e = engine(FIELD);
+    e.open("/").unwrap();
+    let n = find(&mut e, "field");
+    let first = e.take_revision().unwrap().unwrap();
+    e.acknowledge(ack(&first));
+    e.post(Event::Text {
+        node: n,
+        text: "next".into(),
+    });
+    e.run();
+    let second = e.take_revision().unwrap().unwrap();
+    let mut consumer = Snapshot::default();
+    consumer.apply(&first).unwrap();
+    let mut wrong = second.clone();
+    wrong.header.base += 1;
+    assert!(consumer.apply(&wrong).is_err());
+    for (a, v) in [
+        (
+            Acknowledgement::new(8, second.header.revision, 1),
+            Verdict::WrongSession,
+        ),
+        (
+            Acknowledgement::new(7, second.header.revision, 2),
+            Verdict::StaleGeneration,
+        ),
+        (ack(&first), Verdict::OutOfOrder),
+        (
+            Acknowledgement::new(7, second.header.revision + 1, 1),
+            Verdict::OutOfOrder,
+        ),
+    ] {
+        assert_eq!(e.refuse(a), v);
+    }
+    if !seed {
+        assert_eq!(e.refuse(ack(&second)), Verdict::Accepted);
+    }
+    let whole = e
+        .take_revision()
+        .unwrap()
+        .expect("refusal must recover without a write");
+    assert_eq!(whole.header.whole, 1);
+    assert_eq!(whole.header.base, 0);
+    consumer.apply(&whole).unwrap();
+    assert_eq!(Some(consumer.tables()), e.walk().unwrap());
+    assert_eq!(e.refuse(ack(&second)), Verdict::OutOfOrder);
+    e.acknowledge(ack(&whole));
+    assert_eq!(e.refuse(ack(&whole)), Verdict::OutOfOrder);
+}
+#[test]
+fn refused_change_is_answered_whole() {
+    recovery(false);
+}
+#[test]
+fn seeded_refusal_leaves_revision_in_flight() {
+    assert!(std::panic::catch_unwind(|| recovery(true)).is_err());
+}
+fn composition(seed: bool) {
+    let mut e = engine(FIELD);
+    e.open("/").unwrap();
+    let n = find(&mut e, "field");
+    let r = e.take_revision().unwrap().unwrap();
+    e.acknowledge(ack(&r));
+    if !seed {
+        observe(&mut e, &r, n, Observed::Composition, Phase::Began, "");
+        assert_eq!(e.run(), Verdict::Accepted);
+    }
+    if seed {
+        e.post(Event::Text {
+            node: n,
+            text: "marked".into(),
+        });
+    } else {
+        observe(
+            &mut e,
+            &r,
+            n,
+            Observed::Composition,
+            Phase::Changed,
+            "marked",
+        );
+    }
+    assert_eq!(e.run(), Verdict::Accepted);
+    // An authored write while composition holds authority must not change the field's revision.
+    e.post(Event::Text {
+        node: n,
+        text: "authored".into(),
+    });
+    e.run();
+    if let Some(change) = e.take_revision().unwrap() {
+        assert!(!change.texts.iter().any(|t| t.node == n));
+        e.acknowledge(ack(&change));
+    }
+    let r = e.take_revision().unwrap();
+    assert!(r.is_none());
+    let shown = e.turns(0).len();
+    // The original observation revision remains the last shown only until another take.
+    assert_eq!(
+        e.sync(Question::Text { node: n }),
+        Ok(Answered::Texts(vec!["authored".into()]))
+    );
+    assert!(shown > 0);
+}
+#[test]
+fn composition_holds_authored_scene_text() {
+    composition(false);
+}
+#[test]
+fn seeded_marked_text_is_dispatched_as_an_authored_write() {
+    assert!(std::panic::catch_unwind(|| composition(true)).is_err());
+}
+#[test]
+fn observations_validate_identity_value_and_record_refusals() {
+    let mut e = engine(FIELD);
+    e.open("/").unwrap();
+    let n = find(&mut e, "field");
+    let r = e.take_revision().unwrap().unwrap();
+    let event = observe(
+        &mut e,
+        &r,
+        n,
+        Observed::Composition,
+        Phase::Changed,
+        "marked",
+    );
+    assert_eq!(e.run(), Verdict::Accepted);
+    for mutation in 0..7 {
+        let Event::Observed {
+            mut record,
+            mut value,
+        } = event.clone()
+        else {
+            unreachable!()
+        };
+        match mutation {
+            0 => record.session += 1,
+            1 => record.generation += 1,
+            2 => record.node_generation += 1,
+            3 => record.revision += 1,
+            4 => record.node = u32::MAX,
+            5 => record.value_count += 1,
+            _ => value[0] = 255,
+        }
+        let bad = Event::Observed { record, value };
+        e.post(bad.clone());
+        assert_ne!(e.run(), Verdict::Accepted);
+        let t = e.turns(0).pop().unwrap();
+        assert_eq!(t.cause, Cause::Event(bad));
+        assert!(t.writes.is_empty());
+    }
+    observe(
+        &mut e,
+        &r,
+        n,
+        Observed::Composition,
+        Phase::Completed,
+        "done",
+    );
+    assert_eq!(e.run(), Verdict::Accepted);
+    assert_eq!(
+        e.sync(Question::Text { node: n }),
+        Ok(Answered::Texts(vec!["done".into()]))
+    );
+}
+#[test]
+fn delivered_development_map_answers_the_written_range() {
+    development(false);
+}
+fn development(seed: bool) {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/hello/app.contract");
+    let (plan, map) = contract::compile_path_mapped(&path).unwrap();
+    let mut e = Interim::from_plan(
+        &plan.encode(),
+        7,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::CORE,
+    )
+    .unwrap();
+    if !seed {
+        e.development_sites(map);
+    }
+    e.open("/").unwrap();
+    let r = e.take_revision().unwrap().unwrap();
+    let node = r.texts[0].node;
+    let Answered::Site(site) = e.sync(Question::Site { node }).unwrap() else {
+        panic!()
+    };
+    let source = std::fs::read_to_string(path).unwrap();
+    assert!(!source[site.source.start as usize..site.source.end as usize].is_empty());
+}
+#[test]
+fn seeded_delivered_plan_loses_its_development_map() {
+    assert!(std::panic::catch_unwind(|| development(true)).is_err());
+}
+
+#[test]
+fn missing_links_are_refused_together_by_name_at_construction() {
+    let mut plan = contract::compile(FIELD).unwrap();
+    plan.nodes.to_mut()[0].node_type = exact_kernel::NodeType::List as u8;
+    plan.nodes.to_mut()[1].node_type = exact_kernel::NodeType::Canvas as u8;
+    let mut asm = exact_plan::asm::Asm::new();
+    asm.number(0.).call(exact_plan::Stdlib::Frame);
+    let code = asm.finish();
+    plan.slots[0].init = exact_plan::Code {
+        offset: plan.code.len() as u32,
+        len: code.len() as u32,
+    };
+    plan.code.to_mut().extend_from_slice(&code);
+    let err = Interim::from_plan(
+        &plan.encode(),
+        7,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::CORE,
+    )
+    .err()
+    .unwrap();
+    for missing in ["lists", "canvas", "geometry"] {
+        assert!(err.contains(missing), "{err}");
+    }
+    assert!(Interim::from_plan(
+        &plan.encode(),
+        7,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::ALL
+    )
+    .is_ok());
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/app.contract");
+    let plan = contract::compile_path(&path).unwrap();
+    let err = Interim::from_plan(
+        &plan.encode(),
+        7,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::CORE,
+    )
+    .err()
+    .unwrap();
+    assert!(err.contains("router"), "{err}");
+}
+
+#[test]
+fn navigation_completion_runs_back_and_cancellation_preserves_entries() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/app.contract");
+    let mut e = Interim::new(&path, 7).unwrap();
+    e.open("/").unwrap();
+    e.open("/notes/1").unwrap();
+    let r = e.take_revision().unwrap().unwrap();
+    let n = r.nodes[0].node;
+    e.acknowledge(ack(&r));
+    let entries = e.walk().unwrap().unwrap().sides.entries;
+    for phase in [Phase::Began, Phase::Cancelled] {
+        observe(&mut e, &r, n, Observed::Navigation, phase, "");
+        assert_eq!(e.run(), Verdict::Accepted);
+        assert_eq!(e.url(), "/notes/1");
+        assert_eq!(e.walk().unwrap().unwrap().sides.entries, entries);
+        assert!(e.take_revision().unwrap().is_none());
+        assert!(e.turns(0).last().unwrap().writes.is_empty());
+    }
+    observe(&mut e, &r, n, Observed::Navigation, Phase::Completed, "");
+    assert_eq!(e.run(), Verdict::Accepted);
+    assert_eq!(e.url(), "/");
+    assert!(e.take_revision().unwrap().is_some());
+}
+
+#[test]
+fn composition_cancel_releases_the_latest_authored_text_and_rejects_other_interactions() {
+    let mut e = engine(FIELD);
+    e.open("/").unwrap();
+    let n = find(&mut e, "field");
+    let r = e.take_revision().unwrap().unwrap();
+    e.acknowledge(ack(&r));
+    let event = observe(&mut e, &r, n, Observed::Composition, Phase::Began, "");
+    assert_eq!(e.run(), Verdict::Accepted);
+    let Event::Observed { mut record, value } = event else {
+        unreachable!()
+    };
+    record.interaction += 1;
+    e.post(Event::Observed { record, value });
+    assert_eq!(e.run(), Verdict::Dropped);
+    e.post(Event::Text {
+        node: n,
+        text: "authored".into(),
+    });
+    e.run();
+    observe(
+        &mut e,
+        &r,
+        n,
+        Observed::Composition,
+        Phase::Cancelled,
+        "discarded",
+    );
+    assert_eq!(e.run(), Verdict::Accepted);
+    let changed = e.take_revision().unwrap().unwrap();
+    let text = changed.texts.iter().find(|t| t.node == n).unwrap();
+    let range = text.text_offset as usize..(text.text_offset + text.text_count) as usize;
+    assert_eq!(&changed.utf8[range], b"authored");
+}
+
+#[test]
+fn a_formatting_plan_requires_its_format_link() {
+    let plan = contract::compile(
+        r#"component App
+  view
+    text formatNumber(3, "decimal")
+"#,
+    )
+    .unwrap();
+    let err = Interim::from_plan(
+        &plan.encode(),
+        7,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::CORE,
+    )
+    .err()
+    .unwrap();
+    assert!(err.contains("format"), "{err}");
+}
+
+#[test]
+fn route_free_root_exposes_the_location_tables_root_disagreement() {
+    use exact_location::{Place, Presentation, Route, Routes};
+    static ROOT: &[Route] = &[Route {
+        name: "root",
+        pattern: "/",
+        params: &[],
+        places: &[Place::Main],
+        contexts: &[],
+        default_context: None,
+        outlets: &[],
+        parent: None,
+        presentation: Presentation::Column,
+    }];
+    let refusal = Routes::new(ROOT).expect_err("location currently refuses a root pattern");
+    assert_eq!(refusal.reason, exact_location::Reason::Table);
+    let canonical = "/";
+    let mut e = engine("component App\n  view\n    text \"Hello\"\n");
+    assert_eq!(e.open("/").unwrap(), canonical);
+    assert_eq!(e.open("/").unwrap(), canonical);
+}

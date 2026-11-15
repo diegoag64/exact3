@@ -79,7 +79,9 @@ path = "engine"
 check = "cargo test -p exact-engine-slice -p exact-engine-interim"
 seeded = "cargo test -p exact-engine-interim seeded_"
 interface = "engine/api/src/lib.rs"
-ceiling = 1150
+# Refusal recovery, observations, explicit links, delivered development sites, and the
+# interface's documentation.
+ceiling = 1345
 interim = "engine/interim"
 
 [[piece]]

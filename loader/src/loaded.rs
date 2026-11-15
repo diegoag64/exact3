@@ -55,6 +55,9 @@ impl<E: Engine> Engine for Loaded<E> {
     fn resize(&mut self, viewport: Viewport) -> Verdict {
         self.engine.resize(viewport)
     }
+    fn refuse(&mut self, shown: exact_engine_api::Acknowledgement) -> Verdict {
+        self.engine.refuse(shown)
+    }
     fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {
         self.engine.acknowledge(shown)
     }
