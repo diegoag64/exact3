@@ -1,6 +1,9 @@
 [workspace]
 members = [
+    "cli",
+    "cli/op",
     "color",
+    "diag",
     "kernel",
     "location",
     "motion",

@@ -1,0 +1,227 @@
+# The diagnostic table (LLP 1172.025 A5). Every diagnostic id of every layer
+# is a row here, with a fixture in fixtures/<id>/:
+#
+#   input/       the failing input (for the CLI's ids, `command` is the command line,
+#                or `argv` its arguments as raw bytes, one per line)
+#   record.json  the record that input produces
+#   repaired/    the input after every machine-applicable fix of the record and
+#                its consequences (edits applied together; each command a line
+#                of `command`), present exactly when it has one
+#
+# build.rs generates `exact_diag::ids` and the catalogue from this file and
+# refuses a row without a fixture or a fixture without a row. The test in
+# tests/fixtures.rs applies every fix; each layer's tests check that its
+# fixtures' records are what it emits. REFERENCE.md is generated from here.
+#
+# class: finding | usage | environment | internal (it chooses the exit code)
+# severity: error | warning (only a finding may be a warning)
+
+[budget]
+ids = 16
+
+[[diagnostic]]
+id = "cli.missing-verb"
+layer = "cli"
+class = "usage"
+severity = "error"
+title = "No verb was given"
+rule = """
+Every command is `exact <verb> [host] [target]`. `exact help` lists the verbs.
+"""
+
+[[diagnostic]]
+id = "cli.unknown-verb"
+layer = "cli"
+class = "usage"
+severity = "error"
+title = "The verb is not in the operation table"
+rule = """
+A verb is a row of the operation table; there are no others. `exact help`
+lists them. When the word is close to a verb, the record suggests it.
+"""
+
+[[diagnostic]]
+id = "cli.host-unsupported"
+layer = "cli"
+class = "usage"
+severity = "error"
+title = "The verb does not run on that host"
+rule = """
+Each row of the operation table names the hosts its verb runs on. A verb asked
+for another host refuses by name, naming the host and the verb, rather than
+doing nothing. A verb that names no hosts takes none: a host name in the
+second place of its command is refused. `exact help <verb>` lists its hosts.
+"""
+
+[[diagnostic]]
+id = "cli.unexpected-argument"
+layer = "cli"
+class = "usage"
+severity = "error"
+title = "The command has more arguments than the verb takes"
+rule = """
+A verb takes at most a host and a target, as its row declares. Extra words
+are refused rather than ignored.
+"""
+
+[[diagnostic]]
+id = "cli.missing-argument"
+layer = "cli"
+class = "usage"
+severity = "error"
+title = "The verb needs a host or target that was not given"
+rule = """
+A verb whose row requires a target, or names hosts, needs it on the command
+line. `exact help <verb>` says what it takes.
+"""
+
+[[diagnostic]]
+id = "cli.unknown-flag"
+layer = "cli"
+class = "usage"
+severity = "error"
+title = "The flag is not one the verb takes"
+rule = """
+A verb takes the global flags (`--json`, `--strict`, `--help`) and the flags
+its row declares. Any other flag is refused rather than ignored.
+"""
+
+[[diagnostic]]
+id = "cli.internal"
+layer = "cli"
+class = "internal"
+severity = "error"
+title = "exact failed inside itself"
+rule = """
+A panic in exact is reported as this record with exit code 4, so that a crash
+reads as a crash and never as a verdict on your input. It is a defect in
+exact: report it with the command and the output of `exact version --json`.
+"""
+
+[[diagnostic]]
+id = "cli.argument-encoding"
+layer = "cli"
+class = "usage"
+severity = "error"
+title = "An argument is not UTF-8"
+rule = """
+Every word of a command is read as text. An argument that is not UTF-8, such
+as a file name in another encoding, is refused by its position, with each byte
+that is not UTF-8 shown as U+FFFD; nothing runs. On Windows, an argument with
+an unpaired UTF-16 surrogate is refused the same way. Give it in UTF-8, for
+instance through a symbolic link with a UTF-8 name.
+"""
+
+[[diagnostic]]
+id = "cli.output-failed"
+layer = "cli"
+class = "environment"
+severity = "error"
+title = "The result could not be printed"
+rule = """
+A command's result is its envelope; one that cannot be printed whole is not a
+pass. When writing to stdout or stderr fails for any reason but a reader that
+has gone away (`exact help | head`), the record goes to stderr and the exit
+code is the environment's. The command itself ran: what it changed, it changed.
+"""
+
+[[diagnostic]]
+id = "explain.unknown-id"
+layer = "cli"
+class = "usage"
+severity = "error"
+title = "No diagnostic has that id"
+rule = """
+`exact explain <id>` takes an id from the diagnostic table. `exact explain`
+lists them. When the word is close to an id, the record suggests it.
+"""
+
+[[diagnostic]]
+id = "fix.io-failed"
+layer = "cli"
+class = "finding"
+severity = "error"
+title = "A file is not replaceable whole, or replacing it failed"
+rule = """
+`exact fix` lists every edit of every record, consequences included, as one
+item with one outcome: applied, would-apply, skipped or failed, with a reason
+that names a diagnostic id. An edit that is not machine-applicable is skipped.
+Each file is decided on its own, all its edits or none: one that is not a
+regular file (a directory, FIFO, socket, device, or nothing) is skipped
+without being opened, as is one with a second hard link (Unix only: on
+Windows the standard library does not give the count, and there is no
+check); one whose content is not the revision its edits name is skipped as
+stale; one whose edits do not fit or overlap is skipped. Otherwise the new
+content is written into a copy of the file, which keeps its mode (and on
+macOS its ACLs and extended attributes; the owner only when the process may
+set it), checked, and renamed over it: interrupted, the file is wholly old or
+wholly new. An I/O error fails the file and leaves it as it was. A dry run
+rehearses every step but the rename. The verdict is findings when any item is
+skipped or failed, or when an error record is left that no applied edit
+repairs.
+"""
+
+[[diagnostic]]
+id = "fix.records-malformed"
+layer = "cli"
+class = "usage"
+severity = "error"
+title = "The records file cannot be read as records"
+rule = """
+`exact fix` reads a result envelope (the output of any `exact <verb> --json`)
+or a JSON array of diagnostic records. A file it cannot read, or that is not
+records, refuses the run, and nothing is written; the record points at where
+the file stops being records.
+"""
+
+[[diagnostic]]
+id = "fix.stale-revision"
+layer = "cli"
+class = "finding"
+severity = "error"
+title = "A file changed after its fix was computed"
+rule = """
+Every edit names the revision (the SHA-256) of the file it was computed
+against, and applies only to that content. A file whose content is another
+revision, when `exact fix` reads it or just before it replaces it, is left as
+it is and skipped, with all its edits; other files are decided on their own.
+Run again the command that produced the records; when they came in an
+envelope, the record suggests it.
+"""
+
+[[diagnostic]]
+id = "fix.edit-invalid"
+layer = "cli"
+class = "finding"
+severity = "error"
+title = "An edit does not fit its file"
+rule = """
+A replacement must lie inside its file, on character boundaries, and must not
+overlap another replacement to the same file. A file with an edit that does
+not fit is left as it is and skipped, with all its edits; other files are
+decided on their own.
+"""
+
+[[diagnostic]]
+id = "fix.not-machine-applicable"
+layer = "cli"
+class = "finding"
+severity = "error"
+title = "An edit needs a reader"
+rule = """
+`exact fix` applies only machine-applicable edits. An edit that is possibly
+wrong, or a step to complete, is skipped, and comes back as this record's fix
+to read and apply by hand.
+"""
+
+[[diagnostic]]
+id = "fix.unrepaired"
+layer = "cli"
+class = "finding"
+severity = "error"
+title = "An error record has no edit to apply"
+rule = """
+`exact fix` repairs a record only by applying its edits. An error record with
+none remains, and is reported with the record's own fixes; its commands are
+next commands, which `fix` does not run.
+"""

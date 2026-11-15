@@ -1,0 +1,44 @@
+{
+  "id": "cli.unknown-verb",
+  "class": "usage",
+  "severity": "error",
+  "message": "`verison` is not a verb",
+  "range": {
+    "file": "command",
+    "start": 6,
+    "end": 13,
+    "line": 1,
+    "column": 7
+  },
+  "lost": "Nothing ran.",
+  "expected": "one of: help, version, ops, explain, fix",
+  "actual": "`verison`",
+  "related": [],
+  "host_fact": null,
+  "fixes": [
+    {
+      "title": "Did you mean `version`?",
+      "applicability": "possibly-wrong",
+      "action": {
+        "kind": "command",
+        "argv": [
+          "exact",
+          "version"
+        ]
+      }
+    },
+    {
+      "title": "List the verbs",
+      "applicability": "machine-applicable",
+      "action": {
+        "kind": "command",
+        "argv": [
+          "exact",
+          "help"
+        ]
+      }
+    }
+  ],
+  "doc": "diag/REFERENCE.md#cli.unknown-verb",
+  "consequences": []
+}

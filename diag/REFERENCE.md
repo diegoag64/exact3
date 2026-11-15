@@ -1,0 +1,646 @@
+# Diagnostic reference
+
+Generated from `diag/tables/diagnostics.toml` and `diag/fixtures/`; do not edit. `exact explain <id>` prints the same entry.
+
+<a id="cli.missing-verb"></a>
+## `cli.missing-verb`
+
+No verb was given. usage, error; emitted by cli.
+
+```text
+Every command is `exact <verb> [host] [target]`. `exact help` lists the verbs.
+
+Failing input:
+  $ exact
+
+Its record:
+  error[cli.missing-verb] usage: No verb was given
+    no verb was given
+    at        command:1:6 (bytes 5..5)
+    expected  `exact <verb> [host] [target]`
+    actual    `exact`
+    lost      Nothing ran.
+    fix       List the verbs: exact help [machine-applicable]
+    doc       diag/REFERENCE.md#cli.missing-verb
+
+Repaired, by its machine-applicable fix:
+  $ exact help
+```
+
+<a id="cli.unknown-verb"></a>
+## `cli.unknown-verb`
+
+The verb is not in the operation table. usage, error; emitted by cli.
+
+```text
+A verb is a row of the operation table; there are no others. `exact help`
+lists them. When the word is close to a verb, the record suggests it.
+
+Failing input:
+  $ exact verison
+
+Its record:
+  error[cli.unknown-verb] usage: The verb is not in the operation table
+    `verison` is not a verb
+    at        command:1:7 (bytes 6..13)
+    expected  one of: help, version, ops, explain, fix
+    actual    `verison`
+    lost      Nothing ran.
+    fix       Did you mean `version`?: exact version [possibly wrong: read it first]
+    fix       List the verbs: exact help [machine-applicable]
+    doc       diag/REFERENCE.md#cli.unknown-verb
+
+Repaired, by its machine-applicable fix:
+  $ exact help
+```
+
+<a id="cli.host-unsupported"></a>
+## `cli.host-unsupported`
+
+The verb does not run on that host. usage, error; emitted by cli.
+
+```text
+Each row of the operation table names the hosts its verb runs on. A verb asked
+for another host refuses by name, naming the host and the verb, rather than
+doing nothing. A verb that names no hosts takes none: a host name in the
+second place of its command is refused. `exact help <verb>` lists its hosts.
+
+Failing input:
+  $ exact version ios
+
+Its record:
+  error[cli.host-unsupported] usage: The verb does not run on that host
+    `version` takes no host, and `ios` is one
+    at        command:1:15 (bytes 14..17)
+    expected  no host
+    actual    `ios`
+    lost      Nothing ran.
+    host      ios: `version` takes no host
+    fix       Run it without the host: exact version [machine-applicable]
+    doc       diag/REFERENCE.md#cli.host-unsupported
+
+Repaired, by its machine-applicable fix:
+  $ exact version
+```
+
+<a id="cli.unexpected-argument"></a>
+## `cli.unexpected-argument`
+
+The command has more arguments than the verb takes. usage, error; emitted by cli.
+
+```text
+A verb takes at most a host and a target, as its row declares. Extra words
+are refused rather than ignored.
+
+Failing input:
+  $ exact version now
+
+Its record:
+  error[cli.unexpected-argument] usage: The command has more arguments than the verb takes
+    `version` takes no target, but was given `now`
+    at        command:1:15 (bytes 14..17)
+    expected  exact version
+    actual    `now`
+    lost      Nothing ran.
+    fix       Run it without the extra words: exact version [machine-applicable]
+    doc       diag/REFERENCE.md#cli.unexpected-argument
+
+Repaired, by its machine-applicable fix:
+  $ exact version
+```
+
+<a id="cli.missing-argument"></a>
+## `cli.missing-argument`
+
+The verb needs a host or target that was not given. usage, error; emitted by cli.
+
+```text
+A verb whose row requires a target, or names hosts, needs it on the command
+line. `exact help <verb>` says what it takes.
+
+Failing input:
+  $ exact fix
+
+Its record:
+  error[cli.missing-argument] usage: The verb needs a host or target that was not given
+    `fix` needs <records>
+    at        command:1:10 (bytes 9..9)
+    expected  exact fix <records> [--dry-run]
+    actual    `exact fix`
+    lost      Nothing ran.
+    fix       See what `fix` takes: exact help fix [machine-applicable]
+    doc       diag/REFERENCE.md#cli.missing-argument
+
+Repaired, by its machine-applicable fix:
+  $ exact help fix
+```
+
+<a id="cli.unknown-flag"></a>
+## `cli.unknown-flag`
+
+The flag is not one the verb takes. usage, error; emitted by cli.
+
+```text
+A verb takes the global flags (`--json`, `--strict`, `--help`) and the flags
+its row declares. Any other flag is refused rather than ignored.
+
+Failing input:
+  $ exact ops --jsn
+
+Its record:
+  error[cli.unknown-flag] usage: The flag is not one the verb takes
+    `--jsn` is not a flag of `ops`
+    at        command:1:11 (bytes 10..15)
+    expected  one of: --json, --strict, --help
+    actual    `--jsn`
+    lost      Nothing ran.
+    fix       Did you mean `--json`?: exact ops --json [possibly wrong: read it first]
+    fix       See what `ops` takes: exact help ops [machine-applicable]
+    doc       diag/REFERENCE.md#cli.unknown-flag
+
+Repaired, by its machine-applicable fix:
+  $ exact help ops
+```
+
+<a id="cli.internal"></a>
+## `cli.internal`
+
+exact failed inside itself. internal, error; emitted by cli.
+
+```text
+A panic in exact is reported as this record with exit code 4, so that a crash
+reads as a crash and never as a verdict on your input. It is a defect in
+exact: report it with the command and the output of `exact version --json`.
+
+Failing input:
+  --- panic
+  index out of bounds: the len is 0 but the index is 0
+  cli/src/parse.rs:10:5
+
+Its record:
+  error[cli.internal] internal: exact failed inside itself
+    exact panicked: index out of bounds: the len is 0 but the index is 0
+    actual    a panic at cli/src/parse.rs:10:5
+    lost      The command did not finish.
+    fix       Report this defect with the command and this output: exact version --json [a step to complete]
+    doc       diag/REFERENCE.md#cli.internal
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="cli.argument-encoding"></a>
+## `cli.argument-encoding`
+
+An argument is not UTF-8. usage, error; emitted by cli.
+
+```text
+Every word of a command is read as text. An argument that is not UTF-8, such
+as a file name in another encoding, is refused by its position, with each byte
+that is not UTF-8 shown as U+FFFD; nothing runs. On Windows, an argument with
+an unpaired UTF-16 surrogate is refused the same way. Give it in UTF-8, for
+instance through a symbolic link with a UTF-8 name.
+
+Failing input:
+  --- argv
+  explain
+  cli.�id
+
+Its record:
+  error[cli.argument-encoding] usage: An argument is not UTF-8
+    argument 2 is not UTF-8
+    at        command:1:15 (bytes 14..23)
+    expected  UTF-8 text
+    actual    `cli.�id`, each byte that is not UTF-8 shown as U+FFFD
+    lost      Nothing ran.
+    fix       Give it in UTF-8, such as through a symbolic link with a UTF-8 name: exact help [a step to complete]
+    doc       diag/REFERENCE.md#cli.argument-encoding
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="cli.output-failed"></a>
+## `cli.output-failed`
+
+The result could not be printed. environment, error; emitted by cli.
+
+```text
+A command's result is its envelope; one that cannot be printed whole is not a
+pass. When writing to stdout or stderr fails for any reason but a reader that
+has gone away (`exact help | head`), the record goes to stderr and the exit
+code is the environment's. The command itself ran: what it changed, it changed.
+
+Failing input:
+  --- output-error
+  stdout
+  No space left on device (os error 28)
+
+Its record:
+  error[cli.output-failed] environment: The result could not be printed
+    exact could not print its result on stdout
+    expected  stdout to accept the result
+    actual    No space left on device (os error 28)
+    lost      The result was not printed whole; the command itself ran.
+    fix       Free the space, or send the output elsewhere, then run the command again: exact help [a step to complete]
+    doc       diag/REFERENCE.md#cli.output-failed
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="explain.unknown-id"></a>
+## `explain.unknown-id`
+
+No diagnostic has that id. usage, error; emitted by cli.
+
+```text
+`exact explain <id>` takes an id from the diagnostic table. `exact explain`
+lists them. When the word is close to an id, the record suggests it.
+
+Failing input:
+  $ exact explain cli.unknown-verbb
+
+Its record:
+  error[explain.unknown-id] usage: No diagnostic has that id
+    no diagnostic has the id `cli.unknown-verbb`
+    at        command:1:15 (bytes 14..31)
+    expected  an id from the diagnostic table
+    actual    `cli.unknown-verbb`
+    lost      Nothing ran.
+    fix       Did you mean `cli.unknown-verb`?: exact explain cli.unknown-verb [possibly wrong: read it first]
+    fix       List the ids: exact explain [machine-applicable]
+    doc       diag/REFERENCE.md#explain.unknown-id
+
+Repaired, by its machine-applicable fix:
+  $ exact explain
+```
+
+<a id="fix.io-failed"></a>
+## `fix.io-failed`
+
+A file is not replaceable whole, or replacing it failed. finding, error; emitted by cli.
+
+```text
+`exact fix` lists every edit of every record, consequences included, as one
+item with one outcome: applied, would-apply, skipped or failed, with a reason
+that names a diagnostic id. An edit that is not machine-applicable is skipped.
+Each file is decided on its own, all its edits or none: one that is not a
+regular file (a directory, FIFO, socket, device, or nothing) is skipped
+without being opened, as is one with a second hard link (Unix only: on
+Windows the standard library does not give the count, and there is no
+check); one whose content is not the revision its edits name is skipped as
+stale; one whose edits do not fit or overlap is skipped. Otherwise the new
+content is written into a copy of the file, which keeps its mode (and on
+macOS its ACLs and extended attributes; the owner only when the process may
+set it), checked, and renamed over it: interrupted, the file is wholly old or
+wholly new. An I/O error fails the file and leaves it as it was. A dry run
+rehearses every step but the rename. The verdict is findings when any item is
+skipped or failed, or when an error record is left that no applied edit
+repairs.
+
+Failing input:
+  $ exact fix records.json
+  --- records.json
+  [
+    {
+      "id": "example.rename",
+      "class": "finding",
+      "severity": "error",
+      "message": "`colour` should be green",
+      "range": { "file": "notes.txt", "start": 9, "end": 13, "line": 1, "column": 10 },
+      "lost": null,
+      "expected": "green",
+      "actual": "blue",
+      "related": [],
+      "host_fact": null,
+      "fixes": [
+        {
+          "title": "Make it green",
+          "applicability": "machine-applicable",
+          "action": {
+            "kind": "edit",
+            "files": [
+              {
+                "file": "notes.txt",
+                "revision": "sha256:68ecc8d2e9e01116d614b906ab97e88ef3c817e6ca4c936a1b233a1b95994251",
+                "replacements": [{ "start": 9, "end": 13, "text": "green" }]
+              }
+            ]
+          }
+        }
+      ],
+      "doc": "diag/REFERENCE.md#example.rename",
+      "consequences": []
+    }
+  ]
+
+Its record:
+  error[fix.io-failed] finding: A file is not replaceable whole, or replacing it failed
+    cannot replace `notes.txt`
+    expected  a regular file with one link, in a directory the process may write
+    actual    there is no file at this path
+    lost      `notes.txt` was not changed.
+    fix       Make the file replaceable, or apply the edit by hand: exact help fix [a step to complete]
+    doc       diag/REFERENCE.md#fix.io-failed
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="fix.records-malformed"></a>
+## `fix.records-malformed`
+
+The records file cannot be read as records. usage, error; emitted by cli.
+
+```text
+`exact fix` reads a result envelope (the output of any `exact <verb> --json`)
+or a JSON array of diagnostic records. A file it cannot read, or that is not
+records, refuses the run, and nothing is written; the record points at where
+the file stops being records.
+
+Failing input:
+  $ exact fix records.json
+  --- records.json
+  [
+    {"id": "example.rename", "class": "finding"
+
+Its record:
+  error[fix.records-malformed] usage: The records file cannot be read as records
+    `records.json` is not JSON: EOF while parsing an object
+    at        records.json:3:1 (bytes 48..48)
+    expected  a result envelope from `exact <verb> --json`, or a JSON array of diagnostic records
+    lost      No file was changed.
+    fix       See what `fix` reads: exact help fix [a step to complete]
+    doc       diag/REFERENCE.md#fix.records-malformed
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="fix.stale-revision"></a>
+## `fix.stale-revision`
+
+A file changed after its fix was computed. finding, error; emitted by cli.
+
+```text
+Every edit names the revision (the SHA-256) of the file it was computed
+against, and applies only to that content. A file whose content is another
+revision, when `exact fix` reads it or just before it replaces it, is left as
+it is and skipped, with all its edits; other files are decided on their own.
+Run again the command that produced the records; when they came in an
+envelope, the record suggests it.
+
+Failing input:
+  $ exact fix records.json
+  --- notes.txt
+  colour = blue
+  --- records.json
+  [
+    {
+      "id": "example.rename",
+      "class": "finding",
+      "severity": "error",
+      "message": "`colour` should be green",
+      "range": { "file": "notes.txt", "start": 9, "end": 12, "line": 1, "column": 10 },
+      "lost": null,
+      "expected": "green",
+      "actual": "red",
+      "related": [],
+      "host_fact": null,
+      "fixes": [
+        {
+          "title": "Make it green",
+          "applicability": "machine-applicable",
+          "action": {
+            "kind": "edit",
+            "files": [
+              {
+                "file": "notes.txt",
+                "revision": "sha256:a1ae346f2f93cb0ef7e2634d7b6e15c7733b8d5afd7c82223159e18be8b709bf",
+                "replacements": [{ "start": 9, "end": 12, "text": "green" }]
+              }
+            ]
+          }
+        }
+      ],
+      "doc": "diag/REFERENCE.md#example.rename",
+      "consequences": []
+    }
+  ]
+
+Its record:
+  error[fix.stale-revision] finding: A file changed after its fix was computed
+    `notes.txt` changed after its fix was computed
+    expected  sha256:a1ae346f2f93cb0ef7e2634d7b6e15c7733b8d5afd7c82223159e18be8b709bf
+    actual    sha256:68ecc8d2e9e01116d614b906ab97e88ef3c817e6ca4c936a1b233a1b95994251
+    lost      `notes.txt` was not changed.
+    fix       Produce the records again, with the command that made them: exact help fix [a step to complete]
+    doc       diag/REFERENCE.md#fix.stale-revision
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="fix.edit-invalid"></a>
+## `fix.edit-invalid`
+
+An edit does not fit its file. finding, error; emitted by cli.
+
+```text
+A replacement must lie inside its file, on character boundaries, and must not
+overlap another replacement to the same file. A file with an edit that does
+not fit is left as it is and skipped, with all its edits; other files are
+decided on their own.
+
+Failing input:
+  $ exact fix records.json
+  --- notes.txt
+  colour = blue
+  --- records.json
+  [
+    {
+      "id": "example.rename",
+      "class": "finding",
+      "severity": "error",
+      "message": "`colour` should be green",
+      "range": { "file": "notes.txt", "start": 9, "end": 13, "line": 1, "column": 10 },
+      "lost": null,
+      "expected": "green",
+      "actual": "blue",
+      "related": [],
+      "host_fact": null,
+      "fixes": [
+        {
+          "title": "Make it green",
+          "applicability": "machine-applicable",
+          "action": {
+            "kind": "edit",
+            "files": [
+              {
+                "file": "notes.txt",
+                "revision": "sha256:68ecc8d2e9e01116d614b906ab97e88ef3c817e6ca4c936a1b233a1b95994251",
+                "replacements": [{ "start": 9, "end": 40, "text": "green" }]
+              }
+            ]
+          }
+        }
+      ],
+      "doc": "diag/REFERENCE.md#example.rename",
+      "consequences": []
+    }
+  ]
+
+Its record:
+  error[fix.edit-invalid] finding: An edit does not fit its file
+    the edits to `notes.txt` do not fit it
+    expected  replacements inside the file, on character boundaries, that do not overlap
+    actual    9..40 is outside 0..14 or splits a character
+    lost      `notes.txt` was not changed.
+    fix       Correct the records, or produce them again: exact help fix [a step to complete]
+    doc       diag/REFERENCE.md#fix.edit-invalid
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="fix.not-machine-applicable"></a>
+## `fix.not-machine-applicable`
+
+An edit needs a reader. finding, error; emitted by cli.
+
+```text
+`exact fix` applies only machine-applicable edits. An edit that is possibly
+wrong, or a step to complete, is skipped, and comes back as this record's fix
+to read and apply by hand.
+
+Failing input:
+  $ exact fix records.json
+  --- notes.txt
+  colour = blue
+  --- records.json
+  [
+    {
+      "id": "example.rename",
+      "class": "finding",
+      "severity": "error",
+      "message": "`colour` should be green",
+      "range": { "file": "notes.txt", "start": 9, "end": 13, "line": 1, "column": 10 },
+      "lost": null,
+      "expected": "green",
+      "actual": "blue",
+      "related": [],
+      "host_fact": null,
+      "fixes": [
+        {
+          "title": "Perhaps make it green",
+          "applicability": "possibly-wrong",
+          "action": {
+            "kind": "edit",
+            "files": [
+              {
+                "file": "notes.txt",
+                "revision": "sha256:68ecc8d2e9e01116d614b906ab97e88ef3c817e6ca4c936a1b233a1b95994251",
+                "replacements": [{ "start": 9, "end": 13, "text": "green" }]
+              }
+            ]
+          }
+        }
+      ],
+      "doc": "diag/REFERENCE.md#example.rename",
+      "consequences": []
+    }
+  ]
+
+Its record:
+  error[fix.not-machine-applicable] finding: An edit needs a reader
+    1 edit to `notes.txt` needs a reader
+    expected  a machine-applicable edit
+    actual    possibly wrong: read it first
+    lost      It was not applied.
+    fix       Perhaps make it green [possibly wrong: read it first]
+                edit notes.txt at sha256:68ecc8d2e9e01116d614b906ab97e88ef3c817e6ca4c936a1b233a1b95994251
+                  9..13 -> "green"
+    doc       diag/REFERENCE.md#fix.not-machine-applicable
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="fix.unrepaired"></a>
+## `fix.unrepaired`
+
+An error record has no edit to apply. finding, error; emitted by cli.
+
+```text
+`exact fix` repairs a record only by applying its edits. An error record with
+none remains, and is reported with the record's own fixes; its commands are
+next commands, which `fix` does not run.
+
+Failing input:
+  $ exact fix records.json
+  --- records.json
+  [
+    {
+      "id": "example.no-help",
+      "class": "finding",
+      "severity": "error",
+      "message": "the help was not read",
+      "range": null,
+      "lost": null,
+      "expected": null,
+      "actual": null,
+      "related": [],
+      "host_fact": null,
+      "fixes": [
+        {
+          "title": "Read the help",
+          "applicability": "machine-applicable",
+          "action": { "kind": "command", "argv": ["exact", "help"] }
+        },
+        {
+          "title": "Check the version",
+          "applicability": "machine-applicable",
+          "action": { "kind": "command", "argv": ["exact", "version"] }
+        }
+      ],
+      "doc": "diag/REFERENCE.md#example.no-help",
+      "consequences": []
+    }
+  ]
+
+Its record:
+  error[fix.unrepaired] finding: An error record has no edit to apply
+    `example.no-help` has no edit to apply, and remains
+    expected  a machine-applicable edit
+    actual    the help was not read
+    lost      The problem it reports remains.
+    fix       Read the help: exact help [machine-applicable]
+    fix       Check the version: exact version [machine-applicable]
+    doc       diag/REFERENCE.md#fix.unrepaired
+
+Repaired, by its machine-applicable fix:
+  $ exact help
+exact version
+  --- records.json
+  [
+    {
+      "id": "example.no-help",
+      "class": "finding",
+      "severity": "error",
+      "message": "the help was not read",
+      "range": null,
+      "lost": null,
+      "expected": null,
+      "actual": null,
+      "related": [],
+      "host_fact": null,
+      "fixes": [
+        {
+          "title": "Read the help",
+          "applicability": "machine-applicable",
+          "action": { "kind": "command", "argv": ["exact", "help"] }
+        },
+        {
+          "title": "Check the version",
+          "applicability": "machine-applicable",
+          "action": { "kind": "command", "argv": ["exact", "version"] }
+        }
+      ],
+      "doc": "diag/REFERENCE.md#example.no-help",
+      "consequences": []
+    }
+  ]
+```

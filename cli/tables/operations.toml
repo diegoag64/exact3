@@ -1,0 +1,334 @@
+# The operation table (LLP 1172.025 A4, LLP 1172.010 E17, P17). Every verb of
+# `exact` is a row here, and adding a row with its handler is the only way to
+# add one. build.rs generates the parser's table and the dispatch from it; the
+# help, each operation's JSON schemas (`exact ops <verb> --json`) and
+# REFERENCE.md are rendered from what it generates.
+#
+# The grammar is `exact <verb> [host] [target]`, with flags anywhere after
+# `exact`. A word in the host's place that names a host is read as one.
+#
+# A row:
+#   verb          a lowercase word
+#   summary       one line, for lists
+#   description   what it does, for `exact help <verb>`
+#   handler       the Rust path of a `fn(&exact_op::Request) -> exact_op::Outcome`;
+#                 a handler in another crate is named by that crate's path
+#   hosts         the hosts it runs on; empty means it takes no host, and a
+#                 verb with hosts needs one
+#   target        optional: name, required, help
+#   flags         its own flags (each a boolean switch): name, help
+#   side_effects  what it changes outside its output: writes-files, network,
+#                 spawns, device
+#   progress      none (one envelope at the end) | events
+#   cancellation  instant (nothing to undo) | per-file (interrupted, each file
+#                 it writes is wholly old or wholly new; nothing across files)
+#   refusals      the diagnostic ids its handler emits, beyond the parser's
+#   output        the JSON schema of the envelope's `result` when it passes
+
+hosts = ["web", "ios", "macos", "android", "linux", "windows", "watchos", "tvos"]
+
+# What the parser refuses, for every verb; a result that cannot be printed;
+# and an internal error.
+refusals = [
+    "cli.missing-verb",
+    "cli.unknown-verb",
+    "cli.host-unsupported",
+    "cli.unexpected-argument",
+    "cli.missing-argument",
+    "cli.unknown-flag",
+    "cli.argument-encoding",
+    "cli.output-failed",
+    "cli.internal",
+]
+
+# Counted by cli/tests/table.rs (P17): the rows, and the bytes of `exact help`
+# with every `exact help <verb>`.
+[budget]
+verbs = 5
+help_bytes = 4096
+
+[[flag]]
+name = "json"
+help = "Print the result envelope as JSON."
+
+[[flag]]
+name = "strict"
+help = "Count warnings: one makes the verdict `findings`."
+
+[[flag]]
+name = "help"
+help = "Print the verb's help; the same as `exact help <verb>`."
+
+[[operation]]
+verb = "help"
+summary = "Print help for exact or for one verb."
+description = """
+Without a target, lists every verb with its summary, the hosts and the global
+flags. With a verb, prints its usage, hosts, target, flags, effects and
+refusals. `exact <verb> --help` is the same."""
+handler = "crate::ops::help::run"
+hosts = []
+target = { name = "verb", required = false, help = "The verb to describe." }
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = []
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verb", "text"],
+  "properties": {
+    "verb": { "type": ["string", "null"], "description": "The verb described, or null for the list." },
+    "text": { "type": "string", "description": "The help page." }
+  }
+}
+'''
+
+[[operation]]
+verb = "version"
+summary = "Print exact's version."
+description = """
+Prints the version of exact and of the envelope it returns, and how many verbs
+and diagnostic ids it holds."""
+handler = "crate::ops::version::run"
+hosts = []
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = []
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["tool", "version", "envelope", "verbs", "diagnostics"],
+  "properties": {
+    "tool": { "const": "exact" },
+    "version": { "type": "string" },
+    "envelope": { "type": "integer", "description": "The version of the envelope's shape." },
+    "verbs": { "type": "integer" },
+    "diagnostics": { "type": "integer", "description": "The number of diagnostic ids." }
+  }
+}
+'''
+
+[[operation]]
+verb = "ops"
+summary = "Print the operation table and each operation's schemas."
+description = """
+Prints every row of the operation table, or one verb's: its hosts, target,
+flags, side effects, progress, cancellation and refusals, with the JSON schema
+of its input and of the envelope it returns. With --json, the schemas are data
+for a tool to read."""
+handler = "crate::ops::operations::run"
+hosts = []
+target = { name = "verb", required = false, help = "Print only this verb's row." }
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = []
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["hosts", "flags", "refusals", "budget", "operations"],
+  "properties": {
+    "hosts": { "type": "array", "items": { "type": "string" } },
+    "flags": { "type": "array", "items": { "$ref": "#/$defs/flag" } },
+    "refusals": { "type": "array", "items": { "type": "string" } },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verbs", "help_bytes"],
+      "properties": { "verbs": { "type": "integer" }, "help_bytes": { "type": "integer" } }
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["verb", "summary", "description", "hosts", "target", "flags", "side_effects",
+                     "progress", "cancellation", "refusals", "input_schema", "output_schema"],
+        "properties": {
+          "verb": { "type": "string" },
+          "summary": { "type": "string" },
+          "description": { "type": "string" },
+          "hosts": { "type": "array", "items": { "type": "string" } },
+          "target": {
+            "anyOf": [
+              { "type": "null" },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "required", "help"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "required": { "type": "boolean" },
+                  "help": { "type": "string" }
+                }
+              }
+            ]
+          },
+          "flags": { "type": "array", "items": { "$ref": "#/$defs/flag" } },
+          "side_effects": { "type": "array", "items": { "enum": ["writes-files", "network", "spawns", "device"] } },
+          "progress": { "enum": ["none", "events"] },
+          "cancellation": { "enum": ["instant", "per-file"] },
+          "refusals": { "type": "array", "items": { "type": "string" } },
+          "input_schema": { "type": "object" },
+          "output_schema": { "type": "object" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "flag": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "help"],
+      "properties": { "name": { "type": "string" }, "help": { "type": "string" } }
+    }
+  }
+}
+'''
+
+[[operation]]
+verb = "explain"
+summary = "Explain a diagnostic id, with a failing and a repaired example."
+description = """
+Without a target, lists every diagnostic id with its class and title. With an
+id, prints its rule, the failing input of its fixture, the record that input
+produces and, when the record has a machine-applicable fix, the repaired
+input."""
+handler = "crate::ops::explain::run"
+hosts = []
+target = { name = "id", required = false, help = "A diagnostic id, such as cli.unknown-verb." }
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["explain.unknown-id"]
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["entries"],
+  "properties": {
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "layer", "class", "severity", "title"],
+        "properties": {
+          "id": { "type": "string" },
+          "layer": { "type": "string" },
+          "class": { "enum": ["finding", "usage", "environment", "internal"] },
+          "severity": { "enum": ["error", "warning"] },
+          "title": { "type": "string" },
+          "rule": { "type": "string" },
+          "failing": { "$ref": "#/$defs/files" },
+          "record": { "$ref": "#/$defs/record" },
+          "repaired": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/files" }] }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "text"],
+        "properties": { "path": { "type": "string" }, "text": { "type": "string" } }
+      }
+    }
+  }
+}
+'''
+
+[[operation]]
+verb = "fix"
+summary = "Apply the machine-applicable fixes in a file of records."
+description = """
+Reads a result envelope (any `exact <verb> --json`) or a JSON array of
+diagnostic records, and applies every machine-applicable edit, consequences'
+included. Each file is decided on its own: replaced atomically with all its
+edits, or left as it was. Every edit is listed with its outcome and reason.
+Command fixes are not run; they are next commands, with their applicability."""
+handler = "crate::ops::fix::run"
+hosts = []
+target = { name = "records", required = true, help = "The file of records, or of an envelope, to apply." }
+flags = [{ name = "dry-run", help = "Rehearse every step but the rename; change no file." }]
+side_effects = ["writes-files"]
+progress = "none"
+cancellation = "per-file"
+refusals = ["fix.records-malformed", "fix.io-failed", "fix.stale-revision", "fix.edit-invalid", "fix.not-machine-applicable", "fix.unrepaired"]
+output = '''
+{
+  "type": "object",
+  "description": "`exact fix` lists every edit of every record, consequences included, as one item with one outcome: applied, would-apply, skipped or failed, with a reason that names a diagnostic id. An edit that is not machine-applicable is skipped. Each file is decided on its own, all its edits or none: one that is not a regular file (a directory, FIFO, socket, device, or nothing) is skipped without being opened, as is one with a second hard link (Unix only: on Windows the standard library does not give the count, and there is no check); one whose content is not the revision its edits name is skipped as stale; one whose edits do not fit or overlap is skipped. Otherwise the new content is written into a copy of the file, which keeps its mode (and on macOS its ACLs and extended attributes; the owner only when the process may set it), checked, and renamed over it: interrupted, the file is wholly old or wholly new. An I/O error fails the file and leaves it as it was. A dry run rehearses every step but the rename. The verdict is findings when any item is skipped or failed, or when an error record is left that no applied edit repairs.",
+  "additionalProperties": false,
+  "required": ["dry_run", "items", "files", "counts"],
+  "properties": {
+    "dry_run": { "type": "boolean" },
+    "items": {
+      "type": "array",
+      "description": "One per edit of every record, consequences included: records depth first, in file order.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["record", "fix", "file", "outcome", "reason"],
+        "properties": {
+          "record": { "type": "string", "description": "The id of the record whose fix it is." },
+          "fix": { "type": "string", "description": "The fix's title." },
+          "file": { "type": "string", "description": "The path as the edit writes it." },
+          "outcome": { "$ref": "#/$defs/fix_outcome" },
+          "reason": { "$ref": "#/$defs/fix_reason" }
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "description": "The items grouped by file and outcome, in order of first appearance: a file has two rows only when it holds edits that need a reader beside machine-applicable ones.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "outcome", "reason", "items"],
+        "properties": {
+          "path": { "type": "string", "description": "The first spelling of the file among its items." },
+          "outcome": { "$ref": "#/$defs/fix_outcome" },
+          "reason": { "$ref": "#/$defs/fix_reason" },
+          "items": { "type": "integer", "minimum": 1, "description": "How many items it groups." }
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "description": "How many items had each outcome.",
+      "additionalProperties": false,
+      "required": ["applied", "would_apply", "skipped", "failed"],
+      "properties": {
+        "applied": { "type": "integer", "minimum": 0 },
+        "would_apply": { "type": "integer", "minimum": 0 },
+        "skipped": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "integer", "minimum": 0 }
+      }
+    }
+  },
+  "$defs": {
+    "fix_outcome": { "enum": ["applied", "would-apply", "skipped", "failed"] },
+    "fix_reason": {
+      "description": "Why it was skipped or failed; null when applied or it would be.",
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "detail"],
+          "properties": { "id": { "type": "string" }, "detail": { "type": "string" } }
+        }
+      ]
+    }
+  }
+}
+'''

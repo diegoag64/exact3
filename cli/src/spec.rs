@@ -1,0 +1,121 @@
+//! The shape of a row of the operation table. The rows themselves are
+//! generated from `tables/operations.toml` into [`crate::table`].
+
+use exact_diag::Id;
+use exact_op::Handler;
+
+#[derive(Debug)]
+pub struct Budget {
+    pub verbs: usize,
+    pub help_bytes: usize,
+}
+
+#[derive(Debug)]
+pub struct FlagSpec {
+    pub name: &'static str,
+    pub help: &'static str,
+}
+
+#[derive(Debug)]
+pub struct TargetSpec {
+    pub name: &'static str,
+    pub required: bool,
+    pub help: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideEffect {
+    WritesFiles,
+    Network,
+    Spawns,
+    Device,
+}
+
+impl SideEffect {
+    pub fn word(self) -> &'static str {
+        match self {
+            SideEffect::WritesFiles => "writes-files",
+            SideEffect::Network => "network",
+            SideEffect::Spawns => "spawns",
+            SideEffect::Device => "device",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    /// One envelope, at the end.
+    None,
+    /// Progress events before the envelope.
+    Events,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cancellation {
+    /// Nothing to undo.
+    Instant,
+    /// Interrupted, each file it writes is wholly old or wholly new; there
+    /// is no promise across files.
+    PerFile,
+}
+
+impl Progress {
+    pub fn word(self) -> &'static str {
+        match self {
+            Progress::None => "none",
+            Progress::Events => "events",
+        }
+    }
+}
+
+impl Cancellation {
+    pub fn word(self) -> &'static str {
+        match self {
+            Cancellation::Instant => "instant",
+            Cancellation::PerFile => "per-file",
+        }
+    }
+}
+
+/// A row of the operation table.
+#[derive(Debug)]
+pub struct OpSpec {
+    pub verb: &'static str,
+    pub summary: &'static str,
+    pub description: &'static str,
+    pub handler: Handler,
+    /// Empty: the verb takes no host. Otherwise it needs one of these.
+    pub hosts: &'static [&'static str],
+    pub target: Option<TargetSpec>,
+    pub flags: &'static [FlagSpec],
+    pub side_effects: &'static [SideEffect],
+    pub progress: Progress,
+    pub cancellation: Cancellation,
+    /// The ids its handler emits, beyond the parser's.
+    pub refusals: &'static [Id],
+    /// The JSON schema of the envelope's `result` when it passes.
+    pub output: &'static str,
+}
+
+impl OpSpec {
+    pub fn writes(&self) -> bool {
+        !self.side_effects.is_empty()
+    }
+
+    /// `exact <verb> [<host>] [<target>] [--flag]...`
+    pub fn usage(&self) -> String {
+        let mut out = format!("exact {}", self.verb);
+        if !self.hosts.is_empty() {
+            out.push_str(" <host>");
+        }
+        match &self.target {
+            Some(t) if t.required => out.push_str(&format!(" <{}>", t.name)),
+            Some(t) => out.push_str(&format!(" [{}]", t.name)),
+            None => {}
+        }
+        for flag in self.flags {
+            out.push_str(&format!(" [--{}]", flag.name));
+        }
+        out
+    }
+}

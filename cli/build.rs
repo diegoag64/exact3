@@ -1,0 +1,236 @@
+//! Generates the CLI's table and dispatch from `tables/operations.toml`
+//! (LLP 1172.025 A4, P15), refusing a table that does not hold together.
+//! A refusal id or handler that does not exist fails the build where the
+//! generated code names it.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Table {
+    hosts: Vec<String>,
+    refusals: Vec<String>,
+    budget: Budget,
+    flag: Vec<Flag>,
+    operation: Vec<Row>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Budget {
+    verbs: usize,
+    help_bytes: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Flag {
+    name: String,
+    help: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Target {
+    name: String,
+    required: bool,
+    help: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Row {
+    verb: String,
+    summary: String,
+    description: String,
+    handler: String,
+    hosts: Vec<String>,
+    target: Option<Target>,
+    #[serde(default)]
+    flags: Vec<Flag>,
+    side_effects: Vec<String>,
+    progress: String,
+    cancellation: String,
+    refusals: Vec<String>,
+    output: String,
+}
+
+fn main() {
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let path = root.join("tables/operations.toml");
+    println!("cargo:rerun-if-changed={}", path.display());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let table: Table = toml::from_str(&text)
+        .unwrap_or_else(|e| fail(&format!("tables/operations.toml does not parse: {e}")));
+
+    let mut global = BTreeSet::new();
+    for flag in &table.flag {
+        check_word(&flag.name, "flag");
+        if !global.insert(flag.name.as_str()) {
+            fail(&format!("global flag `--{}` is declared twice", flag.name));
+        }
+    }
+    for want in ["json", "strict", "help"] {
+        if !global.contains(want) {
+            fail(&format!(
+                "the global flag `--{want}` is missing; the envelope and the parser need it"
+            ));
+        }
+    }
+    let hosts: BTreeSet<&str> = table.hosts.iter().map(String::as_str).collect();
+    let mut verbs = BTreeSet::new();
+    let mut ops = String::new();
+    for row in &table.operation {
+        check_row(row, &hosts, &global, &mut verbs);
+        let target = match &row.target {
+            None => "None".to_string(),
+            Some(t) => format!(
+                "Some(TargetSpec {{ name: {:?}, required: {}, help: {:?} }})",
+                t.name, t.required, t.help
+            ),
+        };
+        let _ = writeln!(
+            ops,
+            "    OpSpec {{\n        verb: {:?},\n        summary: {:?},\n        description: {:?},\n        \
+             handler: {},\n        hosts: &{:?},\n        target: {target},\n        flags: &[{}],\n        \
+             side_effects: &[{}],\n        progress: Progress::{},\n        cancellation: Cancellation::{},\n        \
+             refusals: &[{}],\n        output: {:?},\n    }},",
+            row.verb,
+            row.summary,
+            row.description.trim(),
+            row.handler,
+            row.hosts,
+            flags(&row.flags),
+            row.side_effects.iter().map(|s| format!("SideEffect::{}", variant(s))).collect::<Vec<_>>().join(", "),
+            variant(&row.progress),
+            variant(&row.cancellation),
+            ids(&row.refusals),
+            row.output.trim(),
+        );
+    }
+    if !verbs.contains("help") {
+        fail("the table needs a `help` row: `--help` runs it");
+    }
+    let generated = format!(
+        "pub const HOSTS: &[&str] = &{:?};\n\
+         pub static GLOBAL_FLAGS: &[FlagSpec] = &[{}];\n\
+         pub static GLOBAL_REFUSALS: &[exact_diag::Id] = &[{}];\n\
+         pub const BUDGET: Budget = Budget {{ verbs: {}, help_bytes: {} }};\n\
+         pub static OPERATIONS: &[OpSpec] = &[\n{ops}];\n",
+        table.hosts,
+        flags(&table.flag),
+        ids(&table.refusals),
+        table.budget.verbs,
+        table.budget.help_bytes,
+    );
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    std::fs::write(out.join("table.rs"), generated).unwrap();
+}
+
+fn check_row(
+    row: &Row,
+    hosts: &BTreeSet<&str>,
+    global: &BTreeSet<&str>,
+    verbs: &mut BTreeSet<String>,
+) {
+    let at = format!("operation `{}`", row.verb);
+    check_word(&row.verb, "verb");
+    if hosts.contains(row.verb.as_str()) {
+        fail(&format!("{at}: a verb may not be a host's name"));
+    }
+    if !verbs.insert(row.verb.clone()) {
+        fail(&format!("{at} is declared twice"));
+    }
+    if row.summary.trim().is_empty() || row.description.trim().is_empty() {
+        fail(&format!("{at}: summary and description are required"));
+    }
+    for host in &row.hosts {
+        if !hosts.contains(host.as_str()) {
+            fail(&format!(
+                "{at}: host `{host}` is not in the table's `hosts`"
+            ));
+        }
+    }
+    let mut own = BTreeSet::new();
+    for flag in &row.flags {
+        check_word(&flag.name, "flag");
+        if global.contains(flag.name.as_str()) || !own.insert(flag.name.as_str()) {
+            fail(&format!(
+                "{at}: flag `--{}` is declared twice or shadows a global flag",
+                flag.name
+            ));
+        }
+    }
+    for effect in &row.side_effects {
+        if !["writes-files", "network", "spawns", "device"].contains(&effect.as_str()) {
+            fail(&format!(
+                "{at}: side effect `{effect}` is not writes-files, network, spawns or device"
+            ));
+        }
+    }
+    if !["none", "events"].contains(&row.progress.as_str()) {
+        fail(&format!("{at}: progress must be none or events"));
+    }
+    if !["instant", "per-file"].contains(&row.cancellation.as_str()) {
+        fail(&format!("{at}: cancellation must be instant or per-file"));
+    }
+    match serde_json::from_str::<serde_json::Value>(&row.output) {
+        Ok(serde_json::Value::Object(_)) => {}
+        Ok(_) => fail(&format!("{at}: output must be a JSON schema object")),
+        Err(e) => fail(&format!("{at}: output is not JSON: {e}")),
+    }
+}
+
+fn check_word(word: &str, what: &str) {
+    let ok = word.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && word
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !ok {
+        fail(&format!(
+            "{what} `{word}` must be lowercase letters, digits and `-`, starting with a letter"
+        ));
+    }
+}
+
+fn flags(flags: &[Flag]) -> String {
+    flags
+        .iter()
+        .map(|f| format!("FlagSpec {{ name: {:?}, help: {:?} }}", f.name, f.help))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn ids(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|n| {
+            format!(
+                "exact_diag::ids::{}",
+                n.to_ascii_uppercase().replace(['.', '-'], "_")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn variant(word: &str) -> String {
+    word.split('-')
+        .map(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .map(|c| c.to_ascii_uppercase().to_string() + chars.as_str())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn fail(message: &str) -> ! {
+    eprintln!("error: {message}");
+    std::process::exit(1)
+}

@@ -1,0 +1,192 @@
+//! The operation table's own checks: its budgets (P17), its generated
+//! reference page (P15), and every verb's passing envelope against the
+//! schema generated from its row.
+
+mod support;
+
+use exact_cli::table::{BUDGET, OPERATIONS};
+use exact_op::{Envelope, Verdict};
+use support::{generated, validate, Scratch};
+
+type Files<'a> = &'a [(&'a str, &'a [u8])];
+
+fn run(line: &str, files: &[(&str, &[u8])]) -> (Envelope, Scratch) {
+    let scratch = Scratch::new(files);
+    let args: Vec<String> = line.split_whitespace().skip(1).map(String::from).collect();
+    (exact_cli::run(&args, &scratch.0), scratch)
+}
+
+#[test]
+fn verbs_and_help_bytes_are_within_their_budget() {
+    let verbs = OPERATIONS.len();
+    let bytes = exact_cli::help::total_bytes();
+    println!(
+        "verbs: {verbs} of {}; help bytes: {bytes} of {}",
+        BUDGET.verbs, BUDGET.help_bytes
+    );
+    assert!(
+        verbs <= BUDGET.verbs,
+        "{verbs} verbs exceed the budget of {} in cli/tables/operations.toml",
+        BUDGET.verbs
+    );
+    assert!(
+        bytes <= BUDGET.help_bytes,
+        "help is {bytes} bytes, over the budget of {} in cli/tables/operations.toml; shorten it, or raise \
+         the budget there with the reason",
+        BUDGET.help_bytes
+    );
+}
+
+#[test]
+fn the_reference_page_is_current() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("REFERENCE.md");
+    generated(
+        &path,
+        &exact_cli::reference::page(),
+        "cargo test -p exact-cli --test table",
+    );
+}
+
+const RECORDS_WITH_AN_EDIT: &str = r#"{
+  "findings": [{
+    "id": "example.rename", "class": "finding", "severity": "error", "message": "m",
+    "range": null, "lost": null, "expected": null, "actual": null, "related": [], "host_fact": null,
+    "fixes": [{ "title": "Make it green", "applicability": "machine-applicable", "action": { "kind": "edit",
+      "files": [{ "file": "notes.txt", "revision": "REV", "replacements": [{ "start": 9, "end": 13, "text": "green" }] }] } }],
+    "doc": "d", "consequences": []
+  }, {
+    "id": "example.step", "class": "finding", "severity": "warning", "message": "m",
+    "range": null, "lost": null, "expected": null, "actual": null, "related": [], "host_fact": null,
+    "fixes": [{ "title": "Look", "applicability": "none", "action": { "kind": "command", "argv": ["exact", "help"] } }],
+    "doc": "d", "consequences": []
+  }],
+  "receipt": { "argv": ["exact", "check"] }
+}"#;
+
+fn records(content: &str) -> String {
+    RECORDS_WITH_AN_EDIT.replace("REV", &exact_diag::revision(content.as_bytes()))
+}
+
+#[test]
+fn every_verb_passes_with_an_envelope_its_schema_accepts() {
+    let fix_records = records("colour = blue\n");
+    let fix_files: &[(&str, &[u8])] = &[
+        ("notes.txt", b"colour = blue\n"),
+        ("records.json", fix_records.as_bytes()),
+    ];
+    let cases: &[(&str, Files)] = &[
+        ("exact help", &[]),
+        ("exact help fix", &[]),
+        ("exact fix --help", &[]),
+        ("exact --help", &[]),
+        ("exact version", &[]),
+        ("exact ops", &[]),
+        ("exact ops explain", &[]),
+        ("exact explain", &[]),
+        ("exact explain fix.stale-revision", &[]),
+        ("exact fix records.json --dry-run", fix_files),
+        ("exact fix records.json", fix_files),
+    ];
+    let mut covered = std::collections::BTreeSet::new();
+    let mut failures = Vec::new();
+    for (line, files) in cases {
+        let (envelope, _scratch) = run(line, files);
+        let verb = envelope.verb.clone().unwrap();
+        covered.insert(verb.clone());
+        if envelope.verdict != Verdict::Pass || envelope.exit_code != 0 {
+            failures.push(format!(
+                "`{line}`: {:?}\n{:#?}",
+                envelope.verdict, envelope.findings
+            ));
+        }
+        let schema = exact_cli::schema::output(exact_cli::operation(&verb).unwrap());
+        let json = serde_json::to_value(&envelope).unwrap();
+        for e in validate(&schema, &json) {
+            failures.push(format!("`{line}`: {e}"));
+        }
+        let input = exact_cli::schema::input(exact_cli::operation(&verb).unwrap());
+        for e in validate(&input, &envelope.receipt.input) {
+            failures.push(format!("`{line}` input: {e}"));
+        }
+    }
+    for op in OPERATIONS {
+        if !covered.contains(op.verb) {
+            failures.push(format!("no case runs `{}`", op.verb));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+#[test]
+fn fix_writes_the_edit_and_lists_the_rest_as_next() {
+    let content = records("colour = blue\n");
+    let files: &[(&str, &[u8])] = &[
+        ("notes.txt", b"colour = blue\n"),
+        ("records.json", content.as_bytes()),
+    ];
+
+    let (dry, scratch) = run("exact fix records.json --dry-run", files);
+    assert_eq!(
+        std::fs::read_to_string(scratch.0.join("notes.txt")).unwrap(),
+        "colour = blue\n"
+    );
+    assert!(dry.artifacts.is_empty());
+    assert_eq!(dry.result["files"][0]["outcome"], "would-apply");
+    assert_eq!(dry.verdict, Verdict::Pass);
+
+    let (done, scratch) = run("exact fix records.json", files);
+    assert_eq!(
+        std::fs::read_to_string(scratch.0.join("notes.txt")).unwrap(),
+        "colour = green\n"
+    );
+    assert_eq!(
+        done.artifacts[0].revision,
+        exact_diag::revision(b"colour = green\n")
+    );
+    assert_eq!(done.result["items"][0]["record"], "example.rename");
+    assert_eq!(done.result["items"][0]["outcome"], "applied");
+    assert_eq!(done.result["items"].as_array().unwrap().len(), 1);
+    assert_eq!(done.next[0].argv, ["exact", "help"]);
+    assert_eq!(done.verdict, Verdict::Pass);
+    assert_eq!(
+        std::fs::read_dir(&scratch.0).unwrap().count(),
+        2,
+        "no temporary file is left"
+    );
+}
+
+#[test]
+fn a_stale_envelope_suggests_the_command_that_produced_it() {
+    let content = records("colour = red\n");
+    let files: &[(&str, &[u8])] = &[
+        ("notes.txt", b"colour = blue\n"),
+        ("records.json", content.as_bytes()),
+    ];
+    let (envelope, scratch) = run("exact fix records.json", files);
+    assert_eq!(
+        std::fs::read_to_string(scratch.0.join("notes.txt")).unwrap(),
+        "colour = blue\n"
+    );
+    assert_eq!(envelope.findings[0].id, "fix.stale-revision");
+    let rerun = envelope.next.iter().find(|n| n.argv == ["exact", "check"]);
+    assert_eq!(
+        rerun.map(|n| n.applicability),
+        Some(exact_diag::Applicability::PossiblyWrong)
+    );
+    assert_eq!(
+        (envelope.verdict, envelope.exit_code),
+        (Verdict::Findings, 1)
+    );
+}
+
+/// The schema of `fix`'s output, and so the reference page, states the
+/// result's model in the words `exact explain fix.io-failed` prints.
+#[test]
+fn fix_states_its_model_in_the_same_words_in_its_schema_and_its_rule() {
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let schema = exact_cli::schema::output(exact_cli::operation("fix").unwrap());
+    let said = schema["properties"]["result"]["anyOf"][1]["description"].as_str();
+    let said = said.expect("the result schema has a description");
+    let rule = exact_diag::catalog::find("fix.io-failed").unwrap().rule;
+    assert_eq!(words(said), words(rule));
+}

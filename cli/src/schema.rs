@@ -1,0 +1,89 @@
+//! Each operation's JSON schemas, composed from its row, the envelope's
+//! schema (`tables/envelope.schema.json`) and the record's (`exact-diag`).
+
+use serde_json::{json, Map, Value};
+
+use crate::spec::OpSpec;
+use crate::table::GLOBAL_FLAGS;
+
+const ENVELOPE: &str = include_str!("../tables/envelope.schema.json");
+const DRAFT: &str = "https://json-schema.org/draft/2020-12/schema";
+
+fn parse(text: &str, what: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("{what} is not JSON: {e}"))
+}
+
+/// The schema of the request: the host, target and flags as they appear in
+/// the receipt's `input`.
+pub fn input(op: &OpSpec) -> Value {
+    let host = if op.hosts.is_empty() {
+        json!({ "type": "null", "description": "It takes no host." })
+    } else {
+        json!({ "enum": op.hosts })
+    };
+    let target = match &op.target {
+        None => json!({ "type": "null", "description": "It takes no target." }),
+        Some(t) if t.required => json!({ "type": "string", "description": t.help }),
+        Some(t) => json!({ "type": ["string", "null"], "description": t.help }),
+    };
+    let mut flags = Map::new();
+    for f in GLOBAL_FLAGS.iter().chain(op.flags) {
+        flags.insert(
+            f.name.to_string(),
+            json!({ "type": "boolean", "description": f.help }),
+        );
+    }
+    let names: Vec<&str> = flags.keys().map(String::as_str).collect();
+    json!({
+        "$schema": DRAFT,
+        "title": format!("exact {}: input", op.verb),
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["host", "target", "flags"],
+        "properties": {
+            "host": host,
+            "target": target,
+            "flags": { "type": "object", "additionalProperties": false, "required": names, "properties": flags },
+        },
+    })
+}
+
+/// The schema of the envelope the operation returns: the envelope's, with
+/// the row's result, the record and the input under `$defs`.
+pub fn output(op: &OpSpec) -> Value {
+    let mut schema = parse(ENVELOPE, "tables/envelope.schema.json");
+    let mut result = parse(op.output, &format!("the output of `{}`", op.verb));
+    let mut defs = match parse(exact_diag::RECORD_SCHEMA, "the record schema")
+        .get_mut("$defs")
+        .map(Value::take)
+    {
+        Some(Value::Object(defs)) => defs,
+        _ => panic!("the record schema has no $defs"),
+    };
+    if let Some(Value::Object(own)) = result.as_object_mut().and_then(|r| r.remove("$defs")) {
+        for (name, def) in own {
+            assert!(
+                !defs.contains_key(&name),
+                "`{}` output's $defs.{name} shadows the record's",
+                op.verb
+            );
+            defs.insert(name, def);
+        }
+    }
+    let mut request = input(op);
+    request.as_object_mut().map(|r| r.remove("$schema"));
+    defs.insert("input".to_string(), request);
+    let props = schema["properties"]
+        .as_object_mut()
+        .expect("the envelope schema has properties");
+    props.insert("verb".into(), json!({ "const": op.verb }));
+    props.insert(
+        "result".into(),
+        json!({ "anyOf": [{ "type": "null" }, result] }),
+    );
+    props["receipt"]["properties"]["input"] =
+        json!({ "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/input" }] });
+    schema["title"] = json!(format!("exact {}: output", op.verb));
+    schema["$defs"] = Value::Object(defs);
+    schema
+}

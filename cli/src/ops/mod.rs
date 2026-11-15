@@ -1,0 +1,23 @@
+//! The handlers of the CLI's own rows. Each is named by its row's `handler`
+//! in `tables/operations.toml`; nothing else calls them.
+
+pub mod explain;
+pub mod fix;
+pub mod help;
+pub mod operations;
+pub mod version;
+
+use exact_op::Request;
+
+use crate::parse::CommandLine;
+
+/// The command line of a request, and the index of its target in it: the
+/// last word equal to it, since the target follows the verb and the host.
+pub(crate) fn target_at(request: &Request) -> (CommandLine, usize) {
+    let line = CommandLine::new(&request.argv[1..]);
+    let target = request.target.as_deref().unwrap_or_default();
+    let at = (2..line.argv.len())
+        .rfind(|&i| line.argv[i] == target)
+        .unwrap_or(line.argv.len() - 1);
+    (line, at)
+}
