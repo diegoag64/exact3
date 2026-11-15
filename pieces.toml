@@ -58,7 +58,7 @@ path = "scene"
 check = "cargo test -p exact-scene"
 seeded = "cargo test -p exact-scene --test changes seeded_"
 interface = "scene/src/lib.rs"
-ceiling = 1100
+ceiling = 1350
 
 [[piece]]
 path = "apple"
@@ -339,3 +339,10 @@ check = "cargo test -p exact-loader --no-fail-fast"
 seeded = "cargo test -p exact-loader seeded_"
 interface = "loader/src/lib.rs"
 ceiling = 800
+
+[[piece]]
+path = "painted"
+check = "cargo test -p exact-painted"
+seeded = "cargo test -p exact-painted seeded_"
+interface = "painted/src/lib.rs"
+ceiling = 600

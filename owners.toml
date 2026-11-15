@@ -235,6 +235,10 @@ path = "scene"
 owner = "scene"
 
 [[owner]]
+path = "painted"
+owner = "painted"
+
+[[owner]]
 path = "apple"
 owner = "apple"
 

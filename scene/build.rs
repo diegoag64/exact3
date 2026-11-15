@@ -72,6 +72,7 @@ fn record(rust: &mut String, c: &mut String, name: &str, fields: &[Value]) {
     );
     let c_type = |ty: &str| match ty {
         "u64" => "uint64_t",
+        "i64" => "int64_t",
         "f32" => "float",
         _ => "uint32_t",
     };
@@ -86,6 +87,9 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
     let flag = |f: &Value| format!("flag::{} | ", s(f).to_uppercase());
     let bits = |k: &Value| list(&k["flags"]).iter().map(flag).collect::<String>();
     let flags = lines(kinds, |k| format!("Self::{} => {}0,", s(k), bits(k)));
+    let drawn = lines(kinds, |k| {
+        format!("Self::{} => {},", s(k), k["drawn_by_role"].as_bool().unwrap_or(false))
+    });
     let hosts = list(&table["hosts"]);
     let pairs = kinds.iter().flat_map(|k| hosts.iter().map(move |h| (s(k), s(h), &k["tier"])));
     let tier =
@@ -102,6 +106,8 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
         rust,
         "impl Kind {{\n/// The role a node of this kind has unless its author names one.\n\
          pub fn role(self) -> Role {{ match self {{\n{role}}} }}\n#[allow(clippy::identity_op)]\npub fn flags(self) -> u32 {{ match self {{\n{flags}}} }}\n\
+         /// Whether a host supplies this control's appearance by its kind's role.\n\
+         pub fn drawn_by_role(self) -> bool {{ match self {{\n{drawn}}} }}\n\
          /// The object a host makes for a node of this kind with these flags: the kind's column for\n\
          /// the host, raised to what the host's responder needs for a focusable node.\n\
          pub fn tier(self, host: Host, flags: u32) -> Tier {{\nlet t = match (self, host) {{\n{tier}}};\n\

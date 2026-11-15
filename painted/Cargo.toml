@@ -1,0 +1,18 @@
+[package]
+name = "exact-painted"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-scene = { path = "../scene" }
+
+[dev-dependencies]
+contract = { path = "../contract/cli" }
+exact-engine-api = { path = "../engine/api" }
+exact-engine-interim = { path = "../engine/interim" }
+exact-engine-slice = { path = "../engine/slice" }
+exact-kernel = { path = "../kernel" }
+exact-plan = { path = "../plan" }
+exact-runner = { path = "../runner" }

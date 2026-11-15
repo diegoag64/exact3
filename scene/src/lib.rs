@@ -7,6 +7,7 @@ include!(concat!(env!("OUT_DIR"), "/scene.rs"));
 pub const C_HEADER: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene.h"));
 pub const SWIFT: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene.swift"));
 
+mod paint;
 mod producer;
 mod read;
 mod sides;

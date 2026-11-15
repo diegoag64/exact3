@@ -45,6 +45,7 @@ members = [
     "motion",
     "num",
     "plan",
+    "painted",
     "route",
     "runner",
     "scene",

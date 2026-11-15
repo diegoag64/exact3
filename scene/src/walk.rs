@@ -24,11 +24,15 @@ pub(crate) trait Sink {
     fn row<R: Side>(&mut self, row: R, text: String) -> Refusal;
 }
 
-fn takes<S: Sink, R: Side>() -> bool {
+pub(crate) fn takes<S: Sink, R: Side>() -> bool {
     S::TABLES & 1 << R::TABLE as u32 != 0
 }
 
-fn row<S: Sink, R: Side>(sink: &mut S, row: R, text: impl FnOnce() -> String) -> Refusal {
+pub(crate) fn row<S: Sink, R: Side>(
+    sink: &mut S,
+    row: R,
+    text: impl FnOnce() -> String,
+) -> Refusal {
     if !takes::<S, R>() {
         let (key, table) = (row.key(), R::TABLE);
         return Err(format!("{key} has a {table:?} row, which these tables leave out; publish it through a producer"));
@@ -48,6 +52,7 @@ fn authored_size(kernel: &Kernel, node: u32) -> bool {
 
 /// One node's record, and its rows in the side tables it has.
 fn record<S: Sink>(kernel: &Kernel, n: &NodeRef<'_>, facts: &Facts, sink: &mut S) -> Refused<Item> {
+    crate::paint::record(kernel, n, sink)?;
     let (control, node, props) = (n.props.str(PropId::Type), n.id, &n.props);
     let kind = kind_of(n.node_type, control).ok_or_else(|| {
         let what = format!("{:?} {}", n.node_type, control.unwrap_or_default());
@@ -113,6 +118,7 @@ pub fn walk(kernel: &Kernel, facts: &Facts) -> Refused<Tables> {
 /// realises its content: one carrying the visit's navigation key below an outlet (a node
 /// naming a Back).
 pub(crate) fn walk_into<S: Sink>(kernel: &Kernel, facts: &Facts, sink: &mut S) -> Refusal {
+    crate::paint::order(kernel, sink)?;
     let roots = kernel.roots();
     let entries = takes::<S, Entry>();
     if !entries && !facts.visits.is_empty() {

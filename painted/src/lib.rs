@@ -1,0 +1,193 @@
+//! A hostless projection of the scene (LLP 1172.023.000).
+#![forbid(unsafe_code)]
+use exact_scene::{Font, Kind, Paint, Role, Snapshot, Text, TextColour};
+use std::fmt::Write;
+
+pub type Frame = (f32, f32, f32, f32);
+
+/// The scene's accessibility shape; unnamed structural nodes remain in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Accessible {
+    pub node: u32,
+    pub role: Role,
+    pub name: String,
+    pub platform_name: bool,
+    pub frame: Frame,
+    pub takes_input: bool,
+    pub reachable: bool,
+    pub children: Vec<Accessible>,
+}
+
+/// Clip facts are absent in this scene version. This is not an unclipped rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clip {
+    Unspecified,
+}
+
+/// A control whose appearance the painter supplies, with the scene's control state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoleDrawing {
+    pub role: Role,
+    pub flags: u32,
+}
+
+/// One node in paint order, including structural nodes with no drawing facts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawing {
+    pub node: u32,
+    pub rectangle: Frame,
+    pub paint: Option<Paint>,
+    pub text: Option<String>,
+    /// None leaves the font metric or colour to the platform, as the scene specifies.
+    pub font: Option<Font>,
+    pub colour: Option<TextColour>,
+    pub drawn_by_role: Option<RoleDrawing>,
+    pub clip: Clip,
+}
+
+/// The two projections name the one revision they read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Read {
+    pub revision: u64,
+    pub accessibility: Vec<Accessible>,
+    pub display: Vec<Drawing>,
+    /// Covered nodes omitted from `display`; only a transition may show them.
+    pub covered: Vec<u32>,
+}
+
+fn accessible(s: &Snapshot, node: u32) -> Result<Accessible, String> {
+    let missing =
+        || format!("node {node} lacks its role, name or frame; publish the missing scene fact");
+    let role = s.role(node).ok_or_else(missing)?;
+    let name = s.content_name(node).ok_or_else(missing)?;
+    let platform_name = role == Role::Button && name.is_empty();
+    let item = s.item(node).ok_or_else(missing)?;
+    let children = item
+        .children
+        .iter()
+        .map(|&c| accessible(s, c))
+        .collect::<Result<_, _>>()?;
+    Ok(Accessible {
+        node,
+        role,
+        name,
+        platform_name,
+        frame: s.window_frame(node).ok_or_else(missing)?,
+        takes_input: s.takes_input(node),
+        reachable: !s.inert(node),
+        children,
+    })
+}
+
+/// Accessibility remains readable when drawing needs a fact not yet published.
+pub fn read_accessibility(s: &Snapshot) -> Result<Vec<Accessible>, String> {
+    if s.header.revision == 0 {
+        return Err("no scene revision applied; apply a whole snapshot before reading it".into());
+    }
+    let ids = s.all_reading_order();
+    let roots = ids.iter().filter(|&&n| s.parent(n).is_none());
+    roots.map(|&n| accessible(s, n)).collect()
+}
+
+/// Read the applied records only. Clip and live spatial properties await their records.
+pub fn read(s: &Snapshot) -> Result<Read, String> {
+    let accessibility = read_accessibility(s)?;
+    let mut display = Vec::new();
+    let mut covered = Vec::new();
+    for node in s.paint_order() {
+        if s.inert(node) {
+            covered.push(node);
+            continue;
+        }
+        let rectangle = s
+            .window_frame(node)
+            .ok_or("missing frame; publish the node")?;
+        let text = s.row::<Text>(node).map(|(_, t)| t.clone());
+        if text.as_ref().is_some_and(|t| !t.is_empty()) && (rectangle.2 <= 0. || rectangle.3 <= 0.)
+        {
+            return Err(format!(
+                "text node {node} has an empty frame; publish text placement before drawing it"
+            ));
+        }
+        let record = s.item(node).ok_or("missing node; publish the node")?.node;
+        let kind = Kind::of(record.kind).ok_or("missing kind; publish its scene kind")?;
+        display.push(Drawing {
+            node,
+            rectangle,
+            paint: s.row::<Paint>(node).map(|(r, _)| *r),
+            text,
+            font: s.row::<Font>(node).map(|(r, _)| *r),
+            colour: s.row::<TextColour>(node).map(|(r, _)| *r),
+            drawn_by_role: kind.drawn_by_role().then_some(RoleDrawing {
+                role: kind.role(),
+                flags: record.flags,
+            }),
+            clip: Clip::Unspecified,
+        });
+    }
+    Ok(Read {
+        revision: s.header.revision,
+        accessibility,
+        display,
+        covered,
+    })
+}
+
+impl Read {
+    /// Stable text of roles, names, window bounds, gates and the child relation.
+    pub fn accessibility_text(&self) -> String {
+        fn write(out: &mut String, nodes: &[Accessible], depth: usize) {
+            for n in nodes {
+                writeln!(
+                    out,
+                    "{}{} {:?} {:?} {:?} input={} reachable={}",
+                    "  ".repeat(depth),
+                    n.node,
+                    n.role,
+                    n.name,
+                    n.frame,
+                    n.takes_input,
+                    n.reachable
+                )
+                .unwrap();
+                if n.platform_name {
+                    writeln!(out, "{}  name=platform", "  ".repeat(depth)).unwrap();
+                }
+                write(out, &n.children, depth + 1);
+            }
+        }
+        let mut out = String::new();
+        write(&mut out, &self.accessibility, 0);
+        out
+    }
+
+    /// Stable text, one node per line in paint order.
+    pub fn display_text(&self) -> String {
+        let mut out: String = self
+            .display
+            .iter()
+            .map(|d| {
+                format!(
+                    "{} {:?} paint={:?} text={:?} font={:?} colour={:?} role={:?} clip={:?}\n",
+                    d.node, d.rectangle, d.paint, d.text, d.font, d.colour, d.drawn_by_role, d.clip
+                )
+            })
+            .collect();
+        if !self.covered.is_empty() {
+            writeln!(out, "covered={:?}", self.covered).unwrap();
+        }
+        out
+    }
+
+    /// A rasterizer must not mistake an unspecified clip for no clip.
+    pub fn require_clips(&self) -> Result<(), String> {
+        if self.display.iter().any(|d| d.clip == Clip::Unspecified) {
+            Err(
+                "clip facts are unspecified; publish clip and spatial records before rasterizing"
+                    .into(),
+            )
+        } else {
+            Ok(())
+        }
+    }
+}

@@ -813,6 +813,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-painted"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-engine-slice",
+ "exact-kernel",
+ "exact-plan",
+ "exact-runner",
+ "exact-scene",
+]
+
+[[package]]
 name = "exact-plan"
 version = "0.1.0"
 dependencies = [

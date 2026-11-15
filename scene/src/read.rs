@@ -43,16 +43,32 @@ impl Snapshot {
     /// The object `host` makes for the node.
     pub fn tier(&self, node: u32, host: Host) -> Option<Tier> {
         let n = self.items.get(&node)?.node;
-        Some(Kind::of(n.kind)?.tier(host, n.flags))
+        let tier = Kind::of(n.kind)?.tier(host, n.flags);
+        Some(
+            if host == Host::Painted && tier == Tier::Nothing && self.row::<Paint>(node).is_some() {
+                Tier::Layer
+            } else {
+                tier
+            },
+        )
     }
 
     /// The accessible name: the authored label, else, for a role named by its content, its
     /// text or the texts below it in reading order, joined by spaces.
     pub fn name(&self, node: u32) -> Option<String> {
+        self.name_in(node, true)
+    }
+
+    /// The content name for inspection, including covered entry roots and descendants.
+    pub fn content_name(&self, node: u32) -> Option<String> {
+        self.name_in(node, false)
+    }
+
+    fn name_in(&self, node: u32, live: bool) -> Option<String> {
         if let Some((_, label)) = self.row::<Label>(node) {
             return Some(label.clone());
         }
-        let content = self.role(node)?.from_content().then(|| self.preorder(node, true));
+        let content = self.role(node)?.from_content().then(|| self.preorder(node, live));
         let texts = content.into_iter().flatten().filter_map(|n| self.row::<Text>(n));
         Some(texts.map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" "))
     }
@@ -86,6 +102,44 @@ impl Snapshot {
         self.roots.iter().flat_map(|&r| self.preorder(r, true)).collect()
     }
 
+    /// All nodes in structural reading order, including covered entries for inspection.
+    pub fn all_reading_order(&self) -> Vec<u32> {
+        self.roots.iter().flat_map(|&r| self.preorder(r, false)).collect()
+    }
+
+    /// A frame in window coordinates before live scrolling or transforms.
+    pub fn window_frame(&self, node: u32) -> Option<(f32, f32, f32, f32)> {
+        let n = self.item(node)?.node;
+        let (mut x, mut y, mut at) = (n.x, n.y, node);
+        while let Some(p) = self.parent(at) {
+            let n = self.item(p)?.node;
+            (x, y, at) = (x + n.x, y + n.y, p);
+        }
+        Some((x, y, n.width, n.height))
+    }
+
+    /// Input eligibility, including the covered-entry gate.
+    pub fn takes_input(&self, node: u32) -> bool {
+        self.item(node).is_some_and(|i| takes(i.node.flags) && !self.inert(node))
+    }
+
+    /// Preorder with each sibling list stably sorted by the producer's stacking rank.
+    pub fn paint_order(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut stack: Vec<_> = self.roots.iter().rev().copied().collect();
+        while let Some(n) = stack.pop() {
+            out.push(n);
+            stack.extend(self.ordered_children(n).into_iter().rev());
+        }
+        out
+    }
+
+    fn ordered_children(&self, node: u32) -> Vec<u32> {
+        let mut children = self.items[&node].children.clone();
+        children.sort_by_key(|&c| self.row::<PaintOrder>(c).map_or(0, |(r, _)| r.rank));
+        children
+    }
+
     /// The topmost node that takes input whose hit region (its frame and slop) holds the
     /// point, given each scroller's live offset, which the platform owns while it scrolls.
     pub fn hit(&self, x: f32, y: f32, offset: Offset) -> Option<u32> {
@@ -101,11 +155,11 @@ impl Snapshot {
         let scrolls = n.flags & flag::SCROLLS != 0;
         if !scrolls || within(ox, oy, n.width, n.height) {
             let (sx, sy) = if scrolls { offset(id) } else { (0., 0.) };
-            let mut hits = item
-                .children
-                .iter()
+            let mut hits = self
+                .ordered_children(id)
+                .into_iter()
                 .rev()
-                .filter_map(|&c| self.hit_in(c, (ox - sx, oy - sy), at, offset));
+                .filter_map(|c| self.hit_in(c, (ox - sx, oy - sy), at, offset));
             if let Some(hit) = hits.next() {
                 return Some(hit);
             }

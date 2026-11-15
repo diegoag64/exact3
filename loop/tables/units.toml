@@ -115,3 +115,10 @@ check = "bun trials/web-copy-cut/run.mjs"
 gate = false
 paths = ["trials/web-copy-cut", "web", "apps/hello", "apps/web-fixture/counter", "apps/web-fixture/products", "host/web-js", "host/web"]
 reason = "Step 2a rebuilds the cut copy and compares the same browser cases over twenty cold loads per document."
+
+[[unit]]
+check = "cargo test -p exact-painted"
+gate = true
+package = "exact-painted"
+paths = ["painted", "scene", "engine", "apps/hello", "apps/notes", "apps/forma-starter", "contract/corpus/z-index.contract", "contract/corpus/sticky.contract", "llp/1172.023.000-the-scene.spec.md"]
+reason = "The reader compares the scene with the kernel and extends the scene's slice-driven fresh-walk property."

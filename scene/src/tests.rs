@@ -1,5 +1,47 @@
 use super::*;
 
+fn refuses_policy(node: &str) {
+    use exact_kernel::Kernel;
+    use exact_runner::{DataError, DataSource, Runner};
+    struct NoData;
+    impl DataSource for NoData {
+        fn query(
+            &mut self,
+            name: &str,
+            _: &[exact_plan::Value],
+        ) -> Result<exact_plan::Value, DataError> {
+            Err(DataError::UnknownSource(name.into()))
+        }
+    }
+    let plan =
+        contract::compile(&format!("component Policy\n  view\n    box\n      {node}\n")).unwrap();
+    let r = Runner::boot(plan, NoData, Kernel::with_monospace(), Default::default(), "/").unwrap();
+    let k = r.kernel();
+    let child = k.node(k.roots()[0]).unwrap().children()[0];
+    assert!(k.paint_order().iter().any(|(id, p)| *id == child && p.policy));
+    let mut sink = Pack::<{ !(1 << Table::PaintOrder as u32) }>(Revision::default());
+    let refusal = crate::paint::record(k, &k.node(child).unwrap(), &mut sink).unwrap_err();
+    assert!(refusal.contains("PaintOrder") && refusal.contains("producer"), "{refusal}");
+    assert!(Revision::after(k, 1, 0).unwrap_err().contains("PaintOrder"));
+}
+
+#[test]
+fn a_sink_without_stacking_refuses_canvas_policy() {
+    refuses_policy("canvas width=20 height=20");
+}
+#[test]
+fn a_sink_without_stacking_refuses_modal_policy() {
+    refuses_policy("box navigationKey=\"1\" navigationPresentation=\"modal\"");
+}
+#[test]
+fn a_sink_without_stacking_refuses_symbol_policy() {
+    refuses_policy("image \"symbol:star\" width=20 height=20");
+}
+#[test]
+fn a_sink_without_stacking_refuses_glass_policy() {
+    refuses_policy("button buttonStyle=\"glass\"\n        text \"Save\"");
+}
+
 #[test]
 fn schema_owns_tiering_roles_and_debug_fields() {
     assert_eq!(Kind::Box.tier(Host::Uikit, 0), Tier::Nothing);
@@ -8,6 +50,8 @@ fn schema_owns_tiering_roles_and_debug_fields() {
     assert_eq!(Kind::Text.tier(Host::Painted, 0), Tier::Layer);
     assert_eq!(Kind::Pressable.tier(Host::Painted, Kind::Pressable.flags()), Tier::Nothing);
     assert_eq!(Kind::Pressable.role(), Role::Button);
+    assert!(Kind::Button.drawn_by_role() && Kind::Field.drawn_by_role());
+    assert!(!Kind::Pressable.drawn_by_role() && !Kind::Text.drawn_by_role());
     assert!(Role::Button.from_content() && !Role::Textbox.from_content());
     assert_ne!(Kind::Field.flags() & flag::EDITABLE, 0);
     assert_eq!(Role::named("textbox"), Some(Role::Textbox));
