@@ -408,3 +408,6 @@ impl ReorderStep {
         }
     }
 }
+
+#[cfg(test)]
+include!("../../../tests/txn_refusal/collection_reorder_group.rs");

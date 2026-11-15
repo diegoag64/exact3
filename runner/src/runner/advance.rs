@@ -1075,6 +1075,11 @@ pub fn next_continuation(
         .min_by(|(ia, a), (ib, b)| a.partial_cmp(b).unwrap().then(ia.cmp(ib)))
 }
 
+/// A continuation wins an equal-time tie with a waiting head.
+pub fn head_precedes(head: f64, continuation: Option<f64>) -> bool {
+    continuation.is_none_or(|at| head < at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::beat_after;
@@ -1099,9 +1104,4 @@ mod tests {
             "and never the beat itself"
         );
     }
-}
-
-/// A continuation wins an equal-time tie with a waiting head.
-pub fn head_precedes(head: f64, continuation: Option<f64>) -> bool {
-    continuation.is_none_or(|at| head < at)
 }

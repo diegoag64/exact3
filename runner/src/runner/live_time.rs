@@ -360,6 +360,9 @@ fn put(id: ViewId, prop: P, old: &mut Option<String>, value: Option<String>, ops
 }
 
 #[cfg(test)]
+include!("../../tests/txn_refusal/live_time.rs");
+
+#[cfg(test)]
 mod tests {
     use super::*;
     struct NoData;

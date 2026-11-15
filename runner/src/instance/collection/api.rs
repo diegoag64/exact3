@@ -526,3 +526,6 @@ impl super::Collection {
         }
     }
 }
+
+#[cfg(test)]
+include!("../../../tests/txn_refusal/collection_api.rs");

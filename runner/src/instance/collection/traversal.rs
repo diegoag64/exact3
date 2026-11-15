@@ -724,6 +724,8 @@ pub(in crate::instance) fn invalidate_typography(
             Child::Node(node) => {
                 if let Some(collection) = crate::instance::rare::list_mut(&mut node.rare) {
                     collection.invalidate_measurements(u, frames)?;
+                    #[cfg(test)]
+                    u.refusal_point("typography")?;
                     for row in &mut collection.mounted {
                         let mut inner = frames.to_vec();
                         inner.push(row.row.frame.clone());
@@ -861,3 +863,6 @@ fn first_root_bounded<'a>(
 pub(in crate::instance) fn collections_json(tree: &Tree) -> String {
     super::snapshots_json(&tree.collections())
 }
+
+#[cfg(test)]
+include!("../../../tests/txn_refusal/collection_traversal.rs");

@@ -540,6 +540,8 @@ pub struct Runner<D: DataSource> {
     full: bool,
     /// Row slots actions wrote, for the next update.
     row_writes: crate::instance::RowWrites,
+    #[cfg(test)]
+    refusal_fault: Option<std::rc::Rc<std::cell::RefCell<crate::instance::RefusalFault>>>,
     /// Journal lines an update produced, written once its batch applies.
     notes: Vec<String>,
     /// This commit's work outside the tree: rows the event's lookup
@@ -966,6 +968,8 @@ impl<D: DataSource> Runner<D> {
             poisoned: false,
             full: false,
             row_writes: Default::default(),
+            #[cfg(test)]
+            refusal_fault: None,
             notes: Vec::new(),
             lookup_rows: Default::default(),
             derives_evaluated: 0,
@@ -1473,3 +1477,7 @@ impl<D: DataSource> Runner<D> {
 mod held_tests;
 #[cfg(test)]
 mod stream_tests;
+
+#[cfg(test)]
+#[path = "../tests/txn_refusal/check.rs"]
+mod txn_refusal;

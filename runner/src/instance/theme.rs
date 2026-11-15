@@ -517,3 +517,6 @@ impl super::NodeInst {
         }
     }
 }
+
+#[cfg(test)]
+include!("../../tests/txn_refusal/theme.rs");

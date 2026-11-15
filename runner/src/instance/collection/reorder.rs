@@ -493,3 +493,6 @@ impl Collection {
         Some(anchors.swap_remove(at.unwrap_or(anchors.len() - 1)))
     }
 }
+
+#[cfg(test)]
+include!("../../../tests/txn_refusal/collection_reorder.rs");

@@ -1,0 +1,15 @@
+# Restore prior queued intents and binding state; discard new refused effects.
+absorbed/false	absorbed_retry
+absorbed/false	queued_request_retained
+absorbed/false	repair_binding
+absorbed/false	retained_tree
+absorbed/false	root_slots
+absorbed/false	runner_not_poisoned
+absorbed/false	side_channels
+absorbed/true	absorbed_retry
+absorbed/true	queued_request_retained
+absorbed/true	repair_binding
+absorbed/true	retained_tree
+absorbed/true	root_slots
+absorbed/true	runner_not_poisoned
+absorbed/true	side_channels

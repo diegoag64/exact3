@@ -44,3 +44,6 @@ impl NodeInst {
         }
     }
 }
+
+#[cfg(test)]
+include!("../../tests/txn_refusal/rare.rs");

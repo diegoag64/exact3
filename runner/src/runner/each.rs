@@ -340,6 +340,15 @@ pub fn resource_elements(
     Ok(out)
 }
 
+/// Membership is unknown until the current family list settles.
+pub fn listed_member(gone: bool, order: Option<&[usize]>, member: usize) -> Option<bool> {
+    if gone {
+        Some(false)
+    } else {
+        order.map(|order| order.contains(&member))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,14 +403,5 @@ mod tests {
             most <= declared + 75,
             "{most} rows for 50 elements live and 25 joining"
         );
-    }
-}
-
-/// Membership is unknown until the current family list settles.
-pub fn listed_member(gone: bool, order: Option<&[usize]>, member: usize) -> Option<bool> {
-    if gone {
-        Some(false)
-    } else {
-        order.map(|order| order.contains(&member))
     }
 }

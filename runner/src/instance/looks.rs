@@ -123,3 +123,6 @@ impl NodeInst {
         Ok(())
     }
 }
+
+#[cfg(test)]
+include!("../../tests/txn_refusal/looks.rs");

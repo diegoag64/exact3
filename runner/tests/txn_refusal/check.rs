@@ -1,0 +1,270 @@
+//! Refusal acceptance: the declared defects must fail, and every control must hold.
+use super::*;
+use crate::{CollectionFeedback, RowMeasurement};
+use std::collections::BTreeSet;
+struct NoData;
+impl DataSource for NoData {
+    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
+        Err(DataError::UnknownSource(source.into()))
+    }
+}
+fn boot(plan: &Plan, full: bool) -> Runner<NoData> {
+    let mut r = Runner::boot(
+        plan.clone(),
+        NoData,
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    r.set_full_evaluation(full);
+    r
+}
+#[derive(Clone, Debug, PartialEq)]
+struct Before {
+    tree: Vec<u8>,
+    ids: String,
+    kernel: Vec<u8>,
+    slots: String,
+    live: String,
+    protocol: String,
+    sides: String,
+    aliases: Vec<usize>,
+    live_times: String,
+    binding_log: Vec<String>,
+}
+fn before(r: &Runner<NoData>) -> Before {
+    let arena = r.kernel.arena();
+    let protocol = format!(
+        "{:?}/{:?}",
+        r.collections(),
+        r.kernel.receipts().collect::<Vec<_>>()
+    );
+    Before {
+        tree: r.tree.as_ref().unwrap().refusal_bytes(),
+        ids: r.ids.refusal_all(),
+        kernel: r.kernel.export(None).unwrap(),
+        slots: format!("{:?}", r.slots),
+        live: format!(
+            "{:?}",
+            arena
+                .iter_live()
+                .map(|s| (arena.key(s), arena.local_id(s)))
+                .collect::<Vec<_>>()
+        ),
+        protocol,
+        sides: format!(
+            "{:?}",
+            (
+                &r.notes,
+                &r.commands,
+                &r.surfaces,
+                &r.into_view,
+                &r.into_view_refused,
+                &r.renewed,
+                &r.shown,
+                r.batch,
+                &r.reorder_ops,
+                &r.deferred_edges,
+                &r.held_edges
+            )
+        ),
+        aliases: r.tree.as_ref().unwrap().refusal_aliases(),
+        live_times: r.live_times.refusal_bytes(),
+        binding_log: r
+            .journal()
+            .filter(|s| s.contains("; unset"))
+            .map(str::to_owned)
+            .collect(),
+    }
+}
+fn equivalent(a: &Runner<NoData>, b: &Runner<NoData>) -> bool {
+    fn same(name: &str, a: String, b: String) -> bool {
+        if a == b {
+            return true;
+        }
+        let at = a
+            .bytes()
+            .zip(b.bytes())
+            .position(|(a, b)| a != b)
+            .unwrap_or(a.len().min(b.len()));
+        eprintln!(
+            "full comparison {name} differs at {at}: {:?} / {:?}",
+            a.chars()
+                .skip(at.saturating_sub(40))
+                .take(180)
+                .collect::<String>(),
+            b.chars()
+                .skip(at.saturating_sub(40))
+                .take(180)
+                .collect::<String>()
+        );
+        false
+    }
+    let kernel = a.kernel.export(None).unwrap() == b.kernel.export(None).unwrap();
+    if !kernel {
+        eprintln!("full comparison kernel differs");
+    }
+    kernel
+        & same(
+            "tree",
+            a.tree.as_ref().unwrap().refusal_semantics(),
+            b.tree.as_ref().unwrap().refusal_semantics(),
+        )
+        & (a.tree.as_ref().unwrap().refusal_aliases() == b.tree.as_ref().unwrap().refusal_aliases())
+        & same("ids", a.ids.refusal_semantics(), b.ids.refusal_semantics())
+        & same("slots", format!("{:?}", a.slots), format!("{:?}", b.slots))
+        & same(
+            "collections",
+            format!("{:?}", a.collections()),
+            format!("{:?}", b.collections()),
+        )
+}
+
+fn measured_rows(r: &mut Runner<NoData>) {
+    feedback(r, 0.0, None);
+}
+fn feedback(r: &mut Runner<NoData>, offset: f64, pin: Option<ViewId>) {
+    for c in r.collections() {
+        let result = r
+            .collection_feedback(CollectionFeedback {
+                view: c.view,
+                revision: c.revision,
+                scroll_sequence: c.scroll_sequence + 1,
+                offset,
+                port_main: 60.0,
+                port_cross: 320.0,
+                cross: 320.0,
+                padding: [0.0; 2],
+                measurements: c
+                    .rows
+                    .iter()
+                    .map(|row| RowMeasurement {
+                        view: row.view,
+                        epoch: row.epoch,
+                        size: 20.0,
+                    })
+                    .collect(),
+                focus_view: pin,
+                interaction_view: None,
+            })
+            .unwrap();
+        assert!(result.error.is_none(), "feedback: {:?}", result.error);
+    }
+}
+fn check_awaited(failures: &BTreeSet<String>, awaited: &BTreeSet<String>) -> Result<(), String> {
+    if failures == awaited {
+        return Ok(());
+    }
+    Err(format!(
+        "unlisted failures:\n{}\nlisted but passing:\n{}",
+        failures
+            .difference(awaited)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"),
+        awaited
+            .difference(failures)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    ))
+}
+fn qualify(failures: BTreeSet<String>, data: &str) {
+    if std::env::var_os("EXACT_TXN_DUMP").is_some() {
+        for f in &failures {
+            eprintln!("AWAITED\t{f}");
+        }
+    }
+    let awaited = data
+        .lines()
+        .filter(|s| !s.is_empty() && !s.starts_with('#'))
+        .map(str::to_owned)
+        .collect();
+    if std::env::var_os("EXACT_TXN_STRICT").is_some() {
+        assert!(
+            failures.is_empty(),
+            "{} refusal obligations remain",
+            failures.len()
+        );
+    }
+    check_awaited(&failures, &awaited).unwrap_or_else(|e| panic!("{e}"));
+}
+fn record(f: &mut BTreeSet<String>, case: &str, assertion: &str, holds: bool) {
+    if !holds {
+        f.insert(format!("{case}\t{assertion}"));
+    }
+}
+fn refusal_observations(r: &Runner<NoData>, b: &Before, f: &mut BTreeSet<String>, case: &str) {
+    let a = before(r);
+    for (name, holds) in [
+        ("runner_not_poisoned", !r.is_poisoned()),
+        ("retained_tree", a.tree == b.tree),
+        ("allocator_all_fields", a.ids == b.ids),
+        ("root_slots", a.slots == b.slots),
+        ("kernel_bytes", a.kernel == b.kernel),
+        ("live_membership", a.live == b.live),
+        ("protocol_and_receipts", a.protocol == b.protocol),
+        ("side_channels", a.sides == b.sides),
+        ("slot_aliases", a.aliases == b.aliases),
+        ("live_times", a.live_times == b.live_times),
+        ("binding_log", a.binding_log == b.binding_log),
+    ] {
+        record(f, case, name, holds);
+    }
+}
+fn text(r: &Runner<NoData>, id: &str) -> Option<String> {
+    r.kernel
+        .find_first_by_test_id(id)
+        .and_then(|k| r.kernel.node_by_key(k))
+        .and_then(|n| n.props.str(exact_kernel::PropId::Text))
+        .map(str::to_owned)
+}
+#[test]
+fn helper_awaited_set_refuses_new_failure_and_listed_pass() {
+    let one = BTreeSet::from(["case\tassertion".to_owned()]);
+    assert!(check_awaited(&one, &one).is_ok());
+    assert!(check_awaited(&one, &BTreeSet::new()).is_err());
+    assert!(check_awaited(&BTreeSet::new(), &one).is_err());
+}
+#[test]
+fn helper_instrument_is_under_its_ceiling() {
+    fn lines(p: &std::path::Path) -> usize {
+        std::fs::read_dir(p)
+            .unwrap()
+            .map(|e| {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    lines(&p)
+                } else if p.extension().is_some_and(|s| s == "rs") {
+                    std::fs::read_to_string(p).unwrap().lines().count()
+                } else {
+                    0
+                }
+            })
+            .sum()
+    }
+    let n = lines(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/txn_refusal"));
+    assert!(
+        n <= 2_000,
+        "{n} Rust lines exceeds 2,000; reduce the instrument"
+    );
+    eprintln!("instrument: {n}/2000 Rust lines");
+}
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "cost.rs"]
+mod cost;
+#[path = "faults.rs"]
+mod faults;
+#[path = "kinds.rs"]
+mod kinds;
+#[path = "product.rs"]
+mod product;
+
+impl<D: DataSource> Runner<D> {
+    pub(super) fn refusal_checkpoint(&self, point: &'static str) -> Result<(), RunnerError> {
+        crate::instance::RefusalFault::check(&self.refusal_fault, point).map_err(Into::into)
+    }
+}
+#[path = "state.rs"]
+mod state;

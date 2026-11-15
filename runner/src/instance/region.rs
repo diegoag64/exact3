@@ -262,6 +262,8 @@ impl RegionInst {
                 // Keep old order for destruction, which is observable in receipts.
                 let mut old: Vec<Option<Row>> =
                     std::mem::take(rows).into_iter().map(Some).collect();
+                #[cfg(test)]
+                u.refusal_point("each_move")?;
                 // Old rows by identity, sorted; of rows with one identity the
                 // last is found, as a map built from them would keep it.
                 let idents: Vec<String> = old
@@ -382,6 +384,8 @@ impl RegionInst {
         // newly shown arm's start from their initializers, evaluated in its
         // frames, after settlement (LLP 1017 P4c).
         let old = std::mem::take(roots);
+        #[cfg(test)]
+        u.refusal_point("switch")?;
         destroy_all(u, old);
         *arm = want;
         *frame = new_frame;
@@ -469,6 +473,8 @@ pub(super) fn init_owned(
                 return Err(InstanceError::slot_type(plan, &v, s.ty, plan.str(s.name)));
             }
             slots.borrow_mut().insert(i as u32, v);
+            #[cfg(test)]
+            u.refusal_point("owned_state")?;
         }
     }
     Ok(())

@@ -11,6 +11,9 @@
 //! for incremental updates. No tree diff is needed: a row's key, not its position,
 //! preserves its views across reorders.
 
+#[cfg(test)]
+include!("../tests/txn_refusal/tree.rs");
+
 /// Variable-height viewport collections and their portable host feedback seam.
 mod bound;
 mod candidate;
@@ -386,6 +389,8 @@ pub struct InstanceWork {
 
 /// Per-commit evaluation context and deterministic work counters.
 pub struct Update<'a> {
+    #[cfg(test)]
+    pub(crate) refusal_fault: Option<Rc<RefCell<RefusalFault>>>,
     /// The environment every expression sees.
     pub env: Env<'a>,
     /// Run-time installed-family stack ids shared across commits in a session.
@@ -468,6 +473,8 @@ impl<'a> Update<'a> {
             ..Default::default()
         };
         Update {
+            #[cfg(test)]
+            refusal_fault: None,
             env,
             fonts: None,
             sites,
@@ -793,6 +800,8 @@ impl NodeInst {
             .ok_or(InstanceError::UnknownNodeType(row.node_type))?;
         let view = u.ids.fresh();
         u.ids.sites.insert(view, node);
+        #[cfg(test)]
+        u.refusal_point("create")?;
         if let Some(w) = u.ids.work.sites.get_mut(node.0 as usize) {
             w.created += 1;
         }
@@ -1121,6 +1130,8 @@ impl NodeInst {
                 self.rare().last_surface = Some(values);
             }
         }
+        #[cfg(test)]
+        u.refusal_point("bindings")?;
         Ok(())
     }
 
@@ -1284,6 +1295,8 @@ impl Tree {
         u.detach_before_destroy();
         self.seen = Seen::of(&u.env);
         self.last_work = u.work;
+        #[cfg(test)]
+        u.refusal_point("handoff")?;
         Ok(())
     }
 

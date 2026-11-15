@@ -488,6 +488,8 @@ fn open_panel(
             slots.borrow_mut().insert(i as u32, v);
         }
     }
+    #[cfg(test)]
+    u.refusal_point("tabs")?;
     let roots = realize(u, None, Some(contents), &with_frame(frames, frame.scope()))?;
     Ok(vec![Child::Region(RegionInst {
         region,
@@ -606,3 +608,6 @@ fn open_in(
     }
     Ok(())
 }
+
+#[cfg(test)]
+include!("../../tests/txn_refusal/tabs.rs");

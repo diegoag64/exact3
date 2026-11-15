@@ -402,7 +402,7 @@ impl<D: DataSource> Runner<D> {
 
     /// Waiting send descriptions and pending flags in declaration order.
     /// This observes stored facts without settling any derive.
-    pub fn queue_observation(&self) -> (Vec<Vec<(String, Vec<Value>)>>, Vec<bool>) {
+    pub fn queue_observation(&self) -> QueueObservation {
         (
             self.queues
                 .waiting
@@ -576,3 +576,6 @@ impl QueueBasis {
                 .all(|(a, b)| held(a, b)))
     }
 }
+
+/// Waiting argument records and mutation pending flags, in declaration order.
+pub type QueueObservation = (Vec<Vec<(String, Vec<Value>)>>, Vec<bool>);

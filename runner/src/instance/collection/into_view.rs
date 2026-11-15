@@ -332,6 +332,8 @@ impl Collection {
             moved: false,
         });
         self.into_view_status = Some((key, IntoViewStatus::Pending));
+        #[cfg(test)]
+        u.refusal_point("into_view")?;
         // One the port already satisfies, where the last report and an
         // anchor's correction since put it, is done and moves nothing, as
         // CSSOM View skips a scroll to where the port already is, judged when
@@ -1028,3 +1030,6 @@ impl Tree {
         out
     }
 }
+
+#[cfg(test)]
+include!("../../../tests/txn_refusal/collection_into_view.rs");

@@ -215,6 +215,10 @@ impl<D: DataSource> Runner<D> {
             u.discard = self.kernel.is_detached();
             u.rows = rows;
             u.reuse = self.reuse;
+            #[cfg(test)]
+            {
+                u.refusal_fault = self.refusal_fault.clone();
+            }
             update(&mut tree, &mut u)
                 .map(|_| (u.ops, u.surfaces, u.notes, u.renewed, u.shown, u.work))
         };

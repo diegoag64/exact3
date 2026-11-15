@@ -1,0 +1,6 @@
+# Listed failures retire with shared-slot and owner undo.
+owned/action	nested_reader
+owned/action	retained_handle_read
+owned/action	retained_slot_values
+owned/action	retained_tree
+owned/action	runner_not_poisoned

@@ -1180,3 +1180,6 @@ impl SumTree {
 #[cfg(test)]
 #[path = "index_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+include!("../../../tests/txn_refusal/collection_index.rs");

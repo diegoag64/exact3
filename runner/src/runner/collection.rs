@@ -118,6 +118,10 @@ impl<D: DataSource> Runner<D> {
             let mut update = Update::new(self.env(&[], &[]), &self.sites, &mut ids);
             update.fonts = Some(self.fonts.clone());
             update.reuse = self.reuse;
+            #[cfg(test)]
+            {
+                update.refusal_fault = self.refusal_fault.clone();
+            }
             update.scroll_padding = Some(&scroll_padding);
             update.scroll_margin = Some(&scroll_margin);
             if self.kernel.arena().env().cell_spaces {
@@ -329,6 +333,8 @@ impl<D: DataSource> Runner<D> {
                     .as_mut()
                     .expect("booted")
                     .wake_collection_edge(view)?;
+                #[cfg(test)]
+                self.refusal_checkpoint("held_edge")?;
             }
         }
         Ok(())
@@ -346,6 +352,8 @@ impl<D: DataSource> Runner<D> {
                 self.deferred_edges.push((view, targets));
             } else {
                 tree.wake_collection_edge(view)?;
+                #[cfg(test)]
+                crate::instance::RefusalFault::check(&self.refusal_fault, "deferred_edge")?;
             }
         }
         Ok(())

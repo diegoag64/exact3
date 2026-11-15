@@ -127,6 +127,8 @@ impl Collection {
             self.index
                 .replace_keys_indexed(text_keys, unique)
                 .map_err(index_error)?;
+            #[cfg(test)]
+            u.refusal_point("list_rekey")?;
             self.string_keys = keys.iter().all(|key| key.as_str().is_some());
             self.keys = keys;
             self.dups = dups;
@@ -222,6 +224,8 @@ impl Collection {
         self.index
             .splice_keys(start, old_end, idents)
             .map_err(index_error)?;
+        #[cfg(test)]
+        u.refusal_point("list_rekey")?;
         self.keys.splice(start..old_end, keys);
         self.string_keys = self.keys.iter().all(|key| key.as_str().is_some());
         Ok(true)

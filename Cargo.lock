@@ -931,6 +931,7 @@ dependencies = [
  "contract",
  "contract-lower",
  "exact-canvas",
+ "exact-engine-cost",
  "exact-grants",
  "exact-js-value",
  "exact-kernel",

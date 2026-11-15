@@ -1,0 +1,3 @@
+# Listed failures retire with the transaction cause.
+fault/tabs	allocator_all_fields
+fault/tabs	runner_not_poisoned

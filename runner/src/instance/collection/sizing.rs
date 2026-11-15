@@ -250,6 +250,8 @@ impl Collection {
             return Err(invalid("collection row needs one flow root"));
         }
         let sizing = Sizing::read(axis, estimate, gap)?;
+        #[cfg(test)]
+        u.refusal_point("list_options")?;
         let estimated_height = sizing.extent();
         let inner = traversal::validate_nesting(plan, u.sites, region)?;
         let reuse = reuse::Reuse::new(plan, u.sites, region);
@@ -362,3 +364,6 @@ impl Collection {
         Ok(Some(this))
     }
 }
+
+#[cfg(test)]
+include!("../../../tests/txn_refusal/collection_sizing.rs");

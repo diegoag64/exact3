@@ -701,6 +701,8 @@ impl Collection {
                 )
             })
             .collect();
+        #[cfg(test)]
+        u.refusal_point("list_window")?;
         // The rows a glimpse leaves are optional, and none is admitted.
         if let (Some((middle, visible)), Some(limit)) = (glimpsed, limit) {
             owed.extend(self.glimpsed(visible, middle, limit, &old));
@@ -1315,3 +1317,6 @@ impl Collection {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+include!("../../../tests/txn_refusal/collection_mod.rs");

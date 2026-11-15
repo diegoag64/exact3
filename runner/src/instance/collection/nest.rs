@@ -406,3 +406,6 @@ mod tests {
         assert_eq!(kept.len(), 1);
     }
 }
+
+#[cfg(test)]
+include!("../../../tests/txn_refusal/collection_nest.rs");

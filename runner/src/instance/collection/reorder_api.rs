@@ -259,3 +259,6 @@ impl ReorderGeometry {
         }
     }
 }
+
+#[cfg(test)]
+include!("../../../tests/txn_refusal/collection_reorder_api.rs");

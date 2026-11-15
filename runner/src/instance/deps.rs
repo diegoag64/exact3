@@ -823,3 +823,6 @@ mod tests {
 #[cfg(test)]
 #[path = "seen_tests.rs"]
 mod seen_tests;
+
+#[cfg(test)]
+include!("../../tests/txn_refusal/deps.rs");

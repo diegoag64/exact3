@@ -341,6 +341,8 @@ impl Collection {
         row.slots = Some(slots);
         row.key = self.keys[position].clone();
         row.dup = self.dups.get(&position).copied().unwrap_or(0);
+        #[cfg(test)]
+        u.refusal_point("rebind")?;
         if row.dup > 0 {
             u.notes.push(super::super::repeated(
                 self.region,
@@ -374,3 +376,6 @@ impl Collection {
         Ok(mounted)
     }
 }
+
+#[cfg(test)]
+include!("../../../tests/txn_refusal/collection_reuse.rs");

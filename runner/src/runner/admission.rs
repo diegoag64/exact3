@@ -420,6 +420,13 @@ impl<D: DataSource> Runner<D> {
     }
 }
 
+/// A refused reconciliation keeps its shown answer and records the refusal.
+pub fn reconciliation_failure(reason: &str) -> Failure {
+    Failure::error(format!(
+        "the commit that asked it again was refused: {reason}"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -742,11 +749,4 @@ mod tests {
                 && r.journal().any(|l| l.ends_with("a failure"))
         );
     }
-}
-
-/// A refused reconciliation keeps its shown answer and records the refusal.
-pub fn reconciliation_failure(reason: &str) -> Failure {
-    Failure::error(format!(
-        "the commit that asked it again was refused: {reason}"
-    ))
 }

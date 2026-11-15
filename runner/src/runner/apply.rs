@@ -18,6 +18,8 @@ impl<D: DataSource> Runner<D> {
         self.batch += 1;
         let (language, direction) = self.document_facts();
         let shown = std::mem::take(&mut self.shown);
+        #[cfg(test)]
+        self.refusal_checkpoint("apply")?;
         let mut receipt =
             match self
                 .kernel
