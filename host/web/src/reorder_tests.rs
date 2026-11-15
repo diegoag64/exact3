@@ -357,7 +357,7 @@ fn remeasure(h: &mut Host<Rows>, b: ReorderBinding, source: f64) {
 }
 #[test]
 fn a_float_noise_remeasure_of_the_translated_source_keeps_the_preview() {
-    // : the source row, measured through its preview translate,
+    //: the source row, measured through its preview translate,
     // came back 76 as 75.99998 and ended the drag; a real change still does.
     for (size, drops) in [(20. - 1.5e-5, true), (25., false)] {
         let (mut h, b) = fixture();

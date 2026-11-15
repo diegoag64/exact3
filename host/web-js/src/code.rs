@@ -156,7 +156,7 @@ pub fn touches_rows(plan: &Plan, code: &[u8]) -> bool {
         })
 }
 
-/// A JavaScript function expression for `code` (` => …`, or `(p0, …) =>`
+/// A JavaScript function expression for `code` (`() => …`, or `(p0, …) =>`
 /// with `params` parameters).
 pub fn function(
     plan: &Plan,
@@ -891,7 +891,7 @@ mod tests {
     /// rt.js (or a runtime file it re-exports: clock.js, pieces.js, roster.js
     /// and router.js; or budget.js, the checked string builders); `at`,
     /// `formatDate` and `formatNumber` compiled and then failed
-    /// the bundle for want of one . `map` and
+    /// the bundle for want of one. `map` and
     /// `filter` are opcodes with a callback body, never a call.
     #[test]
     fn every_called_roster_entry_has_a_runtime_export() {

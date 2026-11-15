@@ -2,7 +2,7 @@
 //! development page needs to report a selected node row for row as the
 //! runner's `node` op does (runner/src/agent.rs), with no kernel in the
 //! page. A separate generated file beside app.js, development builds only
-//! : release bytes are unchanged.
+//!: release bytes are unchanged.
 //!
 //! From the static tree the parts are made from (`style::static_tree`, every
 //! site a view), for each site: its type; the chain of regions above it

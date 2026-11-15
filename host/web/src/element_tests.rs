@@ -325,7 +325,7 @@ fn a_textfield_appearance_is_native_and_marked_for_the_page() {
 }
 
 /// A link to an absolute URL opens outside the app, as natively, unless
-/// its `target` is authored; a path stays .
+/// its `target` is authored; a path stays.
 #[test]
 fn a_link_out_of_the_app_opens_a_new_browsing_context() {
     let link_rel = |href: &str, target: Option<&str>, rel: Option<&str>| {

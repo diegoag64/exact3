@@ -7,7 +7,7 @@
 // state is `unavailable`.
 //
 // - **Access.** At install, a permission already granted is taken silently
-//   ; otherwise nothing is said until the runner asks
+//; otherwise nothing is said until the runner asks
 //   (`request`), and a refusal is `denied`. `onstatechange` reports the
 //   ports again; the runner keeps a port it no longer hears of as
 //   disconnected.
@@ -20,7 +20,7 @@
 //   runner time is its `timeStamp` less the origin; Active Sensing is left
 //   out, and Timing Clock too unless the input is one a sequence follows
 //   (the open op's `clock`, LLP 1125 D9). What arrives in one frame is one
-//   delivery, so the runner coalesces it as one ; ticks alone
+//   delivery, so the runner coalesces it as one; ticks alone
 //   wait up to 50 ms from the oldest, and anything else takes them along at
 //   the next frame.
 const HOLD = 50, BATCH = 50;

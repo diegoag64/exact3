@@ -195,7 +195,7 @@ export function open({ input, init, redirect, protocols, origin }, conv, grantSe
   // `frame`: the socket's `open` or a `message`, which its mapper may answer
   // with replies on it (D7). They ride the frame's answer as effects
   // (rt.js `reply`), sent once its commit stands. A mapper that returns a
-  // promise answers when it settles ; the replies it
+  // promise answers when it settles; the replies it
   // staged before its first `await` go now, as natively they go with the
   // frame's first commit, and after it, it cannot send.
   const failed = (e, turn) => {

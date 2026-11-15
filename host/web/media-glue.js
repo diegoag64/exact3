@@ -3,7 +3,7 @@
 const states = new WeakMap();
 const booleans = new Set(['autoplay', 'controls', 'loop', 'muted', 'playsinline', 'disablepictureinpicture', 'disableremoteplayback']);
 const numbers = { volume: [0, 1, 1], playbackRate: [0.25, 4, 1], currentTime: [0, Infinity, 0] };
-// `error`'s payload is a stable code, never the engine's text :
+// `error`'s payload is a stable code, never the engine's text:
 // MediaError's four (HTML), `not-allowed` for a play the browser refused and
 // `invalid-value` for a number out of range.
 const errorCodes = [null, 'aborted', 'network', 'decode', 'src-not-supported'];
@@ -21,7 +21,7 @@ function syncPlayback(el) {
     state.paused = paused;
     if (paused) el.pause();
     // A play interrupted by a pause or a new load (AbortError) is no error,
-    // and a refused source is the element's own `error` : only
+    // and a refused source is the element's own `error`: only
     // the browser's refusal to start (autoplay policy) is the play's.
     else el.play().catch(error => { if (!state.retired && !state.paused && error.name === 'NotAllowedError') state.error('not-allowed', error.message); });
   }
@@ -73,7 +73,7 @@ function update(el, attaching = false) {
   for (const [name, seconds] of el.exactMedia.commands?.splice(0) ?? []) run(el, name, seconds);
   claim(el);
 }
-// The commands by HTML's method names , queued on the
+// The commands by HTML's method names, queued on the
 // element by the host until the glue has it. `fastSeek` seeks every time,
 // where the bound `currentTime` seeks only on a changed value; every host
 // seeks to the exact time, which HTML's approximate-for-speed allows.
@@ -95,7 +95,7 @@ function run(el, name, seconds) {
 globalThis.exact.installMedia = (el, send) => {
   if (states.has(el)) { update(el); return; }
   // A retired element delivers nothing: a late report from a player the tree
-  // removed would reach whatever now holds its place .
+  // removed would reach whatever now holds its place.
   const emit = (name, payload = '') => {
     // Whether it was sent: the host answers false for a report it cannot take yet.
     return !state.retired && el.isConnected && el.exactMedia.handlers.includes(name) && send(`${name}\n${payload}`) !== false;
@@ -141,7 +141,7 @@ globalThis.exact.installMedia = (el, send) => {
   }
   // A source refused before the glue had the element (an unknown scheme, a
   // missing `app:/` file), or one that failed after its metadata, failed while
-  // no one listened ; its event may still be queued.
+  // no one listened; its event may still be queued.
   if (el.error && emit('error', errorCodes[el.error.code] ?? 'src-not-supported')) early.add('error');
 };
 

@@ -1,4 +1,4 @@
-// Synthetic conformance plan (, 4): a `contextmenu` is heard by
+// Synthetic conformance plan: a `contextmenu` is heard by
 // the nearest node that declares it, not its ancestors too, and a field's
 // own edit menu is the browser's (no handler runs there); a control's input
 // has none, so its node hears it and its node's popover opens ; a

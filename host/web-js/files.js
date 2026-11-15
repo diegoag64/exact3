@@ -201,7 +201,7 @@ const docs = () => Docs ??= import(new URL('./documents-glue.js', import.meta.ur
     else el.dispatchEvent(new CustomEvent('change', { detail: payload }));
   },
 })));
-// Files and folders dropped from outside (DOM's `drop`, ),
+// Files and folders dropped from outside (DOM's `drop`),
 // of any type: Chromium's handles, asked for while the event lasts
 // (`getAsFileSystemHandle`), else a folder's entry or each File read-only,
 // minted as a picker's choice is and heard with the `DragEvent` record. The

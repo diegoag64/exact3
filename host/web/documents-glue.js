@@ -4,10 +4,10 @@
 // `fs.read doc:/` / `fs.write doc:/` (storage-request.js calls `run`). The
 // File System Access API's pickers are the commands of the same names; a
 // browser without the open pickers (Safari, Firefox) refuses and fires
-// `cancel` (without copying a hidden input's file), which the app can
+// `cancel` (no fallback to a hidden input's file copy), which the app can
 // tell from a person's dismissal by `exactPage().canOpenFiles`. Its save
 // picker's handle downloads what is written to it instead, as `saveFile`
-// does (LLP 1069.010 D2's table; ). Under the agent the
+// does (LLP 1069.010 D2's table). Under the agent the
 // driver's files arrive as bytes and become handles that behave as the
 // browser's do.
 import { coversPath } from './grant-admission.js';
@@ -302,7 +302,7 @@ async function operate(op, path, bytes, scope, expect = null) {
       }
       case 'writeFile': case 'atomicWriteFile': case 'appendFile': {
         // A writable commits on close, which is what makes it atomic here.
-        // The chosen folder itself is a folder, as `readFile` says .
+        // The chosen folder itself is a folder, as `readFile` says.
         if (found.entry?.kind === 'directory') throw failure(`fs.${op} ${path}: it is a folder`, 'EISDIR');
         // A write that expects what it read (LLP 1069.010.000 D2a): the
         // writable has no precondition, so the file is compared first.
@@ -544,7 +544,7 @@ globalThis.exact.documents = {
       return Promise.all(found.map(choose)).then((paths) => dispatch(view, 1, paths.join('\n')));
     };
     const api = {
-      /** Files and folders dropped on the page , of any
+      /** Files and folders dropped on the page, of any
        * type (the any-file waiver, rules/DEFERRED.md): each handle the
        * browser gave, else a folder's entry, else its File, read-only. */
       async dropped(handles, files, entries = []) {

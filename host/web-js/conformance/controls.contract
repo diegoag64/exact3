@@ -1,7 +1,7 @@
 // data: sparkline
 // linux: layout
 // Synthetic conformance plan: the agent's `type` on a control and its reveal
-// before a tap, on both executors . A select is chosen by an option's label, a date, a time and a range
+// before a tap, on both executors. A select is chosen by an option's label, a date, a time and a range
 // take their HTML values, a checkbox `true`: each `input` then `change`, as a
 // person choosing would. A button inside a scroller and one below the page's
 // fold are scrolled into view before their taps. The options carry no `value`,

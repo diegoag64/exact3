@@ -183,7 +183,7 @@ test('a page that lands within a fling\'s band re-arms reachstart', async () => 
   expect(result).toEqual([0, null, null, null, null, 740, null, 0]);
 }, 60_000);
 
-// reach.rs `page_at_start` : a page that lands before the first row of a list at its top, where
+// reach.rs `page_at_start`: a page that lands before the first row of a list at its top, where
 // nothing anchors, or after a leading row that stays first, re-arms the start once the window is measured; an empty
 // update, an arrival at the end, a reorder that moves the first row down and a window that slid re-arm nothing.
 test('a page that lands at the top re-arms reachstart once measured', async () => {
@@ -282,10 +282,10 @@ test('a page owed to the start is spent by the start firing or an emptied list',
   expect(result).toEqual([N, 0, N, N, 0, N, N]);
 }, 60_000);
 
-// start.rs `end_list_anchor` and index.rs `capture_bottom_anchor` , as the runner's end_anchor.rs: a
+// start.rs `end_list_anchor` and index.rs `capture_bottom_anchor`, as the runner's end_anchor.rs: a
 // list that opens at its end keeps its last visible row off the port's bottom when an update puts rows before the
 // window, at a zero offset too, past a leading row that stays first or a separator that moves with the page; an edit
-// inside the window anchors as before, and so does a list that opens at its start . end_anchor.rs's pins too.
+// inside the window anchors as before, and so does a list that opens at its start. end_anchor.rs's pins too.
 test('a list that opens at its end keeps its last visible row when rows land before the window', async () => {
   const result = await evaluate(`(async () => {
     const run = async (first, change, offset = 0, atEnd = true) => {
@@ -370,7 +370,7 @@ test('a bottom anchor keeps the last visible row off the port\'s bottom, as the 
   expect(result).toEqual(['k1', 'k2', true, 50, true, 55, 130, 70, 50, 30, 'k1', 50]);
 }, 60_000);
 
-// end_anchor.rs `a_reader_in_the_leading_padding_keeps_the_last_visible_row` : a reader 32 px into
+// end_anchor.rs `a_reader_in_the_leading_padding_keeps_the_last_visible_row`: a reader 32 px into
 // the padding above the first row is kept there; a row put first moves the port to 0, from -32.
 test('a reader in the leading padding keeps the last visible row', async () => {
   const result = await evaluate(`(async () => {
@@ -402,7 +402,7 @@ test('a reader in the leading padding keeps the last visible row', async () => {
 }, 60_000);
 
 // end_anchor.rs `a_held_reader_330_px_below_a_page_is_offered_the_next` and
-// `the_start_waits_for_the_reader_unless_the_band_reaches_the_page` : a reader at the top
+// `the_start_waits_for_the_reader_unless_the_band_reaches_the_page`: a reader at the top
 // of a list that opens at its end is held a page down; the start fires again only where the page's first row is in the
 // band, 22 px into a one-port band below a 330 px page, not below a 352 px one, and below 640 px with a 500% margin.
 test('a held reader below a page is offered the next only where the band reaches it', async () => {

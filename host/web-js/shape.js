@@ -79,7 +79,7 @@ export function failureCode(e) {
   return e.kind === "Unavailable" && typeof e.code === "string" ? "storage" : "error";
 }
 /** `failure(x).reason`: a string the thrown value carries as `reason` (a source refusal code),
- * else empty; as js/src/reply.js `fail` reads it . */
+ * else empty; as js/src/reply.js `fail` reads it. */
 export const failureReason = e => e && typeof e === "object" && typeof e.reason === "string" ? e.reason : "";
 
 /** `atomFaces`' `AtomFace` records as the named JSON the runner's bridge writes (LLP 1045.000 D2), each face's colours

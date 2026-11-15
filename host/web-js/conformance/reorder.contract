@@ -7,7 +7,7 @@
 // certified by the collection; a short move places nothing. The action
 // records the drop; the rows keep their order, and spring back. Rows the
 // list gains after the motion piece is here are built detached and then
-// inserted, and their grips drag too .
+// inserted, and their grips drag too.
 shape Photo
   id: string
   title: string

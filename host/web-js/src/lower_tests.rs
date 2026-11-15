@@ -1,4 +1,4 @@
-//! @ref LLP 1071.001 part B, B5 : which nodes
+//! @ref LLP 1071.001 part B, B5: which nodes
 //! lower, the names they take, and every refusal's code as the `--no-lower`
 //! build's, byte for byte.
 use crate::emit::lower::{self, Refusal, REFUSED};

@@ -1,4 +1,4 @@
-//! `share(…)` on the web (LLP 1069.003): the runner's  the command
+//! `share(…)` on the web (LLP 1069.003): the runner's command policy
 //! and an agent's answer, linked when the plan runs `share`.
 
 use exact_web::Linked;

@@ -509,7 +509,7 @@ impl Em<'_> {
                     };
                     // A computed image the native hosts refuse is dropped
                     // here too, and journaled as they journal it, so the web
-                    // never paints what a Mac drops .
+                    // never paints what a Mac drops.
                     let map = if matches!(id, StyleId::BackgroundImage | StyleId::MaskImage) {
                         let names = exact_kernel::gradient::REFUSED
                             .iter()
@@ -875,7 +875,7 @@ impl Em<'_> {
     /// module's mount (LLP 1024 D3), a hatched node's page-module hatch (LLP
     /// 1075.003.000, `data-hatch` among its static attributes), and the
     /// constant values settled once its tree is in place, as bound ones are
-    /// (rt.js `drain`): a select's, which its options carry , and a scroller's offsets .
+    /// (rt.js `drain`): a select's, which its options carry, and a scroller's offsets.
     pub(crate) fn element_extras(
         &mut self,
         tag: &str,
@@ -945,7 +945,7 @@ pub(super) fn attributes(
             }
             // The app's own file (LLP 1069.002 D7), or a frame's page given
             // one (LLP 1020.001 D7): symbols.js shows it through an object
-            // URL, media.js plays it ; the browser has no `app:`.
+            // URL, media.js plays it; the browser has no `app:`.
             "src"
                 if matches!(element, "img" | "video" | "audio") && value.starts_with("app:/")
                     || element == "iframe"

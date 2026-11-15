@@ -151,7 +151,7 @@ function writeValue(e, v) {
     if (e.getAttribute('value') !== v) e.value = v;
     return;
   }
-  // the app's `value` never ends a composition :
+  // the app's `value` never ends a composition:
   // another value written while a field's text composes is held, the last one, and written when the composition has
   // ended and its last `input` was heard.
   if (!HeldTask.has(e) && (e.localName === 'input' || e.localName === 'textarea')) {

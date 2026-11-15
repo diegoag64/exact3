@@ -1,5 +1,10 @@
-// The wasm reference does not bind package implementations for these apps.
-// Package differences are counted separately; builds, crashes and refused steps still fail.
+// The wasm reference binds no package implementations under the agent,
+// while the JS target does. These three targets still run in full. Their
+// wasm-vs-JS differences in state, tree, layout, paint, screenshots, bound
+// refusals and sound lines are counted under the marker instead of failing
+// `--strict`. Builds, opens, crashes, steps that did not run or were refused,
+// and failed app tests still fail. The marker covers exactly these three
+// targets with this reason; conform.test.mjs rejects an addition.
 export const WASM_UNBOUND_REASON = 'reference does not bind packages (LLP 1071 retirement)';
 export const WASM_UNBOUND = Object.freeze({
   'photo-editor': WASM_UNBOUND_REASON,

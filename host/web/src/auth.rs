@@ -1,7 +1,7 @@
 //! `openAuthSession` on the web (LLP 1069.006 D4): the page's half is
 //! `auth-glue.js`, which must open its popup inside the press's own call
 //! stack, so the request reaches it as a batch op (`{"op":"auth","ticket"}`)
-//! and it asks back synchronously (`exact_auth`): the runner's  the
+//! and it asks back synchronously (`exact_auth`): the runner's policy for the
 //! request ([`exact_runner::auth::arm`]), and later the callback it saw,
 //! which the runner checks. An answer settled here is delivered by the
 //! page's `fulfill` with kind 9 ([`exact_runner::auth::take_settled`]).

@@ -376,7 +376,7 @@ impl Batch {
 
     /// `{"op":"animate","id":…,"property":…,"delay":ms,"duration":ms,"values":[…]}`
     /// — a spring's frames, evenly spaced; `translate` values are `[x,y]`
-    /// pairs, `[x,y,px,py]` with percentages of the box ,
+    /// pairs, `[x,y,px,py]` with percentages of the box,
     /// the rest numbers. No values means stop playing the property.
     pub fn animate(
         &mut self,

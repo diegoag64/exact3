@@ -669,7 +669,7 @@ export function collectionController({ root, views, report, settled=()=>{}, agen
         // correction owes only what it adds.
         // Not one from before an authored jump or a resize (`jumpedAt`); a
         // port this commit resizes is not the reader moving, so it still
-        // lands (: posts put above the reader as a pull-to-refresh
+        // lands (posts put above the reader as a pull-to-refresh
         // zone closes).
         if (correction && Number.isFinite(correction.from) && s.corrected !== snapshot.revision
             && BigInt(correction.scrollSequence) >= (s.jumpedAt ?? 0n)) {

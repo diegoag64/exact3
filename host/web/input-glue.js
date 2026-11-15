@@ -190,7 +190,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
     };
     // Nothing behind the frontmost modal — a modal `dialog`, or the last
     // shown `aria-modal` view  — and never Enter or Space while
-    // the focus is a control they activate .
+    // the focus is a control they activate.
     const modal = document.activeElement.closest("dialog:modal") ?? [...root.querySelectorAll('[aria-modal="true"]')].findLast(m => m.getClientRects().length && !inertAncestor(m));
     const focus = document.activeElement, activates = focus?.matches?.("button, a[href], summary, input[type=checkbox], input[type=radio], [data-exact-on~=press]");
     for (const el of root.querySelectorAll("button[aria-keyshortcuts]")) {
@@ -209,7 +209,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
   // A pressable that is not a button or a link (`tabindex="0"`, written
   // where its handlers are) activates as one, as it does natively: Enter, or
   // Space unless it is a link, after the key's handlers, unless one
-  // prevented it — the bubble phase at the document is after them all .
+  // prevented it — the bubble phase at the document is after them all.
   // A radio group's arrows move its choice, held or not, after the key's own handlers too; a tablist's and a menu's
   // move the focus.
   document.addEventListener("keydown", (event) => {
@@ -632,7 +632,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
     if (state != null && !["active", "hover", "focus-visible"].includes(state)) return { error: "holdState is active, hover, focus-visible or null", malformed: true };
     letGo("replaced");
     if (state == null) return { held: null };
-    // `active`: the innermost node with a press handler or a view's link, as a real press's ;
+    // `active`: the innermost node with a press handler or a view's link, as a real press's;
     // none there is `gone`.
     const node = state === "active" ? el?.closest?.("[data-exact-on~=press],a[data-view][href]") : el;
     if (!node?.isConnected || !root.contains(node) || node.closest("[data-exiting]")) return { reason: "gone", error: state === "active" ? "no press there: the node presses nothing, nor does any around it" : "the node is not on the page" };
@@ -1111,7 +1111,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
     // @ref LLP 1005 §3 — `pointerdown`/`pointerup`, DOM's own: the primary
     // button or a touch going down on the node, then up or cancelled (a
     // cancel is an up), bubbling to every enabled ancestor that hears either
-    // . The up is heard on the document, so it arrives
+    //. The up is heard on the document, so it arrives
     // wherever the pointer lifts; a pointer capture would also retarget the
     // click there, a press the platforms do not make. LLP 1056 §3 —
     // `pointermove`: a free pointer over the node (no button down), or the
@@ -1160,7 +1160,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
         // Its down, unless a handler further in removed or disabled it, or
         // stopped this down (`exactStopped`, glue.js): it still holds the up and the moves.
         if (!hold) { if (downOf === e && el.isConnected && !disabled() && wants("pointerdown") && ready() && !e.exactStopped) fire(29, record(e), e); return; }
-        // Any button, as the DOM's ; `buttons` says which.
+        // Any button, as the DOM's; `buttons` says which.
         if (!e.isPrimary || held !== null || !el.isConnected || disabled()) return;
         // The innermost enabled pointer node holds its moves (the walk
         // reaches it first and marks the event); an ancestor holds only its up.
@@ -1197,7 +1197,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
           if (found.length) fire(38, `${at}\n${found.join("\n")}`); else log("drop: refused: the browser handed over no file");
         });
       }
-      // A field keeps the browser's own double-click, and a text field its edit menu (navigation.js `editMenu`); a control's input has no edit menu, so its node's `contextmenu` runs .
+      // A field keeps the browser's own double-click, and a text field its edit menu (navigation.js `editMenu`); a control's input has no edit menu, so its node's `contextmenu` runs.
       if (kind === "contextmenu" ? editMenu(e.target) : e.target.closest("input,textarea,[contenteditable]")) return;
       e.preventDefault(); e.stopPropagation();
       fire(kind === "contextmenu" ? 10 : 11, kind === "contextmenu" ? pointerLine(el, e) : "");
@@ -1249,7 +1249,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
       const cancel = () => { cancelAnimationFrame(frame); frame=0; const began = contact?.active; drop(); if (began) released("0,0"); };
       // The browser took the contact (pointercancel): it scrolls or zooms by a
       // finger this node does not claim. Silent, it was a drag that died after
-      // two moves ; the journal says why and what claims it.
+      // two moves; the journal says why and what claims it.
       const cancelled = e => {
         if (contact?.pointer === e.pointerId) log(`pan cancelled: the browser took the ${e.pointerType || "pointer"} contact to scroll or zoom; give the dragged node touch-action="none", or "pan-y" or "pan-x" to leave the browser the other axis`);
         cancel();
@@ -1284,7 +1284,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
         const inner = e.target.closest("input,textarea,select,[contenteditable]");
         if (inner && inner !== el && el.contains(inner)) return;
         // A press handler between keeps it only within the slop, as a draggable
-        // element hears a drag that starts on a button inside it :
+        // element hears a drag that starts on a button inside it:
         // nothing is captured or prevented until the pan begins, so a tap stays the button's.
         const press = e.target.closest("button,a[href],[data-exact-on~='press']"), nested = !!press && press !== el && el.contains(press);
         const deferred = contacts().get(e.pointerId) === "pending";

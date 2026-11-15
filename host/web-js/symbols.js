@@ -4,7 +4,7 @@
 // page symbol; a native face or a bar sets its own ink),
 // sized by its font — after each commit and each change of a root's sidebar. A
 // dynamic source names a role from `table`, the plan's own strings that are
-// roles, or, for one its data names (ledger ), from every role,
+// roles, or, for one its data names, from every role,
 // loaded once (`symbol-roles.js`, the build's). Imported by an app's module
 // only when its plan draws a symbol, binds an image's source, or names an
 // `app:/` file (below).

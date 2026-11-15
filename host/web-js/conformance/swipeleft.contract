@@ -1,4 +1,4 @@
-// Synthetic conformance plan: `swipeleft`, `swiperight`'s mirror . One row swipes left only, one both ways: each action runs once
+// Synthetic conformance plan: `swipeleft`, `swiperight`'s mirror. One row swipes left only, one both ways: each action runs once
 // when the finger lifts past the 64-point knee its way, and not short of it
 // or the other way on a node without that handler.
 component SwipeLeft

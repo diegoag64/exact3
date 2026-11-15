@@ -106,7 +106,7 @@ export function createStorage(win, admitted, scope, key = storageKey(admitted.ap
   // Cloning stays synchronous, but its failure belongs to the reserved
   // cell's checkpoint, even when another answer's turn issued the call.
   const failed = e => enqueue(() => { throw e; }, undefined, undefined, false);
-  // The first refused read or write is said once, as on every host : the page's console reaches the driver's logs.
+  // The first refused read or write is said once, as on every host: the page's console reaches the driver's logs.
   function tellAgent() { if (!toldAgent) { toldAgent = true; console.warn(`storage refused (agent): ${agentStorageRefusal}`); } }
   function method(raw, name, args, convert, discard) {
     let captured;

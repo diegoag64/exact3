@@ -1,4 +1,7 @@
-// LLP 1069.001: screenshots at the same agent time have identical bytes.
+// An indeterminate progress indicator follows the agent clock (LLP 1069.001).
+// Two screenshots at the same agent time must have identical bytes despite
+// wall time passing, including the first screenshot at boot: leaving the
+// ring on the browser clock lets the boot captures show different angles.
 import { test, expect } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';

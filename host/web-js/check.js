@@ -145,7 +145,9 @@ export function observe(views, inactive = () => false) {
     || (/^(auto|scroll)$/.test(s.overflowX) && (/^(auto|scroll)$/.test(authored(e, 'overflow-x').trim()) || /^(auto|scroll)(\s|$)/.test(authored(e, 'overflow').trim())));
   // A box whose written percentage width fits its parent, and whose own padding and border (content-box sizing) push it past
   // the parent's content edge (LLP 1116.009 D5). Judge the cause, not
-  // where it lands: only a written percentage, only content-box, only a parent that takes the percentage of its own content
+  // where it lands: a 100% content width plus padding can clip the viewport
+  // while an enclosing scroller hides that overflow from the other checks.
+  // Check only a written percentage, only content-box, only a parent that takes the percentage of its own content
   // (a block, or a column: a row's items shrink to fit, a grid's resolve against a cell) and does not scroll sideways on purpose
   // (an authored `overflow-x`). A wider percentage, a fixed width, a bar's or sheet's own chrome (border-box) are none of it.
   const widerThanParent = (el, cs) => {
@@ -167,7 +169,8 @@ export function observe(views, inactive = () => false) {
   // content moves down: room back of at least `bottom - my`), within what the scroller shows of the screen: a bar along
   // its bottom edge is cleared only upward, a header along its top only downward, and a last row that scrolls only a few
   // points does not clear a bar taller than that (LLP 1116.012 D3). With no `hit` (`my` unused), `above` says the element lies above
-  // the screen: scrolling back reveals.
+  // the screen: scrolling back reveals. An in-flow tab bar can cover a fold
+  // row even when the list's full scroll range can move the row above it.
   const reach = (el, hit, above, my) => {
     let cover = null;
     if (hit) { let c = hit; while (c.parentElement && !c.parentElement.contains(el)) c = c.parentElement; cover = c.getBoundingClientRect(); }
@@ -226,7 +229,9 @@ export function observe(views, inactive = () => false) {
     const past = Math.max(b.right + sx - W, -(b.left + sx));
     if (!held && past > 1 && !fixed(el)) { item.outX = r2(past); out.add(el); }
     // A flex or grid item past its container's sides, within the viewport (LLP 1116.007 D3): the container neither scrolling nor clipping it, nor any ancestor
-    // it lies beyond, nor transformed or placed out of flow. Past the viewport it is the finding above.
+    // it lies beyond, nor transformed or placed out of flow. A radio option
+    // wider than its row at a 320 px viewport can protrude from its card.
+    // Past the viewport it is the finding above.
     const parent = el.parentElement, ps = parent && parent.id !== 'exact-root' ? getComputedStyle(parent) : null;
     if (!item.outX && ps && /^(inline-)?(flex|grid)$/.test(ps.display) && !holdsX(parent, ps) && !/^(absolute|fixed)$/.test(cs.position) && cs.transform === 'none') {
       const pb = parent.getBoundingClientRect(), left = pb.left + parent.clientLeft, spill = Math.max(b.right - (left + parent.clientWidth), left - b.left);

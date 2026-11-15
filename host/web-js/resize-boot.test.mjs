@@ -1,6 +1,8 @@
-// ResizeObserver delivers a view's first size after attachment. Agent settle
-// waits for the first report so a tab bar's resize=measureTabs sees its tabs.
-// Hold the report here to exercise that wait under a delayed frame.
+// ResizeObserver delivers the first size a frame or more after attachment;
+// observers.js attaches it after first paint. A tab bar's resize=measureTabs
+// must run before its widths are read. Agent settle waits for each element's
+// first report: no wait for an element with no box, at most 2 s for a box
+// with no size. Hold the report here to exercise a delayed frame.
 import { test, expect } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';

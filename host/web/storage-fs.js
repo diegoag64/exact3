@@ -40,7 +40,7 @@ export function authorize(grants, operation, path) {
   throw error;
 }
 
-/** A path refusal names the path and the grant lines that would admit it . As js/src/prelude.js says it natively. */
+/** A path refusal names the path and the grant lines that would admit it. As js/src/prelude.js says it natively. */
 export function deniedPath(operation, path) {
   const dir = path.slice(0, path.lastIndexOf('/'));
   const directory = /^[a-z]+:\/[^/]/.test(dir) ? `, or \`${operation} ${dir}\` for every file there` : '';

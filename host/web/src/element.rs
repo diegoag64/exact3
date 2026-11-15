@@ -997,7 +997,7 @@ pub fn props_of(node: &NodeFacts<'_>) -> SortedMap<String, String> {
             PropId::Rows => "rows",
             PropId::Maxlength => "maxlength",
             // A file input's own attributes (LLP 1069.002 D1), so the
-            // browser's picker takes the types and the count .
+            // browser's picker takes the types and the count.
             PropId::Accept => "accept",
             PropId::Multiple => "multiple",
             // The Popover API by identity (LLP 1021 D5): the browser owns
@@ -1034,7 +1034,7 @@ pub fn props_of(node: &NodeFacts<'_>) -> SortedMap<String, String> {
             PropId::ColSpan => "colspan",
             PropId::RowSpan => "rowspan",
             PropId::Scope => "scope",
-            // HTML's global `title`: the browser's own tooltip .
+            // HTML's global `title`: the browser's own tooltip.
             PropId::Title => "title",
             // SVG 2 attributes by their exact (case-sensitive) names (LLP 1055 D1).
             PropId::ViewBox => "viewBox",
@@ -1317,7 +1317,7 @@ pub fn props_of(node: &NodeFacts<'_>) -> SortedMap<String, String> {
     }
     // A link to an absolute URL leaves the app, as natively (the system
     // browser): a new browsing context, unless the author named a `target`
-    // . `external` marks the default, which the JS
+    //. `external` marks the default, which the JS
     // target's runtime recomputes as a bound `href` changes (rt.js `P`).
     // The tokens a new browsing context needs join the author's `rel`
     // (`noreferrer`, say), which keeps its own (LLP 1141.002 D1).

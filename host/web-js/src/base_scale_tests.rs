@@ -1,4 +1,4 @@
-//! @ref LLP 11212 — the base scale on the JS target: a static row
+//! @ref LLP 1121 — the base scale on the JS target: a static row
 //! is the build's column's length, the sheet declares each named base name
 //! once as `--exact-<name>` from the kernel's table, a bound row's value
 //! reads it, and a design's own definition stays its token.
@@ -24,7 +24,7 @@ fn a_static_row_is_the_columns_length_and_the_sheet_declares_the_scale_once() {
         "{css}"
     );
     assert!(css.contains("border-top-left-radius:9999px"), "{css}");
-    // Declared once, every base name .
+    // Declared once, every base name.
     let root: String = scale::names()
         .map(|n| format!("{}:{};", crate::base_scale::property(n), kernel(n)))
         .collect();
@@ -153,7 +153,7 @@ fn an_apps_own_base_name_wins_and_follows_a_live_edit() {
     );
 }
 
-/// An alias to a base name the design leaves unset : the token's CSS is the base's property,
+/// An alias to a base name the design leaves unset: the token's CSS is the base's property,
 /// which the sheet declares at the build's column although only the alias
 /// names it. When the design sets the base name the alias folds, so the page
 /// shows the app's value and no base property.
@@ -266,7 +266,7 @@ fn an_alias_in_an_svg_attribute_is_the_bases_length() {
     }
 }
 
-/// The complete base set : the sheet declares every base
+/// The complete base set: the sheet declares every base
 /// name when the plan may read any as a length, and none when it can't. A
 /// literal row, an alias, a computed name, a string read: the nine, and the
 /// map holds each. A text or a label that says `space.md`, a condition over
@@ -309,7 +309,7 @@ fn the_scale_is_declared_whole_when_the_plan_may_read_a_base_name() {
         "      column padding=(\" \" + gap)\n        text \"a\"\n",
         "      column padding=(gap + \" \")\n        text \"a\"\n",
         "      column padding=gap\n        text \"a\"\n",
-        // Trimmed as JavaScript trims : U+FEFF, which
+        // Trimmed as JavaScript trims: U+FEFF, which
         // Rust's `trim` keeps, and an ideographic space.
         "      column padding=(\"\u{feff}\" + gap)\n        text \"a\"\n",
         "      column padding=(gap + \"\u{feff}\")\n        text \"a\"\n",
@@ -426,7 +426,7 @@ fn a_token_a_bound_svg_attribute_may_name_is_written_inline() {
         "{}",
         row("card.pad")
     );
-    // Widened : a plain constant the attribute may name too.
+    // Widened: a plain constant the attribute may name too.
     assert_eq!(
         row("tile")["inline"],
         serde_json::json!(true),
@@ -618,7 +618,7 @@ fn a_shadow_over_base_names_writes_their_properties() {
             .starts_with("0px var(--exact-space-xs) var(--exact-space-sm) "),
     );
     // A colour whose words name a base (a platform colour's asset) is a
-    // colour, kept whole, and no length is paired with it : the
+    // colour, kept whole, and no length is paired with it: the
     // row's CSS, as with no base at all.
     for (kind, text) in [
         (

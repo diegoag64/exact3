@@ -436,7 +436,7 @@ test("compiled Markdown goes before the shell's own entry, whatever the head's s
   }
 });
 
-// The render realm runs no code from a string by any route : the module's `Function` and `eval` throw Hermes's
+// The render realm runs no code from a string by any route: the module's `Function` and `eval` throw Hermes's
 // error, and a function's own `constructor` throws the realm's EvalError, as under the render server's CSP.
 
 const generationIn = (body) => /<base href="\/\.exact\/gen\/([0-9a-f]{32})\/">/.exec(body)?.[1];

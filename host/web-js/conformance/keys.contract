@@ -1,16 +1,16 @@
 // Synthetic conformance plan: `key` is the DOM's keydown
 // (docs/contract-grammar.md#keys). A key at a field bubbles to its
 // ancestors' handlers, innermost first, and a printable one is typed unless a
-// handler calls `preventDefault()` ; Enter submits only when no
+// handler calls `preventDefault()`; Enter submits only when no
 // handler on its path prevented it (the page's, while the field is empty);
-// a grid claims ArrowDown and Space, so the scroller around it does not move
-// . An action taking the `KeyboardEvent` reads its
-// modifiers: a textarea's Enter sends and Shift+Enter breaks the line , and ⌘S/Ctrl+S saves . A pressable that is no button takes
-// the focus and Enter or Space presses it, as natively .
+// a grid claims ArrowDown and Space, so the scroller around it does not move.
+// An action taking the `KeyboardEvent` reads its
+// modifiers: a textarea's Enter sends and Shift+Enter breaks the line, and ⌘S/Ctrl+S saves. A pressable that is no button takes
+// the focus and Enter or Space presses it, as natively.
 // `selectText` focuses a field with its text selected, so the next key
-// replaces it (: the JS target did not carry it). A field's
+// replaces it. A field's
 // handler that calls `stopPropagation()` is the last to hear its key, and
-// the key's default still happens: Enter submits . A key's
+// the key's default still happens: Enter submits. A key's
 // release reaches the page's `keyup` handler with its physical `code`, a
 // modifier's too (its own flag no longer held), and a held key's downs after
 // the first are `repeat`s; none came composing (`isComposing`).

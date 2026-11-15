@@ -33,7 +33,7 @@ export const fileVersion = () => fillRandom(new Uint32Array(4)).join('-');
 // an app's router rewrites `location` as it navigates (the drive's `?agent&…`
 // goes with it), the document's navigation entry keeps it. A page that opens
 // its store, or a picker its own, after a navigation opens the same one
-// . A worker has no entry and is handed its key.
+//. A worker has no entry and is handed its key.
 export const launchHref = () => globalThis.performance?.getEntriesByType?.('navigation')[0]?.name ?? location.href;
 // A development build's app directory, as twelve hex digits (tools/browser/launch.mjs
 // `appDigest`): host/web-js/build.mjs writes it; a release (`--production`) leaves it

@@ -239,7 +239,7 @@ fn bubbling_focus_uses_the_dom_binder_without_a_wrapper_tab_stop() {
     assert!(!js.contains("\"tabindex\""), "{js}");
 }
 
-/// : an `else` row's build-time answer is the bake's for every
+///: an `else` row's build-time answer is the bake's for every
 /// launch (the runner never asks it again), so the JS target receives it
 /// settled (`res`'s last argument), while the resource it stands in for
 /// keeps its build-time answer as a first frame to ask again at launch.

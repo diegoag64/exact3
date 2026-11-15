@@ -4,9 +4,9 @@
 // corners radius.sm to radius.full, inline and through a style, and rows
 // whose gaps are space.xs to space.xl; radius.full
 // on a wide and a tall box, a pill on each (every host clamps the one
-// oversized length by CSS's corner overlap rule, the design);
-// the design's own space.md  and space.header
-// ; and a bound corner that
+// oversized length by CSS's corner overlap rule);
+// the design's own space.md overrides the base scale, while space.header
+// is a name the scale does not reserve; and a bound corner that
 // moves between radius.md and radius.full. Every web build and the Linux host
 // draw the neutral column, so all three agree. A padded box its child fills
 // but for its padding holds the terminal's cells to the same rows above and

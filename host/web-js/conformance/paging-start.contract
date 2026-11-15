@@ -3,7 +3,7 @@
 // on its way, and a timer lands it 30 rows before the first while the reader
 // stays at the start, where CSS anchors nothing, as a fling that reached the
 // first row before its page landed does. A page put before the first row re-arms
-// the start once measured , so this reader is offered each next page.
+// the start once measured, so this reader is offered each next page.
 // The source has five.
 component PagingStart
   state older = 0

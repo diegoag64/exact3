@@ -110,7 +110,7 @@ fn cases() -> Vec<(&'static str, String)> {
                 b.grants("# reach\n\n net.fetch https://api.example \nsecret.keep app.token\nsurface.read \"sketch\"\n")
             }),
         ),
-        // The set : one bad line, and
+        // The set: one bad line, and
         // the page is handed nothing to admit.
         (
             "grants-unparsed",

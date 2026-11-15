@@ -356,7 +356,7 @@ function anchor(t, next, early, name) {
   IssuedTo = time(next, from);
 }
 // `exactTransport`'s answer while following, published again only when the state or reason changes, the tempo (to 0.1)
-// moves by 0.5 or more, or the published line puts the latest anchor more than 1/48 beat off .
+// moves by 0.5 or more, or the published line puts the latest anchor more than 1/48 beat off.
 function publish() {
   if (!Clocked) return;
   const p = Pub, bpm = Follow ? Math.round(tempo(Follow) * 10) / 10 : p.bpm, seen = Follow ? Follow.seen : null;
@@ -370,7 +370,7 @@ function stood(seen, t = clock.now) {
   seen.forEach((s, i) => {
     const q = Seqs[i], wasOn = q.on, wasKey = q.kt;
     q.on = s.on; q.kt = s.key;
-    // The input followed changed (D9): a restart, as a key's .
+    // The input followed changed (D9): a restart, as a key's.
     const rising = s.on && (!wasOn || s.key !== wasKey), refollow = !!Play && Play.clockIn !== text(s.args[4]);
     if (Owner === i) {
       if (s.key !== wasKey || refollow) { T().batch(() => T().retract(t)); Midi.retractSeq(t); Midi.endSeq(t); arm(i, t, s.args); } // a restart: Stop, then Start at its new beat 0

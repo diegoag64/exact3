@@ -27,7 +27,7 @@ export const editMenu = (target) => {
   const f = target.closest("input,textarea,[contenteditable]");
   return !!f && (!(f instanceof HTMLInputElement) || textField(f));
 };
-// a `contextmenu` from a text field, a textarea or an editable region opens the browser's edit menu and runs no handler ; a control's input (a checkbox, switch, radio, range, date, time or file) has no such menu, so its node's handler runs and its popover opens, as Chrome sends the event and macOS runs it
+// a `contextmenu` from a text field, a textarea or an editable region opens the browser's edit menu and runs no handler; a control's input (a checkbox, switch, radio, range, date, time or file) has no such menu, so its node's handler runs and its popover opens, as Chrome sends the event and macOS runs it
 // Host kinds 40–42 carry UTF-16 start,end,direction before the field’s text.
 export const fieldSelection = (el) => {
   const end = el.value.length;

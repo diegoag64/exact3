@@ -1,8 +1,8 @@
 // DOM's own `pointerdown`, `pointerup` and `pointermove` (LLP 1005 §3; LLP
-// 1056 §3), as the web host's input-glue `pointer`: a button (any,
-// ) or a touch going down on an element, then up or cancelled (a cancel
+// 1056 §3), as the web host's input-glue `pointer`: any button
+// or a touch going down on an element, then up or cancelled (a cancel
 // is an up), and the pointer moving over it or, once down on it, anywhere
-// until it lifts. The down and the up bubble : every
+// until it lifts. The down and the up bubble: every
 // enabled element from the target up that hears either holds the pointer
 // for its up, innermost first, and the innermost hearing any of the three
 // also for its moves. The down goes along the event's own path from one
@@ -63,7 +63,7 @@ export function pointer(e, kind, f) {
     };
     const enabled = () => live() && !e.matches(":disabled") && !e.hasAttribute("disabled") && !inertAncestor(e);
     s.hold = ev => {
-      // Any button, as the DOM's (: a secondary click's down; `buttons` says which).
+      // Any button, as the DOM's (a secondary click's down; `buttons` says which).
       if (!ev.isPrimary || s.held !== null || !enabled()) return;
       // The innermost enabled pointer element holds its moves, as the web
       // host's does; an ancestor holds only its up.

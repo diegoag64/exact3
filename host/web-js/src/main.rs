@@ -425,7 +425,7 @@ fn main() -> ExitCode {
             Ok((p, m)) => {
                 // The native bake's refusals, here too: this build bakes
                 // nothing, and a plan every native build refuses must not
-                // pass the web loop .
+                // pass the web loop.
                 if let Err(e) = contract::check(&p) {
                     match &m {
                         Some(m) => eprintln!("{}", m.bake_error(&e)),
@@ -489,7 +489,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
             // What `app.ts` is type-checked against, as the native bake
-            // checks it .
+            // checks it.
             let contract_path = match (&app, input.ends_with(".plan")) {
                 (Some(app), _) => Some(std::path::Path::new(app).join("app.contract")),
                 (None, false) => Some(std::path::PathBuf::from(input)),

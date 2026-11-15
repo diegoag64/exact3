@@ -140,7 +140,7 @@ pub fn inline_tokens(plan: &Plan) -> Vec<(String, String)> {
             // holds each token of one value it may name as its CSS (an
             // attribute reads no property): a constant, an alias to a base
             // name as its length. Each is written inline too, so an edit of
-            // it builds .
+            // it builds.
             let Some(literal) = crate::style::literal(plan, plan.code(b.expr)) else {
                 let id = StyleId::from_bit(u32::from(b.id));
                 if writer.contains("SVG") {
@@ -333,7 +333,7 @@ pub fn map_name(id: StyleId, attribute: bool, container: bool, bases: bool) -> S
         "$t{}{}{}{}{}{}{}",
         // A keyword row the kernel lets name a length token holds no base
         // names (`base_scale::reads_length`): where the plan declares them
-        // (`bases`) its map is its own , or a length row's
+        // (`bases`) its map is its own, or a length row's
         // could reuse one without them; else the maps are alike, and named
         // as before.
         match (
@@ -433,7 +433,7 @@ pub fn map(
                 Some((_, prop)) => serde_json::to_string(&format!("var({prop})")).unwrap(),
                 None if kind == Kind::Number => css(kind, plan.str(r.value)),
                 // An alias to a base name in an SVG attribute, which reads no
-                // property: the base's length in this build's column .
+                // property: the base's length in this build's column.
                 None if attribute && kind == Kind::Length && base(plan.str(r.value)) => {
                     serde_json::to_string(&crate::base_scale::value(plan.str(r.value).trim()))
                         .unwrap()
@@ -451,7 +451,7 @@ pub fn map(
             Some(format!("{}:{value}", serde_json::to_string(name).unwrap()))
         })
         .collect();
-    // The base scale's names the plan names (LLP 11212), in a row
+    // The base scale's names the plan names (LLP 1121), in a row
     // that takes a length: their properties (`base_scale`).
     let mut pairs = pairs;
     // (A row whose codec reads no length, a keyword row the kernel's

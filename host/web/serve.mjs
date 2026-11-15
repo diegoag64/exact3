@@ -648,7 +648,7 @@ export const buildFileCards = (dist) => listBuildFiles(dist).map((name) => {
 /** Put the complete build in `stage` (a sibling of `dist`, or on its volume) in place of `dist`; a server reads
  * `dist.previous` meanwhile. Builds that run at once (`test web` beside `agent web`, the dev loop's watcher) each
  * build in a stage of their own and swap here in turn, under `dist.lock`, so none deletes or overwrites the files
- * another is writing . */
+ * another is writing. */
 export function replaceBuild(stage, dist) {
   mkdirSync(dirname(dist), { recursive: true });
   withLock(`${dist}.lock`, () => {
@@ -1325,7 +1325,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 
 /** A dev loop its launcher started stops when that process is gone, however it ended: `EXACT_LAUNCHER_PID` names
  * it (an app's `exact.mjs`, or the JS loop for the resident producers it starts). A SIGKILL forwards no signal, and
- * an orphaned server keeps its port . Without the variable a loop runs until stopped. */
+ * an orphaned server keeps its port. Without the variable a loop runs until stopped. */
 /** A dev loop answers on IPv6's loopback too, the same port: `localhost`
  * resolves to [::1] first, and the design tool frames the page as
  * localhost (another site than the tool's 127.0.0.1). An HTTP server of

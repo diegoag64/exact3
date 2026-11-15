@@ -1,9 +1,9 @@
 # Tabs and stacks (contract/corpus/tabs.contract, docs/contract-for-agents.md):
 # a pushed screen whose content is a keyed `for` survives a visit to the other
-# tab and back , a modal sheet paints its own background over the
-# dimmed route it covers , the hidden tablist takes no room, a toast
+# tab and back, a modal sheet paints its own background over the
+# dimmed route it covers, the hidden tablist takes no room, a toast
 # after the tablist paints over the routes, and a location typed into the root
-# selects its tab .
+# selects its tab.
 tap open-1
 tap tab-saved
 tap open-note

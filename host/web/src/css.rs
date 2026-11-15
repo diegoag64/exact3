@@ -309,7 +309,7 @@ fn css_text_in(
                 out.push_str("deg;");
             }
             // A percentage is of the box's own border box, which the browser
-            // resolves ; an axis with both is a `calc()`.
+            // resolves; an axis with both is a `calc()`.
             (StyleId::Translate, RowValue::Vec2(v))
                 if style.translate_z != 0.0
                     || style.translate_percent.x != 0.0
@@ -483,7 +483,7 @@ fn css_text_in(
                 }
             }
             // Written with `rotate` and `translate` (LLP 1077 D8), never alone, and a
-            // boundary's tuple (LLP 1121 D7): nothing to write, none skipped .
+            // boundary's tuple (LLP 1121 D7): nothing to write, none skipped.
             (StyleId::RotateAxis | StyleId::TranslateZ | StyleId::TranslatePercent, _) => {}
             (StyleId::Mode, _) => {}
             // @ref LLP 1123 D4 — no host chrome covers a page the browser
@@ -778,7 +778,7 @@ fn spell_property(out: &mut String, id: StyleId) {
         StyleId::PressOpacityTo => return out.push_str("--exact-press-opacity-to"),
         StyleId::PressBackgroundColor => return out.push_str("--exact-press-background-color"),
         StyleId::PressColor => return out.push_str("--exact-press-color"),
-        // Not CSS : the sides of the pseudo-element
+        // Not CSS: the sides of the pseudo-element
         // index.html draws a hit slop with.
         StyleId::HitSlopTop => return out.push_str("--exact-hit-slop-top"),
         StyleId::HitSlopRight => return out.push_str("--exact-hit-slop-right"),

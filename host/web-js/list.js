@@ -181,7 +181,7 @@ class SizeIndex {
     return { offset, visible, overscan, segments };
   }
   // @ref runner/src/instance/collection/index.rs `Anchor`, `capture_anchor_excluding`, `anchor_at` and
-  // `restore_anchor`: this is their port, so a change to either names the other .
+  // `restore_anchor`: this is their port, so a change to either names the other.
   anchor(offset, port, follow, excluded = []) {
     // The end is judged where the port is, the padding before the rows included (index.rs).
     const raw = offset, max = this.maxOffset(port), at = Math.max(-this.leading, Math.min(offset, max));
@@ -200,7 +200,7 @@ class SizeIndex {
     // offset it was taken at, unclamped, where a port with no row to anchor stays.
     return { order: this.order, row, within, follows, beyond: Math.max(0, raw - max), raw };
   }
-  // index.rs `capture_bottom_anchor` : the last row the port shows, by key, and how far the port's
+  // index.rs `capture_bottom_anchor`: the last row the port shows, by key, and how far the port's
   // bottom is past that row's end; at a zero offset too. A port below the rows holds the last row with a height. An end
   // it follows wins.
   bottomAnchor(offset, port, follow) {
@@ -409,7 +409,7 @@ class Collection {
   // ------------------------------------------------ scroll-start: end (start.rs)
   // Not while a request is under way: it overrides the kept position (start.rs `follows`).
   follows() { return (this.followEnd || this.atEnd) && !this.preview && !this.target; }
-  // start.rs `bottom_anchor` : a list that opens at its end, before an update, holds its last
+  // start.rs `bottom_anchor`: a list that opens at its end, before an update, holds its last
   // visible row and the first row the port showed; none while it follows its end, which wins.
   bottomAnchor() {
     const g = this.geometry;
@@ -1002,7 +1002,7 @@ class Collection {
     const start = Math.min(p, this.index.rowAt(Math.max(0, at)) ?? p), measured = q => this.index.measured(this.index.order[q]);
     return measured(p) && this.mounted.some(m => m.position === p) && !this.mounted.some(m => m.position >= start && m.position < p && !measured(m.position));
   }
-  // reach.rs `page_at_start` : new rows before the kept first row, new rows between a leading row
+  // reach.rs `page_at_start`: new rows before the kept first row, new rows between a leading row
   // that stays first and the kept old second row, or rows given to a leading row that was alone.
   pageBeforeStart(old) {
     const pos = this.index.pos, order = this.index.order, first = old.length ? pos.get(old[0]) : undefined;

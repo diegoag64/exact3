@@ -4,7 +4,7 @@
 // wrong for every row, and lands there on measured sizes; one that opens
 // empty and gets its rows later; then a reader who scrolls it up and a
 // line that comes without `scrollFollowEnd`, which leaves them there. The
-// long one's `ScrollEvent` says whether the reader is at its end .
+// long one's `ScrollEvent` says whether the reader is at its end.
 shape Card
   id: string
   n: number

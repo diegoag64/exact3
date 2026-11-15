@@ -1,4 +1,4 @@
-// The Linux comparison's narrow apart form : a
+// The Linux comparison's narrow apart form: a
 // target's `LINUX_APART` entry `{ slots: [...], why }` leaves only those
 // state slots uncompared on Linux, every other slot and the tree compared
 // through the whole drive. Any other entry (a `[step, why]` stop) skips none.

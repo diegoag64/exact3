@@ -296,7 +296,7 @@ export function install({ internals: { Collection, Lists, Views, find, minEpoch,
   });
   // A row's measured border box comes through its transform: a row the
   // preview translates remeasures a few float32 ulps off (76 as 75.99998)
-  // when a relayout reports it mid-drag . Layout itself moves in
+  // when a relayout reports it mid-drag. Layout itself moves in
   // 1/64 (Chrome, WebKit) or 1/60 (Firefox) pixels, so a hundredth is noise.
   const HEIGHT_NOISE = 0.01;
   const GEOMETRY = ["list", "revision", "scrollSequence", "scrollTop", "portWidth", "portHeight", "rowWidth", "totalExtent"];

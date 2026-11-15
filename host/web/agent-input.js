@@ -81,10 +81,10 @@ export function guestType(frame, request) {
   target.dispatchEvent(new guest.Event("change", { bubbles: true, composed: true }));
   return { typed: request.id, guest: true, value: guestValue(target) };
 }
-// What a guest field holds, as the reply shows it: a password's is a fixed mark, whatever its length .
+// What a guest field holds, as the reply shows it: a password's is a fixed mark, whatever its length.
 const guestValue = (target) => "value" in target ? (target.type === "password" && target.value ? "•••" : target.value) : target.textContent;
 
-// The agent's `reveal` : before a tap or a type, a
+// The agent's `reveal`: before a tap or a type, a
 // target whose middle is out of view is scrolled to the middle of its
 // nearest scroll containers, then of the page (across, only as far as it
 // takes) — Playwright's actionability scroll, the web's own `scrollIntoView`. A scroll event reaches the app as a
@@ -239,7 +239,7 @@ export function selectAll(el) {
 }
 // LLP 1069.001 D9: `type <id> <value>` sets a control's value as the platform would on a choice or a release: HTML's
 // `input`, then `change`. A select takes one of its enabled options by value, else by its one label (Playwright's
-// `selectOption`, the diaries' the fixture and the fixture); a checkbox takes `true` or `false` and is clicked when that
+// `selectOption`); a checkbox takes `true` or `false` and is clicked when that
 // differs, as a person would. The page's `inertAncestor` and `settleValue` (navigation.js) are passed in.
 export function typeControl(el, request, inertAncestor, settleValue) {
   let text = String(request.text ?? "");

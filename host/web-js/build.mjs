@@ -47,7 +47,7 @@ const opt = (name) => { const i = args.indexOf(name); return i < 0 ? null : args
 if (!app) { console.error('usage: bun host/web-js/build.mjs <app> [--plan <app.plan> | --contract <file>] [--out <dir>] [--inline] [--render js|none] [--check]'); process.exit(2); }
 // An app outside this repo is where `EXACT_APP_DIR` says (tools/browser/app.mjs).
 const appDir = process.env.EXACT_APP_DIR ? resolve(process.env.EXACT_APP_DIR) : resolve(root, 'apps', app);
-// Before anything reads a package: the dev loop runs this build directly, not through resolveApp .
+// Before anything reads a package: the dev loop runs this build directly, not through resolveApp.
 try { installedFileDependencies(appDir); } catch (error) { console.error(`error: ${error.message}`); process.exit(1); }
 const out = resolve(opt('--out') ?? `/tmp/exact-web-js-dist/${app}`);
 // `--production` (delivery, tools/browser/deploy.mjs): a release, agent mode
@@ -151,7 +151,8 @@ if (devReload) for (const f of inspectHooked) writeFileSync(resolve(gen, f), wit
 // The arms sheet's host stamp (lower.js, LLP 1071.001 part B): a digest of the runtime array above as copied (the mode
 // and inspect transforms included), lower.js's own unstamped source among it; not the files copied after this.
 { const lower = readFileSync(resolve(here, 'lower.js'), 'utf8'); writeFileSync(resolve(gen, 'lower.js'), withRuntimeStamp(lower, runtime.map(f => ({ path: f, text: f === 'lower.js' ? lower : readFileSync(resolve(gen, f), 'utf8') })))); }
-// Canvas 2D surfaces are drawn by the Rust data module in a loaded chunk.
+// Canvas 2D surfaces load in a separate chunk: this runtime's engine uses
+// the web host's replayer, and the Rust data module supplies the drawing.
 const canvas2d = existsSync(resolve(gen, 'canvas2d.flag'));
 {
   const named = canvas2d ? readFileSync(resolve(gen, 'canvas2d.flag'), 'utf8').split('\n') : [];
@@ -269,7 +270,7 @@ writeFileSync(resolve(gen, 'main.js'), [
     "  const [epochAtZero, utcOffset] = reportTime(clock.now), [locale, timeZone, seed, formatLocale] = reportPlace().split('\\0');",
     "  return timeFields(name, { epochAtZero, utcOffset, locale, timeZone, seed: Number(seed), formatLocale: formatLocale || locale, resolvedLocale: resolvedLocale() });",
     "} };",
-    // The zone's offset follows the clock : a timer, a `then` or the agent's `clock` that finds the offset
+    // The zone's offset follows the clock: a timer, a `then` or the agent's `clock` that finds the offset
     // at its instant changed (a DST change, a new zone) answers `exactTime` again first (LLP 1027.000.000 D2).
     "let told = reportTime(clock.now)[1];",
     "Clocked.push(() => { const o = reportTime(clock.now)[1]; if (o === told) return; told = o; commit(() => { for (const r of Resources) if (r.source === 'exactTime') R(r); }, 'time'); });",
@@ -540,7 +541,9 @@ if (how !== 'none' || markdownReaders) {
   try { await b.write({ file: resolve(gen, 'server.js'), format: 'iife', codeSplitting: false }); }
   finally { await b.close(); }
 }
-// Bundle the page's module and its chunks with Rolldown.
+// Bundle the page's module and its chunks with Rolldown. Its minifier
+// reduced sampled entry chunks by 6–10% after brotli compared with Bun;
+// these are bytes downloaded before the runtime starts.
 const preloadModules = [];
 {
   const b = await rolldown({ input: resolve(gen, 'main.js'),  transform: { ...bundleOptions.transform, define: { ...bundleOptions.transform.define, ...versionDefines, 'globalThis.__exactRender': 'false' } },
@@ -549,7 +552,8 @@ const preloadModules = [];
   // code at scale): Chrome compiles every function in it eagerly, and a
   // module it fetches (not `--inline`'s) as it streams in, on a background
   // thread, instead of on the main thread at each function's first call.
-  // Other browsers read a comment.
+  // A large mount calls most of those functions. Eager compilation trades
+  // more heap for less work during that mount; other browsers read a comment.
   const built = await b.write({ dir: out, format: 'esm', minify: true, comments: false, entryFileNames: 'app.js', chunkFileNames: '[name]-[hash].js',
     postBanner: (chunk) => chunk.isEntry ? '//# allFunctionsCalledOnLoad' : undefined });
   preloadModules.push(...built.output.filter(file => file.type === 'chunk').map(file => file.fileName));

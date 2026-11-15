@@ -1039,7 +1039,9 @@ test('vertical rubber-band travel does not trigger collection scroll corrections
   }
 }, 60000);
 
-// @ref runner/src/instance/collection/index_tests.rs `an_anchor_past_the_end_keeps_its_overshoot` on the JS target's size index.
+// @ref runner/src/instance/collection/index_tests.rs `an_anchor_past_the_end_keeps_its_overshoot`
+// Case by case on the JS target's size index, including the other branches
+// of out-of-range anchor handling.
 test('an anchor past the end keeps its overshoot, as the runner\'s does', async () => {
   const result = await evaluate(`(async () => {
     const port = document.createElement('div');
@@ -1088,7 +1090,7 @@ test('an anchor past the end keeps its overshoot, as the runner\'s does', async 
   expect(result.gone[0]).toBe(0);
 }, 60_000);
 
-// @ref runner/src/instance/collection/start.rs `anchor_offset` : an opening list's anchor is taken at its
+// @ref runner/src/instance/collection/start.rs `anchor_offset`: an opening list's anchor is taken at its
 // end in its port, `max_offset(port)`, so it carries no overshoot (once it has opened it no longer follows its end).
 test('a list opened at its end anchors at its end with no overshoot', async () => {
   const result = await evaluate(`(async () => {

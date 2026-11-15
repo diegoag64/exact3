@@ -136,7 +136,7 @@ export async function fetchWith(set, input, init = {}, expires = null, redirect 
       response.body?.cancel().catch(() => {});
       throw new FetchError('Refused', "outside the app's grants (net.fetch): response URL is unavailable");
     }
-    // A redirect that left the grants names where it led , as
+    // A redirect that left the grants names where it led, as
     // the native executor does; the browser followed it to this last hop.
     if (response.url && (asset
       ? new URL(response.url).origin !== globalThis.location?.origin

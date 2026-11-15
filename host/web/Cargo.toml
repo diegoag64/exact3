@@ -1,4 +1,6 @@
 # Shared DOM/CSS projection for the JS compiler; the native reference host is optional.
+# The DOM mirrors the kernel tree. Rust projects style rows into CSS; the
+# browser performs layout and plays transitions, with no per-frame Rust tick.
 [package]
 name = "exact-web"
 version.workspace = true

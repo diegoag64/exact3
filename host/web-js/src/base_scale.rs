@@ -7,7 +7,9 @@
 //! - the sheet declares every base name the design does not define, once
 //!   as a custom property on `:root`, `--exact-<name>` (`--exact-space-md`),
 //!   from the kernel's table, never a copied number, when the plan may read
-//!   any base name as a length, and none when it can't;
+//!   any base name as a length, and none when it can't ([`named`]);
+//!   declaring the complete set lets a binding switch between base names
+//!   without reading a custom property missing from the sheet;
 //! - a bound row's value naming one reads that property (`measures::map`),
 //!   an SVG attribute its length;
 //! - a length token over base names is a `calc()` over their
@@ -27,10 +29,11 @@ use std::collections::BTreeSet;
 
 /// The base names the sheet declares and the maps hold: every one the
 /// design does not define when the plan may read any base name as a length,
-/// none when it can't. It may read one when:
+/// none when it can't. Declare all nine together so a switch between two
+/// base names never needs a property the sheet lacks. It may read one when:
 /// - a length token aliases one (`card.pad: length = space.md`), or is an
 ///   expression over one (`calc(space.md * 2)`), or a shadow
-///   token's length is (`0 space.md 4px black`, B3);
+///   token's length is (`0 space.md 4px black`);
 /// - a length row's value may be one, through `?:`, `match` and `let` (its
 ///   bytecode's string constants, trimmed as the page's lookup trims,
 ///   [`returns`]);
@@ -134,7 +137,7 @@ fn reads(plan: &Plan) -> Vec<&'static str> {
 /// (`color-scheme`, `font-style`, `dynamic-range-limit`), where the codec
 /// then refuses the length the name reads: so on such a row a base name is
 /// refused either way, and counting it would declare the scale in an app
-/// that never uses it . Asked of the codec itself, with `1px`.
+/// that never uses it. Asked of the codec itself, with `1px`.
 pub fn reads_length(id: StyleId) -> bool {
     use exact_kernel::style::theme::{admits, Kind};
     if !admits(Kind::Length, id) {
@@ -151,7 +154,7 @@ pub fn reads_length(id: StyleId) -> bool {
 /// `String.prototype.trim`): its WhiteSpace (tab, vertical tab, form feed,
 /// U+FEFF and every space separator) and LineTerminator (LF, CR, U+2028,
 /// U+2029) code points. Rust's `trim` differs: it keeps U+FEFF and strips
-/// U+0085 .
+/// U+0085.
 fn js_trim(text: &str) -> &str {
     let js_space = |c: char| {
         matches!(
@@ -180,7 +183,7 @@ struct Value {
     unknown: bool,
     ty: Option<exact_plan::TypesId>,
     /// A constructed option's or list's element (`Some(x)`, `[12, 16]`),
-    /// which a region's frame holds .
+    /// which a region's frame holds.
     item: Option<Box<Value>>,
     /// No value at all: `none`'s payload, which a join takes as the other's.
     nothing: bool,
@@ -241,7 +244,7 @@ impl Value {
     /// Whether every string it may be holds a part no base name holds, so
     /// no concatenation with it is one (a digit, `px`, `%`).
     /// Trimmed, as the page's lookup trims ([`js_trim`]): a part of only
-    /// whitespace proves nothing . No string
+    /// whitespace proves nothing. No string
     /// and not unknown, in a concatenation, is an earlier one proven
     /// base-free.
     fn no_base(&self, plan: &Plan) -> bool {
@@ -298,7 +301,7 @@ fn frame_value(
         let region = region_at(plan, arm, depth).filter(|r| r.kind == kind)?;
         let subject = walk(plan, plan.code(region.subject), region.arm, nested + 1)?;
         // A constructed list or option (`[12, 16]`, `Some(size)`): its
-        // element as built .
+        // element as built.
         if let Some(item) = subject.item {
             return Some(Err(*item));
         }
@@ -340,7 +343,7 @@ fn walk(plan: &Plan, code: &[u8], arm: Option<exact_plan::ArmsId>, nested: u8) -
         match ins.op {
             Opcode::Number | Opcode::Bool | Opcode::Unit => stack.push(Value::default()),
             // `none`: an option with no payload, which joins with a `Some`'s
-            // to that one's element .
+            // to that one's element.
             Opcode::None => stack.push(Value {
                 item: Some(Box::new(Value::nothing())),
                 ..Value::default()
@@ -361,7 +364,7 @@ fn walk(plan: &Plan, code: &[u8], arm: Option<exact_plan::ArmsId>, nested: u8) -
                     ..Value::default()
                 });
             }
-            // A list literal: its items' join .
+            // A list literal: its items' join.
             Opcode::List => {
                 let mut item: Option<Value> = None;
                 for _ in 0..ins.args[0] {

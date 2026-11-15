@@ -142,7 +142,7 @@ export function motionController({views,now,generation,request,applyBatch,inert,
   // CSS height clamps negative interpolated lengths. Keep every spring sample
   // and its timing; only its displayed length changes, not the engine curve.
   // A translate frame is `[x,y]` lengths, or `[x,y,px,py]` with percentages
-  // of the box, which the browser resolves .
+  // of the box, which the browser resolves.
   const axis=(l,p)=>p?(l?`calc(${l}px + ${p}%)`:`${p}%`):`${l}px`;
   const css=(property,value)=>property==='translate'?`${axis(value[0],value[2])} ${axis(value[1],value[3])}`:property==='rotate'?`${value[0]}deg`:property==='height'?`${Math.max(0,value[0])}px`:String(value[0]);
   const call=(op,h,value=[0,0],t=now())=>request({op,view:h.view,property:h.property,token:h.token??0,x:value[0],y:value[1],now:t});
@@ -1049,7 +1049,7 @@ export function motionController({views,now,generation,request,applyBatch,inert,
       const {knee,resistance}=gesture();
       const rubber=x=>Math.abs(x)<=knee?x:Math.sign(x)*(knee+(Math.abs(x)-knee)*resistance);
       const inverse=x=>Math.abs(x)<=knee?x:Math.sign(x)*(knee+(Math.abs(x)-knee)/resistance);
-      // `swiperight`, `swipeleft` or both : the screen's
+      // `swiperight`, `swipeleft` or both: the screen's
       // directions, a right-to-left layout's too, as on the native hosts.
       const ways=()=>{const on=el.exactHandlers??el.dataset.exactOn?.split(' ')??[];return [on.includes('swiperight'),on.includes('swipeleft')];};
       const progressOf=x=>{const [right,left]=ways();return Math.max(0,Math.min(1,(right&&left?Math.abs(x):left?-x:x)/knee));};
@@ -1285,7 +1285,7 @@ export function arrangeController({views,collections,motion,request,applyBatch,n
     });
     // A touch is implicitly captured by the element it lands on, often the
     // grip's text child; taking capture to the grip bubbles that child's
-    // capture loss here, which is not the contact ending .
+    // capture loss here, which is not the contact ending.
     const up=v=>{if(v.pointerId!==e.pointerId||v.type==='lostpointercapture'&&v.target!==b.el)return;cleanup();if(!drag)return;
       const cancel=v.type!=='pointerup';if(!cancel&&!sampleMove(drag,v.clientX,v.clientY)){terminal(drag,true);return;}
       terminal(drag,cancel);};

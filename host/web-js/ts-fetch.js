@@ -425,7 +425,7 @@ const GuardedAbortSignal = PageAbortSignal && new Proxy(PageAbortSignal, { get(t
 // a guard over the fake would find no getter and the page would not start.
 const NativeDate = globalThis.Date.prototype.constructor, NativeMath = globalThis.Math, NativeIntl = globalThis.Intl, construct = Reflect.construct;
 // A function, not a Proxy of the page's Date: its instances' prototype says
-// `constructor` is this one, so `new (new Date(0).constructor)` refuses too.
+// `constructor` is this one, so `new (new Date(0).constructor)()` refuses too.
 function GuardedDate(...args) {
   if (!new.target) return refuse('Date()');
   if (!args.length) return refuse('new Date()');

@@ -211,7 +211,7 @@ export const overPage = (route) => {
   const { backgroundColor: c = "rgba(1, 2, 3, 0)", backgroundImage: i = "none" } = getComputedStyle(route);
   return c !== "rgba(1, 2, 3, 0)" || i !== "none";
 };
-// A route that shows the page it covers: a sheet, or a full-screen route whose author wrote its background, which composites over that page as CSS has it . neutral.css gives a full-screen route a clear colour no author writes, so its computed colour tells whether the author wrote one, `transparent` included; a server render computes none (render.mjs). One that paints nothing hides the page, on the root's ground.
+// A route that shows the page it covers: a sheet, or a full-screen route whose author wrote its background, which composites over that page as CSS has it. neutral.css gives a full-screen route a clear colour no author writes, so its computed colour tells whether the author wrote one, `transparent` included; a server render computes none (render.mjs). One that paints nothing hides the page, on the root's ground.
 let pressedRow = null, pendingRow = null;
 const excluded = (el) => el.hasAttribute("popover") || el.hasAttribute("data-exiting") || getComputedStyle(el).display === "none";
 const rowPress = (el) => el.getAttribute("data-exact-router-press");

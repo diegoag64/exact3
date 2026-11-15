@@ -286,7 +286,7 @@ fn a_3d_rotate_and_translate_are_one_declaration_each() {
     assert!(text.contains("translate:1px 2px 3px;"), "{text}");
     assert!(text.contains("perspective:800px;"), "{text}");
     assert_eq!(text.matches("rotate").count(), 1, "{text}");
-    // : a percentage is the browser's to resolve.
+    //: a percentage is the browser's to resolve.
     let text = css(
         &[
             (StyleId::Translate, t("-50% 4px")),

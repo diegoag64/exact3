@@ -1,6 +1,8 @@
-// IntersectionObserver delivers its first entry after attachment. Agent settle
-// waits for that entry, up to 2 s, before reading the handler's state. Hold the
-// entry here to exercise the wait under a delayed frame.
+// IntersectionObserver always delivers a first entry, a frame or more
+// after attachment; observers.js attaches it after first paint. A delayed
+// frame can leave the handler's state unread at boot, so agent settle waits
+// for every observation's first entry, up to 2 s. Hold that entry here to
+// exercise the wait under a delayed frame (resize-boot.test.mjs does sizes).
 import { test, expect } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';

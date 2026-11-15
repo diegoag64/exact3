@@ -1,15 +1,16 @@
 // The host commands the JS target carries beyond rt.js's own, each as the
 // wasm web host runs it (host/web/glue.js, navigation.js), so a command the
 // compiler admits (contract/types/src/checks.rs `HOST_COMMANDS`) is one this
-// runtime carries (: `selectText` was refused here).
+// runtime carries (`selectText` was refused here).
 // Each is an export of its own name, a factory over `say` (the journal) and
 // `agentMode` (rt.js's, whether the agent drives the page): the compiled plan
 // imports the ones its actions name and hands them to rt.js's `useCommands`
 // (emit.rs, LLP 1047.002 D1), so a command no action names is never linked.
 // The compiler reads this file's `export const` names as it is built.
 import { popoverCommand, appRootFontSize, liveById, declaredScheme, setFieldSelection, setFieldRangeText } from "./navigation.js";
-// A development page may hold a fact over the app's own :
-// the app's choice kept as asked, with how to apply it, and applied only when the fact is not held.
+// A development page may hold a fact over the app's own, such as a copy
+// pinned by the design tool. Keep the app's requested choice and how to
+// apply it; apply that choice only while the fact is not held.
 const asked = (fact, value, apply) => { const x = globalThis.exact; if (!x) return apply(); (x.asked ??= {})[fact] = { value, apply }; if (!x.held?.[fact]) apply(); else x.onAsked?.(); };
 // Bare focus is the window's; under the agent it is journaled (LLP 1133.005 D10).
 export const focus = (say, agentMode) => id => id == null
@@ -97,7 +98,7 @@ export const captureScreenshot = say => (...args) => frame(say, "captureScreensh
 // A frame's inspector (LLP 1020.002 D11): a page has no API that opens the browser's developer tools.
 export const openDevTools = say => id => say(`openDevTools("${id}") refused: a page cannot open the browser's developer tools; open them from the browser's menu`);
 export const relaunch = () => () => location.reload();
-// `window.close()` : a browser closes only a window a
+// `window.close()`: a browser closes only a window a
 // script opened, and says so in its console otherwise.
 // `close(id)` is a dialog's (LLP 1101.001 P5): HTMLDialogElement's.
 export const close = say => id => id == null ? window.close() : modal(id, say, "close");
@@ -111,7 +112,7 @@ export const togglePopover = say => (id, source) => popoverCommand("togglePopove
 // loaded the newest root, and nothing is ever staged.
 export const deliveryCheck = say => () => say("delivery: no update store on the web; the page loaded the newest root");
 export const deliveryActivate = say => () => say("delivery: nothing is staged");
-// A media element's, by HTML's method names : media.js
+// A media element's, by HTML's method names: media.js
 // queues them for the web host's media glue (media-glue.js `run`).
 export const fastSeek = say => (id, seconds) => media(say, id, "fastSeek", seconds);
 export const load = say => id => media(say, id, "load");

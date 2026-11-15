@@ -306,7 +306,7 @@ const native = Object.freeze({
 // person chose (`documents-glue.js`, the handles its pickers keep). Without
 // storage grants the same interface refuses, without fetching any adapters.
 // A refusal is `{kind: 'Unavailable', code, message}`, with Hermes's codes
-// : 'agent' for a drive with no
+//: 'agent' for a drive with no
 // scratch store, 'denied' past the grants, the filesystem's POSIX name, else
 // 'failed'.
 const codedError = e => {
@@ -363,7 +363,7 @@ function queued(what, run) {
 }
 let toldAgent = false;
 // The databases open now, each with the answer that opened it (LLP 1097 D7). The host does not
-// close a handle an app may keep or share ; one left open by background work
+// close a handle an app may keep or share; one left open by background work
 // that failed is journaled instead, since the next open would find it locked.
 const openDatabases = new Set();
 let pendingAnswers = 0, owed = false; // `owed`: a failure skipped an owner-less handle for a pending answer
@@ -472,7 +472,7 @@ function storageOf(grants) {
     if (k == null) throw Object.assign(new Error(agentStorageRefusal), { kind: 'Unavailable', code: 'agent' });
     return k;
   });
-  // The first refused read or write is said once in the journal, as on every host .
+  // The first refused read or write is said once in the journal, as on every host.
   const tell = () => import('./storage-environment.js').then(env => {
     if (!toldAgent) { toldAgent = true; journal.push(`t=${clock.now} storage refused (agent): ${env.agentStorageRefusal}`); }
     return env;

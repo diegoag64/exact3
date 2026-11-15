@@ -1,9 +1,10 @@
 // Why a live proposal would not apply in place on the JS dev loop's pages
 // (LLP 1121): a token the pages write inline (a font-weight number, an SVG
 // attribute's) whose value moves. What can't be known yet is a rebuild too,
-// never live : with no design reader
+// never live: with no design reader
 // built, a proposal does not wait on a compile, so it says so and takes the
-// safe class, as a motion value no row reads does.
+// safe class, as a motion value no row reads does. A proposal that moves
+// an inline token is classified as a rebuild rather than applied live.
 
 /** `texts`: the proposal's files; `file`: the design's among them; `ready()`:
  * whether the reader is built; `read(text)`: its design (`{tokens}` or

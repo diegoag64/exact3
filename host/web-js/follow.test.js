@@ -1,4 +1,4 @@
-// `scrollFollowEnd` on an ordinary scroller on the JS target (follow.js; LLP 1070.000 §15, ), driven
+// `scrollFollowEnd` on an ordinary scroller on the JS target (follow.js; LLP 1070.000 §15), driven
 // through the runtime's hooks as a commit runs them: `Before`, the props, `After`, then the commit's commands, the
 // follow settling once they have run. Stand-in elements and ResizeObserver; the follower is the web host's own.
 import { test, expect, mock } from "bun:test";

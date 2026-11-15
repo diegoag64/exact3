@@ -1,6 +1,8 @@
 // The web host's own modules the JS target's runtime loads, copied beside it,
 // and the rewrites that point the runtime's `../web/…` imports at those copies.
-// The page build and headless differential driver share this inventory.
+// The page build and headless differential driver share this inventory:
+// a separate list can omit an adapter and leave the headless runtime
+// without the bundle its page counterpart loads.
 import { cpSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 

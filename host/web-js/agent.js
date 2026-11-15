@@ -123,7 +123,7 @@ export function install(exact) {
     // A determinate progress's `value` and `max` as written (LLP 1116 D8): the DOM's `value` is a number.
     if (el.tagName === 'PROGRESS') { for (const k of ['value', 'max']) if (el.hasAttribute(k)) props[k] = el.getAttribute(k); }
     else if ('value' in el && el.tagName !== 'BUTTON' && (!(el.tagName === 'OPTION' || el.type === 'checkbox' || el.type === 'radio') || el.hasAttribute('value'))) props.value = el.value;
-    // A password field's value is never agent output : a fixed mark, whatever its length, and its `type` as the runner's tree gives it.
+    // A password field's value is never agent output: a fixed mark, whatever its length, and its `type` as the runner's tree gives it.
     if (el.tagName === 'INPUT' && el.type === 'password') { props.type = 'password'; if (props.value) props.value = '•••'; }
     // A checkbox's or radio's model value, as the runner's tree gives its `checked` row.
     if (el.$checked !== undefined) props.checked = el.$checked;
@@ -162,7 +162,7 @@ export function install(exact) {
     }
     return n;
   };
-  // `inactive` (the runner's tree): under a route or tab its navigation root has not selected , and `hidden`
+  // `inactive` (the runner's tree): under a route or tab its navigation root has not selected, and `hidden`
   // too where the projection hides it (navigation.js `routeFlags`, as the wasm glue's `tree` reads it; LLP 1153 D8);
   // `unopened`: a tab panel whose tab has never been selected, empty until it is (LLP 1075.003 §3.7).
   const all = () => {
@@ -417,7 +417,7 @@ export function install(exact) {
         // `perf hatches` (LLP 1075.003.000.001 §3.3): the hatches' calls, timed, and what their code counted (hatches.js).
         if (req.hatches) return exact.hatchPerf ? exact.hatchPerf.reply(tags()) : { ...tags(), seq: exact.clock.epoch, plan: exact.plan ?? null, measuring: exact.plan != null, hatches: {}, calls: [], tickets: 0, counters: {}, timings: {}, rejected: 0, abandoned: 0, limited: 0 };
         let el = document.getElementById('exact-root');
-        // The view `tree` names .
+        // The view `tree` names.
         if (req.target != null) { const hit = targetOf(all(), req.target); if (!hit) return { error: `no view matches ${req.target}` }; el = views.get(hit.id); }
         return perf.reply(el, tags());
       }
@@ -445,7 +445,7 @@ export function install(exact) {
             seek(false);
             if (typeof stopped === 'string') return { error: `clock: ${stopped}`, clock: exact.clock.now };
             // A `then` that sent asks again; what it sends lands in the next round.
-            // A `then` that read a baked resource whose source is not ready leaves it waiting, in no flight .
+            // A `then` that read a baked resource whose source is not ready leaves it waiting, in no flight.
             if (!busy() && !activating()) return { clock: exact.clock.now, settled: true };
           }
           return { clock: exact.clock.now, settled: false, reason: activating() ? 'data' : 'requests' };
@@ -528,7 +528,7 @@ export function install(exact) {
         // A jump that fires timers which send nothing is one advance (one
         // journal line), as the runner's is. What was in flight before the
         // jump lands before a timer fires too, as the wasm and native hosts'
-        // jumps wait for it .
+        // jumps wait for it: a store's reply follows real time.
         // An armed `then` or a queue's `next` is due as a timer is (LLP 1092 D6).
         // No timer fires while a wake runs unseen (`clock.stopped`, wakes.js), so none waits on the network.
         const due = () => (!exact.clock.stopped && exact.clock.timers.some(t => t.due <= req.to)) || exact.mutations?.some(m => m.due <= req.to || m.next <= req.to);
@@ -611,7 +611,7 @@ export function install(exact) {
         const media = [...document.querySelectorAll('#exact-root video, #exact-root audio')].map(el => ({ id: id(el), state: { currentTime: el.currentTime, duration: Number.isFinite(el.duration) ? el.duration : null, paused: el.paused, muted: el.muted, volume: el.volume, playbackRate: el.playbackRate, readyState: el.readyState, videoWidth: el.videoWidth, videoHeight: el.videoHeight, src: el.currentSrc, error: el.error ? { code: el.error.code, message: el.error.message } : null, renderer: el.constructor.name } }));
         // The active head's fields, `null` where none is set, as the runner's `state.head` (agent.rs).
         const head = { ...Object.fromEntries(['title', 'description', 'image', 'canonical', 'robots', 'status'].map(k => [k, Head['head' + k[0].toUpperCase() + k.slice(1)] ?? null])), edited: Head.headEdited === 'true' };
-        // The drive's app storage : none unless it names a scratch store, as storage-environment.js's `storageKey`.
+        // The drive's app storage: none unless it names a scratch store, as storage-environment.js's `storageKey`.
         const store = new URL(performance.getEntriesByType?.('navigation')[0]?.name ?? location.href).searchParams.get('storage');
         const storage = store == null ? { available: false, code: 'agent', message: 'storage is unavailable in agent mode unless the drive names a scratch store (--storage <name>)' } : { available: true, store };
         // Each queue's waiting sends (LLP 1092 D10), as the runner's `state.queued`.
@@ -625,7 +625,7 @@ export function install(exact) {
         // The module's storage (LLP 1097 D8), as the runner's `state.background`.
         const background = exact.data?.background?.();
         const faults = faultsJson();
-        // Why each failed resource failed, as the runner's `state.failed` .
+        // Why each failed resource failed, as the runner's `state.failed`.
         const observed = exact.resources.map(r => [resourceKey(r), r.observation?.(names[2].indexOf(r.name))]).filter(([, v]) => v), resourceStatus = Object.fromEntries(observed), failures = Object.fromEntries(exact.resources.filter(r => r.failures).map(r => [resourceKey(r), { ...r.failures }]));
         const failed = Object.fromEntries(exact.resources.filter(r => r.failed).map(r => [resourceKey(r), r.error ?? 'it failed']));
         const mutationFailures = Object.fromEntries(exact.mutations.flatMap(m => { const failure = m.e(); return failure ? [[m.name, {code: failure[0], message: failure[1]}]] : []; }));

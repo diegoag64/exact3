@@ -67,7 +67,7 @@ function made(path, blob, version) {
 globalThis.exact.appURL = appURL;
 
 // A bundled page's given files (LLP 1020.001 D7): for a page of the app's origin
-// under its `assets/` or `deck/` (an .html or .htm file), read as the URL parser
+// under its `assets/` or `deck/` (an.html or.htm file), read as the URL parser
 // reads it, each query value that begins `app:/`, decoded as URLSearchParams
 // decodes it; null for any other source.
 export function pageFiles(src, base = document.baseURI) {

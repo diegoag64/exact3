@@ -416,7 +416,7 @@ pub fn emit(plan: &Plan, site_attrs: bool, dev_reload: bool) -> Result<Output, S
         let res = each::constructor(r, res);
         // An `else` row's compiled answer is the bake's for every launch,
         // never asked again (each was a worker turn; the runner's
-        // `is_placeholder_row`, ): it is settled, not a bake.
+        // `is_placeholder_row`): it is settled, not a bake.
         let kept = if is_placeholder { ",1" } else { "" };
         let carry = if dev_reload {
             format!(",{}{kept}", type_json(plan, r.ty))
@@ -1052,7 +1052,7 @@ impl Em<'_> {
                 kinds.iter().map(|k| k.name()).collect::<Vec<_>>().join(" "),
             ));
         }
-        // A pressable is focusable too, as natively ,
+        // A pressable is focusable too, as natively,
         // and so is a clipboard listener: the clipboard's events go to the focus.
         let on = kinds.iter().any(|k| {
             matches!(

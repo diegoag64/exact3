@@ -1,4 +1,11 @@
-// The web build selects the JavaScript target (LLP 1177 §2 item 9).
+// Build a Contract app for the web as an ES module over the JavaScript
+// runtime (LLP 1177 §2 item 9). Unsupported capabilities fail the build.
+// `--out <dir>` writes a release site there and prints hosting instructions;
+// development output defaults to the app's target/web-dist.
+// `--render <rust|js|none>` selects pages rendered at build. `--check`
+// validates dependencies and toolchains without publishing a build; the JS
+// compiler selects the plan's artifacts. Both builds use the neutral look
+// (look.mjs). A completion marker names target `js` for the driver and server.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve, sep } from 'node:path';
@@ -22,7 +29,13 @@ async function main(args) {
   const [{ resolveApp, webDist }, { webInputDigests }, { appManifestDigest, appSources, buildFileCards, hostingNotes, replaceBuild }, { foreignBeside }] = await Promise.all([
     import('../../tools/browser/app.mjs'), import('../../tools/browser/launch.mjs'), import('./serve.mjs'), import('./generations.mjs'),
   ]);
+  // Resolve packages first, so missing dependencies name `bun install`
+  // before output admission or build work starts.
   const app = resolveApp(args[0]);
+  // Resolve links before admitting an output directory that replaces its
+  // contents: never the app, the checkout, or a directory holding either.
+  // Within the app only dist/ and target/ stay outside the source scan.
+  // Existing contents and adjacent generations must belong to a web build.
   function outPath(given) {
     let at = resolve(given);
     const rest = [];
@@ -39,17 +52,25 @@ async function main(args) {
     if (foreign) refuse(foreign);
     return path;
   }
+  // A site to host is a release: agent mode is refused. An ordinary dev
+  // build takes development trust regardless of the inherited environment.
   const dist = outDir ? outPath(outDir) : webDist(app), release = !!outDir || args.includes('--production');
   mkdirSync(dirname(dist), { recursive: true });
+  // Build beside the output and publish only the complete stage, so
+  // concurrent builds cannot mix files. Keep the prior generation for
+  // readers that still need its chunks (replaceBuild).
   let stage = mkdtempSync(`${dist}.stage-`);
   try {
     const renderAt = args.indexOf('--render'), render = renderAt < 0 ? 'js' : args[renderAt + 1];
+    // Snapshot inputs before compilation: edits, removals and concurrent
+    // publication must remain changes for the next staleness check.
     const inputRoots = webSourceRoots(app, true, render), inputsAt = Date.now();
     const inputs = release ? null : webInputDigests(app, true, inputRoots), sources = appSources(app.dir, dist).digest;
     const flags = [...args.slice(1), ...(checkOnly ? ['--prerequisites'] : []), ...(release && !args.includes('--production') ? ['--production'] : [])];
     const child = spawnSync(process.execPath, [fileURLToPath(new URL('../web-js/build.mjs', import.meta.url)), app.name, '--out', stage, ...flags], {
       encoding: 'utf8', maxBuffer: 256 << 20, env: { ...process.env, EXACT_APP_DIR: app.dir, EXACT_UPDATE_TRUST: release ? 'production' : 'development' },
     });
+    // Diagnostics name the public output, never its temporary stage.
     const said = text => (text ?? '').replaceAll(stage, dist);
     process.stdout.write(said(child.stdout));
     process.stderr.write(said(child.stderr));
@@ -60,6 +81,8 @@ async function main(args) {
       return 0;
     }
     if (inputs) {
+      // An include first discovered by Cargo cannot certify bytes edited
+      // during compilation: record a newly created input as unknown.
       const next = webSourceRoots(app, true, render);
       inputRoots.splice(0, inputRoots.length, ...next);
       for (const [path, bytes] of Object.entries(webInputDigests(app, true, next))) if (!Object.hasOwn(inputs, path)) {
@@ -67,10 +90,17 @@ async function main(args) {
         inputs[path] = info && info.ctimeMs >= inputsAt ? null : bytes;
       }
     }
+    // Write the marker last in the stage. It names the complete build;
+    // changed or removed sources during compilation leave sources null,
+    // forcing the server to rebuild rather than certify those inputs.
+    // Input digests compare bytes, not timestamps.
     writeFileSync(resolve(stage, '.exact-build.json'), JSON.stringify({ exactBuild: 1, target: 'js', app: { id: app.id, name: app.displayName },
       manifestSha256: appManifestDigest(app), files: buildFileCards(stage), ...(inputs ? { inputs, inputsAt, inputRoots } : {}),
       sources: appSources(app.dir, dist).digest === sources ? sources : null, ...(release ? { release: true } : {}) }) + '\n');
     if (release) {
+      // Publish the site without captured sources or other intermediates.
+      // Request/cached routes still need their server bundle and analyzed
+      // sheet; a render server also needs the app's CSP.
       const routes = JSON.parse(readFileSync(resolve(stage, 'routes.json'), 'utf8')).routes;
       const kept = [...routes.some(r => ['request', 'cached'].includes(r.render)) ? ['server.js', 'page-style.json'] : [], 'csp.json']
         .filter(name => existsSync(resolve(stage, '.gen', name))).map(name => [name, readFileSync(resolve(stage, '.gen', name))]);

@@ -156,7 +156,7 @@ export const onFocusWithin = (e, kind, f, l) =>
       KeyEvent = outer;
     }
   });
-// `keycapture` hears keydown outermost first, then `key` bubbles; `keyup` bubbles too . An action taking one more
+// `keycapture` hears keydown outermost first, then `key` bubbles; `keyup` bubbles too. An action taking one more
 // parameter hears the KeyboardEvent record (contract/types selection.rs's order: code, repeat and isComposing last; a
 // keyCode-229 keydown, one an input method processed, is composing, as web code takes it: WebKit's Enter that commits a
 // composition comes after `compositionend`, isComposing false). With nothing focused a key or a clipboard event targets
@@ -219,7 +219,7 @@ function onWindow(kind, listener) {
   addEventListener(kind, listener);
   onEnd(() => removeEventListener(kind, listener));
 }
-// The window's, heard by every connected element that declares it .
+// The window's, heard by every connected element that declares it.
 export const onUnload = (e, kind, f, l) => {
   return onWindow('beforeunload', ev => {
     if (!e.isConnected) return;
@@ -233,7 +233,7 @@ export const onUnload = (e, kind, f, l) => {
   });
 };
 // Enter's default: after every `key` handler on the path (the window's listener is last), unless one prevented it, and
-// after the browser's own default, HTML's `change` on Enter ; the field's next key or edit (before it
+// after the browser's own default, HTML's `change` on Enter; the field's next key or edit (before it
 // applies; an Enter from a textarea or an editor edits itself) runs it first, so the action reads the text Enter
 // submitted (r27 t2: typing at once after Enter submitted the next text)
 export const onSubmit = (e, kind, f, l) => {
@@ -368,9 +368,9 @@ export const onPointer = (e, kind, f, l) => {
         },
   );
 };
-// UI Events' `contextmenu` is a PointerEvent: where the secondary click was .
+// UI Events' `contextmenu` is a PointerEvent: where the secondary click was.
 // A text field's own edit menu stays the browser's (navigation.js `editMenu`); a control's input has none, so its
-// node's handler runs . The nearest handler alone hears it, as on the wasm host and macOS .
+// node's handler runs. The nearest handler alone hears it, as on the wasm host and macOS.
 export const onContextmenu = (e, kind, f, l) => {
   return l(kind, ev => {
     if (editMenu(ev.target)) return;
@@ -380,7 +380,7 @@ export const onContextmenu = (e, kind, f, l) => {
   });
 };
 // DOM's own, bubbling to every ancestor's handler; one that calls `preventDefault()` keeps the scroll (a pinch is a
-// Control-held wheel) from happening .
+// Control-held wheel) from happening.
 export const onWheel = (e, kind, f, l) => {
   return e.addEventListener(
     'wheel',

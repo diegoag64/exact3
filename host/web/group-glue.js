@@ -245,7 +245,7 @@ export function groupController({ views, collections, request, applyBatch, now, 
       }
       v.preventDefault(); v.stopPropagation(); move(d, v);
     });
-    // A child's capture loss while the grip takes capture is no cancel .
+    // A child's capture loss while the grip takes capture is no cancel.
     const up = v => {
       if (v.pointerId !== e.pointerId || v.type === 'lostpointercapture' && v.target !== b.el) return;
       if (!d) {

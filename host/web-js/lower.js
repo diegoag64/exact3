@@ -55,7 +55,7 @@ export function Pc(e, key, statics, name, values, props, recipe) {
     }
     rule(`${name}-${k}`, recipe, values[k]);
     e.className = `${statics}${name}-${k}`;
-    // The renderer's inline rows go after the class is on, in the same task: no frame shows neither .
+    // The renderer's inline rows go after the class is on, in the same task: no frame shows neither.
     if (rendered) for (const p of props) e.style.removeProperty(p);
     rendered = false;
   });

@@ -131,7 +131,8 @@ ${handle('reorderFor', '', 16)}
 }, 60_000);
 afterAll(() => { server?.stop(true); if (dir) rmSync(dir, { recursive: true, force: true }); });
 
-// The drag sequence includes browser frames and settlement waits; allow time for delayed frames.
+// About twenty drags and their settles can take 40–66 s under load.
+// Browser frames and settlement waits can exceed a one-minute timeout.
 test.each(['transform', 'height', 'reorder'])('%s resolves computed bindings and changing ancestor IDs', async mode => {
   const browser = await open({ host: 'web', url: server.url.href, size: [800, 800] });
   try {

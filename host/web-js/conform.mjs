@@ -87,7 +87,7 @@
 //   Typed state and the existing wasm/JS tree fields (plus focus) compare
 //   exactly. Boxes compare by testId in their parent's coordinate space:
 //   positions and sizes tolerate 4 CSS px (engines shape
-//   glyphs 1.6-3.3 px apart), scroll offsets 1 px; a wrap moves a box by a
+//   glyphs 1.6-3.3 px apart, measured 2026-10-07), scroll offsets 1 px; a wrap moves a box by a
 //   whole line at the pinned line height, so it still fails. Larger
 //   CSS-permitted differences must be named in
 //   conformance/known-<engine>.json and print as KNOWN. Screenshots are never
@@ -306,7 +306,7 @@ function diffLayout(a, b, treeA, treeB, relative = false, reference = 'wasm', ot
     for (const k of ['x', 'y', 'w', 'h', 'sx', 'sy']) {
       if (!(k in x) && !(k in y)) continue;
       // Cross-browser (relative) geometry is each box against its parent, within 4 px either way: engines
-      // shape glyphs 1.6–3.3 px apart . A wrap moves a box by a line (19.2 px for 16 px
+      // shape glyphs 1.6–3.3 px apart. A wrap moves a box by a line (19.2 px for 16 px
       // text at the pinned line-height 1.2; less for small authored text) and fails; scroll offsets stay at 1 px;
       // Chrome conformance stays at 0.5 px.
       const d = Math.abs((x[k] ?? 0) - (y[k] ?? 0)), tolerance = relative ? (k === 'sx' || k === 'sy' ? 1 : 4) : 0.5;

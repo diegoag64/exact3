@@ -29,8 +29,8 @@ midi clk fa
 midi clk clock 100 300
 # Start again, then ticks 10 ms apart: each re-anchor keeps what the last
 # one kept, and a note at the hold's edge is neither taken back nor queued
-# again ( 1). Start again exactly at the count-in's first hit
-# takes it back; after a gap no beat played is played again .
+# again. Start again exactly at the count-in's first hit
+# takes it back; after a gap no beat played is played again.
 midi clk fa
 clock +25
 midi clk fa

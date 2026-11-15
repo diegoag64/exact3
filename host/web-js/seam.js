@@ -1,7 +1,17 @@
-// A development-only diagnostic for large answers crossing the web seam.
-// Answers are decoded or converted whole, then shape-checked on each ask.
-// Report an answer once per resource or mutation when its longest list
-// exceeds ROWS, so the app can bound that answer (LLP 1027.004).
+// A development-only diagnostic for large answers crossing the web seam
+// (perf.js installs it; production references none of it). Each ask copies
+// the answer whole: Rust bytes are decoded (rust-data.js), TypeScript
+// objects converted (ts-data.js), then the result is shape-checked. Report
+// an answer once per resource or mutation when its longest list exceeds
+// ROWS, in the journal (`exact.journal`, or the agent's logs), so the app
+// can bound that answer (LLP 1027.004).
+//
+// ROWS comes from a Chrome measurement on 2026-10-04: a rich message row
+// with paragraphs, runs and reactions cost about 5 µs at the seam, about
+// 4 µs of it decoding; a flat row cost about 0.9 µs. At 2,000 rich rows the
+// seam approaches a 60 Hz frame. A 10,000-row feed answer made a tap cost
+// 80–96 ms, compared with 16–24 ms for a bounded answer. The threshold
+// diagnoses whole-history answers rather than small working windows.
 export const ROWS = 2000;
 
 /** The rows of the longest list in `v`, at any depth, by its plan type

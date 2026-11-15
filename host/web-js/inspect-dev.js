@@ -332,7 +332,7 @@ async function selectUp({ up, plan, from, instance }) {
   const el = inspecting.selected?.el;
   if (!inspecting.on || !el?.isConnected || !Number.isSafeInteger(up)) { await refresh(); return; }
   // (Only the selection, its instance and the plan the server took them from. One that moved since on its way here is
-  // no inability : the page reports its selection as it is now, and the tool's chain follows.)
+  // no inability: the page reports its selection as it is now, and the tool's chain follows.)
   if (inspecting.selected.plan !== (globalThis.exact?.plan ?? null) || plan !== inspecting.selected.plan || from !== inspecting.selected.site || JSON.stringify(instance ?? []) !== inspecting.selected.instance) { await refresh(); return; }
   const copies = copiesHeld.plan === plan ? copiesHeld.list : null;
   if (!copies) { await refresh(); return; }
@@ -505,7 +505,8 @@ function outlineSites(frame) {
   // nowhere, never another copy of it; else (the tool's
   // Outline, or a selection kept across a reload, its element unknown) the first. As host/web/dev.js and the Apple
   // hosts' Inspect.revealing.
-  //
+  // Shown means rendered and not `visibility: hidden`: a hidden element's
+  // box can still scroll, so testing its box alone selects the wrong copy.
   const shown = (el) => el.isConnected && (el.checkVisibility?.({ visibilityProperty: true }) ?? true);
   const was = inspecting.selected;
   const holds = was?.el && was.plan === frame.plan && wanted.has(String(was.site));

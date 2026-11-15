@@ -1,5 +1,5 @@
 //! @ref LLP 1071.001 part B, B5 — enumerated style bindings lowered to
-//! classes .
+//! classes.
 //!
 //! A node whose dynamic style rows are all pure functions of one enum
 //! expression compared to literals gets one `Pc` (lower.js) in place of its
@@ -257,7 +257,7 @@ impl Em<'_> {
         };
         // The name is the arm set's content: its recipe, literals and every
         // module constant the recipe reads, so a build or a dev generation
-        // that changes any of them names new rules ,
+        // that changes any of them names new rules,
         // in two FNV-1a 64s (128 bits); lower.js also checks the content.
         let mut text = recipe.clone();
         text.push('\0');

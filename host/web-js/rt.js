@@ -515,7 +515,7 @@ export function commit(f, what = 'commit', finished) {
   const [out, cmds, landed, finishes] = [Out, Commands, Landed, Finishes],
     changed = Sched?.changed(queued), invocation = Invocation.id, origin = Origin.now();
   // A key handler's preventDefault/stopPropagation act on its event before the dispatch ends, a tree update a view
-  // transition defers too .
+  // transition defers too.
   if (KeyEvent || Propagating)
     for (const c of cmds.filter(c => c[0] === 'preventDefault' || c[0] === 'stopPropagation')) {
       cmds.splice(cmds.indexOf(c), 1);
@@ -704,7 +704,7 @@ export const Hosts = {
   // media.js's where a plan has media; without any, the same refusal
   requestFullscreen: id =>
     Media ? Media.requestFullscreen(id) : say(`requestFullscreen: refused: no video with id "${id}"`),
-  // an element's, by id ; list.js takes a row's
+  // an element's, by id; list.js takes a row's
   scrollIntoView: (id, block, inline, behavior) => {
     const e = liveById(id);
     if (e) e.scrollIntoView({ block: block ?? 'start', inline: inline ?? 'nearest', behavior: behavior ?? 'auto' });
@@ -728,7 +728,7 @@ export function useCommands(table) {
 }
 // A handler's `preventDefault()` and `stopPropagation()` act on its event (events.js `KeyEvent`, `Propagating`):
 // commands run before its commit returns; a stopped key reaches no ancestor's `key` handler, its default still does
-// ; a prevented beforeunload is the browser's "Leave site?" (Safari reads `returnValue`)
+//; a prevented beforeunload is the browser's "Leave site?" (Safari reads `returnValue`)
 Hosts.preventDefault = () => {
   KeyEvent?.preventDefault();
   if (KeyEvent?.type === 'beforeunload') KeyEvent.returnValue = '';

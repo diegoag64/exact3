@@ -1,5 +1,5 @@
-// Synthetic conformance plan: LLP 1115.000 D6
-//. A disabled custom button dims, unless its author styles its
+// Synthetic conformance plan: LLP 1115.000 D6.
+// A disabled custom button dims, unless its author styles its
 // own disabled state: an `opacity` written, or a colour or background that
 // reads what its `disabled` reads (Contract's `disabledStyled` mark). Both
 // web targets read the mark; the agent's tree reports each button's opacity.

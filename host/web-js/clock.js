@@ -48,7 +48,7 @@ export function frames(action, name) {
  * sent a request): true. A change receipt boundary also yields true; resume toward the same `to`. A refusal or 4096
  * commits stops there; a non-finite `to` (NonFiniteClock) leaves the clock where it was: its journal line, as the
  * runner's error. Under the agent the journal gets the runner's line for an advance that fired. `timers` false runs
- * only armed `then`s and change actions, at `to` = now, as an agent's input ends . */
+ * only armed `then`s and change actions, at `to` = now, as an agent's input ends (`Runner::land_then`). */
 export function advance(to, wall, stop, timers = true) {
   if (!Number.isFinite(to)) return (say(`refused advance: NonFiniteClock (${to})`), journal.at(-1));
   if (Poisoned) return (say('refused advance: Poisoned'), journal.at(-1));

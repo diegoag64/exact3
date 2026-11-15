@@ -1,6 +1,9 @@
-// Declared fonts use font-display: optional. Load every declared face before
-// the first render, waiting up to 100 ms, so later weights do not retain
-// fallback metrics merely because their first use occurs during rendering.
+// Declared fonts are font-display: optional faces (src/faces.rs): a face
+// first needed while it still loads is never used on that page. A preload
+// may serve one weight while later weights start fetching during a long
+// first render; without a cache, their names and tabs can keep fallback
+// widths. Start every declared face before rendering and wait up to 100 ms,
+// matching the wasm reference's prepareFonts wait (build.mjs's main.js).
 import { test, expect } from 'bun:test';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';

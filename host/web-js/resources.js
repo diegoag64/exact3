@@ -136,7 +136,7 @@ function reply(t, name, source, held, f, next, gone) {
       !held()
     )
       return;
-    // why, on the line a test failure quotes ; a
+    // why, on the line a test failure quotes; a
     // development page's console too (LLP 1142 D4)
     const failed = `request ${t.id} (${name}) failed and is no longer pending: ${next}: ${Refused?.message ?? Refused}`;
     say(failed);
@@ -467,7 +467,7 @@ export function res(
           return r.value;
         }
         // Not ready (Rust loads after first paint): the bake's answer stands, not pending, asked at `ready` as at
-        // data_ready ; another compiled value stands, stale, forced then (LLP 1027 D4). That ask's refusal
+        // data_ready; another compiled value stands, stale, forced then (LLP 1027 D4). That ask's refusal
         // fails it, not the commit; a commit refused otherwise is followed by one failing it.
         const shown = baked && eq(a, r.settled);
         r.launch = !forced && waited !== false;

@@ -600,7 +600,7 @@ export async function request(op, { grantSet, loadPageNative, moduleLoader, loca
     if (!early && !asset && !op.stream && takeFault(url)) return failed(1, faultMessage(url));
     if (!early && expired()) return failed(10, `the request timed out after ${op.timeoutMs} ms`);
     const response = await (early || fetch(asset ? localAssetURL(url) : url, init));
-    // A redirect that left the grants names where it led : the
+    // A redirect that left the grants names where it led: the
     // browser followed it, and the response's URL is the last hop's.
     if (!response.url && response.type !== 'opaqueredirect') {
       response.body?.cancel().catch(() => {});

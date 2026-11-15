@@ -37,7 +37,7 @@
 // A voice before the page's first user activation is dropped and journaled,
 // never queued (a queue would burst on the first tap): a capture-phase
 // `pointerdown`, `keydown` or `touchend` resumes the context, so the press
-// that runs a commit plays that commit's sound .
+// that runs a commit plays that commit's sound.
 const ACTIVATING = ['pointerdown', 'keydown', 'touchend'];
 
 /** Where every browser measured has `getOutputTimestamp`, the pair it gives;

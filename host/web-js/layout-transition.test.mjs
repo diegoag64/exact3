@@ -1,4 +1,4 @@
-// A bound `-exact-layout-transition` on the JS runtime (): the shape reduced motion takes, `none` while calm
+// A bound `-exact-layout-transition` on the JS runtime: the shape reduced motion takes, `none` while calm
 // and a curve otherwise. A row holding the curve slides when a row above it goes; one whose value is `none` jumps; one
 // that gains the curve in the commit that moves it slides from where it was, as presence-glue.js plays a style op that
 // gains the row. Build exact-web-js once before running this test (docs/testing.md).

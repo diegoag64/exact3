@@ -12,7 +12,7 @@ function made(e, attrs, rendered) {
 }
 
 /** A bound `rel`, `target` or `href`: a link to an absolute URL leaves the app in a new browsing context unless its
- * `target` is authored . A bound `target` is written as a literal one
+ * `target` is authored (element.rs `leaves_app`, `props_of`). A bound `target` is written as a literal one
  * is, except that a name starting with `_` that is not one of HTML's keywords is `_blank`, a window with no name
  * (LLP 1030.004 D1). */
 function prop(e, name, v) {

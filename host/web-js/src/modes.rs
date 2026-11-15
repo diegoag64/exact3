@@ -655,7 +655,7 @@ pub fn design(plan: &Plan) -> serde_json::Value {
 /// The plan's structure as the dev loop keeps a build by it: the plan's,
 /// and the base names the sheet declares (`base_scale::named`), so an edit
 /// that comes to name one the sheet lacks (`card.pad: space.md` to
-/// `space.lg`) rebuilds, never batches a `var()` nothing declares . A plan that names none keeps the plan's alone.
+/// `space.lg`) rebuilds, never batches a `var()` nothing declares. A plan that names none keeps the plan's alone.
 pub fn structure(plan: &Plan) -> String {
     structure_of(plan, plan)
 }

@@ -1,7 +1,7 @@
 //! What the emitted program writes for ARIA roles and states: the native control a role is,
 //! the input piece a composite role loads, and the attributes a state is.
 
-/// LLP 1075.003 §9.9 : a tab that names its panel and holds
+/// LLP 1075.003 §9.9: a tab that names its panel and holds
 /// a badge is the platform's tab, which the neutral look draws as a tab with
 /// its badge; it was a bare button, drawn as a plain one.
 #[test]

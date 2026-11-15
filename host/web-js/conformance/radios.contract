@@ -1,4 +1,4 @@
-// Synthetic conformance plan: HTML's radio and a text field's selection
+// Synthetic conformance plan: HTML's radio and a text field's selection.
 // A radio checks itself and unchecks its
 // group (`name`) at once, its `change` carrying its `value`; a checked radio
 // tapped again fires nothing; the arrows move the check to the next enabled
