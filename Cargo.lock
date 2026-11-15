@@ -125,6 +125,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-explore"
+version = "0.1.0"
+dependencies = [
+ "exact-model",
+]
+
+[[package]]
 name = "exact-kernel"
 version = "0.1.0"
 dependencies = [
@@ -144,6 +151,10 @@ dependencies = [
 
 [[package]]
 name = "exact-location"
+version = "0.1.0"
+
+[[package]]
+name = "exact-model"
 version = "0.1.0"
 
 [[package]]

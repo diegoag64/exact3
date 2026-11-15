@@ -37,7 +37,7 @@ pub enum ControlKind {
     /// its title and image its children.
     Button,
     /// `progress` with no `value`: HTML's indeterminate progress, shown as
-    /// the platform's activity indicator (LLP 1069.001, amended 2026-10-07).
+    /// the platform's activity indicator (LLP 1069.001).
     Progress,
     /// `progress` with a `value`: HTML's determinate progress bar, the
     /// platform's own ([`Progress`]; LLP 1116 D8).

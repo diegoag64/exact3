@@ -513,7 +513,7 @@ pub enum StyleValueError {
         refusal: crate::style::EnvRefusal,
     },
     /// A `min()`, `max()` or `clamp()` length the kernel does not hold
-    /// (LLP 1001 §2, 2026-10-07); `reason` names what.
+    /// (LLP 1001 §2); `reason` names what.
     BadComparison {
         style: StyleId,
         reason: &'static str,
