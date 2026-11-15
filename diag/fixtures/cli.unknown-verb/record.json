@@ -11,7 +11,7 @@
     "column": 7
   },
   "lost": "Nothing ran.",
-  "expected": "one of: help, version, ops, explain, fix",
+  "expected": "one of: help, version, ops, explain, fix, governs",
   "actual": "`verison`",
   "related": [],
   "host_fact": null,

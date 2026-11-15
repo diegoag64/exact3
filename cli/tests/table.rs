@@ -6,7 +6,7 @@ mod support;
 
 use exact_cli::table::{BUDGET, OPERATIONS};
 use exact_op::{Envelope, Verdict};
-use support::{generated, validate, Scratch};
+use support::{generated, validate, Scratch, GOVERNED_DOC};
 
 type Files<'a> = &'a [(&'a str, &'a [u8])];
 
@@ -74,6 +74,10 @@ fn every_verb_passes_with_an_envelope_its_schema_accepts() {
         ("notes.txt", b"colour = blue\n"),
         ("records.json", fix_records.as_bytes()),
     ];
+    let governed: &[(&str, &[u8])] = &[
+        ("llp/1177-exact3.rfc.md", GOVERNED_DOC.as_bytes()),
+        ("src/lib.rs", b"//! The library (LLP 1177 \xc2\xa72).\n"),
+    ];
     let cases: &[(&str, Files)] = &[
         ("exact help", &[]),
         ("exact help fix", &[]),
@@ -86,6 +90,7 @@ fn every_verb_passes_with_an_envelope_its_schema_accepts() {
         ("exact explain fix.stale-revision", &[]),
         ("exact fix records.json --dry-run", fix_files),
         ("exact fix records.json", fix_files),
+        ("exact governs src", governed),
     ];
     let mut covered = std::collections::BTreeSet::new();
     let mut failures = Vec::new();

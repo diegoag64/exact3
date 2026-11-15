@@ -475,6 +475,7 @@ name = "exact-cli"
 version = "0.1.0"
 dependencies = [
  "exact-diag",
+ "exact-governs",
  "exact-op",
  "serde",
  "serde_json",
@@ -556,6 +557,17 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "exact-governs"
+version = "0.1.0"
+dependencies = [
+ "exact-diag",
+ "exact-op",
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]

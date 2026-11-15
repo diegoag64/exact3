@@ -8,6 +8,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value;
 
+/// A record of one document, which governs `src/`, with one property that
+/// holds and one that fails.
+pub const GOVERNED_DOC: &str = "# LLP 1177: exact3\n\n**Type:** RFC\n**Status:** Draft\n\
+    **Governs:** `src/`\n\n## Properties\n\n| Id | Statement | Check | Status |\n|---|---|---|---|\n\
+    | `1177/library` | The library is documented. | `cargo test -p exact-cli` | holds |\n\
+    | `1177/tools` | The tools are documented. | `cargo test -p exact-cli` | fails |\n\n## Summary\n";
+
 /// A fresh directory under the target directory, removed on drop.
 pub struct Scratch(pub PathBuf);
 

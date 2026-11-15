@@ -1,6 +1,7 @@
 //! `--json` is the complete result; the terminal form shows what a person
 //! acts on and never contradicts it. Every id, file, verb and verdict in an
-//! envelope's JSON appears in its terminal form, as does the receipt.
+//! envelope's JSON appears in its terminal form, as does the receipt; an id
+//! the terminal leaves out is reached by a command it prints.
 
 mod support;
 
@@ -8,13 +9,16 @@ use exact_diag::render_argv;
 use serde_json::{json, Value};
 use support::Scratch;
 
-/// The values a person acts on: each `id`, `file`, `path` and `verb`.
-fn named(value: &Value, out: &mut Vec<String>) {
+/// The values a person acts on: each `id`, `file`, `path` and `verb`, with
+/// its key.
+fn named(value: &Value, out: &mut Vec<(String, String)>) {
     match value {
         Value::Object(map) => {
             for (key, v) in map {
                 match (key.as_str(), v) {
-                    ("id" | "file" | "path" | "verb", Value::String(s)) => out.push(s.clone()),
+                    ("id" | "file" | "path" | "verb", Value::String(s)) => {
+                        out.push((key.clone(), s.clone()))
+                    }
                     _ => named(v, out),
                 }
             }
@@ -24,22 +28,71 @@ fn named(value: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// The ids the JSON of each `exact … --json` command printed in backticks
+/// in `text` names.
+fn reachable(text: &str, dir: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for quoted in text.split('`').skip(1).step_by(2) {
+        let words: Vec<String> = quoted.split_whitespace().map(String::from).collect();
+        if words.first().map(String::as_str) != Some("exact") || !words.contains(&"--json".into()) {
+            continue;
+        }
+        let envelope = exact_cli::run(&words[1..], dir);
+        let mut found = Vec::new();
+        named(&serde_json::to_value(&envelope).unwrap(), &mut found);
+        out.extend(found.into_iter().filter(|(k, _)| k == "id").map(|(_, v)| v));
+    }
+    out
+}
+
 fn check(line: &str, dir: &std::path::Path) {
     let args: Vec<String> = line.split_whitespace().skip(1).map(String::from).collect();
     let envelope = exact_cli::run(&args, dir);
     let text = exact_cli::render::envelope(&envelope);
     let mut json = serde_json::to_value(&envelope).unwrap();
     json["receipt"] = Value::Null;
-    let mut wanted = vec![
+    let mut wanted: Vec<(String, String)> = [
         envelope.verdict.word().to_string(),
         render_argv(&envelope.receipt.argv),
         serde_json::to_string(&envelope.receipt.input).unwrap(),
-    ];
+    ]
+    .map(|w| (String::new(), w))
+    .into();
     named(&json, &mut wanted);
-    for want in wanted {
-        assert!(text.contains(&want), "`{line}` prints no `{want}`:\n{text}");
+    let mut listed = None;
+    for (key, want) in wanted {
+        if text.contains(&want) {
+            continue;
+        }
+        let ids = listed.get_or_insert_with(|| reachable(&text, dir));
+        assert!(
+            key == "id" && ids.contains(&want),
+            "`{line}` prints no `{want}`, nor a command that lists it:\n{text}"
+        );
     }
 }
+
+/// The answer `exact governs` prints for this repository fits one screen;
+/// its findings follow it.
+#[test]
+fn the_terminal_form_of_governs_is_one_screen() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let record = exact_governs::record::Record::read(&root).unwrap();
+    for target in [".", "model/src", "kernel", "cli", "llp"] {
+        let path = target.trim_start_matches('.');
+        let answer = exact_governs::answer::answer(&root, &record, path);
+        let text = exact_governs::cli::render(&answer, target);
+        let lines = text.lines().count();
+        assert!(
+            lines <= SCREEN,
+            "`exact governs {target}` prints {lines} lines:\n{text}"
+        );
+        check(&format!("exact governs {target}"), &root);
+    }
+}
+
+/// The lines of one terminal screen.
+const SCREEN: usize = 40;
 
 #[test]
 fn every_id_file_verb_and_verdict_of_the_json_is_printed() {
@@ -71,6 +124,8 @@ fn every_id_file_verb_and_verdict_of_the_json_is_printed() {
         ("records.json", records.as_bytes()),
         ("stale.json", stale.as_bytes()),
         ("bad.json", "[\"é".as_bytes()),
+        ("llp/1177-exact3.rfc.md", support::GOVERNED_DOC.as_bytes()),
+        ("src/lib.rs", b"//! The library (LLP 1177, LLP 1001).\n"),
     ]);
     for line in [
         "exact ops",
@@ -87,6 +142,10 @@ fn every_id_file_verb_and_verdict_of_the_json_is_printed() {
         "exact fix missing.json",
         "exact fix records.json --dry-run",
         "exact fix records.json",
+        "exact governs src",
+        "exact governs src/lib.rs",
+        "exact governs tools",
+        "exact governs .",
     ] {
         check(line, &s.0);
     }

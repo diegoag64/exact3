@@ -16,8 +16,9 @@
 # class: finding | usage | environment | internal (it chooses the exit code)
 # severity: error | warning (only a finding may be a warning)
 
+# 20: `exact governs` adds four (LLP 1172.025 B3).
 [budget]
-ids = 16
+ids = 20
 
 [[diagnostic]]
 id = "cli.missing-verb"
@@ -224,4 +225,62 @@ rule = """
 `exact fix` repairs a record only by applying its edits. An error record with
 none remains, and is reported with the record's own fixes; its commands are
 next commands, which `fix` does not run.
+"""
+
+[[diagnostic]]
+id = "governs.ungoverned"
+layer = "cli"
+class = "finding"
+severity = "error"
+title = "No LLP governs the path"
+rule = """
+Every path in the repository is governed by an LLP whose `**Governs:**` line
+covers it or something in it (LLP 1172.025 B3). A path nothing covers meets
+no stated property and no check when it changes. Add the path's top-level
+directory, or the file at the root, to the `**Governs:**` line of the LLP
+that decides it, in the form `llp/AGENTS.md` states; where none decides it,
+the nearest honest one.
+"""
+
+[[diagnostic]]
+id = "governs.unknown-llp"
+layer = "cli"
+class = "finding"
+severity = "error"
+title = "A citation names an LLP with no document"
+rule = """
+Every number cited as `LLP <number>`, in code, comments, `@ref` annotations
+or another LLP, has a document in `llp/`, in full or as a stub, so every
+citation resolves (LLP 1177 §6). Add a stub for the number (its title, a
+sentence on what it names, and the status "Stub; public text pending") with
+its row in the map, `llp/0000-exact3.explainer.md`; or correct the citation.
+"""
+
+[[diagnostic]]
+id = "governs.malformed"
+layer = "cli"
+class = "finding"
+severity = "error"
+title = "A file governs reads does not hold to its form"
+rule = """
+`exact governs` reads every LLP's header, the copy records in `copied/*.toml`
+and the ownership map `owners.toml`. A header line, property row or file that
+does not hold to its form is reported at its line, and what it declares is
+not read. `llp/AGENTS.md` states the header's form: the labels, the
+`**Governs:**` patterns, supersession in both documents, and the Properties
+table with its ids, checks and statuses.
+"""
+
+[[diagnostic]]
+id = "governs.no-record"
+layer = "cli"
+class = "environment"
+severity = "error"
+title = "No design record answers here"
+rule = """
+`exact governs` reads the record of the nearest directory, at or above the
+current one, that has an entry named `llp`, and answers for paths inside that
+directory. With no such directory, with an `llp/` that holds no document
+`NNNN-slug.type.md`, or for a path outside the repository, nothing runs. Run
+it inside the repository, on a path in it.
 """

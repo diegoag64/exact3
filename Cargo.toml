@@ -6,6 +6,7 @@ members = [
     "apps/hello/data",
     "canvas",
     "cli",
+    "cli/governs",
     "cli/op",
     "color",
     "contract/analyze",

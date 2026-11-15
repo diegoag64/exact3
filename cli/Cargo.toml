@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 exact-diag = { path = "../diag" }
+exact-governs = { path = "governs" }
 exact-op = { path = "op" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

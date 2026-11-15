@@ -43,7 +43,7 @@ Its record:
   error[cli.unknown-verb] usage: The verb is not in the operation table
     `verison` is not a verb
     at        command:1:7 (bytes 6..13)
-    expected  one of: help, version, ops, explain, fix
+    expected  one of: help, version, ops, explain, fix, governs
     actual    `verison`
     lost      Nothing ran.
     fix       Did you mean `version`?: exact version [possibly wrong: read it first]
@@ -643,4 +643,147 @@ exact version
       "consequences": []
     }
   ]
+```
+
+<a id="governs.ungoverned"></a>
+## `governs.ungoverned`
+
+No LLP governs the path. finding, error; emitted by cli.
+
+```text
+Every path in the repository is governed by an LLP whose `**Governs:**` line
+covers it or something in it (LLP 1172.025 B3). A path nothing covers meets
+no stated property and no check when it changes. Add the path's top-level
+directory, or the file at the root, to the `**Governs:**` line of the LLP
+that decides it, in the form `llp/AGENTS.md` states; where none decides it,
+the nearest honest one.
+
+Failing input:
+  $ exact governs tools
+  --- llp/1177-exact3.rfc.md
+  # LLP 1177: exact3
+  
+  **Type:** RFC
+  **Status:** Draft
+  **Governs:** `src/`
+  --- src/lib.rs
+  //! The library (LLP 1177 §2).
+
+Its record:
+  error[governs.ungoverned] finding: No LLP governs the path
+    no LLP governs `tools`
+    expected  a document whose `**Governs:**` line covers `tools`
+    actual    no `**Governs:**` line covers it or anything in it
+    lost      A change here meets no stated property and no check.
+    fix       Add `tools` to the `**Governs:**` line of the LLP that decides it: exact explain governs.ungoverned [a step to complete]
+    doc       diag/REFERENCE.md#governs.ungoverned
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="governs.unknown-llp"></a>
+## `governs.unknown-llp`
+
+A citation names an LLP with no document. finding, error; emitted by cli.
+
+```text
+Every number cited as `LLP <number>`, in code, comments, `@ref` annotations
+or another LLP, has a document in `llp/`, in full or as a stub, so every
+citation resolves (LLP 1177 §6). Add a stub for the number (its title, a
+sentence on what it names, and the status "Stub; public text pending") with
+its row in the map, `llp/0000-exact3.explainer.md`; or correct the citation.
+
+Failing input:
+  $ exact governs src
+  --- llp/1177-exact3.rfc.md
+  # LLP 1177: exact3
+  
+  **Type:** RFC
+  **Status:** Draft
+  **Governs:** `src/`
+  --- src/layout.rs
+  //! Lays out the tree as the kernel does (LLP 1001 §2).
+  --- src/lib.rs
+  //! The library (LLP 1177 §2).
+
+Its record:
+  error[governs.unknown-llp] finding: A citation names an LLP with no document
+    LLP 1001 is cited once, but the record has no document 1001
+    at        src/layout.rs:1:47 (bytes 46..50)
+    expected  a document `llp/1001-<slug>.<type>.md`, in full or as a stub
+    actual    no document with that number
+    fix       Add a stub for LLP 1001 with its row in the map, or correct the citation: exact explain governs.unknown-llp [a step to complete]
+    doc       diag/REFERENCE.md#governs.unknown-llp
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="governs.malformed"></a>
+## `governs.malformed`
+
+A file governs reads does not hold to its form. finding, error; emitted by cli.
+
+```text
+`exact governs` reads every LLP's header, the copy records in `copied/*.toml`
+and the ownership map `owners.toml`. A header line, property row or file that
+does not hold to its form is reported at its line, and what it declares is
+not read. `llp/AGENTS.md` states the header's form: the labels, the
+`**Governs:**` patterns, supersession in both documents, and the Properties
+table with its ids, checks and statuses.
+
+Failing input:
+  $ exact governs src
+  --- llp/1005-the-plan.spec.md
+  # LLP 1005: The plan
+  
+  **Type:** Spec
+  **Status:** Draft
+  **Governs:** src
+  --- llp/1177-exact3.rfc.md
+  # LLP 1177: exact3
+  
+  **Type:** RFC
+  **Status:** Draft
+  **Governs:** `src/`
+  --- src/lib.rs
+  //! The library (LLP 1177 §2).
+
+Its record:
+  error[governs.malformed] finding: A file governs reads does not hold to its form
+    `src` is not one backticked item
+    at        llp/1005-the-plan.spec.md:5:1 (bytes 55..71)
+    lost      What this header declares is not read.
+    fix       Write the header in the form llp/AGENTS.md states: exact explain governs.malformed [a step to complete]
+    doc       diag/REFERENCE.md#governs.malformed
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="governs.no-record"></a>
+## `governs.no-record`
+
+No design record answers here. environment, error; emitted by cli.
+
+```text
+`exact governs` reads the record of the nearest directory, at or above the
+current one, that has an entry named `llp`, and answers for paths inside that
+directory. With no such directory, with an `llp/` that holds no document
+`NNNN-slug.type.md`, or for a path outside the repository, nothing runs. Run
+it inside the repository, on a path in it.
+
+Failing input:
+  $ exact governs src
+  --- llp/README
+  The design record.
+
+Its record:
+  error[governs.no-record] environment: No design record answers here
+    `llp/` holds no design documents
+    expected  a directory at or above the current one whose `llp/` holds the design record
+    actual    no file `llp/NNNN-slug.type.md`
+    lost      Nothing ran.
+    fix       Run it inside the repository, on a path in it: exact explain governs.no-record [a step to complete]
+    doc       diag/REFERENCE.md#governs.no-record
+
+It has no machine-applicable fix: its fixes are steps to complete.
 ```

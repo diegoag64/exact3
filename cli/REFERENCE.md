@@ -15,6 +15,7 @@ Verbs:
   ops      Print the operation table and each operation's schemas.
   explain  Explain a diagnostic id, with a failing and a repaired example.
   fix      Apply the machine-applicable fixes in a file of records.
+  governs  Print the LLPs, properties, decisions and checks that govern a path.
 
 Hosts: web, ios, macos, android, linux, windows, watchos, tvos. Each verb's help names the hosts it runs on.
 
@@ -609,6 +610,262 @@ Its result, when it passes:
     "items",
     "files",
     "counts"
+  ],
+  "type": "object"
+}
+```
+
+## `governs`
+
+```text
+exact governs: Print the LLPs, properties, decisions and checks that govern a path.
+
+Usage: exact governs <path>
+
+The LLPs whose `**Governs:**` line covers the path, nearest first, with their
+properties; the LLPs cited under it; the commands that judge it; its owner. A
+path nothing governs is a finding.
+
+Hosts: none; it takes no host.
+Target: <path>, required. A file or directory, read from the current directory.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: governs.ungoverned, governs.unknown-llp, governs.malformed, governs.no-record, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "gate": {
+            "description": "Whether it runs in the 30 s gate; null when nothing records it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "judges": {
+            "description": "Property ids, and copy records as `copied/<file>:<path>`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "command",
+          "gate",
+          "judges"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "decisions": {
+      "description": "Each LLP cited in the files under the path, in number order. A number with no document is a finding instead.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "type": "string"
+          },
+          "sections": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sites": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "full",
+              "stub"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "title",
+          "status",
+          "sites",
+          "sections"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "documents": {
+      "description": "The LLPs that govern it, nearest first: scope `path` (a pattern covers it, the most specific first), then `within` (a pattern lies inside it).",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "number": {
+            "type": "string"
+          },
+          "patterns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "properties": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "check": {
+                  "description": "Null only while unmeasured.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "statement": {
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "holds",
+                    "fails",
+                    "unmeasured"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "statement",
+                "check",
+                "status"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "scope": {
+            "enum": [
+              "path",
+              "within"
+            ]
+          },
+          "stated": {
+            "description": "Its `**Status:**` line.",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "full",
+              "stub"
+            ]
+          },
+          "superseded_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "supersedes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "title",
+          "file",
+          "status",
+          "stated",
+          "scope",
+          "patterns",
+          "supersedes",
+          "superseded_by",
+          "properties"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "files_from": {
+      "description": "`git`: the files git tracks and the untracked files it does not ignore; `walk`: a walk, where git does not answer for the root.",
+      "enum": [
+        "git",
+        "walk"
+      ]
+    },
+    "files_read": {
+      "description": "The files under the path read for citations.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "kind": {
+      "enum": [
+        "file",
+        "directory",
+        "absent"
+      ]
+    },
+    "owner": {
+      "description": "`map` is `absent` with no owners.toml, `malformed` when it cannot be read or does not parse, else `owners.toml` with the most specific entry covering the path (null for none).",
+      "properties": {
+        "entry": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "map": {
+          "enum": [
+            "absent",
+            "malformed",
+            "owners.toml"
+          ]
+        }
+      },
+      "required": [
+        "map"
+      ],
+      "type": "object"
+    },
+    "path": {
+      "description": "From the repository's root, with no trailing slash; empty for the root.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "kind",
+    "files_read",
+    "files_from",
+    "documents",
+    "decisions",
+    "checks",
+    "owner"
   ],
   "type": "object"
 }
