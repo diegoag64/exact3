@@ -47,6 +47,8 @@ members = [
     "route",
     "runner",
     "scene",
+    "session",
+    "session/api",
     "semantics/difftest",
     "svg-filter",
     "textflow",

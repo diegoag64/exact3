@@ -5,7 +5,7 @@ pub const MAX_DEPTH: usize = 8;
 pub const MAX_NODES: usize = 64;
 pub const MAX_TEXT_BYTES: usize = 256;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Reason {
     Table,
     Syntax,

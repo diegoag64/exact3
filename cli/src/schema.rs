@@ -3,7 +3,7 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::spec::OpSpec;
+use crate::spec::{ArgKind, OpSpec};
 use crate::table::GLOBAL_FLAGS;
 
 const ENVELOPE: &str = include_str!("../tables/envelope.schema.json");
@@ -13,7 +13,7 @@ fn parse(text: &str, what: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("{what} is not JSON: {e}"))
 }
 
-/// The schema of the request: the host, target and flags as they appear in
+/// The schema of the request: the host, target, flags and arguments as they appear in
 /// the receipt's `input`.
 pub fn input(op: &OpSpec) -> Value {
     let host = if op.hosts.is_empty() {
@@ -34,16 +34,36 @@ pub fn input(op: &OpSpec) -> Value {
         );
     }
     let names: Vec<&str> = flags.keys().map(String::as_str).collect();
+    let mut args = Map::new();
+    for a in op.args {
+        let kind = if a.kind == ArgKind::Integer {
+            "integer"
+        } else {
+            "string"
+        };
+        let kind = if a.required {
+            json!(kind)
+        } else {
+            json!([kind, "null"])
+        };
+        let mut arg = json!({ "type": kind, "description": a.help });
+        if let Some((min, max)) = a.range {
+            (arg["minimum"], arg["maximum"]) = (json!(min), json!(max));
+        }
+        args.insert(a.name.into(), arg);
+    }
+    let arg_names: Vec<&str> = op.args.iter().map(|a| a.name).collect();
     json!({
         "$schema": DRAFT,
         "title": format!("exact {}: input", op.verb),
         "type": "object",
         "additionalProperties": false,
-        "required": ["host", "target", "flags"],
+        "required": ["host", "target", "flags", "args"],
         "properties": {
             "host": host,
             "target": target,
             "flags": { "type": "object", "additionalProperties": false, "required": names, "properties": flags },
+            "args": { "type": "object", "additionalProperties": false, "required": arg_names, "properties": args },
         },
     })
 }
@@ -77,10 +97,12 @@ pub fn output(op: &OpSpec) -> Value {
         .as_object_mut()
         .expect("the envelope schema has properties");
     props.insert("verb".into(), json!({ "const": op.verb }));
-    props.insert(
-        "result".into(),
-        json!({ "anyOf": [{ "type": "null" }, result] }),
+    let mut results = vec![json!({ "type": "null" }), result];
+    results.extend(
+        op.refused
+            .map(|r| parse(r, &format!("the refused result of `{}`", op.verb))),
     );
+    props.insert("result".into(), json!({ "anyOf": results }));
     props["receipt"]["properties"]["input"] =
         json!({ "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/input" }] });
     schema["title"] = json!(format!("exact {}: output", op.verb));

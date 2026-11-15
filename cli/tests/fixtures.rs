@@ -160,8 +160,13 @@ fn every_cli_id_is_produced_by_its_fixture() {
     for entry in ENTRIES.iter().filter(|e| e.layer == "cli") {
         failures.extend(check_entry(entry, &mut emitted));
     }
+    // The session's ids are produced through the built binary by the session's tests.
     for op in exact_cli::table::OPERATIONS {
-        for id in op.refusals {
+        for id in op
+            .refusals
+            .iter()
+            .filter(|id| !id.name.starts_with("session."))
+        {
             if !emitted.contains(&(op.verb.to_string(), id.name.to_string())) {
                 failures.push(format!(
                     "`{}` lists {} but no fixture of that verb emits it",

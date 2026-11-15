@@ -9,12 +9,13 @@
 pub use exact_location::Refusal;
 pub use exact_model::{CapabilityInfo, Source, Ticket, Verdict};
 pub use exact_scene::Revision;
+use serde::{Deserialize, Serialize};
 
 /// A node as the engine's last published state names it.
 pub type Node = u32;
 
 /// Posted input. Each is one turn when run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
     Press {
         node: Node,
@@ -29,7 +30,7 @@ pub enum Event {
 
 /// The closed synchronous set's members the slice needs (LLP 1172.005 E4). Each first
 /// drains the posted input queued before it, in order, then answers.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Question {
     /// The first node carrying a test id.
     Find { test_id: String },
@@ -44,14 +45,14 @@ pub enum Question {
     SetToken { name: String, value: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Answered {
     Node(Option<Node>),
     Texts(Vec<String>),
     Site(Site),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Site {
     /// The declaration's byte range.
     pub source: Source,
@@ -60,7 +61,7 @@ pub struct Site {
 }
 
 /// Work the engine released after a commit was accepted (LLP 1172.005 E12).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Work<C> {
     pub capability: C,
     /// The resource or mutation that asked.
@@ -74,7 +75,7 @@ pub struct Work<C> {
 }
 
 /// A completion of one-shot work.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reply {
     Response {
         status: u16,
@@ -86,7 +87,7 @@ pub enum Reply {
 }
 
 /// What caused a turn.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Cause {
     Open(String),
     Event(Event),
@@ -95,7 +96,7 @@ pub enum Cause {
 }
 
 /// One state slot's new value, as JSON text, with the range of the assignment.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Write {
     pub slot: String,
     pub value: String,
@@ -103,7 +104,7 @@ pub struct Write {
 }
 
 /// What a read names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReadKind {
     State,
     Derive,
@@ -114,7 +115,7 @@ pub enum ReadKind {
 /// One value a turn's evaluation read, as the source names it. A turn lists each once,
 /// in the order first read; a value never read is absent, so a derive whose inputs did
 /// not change and a branch not taken leave no entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Read {
     pub kind: ReadKind,
     pub name: String,
@@ -123,7 +124,7 @@ pub struct Read {
 }
 
 /// One record per turn (LLP 1172.005 E12).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Turn {
     pub index: u64,
     pub cause: Cause,

@@ -10,12 +10,23 @@ exact: Exact's one command.
 Usage: exact <verb> [host] [target] [--flag]...
 
 Verbs:
-  help     Print help for exact or for one verb.
-  version  Print exact's version.
-  ops      Print the operation table and each operation's schemas.
-  explain  Explain a diagnostic id, with a failing and a repaired example.
-  fix      Apply the machine-applicable fixes in a file of records.
-  governs  Print the LLPs, properties, decisions and checks that govern a path.
+  help       Print help for exact or for one verb.
+  version    Print exact's version.
+  ops        Print the operation table and each operation's schemas.
+  explain    Explain a diagnostic id, with a failing and a repaired example.
+  fix        Apply the machine-applicable fixes in a file of records.
+  governs    Print the LLPs, properties, decisions and checks that govern a path.
+  open       Open a URL in the app's session, starting the session if none runs.
+  press      Press the node with a test id, as one turn.
+  type       Set a field's text, as one turn.
+  back       Go Back, as the platform's Back does.
+  show       Print the texts a node shows.
+  requests   List the work the app released that is not yet answered.
+  answer     Answer one outstanding request with a response file or a failure.
+  wait       Wait until a node shows a text or a request settles.
+  inspect    Print where a node was declared and the tokens its style read.
+  set-token  Set a design token's value in the app's design.
+  reopen     Reopen a checkpoint: a fresh engine replayed to it.
 
 Hosts: web, ios, macos, android, linux, windows, watchos, tvos. Each verb's help names the hosts it runs on.
 
@@ -28,7 +39,7 @@ Exit codes: 0 pass, 1 findings, 2 usage, 3 environment, 4 internal error.
 `exact help <verb>` describes a verb; `exact ops` prints the table with its schemas.
 ```
 
-The parser's refusals, for every verb: [`cli.missing-verb`](../diag/REFERENCE.md#cli.missing-verb), [`cli.unknown-verb`](../diag/REFERENCE.md#cli.unknown-verb), [`cli.host-unsupported`](../diag/REFERENCE.md#cli.host-unsupported), [`cli.unexpected-argument`](../diag/REFERENCE.md#cli.unexpected-argument), [`cli.missing-argument`](../diag/REFERENCE.md#cli.missing-argument), [`cli.unknown-flag`](../diag/REFERENCE.md#cli.unknown-flag), [`cli.argument-encoding`](../diag/REFERENCE.md#cli.argument-encoding), [`cli.output-failed`](../diag/REFERENCE.md#cli.output-failed), [`cli.internal`](../diag/REFERENCE.md#cli.internal).
+The parser's refusals, for every verb: [`cli.missing-verb`](../diag/REFERENCE.md#cli.missing-verb), [`cli.unknown-verb`](../diag/REFERENCE.md#cli.unknown-verb), [`cli.host-unsupported`](../diag/REFERENCE.md#cli.host-unsupported), [`cli.unexpected-argument`](../diag/REFERENCE.md#cli.unexpected-argument), [`cli.missing-argument`](../diag/REFERENCE.md#cli.missing-argument), [`cli.unknown-flag`](../diag/REFERENCE.md#cli.unknown-flag), [`cli.argument-encoding`](../diag/REFERENCE.md#cli.argument-encoding), [`cli.argument-malformed`](../diag/REFERENCE.md#cli.argument-malformed), [`cli.output-failed`](../diag/REFERENCE.md#cli.output-failed), [`cli.internal`](../diag/REFERENCE.md#cli.internal).
 
 ## `help`
 
@@ -207,6 +218,37 @@ Its result, when it passes:
       "items": {
         "additionalProperties": false,
         "properties": {
+          "args": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "help": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "type": {
+                  "enum": [
+                    "string",
+                    "path",
+                    "integer"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "type",
+                "required",
+                "help"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "cancellation": {
             "enum": [
               "instant",
@@ -298,6 +340,7 @@ Its result, when it passes:
           "hosts",
           "target",
           "flags",
+          "args",
           "side_effects",
           "progress",
           "cancellation",
@@ -866,6 +909,810 @@ Its result, when it passes:
     "decisions",
     "checks",
     "owner"
+  ],
+  "type": "object"
+}
+```
+
+## `open`
+
+```text
+exact open: Open a URL in the app's session, starting the session if none runs.
+
+Usage: exact open <url>
+
+The app is the directory's app.contract. Its session holds one engine and the
+work it released, under .exact/, until it is closed; every later verb reaches
+it there. The first open boots at the URL; a later one navigates, as a link
+does.
+
+Hosts: none; it takes no host.
+Target: <url>, required. A URL the app's routes declare, such as /notes/2.
+Global flags: --json, --strict, --help.
+Side effects: writes-files, spawns.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "$defs": {
+    "released_request": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "forced": {
+          "type": "boolean"
+        },
+        "method": {
+          "type": "string"
+        },
+        "target": {
+          "description": "The resource or mutation that asked.",
+          "type": "string"
+        },
+        "ticket": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "target",
+        "method",
+        "url",
+        "forced",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "properties": {
+    "cancelled": {
+      "description": "Tickets the app let go.",
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "released": {
+      "items": {
+        "$ref": "#/$defs/released_request"
+      },
+      "type": "array"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "url",
+    "released",
+    "cancelled"
+  ],
+  "type": "object"
+}
+```
+
+## `press`
+
+```text
+exact press: Press the node with a test id, as one turn.
+
+Usage: exact press <test-id>
+
+Presses the first node carrying the test id, and reports what its turn
+released and cancelled.
+
+Hosts: none; it takes no host.
+Target: <test-id>, required. The node's test id.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.no-target, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "$defs": {
+    "released_request": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "forced": {
+          "type": "boolean"
+        },
+        "method": {
+          "type": "string"
+        },
+        "target": {
+          "description": "The resource or mutation that asked.",
+          "type": "string"
+        },
+        "ticket": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "target",
+        "method",
+        "url",
+        "forced",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "properties": {
+    "cancelled": {
+      "description": "Tickets the app let go.",
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "released": {
+      "items": {
+        "$ref": "#/$defs/released_request"
+      },
+      "type": "array"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "url",
+    "released",
+    "cancelled"
+  ],
+  "type": "object"
+}
+```
+
+## `type`
+
+```text
+exact type: Set a field's text, as one turn.
+
+Usage: exact type <test-id> --text <string>
+
+Gives the field with the test id its whole new text, as typing it would.
+
+Hosts: none; it takes no host.
+Target: <test-id>, required. The field's test id.
+Arguments:
+  --text <string>  required. The field's new text.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.no-target, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "$defs": {
+    "released_request": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "forced": {
+          "type": "boolean"
+        },
+        "method": {
+          "type": "string"
+        },
+        "target": {
+          "description": "The resource or mutation that asked.",
+          "type": "string"
+        },
+        "ticket": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "target",
+        "method",
+        "url",
+        "forced",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "properties": {
+    "cancelled": {
+      "description": "Tickets the app let go.",
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "released": {
+      "items": {
+        "$ref": "#/$defs/released_request"
+      },
+      "type": "array"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "url",
+    "released",
+    "cancelled"
+  ],
+  "type": "object"
+}
+```
+
+## `back`
+
+```text
+exact back: Go Back, as the platform's Back does.
+
+Usage: exact back
+
+Runs the platform's Back from the selected visit, as one turn.
+
+Hosts: none; it takes no host.
+Target: none.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "$defs": {
+    "released_request": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "forced": {
+          "type": "boolean"
+        },
+        "method": {
+          "type": "string"
+        },
+        "target": {
+          "description": "The resource or mutation that asked.",
+          "type": "string"
+        },
+        "ticket": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "target",
+        "method",
+        "url",
+        "forced",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "properties": {
+    "cancelled": {
+      "description": "Tickets the app let go.",
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "released": {
+      "items": {
+        "$ref": "#/$defs/released_request"
+      },
+      "type": "array"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "url",
+    "released",
+    "cancelled"
+  ],
+  "type": "object"
+}
+```
+
+## `show`
+
+```text
+exact show: Print the texts a node shows.
+
+Usage: exact show <test-id>
+
+The texts under the first node with the test id, in tree order: its text nodes
+and its fields' values.
+
+Hosts: none; it takes no host.
+Target: <test-id>, required. The node's test id.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.no-target, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    },
+    "texts": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "target",
+    "texts"
+  ],
+  "type": "object"
+}
+```
+
+## `requests`
+
+```text
+exact requests: List the work the app released that is not yet answered.
+
+Usage: exact requests
+
+Each request the session holds for an answer, by ticket. Nothing goes to a
+network; `exact answer` gives each its reply.
+
+Hosts: none; it takes no host.
+Target: none.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "$defs": {
+    "released_request": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "forced": {
+          "type": "boolean"
+        },
+        "method": {
+          "type": "string"
+        },
+        "target": {
+          "description": "The resource or mutation that asked.",
+          "type": "string"
+        },
+        "ticket": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "target",
+        "method",
+        "url",
+        "forced",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "outstanding": {
+      "items": {
+        "$ref": "#/$defs/released_request"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "outstanding"
+  ],
+  "type": "object"
+}
+```
+
+## `answer`
+
+```text
+exact answer: Answer one outstanding request with a response file or a failure.
+
+Usage: exact answer <ticket> [--body <path>] [--status <integer>] [--failed <string>]
+
+Delivers a reply to the request with the ticket, as one turn: a response whose
+body is the file (status 200 unless given), or a failure that reached no
+server.
+
+Hosts: none; it takes no host.
+Target: <ticket>, required. The request's ticket, from `exact requests`.
+Arguments:
+  --body <path>  optional. The response's body.
+  --status <integer>  optional. The response's status.
+  --failed <string>  optional. Why the request failed.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.conflicting-arguments, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "$defs": {
+    "released_request": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "forced": {
+          "type": "boolean"
+        },
+        "method": {
+          "type": "string"
+        },
+        "target": {
+          "description": "The resource or mutation that asked.",
+          "type": "string"
+        },
+        "ticket": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "target",
+        "method",
+        "url",
+        "forced",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "properties": {
+    "cancelled": {
+      "description": "Tickets the app let go.",
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "released": {
+      "items": {
+        "$ref": "#/$defs/released_request"
+      },
+      "type": "array"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "url",
+    "released",
+    "cancelled"
+  ],
+  "type": "object"
+}
+```
+
+## `wait`
+
+```text
+exact wait: Wait until a node shows a text or a request settles.
+
+Usage: exact wait [test-id] [--shows <string>] [--settled <integer>] --within <integer>
+
+Returns when the condition holds, checked after each turn, or refuses when the
+bound passes, naming the last value seen.
+
+Hosts: none; it takes no host.
+Target: <test-id>, optional. The node `--shows` reads.
+Arguments:
+  --shows <string>  optional. A text the node shows.
+  --settled <integer>  optional. A ticket, answered or cancelled.
+  --within <integer>  required. The bound, in milliseconds.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.conflicting-arguments, session.wait-missed, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "held": {
+      "description": "What satisfied it.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "held"
+  ],
+  "type": "object"
+}
+```
+
+## `inspect`
+
+```text
+exact inspect: Print where a node was declared and the tokens its style read.
+
+Usage: exact inspect <test-id>
+
+The declaration's file and text, and each style property with the design token
+it resolved through.
+
+Hosts: none; it takes no host.
+Target: <test-id>, required. The node's test id.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.no-target, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "file": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    },
+    "text": {
+      "description": "The declaration's source text.",
+      "type": "string"
+    },
+    "tokens": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "property": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "property",
+          "token"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "target",
+    "file",
+    "text",
+    "tokens"
+  ],
+  "type": "object"
+}
+```
+
+## `set-token`
+
+```text
+exact set-token: Set a design token's value in the app's design.
+
+Usage: exact set-token <token> --value <string>
+
+Writes the token's new value into the design and swaps the plan in place;
+prints the design's changed lines.
+
+Hosts: none; it takes no host.
+Target: <token>, required. The token's name, such as note.ink.
+Arguments:
+  --value <string>  required. Its new value.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "diff": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "diff"
+  ],
+  "type": "object"
+}
+```
+
+## `reopen`
+
+```text
+exact reopen: Reopen a checkpoint: a fresh engine replayed to it.
+
+Usage: exact reopen <checkpoint>
+
+Builds the app's engine again and replays the session's journal to the
+checkpoint. It stands only if the replay gives the same turn records; the
+session then continues from there.
+
+Hosts: none; it takes no host.
+Target: <checkpoint>, required. A checkpoint id, from any session verb's result.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.unknown-checkpoint, session.not-reproduced, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "url"
   ],
   "type": "object"
 }

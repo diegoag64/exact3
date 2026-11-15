@@ -130,6 +130,10 @@ path = "cli"
 owner = "cli"
 
 [[owner]]
+path = "session"
+owner = "cli"
+
+[[owner]]
 path = "diag"
 owner = "cli"
 

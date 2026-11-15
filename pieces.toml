@@ -37,12 +37,13 @@ seeded = "cargo test -p exact-static-web --test browser_fixture seeded_"
 interface = "web/src/lib.rs"
 ceiling = 1250
 
+# Raised from 5,950 by value-bearing arguments and the session verbs.
 [[piece]]
 path = "cli"
 check = "cargo test -p exact-cli -p exact-governs"
 seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
-ceiling = 5950
+ceiling = 6278
 
 [[piece]]
 path = "diag"
@@ -64,6 +65,13 @@ check = "cargo test -p exact-apple-session -p exact-apple-tool"
 seeded = "cargo test -p exact-apple-session an_invalid_resize_is_refused_and_publishes_nothing"
 interface = "apple/include/Session.h"
 ceiling = 2600
+
+[[piece]]
+path = "session"
+check = "cargo test -p exact-session"
+seeded = "cargo test -p exact-session seeded_"
+interface = "session/api/src/lib.rs"
+ceiling = 1400
 
 [[piece]]
 path = "engine"

@@ -1,0 +1,20 @@
+[package]
+name = "exact-session"
+description = "The resident session: one engine per app and worktree, reached over a transport (LLP 1172.025 A2)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-diag = { path = "../diag" }
+exact-engine-api = { path = "../engine/api" }
+exact-engine-interim = { path = "../engine/interim" }
+exact-location = { path = "../location" }
+exact-op = { path = "../cli/op" }
+exact-session-api = { path = "api" }
+serde_json = "1"
+
+[dev-dependencies]
+exact-engine-slice = { path = "../engine/slice" }
+exact-scene = { path = "../scene" }

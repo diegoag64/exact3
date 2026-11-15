@@ -1,0 +1,409 @@
+//! What the session's tests share: the notes app, a session in a scratch directory, and a
+//! carrier between client and session that each seed mutates.
+#![allow(dead_code)]
+
+use exact_engine_api::{
+    Answered, CapabilityInfo, Engine, Event, Question, Refusal, Reply, Revision, Ticket, Turn,
+    Verdict, Work,
+};
+use exact_engine_interim::Interim;
+use exact_session::api::{Answer, Op};
+use exact_session::client::Client;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+pub fn app() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes")
+}
+
+pub fn interim() -> exact_engine_interim::Interim {
+    exact_session::interim(&app()).expect("the notes app compiles")
+}
+
+pub fn print(report: &exact_engine_slice::Report) {
+    for (i, o) in report.0.iter().enumerate() {
+        println!("{:>2} {:<5} {} {:?}", i + 1, o.holds, o.name, o.failed);
+    }
+}
+
+/// A directory under /tmp, short enough for a socket's path; every session started in
+/// it is closed, and it is removed, on drop.
+pub struct Scratch(pub PathBuf);
+
+impl Scratch {
+    pub fn new(name: &str) -> Scratch {
+        let dir = PathBuf::from(format!("/tmp/exs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Scratch(dir)
+    }
+
+    /// Start a session for the notes app in `<scratch>/<name>`.
+    pub fn start(&self, name: &str) -> PathBuf {
+        self.start_with(name, || exact_session::interim(&app()))
+    }
+
+    /// Start a session in `<scratch>/<name>` whose engine `make` builds.
+    pub fn start_with<E: Engine + 'static>(
+        &self,
+        name: &str,
+        make: impl Fn() -> Result<E, String> + Send + 'static,
+    ) -> PathBuf {
+        let dir = self.0.join(name);
+        let started = exact_session::start(&dir, make);
+        assert!(matches!(started, Ok(exact_session::Started::New(_))));
+        dir
+    }
+
+    pub fn session(&self) -> Client {
+        Client::connect(&self.start("s")).unwrap()
+    }
+
+    /// A client whose requests reach the session through a carrier `seed` mutates.
+    pub fn through(&self, seed: Seed) -> Client {
+        let front = self.0.join("front");
+        proxy(&front, &self.start("s"), seed);
+        Client::connect(&front).unwrap()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for entry in std::fs::read_dir(&self.0).into_iter().flatten().flatten() {
+            let _ = exact_session::close(&entry.path());
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Seed {
+    /// Two posts in a row reach the session second first; the first is acknowledged early.
+    Reorders,
+    /// Each reply's checkpoint names one turn more than it holds.
+    NamesTheWrongTurn,
+    /// A reopen replays to the checkpoint before the one asked, and says it reached it.
+    ReopensOneShort,
+    /// Answered work stays in the outstanding list.
+    KeepsAnswered,
+    /// A wait that missed reports its condition held.
+    WaitsFalsely,
+    /// Not a mutation: after each reply, until one to a request that runs a turn, a
+    /// second client reads what `title` shows, and the carrier keeps it.
+    ReadsTitle,
+}
+
+/// What the carrier remembers across connections, as one CLI run after another needs.
+#[derive(Default)]
+pub struct Memory {
+    checkpoints: Vec<String>,
+    answered: Vec<Value>,
+    listed: Vec<Value>,
+    /// What the second client read, in order, and whether a turn has run since.
+    pub read: Vec<Vec<String>>,
+    ran: bool,
+}
+
+/// What `title` shows, as a second client of the session at `to` reads it.
+fn title(to: &Path) -> Vec<String> {
+    let reader = Client::over(UnixStream::connect(to).unwrap()).unwrap();
+    let test_id = "title".to_string();
+    let Ok(Answer::Answered(Answered::Node(Some(node)))) =
+        reader.call(Op::Sync(Question::Find { test_id }))
+    else {
+        return vec![];
+    };
+    match reader.call(Op::Sync(Question::Text { node })) {
+        Ok(Answer::Answered(Answered::Texts(texts))) => texts,
+        _ => vec![],
+    }
+}
+
+/// Listen at `front`'s socket and carry each line to the session at `to`, as `seed` says.
+pub fn proxy(front: &Path, to: &Path, seed: Seed) -> Arc<Mutex<Memory>> {
+    std::fs::create_dir_all(front).unwrap();
+    let listener = UnixListener::bind(exact_session::socket(front)).unwrap();
+    let (to, memory) = (
+        exact_session::socket(to),
+        Arc::new(Mutex::new(Memory::default())),
+    );
+    let kept = memory.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let (to, memory) = (to.clone(), memory.clone());
+            std::thread::spawn(move || {
+                if let Ok(upstream) = UnixStream::connect(&to) {
+                    relay(client, upstream, seed, &memory, &to);
+                }
+            });
+        }
+    });
+    kept
+}
+
+fn line(from: &mut impl BufRead) -> Option<Value> {
+    let mut text = String::new();
+    from.read_line(&mut text).ok().filter(|n| *n > 0)?;
+    serde_json::from_str(&text).ok()
+}
+
+fn put(to: &mut impl Write, value: &Value) -> Option<()> {
+    writeln!(to, "{value}").ok()
+}
+
+fn relay(
+    client: UnixStream,
+    upstream: UnixStream,
+    seed: Seed,
+    memory_of: &Mutex<Memory>,
+    to: &Path,
+) {
+    let (mut out, mut up) = (client.try_clone().unwrap(), upstream.try_clone().unwrap());
+    let (mut client, mut upstream) = (BufReader::new(client), BufReader::new(upstream));
+    let mut held: Option<Value> = None;
+    let mut carry = |request: &Value| -> Option<Value> {
+        put(&mut up, request)?;
+        line(&mut upstream)
+    };
+    while let Some(mut request) = line(&mut client) {
+        let op = request["op"].clone();
+        if seed == Seed::Reorders && op.get("post").is_some() {
+            match held.take() {
+                None => {
+                    let early = json!({"seq": request["seq"], "checkpoint": "", "result": {"Ok": {"verdict": "Queued"}}});
+                    held = Some(request);
+                    put(&mut out, &early);
+                }
+                Some(first) => {
+                    let reply = carry(&request);
+                    carry(&first);
+                    put(&mut out, &reply.unwrap_or_default());
+                }
+            }
+            continue;
+        }
+        if let Some(first) = held.take() {
+            carry(&first);
+        }
+        let mut memory = memory_of.lock().unwrap();
+        let asked = op.get("reopen").and_then(Value::as_str).map(String::from);
+        if let (Seed::ReopensOneShort, Some(asked)) = (seed, &asked) {
+            let at = memory.checkpoints.iter().position(|c| c == asked);
+            if let Some(before) = at.and_then(|i| i.checked_sub(1)) {
+                request["op"]["reopen"] = json!(memory.checkpoints[before]);
+            }
+        }
+        if let Some(ticket) = op.get("answer").map(|a| a["capability"]["ticket"].clone()) {
+            memory.answered.push(ticket);
+        }
+        // A wait may be in flight here while another connection answers.
+        drop(memory);
+        let Some(mut reply) = carry(&request) else {
+            return;
+        };
+        let mut memory = memory_of.lock().unwrap();
+        let checkpoint = reply["checkpoint"].as_str().unwrap_or("").to_string();
+        if !checkpoint.is_empty() && memory.checkpoints.last() != Some(&checkpoint) {
+            memory.checkpoints.push(checkpoint.clone());
+        }
+        match seed {
+            Seed::NamesTheWrongTurn => {
+                if let Some((turns, digest)) = checkpoint.split_once('.') {
+                    let turns: u64 = turns.parse().unwrap();
+                    reply["checkpoint"] = json!(format!("{}.{digest}", turns + 1));
+                }
+            }
+            Seed::ReopensOneShort if asked.is_some() => {
+                reply["checkpoint"] = json!(asked);
+            }
+            Seed::KeepsAnswered if op == json!("outstanding") => {
+                let listed = reply["result"]["Ok"]["work"].as_array().cloned();
+                let mut listed = listed.unwrap_or_default();
+                for item in &memory.listed {
+                    let ticket = &item["capability"]["ticket"];
+                    let gone = !listed.iter().any(|l| &l["capability"]["ticket"] == ticket);
+                    if gone && memory.answered.contains(ticket) {
+                        listed.push(item.clone());
+                    }
+                }
+                memory.listed.extend(listed.iter().cloned());
+                reply["result"]["Ok"]["work"] = json!(listed);
+            }
+            Seed::WaitsFalsely
+                if op.get("wait").is_some() && reply["result"]["Err"].is_object() =>
+            {
+                reply["result"] = json!({"Ok": {"held": "[]"}});
+            }
+            Seed::ReadsTitle if !memory.ran => {
+                memory.ran = op == json!("run") || op.get("input").is_some();
+                if !memory.ran {
+                    memory.read.push(title(to));
+                }
+            }
+            _ => {}
+        }
+        if put(&mut out, &reply).is_none() {
+            return;
+        }
+    }
+}
+
+/// The JSON Schema subset the operation table's schemas use, checked as the CLI's tests do.
+#[path = "../../../cli/tests/support/mod.rs"]
+mod schema;
+
+/// The built `exact`, with the `exact-session` it starts.
+pub fn exact_binary() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let built = std::process::Command::new(env!("CARGO"))
+                .args(["build", "--quiet", "-p", "exact-cli", "--bin", "exact"])
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .status()
+                .expect("cargo runs");
+            assert!(built.success(), "`cargo build -p exact-cli` failed");
+            // A test runs from `<target>/<profile>/deps`; `exact` is built into the profile.
+            let deps = std::env::current_exe().expect("the test's own path");
+            let exact = deps.parent().unwrap().with_file_name("exact");
+            assert!(exact.is_file(), "{} is not built", exact.display());
+            exact
+        })
+        .clone()
+}
+
+/// `exact <words> --json` in `dir`, one process, as a person runs it: its envelope, with
+/// every violation of its verb's output schema as a failure.
+pub fn exact(dir: &Path, words: &[&str]) -> Result<Value, String> {
+    let output = std::process::Command::new(exact_binary())
+        .args(words)
+        .arg("--json")
+        .current_dir(dir)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let envelope: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("`exact {}` printed no envelope: {e}", words.join(" ")))?;
+    if let Some(verb) = envelope["verb"].as_str() {
+        let row = std::process::Command::new(exact_binary())
+            .args(["ops", verb, "--json"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let row: Value = serde_json::from_slice(&row.stdout).map_err(|e| e.to_string())?;
+        let schema = &row["result"]["operations"][0]["output_schema"];
+        let broken = schema::validate(schema, &envelope);
+        if !broken.is_empty() {
+            return Err(format!(
+                "`exact {}` breaks its schema: {broken:?}",
+                words.join(" ")
+            ));
+        }
+    }
+    Ok(envelope)
+}
+
+/// A copy of the notes app in a scratch directory, without any session state.
+pub fn copy_app(to: &Path) {
+    copy(&app(), to);
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let (name, path) = (entry.file_name(), entry.path());
+        if name == ".exact" {
+            continue;
+        }
+        match path.is_dir() {
+            true => copy(&path, &to.join(name)),
+            false => drop(std::fs::copy(&path, to.join(name)).unwrap()),
+        }
+    }
+}
+
+/// The interim engine for the notes app, except that it publishes `revision` at its first
+/// take and fails, by panicking, when asked for the test id `fail`.
+pub struct Stub(pub Interim, pub Option<Revision>);
+
+impl Stub {
+    pub fn new(revision: Option<Revision>) -> Result<Stub, String> {
+        Ok(Stub(exact_session::interim(&app())?, revision))
+    }
+}
+
+/// A revision no interim engine publishes: one node, two bytes of text.
+pub fn revision() -> Revision {
+    let header = exact_scene::Header {
+        session: 9,
+        sequence: 7,
+        node_count: 1,
+        utf8_count: 2,
+        ..Default::default()
+    };
+    let node = exact_scene::Node {
+        session: 9,
+        text_count: 2,
+        font_size: 13.0,
+        ..Default::default()
+    };
+    let (nodes, utf8) = (vec![node], b"hi".to_vec());
+    Revision {
+        header,
+        nodes,
+        utf8,
+    }
+}
+
+impl Engine for Stub {
+    type Capability = <Interim as Engine>::Capability;
+    fn info(capability: &Self::Capability) -> CapabilityInfo {
+        Interim::info(capability)
+    }
+    fn post(&mut self, event: Event) -> Verdict {
+        self.0.post(event)
+    }
+    fn run(&mut self) -> Verdict {
+        self.0.run()
+    }
+    fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
+        let fail = Question::Find {
+            test_id: "fail".into(),
+        };
+        assert!(question != fail, "the engine fails, as asked");
+        self.0.sync(question)
+    }
+    fn deliver(&mut self, capability: &Self::Capability, reply: Reply) -> Verdict {
+        self.0.deliver(capability, reply)
+    }
+    fn take_work(&mut self) -> Vec<Work<Self::Capability>> {
+        self.0.take_work()
+    }
+    fn take_cancelled(&mut self) -> Vec<Ticket> {
+        self.0.take_cancelled()
+    }
+    fn take_revision(&mut self) -> Result<Option<Revision>, String> {
+        Ok(self.1.take())
+    }
+    fn open(&mut self, url: &str) -> Result<String, Refusal> {
+        self.0.open(url)
+    }
+    fn url(&self) -> String {
+        self.0.url()
+    }
+    fn turns(&self, from: u64) -> Vec<Turn> {
+        self.0.turns(from)
+    }
+}
+
+/// The notes app's list, as its server would answer.
+pub fn list() -> Reply {
+    let body = std::fs::read(app().join("data/notes.json")).unwrap();
+    let headers = vec![];
+    Reply::Response {
+        status: 200,
+        headers,
+        body,
+    }
+}

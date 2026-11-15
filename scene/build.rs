@@ -47,7 +47,7 @@ fn main() {
     rust.push_str("}}}\n");
     for record in table["records"].as_array().unwrap() {
         let name = record["name"].as_str().unwrap();
-        writeln!(rust, "#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]\n#[repr(C)]\npub struct {name} {{").unwrap();
+        writeln!(rust, "#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]\n#[repr(C)]\npub struct {name} {{").unwrap();
         writeln!(c, "typedef struct ExactScene{name} {{").unwrap();
         writeln!(
             swift,

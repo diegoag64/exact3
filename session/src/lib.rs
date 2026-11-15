@@ -1,0 +1,332 @@
+//! The resident session (LLP 1172.025 A2, A7): one engine per app and worktree, the journal
+//! of the external events it was given, and the work it released that is not yet answered.
+//! Clients attach over a socket, act and detach; nothing is rebuilt between them.
+//!
+//! Everything mutable a session creates lives under its directory, the socket included,
+//! and nothing is process-wide: two sessions run in one process.
+#![forbid(unsafe_code)]
+
+/// A closure that takes one kind of answer out of a reply and hands back any other.
+macro_rules! pick {
+    ($kind:path, $v:ident => $e:expr) => {
+        |a| match a {
+            $kind($v) => Ok($e),
+            other => Err(other),
+        }
+    };
+}
+
+pub mod cli;
+pub mod client;
+mod state;
+
+pub use exact_session_api as api;
+
+use api::{send, Code, Op, Refused, Reply, Request};
+use exact_engine_api::Engine;
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, BufReader};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError as Woke};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime};
+
+/// The socket in a session's directory.
+pub fn socket(dir: &Path) -> PathBuf {
+    dir.join("sock")
+}
+
+/// The session's id for an app directory: one per app and worktree.
+pub fn id(app: &Path) -> io::Result<String> {
+    let id = digest(0, app.canonicalize()?.as_os_str().as_encoded_bytes()) as u32;
+    Ok(format!("{id:08x}"))
+}
+
+/// `<app>/.exact/<id>`, created, where `.exact` holds a `.gitignore` that ignores itself.
+pub fn default_dir(app: &Path) -> io::Result<PathBuf> {
+    let root = app.join(".exact");
+    std::fs::create_dir_all(&root)?;
+    if !root.join(".gitignore").exists() {
+        std::fs::write(root.join(".gitignore"), "*\n")?;
+    }
+    Ok(root.join(id(app)?))
+}
+
+/// FNV-1a, continued from `from` (zero starts it).
+pub(crate) fn digest(from: u64, bytes: &[u8]) -> u64 {
+    const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    let start = if from == 0 { BASIS } else { from };
+    (bytes.iter()).fold(start, |h, b| (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
+pub enum Started {
+    /// This call started the session; it runs until a client closes it.
+    New(Handle),
+    /// A session already answers at that directory.
+    Attached,
+}
+
+pub struct Handle(Vec<JoinHandle<()>>);
+
+impl Handle {
+    /// Block until the session has closed.
+    pub fn join(self) {
+        (self.0.into_iter()).for_each(|t| t.join().expect("a session thread panicked"));
+    }
+}
+
+/// Start the session that keeps its state under `dir`, building its engine with `make`
+/// (again for each reopen), or attach to the one already there.
+pub fn start<E, F>(dir: &Path, make: F) -> Result<Started, String>
+where
+    E: Engine + 'static,
+    F: Fn() -> Result<E, String> + Send + 'static,
+{
+    let path = socket(dir);
+    if UnixStream::connect(&path).is_ok() {
+        return Ok(Started::Attached);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let Some(listener) = claim(dir, &path).map_err(|e| format!("{}: {e}", path.display()))? else {
+        return Ok(Started::Attached);
+    };
+    let (calls, inbox) = mpsc::channel::<Msg>();
+    let (ready, built) = mpsc::channel();
+    let closed = Arc::new(AtomicBool::new(false));
+    let (closed2, at) = (closed.clone(), path.clone());
+    let actor = std::thread::spawn(move || {
+        let ending = Ending(closed2, at);
+        let engine = match make() {
+            Ok(engine) => engine,
+            Err(e) => return ready.send(Err(e)).unwrap_or(()),
+        };
+        let _ = ready.send(Ok(()));
+        let closing = serve(state::State::new(engine, Box::new(make)), inbox);
+        drop(ending);
+        if let Some((tell, reply)) = closing {
+            let _ = tell.send(reply);
+        }
+    });
+    built
+        .recv()
+        .map_err(|_| "the engine panicked".to_string())??;
+    let accept = std::thread::spawn(move || accept(listener, calls, closed));
+    Ok(Started::New(Handle(vec![actor, accept])))
+}
+
+/// Bind under a name of this call's own, then link the socket's name to it. A link fails
+/// when the name exists, so of two starts one serves and the other attaches. A name no
+/// session answers is removed, if it is still the file that did not answer, and tried again.
+fn claim(dir: &Path, path: &Path) -> io::Result<Option<UnixListener>> {
+    let nanos = (SystemTime::UNIX_EPOCH.elapsed()).map_or(0, |d| d.subsec_nanos());
+    let own = dir.join(format!("sock.{}.{nanos}", std::process::id()));
+    let listener = UnixListener::bind(&own)?;
+    let inode = || std::fs::symlink_metadata(path).map(|m| m.ino()).ok();
+    let claimed = loop {
+        match std::fs::hard_link(&own, path) {
+            Ok(()) => break Ok(Some(listener)),
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => break Err(e),
+            Err(_) if UnixStream::connect(path).is_ok() => break Ok(None),
+            Err(_) => {
+                let dead = inode();
+                if UnixStream::connect(path).is_err() && dead.is_some() && inode() == dead {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+    };
+    let _ = std::fs::remove_file(&own);
+    claimed
+}
+
+/// The actor's end, however it ends: the socket goes, so the next start begins a session
+/// instead of attaching to a dead one, and the accept loop is woken to see it closed.
+struct Ending(Arc<AtomicBool>, PathBuf);
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+        let _ = UnixStream::connect(&self.1);
+        let _ = std::fs::remove_file(&self.1);
+    }
+}
+
+enum Msg {
+    Call(u64, Result<Op, Refused>, mpsc::Sender<Reply>),
+    Attach(usize, UnixStream),
+    Detach(usize),
+}
+
+fn accept(listener: UnixListener, calls: mpsc::Sender<Msg>, closed: Arc<AtomicBool>) {
+    for (id, stream) in listener.incoming().enumerate() {
+        if closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(stream) = stream else { continue };
+        let calls = calls.clone();
+        std::thread::spawn(move || {
+            connection(id, stream, &calls);
+            let _ = calls.send(Msg::Detach(id));
+        });
+    }
+}
+
+const CLOSED: &str = "the session has closed";
+
+fn refused(seq: u64, code: Code, message: &str) -> Reply {
+    let (checkpoint, result) = (String::new(), Err(Refused::new(code, message)));
+    Reply {
+        seq,
+        checkpoint,
+        result,
+    }
+}
+
+/// One client: each request in turn, refused unread when out of sequence.
+fn connection(id: usize, stream: UnixStream, calls: &mpsc::Sender<Msg>) {
+    let (Ok(mut out), Ok(closer)) = (stream.try_clone(), stream.try_clone()) else {
+        return;
+    };
+    if calls.send(Msg::Attach(id, closer)).is_err() {
+        let _ = send(&mut out, &refused(0, Code::Closed, CLOSED));
+        return;
+    }
+    let (mut lines, mut next) = (BufReader::new(stream), 1);
+    loop {
+        let mut line = String::new();
+        match lines.read_line(&mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let (seq, op) = match serde_json::from_str::<Request>(&line) {
+            Err(e) => (0, Err((Code::Malformed, format!("not a request: {e}")))),
+            Ok(r) if r.seq != next => {
+                let message = format!("request {} arrived where {next} was due", r.seq);
+                (r.seq, Err((Code::OutOfOrder, message)))
+            }
+            Ok(r) => {
+                next += 1;
+                (r.seq, Ok(r.op))
+            }
+        };
+        let op = op.map_err(|(code, message)| Refused { code, message });
+        let (tell, told) = mpsc::channel();
+        let reply = match calls.send(Msg::Call(seq, op, tell)) {
+            Ok(()) => told.recv().ok(),
+            Err(_) => None,
+        };
+        let reply = reply.unwrap_or_else(|| refused(seq, Code::Closed, CLOSED));
+        if send(&mut out, &reply).is_err() {
+            return;
+        }
+    }
+}
+
+/// A wait not yet satisfied: woken by each turn, refused when its bound passes.
+struct Waiting {
+    seq: u64,
+    /// Checked once since it arrived.
+    asked: bool,
+    until: api::Until,
+    by: Instant,
+    tell: mpsc::Sender<Reply>,
+}
+
+/// The session's one thread that touches the engine.
+/// Returns the reply to the request that closed it, to give once the socket is gone.
+fn serve<E: Engine>(
+    mut state: state::State<E>,
+    inbox: mpsc::Receiver<Msg>,
+) -> Option<(mpsc::Sender<Reply>, Reply)> {
+    let (mut waiting, mut streams, mut closing) = (Vec::<Waiting>::new(), BTreeMap::new(), None);
+    loop {
+        let soonest = waiting.iter().map(|w| w.by).min();
+        let before = state.turns();
+        let msg = match soonest {
+            Some(by) => inbox.recv_timeout(by.saturating_duration_since(Instant::now())),
+            None => inbox.recv().map_err(|_| Woke::Disconnected),
+        };
+        let reply = |state: &state::State<E>, seq, result| Reply {
+            seq,
+            checkpoint: state.checkpoint(),
+            result,
+        };
+        match msg {
+            Ok(Msg::Attach(id, stream)) => drop(streams.insert(id, stream)),
+            Ok(Msg::Detach(id)) => drop(streams.remove(&id)),
+            Ok(Msg::Call(seq, Ok(Op::Close), tell)) => {
+                closing = Some((tell, reply(&state, seq, Ok(api::Answer::Closed))));
+                break;
+            }
+            Ok(Msg::Call(seq, Ok(Op::Wait { until, within_ms }), tell)) => {
+                let bound = Duration::from_millis(within_ms);
+                let by =
+                    (within_ms <= api::LONGEST_WAIT_MS).then(|| Instant::now().checked_add(bound));
+                match by.flatten() {
+                    Some(by) => waiting.push(Waiting {
+                        seq,
+                        asked: false,
+                        until,
+                        by,
+                        tell,
+                    }),
+                    None => {
+                        let longest = api::LONGEST_WAIT_MS;
+                        let message = format!("a bound of {within_ms} ms is over {longest} ms");
+                        let refused = Err(Refused::new(Code::Malformed, message));
+                        let _ = tell.send(reply(&state, seq, refused));
+                    }
+                }
+            }
+            Ok(Msg::Call(seq, op, tell)) => {
+                let result = op.and_then(|op| state.handle(op));
+                let _ = tell.send(reply(&state, seq, result));
+            }
+            Err(Woke::Timeout) => {}
+            Err(Woke::Disconnected) => break,
+        }
+        // A wait is checked when it arrives, after each turn and when its bound passes.
+        let (now, moved) = (Instant::now(), state.turns() != before);
+        waiting.retain_mut(|w| {
+            if w.asked && !moved && w.by > now {
+                return true;
+            }
+            w.asked = true;
+            let answer = match state.holds(&w.until) {
+                Ok(seen) => Ok(api::Answer::Held(seen)),
+                Err(last) if w.by <= now => {
+                    let message = format!("not within the bound; last seen: {last}");
+                    Err(Refused::new(Code::Missed, message))
+                }
+                Err(_) => return true,
+            };
+            let _ = w.tell.send(reply(&state, w.seq, answer));
+            false
+        });
+    }
+    for w in waiting {
+        let _ = w.tell.send(refused(w.seq, Code::Closed, CLOSED));
+    }
+    // Each connection reads its end and stops; a reply already given is still written.
+    for stream in streams.values() {
+        let _ = stream.shutdown(std::net::Shutdown::Read);
+    }
+    closing
+}
+
+/// Ask a session to close, by its directory.
+pub fn close(dir: &Path) -> Result<(), Refused> {
+    let client =
+        client::Client::connect(dir).map_err(|e| Refused::new(Code::Closed, e.to_string()));
+    client?.call(Op::Close).map(drop)
+}
+
+/// The engine for an app directory, as `exact`'s session helper builds it.
+pub fn interim(app: &Path) -> Result<exact_engine_interim::Interim, String> {
+    let session = (digest(0, app.as_os_str().as_encoded_bytes()) >> 1) | 1;
+    exact_engine_interim::Interim::new(&app.join("app.contract"), session)
+}

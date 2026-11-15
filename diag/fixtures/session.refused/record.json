@@ -1,0 +1,28 @@
+{
+  "actual": "Open a URL the routes table declares.",
+  "class": "finding",
+  "consequences": [],
+  "doc": "diag/REFERENCE.md#session.refused",
+  "expected": null,
+  "fixes": [
+    {
+      "action": {
+        "argv": [
+          "exact",
+          "explain",
+          "session.refused"
+        ],
+        "kind": "command"
+      },
+      "applicability": "none",
+      "title": "Read the rule for session.refused"
+    }
+  ],
+  "host_fact": null,
+  "id": "session.refused",
+  "lost": "Nothing ran.",
+  "message": "the engine refused the URL: UnknownRoute: no route matches /nowhere",
+  "range": null,
+  "related": [],
+  "severity": "error"
+}

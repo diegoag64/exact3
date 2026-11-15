@@ -45,7 +45,7 @@ impl Drop for Scratch {
 
 /// Checks `value` against `schema`, whose `$ref`s point into `root`.
 /// Supports type, enum, const, properties, required, additionalProperties,
-/// items, anyOf, oneOf, minimum and local `$ref`; any other keyword is a
+/// items, anyOf, oneOf, minimum, maximum and local `$ref`; any other keyword is a
 /// failure, so a schema cannot claim what this does not check.
 pub fn check(root: &Value, schema: &Value, value: &Value, at: &str, errors: &mut Vec<String>) {
     let Some(schema) = schema.as_object() else {
@@ -92,6 +92,12 @@ pub fn check(root: &Value, schema: &Value, value: &Value, at: &str, errors: &mut
                     .is_some_and(|(v, m)| v < m)
                 {
                     errors.push(format!("{at}: {value} is below {rule}"));
+                }
+            }
+            "maximum" => {
+                let over = value.as_f64().zip(rule.as_f64());
+                if over.is_some_and(|(v, m)| v > m) {
+                    errors.push(format!("{at}: {value} is above {rule}"));
                 }
             }
             "required" => {

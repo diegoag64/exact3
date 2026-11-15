@@ -19,6 +19,14 @@ paths = [".", "cli/tables"]
 reason = "The build script reads cli/tables/operations.toml; without a proven complete input list, conservatively select every change."
 
 [[unit]]
+check = "cargo test -p exact-session"
+prepare = "cargo build -p exact-cli"
+gate = true
+package = "exact-session"
+paths = ["session", "cli", "engine", "apps/notes"]
+reason = "Its tests drive the built exact and its session helper, which are the CLI package's binaries, over the notes slice."
+
+[[unit]]
 check = "cargo test -p exact-diag"
 gate = true
 package = "exact-diag"

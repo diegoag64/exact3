@@ -1,0 +1,287 @@
+//! What a session holds, and how each request changes it.
+//!
+//! The journal has one entry per turn the engine recorded, in order: the external event
+//! that caused it, with what the turn record leaves out (a delivery's reply, an edit's
+//! value). A checkpoint is a prefix of it. Reopening one builds a fresh engine and replays
+//! the prefix; it stands only if the replay gives the same turn records.
+
+use crate::api::{self, Answer, Code, Op, Refused, Until};
+use exact_engine_api::{
+    Answered, CapabilityInfo, Cause, Engine, Event, Question, Reply, Ticket, Verdict, Work,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Work as a carrier records it.
+type Seen = Work<CapabilityInfo>;
+
+#[derive(Clone, Debug)]
+enum Entry {
+    Open(String),
+    Event(Event),
+    /// `None`: the turn was a delivery the session did not make, so it cannot replay it.
+    Deliver(Ticket, Option<Reply>),
+    Edit(Option<(String, String)>),
+}
+
+/// Every capability the engine released, with its work, and the work not yet answered or
+/// cancelled.
+struct Books<C> {
+    held: BTreeMap<Ticket, (C, Seen)>,
+    outstanding: BTreeSet<Ticket>,
+}
+
+impl<C: Clone> Books<C> {
+    fn new() -> Self {
+        let (held, outstanding) = (BTreeMap::new(), BTreeSet::new());
+        Self { held, outstanding }
+    }
+
+    /// Take what the engine released and cancelled since the last take.
+    fn take<E: Engine<Capability = C>>(&mut self, engine: &mut E) -> (Vec<Seen>, Vec<Ticket>) {
+        let mut released = vec![];
+        for w in engine.take_work() {
+            let Work {
+                capability,
+                target,
+                method,
+                url,
+                headers,
+                body,
+                forced,
+            } = w;
+            let info = E::info(&capability);
+            let seen = Work {
+                capability: info.clone(),
+                target,
+                method,
+                url,
+                headers,
+                body,
+                forced,
+            };
+            self.held.insert(info.ticket, (capability, seen.clone()));
+            self.outstanding.insert(info.ticket);
+            released.push(seen);
+        }
+        let cancelled = engine.take_cancelled();
+        for t in &cancelled {
+            self.outstanding.remove(t);
+        }
+        (released, cancelled)
+    }
+
+    fn outstanding(&self) -> Vec<Seen> {
+        let seen = |t| self.held[t].1.clone();
+        self.outstanding.iter().map(seen).collect()
+    }
+}
+
+pub(crate) struct State<E: Engine> {
+    engine: E,
+    make: Box<dyn Fn() -> Result<E, String>>,
+    journal: Vec<Entry>,
+    /// `digests[n]` is the digest of the journal's first `n` entries.
+    digests: Vec<u64>,
+    books: Books<E::Capability>,
+    /// Released and cancelled since an engine client's last take.
+    work: Vec<Seen>,
+    cancelled: Vec<Ticket>,
+}
+
+impl<E: Engine> State<E> {
+    pub fn new(engine: E, make: Box<dyn Fn() -> Result<E, String>>) -> Self {
+        let (journal, digests, books) = (vec![], vec![crate::digest(0, b"")], Books::new());
+        let (work, cancelled) = (vec![], vec![]);
+        Self {
+            engine,
+            make,
+            journal,
+            digests,
+            books,
+            work,
+            cancelled,
+        }
+    }
+
+    pub fn turns(&self) -> u64 {
+        self.journal.len() as u64
+    }
+
+    pub fn checkpoint(&self) -> String {
+        api::checkpoint(self.turns(), self.digests[self.journal.len()])
+    }
+
+    pub fn handle(&mut self, op: Op) -> Result<Answer, Refused> {
+        let (mut reply, mut edit) = (None, None);
+        let answer = match op {
+            Op::Post(event) => Answer::Verdict(self.engine.post(event)),
+            Op::Input(event) => Answer::Verdict(match self.engine.post(event) {
+                Verdict::Queued => self.engine.run(),
+                refused => refused,
+            }),
+            Op::Run => Answer::Verdict(self.engine.run()),
+            Op::Sync(question) => {
+                if let Question::SetToken { name, value } = &question {
+                    edit = Some((name.clone(), value.clone()));
+                }
+                match self.engine.sync(question) {
+                    Ok(answered) => Answer::Answered(answered),
+                    Err(verdict) => Answer::Verdict(verdict),
+                }
+            }
+            // The engine judges a capability this session issued; one it did not is refused.
+            Op::Answer {
+                capability,
+                reply: r,
+            } => match self.books.held.get(&capability.ticket) {
+                Some((held, seen)) if seen.capability == capability => {
+                    let held = held.clone();
+                    self.books.outstanding.remove(&capability.ticket);
+                    reply = Some(r.clone());
+                    Answer::Verdict(self.engine.deliver(&held, r))
+                }
+                Some(_) => Answer::Verdict(Verdict::WrongSession),
+                None => Answer::Verdict(Verdict::UnknownCapability),
+            },
+            Op::TakeWork => Answer::Work(std::mem::take(&mut self.work)),
+            Op::TakeCancelled => Answer::Tickets(std::mem::take(&mut self.cancelled)),
+            Op::TakeRevision => {
+                Answer::Revision(self.engine.take_revision().map(|r| r.map(Into::into)))
+            }
+            Op::Open(url) => Answer::Opened(self.engine.open(&url).map_err(Into::into)),
+            Op::Url => Answer::Url(self.engine.url()),
+            Op::Turns(from) => Answer::Turns(self.engine.turns(from)),
+            Op::Outstanding => Answer::Work(self.books.outstanding()),
+            Op::Reopen(id) => return self.reopen(&id),
+            Op::Wait { .. } | Op::Close => unreachable!("the session's loop answers these"),
+        };
+        self.absorb(reply, edit);
+        Ok(answer)
+    }
+
+    /// Journal the turns the last request caused, and take the work they released.
+    fn absorb(&mut self, mut reply: Option<Reply>, mut edit: Option<(String, String)>) {
+        for turn in self.engine.turns(self.turns()) {
+            let entry = match turn.cause {
+                Cause::Open(url) => Entry::Open(url),
+                Cause::Event(event) => Entry::Event(event),
+                Cause::Deliver(ticket) => Entry::Deliver(ticket, reply.take()),
+                Cause::Edit(_) => Entry::Edit(edit.take()),
+            };
+            let at = self.digests[self.journal.len()];
+            self.digests
+                .push(crate::digest(at, format!("{entry:?}").as_bytes()));
+            self.journal.push(entry);
+        }
+        let (released, cancelled) = self.books.take(&mut self.engine);
+        self.work.extend(released);
+        self.cancelled.extend(cancelled);
+    }
+
+    /// Replace the engine with a fresh one replayed to checkpoint `id`.
+    fn reopen(&mut self, id: &str) -> Result<Answer, Refused> {
+        let message = format!("no checkpoint {id} on this session's journal");
+        let unknown = || Refused::new(Code::UnknownCheckpoint, message.clone());
+        let (turns, digest) = api::parse_checkpoint(id).ok_or_else(unknown)?;
+        let n = turns as usize;
+        if self.digests.get(n) != Some(&digest) {
+            return Err(unknown());
+        }
+        let not = |message: String| Refused::new(Code::NotReproduced, message);
+        let (fresh, books) = self.replay(n).map_err(not)?;
+        let (mut was, now) = (self.engine.turns(0), fresh.turns(0));
+        was.truncate(n);
+        let changed = "; the app or the engine changed since";
+        if let Some(i) = (0..n.max(now.len())).find(|&i| was.get(i) != now.get(i)) {
+            let (now, was) = (now.get(i), was.get(i));
+            return Err(not(format!(
+                "turn {i} replays as {now:?}, not {was:?}{changed}"
+            )));
+        }
+        let old = |t| self.books.held.get(t).map(|h| &h.1);
+        if let Some((t, (_, seen))) = books.held.iter().find(|(t, h)| old(t) != Some(&h.1)) {
+            return Err(not(format!(
+                "request {t} replays as {seen:?}, not {:?}{changed}",
+                old(t)
+            )));
+        }
+        let url = was.last().map_or(String::new(), |t| t.url.clone());
+        if fresh.url() != url {
+            return Err(not(format!(
+                "the replay ends at {}, not {url}{changed}",
+                fresh.url()
+            )));
+        }
+        (self.engine, self.books) = (fresh, books);
+        self.journal.truncate(n);
+        self.digests.truncate(n + 1);
+        (self.work, self.cancelled) = (self.books.outstanding(), vec![]);
+        Ok(Answer::Url(self.engine.url()))
+    }
+
+    fn replay(&self, n: usize) -> Result<(E, Books<E::Capability>), String> {
+        let (mut engine, mut books) = ((self.make)()?, Books::new());
+        for (i, entry) in self.journal[..n].iter().enumerate() {
+            match entry {
+                Entry::Open(url) => {
+                    let _ = engine.open(url);
+                }
+                Entry::Event(event) => {
+                    engine.post(event.clone());
+                    engine.run();
+                }
+                Entry::Deliver(ticket, Some(reply)) => {
+                    let held = books.held.get(ticket).map(|h| &h.0);
+                    let capability = held.ok_or(format!("turn {i} answers work never released"))?;
+                    engine.deliver(capability, reply.clone());
+                    books.outstanding.remove(ticket);
+                }
+                Entry::Edit(Some((name, value))) => {
+                    let (name, value) = (name.clone(), value.clone());
+                    let _ = engine.sync(Question::SetToken { name, value });
+                }
+                Entry::Deliver(_, None) | Entry::Edit(None) => {
+                    return Err(format!("turn {i}'s input was not recorded"))
+                }
+            }
+            books.take(&mut engine);
+        }
+        Ok((engine, books))
+    }
+
+    /// Whether a wait's condition holds: what satisfied it, or the last value seen.
+    pub fn holds(&mut self, until: &Until) -> Result<String, String> {
+        let seen = match until {
+            Until::Settled(ticket) => {
+                return match (
+                    self.books.outstanding.contains(ticket),
+                    self.books.held.contains_key(ticket),
+                ) {
+                    (false, true) => Ok(format!("request {ticket} settled")),
+                    (true, _) => Err(format!("request {ticket} outstanding")),
+                    (false, false) => Err(format!("no request {ticket} was released")),
+                };
+            }
+            Until::Shows { test_id, .. } => {
+                let find = Question::Find {
+                    test_id: test_id.clone(),
+                };
+                match self.engine.sync(find) {
+                    Ok(Answered::Node(Some(node))) => self.engine.sync(Question::Text { node }),
+                    Ok(_) => Err(Verdict::AppRefused),
+                    Err(verdict) => Err(verdict),
+                }
+            }
+        };
+        // A question drains posted input, so it may have run turns.
+        self.absorb(None, None);
+        let Until::Shows { test_id, text } = until else {
+            unreachable!()
+        };
+        match seen {
+            Ok(Answered::Texts(texts)) if texts.contains(text) => Ok(format!("{texts:?}")),
+            Ok(Answered::Texts(texts)) => Err(format!("{texts:?}")),
+            _ => Err(format!("no node has test id {test_id}")),
+        }
+    }
+}

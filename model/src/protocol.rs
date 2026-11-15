@@ -30,13 +30,17 @@ pub struct Owner {
     pub life: Life,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Recovery {
     Idempotent,
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Kind {
     OneShot,
     Subscription,
@@ -83,7 +87,7 @@ impl Capability {
 
 /// Serializable metadata is not authority. Process adapters can construct an
 /// observation without being able to manufacture an engine capability.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CapabilityInfo {
     pub ticket: Ticket,
     pub session: u64,
@@ -129,7 +133,7 @@ impl Capability {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Source {
     pub file: u32,
     pub start: u32,
@@ -289,7 +293,7 @@ pub enum Command {
 /// Refusals are closed, named and carry a repair through fix().
 macro_rules! verdicts {
     ($($name:ident),+ $(,)?) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
         pub enum Verdict { $($name),+ }
         impl Verdict { pub const ALL: &'static [Self] = &[$(Self::$name),+]; }
     };

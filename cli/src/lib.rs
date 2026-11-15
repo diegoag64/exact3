@@ -17,7 +17,9 @@ mod ops;
 
 /// The rows of `tables/operations.toml`, generated at build.
 pub mod table {
-    use crate::spec::{Budget, Cancellation, FlagSpec, OpSpec, Progress, SideEffect, TargetSpec};
+    use crate::spec::{
+        ArgKind, ArgSpec, Budget, Cancellation, FlagSpec, OpSpec, Progress, SideEffect, TargetSpec,
+    };
     include!(concat!(env!("OUT_DIR"), "/table.rs"));
 }
 

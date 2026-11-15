@@ -5,7 +5,8 @@
 # REFERENCE.md are rendered from what it generates.
 #
 # The grammar is `exact <verb> [host] [target]`, with flags anywhere after
-# `exact`. A word in the host's place that names a host is read as one.
+# `exact` and named arguments after the verb. A word in the host's place that
+# names a host is read as one.
 #
 # A row:
 #   verb          a lowercase word
@@ -17,6 +18,11 @@
 #                 verb with hosts needs one
 #   target        optional: name, required, help
 #   flags         its own flags (each a boolean switch): name, help
+#   args          its named arguments, each taking a value as `--name <value>`
+#                 or `--name=<value>`: name, type (string | path, a file that
+#                 exists | integer), required, help; refused by id when
+#                 missing or malformed; an integer declares its inclusive
+#                 bounds as min and max, and a value outside them is refused
 #   side_effects  what it changes outside its output: writes-files, network,
 #                 spawns, device
 #   progress      none (one envelope at the end) | events
@@ -24,6 +30,8 @@
 #                 it writes is wholly old or wholly new; nothing across files)
 #   refusals      the diagnostic ids its handler emits, beyond the parser's
 #   output        the JSON schema of the envelope's `result` when it passes
+#   refused       optional: the JSON schema of `result` when it is refused
+#                 after it began, such as the state it left; else `null`
 
 hosts = ["web", "ios", "macos", "android", "linux", "windows", "watchos", "tvos"]
 
@@ -37,6 +45,7 @@ refusals = [
     "cli.missing-argument",
     "cli.unknown-flag",
     "cli.argument-encoding",
+    "cli.argument-malformed",
     "cli.output-failed",
     "cli.internal",
 ]
@@ -45,9 +54,13 @@ refusals = [
 # with every `exact help <verb>`.
 # Raised by `governs` (LLP 1172.025 B3): one verb, and its 744 help bytes
 # (its page and its line in the list).
+# Raised by the resident session (LLP 1172.025 A2): eleven verbs that drive one
+# app's session through the M1 slice (open, press, type, back, show, requests,
+# answer, wait, inspect, set-token, reopen), their pages and the lines that
+# list named arguments, to 11,912 bytes.
 [budget]
-verbs = 6
-help_bytes = 4840
+verbs = 17
+help_bytes = 11912
 
 [[flag]]
 name = "json"
@@ -149,7 +162,7 @@ output = '''
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["verb", "summary", "description", "hosts", "target", "flags", "side_effects",
+        "required": ["verb", "summary", "description", "hosts", "target", "flags", "args", "side_effects",
                      "progress", "cancellation", "refusals", "input_schema", "output_schema"],
         "properties": {
           "verb": { "type": "string" },
@@ -172,6 +185,20 @@ output = '''
             ]
           },
           "flags": { "type": "array", "items": { "$ref": "#/$defs/flag" } },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "type", "required", "help"],
+              "properties": {
+                "name": { "type": "string" },
+                "type": { "enum": ["string", "path", "integer"] },
+                "required": { "type": "boolean" },
+                "help": { "type": "string" }
+              }
+            }
+          },
           "side_effects": { "type": "array", "items": { "enum": ["writes-files", "network", "spawns", "device"] } },
           "progress": { "enum": ["none", "events"] },
           "cancellation": { "enum": ["instant", "per-file"] },
@@ -432,6 +459,421 @@ output = '''
         "entry": { "type": ["object", "null"] }
       }
     }
+  }
+}
+'''
+
+[[operation]]
+verb = "open"
+summary = "Open a URL in the app's session, starting the session if none runs."
+description = """
+The app is the directory's app.contract. Its session holds one engine and the
+work it released, under .exact/, until it is closed; every later verb reaches
+it there. The first open boots at the URL; a later one navigates, as a link
+does."""
+handler = "exact_session::cli::open"
+hosts = []
+target = { name = "url", required = true, help = "A URL the app's routes declare, such as /notes/2." }
+side_effects = ["writes-files", "spawns"]
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.refused"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "additionalProperties": false,
+  "required": ["checkpoint", "url", "released", "cancelled"],
+  "properties": {
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "url": { "type": "string" },
+    "released": { "type": "array", "items": { "$ref": "#/$defs/released_request" } },
+    "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." }
+  },
+  "$defs": {
+    "released_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ticket", "target", "method", "url", "forced", "body"],
+      "properties": {
+        "ticket": { "type": "integer", "minimum": 0 },
+        "target": { "type": "string", "description": "The resource or mutation that asked." },
+        "method": { "type": "string" },
+        "url": { "type": "string" },
+        "forced": { "type": "boolean" },
+        "body": { "type": "string" }
+      }
+    }
+  }
+}
+'''
+
+[[operation]]
+verb = "press"
+summary = "Press the node with a test id, as one turn."
+description = """
+Presses the first node carrying the test id, and reports what its turn
+released and cancelled."""
+handler = "exact_session::cli::press"
+hosts = []
+target = { name = "test-id", required = true, help = "The node's test id." }
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.no-target", "session.refused"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "additionalProperties": false,
+  "required": ["checkpoint", "url", "released", "cancelled"],
+  "properties": {
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "url": { "type": "string" },
+    "released": { "type": "array", "items": { "$ref": "#/$defs/released_request" } },
+    "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." }
+  },
+  "$defs": {
+    "released_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ticket", "target", "method", "url", "forced", "body"],
+      "properties": {
+        "ticket": { "type": "integer", "minimum": 0 },
+        "target": { "type": "string", "description": "The resource or mutation that asked." },
+        "method": { "type": "string" },
+        "url": { "type": "string" },
+        "forced": { "type": "boolean" },
+        "body": { "type": "string" }
+      }
+    }
+  }
+}
+'''
+
+[[operation]]
+verb = "type"
+summary = "Set a field's text, as one turn."
+description = """
+Gives the field with the test id its whole new text, as typing it would."""
+handler = "exact_session::cli::type_text"
+hosts = []
+target = { name = "test-id", required = true, help = "The field's test id." }
+args = [{ name = "text", type = "string", required = true, help = "The field's new text." }]
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.no-target", "session.refused"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "additionalProperties": false,
+  "required": ["checkpoint", "url", "released", "cancelled"],
+  "properties": {
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "url": { "type": "string" },
+    "released": { "type": "array", "items": { "$ref": "#/$defs/released_request" } },
+    "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." }
+  },
+  "$defs": {
+    "released_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ticket", "target", "method", "url", "forced", "body"],
+      "properties": {
+        "ticket": { "type": "integer", "minimum": 0 },
+        "target": { "type": "string", "description": "The resource or mutation that asked." },
+        "method": { "type": "string" },
+        "url": { "type": "string" },
+        "forced": { "type": "boolean" },
+        "body": { "type": "string" }
+      }
+    }
+  }
+}
+'''
+
+[[operation]]
+verb = "back"
+summary = "Go Back, as the platform's Back does."
+description = """
+Runs the platform's Back from the selected visit, as one turn."""
+handler = "exact_session::cli::back"
+hosts = []
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.refused"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "additionalProperties": false,
+  "required": ["checkpoint", "url", "released", "cancelled"],
+  "properties": {
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "url": { "type": "string" },
+    "released": { "type": "array", "items": { "$ref": "#/$defs/released_request" } },
+    "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." }
+  },
+  "$defs": {
+    "released_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ticket", "target", "method", "url", "forced", "body"],
+      "properties": {
+        "ticket": { "type": "integer", "minimum": 0 },
+        "target": { "type": "string", "description": "The resource or mutation that asked." },
+        "method": { "type": "string" },
+        "url": { "type": "string" },
+        "forced": { "type": "boolean" },
+        "body": { "type": "string" }
+      }
+    }
+  }
+}
+'''
+
+[[operation]]
+verb = "show"
+summary = "Print the texts a node shows."
+description = """
+The texts under the first node with the test id, in tree order: its text nodes
+and its fields' values."""
+handler = "exact_session::cli::show"
+hosts = []
+target = { name = "test-id", required = true, help = "The node's test id." }
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.no-target"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["checkpoint", "target", "texts"],
+  "properties": {
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "target": { "type": "string" },
+    "texts": { "type": "array", "items": { "type": "string" } }
+  }
+}
+'''
+
+[[operation]]
+verb = "requests"
+summary = "List the work the app released that is not yet answered."
+description = """
+Each request the session holds for an answer, by ticket. Nothing goes to a
+network; `exact answer` gives each its reply."""
+handler = "exact_session::cli::requests"
+hosts = []
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["checkpoint", "outstanding"],
+  "properties": {
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "outstanding": { "type": "array", "items": { "$ref": "#/$defs/released_request" } }
+  },
+  "$defs": {
+    "released_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ticket", "target", "method", "url", "forced", "body"],
+      "properties": {
+        "ticket": { "type": "integer", "minimum": 0 },
+        "target": { "type": "string", "description": "The resource or mutation that asked." },
+        "method": { "type": "string" },
+        "url": { "type": "string" },
+        "forced": { "type": "boolean" },
+        "body": { "type": "string" }
+      }
+    }
+  }
+}
+'''
+
+[[operation]]
+verb = "answer"
+summary = "Answer one outstanding request with a response file or a failure."
+description = """
+Delivers a reply to the request with the ticket, as one turn: a response whose
+body is the file (status 200 unless given), or a failure that reached no
+server."""
+handler = "exact_session::cli::answer"
+hosts = []
+target = { name = "ticket", required = true, help = "The request's ticket, from `exact requests`." }
+args = [
+  { name = "body", type = "path", required = false, help = "The response's body." },
+  { name = "status", type = "integer", required = false, min = 100, max = 599, help = "The response's status." },
+  { name = "failed", type = "string", required = false, help = "Why the request failed." },
+]
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.conflicting-arguments", "session.refused"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "additionalProperties": false,
+  "required": ["checkpoint", "url", "released", "cancelled"],
+  "properties": {
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "url": { "type": "string" },
+    "released": { "type": "array", "items": { "$ref": "#/$defs/released_request" } },
+    "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." }
+  },
+  "$defs": {
+    "released_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ticket", "target", "method", "url", "forced", "body"],
+      "properties": {
+        "ticket": { "type": "integer", "minimum": 0 },
+        "target": { "type": "string", "description": "The resource or mutation that asked." },
+        "method": { "type": "string" },
+        "url": { "type": "string" },
+        "forced": { "type": "boolean" },
+        "body": { "type": "string" }
+      }
+    }
+  }
+}
+'''
+
+[[operation]]
+verb = "wait"
+summary = "Wait until a node shows a text or a request settles."
+description = """
+Returns when the condition holds, checked after each turn, or refuses when the
+bound passes, naming the last value seen."""
+handler = "exact_session::cli::wait"
+hosts = []
+target = { name = "test-id", required = false, help = "The node `--shows` reads." }
+args = [
+  { name = "shows", type = "string", required = false, help = "A text the node shows." },
+  { name = "settled", type = "integer", required = false, min = 0, max = 9223372036854775807, help = "A ticket, answered or cancelled." },
+  { name = "within", type = "integer", required = true, min = 0, max = 86400000, help = "The bound, in milliseconds." },
+]
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.conflicting-arguments", "session.wait-missed"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["checkpoint", "held"],
+  "properties": {
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "held": { "type": "string", "description": "What satisfied it." }
+  }
+}
+'''
+
+[[operation]]
+verb = "inspect"
+summary = "Print where a node was declared and the tokens its style read."
+description = """
+The declaration's file and text, and each style property with the design token
+it resolved through."""
+handler = "exact_session::cli::inspect"
+hosts = []
+target = { name = "test-id", required = true, help = "The node's test id." }
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.no-target", "session.refused"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["checkpoint", "target", "file", "text", "tokens"],
+  "properties": {
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "target": { "type": "string" },
+    "file": { "type": "string" },
+    "text": { "type": "string", "description": "The declaration's source text." },
+    "tokens": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["property", "token"],
+        "properties": { "property": { "type": "string" }, "token": { "type": "string" } }
+      }
+    }
+  }
+}
+'''
+
+[[operation]]
+verb = "set-token"
+summary = "Set a design token's value in the app's design."
+description = """
+Writes the token's new value into the design and swaps the plan in place;
+prints the design's changed lines."""
+handler = "exact_session::cli::set_token"
+hosts = []
+target = { name = "token", required = true, help = "The token's name, such as note.ink." }
+args = [{ name = "value", type = "string", required = true, help = "Its new value." }]
+side_effects = ["writes-files"]
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.refused"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["checkpoint", "diff"],
+  "properties": {
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "diff": { "type": "array", "items": { "type": "string" } }
+  }
+}
+'''
+
+[[operation]]
+verb = "reopen"
+summary = "Reopen a checkpoint: a fresh engine replayed to it."
+description = """
+Builds the app's engine again and replays the session's journal to the
+checkpoint. It stands only if the replay gives the same turn records; the
+session then continues from there."""
+handler = "exact_session::cli::reopen"
+hosts = []
+target = { name = "checkpoint", required = true, help = "A checkpoint id, from any session verb's result." }
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.unknown-checkpoint", "session.not-reproduced"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["checkpoint", "url"],
+  "properties": {
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "url": { "type": "string" }
   }
 }
 '''

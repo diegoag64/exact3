@@ -17,8 +17,10 @@
 # severity: error | warning (only a finding may be a warning)
 
 # 20: `exact governs` adds four (LLP 1172.025 B3).
+# 29: arguments that take a value add one; the resident session's verbs add
+# eight (LLP 1172.025 A2).
 [budget]
-ids = 20
+ids = 29
 
 [[diagnostic]]
 id = "cli.missing-verb"
@@ -283,4 +285,111 @@ current one, that has an entry named `llp`, and answers for paths inside that
 directory. With no such directory, with an `llp/` that holds no document
 `NNNN-slug.type.md`, or for a path outside the repository, nothing runs. Run
 it inside the repository, on a path in it.
+"""
+
+[[diagnostic]]
+id = "cli.argument-malformed"
+layer = "cli"
+class = "usage"
+severity = "error"
+title = "A named argument's value is not of its type"
+rule = """
+A row declares each named argument's type: a string, a path (a file that
+exists, read from the current directory) or an integer. A value of another
+type is refused before anything runs. `exact help <verb>` lists the types.
+"""
+
+[[diagnostic]]
+id = "session.no-app"
+layer = "session"
+class = "usage"
+severity = "error"
+title = "No app the session can run"
+rule = """
+A session runs the app whose app.contract is in the current directory. With
+none there, or one that does not compile, no session starts and no verb
+reaches one.
+"""
+
+[[diagnostic]]
+id = "session.not-running"
+layer = "session"
+class = "usage"
+severity = "error"
+title = "No session runs for this app"
+rule = """
+Every session verb but `open` reaches the session that `exact open` started
+for the app in the current directory. With none answering, nothing ran; open
+a URL first.
+"""
+
+[[diagnostic]]
+id = "session.no-target"
+layer = "session"
+class = "finding"
+severity = "error"
+title = "No node carries the test id"
+rule = """
+A verb that acts on a node finds the first one carrying the test id in what
+the app shows now. When none does, nothing ran.
+"""
+
+[[diagnostic]]
+id = "session.refused"
+layer = "session"
+class = "finding"
+severity = "error"
+title = "The app's engine refused the operation"
+rule = """
+The engine answers each input, delivery and question with a verdict, and
+refuses a URL no route matches. Anything but acceptance is reported with the
+engine's verdict and its fix; a refused input commits nothing.
+"""
+
+[[diagnostic]]
+id = "session.conflicting-arguments"
+layer = "session"
+class = "usage"
+severity = "error"
+title = "The arguments do not make one request"
+rule = """
+An answer is a response (`--body`, with `--status` if not 200) or a failure
+(`--failed`), not both. A wait waits for one condition: a node that shows a
+text (a test id and `--shows`) or a request that settles (`--settled`).
+"""
+
+[[diagnostic]]
+id = "session.wait-missed"
+layer = "session"
+class = "finding"
+severity = "error"
+title = "The wait's condition did not hold within its bound"
+rule = """
+A wait is checked when it arrives and after each turn, with no polling. When
+its bound passes first, it is refused with the last value it saw.
+"""
+
+[[diagnostic]]
+id = "session.unknown-checkpoint"
+layer = "session"
+class = "usage"
+severity = "error"
+title = "The checkpoint is not on this session's journal"
+rule = """
+A checkpoint id is `<turns>.<digest>`: the journal's first entries, and their
+digest. Reopening a checkpoint truncates the journal there, so an id from a
+later turn no longer names one, and neither does an id from another session.
+"""
+
+[[diagnostic]]
+id = "session.not-reproduced"
+layer = "session"
+class = "finding"
+severity = "error"
+title = "Replaying the checkpoint gave other turn records"
+rule = """
+A reopen builds the app again, replays the journal to the checkpoint and
+compares each turn record with the one the journal's turn left. A difference
+means the app or the engine changed since; the session keeps its engine and
+names the first turn that differs.
 """

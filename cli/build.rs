@@ -35,6 +35,19 @@ struct Flag {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Arg {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    required: bool,
+    help: String,
+    /// An integer's bounds, both inclusive and both required.
+    min: Option<i64>,
+    max: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Target {
     name: String,
     required: bool,
@@ -52,11 +65,14 @@ struct Row {
     target: Option<Target>,
     #[serde(default)]
     flags: Vec<Flag>,
+    #[serde(default)]
+    args: Vec<Arg>,
     side_effects: Vec<String>,
     progress: String,
     cancellation: String,
     refusals: Vec<String>,
     output: String,
+    refused: Option<String>,
 }
 
 fn main() {
@@ -97,19 +113,24 @@ fn main() {
             ops,
             "    OpSpec {{\n        verb: {:?},\n        summary: {:?},\n        description: {:?},\n        \
              handler: {},\n        hosts: &{:?},\n        target: {target},\n        flags: &[{}],\n        \
-             side_effects: &[{}],\n        progress: Progress::{},\n        cancellation: Cancellation::{},\n        \
-             refusals: &[{}],\n        output: {:?},\n    }},",
+             args: &[{}],\n        side_effects: &[{}],\n        progress: Progress::{},\n        cancellation: Cancellation::{},\n        \
+             refusals: &[{}],\n        output: {:?},\n        refused: {:?},\n    }},",
             row.verb,
             row.summary,
             row.description.trim(),
             row.handler,
             row.hosts,
             flags(&row.flags),
+            row.args.iter().map(|a| format!(
+                "ArgSpec {{ name: {:?}, kind: ArgKind::{}, required: {}, help: {:?}, range: {:?} }}",
+                a.name, variant(&a.kind), a.required, a.help, a.min.zip(a.max)
+            )).collect::<Vec<_>>().join(", "),
             row.side_effects.iter().map(|s| format!("SideEffect::{}", variant(s))).collect::<Vec<_>>().join(", "),
             variant(&row.progress),
             variant(&row.cancellation),
             ids(&row.refusals),
             row.output.trim(),
+            row.refused.as_deref().map(str::trim),
         );
     }
     if !verbs.contains("help") {
@@ -165,6 +186,29 @@ fn check_row(
             ));
         }
     }
+    for arg in &row.args {
+        check_word(&arg.name, "argument");
+        if global.contains(arg.name.as_str()) || !own.insert(arg.name.as_str()) {
+            fail(&format!(
+                "{at}: argument `--{}` is declared twice or shadows a flag",
+                arg.name
+            ));
+        }
+        if !["string", "path", "integer"].contains(&arg.kind.as_str()) {
+            fail(&format!(
+                "{at}: argument `--{}` must be of type string, path or integer",
+                arg.name
+            ));
+        }
+        let bounded = matches!((arg.min, arg.max), (Some(min), Some(max)) if min <= max);
+        let given = arg.min.is_some() || arg.max.is_some();
+        if bounded != (arg.kind == "integer") || given != bounded {
+            fail(&format!(
+                "{at}: argument `--{}`: an integer needs `min` <= `max`, and only an integer has them",
+                arg.name
+            ));
+        }
+    }
     for effect in &row.side_effects {
         if !["writes-files", "network", "spawns", "device"].contains(&effect.as_str()) {
             fail(&format!(
@@ -178,10 +222,15 @@ fn check_row(
     if !["instant", "per-file"].contains(&row.cancellation.as_str()) {
         fail(&format!("{at}: cancellation must be instant or per-file"));
     }
-    match serde_json::from_str::<serde_json::Value>(&row.output) {
-        Ok(serde_json::Value::Object(_)) => {}
-        Ok(_) => fail(&format!("{at}: output must be a JSON schema object")),
-        Err(e) => fail(&format!("{at}: output is not JSON: {e}")),
+    for (name, schema) in [
+        ("output", Some(&row.output)),
+        ("refused", row.refused.as_ref()),
+    ] {
+        match schema.map(|s| serde_json::from_str::<serde_json::Value>(s)) {
+            None | Some(Ok(serde_json::Value::Object(_))) => {}
+            Some(Ok(_)) => fail(&format!("{at}: {name} must be a JSON schema object")),
+            Some(Err(e)) => fail(&format!("{at}: {name} is not JSON: {e}")),
+        }
     }
 }
 

@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use exact_diag::{ids, Applicability, Diagnostic, Fix, Id, Range};
-use exact_op::Request;
+use exact_op::{Arg, Request};
 
-use crate::spec::{FlagSpec, OpSpec};
+use crate::spec::{ArgKind, ArgSpec, FlagSpec, OpSpec};
 
 /// The rows and vocabulary the parser reads.
 pub struct Grammar {
@@ -149,6 +149,133 @@ pub fn unknown_verb(grammar: &Grammar, line: &CommandLine, i: usize) -> Diagnost
 enum Token<'a> {
     Word(usize),
     Flag(usize, &'a str),
+    /// A named argument: its first and last word, and its value unless it had none.
+    Value(usize, usize, &'static ArgSpec, Option<String>),
+}
+
+type Args = BTreeMap<&'static str, Option<Arg>>;
+
+/// The words of a command line. Only boolean flags may come before the verb, so the first
+/// word is the verb; after it, a name the verb's row declares takes the next word as its
+/// value, or the text after `=`.
+fn tokens<'a>(grammar: &Grammar, line: &'a CommandLine) -> Vec<Token<'a>> {
+    let dashed = |a: &str| a.starts_with('-') && a.len() > 1;
+    let verb_at = (1..line.argv.len()).find(|&i| !dashed(&line.argv[i]));
+    let op = verb_at.and_then(|v| grammar.ops.iter().find(|o| o.verb == line.argv[v]));
+    let (mut out, mut i) = (Vec::new(), 1);
+    while i < line.argv.len() {
+        let a = line.argv[i].as_str();
+        let named = match (op, a.strip_prefix("--")) {
+            (Some(op), Some(body)) if Some(i) > verb_at => {
+                let (name, inline) = body
+                    .split_once('=')
+                    .map_or((body, None), |(n, v)| (n, Some(v)));
+                (op.args.iter().find(|s| s.name == name)).map(|s| (s, inline.map(String::from)))
+            }
+            _ => None,
+        };
+        out.push(match named {
+            Some((spec, Some(inline))) => Token::Value(i, i, spec, Some(inline)),
+            Some((spec, None))
+                if i + 1 < line.argv.len() && !declared(grammar, op, &line.argv[i + 1]) =>
+            {
+                i += 1;
+                Token::Value(i - 1, i, spec, Some(line.argv[i].clone()))
+            }
+            Some((spec, None)) => Token::Value(i, i, spec, None),
+            None if a == "-h" => Token::Flag(i, "help"),
+            None if a.starts_with("--") && a.len() > 2 => Token::Flag(i, &a[2..]),
+            None if dashed(a) => Token::Flag(i, a),
+            None => Token::Word(i),
+        });
+        i += 1;
+    }
+    out
+}
+
+/// Whether a word is an option the verb's row or the table declares: never a value.
+fn declared(grammar: &Grammar, op: Option<&OpSpec>, word: &str) -> bool {
+    let name = word
+        .strip_prefix("--")
+        .map(|n| n.split('=').next().unwrap_or(n));
+    let own = |name| {
+        op.is_some_and(|op| takes_flag(grammar, op, name) || op.args.iter().any(|a| a.name == name))
+    };
+    word == "-h" || name.is_some_and(|n| own(n) || grammar.global_flags.iter().any(|f| f.name == n))
+}
+
+/// A value read as its declared type; a path must name a file under `cwd`.
+fn read_arg(spec: &ArgSpec, value: &str, cwd: &Path) -> Result<Arg, String> {
+    match (spec.kind, spec.range) {
+        (ArgKind::String, _) => Ok(Arg::String(value.to_string())),
+        (ArgKind::Integer, Some((min, max))) => match value.parse() {
+            Ok(n) if (min..=max).contains(&n) => Ok(Arg::Integer(n)),
+            _ => Err(format!("an integer from {min} to {max}")),
+        },
+        (ArgKind::Integer, None) => value.parse().map(Arg::Integer).or(Err("an integer".into())),
+        (ArgKind::Path, _) if cwd.join(value).is_file() => Ok(Arg::Path(value.into())),
+        (ArgKind::Path, _) => Err("a file that exists".into()),
+    }
+}
+
+/// Each named argument's value, checked against its type; every refusal is pushed.
+fn read_args(
+    op: &OpSpec,
+    line: &CommandLine,
+    tokens: &[Token],
+    asked_help: bool,
+    cwd: &Path,
+    errors: &mut Vec<Diagnostic>,
+) -> Args {
+    let mut args: Args = op.args.iter().map(|a| (a.name, None)).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for token in tokens {
+        let Token::Value(first, last, spec, value) = token else {
+            continue;
+        };
+        let (range, name) = (line.span(*first, *last), spec.name);
+        let refuse = |id, message: String, expected: String| {
+            refusal(id, message, range.clone())
+                .expected(expected)
+                .actual(format!("`{}`", line.argv[*first..=*last].join(" ")))
+                .fix(help_fix(Some(op.verb)))
+        };
+        let expected = format!("`--{name} <{}>`", spec.kind.word());
+        if !seen.insert(name) {
+            let message = format!("`--{name}` is given twice");
+            errors.push(refuse(ids::CLI_UNEXPECTED_ARGUMENT, message, expected));
+        } else if let Some(value) = value {
+            match read_arg(spec, value, cwd) {
+                Ok(arg) => drop(args.insert(name, Some(arg))),
+                Err(want) => {
+                    let message = format!("`--{name}` takes {want}, not `{value}`");
+                    errors.push(refuse(ids::CLI_ARGUMENT_MALFORMED, message, want));
+                }
+            }
+        } else {
+            let next = line
+                .argv
+                .get(*last + 1)
+                .map(|w| format!("; `{w}` is an option"));
+            let message = format!("`--{name}` needs a value{}", next.unwrap_or_default());
+            errors.push(refuse(ids::CLI_MISSING_ARGUMENT, message, expected));
+        }
+    }
+    for spec in op
+        .args
+        .iter()
+        .filter(|a| a.required && !seen.contains(a.name))
+    {
+        if !asked_help {
+            let message = format!("`{}` needs `--{}`", op.verb, spec.name);
+            let d = refusal(ids::CLI_MISSING_ARGUMENT, message, line.end())
+                .expected(op.usage())
+                .actual(format!("`{}`", line.text))
+                .fix(help_fix(Some(op.verb)));
+            errors.push(d);
+        }
+    }
+    args
 }
 
 /// Reads a command line. On success every host, target and flag in the
@@ -159,18 +286,7 @@ pub fn parse(
     cwd: &Path,
 ) -> Result<(&'static OpSpec, Request), Vec<Diagnostic>> {
     let line = CommandLine::new(args);
-    let tokens: Vec<Token> = line
-        .argv
-        .iter()
-        .enumerate()
-        .skip(1)
-        .map(|(i, a)| match a.as_str() {
-            "-h" => Token::Flag(i, "help"),
-            a if a.starts_with("--") && a.len() > 2 => Token::Flag(i, &a[2..]),
-            a if a.starts_with('-') && a.len() > 1 => Token::Flag(i, a),
-            _ => Token::Word(i),
-        })
-        .collect();
+    let tokens = tokens(grammar, &line);
     let words: Vec<usize> = tokens
         .iter()
         .filter_map(|t| {
@@ -208,9 +324,10 @@ pub fn parse(
             if !errors.is_empty() {
                 return Err(errors);
             }
+            let args = Args::new();
             return Ok((
                 help_op,
-                request(grammar, help_op, &line, None, None, &flags, cwd),
+                request(grammar, help_op, &line, (None, None), &flags, args, cwd),
             ));
         }
         let d = refusal(
@@ -302,16 +419,27 @@ pub fn parse(
             errors.push(unknown_flag(grammar, op, &line, at));
         }
     }
+    let args = read_args(op, &line, &tokens, asked_help, cwd, &mut errors);
     if !errors.is_empty() {
         Err(errors)
     } else if asked_help {
         let target = Some(op.verb.to_string());
-        Ok((
+        let (line, flags) = (&line, &flags);
+        let request = request(
+            grammar,
             help_op,
-            request(grammar, help_op, &line, None, target, &flags, cwd),
-        ))
+            line,
+            (None, target),
+            flags,
+            Args::new(),
+            cwd,
+        );
+        Ok((help_op, request))
     } else {
-        Ok((op, request(grammar, op, &line, host, target, &flags, cwd)))
+        Ok((
+            op,
+            request(grammar, op, &line, (host, target), &flags, args, cwd),
+        ))
     }
 }
 
@@ -399,9 +527,9 @@ fn request(
     grammar: &Grammar,
     op: &'static OpSpec,
     line: &CommandLine,
-    host: Option<&'static str>,
-    target: Option<String>,
+    (host, target): (Option<&'static str>, Option<String>),
     given: &[(usize, &str)],
+    args: Args,
     cwd: &Path,
 ) -> Request {
     let flags: BTreeMap<&'static str, bool> = grammar
@@ -415,6 +543,7 @@ fn request(
         host,
         target,
         flags,
+        args,
         argv: line.argv.clone(),
         cwd: cwd.to_path_buf(),
     }
@@ -443,11 +572,13 @@ mod tests {
             hosts,
             target,
             flags: &[],
+            args: &[],
             side_effects: &[],
             progress: Progress::None,
             cancellation: Cancellation::Instant,
             refusals: &[],
             output: "{}",
+            refused: None,
         }
     }
 

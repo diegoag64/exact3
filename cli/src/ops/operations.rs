@@ -20,6 +20,7 @@ pub fn row(op: &OpSpec) -> Value {
         "hosts": op.hosts,
         "target": op.target.as_ref().map(|t| json!({ "name": t.name, "required": t.required, "help": t.help })),
         "flags": flags(op.flags),
+        "args": op.args.iter().map(|a| json!({ "name": a.name, "type": a.kind.word(), "required": a.required, "help": a.help })).collect::<Vec<_>>(),
         "side_effects": op.side_effects.iter().map(|s| s.word()).collect::<Vec<_>>(),
         "progress": op.progress.word(),
         "cancellation": op.cancellation.word(),

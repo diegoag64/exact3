@@ -54,6 +54,14 @@ pub fn verb(op: &OpSpec) -> String {
         }
         None => out.push_str("Target: none.\n"),
     }
+    if !op.args.is_empty() {
+        out.push_str("Arguments:\n");
+        for a in op.args {
+            let need = if a.required { "required" } else { "optional" };
+            let name = format!("--{} <{}>", a.name, a.kind.word());
+            out.push_str(&format!("  {name}  {need}. {}\n", a.help));
+        }
+    }
     if !op.flags.is_empty() {
         out.push_str("Flags:\n");
         flag_lines(&mut out, op.flags);

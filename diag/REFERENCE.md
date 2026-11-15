@@ -43,7 +43,7 @@ Its record:
   error[cli.unknown-verb] usage: The verb is not in the operation table
     `verison` is not a verb
     at        command:1:7 (bytes 6..13)
-    expected  one of: help, version, ops, explain, fix, governs
+    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, requests, answer, wait, inspect, set-token, reopen
     actual    `verison`
     lost      Nothing ran.
     fix       Did you mean `version`?: exact version [possibly wrong: read it first]
@@ -784,6 +784,393 @@ Its record:
     lost      Nothing ran.
     fix       Run it inside the repository, on a path in it: exact explain governs.no-record [a step to complete]
     doc       diag/REFERENCE.md#governs.no-record
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="cli.argument-malformed"></a>
+## `cli.argument-malformed`
+
+A named argument's value is not of its type. usage, error; emitted by cli.
+
+```text
+A row declares each named argument's type: a string, a path (a file that
+exists, read from the current directory) or an integer. A value of another
+type is refused before anything runs. `exact help <verb>` lists the types.
+
+Failing input:
+  $ exact wait list --shows Ideas --within soon
+
+Its record:
+  error[cli.argument-malformed] usage: A named argument's value is not of its type
+    `--within` takes an integer from 0 to 86400000, not `soon`
+    at        command:1:31 (bytes 30..43)
+    expected  an integer from 0 to 86400000
+    actual    `--within soon`
+    lost      Nothing ran.
+    fix       See what `wait` takes: exact help wait [machine-applicable]
+    doc       diag/REFERENCE.md#cli.argument-malformed
+
+Repaired, by its machine-applicable fix:
+  $ exact help wait
+```
+
+<a id="session.no-app"></a>
+## `session.no-app`
+
+No app the session can run. usage, error; emitted by session.
+
+```text
+A session runs the app whose app.contract is in the current directory. With
+none there, or one that does not compile, no session starts and no verb
+reaches one.
+
+Failing input:
+  $ exact show list
+
+Its record:
+  error[session.no-app] usage: No app the session can run
+    no app.contract in the current directory
+    expected  an app directory
+    lost      Nothing ran.
+    fix       Read the rule for session.no-app: exact explain session.no-app [a step to complete]
+    doc       diag/REFERENCE.md#session.no-app
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="session.not-running"></a>
+## `session.not-running`
+
+No session runs for this app. usage, error; emitted by session.
+
+```text
+Every session verb but `open` reaches the session that `exact open` started
+for the app in the current directory. With none answering, nothing ran; open
+a URL first.
+
+Failing input:
+  --- app.contract
+  // A list over one declared source, for the session's diagnostic fixtures.
+  
+  routes nav
+    home "/"
+  
+  shape Item
+    id: number
+    name: string
+  
+  source items() as shape Item[]
+    url "https://fixture.example/items"
+  
+  component Home
+    state greeting = "hi"
+    resource list = items() as shape Item[] else empty()
+    view
+      column testId="list"
+        text greeting testId="greeting"
+        for i in list key=i.id
+          text i.name testId=`item-${i.id}`
+  $ exact show list
+
+Its record:
+  error[session.not-running] usage: No session runs for this app
+    no session runs for this app
+    lost      Nothing ran.
+    fix       Open the app's first URL: exact open / [possibly wrong: read it first]
+    doc       diag/REFERENCE.md#session.not-running
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="session.no-target"></a>
+## `session.no-target`
+
+No node carries the test id. finding, error; emitted by session.
+
+```text
+A verb that acts on a node finds the first one carrying the test id in what
+the app shows now. When none does, nothing ran.
+
+Failing input:
+  --- app.contract
+  // A list over one declared source, for the session's diagnostic fixtures.
+  
+  routes nav
+    home "/"
+  
+  shape Item
+    id: number
+    name: string
+  
+  source items() as shape Item[]
+    url "https://fixture.example/items"
+  
+  component Home
+    state greeting = "hi"
+    resource list = items() as shape Item[] else empty()
+    view
+      column testId="list"
+        text greeting testId="greeting"
+        for i in list key=i.id
+          text i.name testId=`item-${i.id}`
+  $ exact open /
+exact press nowhere
+
+Its record:
+  error[session.no-target] finding: No node carries the test id
+    no node has test id `nowhere`
+    lost      Nothing ran.
+    fix       Read the rule for session.no-target: exact explain session.no-target [a step to complete]
+    doc       diag/REFERENCE.md#session.no-target
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="session.refused"></a>
+## `session.refused`
+
+The app's engine refused the operation. finding, error; emitted by session.
+
+```text
+The engine answers each input, delivery and question with a verdict, and
+refuses a URL no route matches. Anything but acceptance is reported with the
+engine's verdict and its fix; a refused input commits nothing.
+
+Failing input:
+  --- app.contract
+  // A list over one declared source, for the session's diagnostic fixtures.
+  
+  routes nav
+    home "/"
+  
+  shape Item
+    id: number
+    name: string
+  
+  source items() as shape Item[]
+    url "https://fixture.example/items"
+  
+  component Home
+    state greeting = "hi"
+    resource list = items() as shape Item[] else empty()
+    view
+      column testId="list"
+        text greeting testId="greeting"
+        for i in list key=i.id
+          text i.name testId=`item-${i.id}`
+  $ exact open /nowhere
+
+Its record:
+  error[session.refused] finding: The app's engine refused the operation
+    the engine refused the URL: UnknownRoute: no route matches /nowhere
+    actual    Open a URL the routes table declares.
+    lost      Nothing ran.
+    fix       Read the rule for session.refused: exact explain session.refused [a step to complete]
+    doc       diag/REFERENCE.md#session.refused
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="session.conflicting-arguments"></a>
+## `session.conflicting-arguments`
+
+The arguments do not make one request. usage, error; emitted by session.
+
+```text
+An answer is a response (`--body`, with `--status` if not 200) or a failure
+(`--failed`), not both. A wait waits for one condition: a node that shows a
+text (a test id and `--shows`) or a request that settles (`--settled`).
+
+Failing input:
+  --- app.contract
+  // A list over one declared source, for the session's diagnostic fixtures.
+  
+  routes nav
+    home "/"
+  
+  shape Item
+    id: number
+    name: string
+  
+  source items() as shape Item[]
+    url "https://fixture.example/items"
+  
+  component Home
+    state greeting = "hi"
+    resource list = items() as shape Item[] else empty()
+    view
+      column testId="list"
+        text greeting testId="greeting"
+        for i in list key=i.id
+          text i.name testId=`item-${i.id}`
+  $ exact answer 1 --body items.json --failed offline
+  --- items.json
+  [{"id":1,"name":"Pears"}]
+
+Its record:
+  error[session.conflicting-arguments] usage: The arguments do not make one request
+    give `--body` (with `--status` if not 200) or `--failed`
+    lost      Nothing ran.
+    fix       Read the rule for session.conflicting-arguments: exact explain session.conflicting-arguments [a step to complete]
+    doc       diag/REFERENCE.md#session.conflicting-arguments
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="session.wait-missed"></a>
+## `session.wait-missed`
+
+The wait's condition did not hold within its bound. finding, error; emitted by session.
+
+```text
+A wait is checked when it arrives and after each turn, with no polling. When
+its bound passes first, it is refused with the last value it saw.
+
+Failing input:
+  --- app.contract
+  // A list over one declared source, for the session's diagnostic fixtures.
+  
+  routes nav
+    home "/"
+  
+  shape Item
+    id: number
+    name: string
+  
+  source items() as shape Item[]
+    url "https://fixture.example/items"
+  
+  component Home
+    state greeting = "hi"
+    resource list = items() as shape Item[] else empty()
+    view
+      column testId="list"
+        text greeting testId="greeting"
+        for i in list key=i.id
+          text i.name testId=`item-${i.id}`
+  $ exact open /
+exact wait list --shows Apples --within 10
+
+Its record:
+  error[session.wait-missed] finding: The wait's condition did not hold within its bound
+    not within the bound; last seen: ["hi"]
+    lost      Nothing ran.
+    fix       Read the rule for session.wait-missed: exact explain session.wait-missed [a step to complete]
+    doc       diag/REFERENCE.md#session.wait-missed
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="session.unknown-checkpoint"></a>
+## `session.unknown-checkpoint`
+
+The checkpoint is not on this session's journal. usage, error; emitted by session.
+
+```text
+A checkpoint id is `<turns>.<digest>`: the journal's first entries, and their
+digest. Reopening a checkpoint truncates the journal there, so an id from a
+later turn no longer names one, and neither does an id from another session.
+
+Failing input:
+  --- app.contract
+  // A list over one declared source, for the session's diagnostic fixtures.
+  
+  routes nav
+    home "/"
+  
+  shape Item
+    id: number
+    name: string
+  
+  source items() as shape Item[]
+    url "https://fixture.example/items"
+  
+  component Home
+    state greeting = "hi"
+    resource list = items() as shape Item[] else empty()
+    view
+      column testId="list"
+        text greeting testId="greeting"
+        for i in list key=i.id
+          text i.name testId=`item-${i.id}`
+  $ exact open /
+exact reopen 7.0000000000000000
+
+Its record:
+  error[session.unknown-checkpoint] usage: The checkpoint is not on this session's journal
+    no checkpoint 7.0000000000000000 on this session's journal
+    lost      Nothing ran.
+    fix       Read the rule for session.unknown-checkpoint: exact explain session.unknown-checkpoint [a step to complete]
+    doc       diag/REFERENCE.md#session.unknown-checkpoint
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="session.not-reproduced"></a>
+## `session.not-reproduced`
+
+Replaying the checkpoint gave other turn records. finding, error; emitted by session.
+
+```text
+A reopen builds the app again, replays the journal to the checkpoint and
+compares each turn record with the one the journal's turn left. A difference
+means the app or the engine changed since; the session keeps its engine and
+names the first turn that differs.
+
+Failing input:
+  --- app-later.contract
+  // A list over one declared source, for the session's diagnostic fixtures.
+  
+  routes nav
+    home "/"
+  
+  shape Item
+    id: number
+    name: string
+  
+  source items() as shape Item[]
+    url "https://fixture.example/items"
+  
+  component Home
+    state greeting = "hello"
+    resource list = items() as shape Item[] else empty()
+    view
+      column testId="list"
+        text greeting testId="greeting"
+        for i in list key=i.id
+          text i.name testId=`item-${i.id}`
+  --- app.contract
+  // A list over one declared source, for the session's diagnostic fixtures.
+  
+  routes nav
+    home "/"
+  
+  shape Item
+    id: number
+    name: string
+  
+  source items() as shape Item[]
+    url "https://fixture.example/items"
+  
+  component Home
+    state greeting = "hi"
+    resource list = items() as shape Item[] else empty()
+    view
+      column testId="list"
+        text greeting testId="greeting"
+        for i in list key=i.id
+          text i.name testId=`item-${i.id}`
+  $ exact open /
+cp app-later.contract app.contract
+exact reopen 1.28d22cfba3fbec81
+
+Its record:
+  error[session.not-reproduced] finding: Replaying the checkpoint gave other turn records
+    turn 0 replays as Some(Turn { index: 0, cause: Open("/"), reads: [], writes: [Write { slot: "nav", value: "[\"home\",[[\"home\",[[0,\"home\",\"/\",\"home\",[],\"\"]]]],1]", source: None }, Write { slot: "greeting", value: "\"hello\"", source: None }], verdict: Accepted, released: [1], cancelled: [], url: "/" }), not Some(Turn { index: 0, cause: Open("/"), reads: [], writes: [Write { slot: "nav", value: "[\"home\",[[\"home\",[[0,\"home\",\"/\",\"home\",[],\"\"]]]],1]", source: None }, Write { slot: "greeting", value: "\"hi\"", source: None }], verdict: Accepted, released: [1], cancelled: [], url: "/" }); the app or the engine changed since
+    lost      Nothing ran.
+    fix       Read the rule for session.not-reproduced: exact explain session.not-reproduced [a step to complete]
+    doc       diag/REFERENCE.md#session.not-reproduced
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```

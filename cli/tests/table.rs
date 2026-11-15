@@ -114,7 +114,11 @@ fn every_verb_passes_with_an_envelope_its_schema_accepts() {
             failures.push(format!("`{line}` input: {e}"));
         }
     }
-    for op in OPERATIONS {
+    // A verb that reaches a session runs through the built binary, against a running
+    // session, in session/tests/notes_cli.rs, with its envelope checked by these schemas.
+    let session =
+        |op: &exact_cli::spec::OpSpec| op.refusals.iter().any(|id| id.name.starts_with("session."));
+    for op in OPERATIONS.iter().filter(|op| !session(op)) {
         if !covered.contains(op.verb) {
             failures.push(format!("no case runs `{}`", op.verb));
         }

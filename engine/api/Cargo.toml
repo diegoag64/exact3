@@ -9,3 +9,4 @@ publish = false
 exact-model = { path = "../../model" }
 exact-scene = { path = "../../scene" }
 exact-location = { path = "../../location" }
+serde = { version = "1", features = ["derive"] }

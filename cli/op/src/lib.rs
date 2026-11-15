@@ -18,8 +18,17 @@ pub const ENVELOPE_VERSION: u32 = 1;
 
 pub type Handler = fn(&Request) -> Outcome;
 
+/// A named argument's value, of the type its row declares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Arg {
+    String(String),
+    /// As given; the parser has checked it names a file under `cwd`.
+    Path(PathBuf),
+    Integer(i64),
+}
+
 /// A command line, parsed and checked against its row of the operation table.
-/// Every host, target and flag in it is one the row declares.
+/// Every host, target, flag and argument in it is one the row declares.
 #[derive(Clone, Debug)]
 pub struct Request {
     pub verb: &'static str,
@@ -27,6 +36,8 @@ pub struct Request {
     pub target: Option<String>,
     /// Every flag the verb takes, global ones included, and whether it is set.
     pub flags: BTreeMap<&'static str, bool>,
+    /// Every named argument the verb takes, and its value when given.
+    pub args: BTreeMap<&'static str, Option<Arg>>,
     /// The command line as given, from `exact` on.
     pub argv: Vec<String>,
     /// The directory relative paths in the request are read from.
@@ -46,9 +57,51 @@ impl Request {
         }
     }
 
+    /// A named argument's value. Asking for one the row does not declare panics.
+    pub fn arg(&self, name: &str) -> Option<&Arg> {
+        match self.args.get(name) {
+            Some(value) => value.as_ref(),
+            None => panic!(
+                "`{}` asked for argument `--{name}`, which its row does not declare",
+                self.verb
+            ),
+        }
+    }
+
+    pub fn string(&self, name: &str) -> Option<&str> {
+        match self.arg(name)? {
+            Arg::String(s) => Some(s),
+            other => panic!("`--{name}` is declared {other:?}, not a string"),
+        }
+    }
+
+    /// A path argument, read from `cwd`.
+    pub fn path(&self, name: &str) -> Option<PathBuf> {
+        match self.arg(name)? {
+            Arg::Path(p) => Some(self.cwd.join(p)),
+            other => panic!("`--{name}` is declared {other:?}, not a path"),
+        }
+    }
+
+    pub fn integer(&self, name: &str) -> Option<i64> {
+        match self.arg(name)? {
+            Arg::Integer(i) => Some(*i),
+            other => panic!("`--{name}` is declared {other:?}, not an integer"),
+        }
+    }
+
     /// The request as its operation's input schema describes it.
     pub fn input(&self) -> Value {
-        serde_json::json!({ "host": self.host, "target": self.target, "flags": self.flags })
+        let value = |a: &Option<Arg>| match a {
+            None => Value::Null,
+            Some(Arg::String(s)) => Value::from(s.as_str()),
+            Some(Arg::Path(p)) => Value::from(p.to_string_lossy().into_owned()),
+            Some(Arg::Integer(i)) => Value::from(*i),
+        };
+        let args: serde_json::Map<String, Value> = (self.args.iter())
+            .map(|(k, v)| (k.to_string(), value(v)))
+            .collect();
+        serde_json::json!({ "host": self.host, "target": self.target, "flags": self.flags, "args": args })
     }
 }
 

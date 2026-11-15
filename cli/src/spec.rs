@@ -16,6 +16,35 @@ pub struct FlagSpec {
     pub help: &'static str,
 }
 
+/// A named argument that takes a value: `--name <value>` or `--name=<value>`.
+#[derive(Debug)]
+pub struct ArgSpec {
+    pub name: &'static str,
+    pub kind: ArgKind,
+    pub required: bool,
+    pub help: &'static str,
+    /// An integer's inclusive bounds.
+    pub range: Option<(i64, i64)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArgKind {
+    String,
+    /// A file that exists, read from the current directory.
+    Path,
+    Integer,
+}
+
+impl ArgKind {
+    pub fn word(self) -> &'static str {
+        match self {
+            ArgKind::String => "string",
+            ArgKind::Path => "path",
+            ArgKind::Integer => "integer",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct TargetSpec {
     pub name: &'static str,
@@ -88,6 +117,7 @@ pub struct OpSpec {
     pub hosts: &'static [&'static str],
     pub target: Option<TargetSpec>,
     pub flags: &'static [FlagSpec],
+    pub args: &'static [ArgSpec],
     pub side_effects: &'static [SideEffect],
     pub progress: Progress,
     pub cancellation: Cancellation,
@@ -95,6 +125,8 @@ pub struct OpSpec {
     pub refusals: &'static [Id],
     /// The JSON schema of the envelope's `result` when it passes.
     pub output: &'static str,
+    /// The schema of its `result` when it is refused after it began; else `null`.
+    pub refused: Option<&'static str>,
 }
 
 impl OpSpec {
@@ -102,7 +134,7 @@ impl OpSpec {
         !self.side_effects.is_empty()
     }
 
-    /// `exact <verb> [<host>] [<target>] [--flag]...`
+    /// `exact <verb> [<host>] [<target>] [--arg <type>]... [--flag]...`
     pub fn usage(&self) -> String {
         let mut out = format!("exact {}", self.verb);
         if !self.hosts.is_empty() {
@@ -112,6 +144,13 @@ impl OpSpec {
             Some(t) if t.required => out.push_str(&format!(" <{}>", t.name)),
             Some(t) => out.push_str(&format!(" [{}]", t.name)),
             None => {}
+        }
+        for arg in self.args {
+            let text = format!("--{} <{}>", arg.name, arg.kind.word());
+            match arg.required {
+                true => out.push_str(&format!(" {text}")),
+                false => out.push_str(&format!(" [{text}]")),
+            }
         }
         for flag in self.flags {
             out.push_str(&format!(" [--{}]", flag.name));
