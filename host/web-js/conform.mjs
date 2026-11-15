@@ -17,7 +17,8 @@
 //   (the JS builds go to <out>/dist/<target>)
 //   --jobs drives that many targets at once (default 4), each with its own
 //   browsers, servers and Linux host; the report is in target order.
-//   apps default to every app with a built wasm dist under --wasm-root
+//   apps default to every directory in apps/ with an app.contract;
+//   each needs a matching built wasm dist under --wasm-root
 //   (`EXACT_WEB_DIST=<root>/<app> bun host/web/build.mjs <app> --wasm`);
 //   --build makes each named app's wasm dist there first (and an
 //   EXACT_WEB_LINK=all data-app dist for --synthetic, whose swapped plans
@@ -839,7 +840,7 @@ const sdir = resolve(here, 'conformance');
 // (its link) on the data app's wasm root (LLP 1078 D9).
 const fixtureFile = n => existsSync(resolve(sdir, n, 'app.contract')) ? `${n}/app.contract` : lstatSync(resolve(sdir, `${n}.contract`), { throwIfNoEntry: false }) ? `${n}.contract` : null;
 const fixtures = urls >= 0 ? [] : named.filter(n => fixtureFile(n));
-const apps = urls >= 0 || only ? [] : named.length ? named.filter(n => !fixtureFile(n)) : readdirSync(wasmRoot).filter(a => existsSync(resolve(wasmRoot, a, 'app.plan')));
+const apps = urls >= 0 || only ? [] : named.length ? named.filter(n => !fixtureFile(n)) : readdirSync(resolve(root, 'apps')).filter(a => existsSync(resolve(root, 'apps', a, 'app.contract')));
 // A plan with its own files (`strings/`) is a directory holding `app.contract`.
 // A fixture linked from contract/corpus (segments.contract) is skipped while the link dangles — unless named.
 const dangling = f => !existsSync(resolve(sdir, f));

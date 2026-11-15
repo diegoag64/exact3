@@ -7,7 +7,7 @@ import { browserMissing } from '../../tools/browser/agent-playwright.mjs';
 import { need } from '../../tools/browser/coverage.mjs';
 import { spawnSync } from 'node:child_process';
 
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from 'node:os';
 import { resolve } from "node:path";
 
@@ -670,6 +670,46 @@ test('cross-browser wheel steps request hover and wheel at one resolved point', 
   for (const line of ['wheel strip NaN', 'refused wheel strip 0 Infinity']) {
     expect(() => parseStep(line, { hoverWheel: true })).toThrow(`not a step: ${line}: `);
   }
+});
+
+test('default conformance selects repository apps even without references, excluding absent reference apps', () => {
+  const out = mkdtempSync(resolve(tmpdir(), 'exact-conform-apps-'));
+  try {
+    const wasm = resolve(out, 'wasm');
+    const apps = ['caltrain', 'duo-lab', 'forma-starter', 'hello', 'notes', 'web-fixture'];
+    for (const app of apps) {
+      mkdirSync(resolve(wasm, app), { recursive: true });
+      writeFileSync(resolve(wasm, app, '.exact-build.json'), JSON.stringify({ inputs: {} }));
+    }
+    for (const app of ['hello', 'absent-conform-app']) {
+      mkdirSync(resolve(wasm, app), { recursive: true });
+      writeFileSync(resolve(wasm, app, 'app.plan'), '');
+    }
+    const run = spawnSync(process.execPath, [resolve(import.meta.dir, 'conform.mjs'), '--strict',
+      '--wasm-root', wasm, '--out', resolve(out, 'report')], { encoding: 'utf8', timeout: 15000 });
+    expect(run.status, run.stderr).toBe(1);
+    const report = JSON.parse(readFileSync(resolve(out, 'report/report.json'), 'utf8'));
+    expect(report.failures.map(f => f.target).sort()).toEqual(apps);
+    expect(report.failures.every(f => f.step === 'wasm-open')).toBe(true);
+    expect(report.steps).toEqual([]);
+  } finally { rmSync(out, { recursive: true, force: true }); }
+});
+
+test('a named missing app fails strict conformance by name', () => {
+  const out = mkdtempSync(resolve(tmpdir(), 'exact-conform-missing-'));
+  try {
+    const app = 'absent-conform-app';
+    const run = spawnSync(process.execPath, [resolve(import.meta.dir, 'conform.mjs'), app, '--strict',
+      '--wasm-root', resolve(out, 'wasm'), '--out', resolve(out, 'report')], { encoding: 'utf8', timeout: 15000 });
+    expect(run.status, run.stderr).toBe(1);
+    expect(run.stdout).toContain(`FAIL ${app} wasm-open:`);
+    const report = JSON.parse(readFileSync(resolve(out, 'report/report.json'), 'utf8'));
+    expect(report.failures).toHaveLength(1);
+    expect(report.failures[0]).toMatchObject({ target: app, step: 'wasm-open' });
+    expect(report.failures[0].what).toContain(app);
+    expect(report.failures[0].what).toContain('ENOENT');
+    expect(report.steps).toEqual([]);
+  } finally { rmSync(out, { recursive: true, force: true }); }
 });
 
 test('conformance selects menus without treating the job count as an app', () => {
