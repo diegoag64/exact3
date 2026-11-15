@@ -98,6 +98,9 @@ fn record<S: Sink>(kernel: &Kernel, n: &NodeRef<'_>, facts: &Facts, sink: &mut S
     if let Some(site) = facts.site.and_then(|site| site(node)) {
         row(sink, Site::new(node, site), String::new)?;
     }
+    if flags & flag::SCROLLS != 0 && !n.children().is_empty() {
+        row(sink, ClipRect::new(node, 0., 0., n.frame.width, n.frame.height), String::new)?;
+    }
     let (f, parent) = (n.frame, n.parent.and_then(|p| kernel.node(p)));
     let (x, y) = parent.map_or((f.x, f.y), |p| (f.x - p.frame.x, f.y - p.frame.y));
     let record = Node::new(node, n.key.generation, kind as u32, flags, x, y, f.width, f.height);

@@ -118,6 +118,32 @@ impl Snapshot {
         Some((x, y, n.width, n.height))
     }
 
+    /// The intersected scroll clips of ancestors, in window space at offset zero.
+    /// A node clips descendants, never its own paint or a sibling's.
+    pub fn scroll_clip(&self, node: u32) -> Option<(f32, f32, f32, f32)> {
+        let (mut at, mut clip) = (self.parent(node), None::<(f32, f32, f32, f32)>);
+        while let Some(id) = at {
+            if let Some((r, _)) = self.row::<ClipRect>(id) {
+                let (x, y, _, _) = self.window_frame(id)?;
+                let rect = (x + r.x, y + r.y, r.width, r.height);
+                clip = Some(match clip {
+                    None => rect,
+                    Some((a, b, w, h)) => {
+                        let (left, top) = (a.max(rect.0), b.max(rect.1));
+                        (
+                            left,
+                            top,
+                            (a + w).min(rect.0 + rect.2).max(left) - left,
+                            (b + h).min(rect.1 + rect.3).max(top) - top,
+                        )
+                    }
+                });
+            }
+            at = self.parent(id);
+        }
+        clip
+    }
+
     /// Input eligibility, including the covered-entry gate.
     pub fn takes_input(&self, node: u32) -> bool {
         self.item(node).is_some_and(|i| takes(i.node.flags) && !self.inert(node))

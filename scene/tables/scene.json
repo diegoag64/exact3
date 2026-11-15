@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "hosts": [
     { "name": "uikit", "focusable": "View" },
     { "name": "painted", "focusable": "Nothing" }
@@ -45,7 +45,8 @@
     { "name": "Site", "rows": "sites", "key": ["node"], "fields": [["node", "u32"], ["site", "u32"]] },
     {"name": "Paint", "rows": "paints", "key": ["node"], "fields": [["node", "u32"], ["background_light", "u32"], ["background_dark", "u32"], ["top", "f32"], ["top_light", "u32"], ["top_dark", "u32"], ["right", "f32"], ["right_light", "u32"], ["right_dark", "u32"], ["bottom", "f32"], ["bottom_light", "u32"], ["bottom_dark", "u32"], ["left", "f32"], ["left_light", "u32"], ["left_dark", "u32"], ["top_left_x", "f32"], ["top_left_y", "f32"], ["top_right_x", "f32"], ["top_right_y", "f32"], ["bottom_right_x", "f32"], ["bottom_right_y", "f32"], ["bottom_left_x", "f32"], ["bottom_left_y", "f32"]]},
     {"name": "PaintOrder", "rows": "stacking", "key": ["node"], "fields": [["node", "u32"], ["rank", "i64"], ["isolated", "u32"], ["policy", "u32"]]},
-    {"name": "TextColour", "rows": "colours", "key": ["node"], "fields": [["node", "u32"], ["light", "u32"], ["dark", "u32"]]}
+    {"name": "TextColour", "rows": "colours", "key": ["node"], "fields": [["node", "u32"], ["light", "u32"], ["dark", "u32"]]},
+    {"name": "ClipRect", "rows": "clips", "key": ["node"], "fields": [["node", "u32"], ["x", "f32"], ["y", "f32"], ["width", "f32"], ["height", "f32"]]}
   ],
   "arenas": [
     { "name": "children", "rust": "u32", "swift": "UInt32", "doc": "The roots (`header.roots` of them), then each node record's child list." },

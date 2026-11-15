@@ -208,10 +208,7 @@ fn missing_revision_clips_and_unsupported_colours_refuse_with_a_fix() {
         .contains("apply a whole snapshot"));
     let r = boot("apps/hello/app.contract");
     let read = exact_painted::read(&snapshot(r.kernel(), &[])).unwrap();
-    assert!(read
-        .require_clips()
-        .unwrap_err()
-        .contains("publish clip and spatial records"));
+    read.require_clips().unwrap();
     assert_eq!(read.display_text(), read.clone().display_text());
     let r =
         source("component Wide\n  view\n    box background-color=\"color(display-p3 1 0 0)\"\n");
@@ -266,5 +263,25 @@ fn stacking_and_text_colour_each_change_only_their_own_table() {
         assert!(change.nodes.is_empty() && change.removals.is_empty());
         applied.apply(&change).unwrap();
         same(&applied, walk(runner.kernel(), &Facts::default()).unwrap()).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "the kernel must publish native label placement before this acceptance can hold"]
+fn every_notes_screen_is_drawable() {
+    let checked = scene_changes::notes(scene_changes::Seed::Unseeded);
+    assert_eq!(checked.refused, None);
+    for tables in checked.applied {
+        let s = fresh(tables);
+        let read = exact_painted::read(&s).unwrap();
+        for item in read.display.iter().filter(|d| d.text.is_some()) {
+            let mut root = item.node;
+            while let Some(parent) = s.parent(root) {
+                root = parent;
+            }
+            let (rx, ry, rw, rh) = s.window_frame(root).unwrap();
+            let (x, y, w, h) = item.rectangle;
+            assert!(w > 0. && h > 0. && x >= rx && y >= ry && x + w <= rx + rw && y + h <= ry + rh);
+        }
     }
 }

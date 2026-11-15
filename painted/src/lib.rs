@@ -18,10 +18,12 @@ pub struct Accessible {
     pub children: Vec<Accessible>,
 }
 
-/// Clip facts are absent in this scene version. This is not an unclipped rectangle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Scroll clipping at the snapshot's offset zero; other spatial effects remain unspecified.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Clip {
     Unspecified,
+    Unclipped,
+    Rectangle(Frame),
 }
 
 /// A control whose appearance the painter supplies, with the scene's control state.
@@ -89,7 +91,7 @@ pub fn read_accessibility(s: &Snapshot) -> Result<Vec<Accessible>, String> {
     roots.map(|&n| accessible(s, n)).collect()
 }
 
-/// Read the applied records only. Clip and live spatial properties await their records.
+/// Read the applied records at scroll offset zero; live offsets await observations.
 pub fn read(s: &Snapshot) -> Result<Read, String> {
     let accessibility = read_accessibility(s)?;
     let mut display = Vec::new();
@@ -122,7 +124,7 @@ pub fn read(s: &Snapshot) -> Result<Read, String> {
                 role: kind.role(),
                 flags: record.flags,
             }),
-            clip: Clip::Unspecified,
+            clip: s.scroll_clip(node).map_or(Clip::Unclipped, Clip::Rectangle),
         });
     }
     Ok(Read {

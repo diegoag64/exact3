@@ -29,7 +29,7 @@ pub fn paint_fixture(path: &str) -> Runner<NoData> {
         "button \"Advance\" appearance=\"none\"",
     ))
 }
-fn start(plan: exact_plan::Plan) -> Runner<NoData> {
+pub fn start(plan: exact_plan::Plan) -> Runner<NoData> {
     let mut r = Runner::boot(
         plan,
         NoData,
