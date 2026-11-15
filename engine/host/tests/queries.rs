@@ -1,3 +1,5 @@
+mod support;
+
 use exact_engine_api::*;
 use exact_engine_host::canonical_url;
 use exact_engine_interim::{Interim, Links, DEFAULT_VIEWPORT};
@@ -5,6 +7,7 @@ use exact_engine_shell::Shell;
 use exact_location::Reason;
 use exact_plan::Plan;
 use std::path::Path;
+use support::{variants, Entry};
 
 fn root() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -239,4 +242,190 @@ fn seeded_unused_query_table_growth_is_refused() {
     bytes.extend_from_slice(&0u32.to_le_bytes());
     assert!(!hello_bytes(&bytes));
     assert!(Plan::decode(&bytes).is_err());
+}
+
+#[test]
+fn query_entries_follow_the_reference_product() {
+    let plan =
+        contract::compile_path(&root().join("apps/web-fixture/products/app.contract")).unwrap();
+    let (mut interim, mut shell) = engines(&plan);
+    let mut failures = vec![];
+    let mut checked = 0;
+    for path in ["/products", "/missing"] {
+        for suffix in [
+            "",
+            "?category=storage",
+            "?category=a%2bb",
+            "?category=%ZZ",
+            "?category=%FF",
+            "?category=1&category=2",
+        ] {
+            for raw in variants(&plan, &format!("{path}{suffix}")) {
+                for entry in [Entry::Strict, Entry::Web] {
+                    let actual = entry.open(&plan, &raw);
+                    if !entry.agrees(&plan, &raw, &actual) {
+                        failures.push(format!("{entry:?} {raw}: {actual:?}"));
+                    }
+                    if let Ok(url) = actual {
+                        for result in [interim.open(&url), shell.open(&url)] {
+                            if result.as_ref() != Ok(&url) {
+                                failures
+                                    .push(format!("{entry:?} {raw}: engine {result:?} != {url}"));
+                            }
+                        }
+                    }
+                    checked += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "query entry product: {checked} cases; {} disagreements",
+        failures.len()
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn seeded_web_and_strict_entry_mutations_are_refused() {
+    let plan =
+        contract::compile_path(&root().join("apps/web-fixture/products/app.contract")).unwrap();
+    for (seed, entry, raw, wrong) in [
+        (
+            "strict admits undeclared",
+            Entry::Strict,
+            "/products?campaign=tag",
+            "/products?campaign=tag",
+        ),
+        (
+            "web keeps undeclared",
+            Entry::Web,
+            "/products?campaign=tag",
+            "/products?campaign=tag",
+        ),
+        (
+            "web drops declared",
+            Entry::Web,
+            "/products?category=storage&campaign=tag",
+            "/products",
+        ),
+        (
+            "web drops reserved",
+            Entry::Web,
+            "/products?_campaign=tag",
+            "/products",
+        ),
+        (
+            "web admits bad declared value",
+            Entry::Web,
+            "/products?category=%ZZ",
+            "/products?category=%25ZZ",
+        ),
+        (
+            "strict admits valueless undeclared",
+            Entry::Strict,
+            "/products?campaign",
+            "/products",
+        ),
+        (
+            "strict admits malformed name",
+            Entry::Strict,
+            "/products?%ZZ=%FF",
+            "/products",
+        ),
+        (
+            "strict admits empty pair",
+            Entry::Strict,
+            "/products?category=storage&",
+            "/products?category=storage",
+        ),
+        (
+            "web keeps valueless declared",
+            Entry::Web,
+            "/products?category",
+            "/products?category=",
+        ),
+    ] {
+        assert!(
+            entry.agrees(&plan, raw, &entry.open(&plan, raw)),
+            "{seed}: control"
+        );
+        assert!(!entry.agrees(&plan, raw, &Ok(wrong.into())), "{seed}");
+        println!("seed refused: {seed}");
+    }
+}
+
+#[test]
+fn outside_query_spellings_drop_only_unkept_pairs() {
+    let plan =
+        contract::compile_path(&root().join("apps/web-fixture/products/app.contract")).unwrap();
+    for (query, canonical) in [
+        ("ref", ""),
+        ("utm_source=x&gclid", ""),
+        ("%ZZ=1", ""),
+        ("a%=1", ""),
+        ("%ZZ=%FF", ""),
+        ("%FF=%ZZ", ""),
+        ("%5F%=bad", ""),
+        ("&", ""),
+        ("category=storage&&campaign=tag", "?category=storage"),
+        ("category=storage&", "?category=storage"),
+        ("&category=storage", "?category=storage"),
+    ] {
+        let raw = format!("/products?{query}");
+        assert_eq!(
+            Entry::Web.open(&plan, &raw).unwrap(),
+            format!("/products{canonical}")
+        );
+        assert!(Entry::Strict.open(&plan, &raw).is_err(), "{raw}");
+    }
+    for query in [
+        "category",
+        "%63ategory",
+        "_context",
+        "_campaign",
+        "%5Fcampaign",
+    ] {
+        let raw = format!("/products?{query}");
+        for entry in [Entry::Strict, Entry::Web] {
+            assert_eq!(entry.open(&plan, &raw).unwrap_err().reason, Reason::Syntax);
+        }
+    }
+    for entry in [Entry::Strict, Entry::Web] {
+        assert_eq!(entry.open(&plan, "/products?").unwrap(), "/products");
+        assert_eq!(
+            entry
+                .open(&plan, "/products?ref#section")
+                .unwrap_err()
+                .reason,
+            Reason::Syntax
+        );
+    }
+}
+
+#[test]
+fn web_entry_preserves_reserved_names_and_strict_url_validation() {
+    let plan =
+        contract::compile_path(&root().join("apps/web-fixture/products/app.contract")).unwrap();
+    for raw in [
+        "/products?%63ampaign=%ZZ&%63ategory=a%2bb",
+        "/products?campaign=%FF&category=storage",
+        "/products?campaign=raw space&category=storage",
+        "/products?campaign=é&category=storage",
+        "/products?campaign=one&campaign=%ZZ",
+        "/products?%5Fcampaign=tag",
+        "/products?_context=%2Fproducts",
+        "/products?_outlet.unknown=%2Fproducts",
+        "/products?_outlet.=value",
+        "/products?%ZZ=value",
+        "/products?%FF=value",
+        "/products?campaign",
+        "/products?campaign=tag&",
+        "/products?campaign=tag#fragment",
+        "/products?category=storage&%63ategory=other&campaign=%ZZ",
+    ] {
+        let actual = Entry::Web.open(&plan, raw);
+        assert!(Entry::Web.agrees(&plan, raw, &actual), "{raw}: {actual:?}");
+        assert!(Entry::Strict.open(&plan, raw).is_err(), "{raw}");
+    }
 }

@@ -1,9 +1,11 @@
 //! The host seam over the kernel (LLP 1172.023.000 R13, R14).
 #![forbid(unsafe_code)]
+mod web_entry;
 use exact_engine_api::*;
 use exact_kernel::{AxisOffer, Kernel, TextMeasureRequest, TextMeasurer, TextMetrics};
 use exact_scene::{Facts, Observed, Phase, Producer, Snapshot, Tables, Target, Text};
 use std::{collections::BTreeMap, rc::Rc};
+pub use web_entry::web_entry_url;
 
 pub fn valid(v: Viewport) -> bool {
     [v.width, v.height, v.font]

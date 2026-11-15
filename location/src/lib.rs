@@ -5,7 +5,7 @@ mod model;
 mod projection;
 mod restore;
 
-pub use codec::{Query, Spelling, Wire};
+pub use codec::{web_entry_query, Query, Spelling, Wire};
 pub use model::*;
 pub use projection::*;
 

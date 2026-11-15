@@ -1,8 +1,11 @@
+mod support;
+
 use exact_engine_api::Engine;
 use exact_engine_interim::Interim;
 use exact_engine_shell::Shell;
 use exact_location::*;
 use std::path::Path;
+use support::{variants, Entry};
 
 fn route(name: &'static str, pattern: &'static str) -> Route<'static> {
     Route {
@@ -38,6 +41,10 @@ fn agrees(
 fn generated_urls_agree_with_location() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let table = Routes::new(Box::leak(Box::new([route("note", "/notes/:id")]))).unwrap();
+    let plan = contract::compile_path(&root.join("apps/notes/app.contract")).unwrap();
+    let app = root.join("apps/notes/app.contract");
+    let mut interim = Interim::new(&app, 1).unwrap();
+    let mut shell = Shell::new(&app, 1).unwrap();
     let mut differences = vec![];
     let mut spelling_differences = [0, 0];
     let mut checked = 0;
@@ -47,31 +54,52 @@ fn generated_urls_agree_with_location() {
         ] {
             for suffix in ["", "/", "?", "?q=1", "?id=1", "?id=1&id=2"] {
                 let url = format!("{prefix}{capture}{suffix}");
-                let expected = table.open(&url).and_then(|v| table.url(&v));
-                let app = root.join("apps/notes/app.contract");
-                let mut interim = Interim::new(&app, 1).unwrap();
-                let mut shell = Shell::new(&app, 1).unwrap();
-                for (i, (actual, current)) in [
-                    (interim.open(&url), interim.url()),
-                    (shell.open(&url), shell.url()),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    if actual.as_ref().ok() != expected.as_ref().ok() {
-                        spelling_differences[i] += 1;
-                    }
-                    if !agrees(&expected, &actual, &current) {
-                        differences.push(format!(
-                            "engine={i} {url:?}: {actual:?} != {expected:?}; url={current:?}"
-                        ));
+                for raw in variants(&plan, &url) {
+                    for entry in [Entry::Strict, Entry::Web] {
+                        let expected = match entry {
+                            Entry::Strict => table.open(&raw).and_then(|v| table.url(&v)),
+                            Entry::Web => entry.expected(&plan, &raw),
+                        };
+                        let admitted = entry.open(&plan, &raw);
+                        if !entry.agrees(&plan, &raw, &admitted) {
+                            differences
+                                .push(format!("{entry:?} {raw}: {admitted:?} != {expected:?}"));
+                        }
+                        for (i, (actual, current)) in [
+                            (
+                                match entry {
+                                    Entry::Strict => interim.open(&raw),
+                                    Entry::Web => admitted.clone().and_then(|u| interim.open(&u)),
+                                },
+                                interim.url(),
+                            ),
+                            (
+                                match entry {
+                                    Entry::Strict => shell.open(&raw),
+                                    Entry::Web => admitted.clone().and_then(|u| shell.open(&u)),
+                                },
+                                shell.url(),
+                            ),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            if actual.as_ref().ok() != expected.as_ref().ok() {
+                                spelling_differences[i] += 1;
+                            }
+                            if !agrees(&expected, &actual, &current) {
+                                differences.push(format!(
+                                    "engine={i} {entry:?} {raw:?}: {actual:?} != {expected:?}; url={current:?}"
+                                ));
+                            }
+                        }
+                        checked += 1;
                     }
                 }
-                checked += 1;
             }
         }
     }
-    println!("detail domain: {checked} URLs; acceptance/spelling disagreements {spelling_differences:?}; full disagreements {}", differences.len());
+    println!("detail domain: {checked} entry cases; acceptance/spelling disagreements {spelling_differences:?}; full disagreements {}", differences.len());
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 

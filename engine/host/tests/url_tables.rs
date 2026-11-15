@@ -1,3 +1,5 @@
+mod support;
+
 use exact_engine_api::*;
 use exact_engine_host::canonical_url;
 use exact_engine_interim::Interim;
@@ -5,16 +7,28 @@ use exact_engine_shell::Shell;
 use exact_location::*;
 use exact_plan::Plan;
 use std::path::Path;
+use support::{variants, Entry};
 
 fn check<E: Engine>(
     engine: &mut E,
+    plan: &Plan,
+    entry: Entry,
     url: &str,
     expected: &Result<String, Refusal>,
     failures: &mut Vec<String>,
 ) {
     let before = engine.url();
     let turns = engine.turns(0).len();
-    let actual = engine.open(url);
+    let admitted = entry.open(plan, url);
+    if !entry.agrees(plan, url, &admitted) {
+        failures.push(format!(
+            "{entry:?} {url}: {admitted:?} differs from reference"
+        ));
+    }
+    let actual = match entry {
+        Entry::Strict => engine.open(url),
+        Entry::Web => admitted.and_then(|url| engine.open(&url)),
+    };
     let name = std::any::type_name::<E>();
     if &actual != expected {
         failures.push(format!("{name} {url}: {actual:?} != {expected:?}"));
@@ -138,10 +152,17 @@ component Home
                     }
                     for suffix in suffixes {
                         let url = format!("{prefix}{capture}{suffix}");
-                        let expected = table.open(&url).and_then(|v| table.url(&v));
-                        check(&mut interim, &url, &expected, &mut failures);
-                        check(&mut shell, &url, &expected, &mut failures);
-                        checked += 1;
+                        for raw in variants(&plan, &url) {
+                            for entry in [Entry::Strict, Entry::Web] {
+                                let expected = match entry {
+                                    Entry::Strict => table.open(&raw).and_then(|v| table.url(&v)),
+                                    Entry::Web => entry.expected(&plan, &raw),
+                                };
+                                check(&mut interim, &plan, entry, &raw, &expected, &mut failures);
+                                check(&mut shell, &plan, entry, &raw, &expected, &mut failures);
+                                checked += 1;
+                            }
+                        }
                     }
                 }
             }
@@ -149,7 +170,7 @@ component Home
         tables += 1;
     }
     println!(
-        "routed fixtures: {tables} tables, {checked} URLs, {} disagreements",
+        "routed fixtures: {tables} tables, {checked} entry cases, {} disagreements",
         failures.len()
     );
     assert!(tables >= 3);

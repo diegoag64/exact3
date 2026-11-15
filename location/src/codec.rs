@@ -254,6 +254,19 @@ pub(crate) fn join_query(path: &str, query: BTreeMap<String, String>) -> String 
     result
 }
 pub(crate) fn split_query(url: &str) -> Result<(String, BTreeMap<String, String>), Refusal> {
+    split_query_kept(url, |_| true)
+}
+/// Filter external web parameters before decoding their values; reserved names stay strict.
+pub fn web_entry_query(url: &str, declared: impl Fn(&str) -> bool) -> Result<String, Refusal> {
+    let (path, query) = split_query_kept(url, |k| {
+        k.is_some_and(|k| !k.is_empty() && (k.starts_with('_') || declared(k)))
+    })?;
+    Ok(join_query(&path, query))
+}
+fn split_query_kept(
+    url: &str,
+    keep: impl Fn(Option<&str>) -> bool,
+) -> Result<(String, BTreeMap<String, String>), Refusal> {
     if url.contains('#') {
         return Err(refuse(
             Reason::Syntax,
@@ -265,14 +278,18 @@ pub(crate) fn split_query(url: &str) -> Result<(String, BTreeMap<String, String>
     let mut values = BTreeMap::new();
     if !query.is_empty() {
         for pair in query.split('&') {
-            let (key, value) = pair.split_once('=').ok_or_else(|| {
+            let key = unescape(pair.split_once('=').map_or(pair, |(key, _)| key));
+            if !keep(key.as_deref().ok()) {
+                continue;
+            }
+            let (_, value) = pair.split_once('=').ok_or_else(|| {
                 refuse(
                     Reason::Syntax,
                     pair,
                     "write each query parameter as name=value",
                 )
             })?;
-            let key = unescape(key)?;
+            let key = key?;
             let value = unescape(value)?;
             if values.insert(key.clone(), value).is_some() {
                 return Err(refuse(
