@@ -3,11 +3,13 @@
 
 mod active;
 mod admission;
+mod census;
 mod diagnostic;
 mod lowering;
 mod output;
 mod projection;
 mod provenance;
+mod snapshot;
 mod url_inputs;
 
 use std::{collections::BTreeMap, path::PathBuf, time::Instant};
@@ -79,6 +81,13 @@ pub fn build(options: &Build) -> Envelope {
 }
 
 fn prepare(options: &Build) -> Result<Prepared, Box<Diagnostic>> {
+    prepare_recorded(options, &mut census::Census::default())
+}
+
+fn prepare_recorded(
+    options: &Build,
+    census: &mut census::Census,
+) -> Result<Prepared, Box<Diagnostic>> {
     use diagnostic::{refusal, INPUT, IO};
     let app = options.app.canonicalize().map_err(|e| {
         refusal(
@@ -155,7 +164,7 @@ fn prepare(options: &Build) -> Result<Prepared, Box<Diagnostic>> {
         }
         d
     })?;
-    admission::admit(&plan, &map, &app)?;
+
     let graph = contract::source_graph(&entry);
     if !graph.errors.is_empty() {
         return Err(refusal(
@@ -189,6 +198,9 @@ fn prepare(options: &Build) -> Result<Prepared, Box<Diagnostic>> {
         })?;
         inputs.insert(name.to_string_lossy().into_owned(), bytes);
     }
+    let snapshot = snapshot::Snapshot::read(manifest.get("web"), &app, &mut inputs)?;
+    admission::admit(&plan, &map, &app, snapshot.is_some())?;
+    census.plan(&plan);
     let mut digest = Sha256::new();
     digest.update(b"exact-static-web-v1\0");
     for (name, bytes) in inputs {
@@ -201,12 +213,40 @@ fn prepare(options: &Build) -> Result<Prepared, Box<Diagnostic>> {
     digest.update([u8::from(options.development)]);
     digest.update(options.fragment.as_deref().unwrap_or("").as_bytes());
     let hash = format!("{:x}", digest.finalize());
-    let routes = routes(&plan)?;
+    let mut routes = routes(&plan)?;
+    if let Some(snapshot) = &snapshot {
+        for url in &snapshot.url_states {
+            if exact_route::canonical(url) != *url
+                || !projection::boot(plan.clone(), url)?.route_matches(url)
+            {
+                return Err(refusal(
+                    INPUT,
+                    format!("Unreachable snapshot URL {url}"),
+                    "Declare a canonical URL in the routes table",
+                )
+                .into());
+            }
+            if !routes.iter().any(|(u, _)| u == url) {
+                routes.push((url.clone(), format!("snapshots/{}.html", routes.len())));
+            }
+        }
+    }
     let mut files = BTreeMap::new();
     let mut elements = BTreeMap::new();
-    for (url, file) in routes {
-        let page = projection::boot(plan.clone(), &url)
-            .and_then(|runner| projection::project(&runner, &map, &app))
+    if snapshot.is_some() {
+        files.insert(
+            "routes.json".into(),
+            serde_json::to_vec(&routes.iter().cloned().collect::<BTreeMap<_, _>>()).unwrap(),
+        );
+    }
+    for (url, file) in &routes {
+        let page = projection::boot(plan.clone(), url)
+            .and_then(|mut runner| {
+                if let Some(snapshot) = &snapshot {
+                    snapshot.settle(&mut runner, census)?;
+                }
+                projection::project(&runner, &map, &app, &routes, census)
+            })
             .map_err(|mut d| {
                 if file == "404.html" {
                     d.message = format!("Authored notfound route: {}", d.message);
@@ -223,7 +263,7 @@ fn prepare(options: &Build) -> Result<Prepared, Box<Diagnostic>> {
         for (path, range) in page.elements {
             elements.insert(format!("{url}#{path}"), range);
         }
-        files.insert(file, html.into_bytes());
+        files.insert(file.clone(), html.into_bytes());
     }
     files
         .entry("404.html".into())
@@ -246,6 +286,7 @@ fn prepare(options: &Build) -> Result<Prepared, Box<Diagnostic>> {
                 .map_err(|e| refusal(diagnostic::IO, e.to_string(), "Rebuild the site"))?,
         );
     }
+    census.finish(&plan)?;
     Ok(Prepared {
         files,
         inputs_sha256: hash,
@@ -341,6 +382,8 @@ pub(crate) fn document(title: &str, lang: &str, content: &str) -> String {
 }
 
 #[cfg(test)]
-mod regressions;
+mod census_tests;
+#[cfg(test)]
+mod regressions_tests;
 #[cfg(test)]
 mod tests;

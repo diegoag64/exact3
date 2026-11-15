@@ -9,11 +9,18 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct Active {
     bindings: BTreeMap<u32, Expr>,
     handlers: BTreeMap<u32, Vec<(u32, Expr)>>,
+    handler_ids: BTreeMap<u32, u32>,
     slots: BTreeMap<u32, Expr>,
 }
 
 impl Active {
-    pub fn node(&mut self, runner: &Runner<()>, site: NodesId) -> Result<bool, String> {
+    pub fn node(
+        &mut self,
+        runner: &Runner<()>,
+        site: NodesId,
+        anchor: bool,
+        census: &mut crate::census::Census,
+    ) -> Result<bool, String> {
         let plan = runner.plan();
         let node = plan.node(site);
         let mut marked = false;
@@ -45,6 +52,11 @@ impl Active {
             marked = true;
         }
         for id in node.handlers.iter() {
+            let key = format!("handler {}", id.0);
+            if crate::snapshot::navigation(plan, site, anchor) {
+                census.record(key, "markup");
+                continue;
+            }
             let handler = plan.handler(id);
             if handler.event != exact_plan::EventKind::Press || !handler.args.is_empty() {
                 return Err("an event handler beyond a parameterless press".into());
@@ -61,6 +73,7 @@ impl Active {
             }
             self.keep(plan, &slots)?;
             self.handlers.insert(site.0, body.writes);
+            self.handler_ids.insert(site.0, id.0);
             marked = true;
         }
         Ok(marked)
@@ -78,7 +91,7 @@ impl Active {
         Ok(())
     }
 
-    pub fn script(&self) -> String {
+    pub fn script(&self, plan: &Plan, census: &mut crate::census::Census) -> String {
         if self.handlers.is_empty() {
             return String::new();
         }
@@ -120,6 +133,10 @@ impl Active {
             ));
         }
         for (node, writes) in &self.handlers {
+            let key = format!("handler {}", self.handler_ids[node]);
+            if census.drops(&key) {
+                continue;
+            }
             js.push_str(&format!("n{node}.onclick=e=>{{e.stopPropagation();"));
             for (id, value) in writes {
                 js.push_str(&format!("s{id}={};", value.js()));
@@ -129,20 +146,32 @@ impl Active {
                 value.slots(&mut reads);
                 if writes.iter().any(|(id, _)| reads.contains(id)) {
                     js.push_str(&format!("n{node}.firstChild.data={};", value.js()));
+                    for id in plan.node(NodesId(**node)).bindings.iter() {
+                        let binding = plan.binding(id);
+                        if binding.kind == BindingKind::Prop && binding.id == PropId::Text as u16 {
+                            census.record(format!("binding {}", id.0), "script");
+                        }
+                    }
                 }
             }
             js.push_str("};");
+            census.record(key, "script");
         }
         js.push_str("})();</script>");
         js
     }
 }
 
-// Operand boundaries are the plan's declaration; derives share the same walk.
-pub(crate) fn reads_state(plan: &Plan, code: exact_plan::Code) -> bool {
+// Operand boundaries and transitive dependencies come from the plan.
+pub(crate) fn access(
+    plan: &Plan,
+    code: exact_plan::Code,
+    wanted: exact_plan::Opcode,
+) -> BTreeSet<u32> {
     use exact_plan::{bytes::Reader, Opcode, Operand};
     let mut pending = vec![code];
     let mut seen = BTreeSet::new();
+    let mut slots = BTreeSet::new();
     while let Some(code) = pending.pop() {
         if !seen.insert((code.offset, code.len)) {
             continue;
@@ -163,16 +192,49 @@ pub(crate) fn reads_state(plan: &Plan, code: exact_plan::Code) -> bool {
                     }
                     _ => {
                         let id = r.u32().unwrap();
-                        if op == Opcode::LoadSlot && plan.router != Some(exact_plan::SlotsId(id)) {
-                            return true;
+                        if op == wanted {
+                            slots.insert(id);
                         }
                         if op == Opcode::LoadDerive {
                             pending.push(plan.derives[id as usize].body);
+                        }
+                        if matches!(operand, Operand::Idx("resources")) {
+                            pending.extend(resource_inputs(plan, &plan.resources[id as usize]));
                         }
                     }
                 }
             }
         }
     }
-    false
+    slots
+}
+pub(crate) fn resource_inputs<'a>(
+    plan: &'a Plan,
+    r: &'a exact_plan::ResourcesRow,
+) -> impl Iterator<Item = exact_plan::Code> + 'a {
+    r.args
+        .iter()
+        .chain(r.gate.iter())
+        .chain(r.each.iter())
+        .map(|id| plan.arg(id).expr)
+}
+pub(crate) fn writable(plan: &Plan) -> BTreeSet<u32> {
+    plan.handlers
+        .iter()
+        .flat_map(|h| {
+            access(
+                plan,
+                plan.action(h.action).body,
+                exact_plan::Opcode::StoreSlot,
+            )
+        })
+        .collect()
+}
+pub(crate) fn depends(plan: &Plan, code: exact_plan::Code) -> bool {
+    !access(plan, code, exact_plan::Opcode::LoadSlot).is_disjoint(&writable(plan))
+}
+pub(crate) fn reads_state(plan: &Plan, code: exact_plan::Code) -> bool {
+    access(plan, code, exact_plan::Opcode::LoadSlot)
+        .into_iter()
+        .any(|id| plan.router != Some(exact_plan::SlotsId(id)))
 }

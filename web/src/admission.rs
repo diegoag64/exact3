@@ -16,6 +16,7 @@ pub(crate) fn admit(
     plan: &Plan,
     map: &contract::SourceMap,
     app: &Path,
+    snapshot: bool,
 ) -> Result<(), Box<Diagnostic>> {
     for (site, node) in plan.nodes.iter().enumerate() {
         let active = !node.handlers.is_empty()
@@ -41,9 +42,22 @@ pub(crate) fn admit(
             return Err(reject("mutable region structure", None, map, app).into());
         }
     }
+    for resource in &plan.resources {
+        if crate::active::resource_inputs(plan, resource)
+            .any(|code| crate::active::depends(plan, code))
+        {
+            return Err(reject(
+                "a resource with writable inputs",
+                Some(Source::Declaration(plan.str(resource.name))),
+                map,
+                app,
+            )
+            .into());
+        }
+    }
     let requirements = [
         (
-            !plan.resources.is_empty(),
+            !snapshot && !plan.resources.is_empty(),
             "a resource answer or refresh",
             plan.resources
                 .first()
@@ -73,7 +87,7 @@ pub(crate) fn admit(
             return Err(reject(requirement, source, map, app).into());
         }
     }
-    crate::url_inputs::admit(plan, map, app)
+    crate::url_inputs::admit(plan, map, app, snapshot)
 }
 
 fn reject(

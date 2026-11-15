@@ -106,5 +106,5 @@ reason = "Its ratchet checks include the applier source and the two Apple tables
 check = "cargo test -p exact-static-web"
 gate = true
 package = "exact-static-web"
-paths = ["web", "apps/web-fixture/counter"]
-reason = "The emitter, byte ratchets and browser acceptance read the counter entry and its shared engine steps."
+paths = ["web", "apps", "contract/corpus"]
+reason = "The admission census compiles every Contract input in apps, contract/corpus and the web fixtures; byte and browser checks read the shared workloads."

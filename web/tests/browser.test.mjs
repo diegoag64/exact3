@@ -371,3 +371,67 @@ test.skipIf(!process.env.EXACT_WEB_COPY)('counter comparison reading: unchanged 
     console.info(`comparison recorded in target/webrt-comparison.json`);
   } finally { server.stop(true); }
 },30000);
+
+async function productsSteps(page) {
+  const slice = await (await fetch(`${site}/products-slice.json`)).json();
+  let url;
+  for (const step of slice.step) {
+    if (step.open) await page.navigate(`${site}${step.open}`);
+    for (const event of step.events ?? []) {
+      if (event.back) await page.evaluate('history.back()');
+      else {
+        const box = await page.evaluate(`(()=>{const e=document.querySelector('[data-testid="${event.press}"]');if(e.tagName!=='A')throw Error('filter must be an anchor');const b=e.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()`);
+        await page.call('Input.dispatchMouseEvent', {type:'mousePressed',button:'left',clickCount:1,...box});
+        await page.call('Input.dispatchMouseEvent', {type:'mouseReleased',button:'left',clickCount:1,...box});
+      }
+    }
+    url = step.url ?? url;
+    const deadline = Date.now()+2000;
+    let actual;
+    do {
+      try { actual = await page.evaluate('location.pathname+location.search'); } catch {}
+      if (actual === url) break;
+      await new Promise(resolve=>setTimeout(resolve,10));
+    } while (Date.now()<deadline);
+    expect(actual, `${step.name}: engine URL`).toBe(url);
+    expect(await page.evaluate('document.scripts.length'), 'zero script closure').toBe(0);
+    for (const [id,texts] of Object.entries(step.shows ?? {})) {
+      const actual = await page.evaluate(`(()=>{const e=document.querySelector('[data-testid="${id}"]');const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);const out=[];while(w.nextNode())out.push(w.currentNode.data);return out})()`);
+      expect(actual, `${step.name}: engine texts`).toEqual(texts);
+    }
+  }
+}
+
+test('products URL steps match the engine without script', async () => {
+  const page = await tab();
+  try {
+    await page.call('Emulation.setScriptExecutionDisabled',{value:true});
+    await productsSteps(page);
+  } finally { await page.close(); }
+});
+
+for (const [name, mutate, failure] of [
+  ['seeded_products_ignore_query', (html, all)=>html.slice(0,html.indexOf('<div data-testid="product-list"'))+all.slice(all.indexOf('<div data-testid="product-list"')), 'engine texts'],
+  ['seeded_products_wrong_href', html=>html.replace('href="/products?category=storage"','href="/products?category=light"'), 'engine URL'],
+  ['seeded_products_script_element', html=>html.replace('</body>', '<script>0</script></body>'), 'zero script closure'],
+]) {
+  test(name, async () => {
+    const page = await tab();
+    const all = await (await fetch(`${site}/products`)).text();
+    const listener = async message => {
+      if(message.sessionId!==page.sessionId || message.method!=='Fetch.requestPaused') return;
+      const {requestId,request} = message.params;
+      if(new URL(request.url).pathname!=='/products') return page.call('Fetch.continueRequest',{requestId});
+      const response=await page.call('Fetch.getResponseBody',{requestId});
+      const original=response.base64Encoded ? Buffer.from(response.body,'base64').toString() : response.body;
+      const body=mutate(original,all);
+      await page.call('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/html'}],body:Buffer.from(body).toString('base64')});
+    };
+    try {
+      await page.call('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Response'}]});
+      cdp.listeners.add(listener);
+      await expect(productsSteps(page)).rejects.toThrow(failure);
+      console.info(`${name}: shared acceptance refused mutated emitted page`);
+    } finally { cdp.listeners.delete(listener); await page.close(); }
+  });
+}

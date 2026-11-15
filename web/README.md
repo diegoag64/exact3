@@ -62,16 +62,16 @@ contains no table; its page bytes equal the development page bytes.
 | Id | What must change |
 |---|---|
 | `web.static-required`: active lowering | Use numeric literal state, addition, string concatenation and number-to-text conversion, with one assignment per parameterless press; add lowering for other expressions. Persisted state and mutable region structure need their own lowering. |
-| `web.static-required`: effects | Remove the named resource, timer, sequence clock, module event, drawing surface, interactive look, external font or animation, or add its lowering. |
-| `web.static-required`: URL inputs | Remove bindings or region conditions/keys that read query or fragment inputs, including through derives, or add URL-dependent lowering. Direct location fields are conservatively refused by their plan field positions in routed plans, including aliases and list items. |
+| `web.static-required`: effects | Declare the resource snapshot in app.json with arguments, gates and collection inputs independent of every handler-written slot, including transitive derives and resources; or remove the named timer, sequence clock, module event, drawing surface, interactive look, external font or animation, or add its lowering. |
+| `web.static-required`: URL inputs | Declare finite web.url_states for query bindings; fragment reads remain refused. Direct location fields are conservatively refused by their plan field positions in routed plans, including aliases and list items. |
 | `web.static-required`: inline runs | Remove nested text runs or add inline run projection. |
 | `web.static-required`: percentage-height roots | Use a definite or automatic root height, or add a containing-block chain for the document or mount. |
-| `web.static-required`: element projection | Use a view, text node or button. Text, test ids, accessibility labels and the button's type and role are projected. Add a row for every other node kind or property. |
+| `web.static-required`: element projection | Use a view, text node, document link or button. Text, test ids, accessibility labels and the button's type and role are projected. Add a row for every other node kind or property. |
 | `web.static-required`: style projection | Use display, flex-direction, box-sizing, appearance, width, height, padding sides, font-size, font-weight or line-height. Relative values support em, rem and viewport units; dimensions support auto, points and percentages. Other styles, relative units, dimension forms and value kinds need projection rows. |
 | `web.static-required`: settlement and provenance | Repair a runner settlement failure or restore a node's plan site and compiler source range before projection. |
 | `web.static-required`: route enumeration | Declare literal paths with render=build and no pages source. An authored not-found route also needs render=build and no pages source. |
 | `web.repeated-active-site` | Move the named active site outside its loop, or add per-instance state, bindings and handler lowering. The refusal carries the active node's source range; static loops remain admitted. |
-| `web.input-invalid` | Repair malformed JSON, a missing name, invalid lang, Contract source, unresolved source graph, an input outside the app tree or duplicate route output. Restore source text needed for development provenance. |
+| `web.input-invalid` | Give every declared snapshot URL a matching route pattern besides notfound. Repair malformed JSON, a missing name, invalid lang, Contract source, unresolved source graph, an input outside the app tree or duplicate route output. Restore source text needed for development provenance. |
 | `web.environment`: inputs | Supply an existing readable app, manifest and source inputs. |
 | `web.environment`: output | Choose a new destination; restore parent-directory write access or disk space for staging, artifact writes and publication. Correct a system clock before the Unix epoch. |
 | `web.environment`: measurement | Install Bun on PATH when it cannot start. Restore child-process/input access, Brotli support, UTF-8 output or numeric byte-count output as named by the failing step. |
@@ -123,7 +123,7 @@ and call representation of LLP 1177.009. A single JavaScript printer reads that
 representation. The plan supplies the initializer, assignment and text
 expression; no counter transition is authored in the emitter. Numeric addition
 and number-to-text conversion are target primitive boundaries checked by the
-shared engine trace. This pass introduces no resource or router rule source.
+shared engine trace. Resource settlement and URL spelling run through the existing runner and router; no new resource or router rule source is introduced.
 
 Only instantiated nodes supply roots. Press bodies determine the state that
 can change, and only text bindings reading that state are printed. Unused
@@ -166,12 +166,80 @@ there also appears in the parser reading. CSS parsing and driver expressions
 are excluded. Timings are local readings with tracing overhead, not a launch
 bar or a choice of M1's runtime. The product-list comparison remains open.
 
+## URL snapshots
+
+`apps/web-fixture/products` keeps the product list and filters, excluding cart
+and detail. It uses E3's build-time mode: `app.json` declares the finite
+`web.url_states` and `web.snapshots`, mapping request URLs to response files.
+The runner boots each URL, consumes the declared GET replies and evaluates the
+plan's filter and keyed loop. Invalid, missing or repeated requests refuse the
+build. Snapshot bytes participate in the receipt's input hash. Client fragment
+reads remain refused, because a server cannot observe them.
+
+`routes.json` maps each complete URL, including its query, to its emitted file.
+A static host must use this mapping when selecting a document and serve the
+emitted 404 for unknown states. The browser fetches only the selected document;
+it does not fetch this map or the snapshot data. Per-request rendering is outside
+this pass, because the row's finite states and fixed data are known at build.
+
+Links use the router's canonical spelling of their settled plan href. A link
+outside the emitted URL set is refused at its source range. Fragment links are refused by `web.static-required` before canonicalization.
+Fragment support needs router-encoded fragment preservation, projected target
+identities, and a navigation/anchor agreement test including Back.
+The native navigation
+action is admitted only when its body is exactly `nav = push(nav, url)` and the
+press argument is exactly the href expression and the element table projects it
+to an anchor. A matching press on a view or button is refused. The root's Navigate relay has the
+same body. The browser owns document navigation and Back; neither handler ships.
+The native root's identity and empty Back metadata need no HTML attribute.
+
+The shared `products/slice.toml` runs through the interim engine and Chrome:
+open all four URLs, inspect the list, follow Storage, Back, and follow Light.
+The browser seeds replace a filtered list with all products, give Storage the
+wrong href, and insert a script element; the same acceptance refuses each.
+A separate build seed links to an unbuilt state and checks the refusal's range.
+The existing keyed-static-loop and repeated-active-site checks remain in force.
+
+All products documents ship zero script closure bytes. The total document
+ceilings are 1091/294, 962/278, 839/257 and 710/231 raw/Brotli bytes for all,
+Storage, Light and absent respectively. The navigation root contributes 18 raw
+bytes of position CSS so the native workload can replay the same entry. Brotli
+uses quality 11, window 22. The bar retains its existing total-closure meaning:
+294 bytes is the maximum HTML/CSS closure; `script_closure_ceiling_brotli_bytes`
+is zero. No JavaScript, serialized answers, runtime or activation marker ships.
+
+Contract currently reads query values with `searchParam` and constructs link
+expressions from `path`; typed query constructors from the location model are
+not connected to this compiler interface. That admission belongs to the compiler
+lane. This emitter neither invents a second query codec nor claims typed query
+validation. The shared engine steps check the current URL behaviour.
+
+## Admission census
+
+`cargo test -p exact-static-web --lib census_tests -- --nocapture` compiles every
+Contract file in `contract/corpus`, `apps` and the web fixture entries. Each file
+is tested as an entry with its sibling sources and existing manifest, or a minimal
+manifest where none exists. Rejected compiler inputs remain counted by diagnostic
+id. The test reports every unaccounted item across all inputs in one run.
+
+The plan supplies the expected handlers, bindings and resources. Projection records
+each property and style it reads, and its markup disposition at the emission site.
+The active emitter records handlers and text updates as script, navigation handlers
+as native document links, and snapshots as build settlement. Static bindings of
+inactive branches settle only when their transitive inputs are independent of all
+handler-written slots. Document identity and native button/link roles are carried
+by the HTML document and element semantics. Missing or conflicting dispositions
+refuse publication with `web.static-required` and every missing item named.
+
+The census uses the same preparation path as publication. Its two retained emitter
+mutations drop a handler before recording it, and read href without emitting or
+recording it. Both fail the unchanged census; neither mutation enters a normal build.
+
 ## Next slice
 
-The product list needs typed URL/query lowering, links, collection projection,
-per-instance state and declared resource snapshots. Notes also needs input,
-action parameters, multiple writes and the asynchronous resource definition.
-Both need complete node and binding ranges from the compiler. Keep those
-additions behind admission and measure each delivered closure before admitting
-its bytes. The current public build interface and root-scoped activation are
-unchanged; this pass does not expose the expression representation as an API.
+Notes first needs native input projection and text/composition ownership. Then
+its active action parameters and multiple writes need plan lowering. Its delayed
+resources require the asynchronous resource definition, cancellation and delivery
+identity shared with the engine. Build snapshots do not supply those behaviours.
+Node and binding ranges still need complete compiler coverage. Active sites inside
+lists remain refused until per-instance bindings and handlers have a definition.

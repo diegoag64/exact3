@@ -22,6 +22,11 @@ const ELEMENTS: &[Element] = &[
         content: |_| String::new(),
     },
     Element {
+        kind: NodeType::Pressable,
+        tag: "a",
+        content: |_| String::new(),
+    },
+    Element {
         kind: NodeType::View,
         tag: "div",
         content: |_| String::new(),
@@ -47,21 +52,37 @@ pub(crate) struct Page {
     active: crate::active::Active,
 }
 
+struct Context<'a> {
+    map: &'a contract::SourceMap,
+    app: &'a Path,
+    routes: &'a [(String, String)],
+    census: &'a mut crate::census::Census,
+}
+
 pub(crate) fn project(
     runner: &Runner<()>,
     map: &contract::SourceMap,
     app: &Path,
+    routes: &[(String, String)],
+    census: &mut crate::census::Census,
 ) -> Result<Page, Box<Diagnostic>> {
     let mut page = Page {
         html: String::new(),
         elements: BTreeMap::new(),
         active: Default::default(),
     };
+    let mut context = Context {
+        map,
+        app,
+        routes,
+        census,
+    };
     for (index, root) in runner.kernel().roots().iter().enumerate() {
         let node = runner.kernel().node(*root).expect("A kernel root exists");
-        emit(node, &index.to_string(), runner, map, app, &mut page)?;
+        emit(node, &index.to_string(), runner, &mut page, &mut context)?;
     }
-    page.html.push_str(&page.active.script());
+    page.html
+        .push_str(&page.active.script(runner.plan(), context.census));
     Ok(page)
 }
 
@@ -69,10 +90,15 @@ fn emit(
     node: NodeRef<'_>,
     path: &str,
     runner: &Runner<()>,
-    map: &contract::SourceMap,
-    app: &Path,
     page: &mut Page,
+    context: &mut Context<'_>,
 ) -> Result<(), Box<Diagnostic>> {
+    let Context {
+        map,
+        app,
+        routes,
+        census,
+    } = context;
     let site = runner
         .site_of(node.id)
         .ok_or_else(|| unsupported("A node lacks its plan site"))?
@@ -99,6 +125,7 @@ fn emit(
         .iter()
         .find(|e| {
             e.kind == node.node_type
+                && (e.kind != NodeType::Pressable || node.props.str(PropId::Href).is_some())
                 && (e.kind != NodeType::Control || node.props.str(PropId::Type) == Some("button"))
         })
         .ok_or_else(|| {
@@ -108,12 +135,41 @@ fn emit(
             ))
             .range(range.clone())
         })?;
-    let css = styles(&node)
+    let css = styles(&node, site.0, census)
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
     let mut attrs = String::new();
     for (id, value) in node.props.iter() {
+        let key = format!("property {}:{}", site.0, id.name());
+        census.want(key.clone());
+        if census.drops(&key) {
+            continue;
+        }
         match id {
-            PropId::Text => {}
+            PropId::Text if node.node_type == NodeType::Text => {}
+            PropId::NavigationKey => {}
+            PropId::NavigationBack if value.as_str() == Some("") => {}
+            PropId::Href => {
+                if element.tag != "a" {
+                    return Err(unsupported("A link handler needs anchor projection")
+                        .range(range.clone())
+                        .into());
+                }
+                let raw = value.as_str().unwrap_or("");
+                if raw.contains('#') {
+                    return Err(unsupported("A link fragment needs navigation lowering")
+                        .range(range.clone())
+                        .into());
+                }
+                let href = exact_route::canonical(raw);
+                if !runner.route_matches(&href) || !routes.iter().any(|(url, _)| *url == href) {
+                    return Err(unsupported(format!("Unreachable link {href}"))
+                        .range(range.clone())
+                        .into());
+                }
+                attrs.push_str(&format!(" href=\"{}\"", escape(&href)));
+            }
+            PropId::AccessibilityRole
+                if node.node_type == NodeType::Pressable && value.as_str() == Some("link") => {}
             PropId::Type if node.node_type == NodeType::Control => {
                 attrs.push_str(" type=\"button\"")
             }
@@ -135,10 +191,21 @@ fn emit(
                 )
             }
         }
+        // Document identity and native anchor roles are supplied by the HTML element.
+        for binding in runner.plan().node(site).bindings.iter() {
+            let b = runner.plan().binding(binding);
+            if b.kind == exact_plan::BindingKind::Prop
+                && b.id == id as u16
+                && !crate::active::reads_state(runner.plan(), b.expr)
+            {
+                census.record(format!("binding {}", binding.0), "markup");
+            }
+        }
+        census.record(key, "markup");
     }
     if page
         .active
-        .node(runner, site)
+        .node(runner, site, element.tag == "a", census)
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?
     {
         attrs.push_str(&format!(" data-x=\"{}\"", site.0));
@@ -151,7 +218,7 @@ fn emit(
     page.html.push('>');
     page.html.push_str(&(element.content)(&node));
     for (index, child) in node.child_nodes().enumerate() {
-        emit(child, &format!("{path}/{index}"), runner, map, app, page)?;
+        emit(child, &format!("{path}/{index}"), runner, page, context)?;
     }
     page.html.push_str(&format!("</{}>", element.tag));
     Ok(())
@@ -167,6 +234,7 @@ fn unsupported(message: impl Into<String>) -> Diagnostic {
 
 // Units and names come from the kernel vocabulary; this table admits the thin static slice.
 const STYLES: &[(StyleId, &str, &str)] = &[
+    (StyleId::PositionType, "position", ""),
     (StyleId::BoxSizing, "box-sizing", ""),
     (StyleId::Appearance, "appearance", ""),
     (StyleId::Display, "display", ""),
@@ -182,9 +250,15 @@ const STYLES: &[(StyleId, &str, &str)] = &[
     (StyleId::LineHeight, "line-height", ""),
 ];
 
-fn styles(node: &NodeRef<'_>) -> Result<String, String> {
+fn styles(
+    node: &NodeRef<'_>,
+    site: u32,
+    census: &mut crate::census::Census,
+) -> Result<String, String> {
     let mut css = String::new();
     for id in node.style.mask.union(node.style.written).iter() {
+        let key = format!("style {site}:{}", id.name());
+        census.want(key.clone());
         let (_, name, unit) = STYLES
             .iter()
             .find(|(row, ..)| *row == id)
@@ -214,6 +288,7 @@ fn styles(node: &NodeRef<'_>) -> Result<String, String> {
             }
         };
         css.push_str(&format!("{name}:{value};"));
+        census.record(key, "markup");
     }
     Ok(css)
 }

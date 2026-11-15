@@ -164,6 +164,21 @@ fn std_site() {
         serde_json::to_vec(count).unwrap(),
     )
     .unwrap();
+    let products =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/products");
+    let result = exact_static_web::build(&support::options(&products, &site.join("products-site")));
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    std::fs::write(
+        site.join("products-slice.json"),
+        serde_json::to_vec(
+            &toml::from_str::<toml::Value>(
+                &std::fs::read_to_string(products.join("slice.toml")).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     println!("SITE_URL=http://{}", listener.local_addr().unwrap());
     std::io::stdout().flush().unwrap();
@@ -207,6 +222,24 @@ fn serve(mut stream: TcpStream, site: &std::path::Path) -> bool {
         (200, "text/plain", b"Stopped".to_vec())
     } else if path.starts_with("/__kernel?") {
         (200, "application/json", oracle(path))
+    } else if path == "/products-slice.json" {
+        (
+            200,
+            "application/json",
+            std::fs::read(site.join("products-slice.json")).unwrap(),
+        )
+    } else if let Some(file) = serde_json::from_slice::<std::collections::BTreeMap<String, String>>(
+        &std::fs::read(site.join("products-site/routes.json")).unwrap(),
+    )
+    .unwrap()
+    .get(path)
+    .filter(|_| path.starts_with("/products"))
+    {
+        (
+            200,
+            "text/html; charset=utf-8",
+            std::fs::read(site.join("products-site").join(file)).unwrap(),
+        )
     } else {
         let name = match path {
             "/" => "index.html",
@@ -471,7 +504,7 @@ fn counter_browser_steps_and_seeded_failures() {
             "test",
             "web/tests/browser.test.mjs",
             "--test-name-pattern",
-            "counter",
+            "counter|products",
         ])
         .env("EXACT_WEB_TEST_BINARY", std::env::current_exe().unwrap())
         .output()

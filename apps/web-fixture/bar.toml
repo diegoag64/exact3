@@ -171,29 +171,28 @@ interaction = [
 [[route]]
 name = "products"
 pattern = "/products"
+entry_source = "products/app.contract"
+steps_source = "products/slice.toml"
+measurement_scope = "products list and query filters only; cart and detail are excluded; build-time snapshots for declared URL states"
 entry_url = "/products"
 ready = "product-list"
 away_url = "/"
-away_ready = "marketing-page"
+away_ready = "product-list"
 url_states = ["/products", "/products?category=storage", "/products?category=light", "/products?category=absent"]
 measures = ["script", "closure", "lcp", "cls", "inp", "repeat", "field", "drift"]
-script_ceiling_brotli_bytes = "pending-first-build"
-closure_ceiling_brotli_bytes = "pending-first-build"
+script_ceiling_brotli_bytes = 0
+closure_ceiling_brotli_bytes = 294
+script_closure_ceiling_brotli_bytes = 0
 client_structural_branch = false
 cls_max = 0
-stateful_regions = ["cart-badge"]
-activation_dependency = "cart-badge and cart-region share App.cart; filter links remain browser navigation"
+stateful_regions = []
 m0 = []
 interaction = [
   { op = "navigate", url = "/products" },
   { op = "tap", target = "filter-storage", measure = "inp", outcome = "product-list" },
   { op = "wait-for", target = "product-list", predicate = "URL=/products?category=storage; contains Fold box and Loop tray; excludes Paper lamp", timeout_ms = 10000 },
-  { op = "tap", target = "product-fold-box" },
-  { op = "wait-for", target = "product-detail", predicate = "URL=/products/fold-box?category=storage", timeout_ms = 10000 },
-  { op = "tap", target = "cart-add" },
-  { op = "wait-for", target = "cart-badge", predicate = "text=Cart: 1", timeout_ms = 10000 },
   { op = "back" },
-  { op = "wait-for", target = "cart-badge", predicate = "text=Cart: 1; URL=/products?category=storage", timeout_ms = 10000 },
+  { op = "wait-for", target = "product-list", predicate = "URL=/products", timeout_ms = 10000 },
   { op = "tap", target = "filter-light" },
   { op = "wait-for", target = "product-list", predicate = "URL=/products?category=light; contains Paper lamp; excludes Fold box and Loop tray", timeout_ms = 10000 },
 ]

@@ -12,17 +12,18 @@ pub(crate) fn admit(
     plan: &Plan,
     map: &contract::SourceMap,
     app: &Path,
+    query_snapshot: bool,
 ) -> Result<(), Box<Diagnostic>> {
     for (site, node) in plan.nodes.iter().enumerate() {
         for binding in node.bindings.iter() {
-            if let Some(input) = reads(plan, plan.binding(binding).expr) {
+            if let Some(input) = reads(plan, plan.binding(binding).expr, query_snapshot) {
                 return Err(reject(input, Some(site), map, app).into());
             }
         }
     }
     for (index, region) in plan.regions.iter().enumerate() {
         for code in [region.subject, region.key] {
-            if let Some(input) = reads(plan, code) {
+            if let Some(input) = reads(plan, code, query_snapshot) {
                 let dependent = plan.nodes.iter().position(|node| {
                     node.arm
                         .is_some_and(|arm| plan.arms[arm.0 as usize].region.0 as usize == index)
@@ -50,7 +51,7 @@ fn reject(input: &str, site: Option<usize>, map: &contract::SourceMap, app: &Pat
     d
 }
 
-fn reads(plan: &Plan, code: Code) -> Option<&'static str> {
+fn reads(plan: &Plan, code: Code, query_snapshot: bool) -> Option<&'static str> {
     let mut pending = vec![code];
     let mut visited = BTreeSet::new();
     let location_fields: BTreeSet<_> = plan
@@ -59,10 +60,8 @@ fn reads(plan: &Plan, code: Code) -> Option<&'static str> {
         .filter(|ty| plan.str(ty.name) == "Entry")
         .flat_map(|ty| ty.fields.iter().enumerate())
         .filter(|(_, field)| {
-            matches!(
-                plan.str(plan.fields[field.0 as usize].name),
-                "url" | "fragment"
-            )
+            matches!(plan.str(plan.fields[field.0 as usize].name), "fragment")
+                || (!query_snapshot && plan.str(plan.fields[field.0 as usize].name) == "url")
         })
         .map(|(index, _)| index as u16)
         .collect();
@@ -82,7 +81,9 @@ fn reads(plan: &Plan, code: Code) -> Option<&'static str> {
                         let value = reader.u8().expect("Validated byte operand");
                         if op == Opcode::Call {
                             match Stdlib::from_wire(value) {
-                                Some(Stdlib::SearchParam) => return Some("query"),
+                                Some(Stdlib::SearchParam) if !query_snapshot => {
+                                    return Some("query")
+                                }
                                 Some(Stdlib::Fragment) => return Some("fragment"),
                                 _ => {}
                             }

@@ -1,0 +1,71 @@
+use crate::{
+    active,
+    diagnostic::{refusal, STATIC},
+};
+use exact_plan::Plan;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+pub(crate) struct Census {
+    expected: BTreeSet<String>,
+    pub emitted: BTreeMap<String, BTreeSet<&'static str>>,
+    #[cfg(test)]
+    pub omit: Option<String>,
+}
+impl Census {
+    pub fn want(&mut self, key: String) {
+        self.expected.insert(key);
+    }
+    pub fn record(&mut self, key: String, class: &'static str) {
+        self.emitted.entry(key).or_default().insert(class);
+    }
+    pub fn drops(&self, _key: &str) -> bool {
+        #[cfg(test)]
+        return self.omit.as_deref() == Some(_key);
+        #[cfg(not(test))]
+        false
+    }
+    pub fn plan(&mut self, plan: &Plan) {
+        for node in plan.nodes.iter() {
+            for id in node.handlers.iter() {
+                self.want(format!("handler {}", id.0));
+            }
+            for id in node.bindings.iter() {
+                self.want(format!("binding {}", id.0));
+            }
+        }
+        for (id, _) in plan.resources.iter().enumerate() {
+            self.want(format!("resource {id}"));
+        }
+    }
+    pub fn finish(&mut self, plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
+        for node in plan.nodes.iter() {
+            for id in node.bindings.iter() {
+                let key = format!("binding {}", id.0);
+                if !self.emitted.contains_key(&key) && !active::depends(plan, plan.binding(id).expr)
+                {
+                    self.record(key, "build");
+                }
+            }
+        }
+        let failures: Vec<_> = self
+            .expected
+            .iter()
+            .filter(|key| {
+                self.emitted
+                    .get(*key)
+                    .is_none_or(|classes| classes.len() != 1)
+            })
+            .cloned()
+            .collect();
+        if failures.is_empty() {
+            return Ok(());
+        }
+        Err(refusal(
+            STATIC,
+            format!("Unaccounted plan items: {}", failures.join(", ")),
+            "Emit or settle every named item, or refuse its unsupported feature before publication",
+        )
+        .into())
+    }
+}
