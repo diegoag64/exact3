@@ -132,6 +132,10 @@ impl Units {
         packages.extend(unit.paths.iter().filter_map(|p| self.owner(p)));
         packages
     }
+    pub(crate) fn declaration_rows<'a>(unit: &'a Unit, rows: &'a [(String, toml::Value)]) -> impl Iterator<Item = &'a (String, toml::Value)> {
+        rows.iter().filter(move |(_, r)| ["check", "package", "prepare"].map(|k| r.get(k).and_then(|v| v.as_str()))
+            == [Some(unit.check.as_str()), unit.package.as_deref(), unit.prepare.as_deref()])
+    }
     // Selection and receipt keys read this projection. Hourly runs every unit
     // without receipts, catching a read wrongly excluded by this narrowing.
     pub(crate) fn reads(
@@ -201,17 +205,9 @@ impl Units {
                     dependencies.iter().filter(|(k, _)| keys.contains(k.as_str())).collect();
                 return Some(format!("{globals:?}{workspace:?}{membership:?}{dependencies:?}"));
             }
-            let mut rows = Vec::new();
-            crate::units::visit("", value, &mut rows);
-            let mut rows: Vec<_> = rows
-                .iter()
-                .filter(|(_, r)| {
-                    r.get("check").and_then(|v| v.as_str()) == Some(&unit.check)
-                        && r.get("package").and_then(|v| v.as_str()) == unit.package.as_deref()
-                        && r.get("prepare").and_then(|v| v.as_str()) == unit.prepare.as_deref()
-                })
-                .map(|(_, r)| r.to_string())
-                .collect();
+            let mut declarations = Vec::new();
+            crate::units::visit("", value, &mut declarations);
+            let mut rows: Vec<_> = Self::declaration_rows(unit, &declarations).map(|(_, r)| r.to_string()).collect();
             rows.sort();
             let global = if path == "loop/tables/units.toml" {
                 let mut global = value.as_table().cloned().unwrap_or_default();

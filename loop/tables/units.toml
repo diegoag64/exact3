@@ -1,8 +1,8 @@
 [settings.loop_exception]
 name = "loop-correctness"
-budget_ms = 324400
-measured_ms = 161797
-reason = "Required correctness partitions and always-selected rows total 161797 ms as the sum of five-reading processor maxima; their per-row headroom totals 324400 ms."
+budget_ms = 348600
+measured_ms = 173885
+reason = "Required correctness partitions, seeded doctest and input refusals, and ancestor projection checks total 173885 ms as the sum of five-reading processor maxima; their per-row headroom totals 348600 ms."
 
 
 # Units for fresh code. A `[[unit]]` row is a shell command the gate runs as
@@ -15,7 +15,7 @@ reason = "Required correctness partitions and always-selected rows total 161797 
 check = "cargo test -p exact-loop"
 gate = false
 package = "exact-loop"
-paths = ["loop", "Cargo.lock"]
+paths = ["loop", "Cargo.lock", "owners.toml"]
 reason = "Whole suite: 8.086, 8.940 and 8.606 s warm beside an unrelated build; the blocking partitions omit only the signal subprocess cleanup test; the complete suite runs hourly."
 
 [[unit]]
@@ -361,9 +361,9 @@ reason = "contract/corpus/z-index.contract selects 30.5 s after the other depend
 [[unit]]
 check = "cargo test -p exact-loop --lib tests:: -- --skip queue::tests --skip checks::tests --skip day_two:: --skip followup:: --skip receipts:: --skip interrupt_and_terminate_reap_the_active_group_without_receipts"
 gate = true
-budget_ms = 131900
-measured_ms = 65931
-# Processor readings_ms = [58074, 57313, 56966, 65931, 55543]
+budget_ms = 148300
+measured_ms = 74147
+# Processor readings_ms = [74141, 71896, 74147, 72893, 73327]
 package = "exact-loop"
 paths = ["loop"]
 reason = "Serial correctness partitions retain receipts, selection, queue, leases and ownership; the complete suite and signal subprocess cleanup run hourly."
@@ -371,9 +371,9 @@ reason = "Serial correctness partitions retain receipts, selection, queue, lease
 [[unit]]
 check = "cargo test -p exact-loop --lib tests::day_two"
 gate = true
-budget_ms = 28100
-measured_ms = 14018
-# Processor readings_ms = [12277, 11223, 12152, 11692, 14018]
+budget_ms = 36800
+measured_ms = 18395
+# Processor readings_ms = [17925, 18395, 17746, 16186, 17604]
 package = "exact-loop"
 paths = ["loop"]
 reason = "Serial correctness partitions retain receipts, selection, queue, leases and ownership; the complete suite and signal subprocess cleanup run hourly."
@@ -472,9 +472,9 @@ reason = "Owner coverage reads the tracked names and owners table; the separate 
 [[unit]]
 check = "cargo test -p exact-loop --lib units::table_checks"
 gate = true
-budget_ms = 2800
-measured_ms = 1361
-# Processor readings_ms = [1361, 1041, 1075, 1245, 1127]
+budget_ms = 5300
+measured_ms = 2629
+# Processor readings_ms = [2422, 2444, 2593, 2629, 2469]
 whole_tables = true
 paths = ["loop"]
 reason = "Whole-table policy, correctness tiers, seed coverage and budget validation block every table change; expensive correctness partitions read only their own declarations."
@@ -645,3 +645,21 @@ measured_ms = 520
 package = "contract-difftest"
 paths = ["engine/shell", "engine/host", "location", "semantics/difftest", "semantics/corpus/routes", "runner", "plan", "contract"]
 reason = "The URL corpus and printed random seed 300 compare the shell with the copied runner under typed admission, including retained refusal mutations; the two tests take 0.32 s after compilation. Lean remains hourly."
+
+[[unit]]
+check = "cargo test -p exact-plan --doc --no-fail-fast"
+gate = true
+package = "exact-plan"
+budget_ms = 1200
+measured_ms = 592
+# Processor readings_ms = [588, 584, 587, 585, 592]
+reason = "Executable and compile-fail documentation examples are measured separately from prepared test harnesses."
+
+[[unit]]
+check = "cargo test -p exact-markdown --doc --no-fail-fast"
+gate = true
+package = "exact-markdown"
+budget_ms = 500
+measured_ms = 216
+# Processor readings_ms = [216, 213, 213, 207, 212]
+reason = "Executable and compile-fail documentation examples are measured separately from prepared test harnesses."

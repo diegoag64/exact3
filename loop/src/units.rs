@@ -87,6 +87,7 @@ pub(crate) struct Units {
     pub(crate) exception: Option<BudgetException>,
     pub(crate) packages: BTreeMap<String, Package>,
     pub(crate) metadata_seconds: f64,
+    pub(crate) copy_rows: BTreeMap<String, Vec<(String, toml::Value)>>,
     /// Paths declared by any unit naming a package; they select all its units.
     pub(crate) inputs: BTreeMap<String, BTreeSet<String>>,
 }
@@ -201,14 +202,16 @@ impl Units {
             }
         }
         copies.sort();
+        let mut copy_rows = BTreeMap::new();
         for file in copies {
             let text = read(root, &file)?.unwrap_or_default();
             let table: toml::Value = toml::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
             let mut rows = Vec::new();
             visit("", &table, &mut rows);
-            for (at, row) in rows {
-                units.push(unit(&file, &at, &row, measuring)?);
+            for (at, row) in &rows {
+                units.push(unit(&file, at, row, measuring)?);
             }
+            copy_rows.insert(file, rows);
         }
         let named: BTreeSet<_> = units.iter().filter_map(|u| u.package.clone()).collect();
         for (name, _) in packages.iter().filter(|(n, p)| p.member && !named.contains(*n)) {
@@ -236,7 +239,7 @@ impl Units {
                 inputs.entry(package.clone()).or_default().extend(unit.paths.iter().cloned());
             }
         }
-        Ok(Self { units, packages, inputs, metadata_seconds, exception: settings.loop_exception })
+        Ok(Self { units, packages, inputs, metadata_seconds, copy_rows, exception: settings.loop_exception })
     }
 
     pub(crate) fn budget_sum(&self, selected: &[usize]) -> u64 {
@@ -268,8 +271,7 @@ impl Units {
             .values()
             .map(|p| p.directory.clone())
             .chain(self.units.iter().flat_map(|u| u.paths.clone()))
-            .chain(self.units.iter().filter_map(|u| u.source.clone()))
-            .filter(|p| p != "." && !crate::receipt::partial(p))
+            .filter(|p| ![".", "owners.toml", "pieces.toml"].contains(&p.as_str()) && !crate::receipt::partial(p))
             .collect();
         let mut cases = Vec::new();
         for path in paths {
@@ -292,7 +294,10 @@ impl Units {
                 .iter()
                 .enumerate()
                 .filter(|(_, v)| {
-                    v.gate() && (v.whole_tables || (v.check == u.check && v.prepare == u.prepare))
+                    v.gate() && (v.whole_tables || Self::declaration_rows(v, &self.copy_rows[u.source.as_ref().unwrap()]).any(|(at, _)| {
+                        let ancestor = format!("{}#{at}", u.source.as_ref().unwrap());
+                        u.id == ancestor || u.id.strip_prefix(&ancestor).is_some_and(|tail| at.is_empty() || tail.starts_with('.'))
+                    }))
                 })
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>();
@@ -304,9 +309,7 @@ impl Units {
         }
         cases.sort_by_key(|(p, sum)| (std::cmp::Reverse(*sum), p.clone()));
         let count = cases.len();
-        let median_ms = cases
-            .get(count / 2)
-            .map_or(0.0, |(_, hi)| (hi + cases[(count - 1) / 2].1) as f64 / 2.0);
+        let median_ms = cases.get(count / 2).map_or(0.0, |(_, hi)| (hi + cases[(count - 1) / 2].1) as f64 / 2.0);
         let wide_ms = commands.values().map(|(m, b)| m.or(*b).unwrap()).sum();
         cases.truncate(5);
         (BudgetDistribution { largest: cases, median_ms, count, wide_ms }, errors)

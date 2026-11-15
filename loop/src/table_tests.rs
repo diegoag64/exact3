@@ -88,3 +88,42 @@ fn every_cargo_unit_has_a_seed_or_a_reason() {
     let missing = crate::tests::seeded::omissions(&units, &table).unwrap();
     assert!(missing.is_empty(), "unseedable units need a reason: {missing:?}");
 }
+
+#[test]
+fn semantic_set_blocks_dependency_changes() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let units = Units::load(root, None).unwrap();
+    let oracle = units.units.iter().position(|u| u.check == "cargo run -p contract-difftest -- gate").unwrap();
+    assert!(units.units[oracle].block_on_dependency_change, "semantic dependencies must block");
+    for path in ["kernel", "runner", "contract", "plan"] {
+        let selected = units.select(&[path.into()].into(), |_| false, false, None);
+        assert!(selected.gate.contains(&oracle), "{path} must select the semantic set");
+    }
+}
+
+#[test]
+fn owner_coverage_uses_a_declared_compile_time_input() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let source = fs::read_to_string(root.join("loop/src/queue/owner_coverage_tests.rs")).unwrap();
+    assert!(source.contains("include_str!("), "the revision check must observe this input");
+    let mut units = Units::load(root, None).unwrap();
+    assert!(units.inputs["exact-loop"].contains("owners.toml"));
+    assert!(units.budget_report().1.is_empty(), "control tables are priced by their selected rows");
+    units.inputs.get_mut("exact-loop").unwrap().remove("owners.toml");
+    let inputs = crate::tree::inventory(root, None).unwrap();
+    let mut report = crate::checks::CheckReport::default();
+    report.declare(&units, &inputs);
+    assert!(report.findings.iter().any(|f| f.category == "undeclared-input"
+        && f.file == "loop/src/queue/owner_coverage_tests.rs"));
+}
+
+#[test]
+fn executable_doctests_have_their_own_declared_rows() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let units = Units::load(root, None).unwrap();
+    for package in ["exact-plan", "exact-markdown"] {
+        let rows: Vec<_> = units.units.iter().filter(|u| u.gate() && u.package.as_deref() == Some(package)).collect();
+        assert!(rows.iter().any(|u| u.check.split_whitespace().any(|w| w == "--doc")), "{package}: missing doctest row");
+        assert!(rows.iter().filter(|u| !u.check.contains("--doc")).all(|u| u.check.contains("--tests")), "{package}: implicit doctest compilation");
+    }
+}

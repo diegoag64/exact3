@@ -14,3 +14,11 @@ reason = "Its library declares test = false; no Cargo test harness executes a se
 [[exemption]]
 unit = "loop/tables/units.toml#unit[61]"
 reason = "Its library declares test = false; no Cargo test harness executes a seeded test."
+
+[[exemption]]
+unit = "loop/tables/units.toml#unit[73]"
+reason = "Rustdoc compiles examples rather than a Rust test harness; explicit_doctest_rows_refuse_executable_and_compile_fail_mutations seeds both refusal paths through the gate."
+
+[[exemption]]
+unit = "loop/tables/units.toml#unit[74]"
+reason = "Rustdoc compiles examples rather than a Rust test harness; explicit_doctest_rows_refuse_executable_and_compile_fail_mutations seeds both refusal paths through the gate."

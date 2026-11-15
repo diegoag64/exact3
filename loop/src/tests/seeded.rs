@@ -10,7 +10,7 @@ fn seed_site(units: &Units, check: &str, package: Option<&str>) -> Option<(Strin
 
 fn step_site(units: &Units, step: &str, package: Option<&str>) -> Option<(String, Vec<String>)> {
     let words: Vec<&str> = step.split_whitespace().collect();
-    if words.get(..2) != Some(&["cargo", "test"][..]) {
+    if words.get(..2) != Some(&["cargo", "test"][..]) || words.contains(&"--doc") {
         return None;
     }
     let (mut named, mut lib, mut test, mut bin, mut filter, mut manifest) =
@@ -105,15 +105,16 @@ pub(crate) fn omissions(units: &Units, table: &str) -> Result<Vec<String>, Strin
 fn unseedable_cargo_units_require_a_named_reason() {
     let repo = Repo::new();
     repo.write("leaf/Cargo.toml", "[package]\nname = \"leaf\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\ntest = false\n");
+    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'cargo test -p app --doc'\ngate = true\nbudget_ms = 1000\npackage = 'app'\n");
     let units = repo.units();
-    assert_eq!(omissions(&units, "").unwrap(), ["default:leaf"]);
+    assert_eq!(omissions(&units, "").unwrap(), ["default:leaf", "loop/tables/units.toml#unit[0]"]);
     assert!(omissions(&units, "[[exemption]]\nunit = \"default:leaf\"\nreason = \"\"\n").is_err());
     assert!(omissions(
         &units,
         "[[exemption]]\nunit = \"default:leaf\"\nreason = \"No test harness.\"\n"
     )
     .unwrap()
-    .is_empty());
+    .contains(&"loop/tables/units.toml#unit[0]".into()));
 }
 
 #[test]

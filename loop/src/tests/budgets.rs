@@ -323,3 +323,26 @@ fn a_prepare_miss_still_runs_the_declared_check_and_failure_never_earns_a_receip
         assert_eq!(verdict.budget_misses[0].observed_ms, 402);
     }
 }
+
+#[test]
+fn nested_copy_changes_bound_ancestors_and_reuse_the_same_projection() {
+    for (parent, child) in [("[[copy]]\n", "copy.verification"), ("", "verification")] {
+        let repo = Repo::new();
+        repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'true # validator'\ngate = true\nwhole_tables = true\nbudget_ms = 1000\npaths = ['loop']\n");
+        let rows = format!("{parent}check = 'true # parent'\ngate = true\nbudget_ms = 16000\npackage = 'leaf'\n[[{child}]]\ncheck = 'true # child'\ngate = true\nbudget_ms = 15000\npackage = 'app'\noracle = 'before'\n");
+        repo.write("copied/fixture.toml", &rows);
+        repo.commit();
+        repo.write("copied/fixture.toml", &rows.replace("before", "after"));
+        let units = repo.units();
+        let trees = crate::gate::tree_id(repo.directory.path(), None).unwrap();
+        let inputs = crate::receipt::Inputs::load(repo.directory.path(), &trees, Instant::now() + Duration::from_secs(30), "main").unwrap();
+        let selection = units.select(&["copied/fixture.toml".into()].into(), |_| false, false, Some(&inputs.changed_readers(&units)));
+        assert_eq!(units.budget_sum(&selection.gate), 32000);
+        let (report, errors) = units.budget_report();
+        let at = if parent.is_empty() { "verification[0]" } else { "copy[0].verification[0]" };
+        assert!(errors.iter().any(|e| e.contains(at) && e.contains("32000")), "{errors:?}");
+        assert!(report.largest.contains(&(format!("copied/fixture.toml#{at}"), 32000)));
+        repo.write("copied/fixture.toml", &rows.replacen("gate = true", "gate = false", 1));
+        assert!(repo.units().budget_report().1.is_empty());
+    }
+}

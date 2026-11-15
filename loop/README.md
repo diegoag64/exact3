@@ -129,8 +129,7 @@ verdict's `budget_misses` carries one row per executed overrun: `unit`,
 `observed_ms`, `measured_ms` and `budget_ms`. A passing unit earns its receipt;
 nothing is retried and the run changes no budget. A hard bound still fails:
 processor time greater than ten times `measured_ms` and greater than 5 s, or
-execution wall time over 120 s. These bounds catch runaway work while leaving
-room for low-priority work scheduled on efficiency cores. Separately charged
+execution wall time over 120 s. These bounds catch runaway work. Separately charged
 Cargo preparation retains its build allowance; prepare/check execution shares
 the unit's 120 s wall limit. Later units still run within the whole-run allowance. The table check applies `Units::select`
 to every package and non-package unit path, without widening, and refuses each
@@ -138,10 +137,11 @@ selection whose unique prepare/check measurements sum above 30000 ms, naming the
 sum and units. Its JSON reports the largest five, median, path count and wide cost.
 Control files the lock rule cannot narrow and paths with no declared reader widen
 to every blocking unit; their wide cost is reported but is outside this bound.
-Each copied declaration also bounds its command and whole-table validators.
+Each copied declaration bounds the commands reading its projection, including
+ancestor copy rows and whole-table validators. Owners and pieces are control
+tables, priced by their selected readers rather than a package-path bound.
 Unit readings use `wait4`'s user plus system time for the reaped process tree.
-Processor time varies with the scheduler's choice of cores; sleep and waits
-also consume the whole-run wall allowance.
+Sleep and waits also consume the whole-run wall allowance.
 
 `scripts/gate measure <row id>...` runs each requested command five times,
 without receipts, and writes the largest reading to `measured_ms` and twice
@@ -172,6 +172,24 @@ Derivation accepts letters, digits, spaces, tabs and `_ - . / : = , +`; quoting,
 substitutions, redirections, other shell operators, newlines and mixed commands
 refuse derivation. Tests with `--doc`, `--no-run`, `--help`, `-h` or `--list`
 refuse derivation because adding `--no-run` is inappropriate.
+`--no-run` does not compile doctests. Executable documentation examples in the
+plan and Markdown packages have separate `--doc` rows; their other rows use
+`--tests`. Each doctest row measures its compilation and execution together,
+so no test-harness measurement silently includes documentation compilation.
+
+A cold-target reading at `e9e56b42` used a fresh worktree and receipt cache with
+`nice -n 10 scripts/gate --all --remeasure all --budget-ms 3600000`.
+All 81 rows passed: 78 commands ran and three rows shared an executed command.
+It recorded zero processor-budget misses, with 795.179 s of build preparation,
+196.818 s of charged command wall time and 1071.656 s total. The invocation
+reached niceness 20 from inherited niceness 15. The seventeen overruns were not
+reproduced, so this reading identifies no cause for them.
+
+A verbose replay of the plan check after `--no-run` invoked `rustdoc` and
+passed seven doctests; preparation listed four ordinary harnesses. In the
+cold gate its unsplit row used 1510 processor ms within its 3400 ms budget.
+The separate doctest rows expose that compilation cost in their own readings.
+
 A failed
 build reports its command and output and does not start its test. Builds share a total 20-minute bound (`--build-budget-ms`),
 and charge only the build budget. A build timeout fails the run; it
