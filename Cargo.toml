@@ -19,6 +19,7 @@ members = [
     "data/host",
     "diag",
     "explore",
+    "explore-runner",
     "filesystem",
     "forma",
     "grants",

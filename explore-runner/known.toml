@@ -1,0 +1,427 @@
+# Runner findings and interface hazards with passing controls (LLP 1172.005 E11–E12).
+
+[[finding]]
+class = "interface-hazard"
+host = "keep"
+name = "generation-ticket-alias"
+law = "StaleGeneration"
+app = "apps/retired-reply.contract"
+detail = "A host retaining in-flight bindings can apply an old reply to a new boot through the bare-ticket interface."
+evidence = "runner/src/runner.rs:904; runner/src/runner/reply.rs:107-113,144-155,492-501"
+schedule = '''
+exact-schedule 2 1 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+reload
+call post 3 0
+drain
+deliver 1 0 value 1
+'''
+control = '''
+exact-schedule 2 1 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+reload
+call post 3 0
+drain
+deliver 2 0 value 1
+'''
+
+[[finding]]
+class = "runner"
+host = "discard"
+name = "refused-reply-consumed"
+law = "RefusedCheckpoint"
+app = "apps/retired-reply.contract"
+detail = "A reply whose settlement traps in a derive loses its pending ticket despite the refused commit."
+evidence = "runner/src/runner/reply.rs:163-184; runner/src/runner/admission.rs:342-350"
+schedule = '''
+exact-schedule 2 1 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+refuse
+deliver 1 0 value 1
+'''
+control = '''
+exact-schedule 2 1 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+deliver 1 0 value 1
+'''
+
+[[finding]]
+class = "runner"
+host = "discard"
+name = "stream-skips-sequence"
+law = "SubscriptionOrder"
+app = "apps/subscription.contract"
+detail = "The stream mapper applies sequence one before sequence zero."
+evidence = "runner/src/runner/reply.rs:124-125,195-234,492-501"
+schedule = '''
+exact-schedule 2 4 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+deliver 1 1 value 1
+'''
+control = '''
+exact-schedule 2 4 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+deliver 1 0 value 1
+'''
+
+[[finding]]
+class = "runner"
+host = "discard"
+name = "stream-repeats-sequence"
+law = "SubscriptionOrder"
+app = "apps/subscription.contract"
+detail = "The stream mapper applies sequence zero twice."
+evidence = "runner/src/runner/reply.rs:124-125,195-234,492-501"
+schedule = '''
+exact-schedule 2 4 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+deliver 1 0 value 1
+deliver 1 0 value 1
+'''
+control = '''
+exact-schedule 2 4 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+deliver 1 0 value 1
+deliver 1 1 value 1
+'''
+
+[[finding]]
+class = "interface-hazard"
+host = "keep"
+name = "mutation-refetch-generation-ticket-alias"
+law = "StaleGeneration"
+app = "apps/mutation-refetch.contract"
+detail = "A retaining host can apply an old reply to newly issued work; fulfill receives no boot generation."
+evidence = "runner/src/runner.rs:904; runner/src/runner/reply.rs:107-113,144-155,492-501"
+schedule = '''
+exact-schedule 2 2 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+reload
+call post 3 1
+drain
+deliver 1 0 value 1
+'''
+control = '''
+exact-schedule 2 2 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+reload
+call post 3 1
+drain
+deliver 2 0 value 1
+'''
+
+[[finding]]
+class = "runner"
+host = "discard"
+name = "overlap-refused-reply-consumed"
+law = "RefusedCheckpoint"
+app = "apps/overlap.contract"
+detail = "The refused reply loses its pending ticket."
+evidence = "runner/src/runner/reply.rs:163-184; runner/src/runner/admission.rs:342-350"
+schedule = '''
+exact-schedule 2 3 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+refuse
+deliver 1 0 value 1
+'''
+control = '''
+exact-schedule 2 3 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+deliver 1 0 value 1
+'''
+
+[[finding]]
+class = "runner"
+host = "discard"
+name = "timer-refused-timer-consumed"
+law = "RefusedCheckpoint"
+app = "apps/timer.contract"
+detail = "The one-shot firing is spent before its action commit refuses."
+evidence = "runner/src/runner/waits.rs:270-295"
+schedule = '''
+exact-schedule 2 5 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+refuse
+deliver 1 0 value 1
+'''
+control = '''
+exact-schedule 2 5 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+deliver 1 0 value 1
+'''
+
+[[finding]]
+class = "runner"
+host = "discard"
+name = "unrecoverable-refused-reply-consumed"
+law = "RefusedCheckpoint"
+app = "apps/unrecoverable.contract"
+detail = "The refused reply loses its pending ticket."
+evidence = "runner/src/runner/reply.rs:163-184; runner/src/runner/admission.rs:342-350"
+schedule = '''
+exact-schedule 2 8 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+refuse
+deliver 1 0 value 1
+'''
+control = '''
+exact-schedule 2 8 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+deliver 1 0 value 1
+'''
+
+[[finding]]
+class = "runner"
+host = "discard"
+name = "overlap-secondary-refused-reply-consumed"
+law = "RefusedCheckpoint"
+app = "apps/overlap.contract"
+detail = "The refused reply loses its pending ticket."
+evidence = "runner/src/runner/reply.rs:163-184; runner/src/runner/admission.rs:342-350"
+schedule = '''
+exact-schedule 2 3 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+refuse
+deliver 2 0 value 1
+'''
+control = '''
+exact-schedule 2 3 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+deliver 2 0 value 1
+'''
+
+[[gap]]
+name = "durable-operation-recovery"
+schedule = '''
+exact-schedule 2 6 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+end
+restore
+'''
+
+[[gap]]
+name = "durable-operation-recovery"
+schedule = '''
+exact-schedule 2 9 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 1
+drain
+end
+restore
+'''
+
+[[finding]]
+class = "interface-hazard"
+host = "keep"
+name = "restored-request-ticket-alias"
+law = "SessionIsolation"
+app = "apps/retired-reply.contract"
+detail = "A retaining host can match an old completion to a new runner instance after end and restore."
+evidence = "runner/src/runner.rs:896-904; runner/src/runner/reply.rs:107-113,144-155"
+schedule = '''
+exact-schedule 2 1 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+end
+restore
+create 0 Visit 1
+create 4 Component 2
+create 5 Argument 3
+call post 6 0
+drain
+deliver 1 0 value 1
+'''
+control = '''
+exact-schedule 2 1 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+end
+restore
+create 0 Visit 1
+create 4 Component 2
+create 5 Argument 3
+call post 6 0
+drain
+deliver 2 0 value 1
+'''
+
+[[finding]]
+class = "interface-hazard"
+host = "keep"
+name = "restored-timer-instance-alias"
+law = "SessionIsolation"
+app = "apps/timer.contract"
+detail = "A retaining host matches an old timer deadline and serial after both reset on a fresh boot; advance has no boot identity."
+evidence = "runner/src/runner.rs:641-668; runner/src/runner/waits.rs:259-295; explore-runner/src/adapter.rs:35-39"
+schedule = '''
+exact-schedule 2 5 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+end
+restore
+create 0 Visit 1
+create 4 Component 2
+create 5 Argument 3
+call post 6 0
+drain
+deliver 1 0 value 1
+'''
+control = '''
+exact-schedule 2 5 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+end
+restore
+create 0 Visit 1
+create 4 Component 2
+create 5 Argument 3
+call post 6 0
+drain
+deliver 2 0 value 1
+'''
+
+[[finding]]
+class = "runner"
+host = "discard"
+name = "mutation-refetch-refused-reply-consumed"
+law = "RefusedCheckpoint"
+app = "apps/mutation-refetch.contract"
+detail = "The refused reply loses its pending ticket under a host that discards bindings on replacement."
+evidence = "runner/src/runner/reply.rs:163-184; runner/src/runner/admission.rs:342-350"
+schedule = '''
+exact-schedule 2 2 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+refuse
+deliver 1 0 value 1
+'''
+control = '''
+exact-schedule 2 2 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+deliver 1 0 value 1
+'''
+
+[[finding]]
+class = "runner"
+host = "discard"
+name = "durable-refused-reply-consumed"
+law = "RefusedCheckpoint"
+app = "apps/durable.contract"
+detail = "The refused reply loses its pending ticket under a host that discards bindings on replacement."
+evidence = "runner/src/runner/reply.rs:163-184; runner/src/runner/admission.rs:342-350"
+schedule = '''
+exact-schedule 2 6 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+refuse
+deliver 1 0 value 1
+'''
+control = '''
+exact-schedule 2 6 0
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 0
+drain
+deliver 1 0 value 1
+'''
