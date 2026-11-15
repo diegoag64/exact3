@@ -17,7 +17,7 @@ impl fmt::Display for CannotTake {
 
 impl std::error::Error for CannotTake {}
 
-impl RunnerSubject {
+impl<S: crate::Subject> RunnerSubject<S> {
     /// Unlike the shared trait, this entry can report an unavailable input.
     /// It leaves the runner, carrier and witness unchanged on that result.
     pub fn try_step(&mut self, command: Command) -> Result<Response, CannotTake> {

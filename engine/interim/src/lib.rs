@@ -4,10 +4,10 @@ mod build;
 #[cfg(test)]
 mod token_tests;
 pub use build::DEFAULT_VIEWPORT;
-mod host;
-mod links;
-mod observed;
+#[path = "host.rs"]
+mod layout;
 use exact_engine_api::*;
+use exact_engine_host as host;
 use exact_kernel::Kernel;
 use exact_location::Reason;
 use exact_plan::{Plan, Value};
@@ -16,7 +16,7 @@ pub use exact_runner::RunnerLinks as Links;
 use exact_runner::{
     agent, DataError, DataSource, FailureKind as RunnerFailure, Outcome, Response, Runner,
 };
-use exact_scene::{Facts, Producer, Snapshot, Tables, Target};
+use exact_scene::{Facts, Tables};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -39,11 +39,9 @@ pub struct Interim {
     edit: Option<Edit>,
     measure: Box<dyn Fn() -> Box<dyn exact_kernel::TextMeasurer>>,
     viewport: Viewport,
-    snapshot: Snapshot,
-    flight: bool,
     runner: Option<Runner<Declared>>,
     at: Ledger,
-    scene: Producer,
+    scene: host::Host,
 }
 #[derive(Default)]
 struct Ledger {
@@ -57,9 +55,15 @@ struct Ledger {
     top: u64,
     visits: Vec<(u64, String)>,
     laid_out: Option<u64>,
-    composing: BTreeMap<Node, (u32, u32, String)>,
 }
 impl Interim {
+    /// The optional links selected by a delivered plan, before construction.
+    pub fn required_links(bytes: &[u8]) -> Result<Links, String> {
+        Ok(Links::required(
+            &Plan::decode(bytes).map_err(|e| e.to_string())?,
+        ))
+    }
+
     /// Construct from a delivered plan, without compiling or loading source files.
     pub fn from_plan(
         plan: &[u8],
@@ -69,7 +73,7 @@ impl Interim {
         links: Links,
     ) -> Result<Self, String> {
         let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
-        links::check(&plan, links)?;
+        links.check(&plan)?;
         let host: std::rc::Rc<dyn Platform> = host.into();
         Self::planned(
             plan,
@@ -100,9 +104,7 @@ impl Interim {
             viewport,
             runner: None,
             at: Ledger::default(),
-            scene: Producer::new(session, 1)?,
-            snapshot: Snapshot::default(),
-            flight: false,
+            scene: host::Host::new(session)?,
         })
     }
     pub fn walk(&self) -> Result<Option<Tables>, String> {
@@ -113,16 +115,7 @@ impl Interim {
         let Some(runner) = &self.runner else {
             return Ok(None);
         };
-        let mut tables = exact_scene::walk(runner.kernel(), &facts)?;
-        for (&node, (generation, _, text)) in &self.at.composing {
-            let current = runner.kernel().node(node).map(|n| n.key.generation);
-            if current == Some(*generation) {
-                if let Some((_, value)) = tables.sides.texts.get_mut(&u64::from(node)) {
-                    value.clone_from(text);
-                }
-            }
-        }
-        Ok(Some(tables))
+        self.scene.walk(runner.kernel(), &facts).map(Some)
     }
     pub fn posted(&mut self) -> &mut VecDeque<Event> {
         &mut self.at.queue
@@ -141,10 +134,7 @@ impl Interim {
         let before = self.slots();
         let verdict = act(self);
         if let Some(runner) = &self.runner {
-            let kernel = runner.kernel();
-            self.at
-                .composing
-                .retain(|&node, (g, ..)| kernel.node(node).is_some_and(|n| n.key.generation == *g));
+            self.scene.retain(runner.kernel());
         }
         let (released, cancelled) = self.effects();
         let assignments = self
@@ -222,16 +212,6 @@ impl Interim {
         at.cancelled.extend(&cancelled);
         (released, cancelled)
     }
-    fn current(&self) -> Result<Snapshot, String> {
-        let mut current = Snapshot::default();
-        if let Some(tables) = self.walk()? {
-            let r = Producer::new(self.session, 1)?
-                .next(tables)?
-                .expect("fresh scene");
-            current.apply(&r)?;
-        }
-        Ok(current)
-    }
     fn texts(&self, node: Node) -> Result<Vec<String>, Verdict> {
         let kernel = self.runner.as_ref().ok_or(Verdict::Ended)?.kernel();
         let (mut stack, mut out) = (vec![node], vec![]);
@@ -287,30 +267,39 @@ impl Engine for Interim {
             return Verdict::Idle;
         };
         self.turn(Cause::Event(event.clone()), |me| {
-            let event = if let Event::Shown {
-                revision,
-                generation,
-                input,
-            } = event
-            {
-                let node = match *input {
-                    Event::Press { node } | Event::Text { node, .. } => node,
-                    _ => return Verdict::Dropped,
-                };
-                let target = Target::new(revision, node, generation);
-                let current = Target::new(0, node, generation);
-                if me.snapshot.resolve(&target).is_err()
-                    || me.current().and_then(|s| s.resolve(&current)).is_err()
-                {
-                    return Verdict::Dropped;
-                }
-                *input
-            } else {
-                event
+            let facts = Facts {
+                visits: &me.at.visits,
+                ..Facts::default()
             };
-            if let Event::Observed { record, value } = event {
-                return me.observed(record, &value);
-            }
+            let event = match event {
+                Event::Shown {
+                    revision,
+                    generation,
+                    input,
+                } => {
+                    let Some(runner) = &me.runner else {
+                        return Verdict::Dropped;
+                    };
+                    match me
+                        .scene
+                        .shown(revision, generation, *input, runner.kernel(), &facts)
+                    {
+                        Ok(e) => e,
+                        Err(v) => return v,
+                    }
+                }
+                Event::Observed { record, value } => {
+                    let Some(runner) = &me.runner else {
+                        return Verdict::Dropped;
+                    };
+                    match me.scene.observed(record, &value, runner.kernel(), &facts) {
+                        Ok(Some(e)) => e,
+                        Ok(None) => return Verdict::Accepted,
+                        Err(v) => return v,
+                    }
+                }
+                e => e,
+            };
             let Some(runner) = me.runner.as_mut() else {
                 return Verdict::Ended;
             };
@@ -403,47 +392,25 @@ impl Engine for Interim {
             .map_or(Verdict::AppRefused, |_| Verdict::Accepted)
     }
     fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {
-        if shown.session != self.session {
-            return Verdict::WrongSession;
-        }
-        if shown.generation != 1 {
-            return Verdict::StaleGeneration;
-        }
-        if self.scene.acknowledge(&shown).is_err() {
-            return Verdict::OutOfOrder;
-        }
-        self.flight = shown.revision != self.snapshot.header.revision;
-        Verdict::Accepted
+        self.scene.acknowledge(shown)
     }
     fn refuse(&mut self, shown: Acknowledgement) -> Verdict {
-        if shown.session != self.session {
-            return Verdict::WrongSession;
-        }
-        if shown.generation != 1 {
-            return Verdict::StaleGeneration;
-        }
-        if !self.flight || shown.revision != self.snapshot.header.revision {
-            return Verdict::OutOfOrder;
-        }
-        self.scene.refused();
-        self.flight = false;
-        Verdict::Accepted
+        self.scene.refuse(shown)
     }
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
-        if self.flight {
+        if self.scene.in_flight() {
             return Ok(None);
         }
         self.layout()?;
-        let revision = self
-            .walk()?
-            .map(|t| self.scene.next(t))
-            .transpose()?
-            .flatten();
-        if let Some(r) = &revision {
-            self.snapshot.apply(r)?;
-            self.flight = true;
-        }
-        Ok(revision)
+        let facts = Facts {
+            visits: &self.at.visits,
+            ..Facts::default()
+        };
+        self.runner
+            .as_ref()
+            .map(|r| self.scene.next(r.kernel(), &facts))
+            .transpose()
+            .map(Option::flatten)
     }
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
         if self.plan.router.is_none() && url == "/" && self.runner.is_some() {

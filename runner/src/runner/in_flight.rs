@@ -45,14 +45,15 @@ impl<D: DataSource> Runner<D> {
         state: Option<&ResourceState>,
         now: &[Value],
     ) -> bool {
-        let Some(s) = state else { return false };
-        if s.placeholder || s.slept {
-            return false;
-        }
-        let context = self.resource_row(i).context as usize;
-        let identity = |a: &[Value]| a.len().saturating_sub(context).min(a.len());
-        let asked = s.answered_args();
-        asked[..identity(asked)] == now[..identity(now)]
+        state.is_some_and(|s| {
+            answer_is_current(
+                s.placeholder,
+                s.slept,
+                s.answered_args(),
+                now,
+                self.resource_row(i).context as usize,
+            )
+        })
     }
 
     /// The pending flags `pending(x)` reads, from the tickets in flight and
@@ -262,4 +263,19 @@ impl<D: DataSource> Runner<D> {
         let p = self.pending.iter().find(|p| p.ticket == ticket)?;
         p.grant.as_deref()
     }
+}
+
+/// Whether a kept answer still answers the active identity after a gate closes.
+pub fn answer_is_current(
+    placeholder: bool,
+    slept: bool,
+    asked: &[Value],
+    now: &[Value],
+    context: usize,
+) -> bool {
+    if placeholder || slept {
+        return false;
+    }
+    let identity = |a: &[Value]| a.len().saturating_sub(context);
+    asked[..identity(asked)] == now[..identity(now)]
 }

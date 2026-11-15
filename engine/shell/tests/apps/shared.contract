@@ -1,0 +1,11 @@
+component App
+  state input = 1
+  derive shared = input % 2
+  derive first = shared + 1
+  derive second = shared + 2
+  action change
+    input = input + 2
+  view
+    column
+      text `${first}/${second}` testId="value"
+      button "Change" press=change testId="change"

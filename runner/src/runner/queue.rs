@@ -116,16 +116,18 @@ impl<D: DataSource> Runner<D> {
     /// `then` nor its `next` armed, and not stalled. Checked from state,
     /// never from the kind of commit.
     fn idle(&self, m: usize) -> bool {
-        !self.pending.iter().any(|p| p.target == Target::Mutation(m))
-            && !self.then_due[m].is_finite()
-            && !self.queues.next_due[m].is_finite()
-            && self.queues.stalled[m].is_none()
+        mutation_idle(
+            self.pending.iter().any(|p| p.target == Target::Mutation(m)),
+            self.then_due[m].is_finite(),
+            self.queues.next_due[m].is_finite(),
+            self.queues.stalled[m].is_some(),
+        )
     }
 
     /// Whether a send of queue mutation `m` made now is asked now (D2):
     /// `m` is free and no send waits before it.
     pub(super) fn asks_now(&self, m: usize) -> bool {
-        self.idle(m) && !self.queues.waits(m)
+        queue_asks_now(self.idle(m), self.queues.waits(m))
     }
 
     /// A send of `m` that joins its queue: nothing is asked and nothing
@@ -515,4 +517,14 @@ impl<D: DataSource> Runner<D> {
     pub fn mutation_requests(&self) -> u64 {
         self.mutation_requests
     }
+}
+
+/// Only a free mutation with no earlier waiter can ask immediately.
+pub fn queue_asks_now(idle: bool, waits: bool) -> bool {
+    idle && !waits
+}
+
+/// A queue is free only after its request, continuation and next turn have ended.
+pub fn mutation_idle(request: bool, continuation: bool, next: bool, stalled: bool) -> bool {
+    !request && !continuation && !next && !stalled
 }

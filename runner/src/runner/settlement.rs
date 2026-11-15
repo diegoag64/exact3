@@ -61,20 +61,7 @@ impl<D: DataSource> Runner<D> {
         row: &ResourcesRow,
         resources: &[Option<Held>],
     ) -> Option<Value> {
-        match row.placeholder {
-            Some(p) => resources[p.0 as usize]
-                .as_ref()
-                .map(|h| h.get(&self.plan).clone()),
-            // @ref LLP 1054.000.002 D1/D3 — a declared `else empty(…)`, or
-            // the type's zero.
-            None if row.placeholder_value.len > 0 => {
-                Value::from_bytes(self.plan.bytes(row.placeholder_value)).ok()
-            }
-            // A declared `else source()` row must answer now: no zero hides
-            // one that answers later (its owner is refused, by name).
-            None if self.is_placeholder_row(i) => None,
-            None => zero(&self.plan, row.ty),
-        }
+        resource_placeholder(&self.plan, row, resources, self.is_placeholder_row(i))
     }
 
     /// The journal's word when an answer lands on a build-time one shown
@@ -294,7 +281,7 @@ impl<D: DataSource> Runner<D> {
                 let mut progress = false;
                 let mut all = true;
                 for i in 0..self.plan.derives.len() {
-                    if self.plan.derives[i].unsettled || derives[i].is_some() {
+                    if !root_derive(&self.plan.derives[i]) || derives[i].is_some() {
                         continue;
                     }
                     // Unchanged inputs, unchanged value: no evaluation.
@@ -318,6 +305,7 @@ impl<D: DataSource> Runner<D> {
                     self.derives_evaluated += 1;
                     let result = {
                         let env = Env {
+                            demand: None,
                             plan: &self.plan,
                             strings: &self.strings,
                             router: self.router.as_deref(),
@@ -463,6 +451,7 @@ impl<D: DataSource> Runner<D> {
                         }
                         let elements = {
                             let env = Env {
+                                demand: None,
                                 plan: &self.plan,
                                 strings: &self.strings,
                                 router: self.router.as_deref(),
@@ -546,6 +535,7 @@ impl<D: DataSource> Runner<D> {
                             let code = self.plan.arg(gate).expr;
                             let result = {
                                 let env = Env {
+                                    demand: None,
                                     plan: &self.plan,
                                     strings: &self.strings,
                                     router: self.router.as_deref(),
@@ -611,7 +601,9 @@ impl<D: DataSource> Runner<D> {
                                 }
                             }
                             pending_res[i] = false;
-                            self.resources[i].failed_args = None;
+                            super::resources::clear_closed_failure(
+                                &mut self.resources[i].failed_args,
+                            );
                         }
                         awaiting[i] = false;
                         let state = match states[i].take() {
@@ -680,6 +672,7 @@ impl<D: DataSource> Runner<D> {
                         let code = self.plan.arg(a).expr;
                         let result = {
                             let env = Env {
+                                demand: None,
                                 plan: &self.plan,
                                 strings: &self.strings,
                                 router: self.router.as_deref(),
@@ -837,7 +830,7 @@ impl<D: DataSource> Runner<D> {
                         .filter(|s| {
                             kept_seed
                                 || failed
-                                || (asked_args.unwrap_or(&s.args) == &args
+                                || (super::resources::same_resource_arguments(asked_args.unwrap_or(&s.args), &args)
                                 && !exact_plan::runner_owned_source(self.plan.str(row.source))
                                 && (upload
                                     || !forced
@@ -1440,6 +1433,34 @@ impl<D: DataSource> Runner<D> {
                 tree.release_resource(i, &released);
             }
         }
+    }
+}
+
+/// Instance expressions settle in their mounted scope, outside root observations.
+pub fn root_derive(row: &exact_plan::DerivesRow) -> bool {
+    !row.unsettled
+}
+
+/// The declared stand-in, or the type's zero while an ordinary source waits.
+pub fn resource_placeholder(
+    plan: &exact_plan::Plan,
+    row: &ResourcesRow,
+    resources: &[Option<Held>],
+    placeholder_row: bool,
+) -> Option<Value> {
+    match row.placeholder {
+        Some(p) => resources[p.0 as usize]
+            .as_ref()
+            .map(|h| h.get(plan).clone()),
+        // @ref LLP 1054.000.002 D1/D3 — a declared `else empty(…)`, or
+        // the type's zero.
+        None if row.placeholder_value.len > 0 => {
+            Value::from_bytes(plan.bytes(row.placeholder_value)).ok()
+        }
+        // A declared `else source()` row must answer now: no zero hides
+        // one that answers later (its owner is refused, by name).
+        None if placeholder_row => None,
+        None => zero(plan, row.ty),
     }
 }
 

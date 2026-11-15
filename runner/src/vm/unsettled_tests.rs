@@ -6,6 +6,7 @@ fn read(plan: &Plan, row: u32, frames: &[Frame]) -> Result<Value, Trap> {
     code.load_derive(exact_plan::DerivesId(row));
     let strings = intern(plan);
     let env = Env {
+        demand: None,
         plan,
         strings: &strings,
         router: None,

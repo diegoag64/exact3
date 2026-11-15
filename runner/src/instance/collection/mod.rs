@@ -430,10 +430,9 @@ impl Collection {
                 )?;
             }
             // `keys_stale` only says the keys were evaluated again (always,
-            // in full evaluation); `rekeyed` says whether one changed. Asking
-            // it here made the revision differ between modes when a re-ask
-            // answered the same rows (exact-live, a build-time answer asked
-            // again at data_ready, 2026-10-04).
+            // in full evaluation); `rekeyed` says whether one changed. A re-ask
+            // answering equal rows must preserve the same data generation in
+            // incremental and full evaluation.
             // A key put in, taken out or moved: the rows that move are the
             // data's (`data_generation`).
             if fresh || shared || rekeyed {
@@ -958,6 +957,7 @@ impl Collection {
         let slots: RowSlots = Rc::new(RefCell::new(BTreeMap::new()));
         let frame = Frame {
             item: Some(self.items[position].clone()),
+            key: u.env.demand.map(|_| Box::new(self.keys[position].clone())),
             index: Some(position),
             bound: None,
             region: Some(self.region.0),

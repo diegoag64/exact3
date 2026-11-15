@@ -1,0 +1,11 @@
+component App
+  state shown = true
+  state divisor = 1
+  derive value = 1 / divisor
+  action remove
+    shown = false
+  view
+    column
+      if shown
+        text `${value}` testId="value"
+      button "Remove" press=remove testId="remove"

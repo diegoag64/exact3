@@ -6,6 +6,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
+exact-engine-host = { path = "../host" }
+exact-forma = { path = "../../forma" }
+contract-lower = { path = "../../contract/lower" }
 exact-engine-api = { path = "../api" }
 exact-model = { path = "../../model" }
 exact-scene = { path = "../../scene" }

@@ -125,6 +125,8 @@ pub enum ReadKind {
     State,
     Derive,
     Resource,
+    /// A mutation status loaded by the turn.
+    Mutation,
     Param,
 }
 /// A value read during a turn. A turn lists its reads in first-read order, each once.

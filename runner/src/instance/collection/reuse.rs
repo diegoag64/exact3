@@ -303,6 +303,7 @@ impl Collection {
         let row = &mut mounted.row;
         row.frame = Frame {
             item: Some(self.items[position].clone()),
+            key: u.env.demand.map(|_| Box::new(self.keys[position].clone())),
             index: Some(position),
             bound: None,
             region: Some(self.region.0),

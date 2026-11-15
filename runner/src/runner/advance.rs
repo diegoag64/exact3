@@ -561,13 +561,7 @@ impl<D: DataSource> Runner<D> {
             // answer landed first. A queue's `next` goes after the `then`s and
             // before the timers (LLP 1092 D3). `exactTransport`'s answer is a
             // `then` after every mutation's (LLP 1125 D3).
-            let then = self
-                .then_due
-                .iter()
-                .enumerate()
-                .filter(|(_, at)| **at <= now_ms)
-                .min_by(|(ia, a), (ib, b)| a.partial_cmp(b).unwrap().then(ia.cmp(ib)))
-                .map(|(m, at)| (m, *at));
+            let then = next_continuation(self.then_due.iter().copied().enumerate(), now_ms);
             let answer = Some(self.transport.answer_due.min(self.midi.answer_due))
                 .filter(|at| *at <= now_ms && then.is_none_or(|(_, then)| *at < then));
             let then_at = answer.or(then.map(|(_, at)| at));
@@ -1062,6 +1056,15 @@ pub(super) fn beat_after(beat: f64, interval: f64, t: f64) -> f64 {
         k += 1.0;
     }
     beat + k * interval
+}
+
+/// Select one due continuation; later ones remain armed until it accepts.
+pub fn next_continuation(
+    due: impl Iterator<Item = (usize, f64)>,
+    now: f64,
+) -> Option<(usize, f64)> {
+    due.filter(|(_, at)| *at <= now)
+        .min_by(|(ia, a), (ib, b)| a.partial_cmp(b).unwrap().then(ia.cmp(ib)))
 }
 
 #[cfg(test)]

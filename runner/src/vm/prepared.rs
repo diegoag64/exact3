@@ -56,7 +56,7 @@ impl Prepared {
         frames: &[Frame],
         scratch: &mut Scratch,
     ) -> Result<Value, Trap> {
-        if !matches!(self, Self::General) {
+        if env.demand.is_none() && !matches!(self, Self::General) {
             // Recognition checked the prefix and complete body at the immutable site.
             let value = field(code, frames, 0)?;
             if matches!(

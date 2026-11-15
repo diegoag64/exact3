@@ -46,7 +46,21 @@ impl Prepared {
     }
 
     pub fn compile(app: Fixture) -> Result<Self, String> {
-        let source = match app {
+        let source = Self::source(app);
+        let plan = contract::compile(source).map_err(|e| format!("{app:?}: {e}"))?;
+        Ok(Self {
+            app,
+            plan: Arc::new(plan),
+            host: HostPolicy::Discard,
+        })
+    }
+
+    pub fn with_plan(mut self, plan: Plan) -> Self {
+        self.plan = Arc::new(plan);
+        self
+    }
+    pub fn source(app: Fixture) -> &'static str {
+        match app {
             Fixture::Counter => include_str!("../apps/counter.contract"),
             Fixture::RetiredReply => include_str!("../apps/retired-reply.contract"),
             Fixture::MutationRefetch => include_str!("../apps/mutation-refetch.contract"),
@@ -57,13 +71,15 @@ impl Prepared {
             Fixture::RefusedCommit => include_str!("../apps/refused-commit.contract"),
             Fixture::Unrecoverable => include_str!("../apps/unrecoverable.contract"),
             Fixture::DurableOrdered => include_str!("../apps/durable-ordered.contract"),
-        };
-        let plan = contract::compile(source).map_err(|e| format!("{app:?}: {e}"))?;
-        Ok(Self {
-            app,
-            plan: Arc::new(plan),
-            host: HostPolicy::Discard,
-        })
+        }
+    }
+
+    pub fn subject_id(&self) -> u16 {
+        self.app as u16
+    }
+
+    pub fn plan(&self) -> &Plan {
+        &self.plan
     }
 
     fn carrier(&self) -> Carrier {
@@ -73,6 +89,7 @@ impl Prepared {
             completion: None,
             refuse: false,
             parsed: 0,
+            notification_at: 0,
         }
     }
 
@@ -102,12 +119,13 @@ impl Prepared {
 }
 
 /// An inert transport. No request leaves this process.
-pub(crate) struct Carrier {
+pub struct Carrier {
     stream: bool,
     independent: bool,
     completion: Option<Completion>,
     pub refuse: bool,
     pub parsed: usize,
+    pub(crate) notification_at: usize,
 }
 
 impl DataSource for Carrier {
@@ -232,28 +250,5 @@ pub(crate) fn deliver(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_injected_flag_without_a_trap_cannot_report_refusal() {
-        let mut prepared = Prepared::compile(Fixture::Overlap).unwrap();
-        let source = include_str!("../apps/overlap.contract").replace("reply.reject ? 0 : 1", "1");
-        prepared.plan = Arc::new(contract::compile(&source).unwrap());
-        let mut runner = prepared.boot(vec![]);
-        runner.act("a0", vec![Value::Bool(false)]).unwrap();
-        let requests = runner.take_requests();
-        let (applied, refused) = deliver(
-            &mut runner,
-            requests[1].ticket,
-            Completion {
-                sequence: 0,
-                answer: WireAnswer::Value(1),
-            },
-            true,
-        );
-        assert!(applied);
-        assert!(!refused);
-        assert_eq!(state(&runner)[&0], 1);
-    }
-}
+#[path = "../tests/regression/runtime.rs"]
+mod regression;

@@ -68,6 +68,7 @@ mod tests {
 
     fn env<'a>(plan: &'a Plan, strings: &'a Strings) -> Env<'a> {
         Env {
+            demand: None,
             plan,
             strings,
             router: None,
@@ -156,6 +157,7 @@ mod tests {
             cursor: Reader::new(plan.code(code)),
             constants: Some((&pool, code.offset as usize)),
             out: vm::Outcome::default(),
+            reads: std::cell::RefCell::default(),
             extents: vm::Extents::default(),
             decoded: vm::Decoded::default(),
             steps: 0,

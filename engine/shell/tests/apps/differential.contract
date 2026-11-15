@@ -1,0 +1,40 @@
+shape Answer
+  value: number
+  note: option<string>
+source answer() as shape Answer
+  url "https://example.test/answer"
+source pointed() as shape Answer
+  url "https://example.test/pointed"
+  pointer "/data"
+source graph() as shape Answer
+  url "https://example.test/graph"
+  graphql "query { value note }"
+  pointer "/data"
+source save() as shape Answer
+  url "https://example.test/save"
+  method "POST"
+component App
+  state enabled = true
+  state writes = 0
+  state divisor = 1
+  resource answer = answer() when enabled as shape Answer else empty()
+  resource pointed = pointed() as shape Answer else empty()
+  resource graph = graph() as shape Answer else empty()
+  mutation saved as shape Answer then landed
+  mutation trapped as shape Answer then broke
+  derive valid = 1 / divisor
+  action save
+    send saved = save()
+  action trap
+    send trapped = save()
+  action landed
+    writes = writes + 1
+  action broke
+    divisor = 0
+  action close
+    enabled = false
+  action reopen
+    enabled = true
+  view
+    column
+      text `${writes}/${valid}/${answer.value}/${pointed.value}/${graph.value}`

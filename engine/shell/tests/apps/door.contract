@@ -1,0 +1,29 @@
+shape Answer
+  value: number
+source answer(id: number) as shape Answer
+  url "https://example.test/answer/{id}"
+source save() as shape Answer
+  url "https://example.test/save"
+  method "POST"
+component App
+  state identity = 1
+  resource answer = answer(identity) as shape Answer else empty()
+  mutation saved as shape Answer
+  derive isCurrent = current(answer)
+  derive isPending = pending(answer)
+  derive isFailed = failed(answer)
+  derive why = match failure(answer) { case some(f) => `${f.code}|${f.message}|${f.reason}`, case none => "" }
+  derive saving = pending(saved)
+  derive saveFailed = failed(saved)
+  derive saveWhy = match failure(saved) { case some(f) => `${f.code}|${f.message}|${f.reason}`, case none => "" }
+  action change
+    identity = identity + 1
+  action refresh
+    refresh answer
+  action save
+    send saved = save()
+  view
+    column
+      text `${answer.value}`
+      text `${isCurrent} ${isPending} ${isFailed} ${why}`
+      text `${saving} ${saveFailed} ${saveWhy}`

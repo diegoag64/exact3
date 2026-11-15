@@ -111,6 +111,19 @@ paths = ["web", "apps", "contract/corpus"]
 reason = "The admission census compiles every Contract input in apps, contract/corpus and the web fixtures; byte and browser checks read the shared workloads."
 
 [[unit]]
+check = "cargo run -p contract-difftest -- shell check"
+gate = false
+paths = ["engine/shell", "semantics/difftest", "semantics/corpus", "runner"]
+reason = "Complete corpus plus random seed 7/count 500 with Lean takes 34.11 s with warm build artifacts; this full census is declared hourly, leaving the bounded semantic tests in the gate."
+
+[[unit]]
+check = "cargo test -p exact-engine-shell"
+gate = true
+package = "exact-engine-shell"
+paths = ["engine/shell", "engine/host", "engine/slice", "engine/interim", "engine/api", "apps/notes", "apps/web-fixture", "apps/hello", "explore-runner", "runner", "semantics/corpus/shell"]
+reason = "The bounded door and schedule comparisons include the copied runner and generated async programs."
+
+[[unit]]
 check = "cargo test -p exact-engine-worker"
 gate = true
 package = "exact-engine-worker"
@@ -143,6 +156,19 @@ gate = true
 package = "exact-painted"
 paths = ["painted", "scene", "engine", "apps/hello", "apps/notes", "apps/forma-starter", "contract/corpus/z-index.contract", "contract/corpus/sticky.contract", "contract/corpus/scroll.contract", "llp/1172.023.000-the-scene.spec.md"]
 reason = "The reader compares the scene with the kernel and extends the scene's slice-driven fresh-walk property."
+
+[[unit]]
+check = "cargo test -p exact-engine-host"
+gate = true
+package = "exact-engine-host"
+paths = ["engine/host", "engine/api", "scene", "kernel"]
+reason = "Both engines share the platform measurement and presentation seam."
+
+[[unit]]
+check = "cargo test -p exact-engine-shell --test linking -- --ignored --nocapture"
+gate = false
+paths = ["engine/shell", "engine/interim", "engine/host", "engine/api", "runner", "kernel", "scene", "apps/hello"]
+reason = "The optimized host comparison remains red hourly: router trait-drop and collection symbols are retained; it also measures stripped sizes."
 
 [[unit]]
 check = "cargo test -p contract --lib portable_"

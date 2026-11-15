@@ -1,5 +1,7 @@
 //! Drives `slice.toml` through an engine and reports every step, including awaited failures.
 #![forbid(unsafe_code)]
+mod compare;
+pub use compare::{run_both, Comparison};
 use exact_engine_api::*;
 use exact_scene::Snapshot;
 use serde::Deserialize;
@@ -7,6 +9,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 type Checked<T> = Result<T, String>;
 type Tokens = Vec<(String, String)>;
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Construction {
+    Source,
+    Delivered,
+}
+
 #[derive(Deserialize)]
 struct Slice {
     step: Vec<Step>,
@@ -15,6 +24,8 @@ struct Slice {
 #[serde(default, deny_unknown_fields)]
 struct Step {
     name: String,
+    construction: Option<Construction>,
+    awaits_engine: String,
     holds: bool,
     awaits: String,
     fails: String,
@@ -107,26 +118,56 @@ impl Report {
     }
 }
 pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Checked<Report> {
-    drive(engine, app, false)
+    run_for(engine, app, Construction::Source, "interim")
 }
-/// A presenter takes and acknowledges available revisions after each step, except a
-/// step that explicitly takes or withholds one. A publication observation includes
-/// revisions presented since its previous observation. `run` keeps deferred takes.
+/// Run only steps admitted for this construction, with implementation-scoped awaits.
+pub fn run_for<E: Engine>(
+    engine: &mut E,
+    app: &Path,
+    construction: Construction,
+    implementation: &str,
+) -> Checked<Report> {
+    run_steps(
+        engine,
+        app,
+        false,
+        (construction, implementation),
+        |_, _| {},
+    )
+}
+/// Present available revisions between steps, retaining explicit withholds and takes.
 pub fn run_presented<E: Engine>(engine: &mut E, app: &Path) -> Checked<Report> {
-    drive(engine, app, true)
+    run_steps(
+        engine,
+        app,
+        true,
+        (Construction::Source, "interim"),
+        |_, _| {},
+    )
 }
-fn drive<E: Engine>(engine: &mut E, app: &Path, present: bool) -> Checked<Report> {
+fn run_steps<E: Engine>(
+    engine: &mut E,
+    app: &Path,
+    present: bool,
+    context: (Construction, &str),
+    mut after: impl FnMut(&mut E, &Snapshot),
+) -> Checked<Report> {
     let read = |name: &str| std::fs::read(app.join(name)).map_err(|e| format!("{name}: {e}"));
     let text = String::from_utf8(read("slice.toml")?).map_err(|e| e.to_string())?;
     let slice: Slice = toml::from_str(&text).map_err(|e| format!("slice.toml: {e}"))?;
+    let steps: Vec<_> = slice
+        .step
+        .iter()
+        .filter(|s| s.construction.is_none_or(|c| c == context.0))
+        .collect();
     let mut kept = BTreeMap::new();
-    for name in slice.step.iter().filter_map(|s| s.restored.as_ref()) {
+    for name in steps.iter().filter_map(|s| s.restored.as_ref()) {
         kept.insert(name.clone(), read(name)?);
     }
     let mut labels: BTreeMap<String, E::Capability> = BTreeMap::new();
     let mut outcomes = vec![];
     let (mut snapshot, mut presented) = (Snapshot::default(), None);
-    for step in &slice.step {
+    for step in steps {
         let mut failed = vec![];
         let mut fail = |o: &str, seen: String| failed.push((o.to_string(), seen));
         let (from, before) = (engine.turns(0).len() as u64, engine.url());
@@ -345,10 +386,12 @@ fn drive<E: Engine>(engine: &mut E, app: &Path, present: bool) -> Checked<Report
             if seen != want.iter().map(|w| (&w.slot, &w.value)).collect::<Vec<_>>() {
                 fail("writes", format!("{seen:?}"));
             }
-            let range = |w: &&Write| Some(at(engine, app, w.source?)?.1);
-            let seen: Vec<_> = writes.iter().map(range).collect();
-            if seen != want.iter().map(|w| w.source.clone()).collect::<Vec<_>>() {
-                fail("source", format!("{seen:?}"));
+            if context.0 == Construction::Source {
+                let range = |w: &&Write| Some(at(engine, app, w.source?)?.1);
+                let seen: Vec<_> = writes.iter().map(range).collect();
+                if seen != want.iter().map(|w| w.source.clone()).collect::<Vec<_>>() {
+                    fail("source", format!("{seen:?}"));
+                }
             }
         }
         let seen: Vec<_> = turns
@@ -382,15 +425,17 @@ fn drive<E: Engine>(engine: &mut E, app: &Path, present: bool) -> Checked<Report
             }
         }
         if present && step.revision.is_none() {
-            match take(engine, &mut snapshot, true) {
+            match take(engine, &mut snapshot, !step.withhold) {
                 Ok(seen) => presented = seen.or(presented),
                 Err(e) => fail("revision", e),
             }
         }
+        after(engine, &snapshot);
         outcomes.push(Outcome {
             name: step.name.clone(),
             awaits: step.awaits.clone(),
-            holds: step.holds,
+            holds: step.holds
+                || (!step.awaits_engine.is_empty() && step.awaits_engine != context.1),
             fails: step.fails.clone(),
             failed,
         });

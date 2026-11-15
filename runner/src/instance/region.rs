@@ -163,6 +163,10 @@ impl RegionInst {
                         let mut frame = Frame {
                             item: Some(item.clone()),
                             index: Some(position),
+                            key: u
+                                .env
+                                .demand
+                                .map(|_| Box::new(Value::Number(position as f64))),
                             bound: None,
                             ..Default::default()
                         };
@@ -199,7 +203,7 @@ impl RegionInst {
                 let mut inner = with_frame(frames, Frame::default());
                 for (index, item) in items.iter().enumerate() {
                     u.work.rows_keyed += 1;
-                    let frame = Frame {
+                    let mut frame = Frame {
                         item: Some(item.clone()),
                         index: Some(index),
                         bound: None,
@@ -207,6 +211,8 @@ impl RegionInst {
                     };
                     *inner.last_mut().unwrap() = frame.clone();
                     let key = u.eval_named(row.key, &inner, || "each key".into())?;
+                    // The demand record names this mounted row by its key; ordinary frames keep none.
+                    frame.key = u.env.demand.map(|_| Box::new(key.clone()));
                     // Equal scalar keys have the same canonical spelling,
                     // including +0/-0. An old key is already validated. Delay
                     // spelling and sorting until the key sequence changes.

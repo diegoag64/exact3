@@ -2,7 +2,9 @@
 
 use super::{canvas2d, router, RunnerError};
 use crate::DataError;
-use exact_plan::{Plan, Value};
+use exact_kernel::NodeType::{Canvas, List};
+use exact_plan::{Opcode, Plan, Stdlib, Value};
+use Stdlib::*;
 
 /// What a host links of the answers the runner gives itself (LLP 1047 D3):
 /// each capability's, or `None` when the artifact doesn't link it, so its
@@ -80,4 +82,78 @@ impl RunnerLinks {
         keyframes: None,
         text_axes: None,
     };
+}
+
+// Selection and refusal share this roster; admission never takes optional function addresses.
+macro_rules! roster {
+    ($($field:ident),* $(,)?) => {
+        struct Required { $($field: bool),* }
+        impl Required {
+            fn links(self) -> RunnerLinks {
+                RunnerLinks { $($field: if self.$field { RunnerLinks::ALL.$field } else { None }),* }
+            }
+            fn check(self, links: RunnerLinks) -> Result<(), String> {
+                let mut missing = vec![];
+                $(if self.$field && links.$field.is_none() { missing.push(stringify!($field)); })*
+                if missing.is_empty() { return Ok(()); }
+                Err(format!("missing links: {}; supply these capability links", missing.join(", ")))
+            }
+        }
+    };
+}
+roster!(
+    router,
+    lists,
+    canvas,
+    format,
+    geometry,
+    keyframes,
+    surface_answer,
+    grants,
+    text_axes
+);
+impl RunnerLinks {
+    /// Select optional links from the same roster that names missing capabilities.
+    pub fn required(plan: &Plan) -> Self {
+        requirements(plan).links()
+    }
+    /// Refuse every required capability the host did not link.
+    pub fn check(self, plan: &Plan) -> Result<(), String> {
+        requirements(plan).check(self)
+    }
+}
+fn requirements(p: &Plan) -> Required {
+    let node = |kind| p.nodes.iter().any(|n| n.node_type == kind as u8);
+    let (mut format, mut geometry) = (p.format.is_some(), false);
+    p.each_code(&mut |c| {
+        for i in crate::vm::instructions(p.code(c)).flatten() {
+            if i.op != Opcode::Call {
+                continue;
+            }
+            match Stdlib::from_wire(i.args[0] as u8) {
+                Some(
+                    FormatTime | FormatDate | FormatNumber | ToFixed | FormatDecimal | FormatDay,
+                ) => format = true,
+                Some(
+                    Frame | Measure | RangeFrame | ElementFromPoint | ElementsFromPoint
+                    | QuerySelectorAll,
+                ) => geometry = true,
+                _ => {}
+            }
+        }
+    });
+    Required {
+        router: p.router.is_some(),
+        lists: node(List),
+        canvas: node(Canvas),
+        format,
+        geometry,
+        keyframes: !p.keyframes.is_empty(),
+        surface_answer: p
+            .resources
+            .iter()
+            .any(|r| p.str(r.source) == "exactSurface"),
+        grants: false,
+        text_axes: false,
+    }
 }

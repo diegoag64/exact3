@@ -7,11 +7,20 @@ pub(super) fn run(body: Asm) -> Result<Outcome, Trap> {
 }
 
 fn run_reusing(body: Asm, scratch: &mut Scratch) -> Result<Outcome, Trap> {
+    run_with_demand(body, scratch, None)
+}
+
+fn run_with_demand(
+    body: Asm,
+    scratch: &mut Scratch,
+    demand: Option<&dyn Demand>,
+) -> Result<Outcome, Trap> {
     let mut b = PlanBuilder::new(exact_kernel::SCHEMA_DIGEST, 1);
     let code = b.code(body);
     let plan = b.finish().unwrap();
     let strings = intern(&plan);
     let env = Env {
+        demand,
         plan: &plan,
         strings: &strings,
         router: None,
@@ -161,6 +170,7 @@ fn a_shared_string_counts_its_bytes_in_every_place() {
     let plan = b.finish().unwrap();
     let strings = intern(&plan);
     let env = Env {
+        demand: None,
         plan: &plan,
         strings: &strings,
         router: None,
@@ -385,6 +395,7 @@ fn join_takes_a_step_per_item() {
         let plan = b.finish().unwrap();
         let strings = intern(&plan);
         let env = Env {
+            demand: None,
             plan: &plan,
             strings: &strings,
             router: None,
@@ -446,4 +457,30 @@ fn join_prints_items_as_to_string_does() {
         ),
         Err(stdlib::JoinError::TooLong)
     );
+}
+
+#[test]
+fn demand_loads_merge_nested_reads_and_store_provenance() {
+    struct Pull(RefCell<Vec<Read>>);
+    impl Demand for Pull {
+        fn read(&self, read: Read, _: &Env<'_>) {
+            self.0.borrow_mut().push(read);
+        }
+        fn derive(&self, _: u32, _: &Env<'_>, _: usize) -> Result<Outcome, Trap> {
+            Ok(Outcome {
+                value: Value::Number(7.0),
+                reads: vec![(Opcode::LoadSlot, 3)],
+                store_dependent: true,
+                ..Outcome::default()
+            })
+        }
+    }
+    let demand = Pull(RefCell::default());
+    let mut body = Asm::new();
+    body.load_derive(exact_plan::DerivesId(0));
+    let out = run_with_demand(body, &mut Scratch::default(), Some(&demand)).unwrap();
+    assert_eq!(out.value, Value::Number(7.0));
+    assert_eq!(out.reads, [(Opcode::LoadDerive, 0), (Opcode::LoadSlot, 3)]);
+    assert_eq!(*demand.0.borrow(), [(Opcode::LoadDerive, 0)]);
+    assert!(out.store_dependent);
 }

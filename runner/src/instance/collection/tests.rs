@@ -148,6 +148,7 @@ fn env<'a>(plan: &'a Plan, slots: &'a [Value]) -> Env<'a> {
 }
 fn env_with<'a>(plan: &'a Plan, slots: &'a [Value], strings: &'a crate::vm::Strings) -> Env<'a> {
     Env {
+        demand: None,
         plan,
         strings,
         slots,

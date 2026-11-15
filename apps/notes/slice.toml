@@ -7,6 +7,10 @@
 # exactly the work released, in order; its label names it for later replies. `shows` maps a
 # test id to the texts under it, none when no node carries it. An open's verdict is Accepted
 # or Refused. `revision = false` takes any pending revision first, then expects none.
+# `construction = "source"` requires source construction with development answers;
+# `construction = "delivered"` requires delivered construction. Unmarked steps run in both.
+# Write `source` ranges are checked with source construction. `awaits_engine` scopes
+# an awaited failure to that implementation; other implementations must hold it.
 # `reads` lists reads the step's turns must include, each as `kind name`.
 # `resize` is [width, height, font]. A taken revision is acknowledged unless `withhold`
 # is true; `acknowledge` presents the last taken revision. `shown` wraps each event
@@ -183,12 +187,14 @@ cancelled = ["detail"]
 
 [[step]]
 name = "inspect a title: its declaration and its colour's token"
+construction = "source"
 holds = true
 inspect = "title-1"
 site = ["app.contract", 'text n.title color="note.ink" testId=`title-${n.id}`', [["text_color", "note.ink"]]]
 
 [[step]]
 name = "inspect a row: a declaration over two lines"
+construction = "source"
 holds = true
 inspect = "row-1"
 site = ["app.contract", """button press=open(n.id) appearance="none" testId=`row-${n.id}`
@@ -201,6 +207,7 @@ revision = true
 
 [[step]]
 name = "set the list's token"
+construction = "source"
 holds = true
 set_token = ["note.ink", "#b91c1c"]
 diff = ["-  note.ink = #1d4ed8  scheme=fixed", "+  note.ink = #b91c1c  scheme=fixed"]
@@ -209,6 +216,7 @@ shows = { list = ["Groceries", "Ideas, sorted"] }
 
 [[step]]
 name = "set it back: the file restored byte for byte"
+construction = "source"
 holds = true
 set_token = ["note.ink", "#1d4ed8"]
 diff = ["-  note.ink = #b91c1c  scheme=fixed", "+  note.ink = #1d4ed8  scheme=fixed"]
@@ -218,9 +226,10 @@ shows = { list = ["Groceries", "Ideas, sorted"] }
 
 [[step]]
 name = "a turn names what it read"
+awaits_engine = "interim"
 holds = false
 fails = "reads"
-awaits = "engine/interim/src/lib.rs:163: the copied runner keeps no account of what it read"
+awaits = "engine/interim/src/lib.rs: the copied runner keeps no account of what it read"
 open = "/notes/1"
 url = "/notes/1"
 work = [{ label = "detail", method = "GET", url = "https://notes.example/notes/1", forced = true }]

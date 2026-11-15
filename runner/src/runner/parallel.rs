@@ -25,11 +25,7 @@ impl<D: DataSource> Runner<D> {
         let Target::Sent(m, n) = target else {
             return true;
         };
-        if self.queues.concluded[m] > n {
-            return false;
-        }
-        self.queues.concluded[m] = n;
-        true
+        conclude_number(&mut self.queues.concluded[m], n)
     }
 
     /// Refuse a send of parallel mutation `m` that would be the 65th in
@@ -42,17 +38,49 @@ impl<D: DataSource> Runner<D> {
             + (self.unsent.iter())
                 .filter(|u| u.0.mutation() == Some(m))
                 .count();
-        if out + more < queue::QUEUE_BOUND {
-            return Ok(());
-        }
-        Err(RunnerError::QueueFull {
-            mutation: self.plan.str(self.plan.mutations[m].name).to_string(),
-        })
+        check_parallel_bound(self.plan.str(self.plan.mutations[m].name), out, more)
     }
 
     /// Whether `m` sends newest-wins: a send, an answer at once or an
     /// assignment lets go of its request in flight.
     pub(super) fn newest_wins(&self, m: usize) -> bool {
-        self.plan.mutations[m].mode == MutationMode::Newest
+        newest_wins(self.plan.mutations[m].mode)
     }
+}
+
+/// A newest-wins mutation lets an assignment or a later send retire its work.
+pub fn newest_wins(mode: MutationMode) -> bool {
+    mode == MutationMode::Newest
+}
+
+/// An older completion cannot replace a newer concluded send.
+pub fn conclude_number(latest: &mut u64, number: u64) -> bool {
+    if *latest > number {
+        return false;
+    }
+    *latest = number;
+    true
+}
+
+/// Pending requests and the current action's staged sends share one limit.
+pub fn check_parallel_bound(
+    mutation: &str,
+    outstanding: usize,
+    staged: usize,
+) -> Result<(), RunnerError> {
+    if outstanding.saturating_add(staged) < queue::QUEUE_BOUND {
+        Ok(())
+    } else {
+        Err(RunnerError::QueueFull {
+            mutation: mutation.into(),
+        })
+    }
+}
+
+/// An assignment always clears failure; only newest-wins retires requests.
+pub fn assign_mutation<F>(mode: MutationMode, assigned: bool, failure: &mut Option<F>) -> bool {
+    if assigned {
+        *failure = None;
+    }
+    assigned && newest_wins(mode)
 }

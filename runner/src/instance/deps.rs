@@ -819,3 +819,7 @@ mod tests {
         .reads_position());
     }
 }
+
+#[cfg(test)]
+#[path = "seen_tests.rs"]
+mod seen_tests;

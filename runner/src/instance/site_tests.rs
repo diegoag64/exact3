@@ -9,6 +9,7 @@ fn reused_frames_preserve_nested_scopes_and_release_rows_on_error() {
     let sites = SiteIndex::new(&plan);
     let mut ids = Ids::default();
     let env = Env {
+        demand: None,
         plan: &plan,
         strings: &crate::vm::Strings::of([]),
         router: None,

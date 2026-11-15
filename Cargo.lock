@@ -226,12 +226,16 @@ dependencies = [
  "contract-lower",
  "contract-syntax",
  "contract-types",
+ "exact-engine-api",
+ "exact-engine-shell",
+ "exact-js-value",
  "exact-kernel",
  "exact-motion",
  "exact-plan",
  "exact-runner",
  "serde_json",
  "sha2 0.10.9",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -598,17 +602,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-engine-host"
+version = "0.1.0"
+dependencies = [
+ "exact-engine-api",
+ "exact-kernel",
+ "exact-scene",
+]
+
+[[package]]
 name = "exact-engine-interim"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "contract-lower",
  "contract-syntax",
  "exact-engine-api",
+ "exact-engine-host",
  "exact-engine-slice",
+ "exact-forma",
  "exact-kernel",
  "exact-location",
  "exact-model",
  "exact-plan",
+ "exact-runner",
+ "exact-scene",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-engine-shell"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-engine-api",
+ "exact-engine-host",
+ "exact-engine-interim",
+ "exact-engine-slice",
+ "exact-explore",
+ "exact-explore-runner",
+ "exact-js-value",
+ "exact-kernel",
+ "exact-location",
+ "exact-model",
+ "exact-plan",
+ "exact-route",
  "exact-runner",
  "exact-scene",
  "serde_json",

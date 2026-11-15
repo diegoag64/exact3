@@ -9,14 +9,21 @@ pub fn replay_checked(
     prepared: &Prepared,
     schedule: &Schedule,
 ) -> Result<Option<Failure>, CannotTake> {
-    replay_with_subject(prepared, schedule).map(|(failure, _)| failure)
+    replay_checked_on::<exact_runner::Runner<crate::Carrier>>(prepared, schedule)
 }
 
-fn replay_with_subject(
+pub fn replay_checked_on<S: crate::Subject>(
     prepared: &Prepared,
     schedule: &Schedule,
-) -> Result<(Option<Failure>, crate::RunnerSubject), CannotTake> {
-    let mut subject = prepared.subject(PressMode::Posted);
+) -> Result<Option<Failure>, CannotTake> {
+    replay_with_subject::<S>(prepared, schedule).map(|(failure, _)| failure)
+}
+
+fn replay_with_subject<S: crate::Subject>(
+    prepared: &Prepared,
+    schedule: &Schedule,
+) -> Result<(Option<Failure>, crate::RunnerSubject<S>), CannotTake> {
+    let mut subject = prepared.subject_with::<S>(PressMode::Posted);
     for (index, command) in schedule.commands.iter().enumerate() {
         let before = subject.observe();
         subject.try_step(command.clone())?;
@@ -43,7 +50,7 @@ fn replay_with_subject(
         }
     }
     Ok((
-        exact_explore::replay(&|mode| prepared.subject(mode), schedule),
+        exact_explore::replay(&|mode| prepared.subject_with::<S>(mode), schedule),
         subject,
     ))
 }
@@ -170,7 +177,7 @@ fn enumerate(
                 commands: next.clone(),
             };
             transitions += 1;
-            match replay_with_subject(prepared, &schedule) {
+            match replay_with_subject::<exact_runner::Runner<crate::Carrier>>(prepared, &schedule) {
                 Err(reason) => {
                     unavailable.insert(reason);
                 }
@@ -233,7 +240,8 @@ fn seeded(
             commands: commands.clone(),
         };
         let (failure, reached) =
-            replay_with_subject(prepared, &schedule).expect("supported schedule");
+            replay_with_subject::<exact_runner::Runner<crate::Carrier>>(prepared, &schedule)
+                .expect("supported schedule");
         if let Some(failure) = failure {
             return Exploration {
                 states: seen.len(),

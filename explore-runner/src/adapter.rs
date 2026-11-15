@@ -1,18 +1,19 @@
-use crate::runtime::{self, Carrier, Prepared};
+use crate::runtime::{Carrier, Prepared};
+use crate::subject::Subject;
 use exact_model::fixtures::Fixture;
 use exact_model::*;
-use exact_plan::Value;
 use exact_runner::Runner;
 use std::collections::{BTreeMap, VecDeque};
 
 /// The reference model is a carrier ledger and proposal witness only.
 /// Runner observations and transport release counts are checked independently.
-pub struct RunnerSubject {
+pub struct RunnerSubject<S: Subject = Runner<Carrier>> {
     prepared: Prepared,
     ledger: Model<Fixture>,
-    runner: Option<Runner<Carrier>>,
+    runner: Option<S>,
     bindings: BTreeMap<Ticket, RawWork>,
     waiting: VecDeque<RawWork>,
+    pub(crate) actual_releases: Vec<crate::differential::RequestDescription>,
     trace: Vec<Record>,
     observation: Observation,
     stored: Vec<(String, Vec<u8>)>,
@@ -23,26 +24,17 @@ pub struct RunnerSubject {
 }
 
 #[derive(Clone, Debug)]
-enum RawWork {
+pub enum RawWork {
     Request(u64),
     Timer { due: f64, serial: u64 },
 }
 
 impl RawWork {
-    fn held(&self, runner: &Runner<Carrier>) -> bool {
+    pub(crate) fn held<S: Subject>(&self, runner: &S) -> bool {
         match self {
             Self::Request(ticket) => runner.holds(*ticket),
-            Self::Timer { due, serial } => {
-                runner.timer_due_ms() == Some(*due) && timer_serial(runner) == *serial
-            }
+            Self::Timer { due, serial } => runner.timer() == Some((*due, *serial)),
         }
-    }
-}
-
-fn timer_serial(r: &Runner<Carrier>) -> u64 {
-    match r.slot("serial") {
-        Some(Value::Number(serial)) => *serial as u64,
-        _ => panic!("the timer fixture declares its instance serial"),
     }
 }
 
@@ -80,14 +72,19 @@ fn owner_live(observation: &Observation, mut owner: OwnerId) -> bool {
 
 impl Prepared {
     pub fn subject(&self, mode: PressMode) -> RunnerSubject {
+        self.subject_with::<Runner<Carrier>>(mode)
+    }
+
+    pub fn subject_with<S: Subject>(&self, mode: PressMode) -> RunnerSubject<S> {
         let ledger = Model::new(self.app, 100, mode);
         let observation = ledger.observe();
         RunnerSubject {
             prepared: self.clone(),
             ledger,
-            runner: Some(self.boot(vec![])),
+            runner: Some(S::boot(self, vec![])),
             bindings: BTreeMap::new(),
             waiting: VecDeque::new(),
+            actual_releases: vec![],
             trace: vec![],
             observation,
             stored: vec![],
@@ -99,13 +96,39 @@ impl Prepared {
     }
 }
 
-impl RunnerSubject {
+impl<S: Subject> RunnerSubject<S> {
     /// Release mismatches are evidence, never silently replaced with witness work.
+    pub(crate) fn take_cancelled(&mut self) -> Vec<u64> {
+        self.runner
+            .as_mut()
+            .map_or_else(Vec::new, |r| r.take_cancelled())
+    }
+    pub(crate) fn bound_name(&self, ticket: Ticket) -> Option<String> {
+        let RawWork::Request(real) = self.bindings.get(&ticket)? else {
+            return None;
+        };
+        self.runner
+            .as_ref()?
+            .pending()
+            .into_iter()
+            .find(|(_, t)| t == real)
+            .map(|(n, _)| n)
+    }
+    pub fn actual_subject(&self) -> Option<&S> {
+        self.runner.as_ref()
+    }
+
     pub fn mismatches(&self) -> &[String] {
         &self.mismatches
     }
 
     pub fn can_step(&self, command: &Command) -> Result<(), crate::CannotTake> {
+        if let Some(r) = &self.runner {
+            r.can_step(command).map_err(|lacks| crate::CannotTake {
+                transition: command.to_text(),
+                lacks,
+            })?;
+        }
         self.check_actions(command)?;
         let lacks = match command {
             Command::Suspend | Command::Resume => {
@@ -117,10 +140,7 @@ impl RunnerSubject {
             } => Some("the runner has no owner-pause input"),
             Command::Reload
                 if self.prepared.app == Fixture::Timer
-                    && self
-                        .runner
-                        .as_ref()
-                        .is_some_and(|r| r.timer_due_ms().is_some()) =>
+                    && self.runner.as_ref().is_some_and(|r| r.timer().is_some()) =>
             {
                 Some(
                     "boot re-arms the root task from carried state; no UI-generation timer cancellation input exists",
@@ -196,7 +216,8 @@ impl RunnerSubject {
         };
         let mut occupied: std::collections::BTreeSet<_> = if self.prepared.app == Fixture::Timer {
             runner
-                .timer_due_ms()
+                .timer()
+                .map(|(due, _)| due)
                 .map(|_| "timer".to_owned())
                 .into_iter()
                 .collect()
@@ -249,34 +270,23 @@ impl RunnerSubject {
     }
 
     fn settle_action(&mut self, action: u16, refuse: bool) -> bool {
-        let r = self.runner.as_mut().expect("a live session has a runner");
-        if action == 0 && !refuse {
-            let Some(key) = r.kernel().find_first_by_test_id("ask") else {
-                return false;
-            };
-            let view = r
-                .kernel()
-                .node_by_key(key)
-                .expect("attached fixture node")
-                .id;
-            r.dispatch(view, exact_runner::Event::Press).is_ok()
-        } else {
-            r.act(&format!("a{action}"), vec![Value::Bool(refuse)])
-                .is_ok()
-        }
+        self.runner
+            .as_mut()
+            .expect("a live session has a subject")
+            .action(action, refuse)
     }
 
     fn releases(&mut self, response: &mut Response, before: &Observation) {
         let Some(r) = self.runner.as_mut() else {
             return;
         };
-        self.waiting.extend(
-            r.take_requests()
-                .into_iter()
-                .map(|r| RawWork::Request(r.ticket)),
-        );
+        let requests = r.take_requests();
+        self.actual_releases
+            .extend(requests.iter().map(|(_, d)| d.clone()));
+        self.waiting
+            .extend(requests.into_iter().map(|(t, _)| RawWork::Request(t)));
         if self.prepared.app == Fixture::Timer {
-            let timer = r.timer_due_ms().map(|due| (due, timer_serial(r)));
+            let timer = r.timer();
             let identity = timer.map(|(due, serial)| (due.to_bits(), serial));
             if identity != self.timer_seen
                 && let Some((due, serial)) = timer
@@ -337,7 +347,7 @@ impl RunnerSubject {
         let actual = self
             .runner
             .as_ref()
-            .map(runtime::state)
+            .map(Subject::state)
             .unwrap_or_else(|| old.clone());
         response.observation.state = actual.clone();
         response.observation.revision = self.observation.revision + u64::from(actual != *old);
@@ -345,10 +355,11 @@ impl RunnerSubject {
     }
 }
 
-impl DoorSubject for RunnerSubject {
+impl<S: Subject> DoorSubject for RunnerSubject<S> {
     fn step(&mut self, command: Command) -> Response {
         self.can_step(&command)
             .unwrap_or_else(|reason| panic!("{reason}"));
+        self.actual_releases.clear();
         let before = self.observation.clone();
         let mut response = self.ledger.step(command.clone());
         // Posting and its FIFO are the host's job. The witness supplies owned
@@ -394,41 +405,7 @@ impl DoorSubject for RunnerSubject {
         match &command {
             Command::Deliver { ticket, completion } => {
                 if let (Some(raw), Some(r)) = (self.bindings.get(ticket), self.runner.as_mut()) {
-                    let (applied, refused) = match *raw {
-                        RawWork::Request(raw_ticket) => {
-                            runtime::deliver(r, raw_ticket, *completion, before.refuse_next)
-                        }
-                        RawWork::Timer { due, .. } => {
-                            let live = raw.held(r);
-                            let mut refused = false;
-                            if live {
-                                let (value, failed) = match completion.answer {
-                                    Answer::Value(v) => (v, false),
-                                    Answer::Failed(_) => (0, true),
-                                };
-                                r.act(
-                                    "configure",
-                                    vec![
-                                        Value::Number(value as f64),
-                                        Value::Bool(failed),
-                                        Value::Bool(before.refuse_next),
-                                    ],
-                                )
-                                .expect("configure timer");
-                                refused = r.advance(due).is_err();
-                                if refused {
-                                    assert!(
-                                        before.refuse_next,
-                                        "only the injected timer commit may refuse"
-                                    );
-                                }
-                                if refused {
-                                    response.verdict = Verdict::CommitRefused;
-                                }
-                            }
-                            (live, refused)
-                        }
-                    };
+                    let (applied, refused) = r.deliver_work(raw, *completion, before.refuse_next);
                     if applied {
                         response.verdict = if refused {
                             Verdict::CommitRefused
@@ -471,7 +448,7 @@ impl DoorSubject for RunnerSubject {
                         RawWork::Timer { .. } if raw.held(r) => {
                             r.act("disarm", vec![]).expect("disarm native task");
                             assert!(
-                                r.timer_due_ms().is_none(),
+                                r.timer().map(|(due, _)| due).is_none(),
                                 "cancellation disarms the native task"
                             );
                         }
@@ -499,18 +476,17 @@ impl DoorSubject for RunnerSubject {
             }
             Command::Reload if response.verdict == Verdict::Accepted => {
                 let r = self.runner.take().expect("live runner");
-                let carried = r.carry();
                 self.replaced();
-                self.runner = Some(self.prepared.reload(&carried));
+                self.runner = Some(r.reload(&self.prepared));
             }
             Command::End if response.verdict == Verdict::Accepted => {
                 self.replaced();
                 self.mounted_owner = None;
-                self.stored = self.runner.take().expect("live runner").store().snapshot();
+                self.stored = self.runner.take().expect("live runner").stored();
             }
             Command::Restore if response.verdict == Verdict::Accepted => {
                 self.replaced();
-                self.runner = Some(self.prepared.boot(self.stored.clone()));
+                self.runner = Some(S::boot(&self.prepared, self.stored.clone()));
             }
             Command::RestoreFrom(_) => {
                 self.mismatches
@@ -549,7 +525,7 @@ impl DoorSubject for RunnerSubject {
             return format!(
                 "{:?}|{:?}",
                 self.ledger.state_key(),
-                self.runner.as_ref().map(|r| r.carry())
+                self.runner.as_ref().map(Subject::key)
             )
             .into_bytes();
         }
@@ -566,91 +542,5 @@ impl DoorSubject for RunnerSubject {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unpaired_runner_work_fails_the_checked_response() {
-        for refuse in [false, true] {
-            let prepared = Prepared::compile(Fixture::RetiredReply).unwrap();
-            let mut subject = prepared.subject(PressMode::Posted);
-            for command in Fixture::RetiredReply.setup() {
-                subject.step(command);
-            }
-            subject
-                .runner
-                .as_mut()
-                .unwrap()
-                .act("a1", vec![Value::Bool(false)])
-                .unwrap();
-            if refuse {
-                subject.step(Command::RefuseNext);
-            }
-            let response = subject.step(Command::Delay);
-            assert!(!subject.mismatches.is_empty());
-            assert_ne!(
-                response.verdict,
-                Verdict::Delayed,
-                "unpaired work must affect the checked result"
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod timer_identity_regression {
-    use super::*;
-
-    #[test]
-    fn rearming_at_the_same_deadline_does_not_revive_the_old_instance() {
-        let prepared = Prepared::compile(Fixture::Timer).unwrap();
-        let mut subject = prepared.subject(PressMode::Posted);
-        for command in Fixture::Timer.setup() {
-            subject.step(command);
-        }
-        let old = subject.bindings[&1].clone();
-        assert!(subject.settle_action(0, false));
-        let runner = subject.runner.as_ref().unwrap();
-        assert_eq!(runner.timer_due_ms(), Some(1.0));
-        assert!(!old.held(runner));
-    }
-}
-
-#[cfg(test)]
-mod retained_timer_regression {
-    use super::*;
-
-    #[test]
-    fn an_earlier_refused_timer_keeps_the_selected_firing_pending() {
-        let mut prepared = Prepared::compile(Fixture::Timer).unwrap();
-        let source = include_str!("../apps/timer.contract")
-            .replace("after(1, fire)", "after(2, fire)")
-            .replace("  state serial = 0", "  state blocking = false\n  state serial = 0")
-            .replace("  task ticking", "  task blocker when armed and blocking key=serial\n    after(2, blockedFire)\n  task ticking")
-            .replace("  action configure", "  action enableBlocker\n    blocking = true\n  action blockedFire\n    divisor = 0\n  action configure");
-        prepared.plan = std::sync::Arc::new(contract::compile(&source).unwrap());
-        let mut subject = prepared.subject(PressMode::Posted);
-        for command in Fixture::Timer.setup() {
-            subject.step(command);
-        }
-        subject.step(Command::RefuseNext);
-        subject
-            .runner
-            .as_mut()
-            .unwrap()
-            .act("enableBlocker", vec![])
-            .unwrap();
-        let response = subject.step(Command::Deliver {
-            ticket: 1,
-            completion: Completion {
-                sequence: 0,
-                answer: Answer::Value(1),
-            },
-        });
-        assert_eq!(subject.runner.as_ref().unwrap().timer_due_ms(), Some(2.0));
-        assert_eq!(
-            response.observation.capabilities[0].status,
-            Status::Pending { next: 0 }
-        );
-    }
-}
+#[path = "../tests/regression/adapter.rs"]
+mod regression;

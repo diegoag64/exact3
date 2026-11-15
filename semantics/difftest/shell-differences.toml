@@ -1,0 +1,8 @@
+[[law]]
+name = "refused-commit-preserves-session"
+rule = "The definition's poisoned step corresponds to CommitRefused during the same input step. The shell keeps the state before the refused turn. Compare the preceding steps; compare nothing after the poisoned step, where the definition stops."
+cases = [
+  "corpus/shell/poisoned-answer.contract: an answer that creates an invalid row key poisons the runner",
+  "corpus/edge/key-nan.contract: nan keys",
+  "corpus/edge/key-infinity.contract: infinite keys",
+]

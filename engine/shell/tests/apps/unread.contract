@@ -1,0 +1,5 @@
+component App
+  state divisor = 0
+  derive unread = 1 / divisor
+  view
+    text "Safe" testId="value"

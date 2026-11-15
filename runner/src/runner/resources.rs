@@ -95,3 +95,12 @@ impl<D: DataSource> Runner<D> {
         row.reads_known = true;
     }
 }
+
+/// Reuse follows the arguments currently asked, not an earlier cached answer.
+pub fn same_resource_arguments(asked: &[Value], now: &[Value]) -> bool {
+    asked == now
+}
+/// A closed resource gate clears the failure attached to its last ask.
+pub fn clear_closed_failure<T>(failure: &mut Option<T>) {
+    *failure = None;
+}

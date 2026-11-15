@@ -58,6 +58,7 @@ pub(super) struct Published {
 impl<D: DataSource> Runner<D> {
     pub(super) fn env<'a>(&'a self, params: &'a [Value], frames: &'a [Frame]) -> Env<'a> {
         Env {
+            demand: None,
             plan: &self.plan,
             strings: &self.strings,
             router: self.router.as_deref(),
@@ -337,7 +338,7 @@ impl<D: DataSource> Runner<D> {
     /// what it causes, and a refused `then` leaves the answer standing.
     pub(super) fn arm_then(&mut self, stood: bool) {
         for m in std::mem::take(&mut self.landed) {
-            if stood && self.plan.mutations[m].then.is_some() {
+            if mutation_then(stood, true, self.plan.mutations[m].then).is_some() {
                 self.then_due[m] = self.armed_at();
                 self.note_then(m);
             }
@@ -367,46 +368,7 @@ impl<D: DataSource> Runner<D> {
             return Err(RunnerError::Poisoned);
         }
         let row = self.plan.action(action).clone();
-        let expected = row.params.len as usize;
-        if args.len() != expected {
-            return Err(RunnerError::Arity {
-                action: self.plan.str(row.name).to_string(),
-                expected,
-                actual: args.len(),
-            });
-        }
-        for (i, p) in row.params.iter().enumerate() {
-            let param = self.plan.param(p);
-            // A hidden parameter (`@capture:…`, a child's captured prop; `@`
-            // begins no authored name) is the compiler's argument, not the
-            // host's: it has its type, but its numbers need not be finite
-            // nor its strings short, as a prop read in place needs neither.
-            if self.plan.str(param.name).starts_with('@') {
-                if !args[i].typed(&self.plan, param.ty) {
-                    return Err(RunnerError::ArgumentType {
-                        action: self.plan.str(row.name).to_string(),
-                        param: self.plan.str(param.name).to_string(),
-                    });
-                }
-                continue;
-            }
-            if !args[i].conforms(&self.plan, param.ty) {
-                if args[i].typed(&self.plan, param.ty) {
-                    return Err(RunnerError::NonFiniteValue {
-                        name: self.plan.str(param.name).to_string(),
-                    });
-                }
-                return Err(RunnerError::ArgumentType {
-                    action: self.plan.str(row.name).to_string(),
-                    param: self.plan.str(param.name).to_string(),
-                });
-            }
-            if too_long(&args[i]) {
-                return Err(RunnerError::StringTooLong {
-                    name: self.plan.str(param.name).to_string(),
-                });
-            }
-        }
+        check_action_arguments(&self.plan, action, &args)?;
         let allowed: Vec<u32> = row
             .writes
             .iter()
@@ -595,14 +557,20 @@ impl<D: DataSource> Runner<D> {
         // a refused assignment did not change what reply the view wants.
         // A queue's or a parallel mutation's assignment forgets nothing:
         // every reply still lands (LLP 1092 D4, LLP 1161.000 D4).
-        let assigned: Vec<usize> = (0..self.plan.mutations.len())
-            .filter(|m| written.contains(&self.plan.mutations[*m].slot.0) && self.newest_wins(*m))
+        let assigned: Vec<usize> = self
+            .plan
+            .mutations
+            .iter()
+            .enumerate()
+            .filter_map(|(m, row)| {
+                assign_mutation(
+                    row.mode,
+                    written.contains(&row.slot.0),
+                    &mut self.failed_mut[m],
+                )
+                .then_some(m)
+            })
             .collect();
-        for m in 0..self.plan.mutations.len() {
-            if written.contains(&self.plan.mutations[m].slot.0) {
-                self.failed_mut[m] = None;
-            }
-        }
         for m in asked.iter().chain(assigned.iter()) {
             if !failed_now.contains(m) {
                 self.failed_mut[*m] = None;
@@ -1246,5 +1214,72 @@ impl<D: DataSource> Runner<D> {
         for (_, _, _, request) in later {
             self.discard_request(request);
         }
+    }
+}
+
+/// Only a successfully answered mutation in an accepted commit arms its continuation.
+pub fn mutation_then(stood: bool, succeeded: bool, action: Option<ActionsId>) -> Option<ActionsId> {
+    action.filter(|_| stood && succeeded)
+}
+
+/// Authored arguments cross the value boundary; compiler captures keep their type.
+pub fn check_action_arguments(
+    plan: &Plan,
+    action: ActionsId,
+    args: &[Value],
+) -> Result<(), RunnerError> {
+    let row = plan.action(action);
+    let expected = row.params.len as usize;
+    if args.len() != expected {
+        return Err(RunnerError::Arity {
+            action: plan.str(row.name).to_string(),
+            expected,
+            actual: args.len(),
+        });
+    }
+    for (i, p) in row.params.iter().enumerate() {
+        let param = plan.param(p);
+        // A hidden parameter (`@capture:…`, a child's captured prop; `@`
+        // begins no authored name) is the compiler's argument, not the
+        // host's: it has its type, but its numbers need not be finite
+        // nor its strings short, as a prop read in place needs neither.
+        if plan.str(param.name).starts_with('@') {
+            if !args[i].typed(plan, param.ty) {
+                return Err(RunnerError::ArgumentType {
+                    action: plan.str(row.name).to_string(),
+                    param: plan.str(param.name).to_string(),
+                });
+            }
+            continue;
+        }
+        if !args[i].conforms(plan, param.ty) {
+            if args[i].typed(plan, param.ty) {
+                return Err(RunnerError::NonFiniteValue {
+                    name: plan.str(param.name).to_string(),
+                });
+            }
+            return Err(RunnerError::ArgumentType {
+                action: plan.str(row.name).to_string(),
+                param: plan.str(param.name).to_string(),
+            });
+        }
+        if too_long(&args[i]) {
+            return Err(RunnerError::StringTooLong {
+                name: plan.str(param.name).to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod shared_rule_tests {
+    use super::*;
+    #[test]
+    fn failed_or_refused_answers_never_arm_then() {
+        let action = Some(ActionsId(0));
+        assert_eq!(mutation_then(true, true, action), action);
+        assert_eq!(mutation_then(true, false, action), None);
+        assert_eq!(mutation_then(false, true, action), None);
     }
 }

@@ -80,36 +80,7 @@ impl<D: DataSource> Runner<D> {
     /// The window's tuple with each `(axis, value)` of `pins`; `None` when
     /// one names no axis or value of the plan's, or an axis twice.
     pub(super) fn window_with(&self, pins: &[(&str, &str)]) -> Option<u32> {
-        let axes: Vec<(&str, Vec<&str>)> = self
-            .plan
-            .axes
-            .iter()
-            .map(|a| {
-                (
-                    self.plan.str(a.name),
-                    self.plan.str(a.values).split('|').collect(),
-                )
-            })
-            .collect();
-        let mut digits = vec![0u32; axes.len()];
-        let mut rest = self.ids.theme.window;
-        for (i, (_, values)) in axes.iter().enumerate().rev() {
-            digits[i] = rest % values.len() as u32;
-            rest /= values.len() as u32;
-        }
-        let mut seen = vec![false; axes.len()];
-        for (axis, value) in pins {
-            let i = axes.iter().position(|(name, _)| name == axis)?;
-            if std::mem::replace(&mut seen[i], true) {
-                return None;
-            }
-            digits[i] = axes[i].1.iter().position(|v| v == value)? as u32;
-        }
-        Some(
-            axes.iter()
-                .zip(&digits)
-                .fold(0, |tuple, ((_, values), d)| tuple * values.len() as u32 + d),
-        )
+        window_with(&self.plan, self.ids.theme.window, pins)
     }
 
     /// A reload's carried window modes: each axis the new plan still has
@@ -393,4 +364,32 @@ impl<D: DataSource> Runner<D> {
         out.push('}');
         out
     }
+}
+
+/// Apply named mode pins to the plan's mixed-radix window tuple.
+pub fn window_with(plan: &exact_plan::Plan, window: u32, pins: &[(&str, &str)]) -> Option<u32> {
+    let axes: Vec<(&str, Vec<&str>)> = plan
+        .axes
+        .iter()
+        .map(|a| (plan.str(a.name), plan.str(a.values).split('|').collect()))
+        .collect();
+    let mut digits = vec![0u32; axes.len()];
+    let mut rest = window;
+    for (i, (_, values)) in axes.iter().enumerate().rev() {
+        digits[i] = rest % values.len() as u32;
+        rest /= values.len() as u32;
+    }
+    let mut seen = vec![false; axes.len()];
+    for (axis, value) in pins {
+        let i = axes.iter().position(|(name, _)| name == axis)?;
+        if std::mem::replace(&mut seen[i], true) {
+            return None;
+        }
+        digits[i] = axes[i].1.iter().position(|v| v == value)? as u32;
+    }
+    Some(
+        axes.iter()
+            .zip(&digits)
+            .fold(0, |tuple, ((_, values), d)| tuple * values.len() as u32 + d),
+    )
 }

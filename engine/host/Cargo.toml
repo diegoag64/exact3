@@ -1,0 +1,11 @@
+[package]
+name = "exact-engine-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-engine-api = { path = "../api" }
+exact-kernel = { path = "../../kernel" }
+exact-scene = { path = "../../scene" }

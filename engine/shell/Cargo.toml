@@ -1,0 +1,31 @@
+[package]
+name = "exact-engine-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-engine-host = { path = "../host" }
+exact-engine-api = { path = "../api" }
+exact-model = { path = "../../model" }
+exact-location = { path = "../../location" }
+exact-runner = { path = "../../runner" }
+exact-kernel = { path = "../../kernel" }
+exact-plan = { path = "../../plan" }
+exact-route = { path = "../../route" }
+exact-js-value = { path = "../../js/value" }
+contract = { path = "../../contract/cli" }
+serde_json = "1"
+
+exact-scene = { path = "../../scene" }
+
+[dev-dependencies]
+exact-engine-interim = { path = "../interim" }
+exact-engine-slice = { path = "../slice" }
+exact-explore-runner = { path = "../../explore-runner" }
+exact-explore = { path = "../../explore" }
+
+[[example]]
+name = "shell-core-host"
+path = "tests/fixtures/core_host.rs"

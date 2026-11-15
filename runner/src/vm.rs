@@ -13,7 +13,9 @@ mod column;
 pub use column::Column;
 mod constants;
 mod decoded;
+mod demand;
 pub(crate) use constants::Constants;
+use demand::ReadLog;
 mod list_call;
 mod prepared;
 use decoded::Decoded;
@@ -71,6 +73,8 @@ pub type RowSlots = Rc<RefCell<BTreeMap<u32, Value>>>;
 /// One instance scope: what a `for` row or a `match` arm binds.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Frame {
+    /// The key of this mounted instance, when it is a list row.
+    pub key: Option<Box<Value>>,
     /// The `for` item, when this scope is a keyed row.
     pub item: Option<Value>,
     /// The row's position in its list, from 0 (LLP 1062 D8).
@@ -94,9 +98,27 @@ impl Frame {
     }
 }
 
+/// One executed load, identified by its opcode and table index or scope depth.
+pub type Read = (Opcode, u64);
+
+/// Candidate-owned demand evaluation; the ordinary runner supplies none.
+pub trait Demand {
+    /// Pull a derive, preserving its nested loads and store provenance.
+    fn derive(&self, index: u32, env: &Env<'_>, pc: usize) -> Result<Outcome, Trap>;
+    /// Observe an executed load, including loads before a trap.
+    fn read(&self, read: Read, env: &Env<'_>);
+}
+
+/// A resource's value and status become readable together during settlement.
+pub fn resource_hidden(env: &Env<'_>, resource: usize) -> bool {
+    env.resources.get(resource).is_none_or(Option::is_none)
+}
+
 /// Everything an expression may read.
 #[derive(Clone, Copy)]
 pub struct Env<'a> {
+    /// Candidate memo and executed-read observer, when linked by the caller.
+    pub demand: Option<&'a dyn Demand>,
     /// The plan the code belongs to.
     pub plan: &'a Plan,
     /// The plan's strings as values ([`Strings`]), made as they are read.
@@ -275,6 +297,8 @@ fn measure(v: &Value, depth: u32, total: &mut Extent, pc: usize) -> Result<(), T
 /// What a body produced: its value, slot writes in order, and commands.
 #[derive(Debug, Default, PartialEq)]
 pub struct Outcome {
+    /// Loads executed with demand enabled, including nested derive evaluations.
+    pub reads: Vec<Read>,
     /// The value left on the stack (`Unit` for statement bodies).
     pub value: Value,
     /// `(slot, value)` writes in execution order.
@@ -450,8 +474,9 @@ pub fn eval(code: &[u8], env: &Env<'_>, allowed_writes: &[u32]) -> Result<Outcom
     eval_reusing(code, env, allowed_writes, &mut Scratch::default())
 }
 
+/// Evaluate while retaining executed assignment offsets for development provenance.
 #[cfg(debug_assertions)]
-pub(crate) fn eval_observed(code: &[u8], env: &Env<'_>, allowed: &[u32]) -> Result<Outcome, Trap> {
+pub fn eval_observed(code: &[u8], env: &Env<'_>, allowed: &[u32]) -> Result<Outcome, Trap> {
     let mut scratch = Scratch {
         trace_writes: true,
         ..Scratch::default()
@@ -518,17 +543,19 @@ fn prepare_projection(
     env: &Env<'_>,
     scratch: &mut Scratch,
 ) -> Result<Option<Value>, Trap> {
-    if let Some(value) = field_projection(code, env) {
-        let value = value?;
-        if code.get(6..) == Some(&[Opcode::Return as u8]) {
-            return Ok(Some(value));
+    if env.demand.is_none() {
+        if let Some(value) = field_projection(code, env) {
+            let value = value?;
+            if code.get(6..) == Some(&[Opcode::Return as u8]) {
+                return Ok(Some(value));
+            }
+            if let Some(value) = projected_string_default(code, env, &value) {
+                return Ok(Some(value));
+            }
+            // Preserve byte offsets for every jump and trap in the remaining body.
+            scratch.machine.stack.push(value);
+            scratch.machine.pos = 6;
         }
-        if let Some(value) = projected_string_default(code, env, &value) {
-            return Ok(Some(value));
-        }
-        // Preserve byte offsets for every jump and trap in the remaining body.
-        scratch.machine.stack.push(value);
-        scratch.machine.pos = 6;
     }
     Ok(None)
 }
@@ -560,6 +587,26 @@ fn eval_machine(
     allowed_writes: &[u32],
     scratch: &mut Scratch,
 ) -> Result<Outcome, Trap> {
+    if env.demand.is_some() {
+        eval_logged(
+            code,
+            env,
+            allowed_writes,
+            scratch,
+            RefCell::<Vec<Read>>::default(),
+        )
+    } else {
+        eval_logged(code, env, allowed_writes, scratch, ())
+    }
+}
+
+fn eval_logged<R: ReadLog>(
+    code: &[u8],
+    env: &Env<'_>,
+    allowed_writes: &[u32],
+    scratch: &mut Scratch,
+    reads: R,
+) -> Result<Outcome, Trap> {
     let mut run = Run {
         #[cfg(debug_assertions)]
         trace_writes: scratch.trace_writes,
@@ -575,6 +622,7 @@ fn eval_machine(
         }),
         cursor: Reader::new(code),
         out: Outcome::default(),
+        reads,
         extents: std::mem::take(&mut scratch.extents),
         decoded: std::mem::take(&mut scratch.decoded),
         steps: 0,
@@ -590,6 +638,7 @@ fn eval_machine(
     scratch.extents = run.extents;
     run.decoded.clear();
     scratch.decoded = run.decoded;
+    run.out.reads = run.reads.finish();
     run.out.value = value?;
     Ok(run.out)
 }
@@ -740,7 +789,7 @@ impl Val for Value {
 }
 
 /// One evaluation's environment, effects and bounds: the machine's host.
-struct Run<'e, 'a> {
+struct Run<'e, 'a, R> {
     env: &'e Env<'a>,
     code: &'e [u8],
     allowed_writes: &'e [u32],
@@ -748,6 +797,7 @@ struct Run<'e, 'a> {
     cursor: Reader<'e>,
     constants: Option<(&'e Constants, usize)>,
     out: Outcome,
+    reads: R,
     #[cfg(debug_assertions)]
     trace_writes: bool,
     extents: Extents,
@@ -757,7 +807,13 @@ struct Run<'e, 'a> {
     depth: u16,
 }
 
-impl Host<Value> for Run<'_, '_> {
+impl<R: ReadLog> Run<'_, '_, R> {
+    fn read(&self, op: Opcode, index: u64) {
+        self.reads.note((op, index), self.env);
+    }
+}
+
+impl<R: ReadLog> Host<Value> for Run<'_, '_, R> {
     type Extent = Extent;
 
     #[inline]
@@ -801,6 +857,7 @@ impl Host<Value> for Run<'_, '_> {
     }
 
     fn load_slot(&self, i: u64, pc: usize) -> Result<Value, Trap> {
+        self.read(Opcode::LoadSlot, i);
         let slot = i as usize;
         let env = self.env;
         let row = env.plan.slots.get(slot).ok_or(Trap::Malformed { pc })?;
@@ -815,8 +872,18 @@ impl Host<Value> for Run<'_, '_> {
     }
 
     fn load_derive(&mut self, i: u64, pc: usize) -> Result<Value, Trap> {
+        self.read(Opcode::LoadDerive, i);
         let derive = i as usize;
         let env = self.env;
+        if R::ENABLED {
+            let out = env
+                .demand
+                .expect("demand evaluation has its observer")
+                .derive(i as u32, env, pc)?;
+            self.reads.extend(out.reads);
+            self.out.store_dependent |= out.store_dependent;
+            return Ok(out.value);
+        }
         if let Some(row) = env.plan.unsettled_body(derive as u32) {
             self.calls += 1;
             if self.calls > 65_536 {
@@ -848,6 +915,7 @@ impl Host<Value> for Run<'_, '_> {
                     .map(|pool| (pool, row.body.offset as usize)),
                 cursor: Reader::new(code),
                 out: Outcome::default(),
+                reads: R::default(),
                 extents: std::mem::take(&mut self.extents),
                 decoded: Decoded::default(),
                 steps: self.steps,
@@ -859,6 +927,7 @@ impl Host<Value> for Run<'_, '_> {
             self.calls = nested.calls;
             self.extents = nested.extents;
             self.out.store_dependent |= nested.out.store_dependent;
+            self.reads.extend(nested.reads.finish());
             return value;
         }
         let value = env
@@ -876,6 +945,7 @@ impl Host<Value> for Run<'_, '_> {
     }
 
     fn load_resource(&mut self, i: u64, pc: usize) -> Result<Value, Trap> {
+        self.read(Opcode::LoadResource, i);
         let resource = i as usize;
         let env = self.env;
         let value = env
@@ -894,6 +964,7 @@ impl Host<Value> for Run<'_, '_> {
     }
 
     fn load_param(&self, i: u64, pc: usize) -> Result<Value, Trap> {
+        self.read(Opcode::LoadParam, i);
         self.env
             .params
             .get(i as usize)
@@ -905,6 +976,7 @@ impl Host<Value> for Run<'_, '_> {
     }
 
     fn load_frame(&self, op: Opcode, depth: u64, pc: usize) -> Result<Value, Trap> {
+        self.read(op, depth);
         let depth = depth as usize;
         let bad = Trap::BadScope {
             pc,
@@ -920,10 +992,11 @@ impl Host<Value> for Run<'_, '_> {
     }
 
     fn resource_flag(&self, op: Opcode, i: u64, pc: usize) -> Result<bool, Trap> {
+        self.read(op, i);
         // Known once the resource settled this pass, like its value.
         let i = i as usize;
         let env = self.env;
-        if env.resources.get(i).is_none_or(Option::is_none) {
+        if resource_hidden(env, i) {
             return Err(Trap::Pending { pc });
         }
         Ok(if op == Opcode::FailedResource {
@@ -938,6 +1011,7 @@ impl Host<Value> for Run<'_, '_> {
     // @ref LLP 1109 D3 — `failure(x)`: known once settled, as `failed(x)`;
     // the `Failure` record is `{ code, message, reason }` by position.
     fn resource_failure(&mut self, i: u64, pc: usize) -> Result<Value, Trap> {
+        self.read(Opcode::FailureResource, i);
         if !self.resource_flag(Opcode::FailedResource, i, pc)? {
             return Ok(Value::Option(None));
         }
@@ -955,6 +1029,7 @@ impl Host<Value> for Run<'_, '_> {
 
     #[inline]
     fn mutation_failed(&self, i: u64) -> bool {
+        self.read(Opcode::FailedMutation, i);
         self.env
             .failed_mutations
             .get(i as usize)
@@ -962,6 +1037,7 @@ impl Host<Value> for Run<'_, '_> {
     }
 
     fn mutation_failure(&mut self, i: u64, pc: usize) -> Result<Value, Trap> {
+        self.read(Opcode::FailureMutation, i);
         let Some(why) = self
             .env
             .failed_mutations
@@ -985,6 +1061,7 @@ impl Host<Value> for Run<'_, '_> {
     }
 
     fn pending_mutation(&self, i: u64) -> bool {
+        self.read(Opcode::PendingMutation, i);
         self.env
             .pending_mutations
             .get(i as usize)
@@ -1044,6 +1121,9 @@ impl Host<Value> for Run<'_, '_> {
 
     fn call(&mut self, f: u64, stack: &[Value], at: usize, pc: usize) -> Result<Value, Trap> {
         let f = Stdlib::from_wire(f as u8).ok_or(Trap::Malformed { pc })?;
+        if f == Stdlib::PerformanceNow {
+            self.read(Opcode::Call, f as u64);
+        }
         let op = Opcode::Call;
         let call_args = &stack[at..];
         if f == Stdlib::Join {

@@ -49,6 +49,7 @@ fn row_projections_match_the_machine_values_traps_and_reused_storage() {
             },
         ];
         let env = Env {
+            demand: None,
             plan: &plan,
             strings: &Strings::of([]),
             router: None,
@@ -222,6 +223,7 @@ fn projected_string_defaults_match_both_branches_and_all_refusals() {
         let frames = [frame.clone(), frame];
         for strings in &caches {
             let env = Env {
+                demand: None,
                 plan: &plan,
                 strings,
                 router: None,
@@ -449,6 +451,7 @@ fn prepared_conditionals_preserve_branch_laziness_argument_order_and_traps() {
             ];
             for strings in &pools {
                 let env = Env {
+                    demand: None,
                     plan: &plan,
                     strings,
                     router: None,

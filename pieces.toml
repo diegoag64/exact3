@@ -21,7 +21,8 @@ path = "explore-runner"
 check = "cargo test -p exact-explore-runner"
 seeded = "cargo test -p exact-explore-runner --test conformance catalogue_rows_reproduce_under_their_named_host_and_are_single_deletion_minimal"
 interface = "model/src/protocol.rs"
-ceiling = 1550
+# Comparison of the shell with the copied runner after each explored step.
+ceiling = 1950
 
 [[piece]]
 path = "location"
@@ -76,13 +77,12 @@ ceiling = 1400
 
 [[piece]]
 path = "engine"
-check = "cargo test -p exact-engine-slice -p exact-engine-interim -p contract"
-seeded = "cargo test -p exact-engine-interim -p contract seeded_"
+# API 183 + interim 578 + slice 660 + shell 2,150 + shared host seam 250.
+# Portable sites, construction-scoped slice steps and the shared presenter path buy the growth.
+check = "cargo test -p exact-engine-shell -p exact-engine-interim -p exact-engine-slice -p exact-engine-host"
+seeded = "cargo test -p exact-engine-shell seeded_"
 interface = "engine/api/src/lib.rs"
-# Portable development lookup, typed link selection, and isolated source measurement
-# add 33 lines in engine/interim; the slice's presenter scheduling entry point, which
-# direct and worker consumers both use to present each revision between steps, adds 17.
-ceiling = 1395
+ceiling = 3821
 interim = "engine/interim"
 
 [[piece]]
