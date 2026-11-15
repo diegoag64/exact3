@@ -24,9 +24,6 @@ pub(crate) fn inventory(root: &Path, deadline: Option<Instant>) -> Result<Inputs
     )?;
     let mut inputs = BTreeMap::new();
     for name in files.split('\0').filter(|s| !s.is_empty()) {
-        if name == "target" || name.starts_with("target/") {
-            continue;
-        }
         let path = root.join(name);
         let metadata = match fs::symlink_metadata(&path) {
             Ok(value) => value,

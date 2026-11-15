@@ -108,6 +108,9 @@ impl Units {
         if let Some(key) = rows.keys().find(|k| *k != "unit") {
             return Err(format!("{UNITS}: unknown key {key:?}; declare units as [[unit]]"));
         }
+        if rows.get("unit").is_some_and(|u| !u.is_array()) {
+            return Err(format!("{UNITS}: unit must be an array; use [[unit]]"));
+        }
         let rows = rows.get("unit").and_then(|u| u.as_array()).into_iter().flatten();
         for (index, row) in rows.enumerate() {
             let at = format!("unit[{index}]");
@@ -295,7 +298,7 @@ fn unit(file: &str, at: &str, table: &toml::Value) -> Result<Unit, String> {
         (None, _) => {
             Some("has check and no gate; add gate = true (blocks) or gate = false (hourly)")
         }
-        (Some(true), None) if unit.paths.is_empty() => Some("a gate unit needs paths or package"),
+        (_, None) if unit.paths.is_empty() => Some("a unit needs paths or package"),
         (_, None) if unit.block_on_dependency_change => {
             Some("block_on_dependency_change needs package")
         }

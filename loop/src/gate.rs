@@ -16,6 +16,7 @@ pub struct GateOptions {
     /// Receipts and timings, shared by worktrees.
     pub cache: PathBuf,
     pub budget: Duration,
+    pub build_budget: Duration,
     pub deny: Option<PathBuf>,
     /// Select every gate unit, whatever changed.
     pub all: bool,
@@ -27,6 +28,7 @@ pub struct Verdict {
     pub passed: bool,
     pub wall_ms: u64,
     pub budget_ms: u64,
+    pub build_budget_ms: u64,
     pub base: String,
     pub tree: Option<String>,
     pub changed: Vec<String>,
@@ -36,6 +38,23 @@ pub struct Verdict {
     pub not_started: Vec<Finding>,
     pub hourly: Vec<Finding>,
     pub checks: Option<CheckReport>,
+    pub cost: Cost,
+    pub unit_times: Vec<UnitTime>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Cost {
+    pub build_seconds: f64,
+    pub test_seconds: f64,
+    pub units_run: usize,
+    pub units_reused: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct UnitTime {
+    pub unit: String,
+    pub build_seconds: f64,
+    pub test_seconds: f64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -67,6 +86,7 @@ pub fn gate(options: &GateOptions) -> Verdict {
     let mut verdict = Verdict {
         schema: 1,
         budget_ms: options.budget.as_millis() as u64,
+        build_budget_ms: options.build_budget.as_millis() as u64,
         base: options.base.clone(),
         ..Verdict::default()
     };
@@ -74,7 +94,10 @@ pub fn gate(options: &GateOptions) -> Verdict {
         let command = format!("scripts/gate --base {}", options.base);
         verdict.failures.push(Finding { unit: "discovery".into(), command, reason });
     }
-    if start.elapsed() >= options.budget
+    verdict.wall_ms = start.elapsed().as_millis() as u64;
+    verdict.cost.test_seconds =
+        (start.elapsed().as_secs_f64() - verdict.cost.build_seconds).max(0.0);
+    if verdict.cost.test_seconds >= options.budget.as_secs_f64()
         && !verdict.failures.iter().any(|f| f.unit == "budget-exceeded")
     {
         verdict.failures.push(Finding {
@@ -83,12 +106,11 @@ pub fn gate(options: &GateOptions) -> Verdict {
             reason: "the whole run exceeded its budget; make its blocking set faster".into(),
         });
     }
-    verdict.wall_ms = start.elapsed().as_millis() as u64;
     verdict.passed = verdict.failures.is_empty();
     verdict
 }
 
-fn run(options: &GateOptions, deadline: Instant, verdict: &mut Verdict) -> Result<(), String> {
+fn run(options: &GateOptions, mut deadline: Instant, verdict: &mut Verdict) -> Result<(), String> {
     let root = options.root.canonicalize().map_err(|e| e.to_string())?;
     let before = tree_id(&root, Some(deadline))?;
     verdict.tree = Some(before.0.clone());
@@ -114,7 +136,7 @@ fn run(options: &GateOptions, deadline: Instant, verdict: &mut Verdict) -> Resul
     verdict.checks = report;
     verdict.failures.extend(failures);
     if verdict.failures.iter().any(|f| f.reason.starts_with("interrupted")) {
-        return Err("interrupted: no receipts kept; retry scripts/gate".into());
+        return Err("interrupted: completed receipts remain; retry scripts/gate".into());
     }
     let units = units?;
     let owners = match std::fs::read_to_string(root.join("owners.toml")) {
@@ -132,9 +154,6 @@ fn run(options: &GateOptions, deadline: Instant, verdict: &mut Verdict) -> Resul
         verdict.hourly.push(finding(&units.units[index], reason));
     }
     let mut selected: Vec<&Unit> = selection.gate.iter().map(|&i| &units.units[i]).collect();
-    if selected.is_empty() {
-        return Ok(());
-    }
     for directory in ["receipts", "timings"] {
         std::fs::create_dir_all(options.cache.join(directory)).map_err(|e| e.to_string())?;
     }
@@ -148,13 +167,13 @@ fn run(options: &GateOptions, deadline: Instant, verdict: &mut Verdict) -> Resul
     }
     selected.sort_by_key(|u| (estimates[&u.id], u.id.clone()));
     let tools = tools(&root, Some(deadline))?;
-    let mut outcomes: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let mut receipts = Vec::new();
+    let mut outcomes = BTreeMap::<String, (String, String)>::new();
     let mut exhausted = false;
     let mut changed = false;
     for unit in selected {
         let command = text(unit);
         let key = digest([
+            b"build-test-v2".as_slice(),
             before.0.as_bytes(),
             before.1.as_bytes(),
             command.as_bytes(),
@@ -162,7 +181,6 @@ fn run(options: &GateOptions, deadline: Instant, verdict: &mut Verdict) -> Resul
         ]);
         let receipt_path = options.cache.join("receipts").join(format!("{key}.json"));
         if changed || exhausted || Instant::now() >= deadline {
-            exhausted |= Instant::now() >= deadline;
             verdict
                 .not_started
                 .push(finding(unit, "the tree changed or the budget ran out first".into()));
@@ -175,88 +193,117 @@ fn run(options: &GateOptions, deadline: Instant, verdict: &mut Verdict) -> Resul
                     receipt_path.display()
                 ));
             }
+            verdict.cost.units_reused += 1;
             verdict.passed_units.push(pass(unit, true, receipt.wall_ms));
             continue;
         }
-        match outcomes.get(&key) {
-            Some(None) => verdict.passed_units.push(pass(unit, true, 0)),
-            Some(Some(command)) => verdict.failures.push(Finding {
+        if let Some((command, reason)) = outcomes.get(&key) {
+            verdict.failures.push(Finding {
                 unit: unit.id.clone(),
                 command: command.clone(),
-                reason: "the same command failed above".into(),
-            }),
-            None => {
+                reason: reason.clone(),
+            });
+            continue;
+        }
+        verdict.cost.units_run += 1;
+        let mut build_seconds = 0.0;
+        let build = build_command(&unit.check);
+        let built = if let Some(build) = &build {
+            let start = Instant::now();
+            let remaining = options
+                .build_budget
+                .saturating_sub(Duration::from_secs_f64(verdict.cost.build_seconds));
+            let result = shell(&root, build, start + remaining);
+            let elapsed = start.elapsed();
+            deadline += elapsed;
+            build_seconds = elapsed.as_secs_f64();
+            verdict.cost.build_seconds += build_seconds;
+            Some(result?)
+        } else {
+            None
+        };
+        let (output, step, test_seconds) = match built {
+            Some(output) if !output.success => (output, build.as_deref().unwrap(), 0.0),
+            _ => {
                 let (output, step) =
                     execute(&root, unit.prepare.as_deref(), &unit.check, deadline)?;
-                let refusal =
-                    |reason| Finding { unit: unit.id.clone(), command: step.into(), reason };
-                let wall_ms = output.elapsed_ms;
-                let failure = if output.timed_out {
-                    Some(format!("budget-exceeded: the process group was stopped; make the unit faster or declare an hourly suite with a blocking subset\n{}", tail(&output.log, 4000)))
-                } else if !output.success {
-                    Some(format!("command exited nonzero:\n{}", tail(&output.log, 12000)))
-                } else {
-                    None
-                };
-                exhausted = output.timed_out || Instant::now() >= deadline;
-                if exhausted {
-                    verdict.failures.push(refusal(failure.unwrap_or_else(|| {
-                        "budget-exceeded: unit finished after the deadline".into()
-                    })));
-                    continue;
-                }
-                match tree_id(&root, Some(deadline)) {
-                    Ok(after) if after == before => {}
-                    after => {
-                        changed = true;
-                        let files = match after {
-                            Ok(after) => [(&before.0, &after.0), (&before.1, &after.1)]
-                                .iter()
-                                .map(|(old, new)| {
-                                    git(
-                                        &root,
-                                        &[
-                                            "diff-tree",
-                                            "-r",
-                                            "--name-only",
-                                            "--no-renames",
-                                            old,
-                                            new,
-                                        ],
-                                        Some(deadline),
-                                    )
-                                })
-                                .collect::<Result<Vec<_>, _>>()?
-                                .join("\n"),
-                            Err(reason) => reason,
-                        };
-                        verdict.failures.push(Finding { unit: "tree-changed".into(), command: unit.check.clone(), reason: format!("a unit changed the tree or index, so no receipt is kept; commit or ignore: {files}") });
-                        continue;
-                    }
-                }
-                write_json(&timing(unit), &wall_ms)?;
-                outcomes.insert(key.clone(), failure.as_ref().map(|_| step.to_string()));
-                match failure {
-                    Some(reason) => verdict.failures.push(refusal(reason)),
-                    None => {
-                        let tree = before.0.clone();
-                        receipts.push((receipt_path, Receipt { key, tree, command, wall_ms }));
-                        verdict.passed_units.push(pass(unit, false, wall_ms));
-                    }
-                }
+                let seconds = output.elapsed_ms as f64 / 1000.0;
+                (output, step, seconds)
             }
+        };
+        verdict.unit_times.push(UnitTime { unit: unit.id.clone(), build_seconds, test_seconds });
+        let wall_ms = ((build_seconds + test_seconds) * 1000.0) as u64;
+        let failure = if output.timed_out {
+            Some(format!("budget-exceeded: the process group was stopped; reduce this step or declare an hourly suite with a blocking subset\n{}", tail(&output.log, 12000)))
+        } else if !output.success {
+            Some(format!("command exited nonzero:\n{}", tail(&output.log, 12000)))
+        } else {
+            None
+        };
+        if let Some(reason) = &failure {
+            outcomes.insert(key.clone(), (step.to_string(), reason.clone()));
+            verdict.failures.push(Finding {
+                unit: unit.id.clone(),
+                command: step.into(),
+                reason: reason.clone(),
+            });
+        }
+        exhausted = output.timed_out || Instant::now() >= deadline;
+        // Verification must finish even after a timeout, to retain earlier true passes.
+        changed = !unchanged(&root, &before, &unit.check, verdict)?;
+        if changed {
+            continue;
+        }
+        write_json(&timing(unit), &((test_seconds * 1000.0) as u64))?;
+        if failure.is_none() {
+            write_json(&receipt_path, &Receipt { key, tree: before.0.clone(), command, wall_ms })?;
+            verdict.passed_units.push(pass(unit, false, wall_ms));
         }
     }
-    if changed {
-        return Ok(());
-    }
-    if Instant::now() >= deadline {
-        return Err("budget-exceeded: no receipts kept after the deadline".into());
-    }
-    for (path, receipt) in receipts {
-        write_json(&path, &receipt)?;
+    if !changed {
+        unchanged(&root, &before, "scripts/gate", verdict)?;
     }
     Ok(())
+}
+
+fn unchanged(
+    root: &Path,
+    before: &(String, String),
+    command: &str,
+    verdict: &mut Verdict,
+) -> Result<bool, String> {
+    let deadline = Some(Instant::now() + Duration::from_secs(30));
+    let after = tree_id(root, deadline)?;
+    if after == *before {
+        return Ok(true);
+    }
+    let files = [(&before.0, &after.0), (&before.1, &after.1)]
+        .iter()
+        .map(|(old, new)| {
+            git(root, &["diff-tree", "-r", "--name-only", "--no-renames", old, new], deadline)
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .join("\n");
+    verdict.failures.push(Finding {
+        unit: "tree-changed".into(),
+        command: command.into(),
+        reason: format!("the tree or index changed; commit or ignore: {files}"),
+    });
+    Ok(false)
+}
+
+/// Only a plain Cargo test can be built separately. Harness arguments do not build.
+pub(crate) fn build_command(check: &str) -> Option<String> {
+    if !check.bytes().all(|b| b.is_ascii_alphanumeric() || b" \t_-./:=,+".contains(&b)) {
+        return None;
+    }
+    let words: Vec<_> = check.split_whitespace().collect();
+    if words.get(..2) != Some(&["cargo", "test"][..]) {
+        return None;
+    }
+    let separator = regex::Regex::new(r"\s+--(?:\s|$)").unwrap();
+    let cargo = separator.find(check).map_or(check, |m| &check[..m.start()]);
+    Some(format!("{} --no-run", cargo.trim()))
 }
 
 /// Runs prepare and check separately, each as written; shared by both lanes.
@@ -302,7 +349,7 @@ fn git(root: &Path, args: &[&str], deadline: Option<Instant>) -> Result<String, 
 }
 
 /// The Git tree of the working tree as it is, untracked unignored files
-/// included, written through a temporary copy of the index.
+/// included, written through an empty temporary index.
 pub(crate) fn tree_id(root: &Path, deadline: Option<Instant>) -> Result<(String, String), String> {
     if git(
         root,
@@ -329,17 +376,38 @@ pub(crate) fn tree_id(root: &Path, deadline: Option<Instant>) -> Result<(String,
     }
     let indexed = git(root, &["write-tree"], deadline)
         .map_err(|e| format!("{e}; resolve the unmerged index and git add the resolved paths"))?;
-    let index =
-        git(root, &["rev-parse", "--path-format=absolute", "--git-path", "index"], deadline)?;
     let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let copy = temporary.path().join("index");
-    match std::fs::copy(index, &copy) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(format!("copy the index: {e}"))
+    let index = temporary.path().join("index");
+    let env = [("GIT_INDEX_FILE", index.as_path())];
+    capture(root, &["git", "read-tree", "--empty"], &env, deadline)?;
+    // Seed only tracked names, never stat data; ignored tracked inputs still belong.
+    capture(root, &["git", "ls-files", "-z", "--cached"], &[], deadline).and_then(|names| {
+        let list = temporary.path().join("paths");
+        let names: String = names
+            .split('\0')
+            .filter(|n| !n.is_empty() && root.join(n).symlink_metadata().is_ok())
+            .map(|n| format!("{n}\0"))
+            .collect();
+        if names.is_empty() {
+            return Ok(String::new());
         }
-        _ => {}
-    }
-    let env = [("GIT_INDEX_FILE", copy.as_path())];
+        std::fs::write(&list, names).map_err(|e| e.to_string())?;
+        let list = list.to_str().ok_or("non UTF-8 temporary path")?;
+        capture(
+            root,
+            &[
+                "git",
+                "--literal-pathspecs",
+                "add",
+                "-f",
+                "--pathspec-from-file",
+                list,
+                "--pathspec-file-nul",
+            ],
+            &env,
+            deadline,
+        )
+    })?;
     capture(root, &["git", "add", "-A", "--", "."], &env, deadline)?;
     Ok((capture(root, &["git", "write-tree"], &env, deadline)?.trim().to_string(), indexed))
 }

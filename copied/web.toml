@@ -13,6 +13,7 @@ warm_exit_status = 1
 native_tests = 218
 native_tests_warm_wall_seconds = 5.626
 status = "Native and Bun suites pass without supplemental sources. Strict conformance refuses zero targets until matching external wasm references are supplied; it remains hourly. The local hello JS difftest agrees."
+paths = ["host/web-js", "host/web"]
 
 [[copy]]
 path = "host/web"
@@ -145,6 +146,7 @@ gate_reason = "Browser startup has no 30 s p95 qualification."
 warm_check = "bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs ./tools/browser/test.test.mjs --timeout 15000"
 warm_wall_seconds = 27.406
 warm_exit_status = 0
+paths = ["host/web-js", "tools/browser"]
 
 [[copy]]
 path = "tools/browser/drag-bounds.mjs"
@@ -155,6 +157,7 @@ gate = false
 warm_check = "bun test ./host/web-js/drag-bindings.test.mjs --timeout 15000"
 warm_wall_seconds = 56.201
 warm_exit_status = 0
+paths = ["host/web-js", "tools/browser"]
 
 [[copy]]
 path = "tools/browser/rustc/exact-rustc"
@@ -189,6 +192,7 @@ gate = false
 warm_check = "bun test ./host/web-js/fonts-boot.test.mjs --timeout 15000"
 warm_wall_seconds = 34.202
 warm_exit_status = 0
+paths = ["host/web-js", "host/web"]
 
 [[copy]]
 path = "host/web-js/testdata/Inter-LICENSE"
@@ -199,6 +203,7 @@ gate = false
 warm_check = "bun test ./host/web-js/fonts-boot.test.mjs --timeout 15000"
 warm_wall_seconds = 34.202
 warm_exit_status = 0
+paths = ["host/web-js", "host/web"]
 
 [[copy]]
 path = "host/web-js/testdata/tile.png"
@@ -255,6 +260,7 @@ gate = false
 warm_check = "bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs --timeout 15000"
 warm_wall_seconds = 65.664
 warm_exit_status = 0
+paths = ["host/web-js", "host/web"]
 
 [[copy]]
 path = "host/web/tests/fixtures/timelines-steps.json"
@@ -265,6 +271,7 @@ gate = false
 warm_check = "bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs --timeout 15000"
 warm_wall_seconds = 65.664
 warm_exit_status = 0
+paths = ["host/web-js", "host/web"]
 
 [[copy]]
 path = "host/web/tests/fixtures/browser-timelines.json"
@@ -275,6 +282,7 @@ gate = false
 warm_check = "bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs --timeout 15000"
 warm_wall_seconds = 65.664
 warm_exit_status = 0
+paths = ["host/web-js", "host/web"]
 
 
 [[copy]]

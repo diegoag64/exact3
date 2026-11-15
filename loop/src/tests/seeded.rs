@@ -157,22 +157,24 @@ fn seeded_failure_fails_every_cargo_unit() {
         let text = fs::read_to_string(&path).unwrap();
         let name = format!("exact_seeded_{}", expected.len());
         fs::write(&path, text + &seed.replace("exact_seeded", &name)).unwrap();
-        expected.push(unit.id.clone());
+        expected.push((
+            unit.id.clone(),
+            [vec![name], modules, vec!["seeded_failure".into()]].concat().join("::"),
+        ));
     }
     let cache = tempfile::tempdir().unwrap();
     let verdict = gate(&GateOptions {
         root: tree.clone(),
         base: "HEAD".into(),
         cache: cache.path().into(),
+        build_budget: Duration::from_secs(1200),
         budget: Duration::from_secs(3600),
         deny: None,
         all: true,
     });
-    for id in &expected {
+    for (id, name) in &expected {
         let failure = verdict.failures.iter().find(|f| &f.unit == id);
-        let seeded = failure.is_some_and(|f| {
-            f.reason.contains("exact_seeded") || f.reason.contains("the same command failed above")
-        });
+        let seeded = failure.is_some_and(|f| saw_seed(&f.reason, name));
         if !seeded {
             survived.push(format!("{id}: {:?}", failure.map(|f| process::tail(&f.reason, 600))));
         }
@@ -185,4 +187,17 @@ fn seeded_failure_fails_every_cargo_unit() {
         "units that did not fail on their seeded test:\n{}",
         survived.join("\n")
     );
+}
+
+fn saw_seed(reason: &str, name: &str) -> bool {
+    reason.split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':').any(|token| token == name)
+}
+
+#[test]
+fn census_refuses_another_seed_or_an_unrelated_failure() {
+    let own = "exact_seeded_1::valid::seeded_failure";
+    assert!(!saw_seed("exact_seeded_2::valid::seeded_failure", own));
+    assert!(!saw_seed("the same command failed above", own));
+    assert!(!saw_seed("error: unrelated build failure", own));
+    assert!(saw_seed(&format!("test {own} ... FAILED"), own));
 }

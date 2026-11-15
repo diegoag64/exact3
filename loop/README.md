@@ -18,7 +18,8 @@ cargo test -p exact-loop --no-fail-fast
 
 A unit is a shell command. The gate runs it with `sh -c` from the repository
 root, in the working tree, with the caller's environment and the ordinary
-`target/`. It never parses, splits, rewrites or combines a command.
+`target/`. It runs the declared command unchanged. Plain Cargo tests have the separate
+build step described below.
 
 Units are declared in two places with one schema: `[[unit]]` rows of
 `loop/tables/units.toml`, and any table with a `check` key in `copied/*.toml`.
@@ -35,7 +36,7 @@ The gate reads these keys:
 - `reason`: prose.
 
 Other keys of a copy table are measurements the gate does not read. A table
-with `check` and no `gate`, or a gate unit with neither `paths` nor `package`,
+with `check` and no `gate`, or any unit with neither `paths` nor `package`,
 is refused by file and table. `units.toml` refuses unknown keys. A workspace
 package that no unit names gets `cargo test -p <name>`, blocking, selected by
 its directory. The record is the tier: no table overrides another's `gate`. A
@@ -68,26 +69,45 @@ package without `block_on_dependency_change`, are listed in the verdict's
 ## Execution and receipts
 
 Selected units run one at a time, cheapest first by last measured duration.
-A unit passes when `prepare` and `check` each exit 0. The budget is 30 s for
-the whole run, discovery and revision checks included; `--budget-ms` sets it
-for measurement. At the budget the running command's process group is killed
+A unit passes when `prepare` and `check` each exit 0. The test budget is 30 s
+for the run on a built tree, including discovery,
+revision checks, prepare commands and tree verification; `--budget-ms` sets it
+for measurement. Before a plain `cargo test …` check, the gate runs its Cargo
+arguments with `--no-run` appended, omitting `--` and the test harness arguments.
+For example, `cargo test -p exact-loop -- --nocapture` builds with
+`cargo test -p exact-loop --no-run`, then tests with the original command.
+Cargo exposes building without testing through this flag; invoking artifacts
+directly would change the declared test command and omit doctests. This is the
+only derived command. Derivation accepts only `cargo test` followed by letters,
+digits, spaces, tabs and `_ - . / : = , +`; quoting, substitutions, redirections,
+shell operators, newlines and other commands refuse derivation and run unchanged
+inside the test budget. A failed build reports its command and output and does
+not start its test. Builds share a total 20-minute bound (`--build-budget-ms`),
+and their time pauses the test deadline. A build timeout fails the run; it
+never changes a tier. At the budget the running command's process group is killed
 before the child is reaped, the run fails with `budget-exceeded`, and
 `not_started` lists what did not run. Helper commands, including discovery and
-revision checks, use the same deadline. An interrupt, termination or early
-error stops and reaps the recorded process group before returning failure.
+revision checks, use the test deadline. After a timeout the final tree read has
+a separate 30 s bound, so a verified earlier pass still earns its receipt.
+An interrupt, termination or early error stops and reaps the recorded process group before returning failure.
 
 The tree's identity is the Git tree of the working tree, written through a
-temporary copy of the index, including untracked unignored files. Before any
+temporary empty index, including untracked unignored files and force-adding
+tracked names even when ignored. No stat information is copied. Before any
 unit runs, sparse checkouts and assume-unchanged or skip-worktree flags are
 refused with the commands that clear them; an unmerged index is refused.
 The working tree and ordinary index tree are checked after every unit. A
 change fails as `tree-changed`, names the files and stops starting units;
-the rest are `not_started`, and no receipt from the run is kept. A unit that
+the rest are `not_started`. Receipts earned before that unit remain valid
+for their original tree. The tree is read again before the verdict, including
+runs that reuse every unit or select none. A unit that
 writes into the tree is fixed by committing its output or ignoring it.
 
 A receipt is for a whole tree. Its key is the working tree id, the ordinary index tree id, the `prepare` and
 `check` text, `rustc -V`, `bun --version`, and the OS and architecture. It is
-written only after the unit ran here, exited 0, and the tree was unchanged.
+written immediately after the unit ran here, exited 0, and the tree was unchanged.
+An overrun, interrupt or later failure leaves those completed receipts intact;
+resubmitting the same tree resumes, while the overrun itself still fails.
 A unit with a receipt for this tree is reported as reused and not run. Units
 with the same command run once per invocation. Receipts and timings live
 under `$HOME/.cache/exact3/gate` (`EXACT3_GATE_CACHE` or `--cache`), shared by
@@ -96,6 +116,10 @@ worktrees.
 Revision checks and units are independent: both always run and both are
 reported. The verdict carries `passed_units` (run or reused), `failures`,
 `not_started`, `hourly`, the changed paths, the tree id and the check report.
+`unit_times` reports actual build and test seconds for executed units, including
+failures. `cost` totals build seconds, test seconds (including gate overhead),
+commands run and unit rows reused; reused receipts cost no command time.
+`wall_ms` includes both phases; a pass's legacy `wall_ms` is its original duration.
 
 ## Revision checks
 
@@ -139,8 +163,8 @@ present.
 ## Queue
 
 `queue::submit(&SubmitOptions) -> QueueVerdict` takes a branch, an owner and a
-squash message; the wrapper infers the owner from `lane/<owner>`. A lease in
-Git's common directory serializes submissions; a live lock cannot be stolen.
+squash message; the wrapper infers the owner from `lane/<owner>`. A 22-minute lease in
+Git's common directory covers the build and test bounds and serializes submissions; a live lock cannot be stolen.
 A checked-out `main` refuses.
 
 The queue authorizes the branch's changed paths against main's `owners.toml`
@@ -154,7 +178,8 @@ to main. It then always runs the gate on the merged tree, whose revision
 checks cover the squash message, and lands by compare-and-swap only when the
 gate passes and no privacy category is unchecked. A refusal leaves branch refs,
 the caller's files and main unchanged. Qualification records live under the
-cache's `qualifications/`, keyed by revision. Nothing pushes.
+cache's `qualifications/`, keyed by revision. Their `cost`, also on queue stdout,
+records build seconds, test seconds, commands run and unit rows reused. Nothing pushes.
 
 ## Hourly
 
@@ -168,26 +193,17 @@ failure, with the revision and tree id.
 
 ## Limits
 
-What the gate does not yet catch, each a change it would wrongly leave unselected or unchecked:
-
-- A tracked file under `target/`: the revision checks skip that directory.
-- A file saved while a run is in flight and every selected unit is reused: the tree is not read
-  again before the verdict.
-- A change to an optional dependency of a unit that tests with a feature: selection reads the
-  default-feature graph.
-- An include written with braces, or a path joined from several literals.
-- A `[unit]` table where `[[unit]]` was meant: it declares nothing and is not refused.
-- The build of the gate itself, which runs before the 30 s clock starts.
-- An hourly row with no `paths` or `package` (one that declares `path`, `input_sets` or
-  `schedule` instead): a change does not list it under `hourly`. `scripts/hourly` still runs it.
-- A home path written as a bare tilde and a slash, or a home directory with nothing after the
-  user's name: the built-in pattern wants a name before the slash and a slash after the name.
-- A build script whose package declares any path outside itself: the declaration is not compared
-  with what the script reads.
-- A file rewritten to the same size with its modification time set back: the tree id is taken
-  through a copy of the index, which trusts the file's stat.
-- A unit that exits nonzero and also writes a tracked file: the run fails, and the verdict names
-  only the written file.
+- Optional-feature dependencies: selection reads Cargo's default-feature graph.
+  Covering these requires resolving the feature set declared by each command
+  and testing selection with an optional dependency fixture.
+- Brace and concatenated include forms: input discovery reads literal includes
+  with parentheses. Covering the other forms requires parsing their delimiters
+  and constant string expressions, with negative input fixtures.
+- Build-script input comparison: an outside input declaration is required, but
+  is not compared with what the script reads. Closing this requires recording
+  the script's reads and comparing them with its declared inputs.
+- The wrapper builds the gate before the gate's clock starts; its build remains
+  outside the reported unit cost.
 
 A package with a build script whose inputs are not declared is selected by every path (`cli`,
 `diag`, `scene` and `plan` today), so every change runs their units.

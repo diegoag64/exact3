@@ -3,7 +3,8 @@
 Budget: 100 tokens. Governing design: LLP 1172.025 B1.
 
 `gate`, `queue` and `hourly` build the loop library and invoke one operation.
-The library shares command execution and reaps its recorded groups on signals
-and errors. Put behavior and tests there. Keep stdout to one JSON verdict; build
-diagnostics belong on stderr. Use the worktree's target directory, and never
-push a revision.
+The library owns execution, build and test budgets, durable receipts and tests.
+Queue JSON and qualification records report build seconds, test seconds and
+units run or reused. Keep stdout to one JSON verdict; build diagnostics go to
+stderr. Use this worktree's target directory. Reap only recorded process groups;
+never push.

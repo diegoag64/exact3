@@ -79,6 +79,7 @@ gate = false
 warm_wall_seconds = 0.011
 warm_exit_status = 1
 warm_result = "Blocked before cases: tools/browser/launch.mjs is absent"
+paths = ["canvas"]
 
 [[copy]]
 path = "runner"
@@ -108,6 +109,7 @@ qualification_record = "copied/semantics.toml: extraction entry for runner/src/m
 warm_wall_seconds = 0.014
 warm_exit_status = 77
 warm_result = "Unavailable: Charon executable not available (exit 77)"
+paths = ["semantics/vm-extract", "runner/src/machine.rs"]
 
 [[copy.verification]]
 name = "difftest"
@@ -117,6 +119,7 @@ qualification_record = "copied/semantics.toml: differential corpus entry (cargo 
 warm_wall_seconds = 9.849
 warm_exit_status = 1
 warm_result = "635 cases: 607 agree, 0 diverge, 2 compiler-refused, 26 outside the semantics; exit 1 because two module fixtures require absent @exact/geolocation"
+paths = ["semantics", "runner", "contract"]
 
 [[copy]]
 path = "vendor/ibex"
@@ -127,6 +130,7 @@ gate = false
 warm_wall_seconds = 7.339
 warm_exit_status = 101
 warm_result = "393 passed, 1 failed (Keychain interaction unavailable), 6 ignored"
+paths = ["vendor/ibex/crates/ibex2"]
 
 [[copy.verification]]
 name = "hermes"
@@ -135,12 +139,13 @@ gate = false
 warm_wall_seconds = 0.773
 warm_exit_status = 101
 warm_result = "45 passed, 1 failed: x86_64-apple-ios Rust standard library unavailable"
+paths = ["vendor/ibex/crates/hermes-lean-sys"]
 
 [[copy.verification]]
 name = "sqlite"
 check = "cargo test --manifest-path vendor/ibex/crates/ibex2-sqlite/Cargo.toml --no-fail-fast"
 gate = true
-paths = ["vendor/ibex"]
+paths = ["vendor/ibex/crates/ibex2-sqlite"]
 warm_wall_seconds = 5.580
 warm_exit_status = 0
 warm_result = "17 passed"
@@ -152,6 +157,7 @@ gate = false
 warm_wall_seconds = 29.143
 warm_exit_status = 0
 warm_result = "24 passed; temporary offline consumer builds run inside the suite"
+paths = ["vendor/ibex/crates/hermes-lean-sys-installer"]
 
 [[copy]]
 path = "runner/src/runner/modules/processes.json"

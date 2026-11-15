@@ -55,6 +55,7 @@ fn squash_preserves_main_only_paths_and_records_qualification() {
     repo.command(&["git", "worktree", "remove", other.path().to_str().unwrap()]);
     let result = submit(&options);
     assert!(result.passed, "{result:?}");
+    let stdout = serde_json::to_value(&result).unwrap();
     let landed = result.landed.unwrap();
     assert_eq!(git(repo.directory.path(), &["rev-parse", "main^"]).unwrap(), parent);
     assert_eq!(git(repo.directory.path(), &["show", "main:spare/main-only.txt"]).unwrap(), "keep");
@@ -66,6 +67,15 @@ fn squash_preserves_main_only_paths_and_records_qualification() {
         serde_json::from_slice(&fs::read(result.qualification.unwrap()).unwrap()).unwrap();
     assert_eq!(record["revision"], landed);
     assert!(record["gate"]["passed"].as_bool().unwrap());
+    // Seconds are floats: a value read back from JSON may differ in its last digit.
+    for key in ["build_seconds", "test_seconds"] {
+        let (a, b) = (stdout["cost"][key].as_f64().unwrap(), record["cost"][key].as_f64().unwrap());
+        assert!((a - b).abs() < 1e-9, "{key}: {a} and {b}");
+    }
+    assert_eq!(record["cost"]["units_run"], result.cost.units_run);
+    assert_eq!(record["cost"]["units_reused"], result.cost.units_reused);
+    assert!(record["cost"]["build_seconds"].as_f64().unwrap() > 0.0);
+    assert!(record["cost"]["test_seconds"].as_f64().unwrap() > 0.0);
 }
 
 #[test]

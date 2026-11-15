@@ -86,7 +86,7 @@ path = "loop"
 check = "cargo test -p exact-loop"
 seeded = "cargo test -p exact-loop seeded_failure_fails_every_cargo_unit -- --ignored"
 interface = "loop/src/lib.rs"
-ceiling = 2500
+ceiling = 2750
 
 [[piece]]
 path = "scripts"

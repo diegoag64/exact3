@@ -377,3 +377,15 @@ fn privacy_exemptions_require_patterns_and_only_exempt_matching_lines() {
     assert_eq!(report.exemptions[0].exempted_lines, 1);
     assert_eq!(report.by_category["email"], 1);
 }
+
+#[test]
+fn tracked_target_files_and_home_directory_roots_are_checked() {
+    let repo = Repo::new();
+    let homes =
+        [["~", "/"].concat(), ["/", "Users/fixture"].concat(), ["/", "home/fixture"].concat()];
+    repo.write("target/tracked.txt", &homes.join("\n"));
+    repo.command(&["git", "add", "-f", "target/tracked.txt"]);
+    let report = check(&options(&repo)).unwrap();
+    assert_eq!(report.by_category.get("home-path"), Some(&3), "{report:?}");
+    assert!(report.findings.iter().all(|f| f.file == "target/tracked.txt"));
+}

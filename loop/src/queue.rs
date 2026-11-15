@@ -1,4 +1,5 @@
 //! Squashed three-way integration under a single-writer lease (LLP 1172.025 B1, B5).
+use crate::gate::Cost;
 use crate::lease::Lease;
 use crate::owners::Owners;
 use crate::process::capture;
@@ -28,6 +29,7 @@ pub struct QueueVerdict {
     pub failures: Vec<Finding>,
     /// The gate on the integrated tree, its revision checks included.
     pub gate: Option<Verdict>,
+    pub cost: Cost,
 }
 
 #[derive(Serialize)]
@@ -43,6 +45,7 @@ struct Qualification<'a> {
     host_arch: &'a str,
     scope: &'a str,
     gate: &'a Verdict,
+    cost: &'a Cost,
 }
 
 pub fn submit(options: &SubmitOptions) -> QueueVerdict {
@@ -53,6 +56,7 @@ pub fn submit(options: &SubmitOptions) -> QueueVerdict {
         qualification: None,
         failures: Vec::new(),
         gate: None,
+        cost: Cost::default(),
     };
     if let Err(reason) = integrate(options, &mut verdict) {
         verdict.failures.push(Finding {
@@ -84,7 +88,7 @@ fn integrate(options: &SubmitOptions, verdict: &mut QueueVerdict) -> Result<(), 
     let root = options.root.canonicalize().map_err(|e| e.to_string())?;
     let common =
         PathBuf::from(git(&root, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
-    let lease = Lease::acquire(&common.join("exact3-queue.lock"), Duration::from_secs(120))?;
+    let lease = Lease::acquire(&common.join("exact3-queue.lock"), Duration::from_secs(1320))?;
     let main = git(&root, &["rev-parse", "--verify", "refs/heads/main^{commit}"])?;
     // Updating a checked-out branch would leave its index and files behind its ref.
     let worktrees = git(&root, &["worktree", "list", "--porcelain"])?;
@@ -138,12 +142,14 @@ fn integrate(options: &SubmitOptions, verdict: &mut QueueVerdict) -> Result<(), 
         root: view.clone(),
         base: main.clone(),
         cache: options.cache.clone(),
+        build_budget: Duration::from_secs(1200),
         budget: Duration::from_secs(30),
         deny: options.deny.clone(),
         all: false,
     });
     let unchecked = result.checks.as_ref().map_or(Vec::new(), |c| c.unchecked.clone());
     let passed = result.passed && unchecked.is_empty();
+    verdict.cost = result.cost.clone();
     verdict.gate = Some(result);
     if !passed {
         return Err(if unchecked.is_empty() {
@@ -171,6 +177,7 @@ fn integrate(options: &SubmitOptions, verdict: &mut QueueVerdict) -> Result<(), 
             host_arch: std::env::consts::ARCH,
             scope: "default-features/current-host",
             gate: verdict.gate.as_ref().unwrap(),
+            cost: &verdict.cost,
         },
     )?;
     // Compare-and-swap is the last fallible action; a concurrent main move bounces.

@@ -5,7 +5,7 @@ use exact_loop::{gate, GateOptions};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] | gate check [--range A..B] [--summary] | queue submit BRANCH --message TEXT | hourly";
+const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate check [--range A..B] [--summary] | queue submit BRANCH --message TEXT | hourly";
 
 fn execute() -> Result<(serde_json::Value, bool), String> {
     let mut args = std::env::args().skip(1).peekable();
@@ -35,6 +35,7 @@ fn execute() -> Result<(serde_json::Value, bool), String> {
                 .unwrap_or_default()
                 .join(".cache/exact3/gate")
         }),
+        build_budget: Duration::from_secs(1200),
         budget: Duration::from_secs(30),
         deny: default_deny(),
         all: false,
@@ -62,14 +63,18 @@ fn execute() -> Result<(serde_json::Value, bool), String> {
             (_, "--cache") => options.cache = current.join(value),
             ("gate" | "check" | "queue", "--deny") => options.deny = Some(current.join(value)),
             ("gate", "--base") => options.base = value,
-            ("gate", "--budget-ms") => {
+            ("gate", "--budget-ms" | "--build-budget-ms") => {
                 let ms = value
                     .parse::<u64>()
                     .map_err(|_| format!("{arg} requires a positive integer"))?;
                 if ms == 0 || ms > 3_600_000 {
                     return Err(format!("{arg} must be within 1..3600000"));
                 }
-                options.budget = Duration::from_millis(ms);
+                if arg == "--build-budget-ms" {
+                    options.build_budget = Duration::from_millis(ms);
+                } else {
+                    options.budget = Duration::from_millis(ms);
+                }
             }
             ("check", "--range") => range = Some(value),
             ("queue", "--message") => message = Some(value),

@@ -78,6 +78,7 @@ impl Repo {
             root: self.directory.path().into(),
             cache: self.cache.path().into(),
             base: "main".into(),
+            build_budget: Duration::from_secs(1200),
             budget: Duration::from_secs(60),
             deny: Some(self.cache.path().join("deny.txt")),
             all: false,
@@ -154,7 +155,7 @@ fn a_unit_that_writes_into_the_tree_fails_the_run() {
     let repo = Repo::new();
     repo.write(
         "loop/tables/units.toml",
-        "[[unit]]\ncheck = \"printf '// written' >> leaf/src/lib.rs\"\ngate = true\npaths = [\"leaf\"]\n",
+        "[[unit]]\ncheck = \"printf '// written' >> leaf/src/lib.rs\"\ngate = true\npackage = \"leaf\"\npaths = [\"leaf\"]\n",
     );
     repo.commit();
     repo.write("leaf/src/lib.rs", &format!("{PASSING}// edited\n"));
@@ -337,7 +338,10 @@ fn the_cheapest_measured_unit_runs_first() {
 #[test]
 fn hourly_runs_everything_and_records_each_exit() {
     let repo = Repo::new();
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = \"exit 3\"\ngate = false\n");
+    repo.write(
+        "loop/tables/units.toml",
+        "[[unit]]\ncheck = \"exit 3\"\ngate = false\npaths = [\"leaf\"]\n",
+    );
     repo.commit();
     let (record, path) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
     assert!(path.exists());
@@ -348,28 +352,33 @@ fn hourly_runs_everything_and_records_each_exit() {
     assert!(exits.contains(&("cargo test -p leaf", Some(0))), "{exits:?}");
 }
 
+mod day_two;
 mod seeded;
 
 #[test]
-fn a_tree_change_stops_before_a_consumer_or_restorer_and_keeps_no_receipts() {
+fn a_tree_change_stops_before_a_consumer_or_restorer_and_keeps_prior_receipts() {
     let repo = Repo::new();
     repo.write(
         "loop/tables/units.toml",
         r#"[[unit]]
 check = "true"
 gate = true
+package = "leaf"
 paths = ["leaf"]
 [[unit]]
 check = "printf '// changed' >> leaf/src/lib.rs"
 gate = true
+package = "leaf"
 paths = ["leaf"]
 [[unit]]
 check = "test -s leaf/src/lib.rs"
 gate = true
+package = "leaf"
 paths = ["leaf"]
 [[unit]]
 check = "git restore leaf/src/lib.rs"
 gate = true
+package = "leaf"
 paths = ["leaf"]
 "#,
     );
@@ -378,7 +387,7 @@ paths = ["leaf"]
     let verdict = repo.gate();
     assert!(failed(&verdict).contains(&"tree-changed"), "{verdict:?}");
     assert_eq!(verdict.not_started.len(), 2, "{verdict:?}");
-    assert_eq!(repo.receipts(), 0);
+    assert_eq!(repo.receipts(), 1);
 }
 
 #[test]
@@ -460,7 +469,7 @@ fn hourly_prepare_exit_zero_cannot_skip_the_check() {
     let repo = Repo::new();
     repo.write(
         "loop/tables/units.toml",
-        "[[unit]]\nprepare = \"exit 0\"\ncheck = \"exit 7\"\ngate = false\n",
+        "[[unit]]\nprepare = \"exit 0\"\ncheck = \"exit 7\"\ngate = false\npaths = [\"leaf\"]\n",
     );
     repo.commit();
     let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
@@ -560,6 +569,7 @@ fn signal_child_gate() {
         base: "main".into(),
         deny: Some(cache.join("deny.txt")),
         cache,
+        build_budget: Duration::from_secs(1200),
         budget: Duration::from_secs(60),
         all: false,
     });

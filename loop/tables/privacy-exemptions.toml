@@ -118,3 +118,9 @@ path = "host/web-js/module.mjs"
 category = "home-path"
 line_pattern = '\.cache/exact/web-modules'
 reason = "The documented location of the shared module cache names no one's directory."
+
+[[exemption]]
+path = "grants/tests/fixtures/grants.json"
+category = "home-path"
+line_pattern = '^\s*"nativeFs".*With Space'
+reason = "Synthetic filesystem case, drive and separator fixtures exercise grant boundaries."
