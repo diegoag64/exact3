@@ -14,7 +14,7 @@ fn notes_slice() {
         "shell",
     )
     .unwrap();
-    assert_eq!(report.0.len(), 45);
+    assert_eq!(report.0.len(), 46);
     assert!(report.failures().is_empty(), "{:?}", report.failures());
     let outstanding: Vec<_> = report
         .0

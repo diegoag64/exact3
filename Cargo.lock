@@ -227,6 +227,7 @@ dependencies = [
  "contract-syntax",
  "contract-types",
  "exact-engine-api",
+ "exact-engine-host",
  "exact-engine-shell",
  "exact-js-value",
  "exact-kernel",
@@ -820,6 +821,7 @@ dependencies = [
 name = "exact-location"
 version = "0.1.0"
 dependencies = [
+ "exact-route",
  "serde",
 ]
 

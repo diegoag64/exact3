@@ -176,7 +176,8 @@ pub trait Engine {
     fn refuse(&mut self, shown: Acknowledgement) -> Verdict;
     /// The next revision to present, if one is published and none is in flight.
     fn take_revision(&mut self) -> Result<Option<Revision>, String>;
-    /// Boot or navigate to a URL, returning its canonical form; unmatched URLs change nothing.
+    /// Boot or navigate to a URL, returning its canonical form; an unmatched URL selects the
+    /// not-found route when the app declares one.
     fn open(&mut self, url: &str) -> Result<String, Refusal>;
     fn url(&self) -> String;
     fn turns(&self, from: u64) -> Vec<Turn>;

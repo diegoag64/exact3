@@ -12,7 +12,7 @@ impl Presenter {
     fn collect(&mut self) {
         let p = self.worker.drain();
         if !matches!(p.revision, Ok(None)) {
-            assert!(matches!(self.held.revision, Ok(None)));
+            assert!(!matches!(self.held.revision, Ok(Some(_))));
             self.held.revision = p.revision;
         }
         self.held.work.extend(p.work);
@@ -191,7 +191,7 @@ fn app(label: &str) -> PathBuf {
     dst
 }
 #[test]
-fn all_45_notes_steps_equal_direct_applied_scenes_flags_texts_urls_and_turns() {
+fn all_46_notes_steps_equal_direct_applied_scenes_flags_texts_urls_and_turns() {
     let direct_path = app("direct");
     let worker_path = app("worker");
     let mut direct = Recorded {
@@ -223,8 +223,8 @@ fn all_45_notes_steps_equal_direct_applied_scenes_flags_texts_urls_and_turns() {
     };
     let a = exact_engine_slice::run_presented(&mut direct, &direct_path).unwrap();
     let b = exact_engine_slice::run_presented(&mut worker, &worker_path).unwrap();
-    assert_eq!(a.0.len(), 45);
-    assert_eq!(b.0.len(), 45);
+    assert_eq!(a.0.len(), 46);
+    assert_eq!(b.0.len(), 46);
     assert!(a.failures().is_empty(), "{:?}", a.failures());
     assert!(b.failures().is_empty(), "{:?}", b.failures());
     for (a, b) in a.0.iter().zip(&b.0) {

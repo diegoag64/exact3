@@ -25,6 +25,10 @@ struct Decode<'a>(&'a Revision, Sides, Refusal);
 impl Visit for Decode<'_> {
     fn side<R: Side>(&mut self) {
         for row in R::rows(self.0) {
+            if let Err(e) = row.validate() {
+                self.2 = Err(e);
+                continue;
+            }
             let (offset, count) = row.text();
             let bytes = range(&self.0.utf8, offset, count).map(<[u8]>::to_vec);
             let text = bytes

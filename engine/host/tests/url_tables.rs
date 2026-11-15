@@ -155,7 +155,10 @@ component Home
                         for raw in variants(&plan, &url) {
                             for entry in [Entry::Strict, Entry::Web] {
                                 let expected = match entry {
-                                    Entry::Strict => table.open(&raw).and_then(|v| table.url(&v)),
+                                    Entry::Strict => match table.open(&raw).and_then(|v| table.url(&v)) {
+                                        Err(e) if e.reason == Reason::UnknownRoute && plan.routes.iter().any(|r| r.notfound) => entry.expected(&plan, &raw),
+                                        result => result,
+                                    },
                                     Entry::Web => entry.expected(&plan, &raw),
                                 };
                                 check(&mut interim, &plan, entry, &raw, &expected, &mut failures);
@@ -260,4 +263,172 @@ fn refusals_carry_the_location_reason_detail_and_fix() {
     ] {
         println!("{url}: {}", canonical_url(&plan, Some(url)).unwrap_err());
     }
+}
+
+fn location_definition_cases() -> Vec<(Plan, String, String)> {
+    let mut cases = vec![];
+    for name in ["MixedCase", "snake_case", "$id", "_id", "a0"] {
+        let plan = contract::compile(&format!("routes nav\n  home \"/\"\n  item \"/item/:{name}\"\ncomponent App\n  view\n    text \"ok\"\n")).unwrap();
+        cases.push((plan, "/item/%31".into(), "/item/1".into()));
+    }
+    for key in [
+        "MixedCase",
+        "snake_case",
+        "a b",
+        "é",
+        "\u{feff}key",
+        "a&=+",
+        "\u{1}",
+    ] {
+        let literal = serde_json::to_string(key).unwrap();
+        let plan = contract::compile(&format!("routes nav\n  home \"/\"\ncomponent App\n  derive q = searchParam(top(nav), {literal})\n  view\n    text q\n")).unwrap();
+        let encoded: String = key.bytes().map(|b| format!("%{b:02x}")).collect();
+        let canonical: String = key
+            .bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                    char::from(b).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect();
+        cases.push((
+            plan,
+            format!("/?{encoded}=text"),
+            format!("/?{canonical}=text"),
+        ));
+    }
+    let plan = contract::compile("routes nav\n  home \"/\"\n  item \"/item/:id\"\n  notfound\ncomponent App\n  derive q = searchParam(top(nav), \"q\")\n  view\n    text top(nav).name testId=\"route\"\n").unwrap();
+    for (raw, expected) in [
+        ("/missing/%61?%71=hello", "/missing/a?q=hello"),
+        ("/what", "/what"),
+        ("/unknown/", "/unknown/"),
+        ("/unknown//%61", "/unknown//a"),
+        ("/unknown/a%2fb", "/unknown/a%2Fb"),
+    ] {
+        cases.push((plan.clone(), raw.into(), expected.into()));
+    }
+    for value in ["%00", "%01", "%09", "%0a", "%7f", "%c2%85"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(["x".repeat(257), "x".repeat(65536)])
+    {
+        for prefix in ["/item/", "/?q=", "/unknown?q="] {
+            cases.push((
+                plan.clone(),
+                format!("{prefix}{value}"),
+                format!("{prefix}{}", value.to_ascii_uppercase()).replace('X', "x"),
+            ));
+        }
+    }
+    cases
+}
+
+fn definition_failures(
+    entry: impl Fn(&Plan, Entry, &str) -> Result<String, Refusal>,
+) -> Vec<String> {
+    let mut failures = vec![];
+    for (plan, raw, expected) in location_definition_cases() {
+        for kind in [Entry::Strict, Entry::Web] {
+            let actual = entry(&plan, kind, &raw);
+            if actual != Ok(expected.clone()) {
+                failures.push(format!(
+                    "{kind:?} {:?}: {actual:?}",
+                    raw.chars().take(100).collect::<String>()
+                ));
+            }
+        }
+    }
+    failures
+}
+
+#[test]
+fn location_definition_names_notfound_and_text_on_both_engines() {
+    let mut failures = definition_failures(|plan, entry, raw| entry.open(plan, raw));
+    for (plan, raw, expected) in location_definition_cases() {
+        if canonical_url(&plan, None).is_err() {
+            continue;
+        }
+        let (mut interim, mut shell) = engines(&plan);
+        for entry in [Entry::Strict, Entry::Web] {
+            check(
+                &mut interim,
+                &plan,
+                entry,
+                &raw,
+                &Ok(expected.clone()),
+                &mut failures,
+            );
+            check(
+                &mut shell,
+                &plan,
+                entry,
+                &raw,
+                &Ok(expected.clone()),
+                &mut failures,
+            );
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn seeded_location_trial_restrictions_are_refused() {
+    for cause in 0..3 {
+        let failures = definition_failures(|plan, entry, raw| {
+            let seed = match cause {
+                0 => {
+                    plan.query_params
+                        .iter()
+                        .any(|q| plan.str(q.name) == "MixedCase")
+                        || plan
+                            .routes
+                            .iter()
+                            .any(|r| plan.str(r.pattern).contains(":MixedCase"))
+                }
+                1 => raw.starts_with("/missing/") && plan.routes.iter().any(|r| r.notfound),
+                _ => raw.contains("%01"),
+            };
+            if seed {
+                Err(Refusal {
+                    reason: Reason::Type,
+                    detail: "seeded restriction".into(),
+                    fix: "accept the definition's location",
+                })
+            } else {
+                entry.open(plan, raw)
+            }
+        });
+        assert!(!failures.is_empty(), "cause {cause} escaped the URL table");
+        println!("cause {cause}: URL table refuses the seed");
+    }
+}
+
+#[test]
+fn notfound_is_selected_and_absent_fallback_refuses_without_a_turn() {
+    let plan = location_definition_cases().into_iter().find(|(p, _, _)| p.routes.iter().any(|r| r.notfound)).unwrap().0;
+    let (mut interim, mut shell) = engines(&plan);
+    fn selected<E: Engine>(engine: &mut E, url: &str) {
+        assert_eq!(engine.open(url), Ok(url.into()));
+        let Answered::Node(Some(node)) = engine.sync(Question::Find { test_id: "route".into() }).unwrap() else { panic!("missing route view"); };
+        assert_eq!(engine.sync(Question::Text { node }), Ok(Answered::Texts(vec!["notfound".into()])));
+    }
+    for entry in [Entry::Strict, Entry::Web] {
+        let url = entry.open(&plan, "/missing/%61?q=text").unwrap();
+        assert_eq!(url, "/missing/a?q=text");
+        selected(&mut interim, &url);
+        selected(&mut shell, &url);
+    }
+    let mut no_fallback = plan;
+    no_fallback.routes.retain(|r| !r.notfound);
+    let (mut interim, mut shell) = engines(&no_fallback);
+    let mut failures = vec![];
+    for entry in [Entry::Strict, Entry::Web] {
+        let expected = entry.open(&no_fallback, "/unknown");
+        assert_eq!(expected.as_ref().unwrap_err().reason, Reason::UnknownRoute);
+        check(&mut interim, &no_fallback, entry, "/unknown", &expected, &mut failures);
+        check(&mut shell, &no_fallback, entry, "/unknown", &expected, &mut failures);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

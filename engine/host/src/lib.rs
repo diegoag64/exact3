@@ -229,13 +229,8 @@ pub fn canonical_url(plan: &exact_plan::Plan, raw: Option<&str>) -> Result<Strin
     let mut ty = plan.slot(plan.router.ok_or_else(bad)?).ty;
     for name in ["tabs", "stack", "params"] {
         let fields = plan.type_(ty).fields;
-        ty = fields
-            .iter()
-            .find_map(|id| {
-                let f = plan.field(id);
-                (plan.str(f.name) == name).then_some(f.ty)
-            })
-            .ok_or_else(bad)?;
+        let field = fields.iter().map(|id| plan.field(id)).find(|f| plan.str(f.name) == name);
+        ty = field.ok_or_else(bad)?.ty;
         if name != "params" {
             ty = plan.type_(ty).elem.ok_or_else(bad)?;
         }
@@ -249,16 +244,9 @@ pub fn canonical_url(plan: &exact_plan::Plan, raw: Option<&str>) -> Result<Strin
                 .split('/')
                 .filter_map(|s| s.strip_prefix(':'))
                 .filter(|n| declared.iter().any(|f| plan.str(plan.field(f).name) == *n))
-                .map(|name| Param {
-                    name,
-                    kind: Kind::Text,
-                    required: true,
-                })
-                .chain(plan.query_params.iter().map(|q| Param {
-                    name: plan.str(q.name),
-                    kind: Kind::Text,
-                    required: false,
-                }))
+                .map(|name| (name, true))
+                .chain(plan.query_params.iter().map(|q| (plan.str(q.name), false)))
+                .map(|(name, required)| Param { name, kind: Kind::Text, required })
                 .collect()
         })
         .collect();
@@ -280,5 +268,17 @@ pub fn canonical_url(plan: &exact_plan::Plan, raw: Option<&str>) -> Result<Strin
         })
         .collect();
     let table = Routes::new(&rows)?;
-    raw.map_or_else(|| Ok(String::new()), |url| table.url(&table.open(url)?))
+    let Some(url) = raw else { return Ok(String::new()); };
+    match table.open(url) {
+        Ok(value) => table.url(&value),
+        Err(error) if error.reason == Reason::UnknownRoute => {
+            let Some(i) = plan.routes.iter().position(|r| r.notfound) else { return Err(error); };
+            let rows = [Route {
+                name: "notfound", pattern: "/", params: &params[i], parent: None,
+                ..rows.first().ok_or_else(bad)?.clone()
+            }];
+            Routes::new(&rows)?.unmatched_url(url)
+        }
+        Err(error) => Err(error),
+    }
 }

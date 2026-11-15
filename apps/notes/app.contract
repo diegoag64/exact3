@@ -6,6 +6,7 @@
 routes nav
   notes "/"
     note "/notes/:id"
+  notfound
 
 shape Note
   id: number
@@ -31,6 +32,8 @@ component Notes
   resource list = allNotes() as shape Note[] else empty()
   resource detail = oneNote(openId) when openId != "" as shape Note else empty()
   mutation saved as shape Note refreshes list
+  action home
+    nav = go(nav, path("notes"))
   action open(id: number)
     nav = push(nav, path("note", `${id}`))
   action edit(v: string)
@@ -53,3 +56,9 @@ component Notes
               text "Save"
             if failed(saved)
               text "The note couldn't be saved." testId="error"
+        if e.name == "notfound"
+          column navigationKey=`${e.id}` position="absolute" inset=0 gap=8 testId="not-found"
+            h1 "Page not found" testId="not-found-title"
+            text `There is no page at ${e.url}.` testId="not-found-message"
+            button press=home testId="not-found-home"
+              text "Home"

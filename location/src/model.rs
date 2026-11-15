@@ -3,7 +3,6 @@ use std::fmt;
 
 pub const MAX_DEPTH: usize = 8;
 pub const MAX_NODES: usize = 64;
-pub const MAX_TEXT_BYTES: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Reason {
@@ -177,14 +176,19 @@ impl<'a> Routes<'a> {
             }
             let mut params = BTreeSet::new();
             for p in row.params {
-                if !identifier(p.name) || !params.insert(p.name) {
+                if p.name.is_empty() || !params.insert(p.name) {
                     return Err(bad(row.name));
                 }
             }
             let mut captures = BTreeSet::new();
             for segment in parts(row.pattern) {
                 if let Some(name) = segment.strip_prefix(':') {
-                    if !captures.insert(name)
+                    if !name
+                        .starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | '$'))
+                        || !name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_$".contains(&b))
+                        || !captures.insert(name)
                         || !row.params.iter().any(|p| p.name == name && p.required)
                     {
                         return Err(bad(row.name));
@@ -192,6 +196,13 @@ impl<'a> Routes<'a> {
                 } else if !identifier(segment) {
                     return Err(bad(row.name));
                 }
+            }
+            if row
+                .params
+                .iter()
+                .any(|p| p.name.starts_with('_') && !captures.contains(p.name))
+            {
+                return Err(bad(row.name));
             }
             if row.places.is_empty() {
                 return Err(bad(row.name));
@@ -290,12 +301,14 @@ impl<'a> Routes<'a> {
                 ));
             }
             if let Parameter::Text(s) = value {
-                if s.len() > MAX_TEXT_BYTES
-                    || s.chars().any(char::is_control)
-                    || (parts(row.pattern).any(|s| s.strip_prefix(':') == Some(name))
-                        && (s.is_empty() || s == "." || s == ".." || s.contains(['/', '\\'])))
+                if parts(row.pattern).any(|s| s.strip_prefix(':') == Some(name))
+                    && (s.is_empty() || s == "." || s == ".." || s.contains(['/', '\\']))
                 {
-                    return Err(refuse(Reason::Type, name, "use bounded text without controls, and a non-dot path segment without separators"));
+                    return Err(refuse(
+                        Reason::Type,
+                        name,
+                        "use a non-empty, non-dot path segment without separators",
+                    ));
                 }
             }
         }

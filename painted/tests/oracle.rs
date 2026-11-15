@@ -148,6 +148,14 @@ fn check_covered(k: &Kernel, output: &Read, covered: &[u32]) -> Result<(), Strin
                 return Err("radii differ".into());
             }
         }
+        match (n.props.heading(), d.heading) {
+            (None, None) => {}
+            (Some(level), Some(h))
+                if i64::from(h.level) == level
+                    && h.size == n.text_style().font_size
+                    && h.weight == u32::from(n.text_style().font_weight) => {}
+            _ => return Err("heading text style differs".into()),
+        }
         let kind = kind_of(n.node_type, n.props.str(PropId::Type)).unwrap();
         let textual = matches!(kind, Kind::Text | Kind::Field);
         let mut at = Some(n);
@@ -242,6 +250,9 @@ fn names(k: &Kernel, nodes: &[Accessible]) -> Result<(), String> {
             .str(PropId::AccessibilityRole)
             .map(|r| Role::named(r).unwrap())
             .unwrap_or(kind.role());
+        if a.level.map(i64::from) != n.props.heading() {
+            return Err("heading level differs".into());
+        }
         if a.role != role {
             return Err("accessible role differs".into());
         }
@@ -828,4 +839,44 @@ fn the_whole_control_face_is_owned_through_nested_nodes() {
         assert_eq!(output.accessibility[0].name, "Accessible");
         assert_eq!(output.owned, vec![(999, owner), (text, owner)]);
     }
+}
+
+#[test]
+fn headings_use_the_kernel_level_default_style_and_authored_overrides() {
+    for level in 1..=6 {
+        for authored in ["", "font-size=19 font-weight=500"] {
+            let r = source(&format!("component Title\n  view\n    text \"Title\" role=\"heading\" aria-level={level} {authored}\n"));
+            let output = exact_painted::read(&snapshot(r.kernel(), &[])).unwrap();
+            check(r.kernel(), &output).unwrap();
+            names(r.kernel(), &output.accessibility).unwrap();
+            assert!(output
+                .accessibility_text()
+                .contains(&format!("level={level}")));
+        }
+    }
+}
+#[test]
+fn seeded_heading_semantics_and_style_are_refused_by_the_kernel_comparison() {
+    let r = source("component Title\n  view\n    h2 \"Title\"\n");
+    let original = exact_painted::read(&snapshot(r.kernel(), &[])).unwrap();
+    check(r.kernel(), &original).unwrap();
+    names(r.kernel(), &original.accessibility).unwrap();
+    let mut output = original.clone();
+    output.accessibility[0].level = Some(6);
+    assert_eq!(
+        names(r.kernel(), &output.accessibility).unwrap_err(),
+        "heading level differs"
+    );
+    let mut output = original.clone();
+    output.display[0].heading.as_mut().unwrap().weight = 100;
+    assert_eq!(
+        check(r.kernel(), &output).unwrap_err(),
+        "heading text style differs"
+    );
+    let mut output = original;
+    output.display[0].heading = None;
+    assert_eq!(
+        check(r.kernel(), &output).unwrap_err(),
+        "heading text style differs"
+    );
 }

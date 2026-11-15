@@ -1,4 +1,4 @@
-//! A dependency-free location value and the executable trial of LLP 1172.007 step 14.
+//! A location value and the executable trial of LLP 1172.007 step 14.
 //! No navigation history or mutable singleton is part of this crate.
 mod codec;
 mod model;

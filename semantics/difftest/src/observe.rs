@@ -232,6 +232,19 @@ pub struct Control {
 }
 
 impl Driver {
+    pub(crate) fn location(&self) -> Option<String> {
+        let r = self.runner.as_ref()?;
+        let routing = exact_runner::runner::routing(&self.plan).ok()??;
+        let router = routing.read(r.slot(self.plan.str(self.plan.slot(routing.slot()).name))?)?;
+        router
+            .tabs
+            .iter()
+            .find(|t| t.name == router.tab)?
+            .stack
+            .last()
+            .map(|e| e.location())
+    }
+
     /// Boot once, retaining the oracle even when boot refuses.
     pub fn new(plan: Plan, oracle: Oracle) -> (Self, Vec<String>) {
         let kept = oracle.handle();

@@ -135,12 +135,17 @@ fn side(t: &Value) -> String {
     let range = text.map(|f| format!("(self.{f}_offset, self.{f}_count)"));
     let (get, set) = range
         .map_or(("(0, 0)".into(), "let _ = at;".into()), |r| (r.clone(), format!("{r} = at;")));
+    let validation = list(&t["fields"]).iter().filter(|f| f[2].is_array()).map(|f| {
+        let (field, low, high) = (s(&f[0]), &f[2][0], &f[2][1]);
+        format!("if !({low}..={high}).contains(&self.{field}) {{ return Err(\"{name}.{field} outside {low}..={high}; publish a valid value\".into()); }}\n")
+    }).collect::<String>();
     format!(
         "impl Side for {name} {{\nconst TABLE: Table = Table::{name};\nconst BY_NODE: bool = {};\n\
          #[allow(clippy::unnecessary_cast)]\nfn key(&self) -> u64 {{ self.{key} as u64 }}\nfn text(&self) -> (u32, u32) {{ {get} }}\n\
          fn set_text(&mut self, at: (u32, u32)) {{ {set} }}\n\
          fn rows(r: &Revision) -> &Vec<Self> {{ &r.{plural} }}\nfn rows_mut(r: &mut Revision) -> &mut Vec<Self> {{ &mut r.{plural} }}\n\
-         fn of(s: &Sides) -> &Rows<Self> {{ &s.{plural} }}\nfn of_mut(s: &mut Sides) -> &mut Rows<Self> {{ &mut s.{plural} }}\n}}",
+         fn of(s: &Sides) -> &Rows<Self> {{ &s.{plural} }}\nfn of_mut(s: &mut Sides) -> &mut Rows<Self> {{ &mut s.{plural} }}\n\
+         fn validate(&self) -> Result<(), String> {{ {validation}Ok(()) }}\n}}",
         key == "node"
     )
 }

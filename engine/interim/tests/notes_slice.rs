@@ -45,7 +45,7 @@ struct Seeded(Interim, Seed);
 enum Seed {
     AcceptsLateReplies,
     RunsNewestFirst,
-    OpensAnyUrl,
+    RefusesUnmatchedUrl,
     ForgetsCancellations,
     LosesWrites,
     WrongAssignment,
@@ -185,7 +185,11 @@ impl Engine for Seeded {
     }
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
         match self.0.open(url) {
-            Err(_) if self.1 == Seed::OpensAnyUrl => Ok(url.into()),
+            Ok(_) if self.1 == Seed::RefusesUnmatchedUrl && url == "/nowhere" => Err(Refusal {
+                reason: exact_location::Reason::UnknownRoute,
+                detail: url.into(),
+                fix: "select the declared not-found route",
+            }),
             r => r,
         }
     }
@@ -265,9 +269,9 @@ fn seeded_the_posted_queue_run_newest_first() {
 }
 
 #[test]
-fn seeded_open_accepting_a_url_no_route_matches() {
+fn seeded_open_refusing_the_declared_not_found_route() {
     assert_eq!(
-        refused(Seed::OpensAnyUrl),
+        refused(Seed::RefusesUnmatchedUrl),
         [at("open a URL no route matches", &["verdict"])]
     );
 }

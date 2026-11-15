@@ -52,6 +52,8 @@ fn state(shell: &mut Shell, plan: &Plan, out: &mut Vec<String>) {
 
 #[path = "shell_initializers.rs"]
 mod initializers;
+#[path = "shell_urls.rs"]
+mod urls;
 
 fn execute(plan: &Plan, case: &Case) -> Result<Vec<String>, String> {
     let answers = Rc::new(RefCell::new(Vec::<Reply>::new()));
@@ -503,7 +505,9 @@ fn measure(args: &[String]) -> Result<Census, String> {
             }
         }
         let law = declared_law(&case.name)?;
-        let declaration = if law.as_deref() == Some("owned-initializers-run-on-first-mount") {
+        let declaration = if law.as_deref() == Some("typed-link-admission") {
+            urls::check(&plan, case, &actual)
+        } else if law.as_deref() == Some("owned-initializers-run-on-first-mount") {
             initializers::check(&plan, case, &actual)
         } else {
             declared(&case.name, &runner, &actual)

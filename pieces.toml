@@ -39,7 +39,8 @@ check = "cargo test -p exact-static-web"
 seeded = "cargo test -p exact-static-web seeded_"
 interface = "web/src/lib.rs"
 # Mutation programs retain the shared ceiling while deleting the old DOM surgery.
-ceiling = 2689
+# Static heading elements, platform text-style CSS and level refusal add 15 source lines.
+ceiling = 2704
 
 [[piece]]
 path = "cli"
@@ -61,7 +62,8 @@ path = "scene"
 check = "cargo test -p exact-scene"
 seeded = "cargo test -p exact-scene --test changes seeded_"
 interface = "scene/src/lib.rs"
-ceiling = 1125
+# Heading level, resolved text style and generated range validation add 31 source lines.
+ceiling = 1156
 
 [[piece]]
 path = "apple"

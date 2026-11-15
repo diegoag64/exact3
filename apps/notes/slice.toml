@@ -141,7 +141,17 @@ shows = { list = ["Groceries", "Ideas, sorted"] }
 name = "open a URL no route matches"
 holds = true
 open = "/nowhere"
-verdict = "Refused"
+url = "/nowhere"
+shows = { not-found = ["Page not found", "There is no page at /nowhere.", "Home"], not-found-title = ["Page not found"], not-found-message = ["There is no page at /nowhere."] }
+revision = true
+
+[[step]]
+name = "Back from the not-found page returns to the list"
+holds = true
+events = [{ back = true }]
+url = "/"
+shows = { list = ["Groceries", "Ideas, sorted"] }
+revision = true
 
 [[step]]
 name = "open a detail by URL"
@@ -201,9 +211,9 @@ site = ["app.contract", """button press=open(n.id) appearance="none" testId=`row
                 text n.title color="note.ink" testId=`title-${n.id}`""", []]
 
 [[step]]
-name = "the scene publishes the list"
+name = "the list is already presented and an unchanged turn publishes nothing"
 holds = true
-revision = true
+revision = false
 
 [[step]]
 name = "set the list's token"

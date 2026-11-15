@@ -101,6 +101,7 @@ final class SessionView: UIView {
                 // a size no author wrote is the body size the session was given.
                 let size = fonts.first { $0.node == node.node }?.size ?? font
                 label.font = UIFont.preferredFont(forTextStyle: .body).withSize(CGFloat(size))
+                label.accessibilityTraits = next.roles.first { $0.node == node.node }.flatMap { SceneRole(rawValue: $0.role) }?.traits ?? .staticText
                 label.textColor = .label
                 label.numberOfLines = 0
                 let text = texts.first { $0.node == node.node }

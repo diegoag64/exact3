@@ -894,7 +894,9 @@ fn seeded_interrupted_notes_edit_preserves_the_repository() {
         assert!(std::fs::read_to_string(app.join("app.forma"))
             .unwrap()
             .contains("#b91c1c"));
-        std::fs::write(marker, app.to_str().unwrap()).unwrap();
+        let pending = Path::new(&marker).with_extension("pending");
+        std::fs::write(&pending, app.to_str().unwrap()).unwrap();
+        std::fs::rename(pending, marker).unwrap();
         loop {
             std::thread::park();
         }

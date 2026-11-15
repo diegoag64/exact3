@@ -64,7 +64,17 @@ url = "/"
 name = "open a URL no route matches"
 holds = true
 open = "/nowhere"
-verdict = "Refused"
+url = "/nowhere"
+shows = { not-found = ["Page not found", "There is no page at /nowhere.", "Home"], not-found-title = ["Page not found"], not-found-message = ["There is no page at /nowhere."] }
+revision = true
+
+[[step]]
+name = "Back from the not-found page returns to the list"
+holds = true
+events = [{ back = true }]
+url = "/"
+shows = { list = ["Groceries", "Ideas"] }
+revision = true
 
 [[step]]
 name = "open a detail by URL"

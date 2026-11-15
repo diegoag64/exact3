@@ -629,3 +629,19 @@ gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/feed", "engine", "model", "runner"]
 reason = "Every feed word through four events and every feed program case compares the emitted hostless page with the engine; only Chrome is sampled."
+
+[[unit]]
+check = "cargo test -p exact-scene --test census -- --ignored --nocapture"
+gate = false
+paths = ["apps", "scene", "contract", "kernel", "runner"]
+reason = "The route corpus census reports every undeclared scene fact together, including the compiler fallback and source-admission refusals."
+
+[[unit]]
+check = "cargo test -p contract-difftest --lib shell::tests::url_ -- --nocapture"
+gate = true
+budget_ms = 1100
+measured_ms = 520
+# Processor readings_ms = [520, 460, 460, 460, 460]
+package = "contract-difftest"
+paths = ["engine/shell", "engine/host", "location", "semantics/difftest", "semantics/corpus/routes", "runner", "plan", "contract"]
+reason = "The URL corpus and printed random seed 300 compare the shell with the copied runner under typed admission, including retained refusal mutations; the two tests take 0.32 s after compilation. Lean remains hourly."

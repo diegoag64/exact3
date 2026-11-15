@@ -118,6 +118,14 @@ fn emit(
             ))
             .range(range.clone())
         })?;
+    let level = node.props.heading();
+    if level.is_some_and(|n| !(1..=6).contains(&n)) {
+        return Err(unsupported("Heading level must be 1 to 6")
+            .range(range)
+            .into());
+    }
+    let heading = level.map(|n| format!("h{n}"));
+    let tag = heading.as_deref().unwrap_or(tag);
     let css = styles(&node, site.0, census)
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
     let mut attrs = if *live {
@@ -142,7 +150,7 @@ fn emit(
             PropId::NavigationKey => {}
             PropId::NavigationBack if value.as_str() == Some("") => {}
             PropId::Href => {
-                if *tag != "a" {
+                if tag != "a" {
                     return Err(unsupported("A link handler needs anchor projection")
                         .range(range.clone())
                         .into());
@@ -168,6 +176,8 @@ fn emit(
             }
             PropId::AccessibilityRole
                 if node.node_type == NodeType::Control && value.as_str() == Some("button") => {}
+            PropId::AccessibilityRole | PropId::AccessibilityHeadingLevel if heading.is_some() => {}
+            PropId::FontShorthand if heading.is_some() => {}
             PropId::TestId => attrs.push_str(&format!(
                 " data-testid=\"{}\"",
                 escape(value.as_str().unwrap_or(""))
@@ -203,7 +213,7 @@ fn emit(
             .node(
                 runner,
                 site,
-                *tag == "a",
+                tag == "a",
                 node.props.str(PropId::Text) == Some(""),
                 census,
             )
@@ -217,7 +227,7 @@ fn emit(
         page.html.push_str(&format!(" style=\"{}\"", escape(&css)));
     }
     page.html.push('>');
-    if *tag == "input" {
+    if tag == "input" {
         return Ok(());
     }
     if node.node_type == NodeType::Text {
@@ -290,6 +300,11 @@ pub(crate) fn style_value(
             Unit::Rem => format!("{value}rem"),
             Unit::Em => format!("{value}em"),
             Unit::Viewport(unit) => format!("{value}{}", unit.name()),
+            Unit::TextStyle(_) => {
+                let medium = exact_kernel::style::relative::MEDIUM;
+                let rem = relative.px(value, medium, medium, 1., &Default::default()) / medium;
+                format!("{rem}rem")
+            }
             _ => return Err(format!("relative style {} projection", id.name())),
         }
     } else {

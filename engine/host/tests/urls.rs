@@ -57,7 +57,10 @@ fn generated_urls_agree_with_location() {
                 for raw in variants(&plan, &url) {
                     for entry in [Entry::Strict, Entry::Web] {
                         let expected = match entry {
-                            Entry::Strict => table.open(&raw).and_then(|v| table.url(&v)),
+                            Entry::Strict => match table.open(&raw).and_then(|v| table.url(&v)) {
+                                        Err(e) if e.reason == Reason::UnknownRoute && plan.routes.iter().any(|r| r.notfound) => entry.expected(&plan, &raw),
+                                        result => result,
+                                    },
                             Entry::Web => entry.expected(&plan, &raw),
                         };
                         let admitted = entry.open(&plan, &raw);

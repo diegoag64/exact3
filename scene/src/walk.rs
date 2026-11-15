@@ -37,6 +37,7 @@ pub(crate) fn row<S: Sink, R: Side>(
         let (key, table) = (row.key(), R::TABLE);
         return Err(format!("{key} has a {table:?} row, which these tables leave out; publish it through a producer"));
     }
+    row.validate()?;
     sink.row(row, text())
 }
 
@@ -75,6 +76,23 @@ fn record<S: Sink>(kernel: &Kernel, n: &NodeRef<'_>, facts: &Facts, sink: &mut S
             row(sink, Authored::new(node, role as u32), String::new)?;
         }
     }
+    if let Some(default) = props.heading() {
+        let level = match props.get(PropId::AccessibilityHeadingLevel) {
+            Some(exact_kernel::PropValue::Int(level)) => *level,
+            None => default,
+            _ => {
+                return Err("heading aria-level is not an integer; publish an integer level".into())
+            }
+        };
+        let level = u32::try_from(level)
+            .map_err(|_| "heading level overflows u32; publish a valid level")?;
+        let style = n.text_style();
+        row(
+            sink,
+            Heading::new(node, level, style.font_size, u32::from(style.font_weight)),
+            String::new,
+        )?;
+    }
     if let Some(label) = props.str(PropId::AccessibilityLabel) {
         row(sink, Label::new(node), || label.to_string())?;
     }
@@ -83,7 +101,10 @@ fn record<S: Sink>(kernel: &Kernel, n: &NodeRef<'_>, facts: &Facts, sink: &mut S
         Kind::Field => props.str(PropId::Value).unwrap_or_default().to_string(),
         _ => String::new(),
     };
-    if matches!(kind, Kind::Text | Kind::Field) && authored_size(kernel, node) {
+    if matches!(kind, Kind::Text | Kind::Field)
+        && props.heading().is_none()
+        && authored_size(kernel, node)
+    {
         row(sink, Font::new(node, n.text_style().font_size), String::new)?;
     }
     if !text.is_empty() {

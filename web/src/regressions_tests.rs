@@ -237,7 +237,7 @@ fn notes_publication_refusals_by_phase() {
         "projection first: web.static-required: Node 0 needs a percentage-height root containing block",
         "script: mutation routes",
         "web.static-required: Authored notfound route needs build-time rendering",
-        "web.static-required: Node 7 needs URL query or fragment binding lowering",
+        "web.static-required: Node 11 needs URL query or fragment binding lowering",
         "web.static-required: Route / needs request-time route enumeration",
         "web.static-required: Route /notes/:id needs request-time route enumeration",
     ].into_iter().map(str::to_owned).collect());

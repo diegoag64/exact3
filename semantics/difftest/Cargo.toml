@@ -29,6 +29,7 @@ serde_json = "1.0"
 sha2 = "0.10"
 
 exact-engine-shell = { path = "../../engine/shell" }
+exact-engine-host = { path = "../../engine/host" }
 exact-engine-api = { path = "../../engine/api" }
 exact-js-value = { path = "../../js/value" }
 toml = "0.8"

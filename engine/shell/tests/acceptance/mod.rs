@@ -544,7 +544,7 @@ fn seeded_missing_provenance_fails_the_notes_acceptance() {
         "shell",
     )
     .unwrap();
-    for step in [9, 11, 25, 26, 28, 29] {
+    for step in [9, 11, 26, 27, 29, 30] {
         assert!(!report.0[step - 1].failed.is_empty(), "step {step}");
     }
 }

@@ -166,11 +166,7 @@ pub(crate) fn encode_destination(
     }
     Ok((path, query))
 }
-pub(crate) fn decode_destination(
-    table: &Routes,
-    path: &str,
-    mut query: BTreeMap<String, String>,
-) -> Result<Destination, Refusal> {
+fn path_segments(path: &str) -> Result<Vec<String>, Refusal> {
     if !path.starts_with('/') || path.starts_with("//") || path.contains(['?', '#', '\\']) {
         return Err(refuse(
             Reason::Syntax,
@@ -178,7 +174,14 @@ pub(crate) fn decode_destination(
             "use an origin-relative path without a fragment or backslash",
         ));
     }
-    let segments = parts(path).map(unescape).collect::<Result<Vec<_>, _>>()?;
+    parts(path).map(unescape).collect()
+}
+pub(crate) fn decode_destination(
+    table: &Routes,
+    path: &str,
+    mut query: BTreeMap<String, String>,
+) -> Result<Destination, Refusal> {
+    let segments = path_segments(path)?;
     let row = table
         .rows()
         .iter()
@@ -350,6 +353,16 @@ pub(crate) fn unescape(value: &str) -> Result<String, Refusal> {
 }
 
 impl Routes<'_> {
+    /// Canonicalize an unmatched path using a root row's query declarations.
+    pub fn unmatched_url(&self, url: &str) -> Result<String, Refusal> {
+        let (path, query) = split_query(url)?;
+        let segments = path_segments(&path)?;
+        let canonical = format!("/{}", segments.iter().map(|s| escape(s)).collect::<Vec<_>>().join("/"));
+        let canonical = exact_route::canonical(&canonical);
+        let destination = decode_destination(self, "/", query)?;
+        let (_, query) = encode_destination(self, &destination)?;
+        Ok(join_query(&canonical, query))
+    }
     /// Open with the chosen spelling, using only the table and URL.
     pub fn open(&self, url: &str) -> Result<Location, Refusal> {
         Query.parse(self, url)

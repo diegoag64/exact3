@@ -1,9 +1,9 @@
 # Agreement is a floor; differences and outside cases are ceilings.
 # Declared cases remain distinct from agreement.
 [corpus]
-agree = 547
+agree = 548
 differ = 9
-declared = 5
+declared = 8
 outside = 82
 
 [random]

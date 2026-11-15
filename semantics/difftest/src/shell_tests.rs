@@ -435,3 +435,75 @@ fn first_mount_initializers_match_separate_runner_deliveries() {
         }
     }
 }
+
+#[test]
+fn url_regressions_follow_the_definition_and_refuse_transition_seeds() {
+    for path in ["routes/fragment.contract", "routes/location-values.contract"] {
+        for script in crate::corpus(&[crate::leanrun::project().join("corpus").join(path)])
+            .unwrap()
+            .0
+        {
+            let case = script.case;
+            let plan = crate::compile(&case).unwrap();
+            let (expected, _) =
+                observe::run(plan.clone(), Oracle::for_case(&plan, &case), &case.events);
+            let actual = execute(&plan, &case).unwrap();
+            assert!(
+                differing_fields(&expected, &actual).is_empty(),
+                "{}",
+                case.name
+            );
+            let mut seed = plan.clone();
+            seed.actions[0].body = seed.slot(seed.router.unwrap()).init;
+            let wrong_transition = execute(&seed, &case).unwrap();
+            assert!(
+                !differing_fields(&expected, &wrong_transition).is_empty(),
+                "{}: navigation transition seed escaped",
+                case.name
+            );
+        }
+    }
+}
+
+#[test]
+fn url_typed_links_compare_declared_refusals_and_every_later_field() {
+    let mut cases = Vec::new();
+    for path in ["routes/params.contract", "routes/tabs.contract"] {
+        cases.extend(
+            crate::corpus(&[crate::leanrun::project().join("corpus").join(path)])
+                .unwrap()
+                .0
+                .into_iter()
+                .map(|s| s.case)
+                .filter(|c| {
+                    declared_law(&c.name).unwrap().as_deref() == Some("typed-link-admission")
+                }),
+        );
+    }
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let plan = crate::compile(&case).unwrap();
+        let actual = execute(&plan, &case).unwrap_or_else(|e| vec![format!("adapter error: {e}")]);
+        assert_eq!(
+            urls::check(&plan, &case, &actual),
+            Ok(true),
+            "{}",
+            case.name
+        );
+        let mut fields = std::collections::BTreeSet::new();
+        for i in (0..actual.len()).rev() {
+            if actual[i].starts_with('#')
+                || !fields.insert(actual[i].split_whitespace().next().unwrap())
+            {
+                continue;
+            }
+            let mut seed = actual.clone();
+            seed[i].push_str(" wrong");
+            assert!(
+                urls::check(&plan, &case, &seed).is_err(),
+                "{} field {i}",
+                case.name
+            );
+        }
+    }
+}

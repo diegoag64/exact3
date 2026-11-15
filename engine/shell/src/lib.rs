@@ -676,10 +676,11 @@ impl Shell {
             } else {
                 "/".into()
             };
-            let url = self
-                .canonical
-                .map_or_else(|| Ok(url.clone()), |entry| entry(&self.plan, Some(&url)))
-                .map_err(|e| e.to_string())?;
+            // A fragment belongs to the visit, outside the typed location codec.
+            let url = self.canonical.map_or_else(|| Ok(url.clone()), |entry| {
+                entry(&self.plan, Some(url.split('#').next().unwrap()))
+                    .map(|canonical| canonical + url.find('#').map_or("", |i| &url[i..]))
+            }).map_err(|e| e.to_string())?;
             self.commit_kernel(&ops)?;
             self.release(&candidate, &mut released, &mut cancelled);
             ids.retain(|v| self.kernel.node(v).is_some());

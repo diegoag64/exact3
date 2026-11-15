@@ -33,6 +33,8 @@ pub trait Side: Copy + PartialEq + std::fmt::Debug + Default {
     /// Keyed by node: removing the node removes its row.
     const BY_NODE: bool;
     fn key(&self) -> u64;
+    /// Validate the constraints declared on this record.
+    fn validate(&self) -> Refusal;
     /// The record's string as an offset and count in the UTF-8 arena; `(0, 0)` for none.
     fn text(&self) -> (u32, u32);
     fn set_text(&mut self, at: (u32, u32));

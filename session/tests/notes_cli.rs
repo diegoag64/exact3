@@ -172,7 +172,14 @@ fn walk(app: &Path) -> Result<(), Wrong> {
         3,
     )?;
     let e = at("a URL no route matches", &["open", "/nowhere"])?;
-    refused("a URL no route matches", &e, "session.refused", 3)
+    passes("a URL no route matches", &e, 4, |r| r["url"] == "/nowhere")?;
+    let e = at("the not-found page", &["show", "not-found"])?;
+    passes("the not-found page", &e, 4, |r| {
+        r["texts"] == json!(["Page not found", "There is no page at /nowhere.", "Home"])
+    })?;
+    let e = at("Back from not-found", &["back"])?;
+    passes("Back from not-found", &e, 5, |r| r["url"] == "/notes/2")?;
+    Ok(())
 }
 
 /// A copy of the notes app whose session is closed when the copy is dropped.

@@ -10,7 +10,7 @@ fn pages_navigation_slice_holds_through_the_engine() {
     let mut engine = exact_engine_interim::Interim::new(&app().join("app.contract"), 1).unwrap();
     let report = exact_engine_slice::run(&mut engine, &app()).unwrap();
     assert!(report.failures().is_empty(), "{:?}", report.failures());
-    assert_eq!(report.0.len(), 15);
+    assert_eq!(report.0.len(), 16);
 }
 
 #[test]
@@ -108,10 +108,12 @@ fn pages_location_accepts_its_routes_table() {
 
 #[test]
 fn pages_generated_urls_agree_with_location() {
-    use exact_engine_api::Engine;
-    // The detail-only table isolates codec differences from the root-table refusal.
+    use exact_engine_api::{Answered, Engine, Question};
+    // Compare detail admission separately from the root and the not-found URL.
     let rows = Box::leak(Box::new([route("note", "/notes/:id")]));
     let table = exact_location::Routes::new(rows).unwrap();
+    let fallback_rows = [route("notes", "/")];
+    let fallback = exact_location::Routes::new(&fallback_rows).unwrap();
     let mut differences = vec![];
     let mut checked = 0;
     for prefix in ["/notes/", "/missing/", "/notes//"] {
@@ -120,12 +122,24 @@ fn pages_generated_urls_agree_with_location() {
         ] {
             for suffix in ["", "/", "?", "?q=1", "?id=1", "?id=1&id=2"] {
                 let url = format!("{prefix}{parameter}{suffix}");
-                let expected = table.open(&url).and_then(|value| table.url(&value)).ok();
+                let admitted = table.open(&url).and_then(|value| table.url(&value));
+                let expected = match &admitted {
+                    Ok(url) => Some(url.clone()),
+                    Err(e) if e.reason == exact_location::Reason::UnknownRoute => fallback.unmatched_url(&url).ok(),
+                    Err(_) => None,
+                };
+                let expected_admitted = expected.as_ref().is_some_and(|url| {
+                    table.open(url).is_ok() || fallback.open(url).is_ok()
+                });
                 let mut engine =
                     exact_engine_interim::Interim::new(&app().join("app.contract"), 1).unwrap();
                 let actual = engine.open(&url).ok();
-                if actual != expected {
-                    differences.push(format!("{url:?}: engine={actual:?}, location={expected:?}"));
+                let actual_admitted = actual.is_some() && matches!(
+                    engine.sync(Question::Find { test_id: "not-found".into() }),
+                    Ok(Answered::Node(None))
+                );
+                if actual != expected || actual_admitted != expected_admitted {
+                    differences.push(format!("{url:?}: engine={actual:?}, location={expected:?}, admitted={actual_admitted}/{:?}", expected_admitted));
                 }
                 checked += 1;
             }

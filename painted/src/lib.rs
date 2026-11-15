@@ -1,6 +1,6 @@
 //! A hostless projection of the scene (LLP 1172.023.000).
 #![forbid(unsafe_code)]
-use exact_scene::{Font, Kind, Paint, Role, Snapshot, Text, TextColour};
+use exact_scene::{Font, Heading, Kind, Paint, Role, Snapshot, Text, TextColour};
 use std::fmt::Write;
 
 pub type Frame = (f32, f32, f32, f32);
@@ -10,6 +10,7 @@ pub type Frame = (f32, f32, f32, f32);
 pub struct Accessible {
     pub node: u32,
     pub role: Role,
+    pub level: Option<u32>,
     pub name: String,
     pub platform_name: bool,
     pub frame: Frame,
@@ -42,6 +43,8 @@ pub struct Drawing {
     pub text: Option<String>,
     /// None leaves the font metric or colour to the platform, as the scene specifies.
     pub font: Option<Font>,
+    /// Resolved heading style and semantic level; authored text style has already won.
+    pub heading: Option<Heading>,
     pub colour: Option<TextColour>,
     pub drawn_by_role: Option<RoleDrawing>,
     pub clip: Clip,
@@ -74,6 +77,7 @@ fn accessible(s: &Snapshot, node: u32) -> Result<Accessible, String> {
     Ok(Accessible {
         node,
         role,
+        level: s.row::<Heading>(node).map(|(h, _)| h.level),
         name,
         platform_name,
         frame: s.window_frame(node).ok_or_else(missing)?,
@@ -156,7 +160,11 @@ pub fn read(s: &Snapshot) -> Result<Read, String> {
             rectangle,
             paint: s.row::<Paint>(node).map(|(r, _)| *r),
             text,
-            font: s.row::<Font>(node).map(|(r, _)| *r),
+            font: s
+                .row::<Font>(node)
+                .map(|(r, _)| *r)
+                .or_else(|| s.row::<Heading>(node).map(|(h, _)| Font::new(node, h.size))),
+            heading: s.row::<Heading>(node).map(|(h, _)| *h),
             colour: s.row::<TextColour>(node).map(|(r, _)| *r),
             drawn_by_role: kind.drawn_by_role().then_some(RoleDrawing {
                 role: kind.role(),
@@ -191,6 +199,9 @@ impl Read {
                     n.reachable
                 )
                 .unwrap();
+                if let Some(level) = n.level {
+                    writeln!(out, "{}  level={level}", "  ".repeat(depth)).unwrap();
+                }
                 if n.platform_name {
                     writeln!(out, "{}  name=platform", "  ".repeat(depth)).unwrap();
                 }
