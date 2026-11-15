@@ -1,0 +1,67 @@
+#[allow(dead_code)]
+mod support;
+use std::path::{Path, PathBuf};
+fn draft() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/draft")
+}
+#[test]
+fn draft_engine_steps() {
+    let mut engine = exact_engine_interim::Interim::new(&draft().join("app.contract"), 4).unwrap();
+    let report = exact_engine_slice::run(&mut engine, &draft()).unwrap();
+    assert!(report.failures().is_empty(), "{:?}", report.failures());
+}
+#[test]
+fn draft_is_emitted_before_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let request = support::options(&draft(), &temp.path().join("site"));
+    let result = exact_static_web::build(&request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+    assert!(html.contains("<input"));
+    let script = html
+        .split_once("<script>")
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    check_bytes(html.as_bytes(), script.as_bytes());
+}
+
+fn check_bytes(html: &[u8], script: &[u8]) {
+    use std::io::Write;
+    let ratchets: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    for (name, bytes) in [("raw", html), ("script", script)] {
+        let mut compressed = Vec::new();
+        brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22)
+            .write_all(bytes)
+            .unwrap();
+        let key = if name == "raw" {
+            "brotli"
+        } else {
+            "script_brotli"
+        };
+        for (key, count) in [(name, bytes.len()), (key, compressed.len())] {
+            assert!(
+                count <= ratchets["draft"][key].as_integer().unwrap() as usize,
+                "draft.{key} = {count}: growth needs a recorded exception"
+            );
+        }
+    }
+}
+#[test]
+fn seeded_draft_byte_growth() {
+    let r: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    check_bytes(b"", b"");
+    for key in ["raw", "script"] {
+        let bytes = vec![b' '; r["draft"][key].as_integer().unwrap() as usize + 1];
+        let failure = std::panic::catch_unwind(|| {
+            if key == "raw" {
+                check_bytes(&bytes, b"");
+            } else {
+                check_bytes(b"", &bytes);
+            }
+        });
+        assert!(failure.is_err(), "{key}: byte growth passed");
+    }
+}

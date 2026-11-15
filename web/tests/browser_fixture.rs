@@ -179,6 +179,20 @@ fn std_site() {
         .unwrap(),
     )
     .unwrap();
+    let draft = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/draft");
+    let result = exact_static_web::build(&support::options(&draft, &site.join("draft-site")));
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    std::fs::write(
+        site.join("draft-slice.json"),
+        serde_json::to_vec(
+            &toml::from_str::<toml::Value>(
+                &std::fs::read_to_string(draft.join("slice.toml")).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     println!("SITE_URL=http://{}", listener.local_addr().unwrap());
     std::io::stdout().flush().unwrap();
@@ -243,6 +257,8 @@ fn serve(mut stream: TcpStream, site: &std::path::Path) -> bool {
     } else {
         let name = match path {
             "/" => "index.html",
+            "/draft" => "draft-site/index.html",
+            "/draft-slice.json" => "draft-slice.json",
             "/two.html" => "two.html",
             "/counter" => "counter/index.html",
             "/active-two.html" => "active-two.html",
@@ -493,7 +509,7 @@ fn counter_closure_ratchet() {
 }
 
 #[test]
-fn counter_browser_steps_and_seeded_failures() {
+fn seeded_active_browser_steps() {
     let output = std::process::Command::new("bun")
         .current_dir(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -504,7 +520,7 @@ fn counter_browser_steps_and_seeded_failures() {
             "test",
             "web/tests/browser.test.mjs",
             "--test-name-pattern",
-            "counter|products",
+            "counter|products|draft",
         ])
         .env("EXACT_WEB_TEST_BINARY", std::env::current_exe().unwrap())
         .output()

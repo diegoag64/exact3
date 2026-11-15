@@ -2,11 +2,13 @@
 use exact_plan::{bytes::Reader, Code, Opcode, Plan, Stdlib};
 use std::collections::BTreeSet;
 
+#[derive(Clone)]
 pub(crate) enum Expr {
     Number(f64),
     Text(String),
     Slot(u32),
     Call(&'static str, Vec<Expr>),
+    Input,
     Unit,
 }
 
@@ -26,6 +28,7 @@ impl Expr {
             Self::Number(n) => n.to_string(),
             Self::Text(s) => serde_json::to_string(s).unwrap().replace('<', "\\u003c"),
             Self::Slot(id) => format!("s{id}"),
+            Self::Input => "e.target.value".into(),
             Self::Unit => "undefined".into(),
             Self::Call("text", args) => format!("String({})", args[0].js()),
             Self::Call(op, args) => format!("({}{}{})", args[0].js(), op, args[1].js()),
@@ -39,10 +42,14 @@ pub(crate) struct Body {
 }
 
 pub(crate) fn lower(plan: &Plan, code: Code) -> Result<Body, String> {
-    lower_at(plan, code, 0)
+    parameters(plan, code, &[])
 }
 
-fn lower_at(plan: &Plan, code: Code, depth: usize) -> Result<Body, String> {
+pub(crate) fn parameters(plan: &Plan, code: Code, args: &[Expr]) -> Result<Body, String> {
+    lower_at(plan, code, args, 0)
+}
+
+fn lower_at(plan: &Plan, code: Code, args: &[Expr], depth: usize) -> Result<Body, String> {
     if depth > 32 {
         return Err("derive depth above 32".into());
     }
@@ -69,16 +76,22 @@ fn lower_at(plan: &Plan, code: Code, depth: usize) -> Result<Body, String> {
             Opcode::LoadSlot => {
                 let id = reader.u32().unwrap();
                 let slot = &plan.slots[id as usize];
-                if plan.types[slot.ty.0 as usize].kind != exact_plan::TypeKind::Number
-                    || slot.persist
+                if !matches!(
+                    plan.types[slot.ty.0 as usize].kind,
+                    exact_plan::TypeKind::Number | exact_plan::TypeKind::String
+                ) || slot.persist
                 {
-                    return Err("non-numeric or persisted active state".into());
+                    return Err("non-scalar or persisted active state".into());
                 }
                 Expr::Slot(id)
             }
+            Opcode::LoadParam => args
+                .get(reader.u16().unwrap() as usize)
+                .cloned()
+                .ok_or("unbound action parameter")?,
             Opcode::LoadDerive => {
                 let id = reader.u32().unwrap();
-                let body = lower_at(plan, plan.derives[id as usize].body, depth + 1)?;
+                let body = lower_at(plan, plan.derives[id as usize].body, args, depth + 1)?;
                 if !body.writes.is_empty() {
                     return Err("derive writes state".into());
                 }

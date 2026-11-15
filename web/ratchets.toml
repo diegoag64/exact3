@@ -41,3 +41,12 @@ script = 0
 closure = 0
 raw = 710
 brotli = 231
+
+# Committed text, constant and arithmetic actions, including a counted edit.
+# Reconciliation and composition deduplication plus the wider fixture buy
+# +1,857/+187 closure and +1,583/+164 script raw/Brotli bytes.
+[draft]
+raw = 3464
+brotli = 718
+script = 2356
+script_brotli = 435

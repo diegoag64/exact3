@@ -37,7 +37,7 @@ pub(crate) fn refusal(id: Id, message: impl Into<String>, fix: impl Into<String>
         .lost("No site is published.")
         .host_fact(
             "web",
-            "This emitter supports static elements, declared URL/resource snapshots, document links and numeric press regions.",
+            "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters and text input regions.",
         )
         .fix(Fix::command(
             fix,

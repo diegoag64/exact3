@@ -35,7 +35,7 @@ path = "web"
 check = "cargo test -p exact-static-web"
 seeded = "cargo test -p exact-static-web seeded_"
 interface = "web/src/lib.rs"
-# Active regions and finite URL/resource snapshots; script closure stays zero for products.
+# Scalar action arguments and committed text input fit under the existing ceiling; unused pages retain their bytes.
 ceiling = 2000
 
 # Raised from 5,950 by value-bearing arguments and the session verbs.
@@ -312,6 +312,11 @@ reason = "Changed in place against its oracle (copied/web.toml)."
 path = "trials"
 exception = "trial"
 reason = "Experiments settle designs before production pieces depend on them."
+
+[[piece]]
+path = "trials/web-copy-cut"
+exception = "trial"
+reason = "LLP 1172.011 step 2a compares the fresh emitter with a runtime cut to three entries; W1 to W3 are waived inside the trial."
 
 [[piece]]
 path = "vendor"

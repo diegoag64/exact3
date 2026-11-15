@@ -1,16 +1,18 @@
 //! Only live text dependencies and press bodies enter the activation closure.
-use crate::lowering::{lower, Expr};
+use crate::lowering::{lower, parameters, Expr};
 use exact_kernel::PropId;
 use exact_plan::{BindingKind, NodesId, Plan};
 use exact_runner::Runner;
 use std::collections::{BTreeMap, BTreeSet};
 
+type Handler = (u32, bool, Vec<(u32, Expr)>);
+
 #[derive(Default)]
 pub(crate) struct Active {
-    bindings: BTreeMap<u32, Expr>,
-    handlers: BTreeMap<u32, Vec<(u32, Expr)>>,
-    handler_ids: BTreeMap<u32, u32>,
+    bindings: BTreeMap<u32, (PropId, Expr)>,
+    handlers: BTreeMap<u32, Handler>,
     slots: BTreeMap<u32, Expr>,
+    empty_text: BTreeSet<u32>,
 }
 
 impl Active {
@@ -19,6 +21,7 @@ impl Active {
         runner: &Runner<()>,
         site: NodesId,
         anchor: bool,
+        empty: bool,
         census: &mut crate::census::Census,
     ) -> Result<bool, String> {
         let plan = runner.plan();
@@ -44,11 +47,26 @@ impl Active {
             if slots.is_empty() {
                 continue;
             }
-            if binding.kind != BindingKind::Prop || binding.id != PropId::Text as u16 {
-                return Err("active non-text binding".into());
+            if binding.kind != BindingKind::Prop
+                || !matches!(binding.id, id if id == PropId::Text as u16 || id == PropId::Value as u16)
+            {
+                return Err("active binding beyond text or input value".into());
             }
             self.keep(plan, &slots)?;
-            self.bindings.insert(site.0, body.value);
+            if empty && binding.id == PropId::Text as u16 {
+                self.empty_text.insert(site.0);
+            }
+            self.bindings.insert(
+                site.0,
+                (
+                    if binding.id == PropId::Text as u16 {
+                        PropId::Text
+                    } else {
+                        PropId::Value
+                    },
+                    body.value,
+                ),
+            );
             marked = true;
         }
         for id in node.handlers.iter() {
@@ -58,13 +76,35 @@ impl Active {
                 continue;
             }
             let handler = plan.handler(id);
-            if handler.event != exact_plan::EventKind::Press || !handler.args.is_empty() {
-                return Err("an event handler beyond a parameterless press".into());
+            let input = handler.event == exact_plan::EventKind::Input;
+            if !input && handler.event != exact_plan::EventKind::Press {
+                return Err("an event handler beyond press or text input".into());
             }
             let action = plan.action(handler.action);
-            let body = lower(plan, action.body).map_err(|r| format!("an event handler: {r}"))?;
-            if !matches!(body.value, Expr::Unit) || body.writes.len() != 1 {
-                return Err("an event handler beyond one state assignment".into());
+            let args = match (handler.args.len, action.params.len, input) {
+                (0, 0, false) => vec![],
+                (1, 1, false) => {
+                    let body = lower(plan, plan.arg(handler.args.iter().next().unwrap()).expr)
+                        .map_err(|r| format!("an event handler argument: {r}"))?;
+                    if !body.writes.is_empty() {
+                        return Err("an event handler argument writes state".into());
+                    }
+                    vec![body.value]
+                }
+                (0, 1, true)
+                    if plan
+                        .type_(plan.param(action.params.iter().next().unwrap()).ty)
+                        .kind
+                        == exact_plan::TypeKind::String =>
+                {
+                    vec![Expr::Input]
+                }
+                _ => return Err("an event handler beyond one scalar parameter".into()),
+            };
+            let body = parameters(plan, action.body, &args)
+                .map_err(|r| format!("an event handler: {r}"))?;
+            if !matches!(body.value, Expr::Unit) || body.writes.is_empty() {
+                return Err("an event handler needs state assignments".into());
             }
             let mut slots = BTreeSet::new();
             for (id, expr) in &body.writes {
@@ -72,8 +112,7 @@ impl Active {
                 expr.slots(&mut slots);
             }
             self.keep(plan, &slots)?;
-            self.handlers.insert(site.0, body.writes);
-            self.handler_ids.insert(site.0, id.0);
+            self.handlers.insert(site.0, (id.0, input, body.writes));
             marked = true;
         }
         Ok(marked)
@@ -83,8 +122,11 @@ impl Active {
         for id in ids {
             let slot = &plan.slots[*id as usize];
             let body = lower(plan, slot.init)?;
-            if slot.persist || !matches!(body.value, Expr::Number(_)) || !body.writes.is_empty() {
-                return Err("active state needs a numeric literal initializer".into());
+            if slot.persist
+                || !matches!(body.value, Expr::Number(_) | Expr::Text(_))
+                || !body.writes.is_empty()
+            {
+                return Err("active state needs a scalar literal initializer".into());
             }
             self.slots.insert(*id, body.value);
         }
@@ -98,24 +140,26 @@ impl Active {
         let written: BTreeSet<_> = self
             .handlers
             .values()
-            .flatten()
+            .flat_map(|(_, _, writes)| writes)
             .map(|(id, _)| *id)
             .collect();
         let bindings: BTreeMap<_, _> = self
             .bindings
             .iter()
-            .filter(|(_, value)| {
+            .filter(|(node, (prop, value))| {
                 let mut reads = BTreeSet::new();
                 value.slots(&mut reads);
                 !reads.is_disjoint(&written)
+                    || (*prop == PropId::Value
+                        && self.handlers.get(node).is_some_and(|(_, input, _)| *input))
             })
             .collect();
         let mut reached = BTreeSet::new();
-        for (id, value) in self.handlers.values().flatten() {
+        for (id, value) in self.handlers.values().flat_map(|(_, _, writes)| writes) {
             reached.insert(*id);
             value.slots(&mut reached);
         }
-        for value in bindings.values() {
+        for (_, value) in bindings.values() {
             value.slots(&mut reached);
         }
         let mut js = "<script>(()=>{const r=document.currentScript.parentElement;".to_string();
@@ -131,24 +175,51 @@ impl Active {
             js.push_str(&format!(
                 "const n{id}=r.querySelector('[data-x=\"{id}\"]');"
             ));
+            if self.empty_text.contains(id) {
+                js.push_str(&format!("n{id}.append(document.createTextNode(''));"));
+            }
         }
-        for (node, writes) in &self.handlers {
-            let key = format!("handler {}", self.handler_ids[node]);
+        for (node, (id, input, writes)) in &self.handlers {
+            let key = format!("handler {id}");
             if census.drops(&key) {
                 continue;
             }
-            js.push_str(&format!("n{node}.onclick=e=>{{e.stopPropagation();"));
+            if *input {
+                js.push_str(&format!("n{node}.onbeforeinput=()=>n{node}.ending=false;n{node}.addEventListener('compositionstart',()=>{{n{node}.ending=false;n{node}.composing=true}});n{node}.addEventListener('compositionend',e=>{{n{node}.composing=false;n{node}.oninput(e);n{node}.ending=true}});n{node}.oninput=e=>{{if(e.isComposing||n{node}.composing)return;e.stopPropagation();"));
+            } else {
+                js.push_str(&format!("n{node}.onclick=e=>{{e.stopPropagation();"));
+            }
+            if *input {
+                js.push_str(&format!("if(!n{node}.ending){{"));
+            }
             for (id, value) in writes {
                 js.push_str(&format!("s{id}={};", value.js()));
             }
-            for (node, value) in &bindings {
+            if *input {
+                js.push_str(&format!("}}n{node}.ending=false;"));
+            }
+            let target = node;
+            for (node, (prop, value)) in &bindings {
                 let mut reads = BTreeSet::new();
                 value.slots(&mut reads);
-                if writes.iter().any(|(id, _)| reads.contains(id)) {
-                    js.push_str(&format!("n{node}.firstChild.data={};", value.js()));
+                if writes.iter().any(|(id, _)| reads.contains(id))
+                    || (*input && *prop == PropId::Value && *node == target)
+                {
+                    if *prop == PropId::Value {
+                        js.push_str(&format!(
+                            "if(!n{node}.composing&&n{node}.value!=={})n{node}.value={};",
+                            value.js(),
+                            value.js()
+                        ));
+                    } else {
+                        if *input {
+                            js.push_str(&format!("if(n{node}.firstChild.data!=={})", value.js()));
+                        }
+                        js.push_str(&format!("n{node}.firstChild.data={};", value.js()));
+                    }
                     for id in plan.node(NodesId(**node)).bindings.iter() {
                         let binding = plan.binding(id);
-                        if binding.kind == BindingKind::Prop && binding.id == PropId::Text as u16 {
+                        if binding.kind == BindingKind::Prop && binding.id == *prop as u16 {
                             census.record(format!("binding {}", id.0), "script");
                         }
                     }

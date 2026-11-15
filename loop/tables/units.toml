@@ -109,3 +109,9 @@ gate = true
 package = "exact-static-web"
 paths = ["web", "apps", "contract/corpus"]
 reason = "The admission census compiles every Contract input in apps, contract/corpus and the web fixtures; byte and browser checks read the shared workloads."
+
+[[unit]]
+check = "bun trials/web-copy-cut/run.mjs"
+gate = false
+paths = ["trials/web-copy-cut", "web", "apps/hello", "apps/web-fixture/counter", "apps/web-fixture/products", "host/web-js", "host/web"]
+reason = "Step 2a rebuilds the cut copy and compares the same browser cases over twenty cold loads per document."

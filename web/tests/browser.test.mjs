@@ -109,8 +109,8 @@ afterAll(async () => {
   }
 });
 
-async function tab(width = 1200, height = 800) {
-  const { targetId } = await cdp.call('Target.createTarget', { url: 'about:blank' });
+async function tab(width = 1200, height = 800, browserContextId) {
+  const { targetId } = await cdp.call('Target.createTarget', { url: 'about:blank', ...(browserContextId ? {browserContextId} : {}) });
   const { sessionId } = await cdp.call('Target.attachToTarget', { targetId, flatten: true });
   const call = (method, params) => cdp.call(method, params, sessionId);
   await call('Page.enable');
@@ -302,81 +302,11 @@ for (const [name, mutate, two, path, accept, failure] of [
 }
 
 
-test.skipIf(!process.env.EXACT_WEB_COPY)('counter comparison reading: unchanged copied build and fresh output', async () => {
-  const { writeFileSync } = await import('node:fs');
-  const { brotliCompressSync, constants } = await import('node:zlib');
-  const copy = resolve(process.env.EXACT_WEB_COPY);
-  const server = Bun.serve({port:0, hostname:'127.0.0.1', fetch(request) {
-    const path = new URL(request.url).pathname;
-    if(path==='/slice.json') return fetch(`${site}/slice.json`);
-    const name = path === '/counter' ? 'counter/index.html' : path.slice(1);
-    const file = Bun.file(resolve(copy, name));
-    return new Response(file, {headers:{'Content-Type': name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'}});
-  }});
-  const readings = {};
-  try {
-    for (const [name, origin] of [['fresh',site], ['copy',server.url.origin]]) {
-      const samples = [];
-      let closure;
-      for (let i=0;i<5;i++) {
-        const page = await tab();
-        const urls = new Set(), errors = [];
-        const listener = message => {
-          if(message.sessionId !== page.sessionId) return;
-          if(message.method==='Network.responseReceived' && message.params.response.url.startsWith(origin)) urls.add(message.params.response.url);
-          if(message.method==='Runtime.exceptionThrown') errors.push(message.params);
-        };
-        try {
-          cdp.listeners.add(listener);
-          await page.call('Network.enable');
-          await page.call('Network.setCacheDisabled',{cacheDisabled:true});
-          await cdp.call('Tracing.start',{categories:'v8,devtools.timeline,disabled-by-default-v8.compile,disabled-by-default-v8.runtime_stats',transferMode:'ReturnAsStream'});
-          await counterSteps(page, '', origin);
-          const complete = cdp.event('Tracing.tracingComplete');
-          await cdp.call('Tracing.end');
-          const {stream} = await complete;
-          let trace = '';
-          for (;;) { const part=await cdp.call('IO.read',{handle:stream}); trace+=part.data; if(part.eof) break; }
-          await cdp.call('IO.close',{handle:stream});
-          const events=JSON.parse(trace).traceEvents;
-          writeFileSync(resolve(root,`target/webrt-${name}-trace-${i}.json`),trace);
-          samples.push(events);
-          expect(errors).toEqual([]);
-          closure = await Promise.all([...urls].map(async url=>{
-            const body=Buffer.from(await (await fetch(url)).arrayBuffer());
-            return {file:new URL(url).pathname,raw:body.length,brotli:brotliCompressSync(body,{params:{[constants.BROTLI_PARAM_QUALITY]:11,[constants.BROTLI_PARAM_LGWIN]:22}}).length};
-          }));
-        } finally { cdp.listeners.delete(listener); await page.close(); }
-      }
-      readings[name] = {closure, samples:samples.map(events=>events.filter(e=>e.ph==='X' && /parse|compile|evaluate|FunctionCall/i.test(e.name)))};
-    }
-    readings.browser=await cdp.call('Browser.getVersion');
-    for(const name of ['fresh','copy']) {
-      const metrics=readings[name].samples.map(events=>{
-        const scopes=events.filter(e=>['EvaluateScript','v8.compileModule','v8.evaluateModule','FunctionCall','v8.parseOnBackground'].includes(e.name));
-        const parse=events.filter(e=>['V8.ParseProgram','V8.ParseFunction','V8.PreParse','v8.parseOnBackgroundParsing'].includes(e.name) && scopes.some(s=>s.tid===e.tid && s.ts<=e.ts && s.ts+s.dur>=e.ts+e.dur));
-        let parseUs=0;
-        for(const tid of new Set(parse.map(e=>e.tid))) {
-          let end=0;
-          for(const e of parse.filter(e=>e.tid===tid).sort((a,b)=>a.ts-b.ts)) { parseUs+=Math.max(0,e.ts+e.dur-Math.max(end,e.ts)); end=Math.max(end,e.ts+e.dur); }
-        }
-        return {parse_ms:parseUs/1000,evaluation_ms:events.filter(e=>['EvaluateScript','v8.evaluateModule'].includes(e.name)).reduce((sum,e)=>sum+e.dur,0)/1000};
-      });
-      readings[name].metrics=metrics;
-      readings[name].median=Object.fromEntries(['parse_ms','evaluation_ms'].map(key=>[key,metrics.map(m=>m[key]).sort((a,b)=>a-b)[2]]));
-      console.info(`${name}: ${JSON.stringify({closure:readings[name].closure,median:readings[name].median})}`);
-    }
-    const out=resolve(root,'target/webrt-comparison.json');
-    writeFileSync(out,JSON.stringify(readings,null,2));
-    console.info(`comparison recorded in target/webrt-comparison.json`);
-  } finally { server.stop(true); }
-},30000);
-
-async function productsSteps(page) {
+async function productsSteps(page, origin = site) {
   const slice = await (await fetch(`${site}/products-slice.json`)).json();
   let url;
   for (const step of slice.step) {
-    if (step.open) await page.navigate(`${site}${step.open}`);
+    if (step.open) await page.navigate(`${origin}${step.open}`);
     for (const event of step.events ?? []) {
       if (event.back) await page.evaluate('history.back()');
       else {
@@ -394,7 +324,7 @@ async function productsSteps(page) {
       await new Promise(resolve=>setTimeout(resolve,10));
     } while (Date.now()<deadline);
     expect(actual, `${step.name}: engine URL`).toBe(url);
-    expect(await page.evaluate('document.scripts.length'), 'zero script closure').toBe(0);
+    if(origin===site) expect(await page.evaluate('document.scripts.length'), 'zero script closure').toBe(0);
     for (const [id,texts] of Object.entries(step.shows ?? {})) {
       const actual = await page.evaluate(`(()=>{const e=document.querySelector('[data-testid="${id}"]');const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);const out=[];while(w.nextNode())out.push(w.currentNode.data);return out})()`);
       expect(actual, `${step.name}: engine texts`).toEqual(texts);
@@ -435,3 +365,140 @@ for (const [name, mutate, failure] of [
     } finally { cdp.listeners.delete(listener); await page.close(); }
   });
 }
+
+// The trial supplies only served artifacts; both targets use the existing observations.
+test.skipIf(!process.env.EXACT_WEB_TRIAL)('step 2a: three pages pass before bytes are compared', async () => {
+  const { readFileSync, writeFileSync } = await import('node:fs');
+  const { brotliCompressSync, constants } = await import('node:zlib');
+  const base = resolve(process.env.EXACT_WEB_TRIAL);
+  const readings = {browser:await cdp.call('Browser.getVersion'), builds:{}};
+  for(const name of ['hello','counter','products']) {
+    const dir=resolve(base,name), info=JSON.parse(readFileSync(resolve(dir,'trial.json')));
+    const server=Bun.serve({port:0,hostname:'127.0.0.1',fetch(request) {
+      const url=new URL(request.url), path=url.pathname+url.search;
+      if(path==='/slice.json') return fetch(`${site}/slice.json`);
+      const file=info.routes[path] ?? url.pathname.slice(1);
+      return new Response(Bun.file(resolve(dir,file)),{headers:{'Content-Type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html'}});
+    }});
+    try {
+      for(const [build,origin] of [['fresh',site],['cut',server.url.origin]]) {
+        const accept=async page=>{
+          if(name==='counter') await counterSteps(page,'',origin);
+          else if(name==='products') await productsSteps(page,origin);
+          else {await page.navigate(origin+'/');expect(await page.evaluate('document.body.innerText')).toBe('Hello world');}
+        };
+        const verify=await tab();
+        try {await accept(verify);} finally {await verify.close();}
+        const cases=name==='hello'?['/']:name==='counter'?['/counter']:Object.keys(info.routes);
+        for(const url of cases) {
+          const metrics=[]; let closure;
+          for(let i=0;i<20;i++) {
+            // A new isolated browser context gives each sample an empty HTTP and module cache.
+            const {browserContextId}=await cdp.call('Target.createBrowserContext');
+            const page=await tab(1200,800,browserContextId);
+            const urls=new Set(), errors=[];
+            const listener=m=>{
+              if(m.sessionId!==page.sessionId)return;
+              if(m.method==='Network.responseReceived' && m.params.response.url.startsWith(origin))urls.add(m.params.response.url);
+              if(m.method==='Runtime.exceptionThrown')errors.push(m.params);
+            };
+            try {
+              cdp.listeners.add(listener);await page.call('Network.enable');
+              await page.call('Network.setCacheDisabled',{cacheDisabled:true});
+              await cdp.call('Tracing.start',{categories:'v8,devtools.timeline,disabled-by-default-v8.compile',transferMode:'ReturnAsStream'});
+              await page.navigate(origin+url);
+              if(build==='cut' && name==='counter') {
+                // Include deferred activation in the cost, without changing app state.
+                await page.evaluate("import('/app.js').then(()=>Promise.resolve(self.exact?.ready))");
+              }
+              const complete=cdp.event('Tracing.tracingComplete');await cdp.call('Tracing.end');
+              const {stream}=await complete;let trace='';
+              for(;;){const part=await cdp.call('IO.read',{handle:stream});trace+=part.data;if(part.eof)break;}
+              await cdp.call('IO.close',{handle:stream});
+              const events=JSON.parse(trace).traceEvents.filter(e=>e.ph==='X');
+              const scopes=events.filter(e=>['EvaluateScript','v8.compileModule','v8.evaluateModule','FunctionCall','v8.parseOnBackground'].includes(e.name));
+              const parse=events.filter(e=>['V8.ParseProgram','V8.ParseFunction','V8.PreParse','v8.parseOnBackgroundParsing'].includes(e.name)&&scopes.some(s=>s.tid===e.tid&&s.ts<=e.ts&&s.ts+s.dur>=e.ts+e.dur));
+              let parseUs=0;
+              for(const tid of new Set(parse.map(e=>e.tid))) {let end=0;for(const e of parse.filter(e=>e.tid===tid).sort((a,b)=>a.ts-b.ts)){parseUs+=Math.max(0,e.ts+e.dur-Math.max(end,e.ts));end=Math.max(end,e.ts+e.dur);}}
+              metrics.push({parse_ms:parseUs/1000,evaluation_ms:events.filter(e=>['EvaluateScript','v8.evaluateModule'].includes(e.name)).reduce((sum,e)=>sum+e.dur,0)/1000});
+              expect(errors).toEqual([]);
+              closure=await Promise.all([...urls].map(async url=>{const b=Buffer.from(await(await fetch(url)).arrayBuffer());return {file:new URL(url).pathname,raw:b.length,brotli:brotliCompressSync(b,{params:{[constants.BROTLI_PARAM_QUALITY]:11,[constants.BROTLI_PARAM_LGWIN]:22}}).length};}));
+            } finally {cdp.listeners.delete(listener);await page.close();await cdp.call('Target.disposeBrowserContext',{browserContextId});}
+          }
+          const summary=Object.fromEntries(['parse_ms','evaluation_ms'].map(k=>{const v=metrics.map(m=>m[k]).sort((a,b)=>a-b);return [k,{median:(v[9]+v[10])/2,min:v[0],max:v[19]}];}));
+          const result={closure,raw:closure.reduce((s,f)=>s+f.raw,0),brotli:closure.reduce((s,f)=>s+f.brotli,0),summary,metrics,cases:name==='hello'?1:name==='counter'?3:8,semantic_lines:build==='cut'?info.semantic_lines:name==='counter'?JSON.parse(readFileSync(resolve(base,'fresh-lines.json'))):0};
+          readings.builds[`${name} ${url} ${build}`]=result;
+          console.info(`${name} ${url} ${build}: ${JSON.stringify({...result,metrics:undefined,closure:undefined})}`);
+        }
+      }
+    } finally {server.stop(true);}
+  }
+  writeFileSync(resolve(base,'reading.json'),JSON.stringify(readings,null,2));
+},300000);
+
+// Shared committed checkpoints are also run by exact-engine-slice.
+async function draftSteps(page, select = () => true) {
+  const slice=await(await fetch(`${site}/draft-slice.json`)).json();
+  for(const step of slice.step.filter(step => step.open || select(step))) {
+    if(step.open) await page.navigate(`${site}/draft`);
+    if(step.name==='the same input is a no-op') await page.evaluate(`self.draftValueWrites=0;const n=document.querySelector('[data-testid="draft"]');const d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');Object.defineProperty(n,'value',{get(){return d.get.call(this)},set(v){draftValueWrites++;d.set.call(this,v)}});self.draftChanges=[];self.draftObserver=new MutationObserver(x=>self.draftChanges.push(...x));self.draftObserver.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true})`);
+    for(const event of step.events ?? []) {
+      if(event.press) await page.evaluate(`document.querySelector('[data-testid="${event.press}"]').click()`);
+      else {
+        const [id,text]=event.text;
+        const selector=JSON.stringify(`[data-testid="${id}"]`);
+        if(step.name==='counted action accepts repeated composed text') {
+          await page.evaluate(`(()=>{const n=document.querySelector(${selector});n.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));n.value=${JSON.stringify(text)};n.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true,data:${JSON.stringify(text)}}));n.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:${JSON.stringify(text)}}));n.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:${JSON.stringify(text)}}));})()`);
+        } else if(step.name.includes('composed')) {
+          // Use Chrome's editor for marked text; Text is delivered only after commit.
+          await page.evaluate(`document.querySelector(${selector}).focus()`);
+          const before=await page.evaluate(`Array.from(document.querySelectorAll('[data-testid]')).filter(n=>n.tagName!=='INPUT').map(n=>n.textContent)`);
+          for(const marked of ['に','日本']) {
+            await page.call('Input.imeSetComposition',{text:marked,selectionStart:marked.length,selectionEnd:marked.length,replacementStart:0,replacementEnd:100});
+            expect(await page.evaluate(`Array.from(document.querySelectorAll('[data-testid]')).filter(n=>n.tagName!=='INPUT').map(n=>n.textContent)`),'composition keeps committed derive').toEqual(before);
+            expect(await page.evaluate(`document.querySelector(${selector}).value`),'platform owns marked value').toBe(marked);
+          }
+          await page.call('Input.insertText',{text});
+        } else {
+          await page.evaluate(`(()=>{const n=document.querySelector(${selector});n.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,inputType:'insertText',data:${JSON.stringify(text)}}));Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(n,${JSON.stringify(text)});n.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:${JSON.stringify(text)}}));})()`);
+        }
+      }
+    }
+    for(const [id,texts] of Object.entries(step.shows)) {
+      expect(await page.evaluate(`(()=>{const n=document.querySelector('[data-testid="${id}"]');return n.tagName==='INPUT'?n.value:n.textContent})()`),step.name).toBe(texts.join(''));
+    }
+    if(step.name==='the same input is a no-op') expect(await page.evaluate('draftObserver.disconnect();draftChanges.length+draftValueWrites'), 'unchanged input has no DOM write').toBe(0);
+  }
+}
+test('draft steps match the hostless engine and preserve composition',async()=>{
+  const page=await tab();try{await draftSteps(page);}finally{await page.close();}
+});
+test('draft constant assignments match the engine with and without composition',async()=>{
+  const page=await tab();try{await draftSteps(page,step=>step.name.startsWith('constant'));}finally{await page.close();}
+});
+test('draft counted actions match the engine with and without composition',async()=>{
+  const page=await tab();try{await draftSteps(page,step=>step.name.startsWith('counted'));}finally{await page.close();}
+});
+for(const [name,mutate,failure] of [
+  ['seeded_draft_writes_on_compositionupdate',s=>s.replace("'compositionend'", "'compositionupdate'"),'composition keeps committed derive'],
+  ['seeded_draft_double_composition',s=>s.replaceAll(/if\(!n\d+\.ending\)/g,'if(true)'),'counted action accepts repeated composed text'],
+  ['seeded_draft_skips_unchanged_assignment',s=>s.replace(/if\(!n(\d+)\.ending\)\{s(\d+)="fixed";/g,'if(!n$1.ending){if(s$2==="fixed")return;s$2="fixed";'),'constant assignment refuses typed text'],
+  ['seeded_draft_wrong_parameter',s=>s.replaceAll('e.target.value','"wrong"'),'type a draft'],
+  ['seeded_draft_derive_does_not_update',s=>s.replace(/n\d+\.firstChild\.data=(?!=)/g,'self.discarded='),'type a draft'],
+]) test(name,async()=>{
+  const page=await tab();
+  const listener=async m=>{
+    if(m.sessionId!==page.sessionId||m.method!=='Fetch.requestPaused')return;
+    const {requestId,request}=m.params;
+    if(!request.url.endsWith('/draft'))return page.call('Fetch.continueRequest',{requestId});
+    const r=await page.call('Fetch.getResponseBody',{requestId});
+    const original=r.base64Encoded?Buffer.from(r.body,'base64').toString():r.body;
+    const changed=mutate(original);expect(changed).not.toBe(original);
+    await page.call('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/html'}],body:Buffer.from(changed).toString('base64')});
+  };
+  try{
+    await page.call('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Response'}]});cdp.listeners.add(listener);
+    await expect(draftSteps(page)).rejects.toThrow(failure);
+    console.info(`${name}: unchanged acceptance refuses emitted mutant`);
+  }finally{cdp.listeners.delete(listener);await page.close();}
+});

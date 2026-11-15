@@ -17,6 +17,11 @@ struct Element {
 
 const ELEMENTS: &[Element] = &[
     Element {
+        kind: NodeType::TextInput,
+        tag: "input",
+        content: |_| String::new(),
+    },
+    Element {
         kind: NodeType::Control,
         tag: "button",
         content: |_| String::new(),
@@ -145,6 +150,12 @@ fn emit(
             continue;
         }
         match id {
+            PropId::Value if node.node_type == NodeType::TextInput => attrs.push_str(&format!(
+                " value=\"{}\"",
+                escape(value.as_str().unwrap_or(""))
+            )),
+            PropId::AccessibilityRole
+                if node.node_type == NodeType::TextInput && value.as_str() == Some("textbox") => {}
             PropId::Text if node.node_type == NodeType::Text => {}
             PropId::NavigationKey => {}
             PropId::NavigationBack if value.as_str() == Some("") => {}
@@ -205,7 +216,13 @@ fn emit(
     }
     if page
         .active
-        .node(runner, site, element.tag == "a", census)
+        .node(
+            runner,
+            site,
+            element.tag == "a",
+            node.props.str(PropId::Text) == Some(""),
+            census,
+        )
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?
     {
         attrs.push_str(&format!(" data-x=\"{}\"", site.0));
@@ -216,6 +233,9 @@ fn emit(
         page.html.push_str(&format!(" style=\"{}\"", escape(&css)));
     }
     page.html.push('>');
+    if element.tag == "input" {
+        return Ok(());
+    }
     page.html.push_str(&(element.content)(&node));
     for (index, child) in node.child_nodes().enumerate() {
         emit(child, &format!("{path}/{index}"), runner, page, context)?;

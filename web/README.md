@@ -5,7 +5,7 @@ literal build route in the runner, and projects its settled nodes to HTML.
 The browser owns layout. No kernel geometry enters the output. Static routes
 ship no script. The element table admits views, text and buttons; unsupported
 properties and styles are refused before publication. The counter entry adds
-only its reachable numeric state, press assignment and text binding.
+only its reachable scalar state, action parameters and text/value bindings.
 
 ```sh
 cargo run -p exact-static-web -- build apps/hello --out target/site/hello --dev --json
@@ -61,12 +61,12 @@ contains no table; its page bytes equal the development page bytes.
 
 | Id | What must change |
 |---|---|
-| `web.static-required`: active lowering | Use numeric literal state, addition, string concatenation and number-to-text conversion, with one assignment per parameterless press; add lowering for other expressions. Persisted state and mutable region structure need their own lowering. |
+| `web.static-required`: active lowering | Use numeric or string literal state, scalar action parameters, addition, string concatenation and number-to-text conversion, with scalar assignments per press or text input; add lowering for other expressions. Persisted state and mutable region structure need their own lowering. |
 | `web.static-required`: effects | Declare the resource snapshot in app.json with arguments, gates and collection inputs independent of every handler-written slot, including transitive derives and resources; or remove the named timer, sequence clock, module event, drawing surface, interactive look, external font or animation, or add its lowering. |
 | `web.static-required`: URL inputs | Declare finite web.url_states for query bindings; fragment reads remain refused. Direct location fields are conservatively refused by their plan field positions in routed plans, including aliases and list items. |
 | `web.static-required`: inline runs | Remove nested text runs or add inline run projection. |
 | `web.static-required`: percentage-height roots | Use a definite or automatic root height, or add a containing-block chain for the document or mount. |
-| `web.static-required`: element projection | Use a view, text node, document link or button. Text, test ids, accessibility labels and the button's type and role are projected. Add a row for every other node kind or property. |
+| `web.static-required`: element projection | Use a view, text node, document link, button or text input. Text, test ids, accessibility labels and the button's type and role are projected. Add a row for every other node kind or property. |
 | `web.static-required`: style projection | Use display, flex-direction, box-sizing, appearance, width, height, padding sides, font-size, font-weight or line-height. Relative values support em, rem and viewport units; dimensions support auto, points and percentages. Other styles, relative units, dimension forms and value kinds need projection rows. |
 | `web.static-required`: settlement and provenance | Repair a runner settlement failure or restore a node's plan site and compiler source range before projection. |
 | `web.static-required`: route enumeration | Declare literal paths with render=build and no pages source. An authored not-found route also needs render=build and no pages source. |
@@ -149,22 +149,10 @@ or share state across mounts; the unchanged acceptance path refuses each. Nested
 pressables are compared with the runner after the same inner press. Seeds that
 let that click bubble or print the unreachable action fail those same checks.
 
-The comparison uses the copied build without trimming its runtime:
-
-```sh
-bun host/web/build.mjs apps/web-fixture/counter --out target/webrt-copy --production
-EXACT_WEB_COPY=target/webrt-copy bun test web/tests/browser.test.mjs --test-name-pattern 'comparison reading'
-```
-
-Five cold tabs per build run the same steps, including the copy's interaction
-activation. The receipt at `target/webrt-comparison.json` records every fetched
-closure file, raw bytes, independently compressed Brotli bytes, browser version
-and trace events. Parser time is the union per thread of V8 parser spans inside
-page-script execution/compilation and background parsing. Evaluation is the
-inclusive duration of `EvaluateScript` and `v8.evaluateModule`; parsing nested
-there also appears in the parser reading. CSS parsing and driver expressions
-are excluded. Timings are local readings with tracing overhead, not a launch
-bar or a choice of M1's runtime. The product-list comparison remains open.
+Step 2a selects the fresh emitter. `trials/web-copy-cut/README.md` records the
+cut copy, shared cases, closure components, semantic line counts and twenty cold
+Chrome loads per document. `bun trials/web-copy-cut/run.mjs` reproduces the
+comparison; its own unit runs hourly.
 
 ## URL snapshots
 
@@ -235,11 +223,53 @@ The census uses the same preparation path as publication. Its two retained emitt
 mutations drop a handler before recording it, and read href without emitting or
 recording it. Both fail the unchanged census; neither mutation enters a normal build.
 
+## Committed input and action parameters
+
+`apps/web-fixture/draft` exercises assignment from a string parameter,
+assignment of a constant and arithmetic on state, with ordinary and composed
+input. A counted edit increments state before assigning the parameter, so the
+comparison observes every invocation, including repeated text. Two buttons pass
+different numbers to one action. The lowerer substitutes the plan's action
+arguments for LoadParam and prints scalar assignments in plan order. Only reached
+handlers, state and dependent text/value bindings enter the script.
+
+`engine/api::Event::Text` carries committed text. The platform owns marked text
+(LLP 1177 §2 item 4): compositionstart takes ownership, composing input does not
+invoke an action, and compositionend invokes it with the final value. A trailing
+input reconciles bindings without invoking the action again. The next beforeinput
+or compositionstart begins a new edit. Value projections preserve marked text.
+After every action the field reconciles with its binding, including bindings whose
+state the action never writes. Value and text setters run only when their values
+differ, so an unchanged assignment makes no DOM write. Event adaptation is
+platform glue; action bodies and binding expressions are printed from the plan.
+
+The sixteen committed checkpoints in `draft/slice.toml` run through
+`exact-engine-slice` over the interim and Chrome. Chrome uses
+`Input.imeSetComposition` for marked values and `Input.insertText` for the commit;
+it also dispatches compositionend followed by a final non-composing input.
+Every checkpoint checks the bound fields and text against the engine slice.
+Marked values are browser observations, not engine events. Retained mutations
+commit on compositionupdate, invoke twice, skip reconciliation on unchanged
+assignment, pass a wrong parameter or omit a derive update. The same browser
+acceptance refuses each. The no-op check observes both text mutations and the
+input value setter. Size seeds exceed either raw ceiling by one byte.
+
+Draft ships a 2,356-byte script (435 Brotli) and a 3,464-byte document closure
+(718 Brotli), held by `ratchets.toml`. The expanded fixture, reconciliation and
+composition deduplication cost 1,583/164 script and 1,857/187 closure raw/Brotli
+bytes. Hello, counter and products retain their bytes. Web stays under its
+2,000 source-line ceiling.
+
 ## Next slice
 
-Notes first needs native input projection and text/composition ownership. Then
-its active action parameters and multiple writes need plan lowering. Its delayed
-resources require the asynchronous resource definition, cancellation and delivery
-identity shared with the engine. Build snapshots do not supply those behaviours.
+Notes still needs asynchronous resources. The
+engine interface already supplies Work, Reply, opaque capabilities, cancellation
+and delivery refusals. A browser executor must give the loader only committed
+Work, carry its session/generation/owner identity, stop requests named by
+`take_cancelled`, and deliver successes and failures through the same door so
+late, repeated and retired-owner replies cannot write. The loader must retain
+AbortControllers by issued capability rather than by URL. These resource state
+transitions need the shared asynchronous definition and bounded engine/JavaScript
+traces before printing them by reachability; build snapshots cannot supply them.
 Node and binding ranges still need complete compiler coverage. Active sites inside
 lists remain refused until per-instance bindings and handlers have a definition.
