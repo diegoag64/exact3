@@ -1,0 +1,22 @@
+[package]
+name = "exact-static-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Static Contract routes as documents and scoped fragments"
+
+[dependencies]
+contract = { path = "../contract/cli" }
+exact-diag = { path = "../diag" }
+exact-op = { path = "../cli/op" }
+exact-kernel = { path = "../kernel" }
+exact-plan = { path = "../plan" }
+exact-runner = { path = "../runner" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+brotli = "8"
+tempfile = "3"
+toml = "1"

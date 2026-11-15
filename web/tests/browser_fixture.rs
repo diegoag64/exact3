@@ -1,0 +1,192 @@
+mod support;
+
+use exact_kernel::{Kernel, Offer, TextMeasureRequest, TextMeasurer, TextMetrics};
+use exact_runner::{Runner, Viewport};
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
+struct ChromeText {
+    width: f32,
+    height: f32,
+}
+
+impl TextMeasurer for ChromeText {
+    fn measure(&mut self, request: &TextMeasureRequest<'_>) -> TextMetrics {
+        assert_eq!(
+            request
+                .runs
+                .iter()
+                .map(|r| r.text.as_ref())
+                .collect::<String>(),
+            "Hello world"
+        );
+        assert_eq!(request.paragraph.strut.font_size, 16.0);
+        TextMetrics {
+            width: self.width,
+            height: self.height,
+            first_baseline: None,
+            pending: false,
+        }
+    }
+}
+
+fn oracle(path: &str) -> Vec<u8> {
+    let values: Vec<f32> = path
+        .split_once('?')
+        .unwrap()
+        .1
+        .split('&')
+        .map(|pair| pair.split_once('=').unwrap().1.parse().unwrap())
+        .collect();
+    let [width, height, advance, line]: [f32; 4] = values.try_into().unwrap();
+    let plan = contract::compile_path(&support::hello().join("app.contract")).unwrap();
+    let kernel = Kernel::new(Box::new(ChromeText {
+        width: advance,
+        height: line,
+    }));
+    let mut runner = Runner::boot(
+        plan,
+        (),
+        kernel,
+        Viewport {
+            width: width.into(),
+            height: height.into(),
+            ..Default::default()
+        },
+        "/",
+    )
+    .unwrap();
+    let root = runner.kernel().roots()[0];
+    runner
+        .kernel_mut()
+        .compute_layout(root, Offer::definite(width, height))
+        .unwrap();
+    let frame = runner.kernel().node(root).unwrap().frame;
+    serde_json::to_vec(
+        &serde_json::json!({"x":frame.x,"y":frame.y,"width":frame.width,"height":frame.height}),
+    )
+    .unwrap()
+}
+
+#[test]
+#[ignore = "Bun's browser test starts this std-only server in its own test process"]
+fn std_site() {
+    let temp = tempfile::tempdir().unwrap();
+    let site = temp.path().join("site");
+    let result = exact_static_web::build(&support::options(&support::hello(), &site));
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    std::fs::write(site.join("two.html"), support::two_copies(temp.path())).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    println!("SITE_URL=http://{}", listener.local_addr().unwrap());
+    std::io::stdout().flush().unwrap();
+    let stopping = Arc::new(AtomicBool::new(false));
+    let mut connections = Vec::new();
+    for connection in listener.incoming() {
+        let stream = connection.unwrap();
+        if stopping.load(Ordering::Acquire) {
+            break;
+        }
+        let site = site.clone();
+        let stopping = stopping.clone();
+        let address = listener.local_addr().unwrap();
+        connections.push(std::thread::spawn(move || {
+            if serve(stream, &site) {
+                stopping.store(true, Ordering::Release);
+                let _ = TcpStream::connect(address);
+            }
+        }));
+    }
+    for thread in connections {
+        thread.join().unwrap();
+    }
+}
+
+fn serve(mut stream: TcpStream, site: &std::path::Path) -> bool {
+    let mut request = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = stream.read(&mut chunk).unwrap();
+        if n == 0 {
+            return false;
+        }
+        request.extend_from_slice(&chunk[..n]);
+        assert!(request.len() < 16_384);
+    }
+    let request = String::from_utf8(request).unwrap();
+    let path = request.split_whitespace().nth(1).unwrap_or("/");
+    let stop = path == "/__stop";
+    let (status, mime, bytes) = if stop {
+        (200, "text/plain", b"Stopped".to_vec())
+    } else if path.starts_with("/__kernel?") {
+        (200, "application/json", oracle(path))
+    } else {
+        let name = match path {
+            "/" => "index.html",
+            "/two.html" => "two.html",
+            _ => "404.html",
+        };
+        (
+            if name == "404.html" { 404 } else { 200 },
+            "text/html; charset=utf-8",
+            std::fs::read(site.join(name)).unwrap(),
+        )
+    };
+    write!(stream, "HTTP/1.1 {status} {}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        if status == 200 {"OK"} else {"Not Found"}, bytes.len()).unwrap();
+    stream.write_all(&bytes).unwrap();
+    stop
+}
+
+#[test]
+fn byte_ratchets_match_the_delivered_closure_exactly() {
+    let temp = tempfile::tempdir().unwrap();
+    let site = temp.path().join("site");
+    let result = exact_static_web::build(&support::options(&support::hello(), &site));
+    assert_eq!(result.exit_code, 0);
+    let hello = std::fs::read(site.join("index.html")).unwrap();
+    let two = support::two_copies(temp.path());
+    let ratchets: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    for (name, bytes) in [("hello", hello), ("two_copies", two)] {
+        assert_script_free(&bytes);
+        let mut compressed = Vec::new();
+        {
+            let mut encoder = brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22);
+            encoder.write_all(&bytes).unwrap();
+        }
+        println!("{name}: raw={} brotli={}", bytes.len(), compressed.len());
+        for (measure, value) in [("raw", bytes.len()), ("brotli", compressed.len())] {
+            assert_eq!(ratchets[name][measure].as_integer().unwrap() as usize, value,
+                "{name}.{measure} changed: write {value} in web/ratchets.toml; a growth needs a recorded exception");
+        }
+        assert_eq!(ratchets[name]["script"].as_integer(), Some(0));
+        if name == "hello" {
+            let envelope_bytes = result.result["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|file| file["file"] == "index.html")
+                .unwrap();
+            assert_eq!(envelope_bytes["brotli"], compressed.len());
+        }
+    }
+}
+
+fn assert_script_free(bytes: &[u8]) {
+    let html = String::from_utf8(bytes.to_vec())
+        .unwrap()
+        .to_ascii_lowercase();
+    assert!(!html.contains("<script"));
+    assert!(!html.contains("modulepreload"));
+    // Test the emitted attribute tokens, including names other than known handlers.
+    for tag in html.split('<').skip(1).filter_map(|s| s.split('>').next()) {
+        for attr in tag.split_ascii_whitespace().skip(1) {
+            assert!(!attr.split('=').next().unwrap().starts_with("on"), "{tag}");
+        }
+    }
+}

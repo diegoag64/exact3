@@ -1,0 +1,10 @@
+# Brotli quality 11, window 22. The delivered closure is the one document.
+[hello]
+script = 0
+raw = 286
+brotli = 118
+
+[two_copies]
+script = 0
+raw = 466
+brotli = 170

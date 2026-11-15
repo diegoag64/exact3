@@ -1,0 +1,142 @@
+use super::*;
+use exact_op::Verdict;
+use std::path::Path;
+
+fn options(app: &Path, out: &Path) -> Build {
+    Build {
+        app: app.into(),
+        out: out.into(),
+        development: false,
+        fragment: None,
+    }
+}
+
+fn hello() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello")
+}
+
+#[test]
+fn source_to_document_and_provenance() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut dev = options(&hello(), &temp.path().join("dev"));
+    dev.development = true;
+    let result = build(&dev);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let release = options(&hello(), &temp.path().join("release"));
+    assert_eq!(build(&release).verdict, Verdict::Pass);
+    let bytes = std::fs::read(dev.out.join("index.html")).unwrap();
+    assert_eq!(
+        bytes,
+        std::fs::read(release.out.join("index.html")).unwrap()
+    );
+    assert!(!release.out.join("provenance.json").exists());
+    let html = String::from_utf8(bytes).unwrap();
+    assert!(html.contains("<div>Hello world</div>"), "{html}");
+    let source = std::fs::read_to_string(hello().join("app.contract")).unwrap();
+    let range = why(&dev.out, "/#0").unwrap();
+    assert_eq!(&source[range.start..range.end], "text \"Hello world\"");
+    assert_eq!(range.file, "hello/app.contract");
+    assert!(why(&release.out, "/#0").unwrap_err().contains("--dev"));
+    assert_eq!(
+        result.receipt.input["inputs_sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_eq!(result.artifacts.len(), 3);
+}
+
+#[test]
+fn handler_refusal_names_node_range_and_fix_and_preserves_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/active");
+    let request = options(&app, &temp.path().join("site"));
+    let result = build(&request);
+    assert_eq!(result.verdict, Verdict::Findings);
+    let d = &result.findings[0];
+    assert_eq!(d.id, "web.static-required", "{d:?}");
+    assert!(d.message.contains("Node 0 needs an event handler"), "{d:?}");
+    assert!(d.range.as_ref().unwrap().file.ends_with("active.contract"));
+    assert!(!d.fixes.is_empty());
+    assert!(!request.out.exists());
+    let repaired = temp.path().join("app");
+    std::fs::create_dir(&repaired).unwrap();
+    std::fs::copy(app.join("app.json"), repaired.join("app.json")).unwrap();
+    std::fs::copy(app.join("repaired.contract"), repaired.join("app.contract")).unwrap();
+    assert_eq!(
+        build(&options(&repaired, &request.out)).verdict,
+        Verdict::Pass
+    );
+    std::fs::copy(app.join("app.contract"), repaired.join("app.contract")).unwrap();
+    std::fs::write(
+        repaired.join("active.contract"),
+        "component Active\n  view\n    text missing\n",
+    )
+    .unwrap();
+    let invalid = build(&options(&repaired, &temp.path().join("invalid")));
+    assert_eq!(invalid.verdict, Verdict::Findings);
+    assert_eq!(
+        invalid.findings[0].range.as_ref().unwrap().file,
+        "active.contract"
+    );
+}
+
+#[test]
+fn authored_css_stays_css_and_markup_is_escaped() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"name":"<Title>","lang":"fr","app":{"id":"dev.exact.test","name":"Test"}}"#,
+    )
+    .unwrap();
+    std::fs::write(app.join("app.contract"), "component App\n  view\n    column width=\"50%\" padding=12\n      text \"<script> & hello\" font-size=\"2rem\"\n").unwrap();
+    let request = options(&app, &temp.path().join("out"));
+    let result = build(&request);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+    for expected in [
+        "width:50%;",
+        "padding-top:12px;",
+        "font-size:2rem;",
+        "&lt;script&gt; &amp; hello",
+        "lang=\"fr\"",
+        "&lt;Title&gt;",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+}
+
+#[test]
+fn refusal_precedes_existing_output_and_invalid_mount_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut request = options(&hello(), &temp.path().join("out"));
+    std::fs::create_dir(&request.out).unwrap();
+    std::fs::write(request.out.join("keep"), "kept").unwrap();
+    assert_eq!(build(&request).verdict, Verdict::Environment);
+    request.fragment = Some("x){}body{display:none}".into());
+    assert_eq!(build(&request).verdict, Verdict::Usage);
+    assert_eq!(
+        std::fs::read_to_string(request.out.join("keep")).unwrap(),
+        "kept"
+    );
+}
+
+#[test]
+fn literal_static_routes_have_their_own_documents() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::copy(hello().join("app.json"), app.join("app.json")).unwrap();
+    std::fs::write(app.join("app.contract"), "routes nav\n  tab home \"/\" render=build\n  tab about \"/about\" render=build\n  notfound render=build\ncomponent App\n  view\n    text \"Hello world\"\n").unwrap();
+    let request = options(&app, &temp.path().join("site"));
+    let result = build(&request);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    assert_eq!(
+        std::fs::read(request.out.join("index.html")).unwrap(),
+        std::fs::read(request.out.join("about/index.html")).unwrap()
+    );
+    assert!(request.out.join("404.html").is_file());
+}

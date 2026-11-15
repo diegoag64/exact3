@@ -1,0 +1,150 @@
+use super::*;
+use exact_op::Verdict;
+
+fn fixture(source: &str) -> (tempfile::TempDir, Build) {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"name":"Test","app":{"id":"dev.exact.test","name":"Test"}}"#,
+    )
+    .unwrap();
+    std::fs::write(app.join("app.contract"), source).unwrap();
+    let request = Build {
+        app,
+        out: temp.path().join("site"),
+        development: true,
+        fragment: None,
+    };
+    (temp, request)
+}
+
+fn refused(request: &Build, feature: &str) -> Diagnostic {
+    let result = build(request);
+    assert_eq!(result.verdict, Verdict::Findings, "{:?}", result.findings);
+    let d = result.findings.into_iter().next().unwrap();
+    assert_eq!(d.id, "web.static-required", "{d:?}");
+    assert!(d.message.contains(feature), "{d:?}");
+    assert!(!request.out.exists());
+    d
+}
+
+#[test]
+fn resource_used_by_later_node_names_its_declaration() {
+    let source = "component App\n  resource answer = load() as shape string\n  view\n    column\n      text \"First\"\n      text answer\n";
+    let (_temp, request) = fixture(source);
+    let d = refused(&request, "resource");
+    let range = d.range.unwrap();
+    assert_eq!(&source[range.start..range.end], "resource");
+    assert!(!d.message.contains("Node 0"));
+}
+
+#[test]
+fn timer_without_handlers_does_not_borrow_a_text_range() {
+    let source = "component App\n  action tick\n    let done = true\n  task clock mount\n    every(1000, tick)\n  view\n    text \"Static\"\n";
+    let (_temp, request) = fixture(source);
+    let d = refused(&request, "timer");
+    assert!(!d.message.contains("Node 0"), "{d:?}");
+    assert!(d.range.is_none(), "{d:?}");
+}
+
+#[test]
+fn query_and_fragment_bindings_are_refused_at_the_dependent_node() {
+    for (expr, feature) in [
+        ("searchParam(top(nav), \"q\")", "query"),
+        ("fragment(top(nav))", "fragment"),
+    ] {
+        let source = format!("routes nav\n  tab home \"/\" render=build\n  notfound render=build\ncomponent App\n  view\n    column\n      text \"First\"\n      text {expr}\n");
+        let (_temp, request) = fixture(&source);
+        let d = refused(&request, feature);
+        let range = d.range.unwrap();
+        assert_eq!(range.line, 8);
+        assert_eq!(&source[range.start..range.end], "text");
+    }
+}
+
+#[test]
+fn query_read_through_a_derive_is_refused() {
+    let source = "routes nav\n  tab home \"/\" render=build\n  notfound render=build\ncomponent App\n  derive query = searchParam(top(nav), \"q\")\n  view\n    text query\n";
+    let (_temp, request) = fixture(source);
+    let d = refused(&request, "query");
+    assert_eq!(d.range.unwrap().line, 7);
+}
+
+#[test]
+fn fragment_binding_is_not_a_build_time_snapshot() {
+    let source = "routes nav\n  tab home \"/\" render=build\n  notfound render=build\ncomponent App\n  view\n    text fragment(top(nav))\n";
+    let (_temp, request) = fixture(source);
+    let d = refused(&request, "fragment");
+    assert_eq!(d.range.unwrap().line, 6);
+}
+
+#[test]
+fn inline_runs_are_refused_at_the_run() {
+    let source = "component App\n  view\n    text\n      text \"One\"\n      text \"Two\"\n";
+    let (_temp, request) = fixture(source);
+    let d = refused(&request, "inline run");
+    assert_eq!(d.range.unwrap().line, 4);
+}
+
+#[test]
+fn percentage_height_root_is_refused_at_the_root() {
+    let source = "component App\n  view\n    column height=\"100%\"\n      text \"Full height\"\n";
+    let (_temp, request) = fixture(source);
+    let d = refused(&request, "percentage-height root");
+    assert_eq!(d.range.unwrap().line, 3);
+}
+
+const NOTFOUND: &str = "routes nav\n  tab home \"/\" render=build\n  notfound render=build\ncomponent App\n  view\n    column\n      if top(nav).name == \"notfound\"\n        text \"Authored missing page\"\n      else\n        text \"Home\"\n";
+
+#[test]
+fn authored_notfound_renders_its_own_state_and_provenance() {
+    let (_temp, request) = fixture(NOTFOUND);
+    let result = build(&request);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let html = std::fs::read_to_string(request.out.join("404.html")).unwrap();
+    assert!(html.contains("Authored missing page"), "{html}");
+    assert!(!html.contains(">Home<"), "{html}");
+    let table: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(request.out.join("provenance.json")).unwrap())
+            .unwrap();
+    assert!(table["elements"]
+        .as_object()
+        .unwrap()
+        .values()
+        .any(|range| range["line"] == 8));
+}
+
+#[test]
+fn authored_notfound_with_unsupported_view_is_refused() {
+    let source = NOTFOUND.replace(
+        "text \"Authored missing page\"",
+        "text \"Authored missing page\" color=\"red\"",
+    );
+    let (_temp, request) = fixture(&source);
+    let d = refused(&request, "color");
+    assert!(d.message.contains("notfound"), "{d:?}");
+    assert_eq!(d.range.unwrap().line, 8);
+}
+
+#[test]
+fn existing_output_fix_names_only_the_output_problem() {
+    let (_temp, request) = fixture("component App\n  view\n    text \"Hello\"\n");
+    std::fs::create_dir(&request.out).unwrap();
+    let result = build(&request);
+    assert_eq!(result.verdict, Verdict::Environment);
+    let fix = &result.findings[0].fixes[0].title;
+    assert!(fix.contains("new output"), "{fix}");
+    assert!(!fix.contains("Bun"), "{fix}");
+}
+
+#[test]
+fn location_fields_do_not_capture_query_or_fragment_at_build() {
+    for expr in ["top(nav).fragment", "top(nav).url"] {
+        let source = format!("routes nav\n  tab home \"/\" render=build\n  notfound render=build\ncomponent App\n  view\n    text {expr}\n");
+        let (_temp, request) = fixture(&source);
+        let d = refused(&request, "fragment");
+        assert_eq!(d.range.unwrap().line, 6);
+    }
+}

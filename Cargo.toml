@@ -40,6 +40,7 @@ members = [
     "semantics/difftest",
     "svg-filter",
     "textflow",
+    "web",
 ]
 exclude = ["vendor"]
 resolver = "2"

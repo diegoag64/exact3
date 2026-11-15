@@ -1,0 +1,3 @@
+component Active
+  view
+    text "Go"

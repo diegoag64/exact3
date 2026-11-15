@@ -1,0 +1,43 @@
+use exact_diag::{Applicability, Class, Diagnostic, Fix, Id, Severity};
+
+// These rows await admission to the shared diagnostic catalogue (LLP 1172.025 A5).
+pub(crate) const STATIC: Id = Id {
+    name: "web.static-required",
+    class: Class::Finding,
+    severity: Severity::Error,
+    title: "The route needs an active region",
+};
+pub(crate) const INPUT: Id = Id {
+    name: "web.input-invalid",
+    class: Class::Finding,
+    severity: Severity::Error,
+    title: "The static build input is invalid",
+};
+pub(crate) const IO: Id = Id {
+    name: "web.environment",
+    class: Class::Environment,
+    severity: Severity::Error,
+    title: "The static build cannot finish",
+};
+pub(crate) const USAGE: Id = Id {
+    name: "web.usage",
+    class: Class::Usage,
+    severity: Severity::Error,
+    title: "The static operation needs different arguments",
+};
+
+pub(crate) fn refusal(id: Id, message: impl Into<String>, fix: impl Into<String>) -> Diagnostic {
+    let mut d = Diagnostic::new(id, message)
+        .lost("No site is published.")
+        .host_fact(
+            "web",
+            "This emitter accepts only build-time state and static elements.",
+        )
+        .fix(Fix::command(
+            fix,
+            Applicability::None,
+            ["exact", "build", "web", "<app>"],
+        ));
+    d.doc = "web/README.md#refusals".into();
+    d
+}

@@ -1,0 +1,344 @@
+//! The static web tier: settled Contract trees become documents (LLP 1172.011 E1, E14).
+#![forbid(unsafe_code)]
+
+mod admission;
+mod diagnostic;
+mod output;
+mod projection;
+mod provenance;
+mod url_inputs;
+
+use std::{collections::BTreeMap, path::PathBuf, time::Instant};
+
+use exact_diag::Diagnostic;
+use exact_op::{Envelope, Outcome, Receipt};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+pub use provenance::why;
+
+pub fn usage(message: impl Into<String>) -> Envelope {
+    Envelope::new(
+        None,
+        Outcome::refused(vec![diagnostic::refusal(
+            diagnostic::USAGE,
+            message,
+            "Use build APP --out NEW_DIRECTORY [--dev] [--fragment ID] [--json]",
+        )]),
+        Receipt {
+            tool: "exact-static-web".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            argv: Vec::new(),
+            input: serde_json::Value::Null,
+            elapsed_ms: 0,
+        },
+        false,
+    )
+}
+
+#[derive(Clone, Debug)]
+pub struct Build {
+    pub app: PathBuf,
+    pub out: PathBuf,
+    pub development: bool,
+    /// The id of an existing mount element. The fragment never emits that id.
+    pub fragment: Option<String>,
+}
+
+struct Prepared {
+    files: BTreeMap<String, Vec<u8>>,
+    inputs_sha256: String,
+}
+
+pub fn build(options: &Build) -> Envelope {
+    let start = Instant::now();
+    let (outcome, hash) = match prepare(options) {
+        Ok(prepared) => match output::publish(&options.out, prepared.files) {
+            Ok(outcome) => (outcome, Some(prepared.inputs_sha256)),
+            Err(d) => (Outcome::refused(vec![*d]), Some(prepared.inputs_sha256)),
+        },
+        Err(d) => (Outcome::refused(vec![*d]), None),
+    };
+    Envelope::new(
+        Some("build"),
+        outcome,
+        Receipt {
+            tool: "exact-static-web".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            argv: Vec::new(),
+            input: json!({
+                "app": options.app, "out": options.out, "dev": options.development,
+                "fragment": options.fragment, "inputs_sha256": hash,
+            }),
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        },
+        false,
+    )
+}
+
+fn prepare(options: &Build) -> Result<Prepared, Box<Diagnostic>> {
+    use diagnostic::{refusal, INPUT, IO};
+    let app = options.app.canonicalize().map_err(|e| {
+        refusal(
+            IO,
+            format!("Cannot open app: {e}"),
+            "Pass an existing app directory",
+        )
+    })?;
+    if let Some(root) = &options.fragment {
+        if !valid_root(root) {
+            return Err(refusal(
+                diagnostic::USAGE,
+                "The fragment root must be an element id using letters, digits, _ or -",
+                "Pass an id beginning with an ASCII letter or _",
+            )
+            .into());
+        }
+    }
+    let manifest_bytes = std::fs::read(app.join("app.json")).map_err(|e| {
+        refusal(
+            IO,
+            format!("Cannot read app.json: {e}"),
+            "Provide the app manifest with its name",
+        )
+    })?;
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes).map_err(|e| {
+        refusal(
+            INPUT,
+            format!("Invalid app.json: {e}"),
+            "Repair the JSON manifest",
+        )
+    })?;
+    let title = manifest
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            refusal(
+                INPUT,
+                "app.json needs a nonempty name",
+                "Set the manifest's name",
+            )
+        })?;
+    let lang = match manifest.get("lang") {
+        None => "en",
+        Some(value) => value.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
+            refusal(
+                INPUT,
+                "Manifest lang must be a nonempty string",
+                "Set lang to the document language",
+            )
+        })?,
+    };
+    let entry = app.join("app.contract");
+    let (plan, map) = contract::compile_path_mapped(&entry).map_err(|e| {
+        let mut d = refusal(
+            INPUT,
+            e.message.clone(),
+            "Repair the Contract source at the compiler's range",
+        );
+        let file = e.file.as_deref().unwrap_or(&entry);
+        if let Ok(text) = std::fs::read_to_string(file) {
+            let start = text
+                .split_inclusive('\n')
+                .take(e.span.line.saturating_sub(1) as usize)
+                .map(str::len)
+                .sum::<usize>();
+            d.range = Some(exact_diag::Range::in_text(
+                file.strip_prefix(&app).unwrap_or(file).to_string_lossy(),
+                &text,
+                start + e.span.col.saturating_sub(1) as usize,
+                start + e.span.end_col.saturating_sub(1) as usize,
+            ));
+        }
+        d
+    })?;
+    admission::admit(&plan, &map, &app)?;
+    let graph = contract::source_graph(&entry);
+    if !graph.errors.is_empty() {
+        return Err(refusal(
+            INPUT,
+            "The compiler source graph did not resolve",
+            "Repair its unresolved source",
+        )
+        .into());
+    }
+    let mut inputs = BTreeMap::new();
+    inputs.insert("app.json".to_string(), manifest_bytes);
+    for path in graph
+        .sources
+        .iter()
+        .map(|s| &s.path)
+        .chain(graph.consulted.iter())
+    {
+        let name = path.strip_prefix(&app).map_err(|_| {
+            refusal(
+                INPUT,
+                "A static input is outside the app directory",
+                "Keep this static app's sources inside its directory",
+            )
+        })?;
+        let bytes = std::fs::read(path).map_err(|e| {
+            refusal(
+                IO,
+                format!("Cannot read input: {e}"),
+                "Restore the named input",
+            )
+        })?;
+        inputs.insert(name.to_string_lossy().into_owned(), bytes);
+    }
+    let mut digest = Sha256::new();
+    digest.update(b"exact-static-web-v1\0");
+    for (name, bytes) in inputs {
+        digest.update((name.len() as u64).to_le_bytes());
+        digest.update(name);
+        digest.update((bytes.len() as u64).to_le_bytes());
+        digest.update(bytes);
+    }
+    digest.update(plan.encode());
+    digest.update([u8::from(options.development)]);
+    digest.update(options.fragment.as_deref().unwrap_or("").as_bytes());
+    let hash = format!("{:x}", digest.finalize());
+    let routes = routes(&plan)?;
+    let mut files = BTreeMap::new();
+    let mut elements = BTreeMap::new();
+    for (url, file) in routes {
+        let page = projection::boot(plan.clone(), &url)
+            .and_then(|runner| projection::project(&runner, &map, &app))
+            .map_err(|mut d| {
+                if file == "404.html" {
+                    d.message = format!("Authored notfound route: {}", d.message);
+                }
+                d
+            })?;
+        let html = match &options.fragment {
+            None => document(title, lang, &page.html),
+            Some(root) => format!(
+                "<style>@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif}}}}</style>{}",
+                page.html
+            ),
+        };
+        for (path, range) in page.elements {
+            elements.insert(format!("{url}#{path}"), range);
+        }
+        files.insert(file, html.into_bytes());
+    }
+    files
+        .entry("404.html".into())
+        .or_insert_with(|| document("Not found", lang, "<h1>Not found</h1>").into_bytes());
+    if options.development {
+        let compiler_ranges = elements.clone();
+        for range in elements.values_mut() {
+            *range = provenance::declaration(range, &app)
+                .map_err(|e| refusal(INPUT, e, "Restore the source used for this build"))?;
+        }
+        let table = provenance::Provenance {
+            version: 1,
+            inputs_sha256: hash.clone(),
+            elements,
+            compiler_ranges,
+        };
+        files.insert(
+            "provenance.json".into(),
+            serde_json::to_vec(&table)
+                .map_err(|e| refusal(diagnostic::IO, e.to_string(), "Rebuild the site"))?,
+        );
+    }
+    Ok(Prepared {
+        files,
+        inputs_sha256: hash,
+    })
+}
+
+fn valid_root(root: &str) -> bool {
+    root.bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && root
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn routes(plan: &exact_plan::Plan) -> Result<Vec<(String, String)>, Box<Diagnostic>> {
+    if plan.routes.is_empty() {
+        return Ok(vec![("/".into(), "index.html".into())]);
+    }
+    let mut routes = Vec::new();
+    for route in &plan.routes {
+        let url = plan.str(route.pattern);
+        if route.notfound {
+            if route.render != exact_plan::RenderPolicy::Build || !plan.str(route.pages).is_empty()
+            {
+                return Err(diagnostic::refusal(
+                    diagnostic::STATIC,
+                    "Authored notfound route needs build-time rendering",
+                    "Declare notfound with render=build and a static view",
+                )
+                .into());
+            }
+            let mut missing = "/__exact_notfound".to_string();
+            while plan
+                .routes
+                .iter()
+                .any(|r| !r.notfound && plan.str(r.pattern) == missing)
+            {
+                missing.push('_');
+            }
+            if routes.iter().any(|(_, file)| file == "404.html") {
+                return Err(diagnostic::refusal(
+                    diagnostic::INPUT,
+                    "The notfound route repeats an output",
+                    "Declare one notfound route",
+                )
+                .into());
+            }
+            routes.push((missing, "404.html".into()));
+            continue;
+        }
+        if route.render != exact_plan::RenderPolicy::Build
+            || !plan.str(route.pages).is_empty()
+            || !url.starts_with('/')
+            || (url != "/"
+                && url.split('/').skip(1).any(|s| {
+                    s.is_empty()
+                        || s == "."
+                        || s == ".."
+                        || !s
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                }))
+        {
+            return Err(diagnostic::refusal(
+                diagnostic::STATIC,
+                format!("Route {url} needs request-time route enumeration"),
+                "Declare a literal path with render=build",
+            )
+            .into());
+        }
+        let file = if url == "/" {
+            "index.html".into()
+        } else {
+            format!("{}/index.html", url.trim_matches('/'))
+        };
+        if routes.iter().any(|(_, f)| *f == file) {
+            return Err(diagnostic::refusal(
+                diagnostic::INPUT,
+                format!("Route {url} repeats an output"),
+                "Give each route a unique path",
+            )
+            .into());
+        }
+        routes.push((url.to_string(), file));
+    }
+    Ok(routes)
+}
+
+pub(crate) fn document(title: &str, lang: &str, content: &str) -> String {
+    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><style>body{{margin:0;font:1rem system-ui,sans-serif}}</style></head><body>{content}</body></html>",
+        projection::escape(lang), projection::escape(title))
+}
+
+#[cfg(test)]
+mod regressions;
+#[cfg(test)]
+mod tests;
