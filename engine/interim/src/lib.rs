@@ -138,6 +138,8 @@ impl Interim {
         let turn = Turn {
             index,
             cause,
+            // The copied runner evaluates eagerly and keeps no account of what it read.
+            reads: Vec::new(),
             writes,
             verdict,
             released,

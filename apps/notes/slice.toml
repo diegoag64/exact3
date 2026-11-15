@@ -7,6 +7,7 @@
 # exactly the work released, in order; its label names it for later replies. `shows` maps a
 # test id to the texts under it, none when no node carries it. An open's verdict is Accepted
 # or Refused. `revision = false` takes any pending revision first, then expects none.
+# `reads` lists reads the step's turns must include, each as `kind name`.
 #
 # A step with holds = false must fail at `fails` and nowhere else; `awaits` names the file
 # and line that refuses it today. Each observation that can await is apart from the rest:
@@ -216,3 +217,13 @@ awaits = "contract/cli/src/forma_ops.rs:11: the design's set-token is private to
 set_token = ["note.ink", "#1d4ed8"]
 diff = ["-  note.ink = #b91c1c  scheme=fixed", "+  note.ink = #1d4ed8  scheme=fixed"]
 restored = "app.forma"
+
+[[step]]
+name = "a turn names what it read"
+holds = false
+fails = "reads"
+awaits = "engine/interim/src/lib.rs:141: the copied runner keeps no account of what it read"
+open = "/notes/1"
+url = "/notes/1"
+work = [{ label = "detail", method = "GET", url = "https://notes.example/notes/1", forced = true }]
+reads = ["derive openId"]

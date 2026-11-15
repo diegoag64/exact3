@@ -70,7 +70,7 @@ path = "engine"
 check = "cargo test -p exact-engine-slice -p exact-engine-interim"
 seeded = "cargo test -p exact-engine-interim --test notes_slice seeded_"
 interface = "engine/api/src/lib.rs"
-ceiling = 900
+ceiling = 940
 interim = "engine/interim"
 
 [[piece]]

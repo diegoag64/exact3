@@ -102,11 +102,32 @@ pub struct Write {
     pub source: Option<Source>,
 }
 
+/// What a read names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadKind {
+    State,
+    Derive,
+    Resource,
+    Param,
+}
+
+/// One value a turn's evaluation read, as the source names it. A turn lists each once,
+/// in the order first read; a value never read is absent, so a derive whose inputs did
+/// not change and a branch not taken leave no entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Read {
+    pub kind: ReadKind,
+    pub name: String,
+    /// The instance that owns it: its keys from the root joined by `/`, empty at the root.
+    pub scope: String,
+}
+
 /// One record per turn (LLP 1172.005 E12).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Turn {
     pub index: u64,
     pub cause: Cause,
+    pub reads: Vec<Read>,
     pub writes: Vec<Write>,
     pub verdict: Verdict,
     pub released: Vec<Ticket>,

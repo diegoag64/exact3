@@ -3,7 +3,9 @@
 //! list cannot rot: one that passes is a failure that says to flip it.
 #![forbid(unsafe_code)]
 
-use exact_engine_api::{Answered, Cause, Engine, Event, Question, Reply, Source, Verdict, Write};
+use exact_engine_api::{
+    Answered, Cause, Engine, Event, Question, Read, Reply, Source, Verdict, Write,
+};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -34,6 +36,8 @@ struct Step {
     cancelled: Vec<String>,
     shows: BTreeMap<String, Vec<String>>,
     writes: Option<Vec<Written>>,
+    /// Reads the step's turns must include, each as `kind name` (`derive openId`).
+    reads: Vec<String>,
     site: Option<(String, String, Tokens)>,
     diff: Option<Vec<String>>,
     restored: Option<String>,
@@ -279,6 +283,15 @@ pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Result<Report, String> {
             if seen != want.iter().map(|w| w.source.clone()).collect::<Vec<_>>() {
                 fail("source", format!("{seen:?}"));
             }
+        }
+        let seen: Vec<_> = turns.iter().flat_map(|t| &t.reads).collect();
+        let named = |want: &String| {
+            let kind = |r: &Read| format!("{:?}", r.kind).to_lowercase();
+            seen.iter()
+                .any(|r| format!("{} {}", kind(r), r.name) == *want)
+        };
+        if !step.reads.iter().all(named) {
+            fail("reads", format!("{seen:?}"));
         }
         if step
             .restored
