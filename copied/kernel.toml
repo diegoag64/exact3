@@ -1,0 +1,83 @@
+# Reference copies governed by LLP 1177 §3 and LLP 1172.004 E1.
+# Browser prerequisites and inherited limits are in kernel/ORACLES.md.
+# warm_seconds: observed wall time after a successful identical command; not p95.
+
+[[copy]]
+path = "num"
+from = "exact2 9d95ed765:num"
+oracle = "Own numeric parsing, printing, date and piece tests against standard-library behavior"
+check = "cargo test -p exact-num"
+gate = true
+warm_seconds = 0.336
+
+[[copy]]
+path = "color"
+from = "exact2 9d95ed765:color"
+oracle = "Own CSS color parsing, conversion and interpolation tests"
+check = "cargo test -p exact-color"
+gate = true
+warm_seconds = 0.111
+
+[[copy]]
+path = "svg-filter"
+from = "exact2 9d95ed765:svg-filter"
+oracle = "Kernel SVG chain and wire tests; crate build and documentation tests"
+check = "cargo test -p exact-svg-filter && cargo test -p exact-kernel --test it svg"
+gate = true
+warm_seconds = 1.319
+
+[[copy]]
+path = "motion"
+from = "exact2 9d95ed765:motion"
+oracle = "Own transition, animation and recorded UIKit/Core Animation spring tests"
+check = "cargo test -p exact-motion"
+gate = true
+warm_seconds = 0.192
+
+[[copy]]
+path = "textflow"
+from = "exact2 9d95ed765:textflow"
+oracle = "Own shape, flow, balance and recorded Chrome/WebKit/Firefox line-break tests"
+check = "cargo test -p exact-textflow"
+gate = true
+warm_seconds = 0.359
+
+[[copy]]
+path = "kernel"
+from = "exact2 9d95ed765:kernel"
+oracle = "Own tests, recorded Chrome geometry and paint order, bounded layout-equality and size-cache comparisons"
+check = "cargo test -p exact-kernel"
+gate = true
+warm_seconds = 14.681
+
+[[copy]]
+path = "vendor/taffy"
+from = "exact2 9d95ed765:vendor/taffy"
+oracle = "Own layout and parser tests plus kernel recorded Chrome and layout-equality tests"
+check = "cargo test --manifest-path vendor/taffy/Cargo.toml --target-dir target/taffy --features parse && cargo test -p exact-kernel"
+gate = true
+warm_seconds = 14.128
+
+[[copy]]
+path = "kernel/tables/scale-measured.md"
+from = "exact2 9d95ed765:docs/scale-measured.md"
+oracle = "Generator validation and base-scale source binding tests"
+check = "cargo test -p exact-kernel --lib style::scale"
+gate = true
+warm_seconds = 0.068
+
+[[copy]]
+path = "kernel"
+from = "exact2 9d95ed765:kernel"
+oracle = "Hourly full size-cache, seeded differential, row-rebinding, content-source, shape and proof checks; multicolumn probe"
+check = "cargo test -p exact-kernel --no-fail-fast -- --ignored --skip table_publication_cost --skip layout_cost_by_shape_and_size --skip measure_calls_by_depth --skip feed_layout_heap"
+gate = false
+warm_seconds = 122.062
+
+[[copy]]
+path = "vendor/taffy"
+from = "exact2 9d95ed765:vendor/taffy"
+oracle = "Hourly full size-cache, seeded differential, row-rebinding, content-source, shape and proof checks; multicolumn probe"
+check = "cargo test -p exact-kernel --no-fail-fast -- --ignored --skip table_publication_cost --skip layout_cost_by_shape_and_size --skip measure_calls_by_depth --skip feed_layout_heap"
+gate = false
+warm_seconds = 122.062
