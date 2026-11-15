@@ -1,6 +1,6 @@
 //! `--json` is the complete result; the terminal form shows what a person
 //! acts on and never contradicts it. Every id, file, verb and verdict in an
-//! envelope's JSON appears in its terminal form, as does the receipt; an id
+//! envelope's JSON appears in its terminal form, as does the receipt; a value
 //! the terminal leaves out is reached by a command it prints.
 
 mod support;
@@ -28,9 +28,9 @@ fn named(value: &Value, out: &mut Vec<(String, String)>) {
     }
 }
 
-/// The ids the JSON of each `exact … --json` command printed in backticks
+/// The named values the JSON of each `exact … --json` command printed in backticks
 /// in `text` names.
-fn reachable(text: &str, dir: &std::path::Path) -> Vec<String> {
+fn reachable(text: &str, dir: &std::path::Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for quoted in text.split('`').skip(1).step_by(2) {
         let words: Vec<String> = quoted.split_whitespace().map(String::from).collect();
@@ -40,7 +40,7 @@ fn reachable(text: &str, dir: &std::path::Path) -> Vec<String> {
         let envelope = exact_cli::run(&words[1..], dir);
         let mut found = Vec::new();
         named(&serde_json::to_value(&envelope).unwrap(), &mut found);
-        out.extend(found.into_iter().filter(|(k, _)| k == "id").map(|(_, v)| v));
+        out.extend(found);
     }
     out
 }
@@ -66,7 +66,7 @@ fn check(line: &str, dir: &std::path::Path) {
         }
         let ids = listed.get_or_insert_with(|| reachable(&text, dir));
         assert!(
-            key == "id" && ids.contains(&want),
+            ids.contains(&(key.clone(), want.clone())),
             "`{line}` prints no `{want}`, nor a command that lists it:\n{text}"
         );
     }
@@ -93,6 +93,44 @@ fn the_terminal_form_of_governs_is_one_screen() {
 
 /// The lines of one terminal screen.
 const SCREEN: usize = 40;
+
+fn sixty_documents() -> exact_governs::answer::Answer {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let record = exact_governs::record::Record::read(&root).unwrap();
+    let mut a = exact_governs::answer::answer(&root, &record, "");
+    a.documents = vec![a.documents[0].clone(); 60];
+    for (i, d) in a.documents.iter_mut().enumerate() {
+        d.properties.clear();
+        d.number = format!("invented-{i}");
+        d.status = if i < 30 || i == 59 { "stub" } else { "full" };
+    }
+    a
+}
+
+#[test]
+fn sixty_governing_documents_fit_one_screen() {
+    let a = sixty_documents();
+    let text = exact_governs::cli::render(&a, ".");
+    assert!(text.lines().count() <= SCREEN, "{text}");
+    assert!(text.contains("and 48 more; `exact governs . --json` lists every one"));
+}
+
+#[test]
+fn an_unmeasured_document_survives_the_cut() {
+    let mut a = sixty_documents();
+    for status in ["unmeasured", "fails"] {
+        a.documents[59].properties = vec![exact_governs::answer::PropertyAnswer {
+            id: "invented/open".into(),
+            statement: "Measure it".into(),
+            check: None,
+            status,
+        }];
+        let text = exact_governs::cli::render(&a, ".");
+        assert!(text.contains("invented/open"), "{text}");
+        assert!(text.find("invented-59").unwrap() < text.find("invented-30").unwrap());
+        assert!(!text.contains("LLP invented-0 "));
+    }
+}
 
 #[test]
 fn every_id_file_verb_and_verdict_of_the_json_is_printed() {

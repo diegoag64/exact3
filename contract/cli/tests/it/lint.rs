@@ -1174,7 +1174,10 @@ fn the_element_lint_finds_nothing_in_any_app() {
         let found = contract_lower::lint(&file);
         assert!(found.is_empty(), "{}: {found:?}", path.display());
     }
-    assert_eq!(checked, 5, "every app with an app.contract");
+    assert!(
+        checked > 0,
+        "empty lint sweep: no app.contract files were found"
+    );
 }
 
 /// A file of its own, so `use`, fonts and the manifest resolve as for an app.

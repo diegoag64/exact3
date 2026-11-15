@@ -223,12 +223,20 @@ pub fn render(a: &Answer, asked: &str) -> String {
         (Scope::Path, "Governed by"),
         (Scope::Within, "Governing part of it"),
     ] {
-        let docs: Vec<_> = a.documents.iter().filter(|d| d.scope == scope).collect();
+        let mut docs: Vec<_> = a.documents.iter().filter(|d| d.scope == scope).collect();
+        let mut limit = docs.len();
+        if scope == Scope::Within {
+            limit = 12;
+            docs.sort_by_key(|d| {
+                let open = d.properties.iter().any(|p| p.status != "holds");
+                (!open, d.status == "stub")
+            });
+        }
         if docs.is_empty() {
             continue;
         }
         out.push_str(&format!("\n{heading}\n"));
-        for d in &docs {
+        for d in docs.iter().take(limit) {
             let mut note = format!("via {}", clip(&d.patterns.join(", "), 40));
             if !d.superseded_by.is_empty() {
                 note.push_str(&format!(
@@ -260,6 +268,12 @@ pub fn render(a: &Answer, asked: &str) -> String {
                     clip(&p.statement, 96usize.saturating_sub(width))
                 ));
             }
+        }
+        if docs.len() > limit {
+            out.push_str(&format!(
+                "  and {} more; `{json}` lists every one\n",
+                docs.len() - limit
+            ));
         }
         if docs
             .iter()
@@ -334,7 +348,7 @@ pub fn run(request: &Request) -> Outcome {
             return no_record(
                 format!("the record in `llp/` cannot be read: {e}"),
                 "an unreadable `llp/`",
-            )
+            );
         }
     };
     if record.documents.is_empty() && record.problems.is_empty() {

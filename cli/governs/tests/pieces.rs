@@ -128,6 +128,29 @@ mod pieces {
         refuses_none(tree.read().checks());
     }
 
+    #[test]
+    fn seeded_interim_failures_are_refused() {
+        let tree = invented("interim");
+        let good = format!("{}interim = 'p/src'\n", fresh(50));
+        tree.table(&good);
+        refuses_none(tree.read().checks());
+        tree.write("outside/data", "");
+        std::fs::create_dir(tree.0.join("p/empty")).unwrap();
+        for path in [
+            "p/missing",
+            "p/src/lib.rs",
+            "p/empty",
+            "outside",
+            "p/../outside",
+            "",
+        ] {
+            tree.table(&good.replace("'p/src'", &format!("'{path}'")));
+            refused(tree.read().checks(), "p: interim");
+        }
+        tree.table("[[piece]]\npath = 'p'\nexception = 'trial'\nreason = 'An experiment.'\ninterim = 'p/src'\n");
+        refused(tree.read().listed(), "p: expected exception and reason");
+    }
+
     fn refuses_none(failures: Vec<String>) {
         assert!(failures.is_empty(), "\n{}", failures.join("\n"));
     }
@@ -147,6 +170,7 @@ mod pieces {
         check: Option<String>,
         seeded: Option<String>,
         interface: Option<String>,
+        interim: Option<String>,
         ceiling: Option<usize>,
         exception: Option<String>,
         reason: Option<String>,
@@ -257,6 +281,7 @@ mod pieces {
                     && row.interface.is_some()
                     && row.ceiling.is_some();
                 let any_fresh = row.check.is_some()
+                    || row.interim.is_some()
                     || row.seeded.is_some()
                     || row.interface.is_some()
                     || row.ceiling.is_some();
@@ -338,6 +363,15 @@ mod pieces {
                         Some(command) => if let Err(e) = workspace.resolve_piece(command) {
                             failures.push(format!("{}: {key} = {command:?}: {e}; write a command selecting an existing test or binary", row.path));
                         }
+                    }
+                }
+                if let Some(p) = &row.interim {
+                    if !covers(&row.path, p)
+                        || p.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+                        || !self.root.join(p).is_dir()
+                        || !self.files.iter().any(|f| f.starts_with(&format!("{p}/")))
+                    {
+                        failures.push(format!("{}: interim must name a directory with tracked files under its path; write interim = <directory under {}> or remove interim", row.path, row.path));
                     }
                 }
                 if row
