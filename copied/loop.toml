@@ -1,0 +1,88 @@
+# Written fresh; no exact2 source is claimed as a copy. Its units are in
+# loop/tables/units.toml; the tables below are measurements the gate does not read.
+copy = []
+
+[measurement]
+method = "scripts/gate --base HEAD, whole script wall time, five runs per case (three for runner), each with a unique one-line edit appended to the file and reverted after; warm targets; shared machine load. No p95 claim."
+platform = "aarch64-apple-darwin"
+budget_seconds = 30
+max_wall_seconds = 26.0
+all_units = 68
+all_units_wall_seconds = 121.4
+all_units_note = "scripts/gate --all --budget-ms 3600000 passed with every gate unit; 59 commands ran and 9 units shared a command already run. The design-record and pieces rows for loop/ and scripts/ were present for that run."
+seeded_units = 55
+seeded_wall_seconds = 556
+seeded_note = "seeded_failure_fails_every_cargo_unit: every gate unit whose cargo test step compiles a harness failed on its own seeded test. caltrain-logic and hello-data compile none (test = false)."
+
+[[gate_run]]
+name = "unchanged"
+passed = true
+max_wall_seconds = 1.38
+median_wall_seconds = 0.87
+wall_seconds = [1.38, 0.87, 0.91, 0.83, 0.8]
+units = []
+
+[[gate_run]]
+name = "kernel/src/lib.rs"
+passed = true
+max_wall_seconds = 17.24
+median_wall_seconds = 14.64
+wall_seconds = [17.24, 13.46, 13.46, 14.64, 15.06]
+units = ["copied/kernel.toml#gate_subset[0]", "copied/semantics.toml#check[6]", "loop/tables/units.toml#unit[3]"]
+
+[[gate_run]]
+name = "runner/src/lib.rs"
+passed = false
+max_wall_seconds = 16.221
+median_wall_seconds = 14.345
+wall_seconds = [16.221, 14.258, 14.345]
+load_before = [[4.576, 7.212, 11.128], [6.882, 7.582, 11.170], [6.285, 7.431, 11.074]]
+load_after = [[6.882, 7.582, 11.170], [6.285, 7.431, 11.074], [5.925, 7.295, 10.961]]
+load_scope = "One-, five- and fifteen-minute system load averages."
+units = ["copied/runner.toml#copy[5].verification[0]", "copied/semantics.toml#check[6]", "loop/tables/units.toml#unit[1]", "loop/tables/units.toml#unit[2]", "loop/tables/units.toml#unit[3]", "loop/tables/units.toml#unit[10]", "copied/runner.toml#copy[0]"]
+subset_command = "cargo test -p exact-runner --test request_class --test surface_record --no-fail-fast"
+subset_wall_seconds = [6.547, 4.454, 4.435]
+timing_target_seconds = 20
+timing_target_met = true
+note = "Every blocking command except the design-record suite passed. Missing pieces rows for loop and scripts fail that suite; two home-path findings in the web module also fail the gate. These timings do not qualify a green revision or establish p95."
+
+[[gate_run]]
+name = "contract/cli/src/main.rs"
+passed = true
+max_wall_seconds = 11.09
+median_wall_seconds = 3.57
+wall_seconds = [11.09, 3.62, 3.57, 3.5, 3.5]
+units = ["copied/contract.toml#copy[0]", "copied/semantics.toml#check[6]", "loop/tables/units.toml#unit[3]"]
+
+[[gate_run]]
+name = "num/src/lib.rs"
+passed = true
+max_wall_seconds = 10.02
+median_wall_seconds = 9.53
+wall_seconds = [10.02, 4.5, 9.61, 4.59, 9.53]
+units = ["copied/kernel.toml#copy[0]", "copied/semantics.toml#check[6]", "loop/tables/units.toml#unit[3]"]
+
+[[gate_run]]
+name = "cli/src/lib.rs"
+passed = false
+max_wall_seconds = 17.43
+median_wall_seconds = 16.61
+wall_seconds = [16.61, 16.65, 15.7, 15.47, 17.43]
+units = ["loop/tables/units.toml#unit[1]", "loop/tables/units.toml#unit[3]"]
+note = "Fails in exact-cli: the_terminal_form_of_governs_is_one_screen, which fails on main alone."
+
+[[gate_run]]
+name = "model/src/lib.rs"
+passed = true
+max_wall_seconds = 6.5
+median_wall_seconds = 6.45
+wall_seconds = [6.48, 6.45, 6.5, 6.43, 6.39]
+units = ["loop/tables/units.toml#unit[3]", "loop/tables/units.toml#unit[8]"]
+
+[[gate_run]]
+name = "host/web-js/router.js"
+passed = true
+max_wall_seconds = 22.75
+median_wall_seconds = 17.33
+wall_seconds = [22.75, 17.27, 17.43, 17.33, 17.24]
+units = ["copied/web.toml#copy[10]", "copied/web.toml#copy[14]", "copied/web.toml#copy[17]", "copied/web.toml#copy[24]", "copied/web.toml#copy[25]", "loop/tables/units.toml#unit[3]"]

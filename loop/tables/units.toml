@@ -1,0 +1,88 @@
+# Units for fresh code. A `[[unit]]` row is a shell command the gate runs as
+# written, from the repository root: `check`, `gate` (true blocks, false is
+# hourly), `paths` and `package` (what selects it), optional `prepare`,
+# `block_on_dependency_change` and `reason`. A workspace package no unit or
+# copy record names runs `cargo test -p <name>` when its directory changes.
+
+[[unit]]
+check = "cargo test -p exact-loop"
+gate = true
+package = "exact-loop"
+paths = ["loop", "scripts", "owners.toml", "copied/loop.toml"]
+reason = "The gate reads owners.toml for prose rows; the build script hashes loop sources."
+
+[[unit]]
+check = "cargo test -p exact-cli"
+gate = true
+package = "exact-cli"
+paths = [".", "cli/tables"]
+reason = "The build script reads cli/tables/operations.toml; without a proven complete input list, conservatively select every change."
+
+[[unit]]
+check = "cargo test -p exact-diag"
+gate = true
+package = "exact-diag"
+paths = [".", "diag/tables", "diag/fixtures"]
+reason = "The build script reads its table and fixtures; without a proven complete input list, conservatively select every change."
+
+[[unit]]
+check = "cargo test -p exact-governs"
+gate = true
+package = "exact-governs"
+paths = [".", "pieces.toml"]
+reason = "Its record tests read every tracked path, the design record, the copy records and the pieces table, which no narrower unit reads."
+
+[[unit]]
+check = "cd trials/single-source && bun test compiler.test.mjs boundaries.test.mjs"
+gate = false
+paths = ["trials"]
+reason = "A standalone trial outside the workspace; unmeasured here, so hourly."
+
+[[unit]]
+check = "cargo test -p exact-data-host"
+gate = true
+package = "exact-data-host"
+paths = ["data/tests/reference/scripts/fixtures/picker/oriented-gps.jpg"]
+reason = "Its tests include a picker fixture from the data references."
+
+[[unit]]
+check = "cargo test -p exact-explore"
+gate = true
+package = "exact-explore"
+paths = ["model/golden/mutation.schedule"]
+reason = "It includes a golden schedule from the model."
+
+[[unit]]
+check = "cargo test -p exact-location"
+gate = true
+package = "exact-location"
+paths = ["llp/1177.006-the-location-value-trial.research.md"]
+reason = "Its trial includes the document that defines it."
+
+[[unit]]
+check = "cargo test -p exact-model"
+gate = true
+package = "exact-model"
+paths = ["explore/src/search.rs"]
+reason = "It compiles the explorer's search module by path."
+
+[[unit]]
+check = "cargo test -p exact-fixture-workload"
+gate = true
+package = "exact-fixture-workload"
+paths = ["apps/forma-starter", "apps/duo-lab", "apps/web-fixture"]
+reason = "The workload session reads these apps."
+
+[[unit]]
+check = "cargo test -p exact-scene"
+gate = true
+package = "exact-scene"
+paths = [".", "scene/tables"]
+reason = "The build script reads scene/tables/scene.json; without a proven complete input list, conservatively select every change."
+
+[[unit]]
+check = "cargo test -p exact-apple-tool"
+gate = true
+package = "exact-apple-tool"
+paths = ["apple/swift/Applier.swift", "apple/ratchets.toml", "apple/ledger.toml"]
+reason = "Its ratchet checks include the applier source and the two Apple tables."

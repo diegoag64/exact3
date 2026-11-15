@@ -1,0 +1,230 @@
+use super::*;
+use crate::tests::Repo;
+
+fn setup() -> (Repo, SubmitOptions, String) {
+    let repo = Repo::new();
+    let table = [
+        ".gitignore",
+        "Cargo.toml",
+        "Cargo.lock",
+        "leaf",
+        "app",
+        "spare",
+        "owners.toml",
+        "copied",
+        "loop",
+    ]
+    .iter()
+    .map(|p| format!("[[owner]]\npath = {p:?}\nowner = \"fixture\"\n"))
+    .collect::<String>();
+    repo.write("owners.toml", &table);
+    repo.commit();
+    let before = git(repo.directory.path(), &["rev-parse", "main"]).unwrap();
+    repo.command(&["git", "checkout", "-qb", "lane/fixture"]);
+    repo.write("leaf/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
+    repo.commit();
+    let deny = repo.cache.path().join("deny.txt");
+    fs::write(&deny, "# no additional fixture rules\n").unwrap();
+    let options = SubmitOptions {
+        root: repo.directory.path().into(),
+        branch: "lane/fixture".into(),
+        message: "The fixture returns its new value.".into(),
+        owner: "fixture".into(),
+        owner_override: None,
+        cache: repo.cache.path().into(),
+        deny: Some(deny),
+    };
+    (repo, options, before)
+}
+
+#[test]
+fn squash_preserves_main_only_paths_and_records_qualification() {
+    let (repo, options, before) = setup();
+    // Move main independently without switching this checkout.
+    let other = tempfile::tempdir().unwrap();
+    repo.command(&["git", "worktree", "add", "--detach", other.path().to_str().unwrap(), "main"]);
+    fs::write(other.path().join("spare/main-only.txt"), "keep\n").unwrap();
+    git(other.path(), &["add", "."]).unwrap();
+    git(
+        other.path(),
+        &["-c", "commit.gpgsign=false", "commit", "-qm", "An unrelated input holds."],
+    )
+    .unwrap();
+    let parent = git(other.path(), &["rev-parse", "HEAD"]).unwrap();
+    repo.command(&["git", "update-ref", "refs/heads/main", &parent, &before]);
+    repo.command(&["git", "worktree", "remove", other.path().to_str().unwrap()]);
+    let result = submit(&options);
+    assert!(result.passed, "{result:?}");
+    let landed = result.landed.unwrap();
+    assert_eq!(git(repo.directory.path(), &["rev-parse", "main^"]).unwrap(), parent);
+    assert_eq!(git(repo.directory.path(), &["show", "main:spare/main-only.txt"]).unwrap(), "keep");
+    assert_eq!(
+        git(repo.directory.path(), &["show", "-s", "--format=%B", "main"]).unwrap(),
+        options.message
+    );
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(result.qualification.unwrap()).unwrap()).unwrap();
+    assert_eq!(record["revision"], landed);
+    assert!(record["gate"]["passed"].as_bool().unwrap());
+}
+
+#[test]
+fn ownership_bounce_leaves_main_and_worktree_unchanged_and_override_records_reason() {
+    let (repo, mut options, before) = setup();
+    options.owner = "different".into();
+    let denied = submit(&options);
+    assert!(!denied.passed);
+    assert!(denied.failures[0].reason.contains("row leaf allows fixture"));
+    assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), before);
+    options.owner_override = Some("The path owner delegated this change.".into());
+    let accepted = submit(&options);
+    assert!(accepted.passed, "{accepted:?}");
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(accepted.qualification.unwrap()).unwrap()).unwrap();
+    assert_eq!(record["owner_override"], options.owner_override.unwrap());
+}
+
+#[test]
+fn a_revision_failure_and_a_test_failure_are_both_reported_and_main_stays() {
+    let (repo, mut options, before) = setup();
+    options.message = ["See issue ", "37"].concat();
+    repo.write("leaf/src/lib.rs", "#[test] fn refuses() { panic!(\"deliberate\"); }\n");
+    repo.commit();
+    let result = submit(&options);
+    assert!(!result.passed, "{result:?}");
+    let gate = result.gate.unwrap();
+    let units: Vec<_> = gate.failures.iter().map(|f| f.unit.as_str()).collect();
+    assert!(units.contains(&"revision:issue-reference"), "{units:?}");
+    assert!(units.contains(&"default:leaf"), "{units:?}");
+    assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), before);
+}
+
+#[test]
+fn lock_excludes_second_writer_and_releases_on_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.lock");
+    let first = Lease::acquire(&path, Duration::from_secs(30)).unwrap();
+    assert!(Lease::acquire(&path, Duration::from_secs(30)).err().unwrap().contains("holder PID"));
+    drop(first);
+    assert!(Lease::acquire(&path, Duration::from_secs(30)).is_ok());
+}
+
+#[test]
+fn ownership_covers_every_file_in_the_declared_tree_and_nested_rows_win() {
+    let owners = Owners::parse(include_str!("../../../owners.toml")).unwrap();
+    assert_eq!(owners.row("host/web/src/lib.rs").unwrap().owner, "web");
+    assert_eq!(owners.row("host/svg-file/src/lib.rs").unwrap().owner, "contract");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let paths = git(root, &["ls-files", "-z"]).unwrap();
+    let missing = owners.coverage(paths.split('\0').filter(|p| !p.is_empty()));
+    assert!(missing.is_empty(), "{missing:?}");
+    assert!(owners.row("unowned/path").is_err());
+}
+
+#[test]
+fn expired_lease_refuses_landing_and_cannot_be_stolen_while_live() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.lock");
+    let lease = Lease::acquire(&path, Duration::ZERO).unwrap();
+    assert!(lease.check().unwrap_err().contains("expired"));
+    assert!(Lease::acquire(&path, Duration::from_secs(30)).is_err());
+    drop(lease);
+    assert!(Lease::acquire(&path, Duration::from_secs(30)).is_ok());
+}
+
+#[test]
+fn squash_uses_configured_operator_identity() {
+    let (repo, options, _) = setup();
+    repo.command(&[
+        "git",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Candidate",
+        "commit",
+        "--amend",
+        "--reset-author",
+        "--no-edit",
+        "-q",
+    ]);
+    repo.command(&["git", "config", "user.name", "Operator"]);
+    let result = submit(&options);
+    assert!(result.passed, "{result:?}");
+    let identity = git(repo.directory.path(), &["show", "-s", "--format=%an|%cn", "main"]).unwrap();
+    assert_eq!(identity, "Operator|Operator");
+}
+
+fn advance_main(repo: &Repo, base: &str, content: &str) -> String {
+    let blob = repo.cache.path().join("main-file");
+    fs::write(&blob, content).unwrap();
+    let hash = git(repo.directory.path(), &["hash-object", "-w", blob.to_str().unwrap()]).unwrap();
+    let index = repo.cache.path().join("main-index");
+    let env = [("GIT_INDEX_FILE", index.as_path())];
+    capture(repo.directory.path(), &["git", "read-tree", base], &env, None).unwrap();
+    capture(
+        repo.directory.path(),
+        &["git", "update-index", "--cacheinfo", "100644", &hash, "leaf/src/lib.rs"],
+        &env,
+        None,
+    )
+    .unwrap();
+    let tree = capture(repo.directory.path(), &["git", "write-tree"], &env, None).unwrap();
+    let parent = git(
+        repo.directory.path(),
+        &["commit-tree", tree.trim(), "-p", base, "-m", "The main input holds."],
+    )
+    .unwrap();
+    repo.command(&["git", "update-ref", "refs/heads/main", &parent, base]);
+    parent
+}
+
+#[test]
+fn three_way_merge_preserves_both_edits_in_one_file() {
+    let (repo, options, _) = setup();
+    // Separate functions give Git an unchanged context between the edits.
+    let original = "pub fn first() -> u8 { 1 }\n\n// separator\n\npub fn last() -> u8 { 1 }\n";
+    repo.write("leaf/src/lib.rs", original);
+    repo.commit();
+    let base = git(repo.directory.path(), &["rev-parse", "HEAD"]).unwrap();
+    repo.command(&["git", "update-ref", "refs/heads/main", &base]);
+    repo.write("leaf/src/lib.rs", &original.replace("first() -> u8 { 1 }", "first() -> u8 { 2 }"));
+    repo.commit();
+    let parent =
+        advance_main(&repo, &base, &original.replace("last() -> u8 { 1 }", "last() -> u8 { 3 }"));
+    let result = submit(&options);
+    assert!(result.passed, "{result:?}");
+    let merged = git(repo.directory.path(), &["show", "main:leaf/src/lib.rs"]).unwrap();
+    assert!(
+        merged.contains("first() -> u8 { 2 }") && merged.contains("last() -> u8 { 3 }"),
+        "{merged}"
+    );
+    assert_eq!(
+        git(repo.directory.path(), &["rev-list", "--parents", "-1", "main"])
+            .unwrap()
+            .split_whitespace()
+            .count(),
+        2
+    );
+    assert_eq!(git(repo.directory.path(), &["rev-parse", "main^"]).unwrap(), parent);
+}
+
+#[test]
+fn three_way_merge_bounces_overlap_and_delete_modify_by_path() {
+    for delete in [false, true] {
+        let (repo, options, base) = setup();
+        if delete {
+            repo.command(&["git", "rm", "leaf/src/lib.rs"]);
+            repo.commit();
+        }
+        let parent = advance_main(&repo, &base, "pub fn value() -> u8 { 3 }\n");
+        let result = submit(&options);
+        assert!(!result.passed, "{result:?}");
+        assert!(
+            result.failures[0].reason.contains("conflict")
+                && result.failures[0].reason.contains("leaf/src/lib.rs"),
+            "{result:?}"
+        );
+        assert!(result.gate.is_none(), "{result:?}");
+        assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), parent);
+    }
+}

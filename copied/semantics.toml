@@ -16,7 +16,7 @@ lean = "leanprover/lean4:v4.34.1"
 rust = "1.97.0"
 cold = "Only the cold figures for Lean, quick and the recorded gate have stated starting conditions. All other cold oracle timings are unmeasured. Quick and the recorded gate each use a fresh private Rust target and no observation cache, retaining the built Lean library. The clean integration Lean build starts without .lake output. Corpus runs retain built Rust/Lean libraries and re-derive observations without caching. OS and tool-download caches are not flushed."
 warm = "Repeat with build products retained. Quick retains its observation cache; corpus, hourly verification and explicit refresh continue to execute Lean without it."
-qualification = "Single observations under shared load, with no p95 claim. Fix pass 2 runs in the clean integration tree with CARGO_BUILD_JOBS=8 and DIFFTEST_JOBS=8. Its warm figures retain Rust and Lean products; quick also retains observation caches, while corpus and hourly derivation execute Lean afresh. Earlier cold figures retain their stated starting conditions; no cold timings are newly measured. Extraction's unavailable record is unchanged."
+qualification = "Single observations under shared load, with no p95 claim. Commands use CARGO_BUILD_JOBS=8 and DIFFTEST_JOBS=8. Warm figures retain Rust and Lean products; quick also retains observation caches, while corpus and hourly derivation execute Lean afresh. Cold figures use the stated starting conditions; extraction is unavailable."
 
 [input_policy]
 reuse = "Reuse only a successful result with the same command, input-set digests, selected programs, resolved tools and subprocess environment. Failures and exit 77 never qualify."
@@ -83,7 +83,6 @@ cold_wall_seconds = "unmeasured"
 warm_wall_seconds = "unmeasured"
 unavailable_attempt_wall_seconds = 0.01
 regression_check = "sh semantics/vm-extract/test-check.sh"
-second_pass_attempt_wall_seconds = 0.03
 note = "Charon and Aeneas are not configured or present at the copied defaults; the extraction nightly is not installed. No extraction or Lean extraction proof ran. The machine matches the pinned oracle byte for byte; its standalone Rust wrapper compiles, which is not a proof result."
 
 [[check]]
@@ -100,8 +99,7 @@ status = "pass"
 measured_command = "cargo run -p contract-difftest -- quick"
 cold_wall_seconds = 43.33
 warm_wall_seconds = 6.23
-fix_pass_1_warm_wall_seconds = 6.57
-note = "The merged history has a main merge base, so default quick runs without an override. Clean integration: 635 corpus cases, 40 generated cases and 8 lowering cases pass; 15.61 s first execution, 6.23 s repeated with the observation cache. The cold figure is from the earlier explicit-base lane run."
+note = "635 corpus cases, 40 generated cases and 8 lowering comparisons pass; 15.61 s with built libraries and no observation cache, 6.23 s repeated with the cache. The cold figure uses an explicit base revision."
 
 [[check]]
 name = "difftest-corpus"
@@ -116,12 +114,11 @@ status = "pass"
 cold_wall_seconds = "unmeasured"
 first_attempt_wall_seconds = 13.29
 warm_wall_seconds = 12.57
-fix_pass_1_wall_seconds = 18.71
 cases = 635
 agree = 608
 outside = 27
 diverge = 0
-note = "Clean integration with built Rust and Lean libraries, without an observation cache. Both module cases use the local @fixture/location declaration installed by bun install --frozen-lockfile in semantics. One agrees; the unanswered read retains its existing model-boundary classification. All 635 cases compile, with no divergences or failed expectations."
+note = "Built Rust and Lean libraries, without an observation cache. Both module cases use the local @fixture/location declaration installed by bun install --frozen-lockfile in semantics. One agrees; the unanswered read has a model-boundary classification. All 635 cases compile, with no divergences or failed expectations."
 
 [[check]]
 name = "difftest-tests"
@@ -135,14 +132,12 @@ gate_reason = "Keep the full generation suite hourly; cold compilation exceeds 3
 status = "pass"
 cold_wall_seconds = "unmeasured"
 warm_wall_seconds = 1.84
-fix_pass_1_wall_seconds = 5.36
-fix_pass_1_lean_opt_in_wall_seconds = 8.96
 lean_opt_in_wall_seconds = 13.20
 lean_opt_in_passed = 5
 unit_tests_passed = 87
 integration_tests_passed = 4
 ignored = 5
-note = "Clean integration: 87 unit and 4 integration tests pass, with the five existing opt-in Lean tests also passing when enabled. No new ignores. The three module-observation tests retain every assertion and use lane-owned local interface declarations. Initial full suite: 2.73 s including a 0.67 s incremental harness rebuild; repeated full suite: 1.84 s. Lean opt-in suite: 8.99 s first, 13.20 s repeated under shared load."
+note = "87 unit and 4 integration tests pass; five opt-in Lean tests pass when enabled. The three module-observation tests use local interface declarations. Initial full suite: 2.73 s including a 0.67 s incremental harness rebuild; repeated full suite: 1.84 s. Lean opt-in suite: 8.99 s first, 13.20 s repeated under shared load."
 
 [[check]]
 name = "difftest-js"
@@ -162,7 +157,7 @@ agree_js = 622
 outside_js = 13
 diverge_js = 0
 driver_errors = 0
-note = "Clean integration, with built Rust and Lean libraries and declared Bun dependencies installed at the repository root and in semantics. Both runs re-derive Lean observations without a cache; first execution includes the web compiler build. All 635 Lean cases also pass (608 agree, 27 outside). No driver errors or divergences."
+note = "Built Rust and Lean libraries and declared Bun dependencies installed at the repository root and in semantics. Both runs re-derive Lean observations without a cache; first execution includes the web compiler build. All 635 Lean cases also pass (608 agree, 27 outside). No driver errors or divergences."
 
 [[check]]
 name = "difftest-gate"
@@ -171,16 +166,17 @@ oracle = "Exactly twelve selected programs and all sixteen scripted variants aga
 input_sets = ["lean", "rust", "corpus", "gate"]
 tools = ["cargo", "rustc"]
 gate = true
+package = "contract-difftest"
+block_on_dependency_change = true
+paths = ["semantics"]
 schedule = "gate"
 status = "pass"
 cold_wall_seconds = 38.54
 warm_wall_seconds = 1.14
-fix_pass_1_warm_wall_seconds = 1.22
-previous_warm_wall_seconds = 1.39
 without_lean_wall_seconds = 0.14
 programs = 12
 cases = 16
-note = "Clean integration: 1.14 s with a built harness. The command invokes no Lean and needs no local module packages for its twelve selected programs. The 38.54 s cold figure and 0.14 s no-Lean-PATH figure are earlier measurements. Refreshing after the fixture import changes only the input digest; all sixteen recorded observations remain byte-identical. Stale inputs or edited recordings still refuse with the refresh command."
+note = "1.14 s with a built harness. The command invokes no Lean and needs no local module packages for its twelve selected programs. An empty Rust target takes 38.54 s; without Lean on PATH, 0.14 s. Stale inputs or edited recordings still refuse with the refresh command."
 
 [[check]]
 name = "difftest-gate-record"
@@ -194,15 +190,10 @@ schedule = "hourly"
 status = "pass"
 warm_wall_seconds = 10.33
 cold_wall_seconds = "unmeasured"
-previous_refresh_first_wall_seconds = 10.69
-previous_refresh_warm_wall_seconds = 6.13
-previous_refresh_rebuild_wall_seconds = 6.80
-note = "Clean integration: uncached hourly verification passes all sixteen cases in 10.33 s and does not rewrite the recording or checksum. Explicit refresh takes 7.45 s after the module fixture import changes. Only the source digest changes; the selected programs and observations are identical to the previous recording. Earlier refresh figures are historical writing-command measurements, not cold timings."
+note = "Uncached verification passes all sixteen cases in 10.33 s and leaves the recording and checksum unchanged. Explicit refresh takes 7.45 s with built libraries."
 
 [gate_selection]
-status = "implemented as difftest gate; the selection table is semantics/difftest/src/gate.rs"
-gate = true
-check = "cargo run -p contract-difftest -- gate"
+status = "implemented as difftest gate; the selection table is semantics/difftest/src/gate.rs; the unit is the difftest-gate check above"
 programs = [
   "semantics/corpus/counter.contract",
   "semantics/corpus/actions/refused-atomic.contract",
@@ -218,19 +209,16 @@ programs = [
   "semantics/corpus/trace/tasks.contract",
 ]
 coverage = "Baseline commits; atomic refusal of writes, sends and commands; forged route refusal; refused one-shot timer retirement; gated timer cancellation and key restart; deferred idle cancellation; refused continuation retirement; continuation/timer order; queued sends; keyed row and conditional component lifetimes; due-task refusal followed by handler dispatch."
-timing = "1.14 s warm through Cargo in clean integration. Earlier measurements: 38.54 s from an empty Rust target and 0.14 s directly with Lean absent from PATH. Single observations, not p95."
-limits = "These are synchronous-model lifetime cases, not delayed-reply, generation/capability or process-death coverage. Those need the separate protocol model and explorer. The blocking semantic subset is requested by this lane brief; LLP 1172.024 §6.2 otherwise leaves Lean checks hourly or advisory."
+timing = "1.14 s warm through Cargo; 38.54 s from an empty Rust target and 0.14 s directly with Lean absent from PATH. Single observations, not p95."
+limits = "These are synchronous-model lifetime cases, not delayed-reply, generation/capability or process-death coverage. Those need the separate protocol model and explorer. The blocking subset uses recorded observations; Lean runs hourly."
 
 [clean_tree]
-status = "pass; all lane suites execute against the five copied lane heads"
-heads = ["kernel a10eaf5", "runner 5953e51", "contract 905ca7e", "web 6ac58af"]
+status = "pass with built Rust and Lean libraries"
 module_fixture_install = "cd semantics && bun install --frozen-lockfile"
 lean_status = "pass; 159 jobs"
 lean_warm_wall_seconds = 0.36
 vm_wrapper_status = "pass; zero unit tests and zero doctests; 0.09 s warm"
 extraction_regressions = "pass; three shell regressions"
-difftest_status = "pass; 87 unit tests, 4 integration tests, 5 opt-in Lean tests; no new ignored cases"
+difftest_status = "pass; 87 unit tests, 4 integration tests, 5 opt-in Lean tests"
 corpus_status = "635 cases; 608 agree, 27 existing boundaries, zero divergences or failed expectations"
 js_status = "635 cases; 622 agree, 13 existing target boundaries, zero divergences or driver errors"
-queue_gate_status = "unavailable; scripts/gate is absent (exit 127)"
-needs = "The queue owner must supply scripts/gate and privacy qualification. The extraction environment still needs the pinned tools recorded in vm-extract. No compiler or runner fixture support is missing."

@@ -37,6 +37,7 @@ members = [
     "kernel",
     "location",
     "logic/abi",
+    "loop",
     "markdown",
     "markdown/editor",
     "model",

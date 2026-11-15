@@ -1,0 +1,120 @@
+# Only intended fixture shapes and filename examples are exempt.
+[[exemption]]
+path = "contract/cli/tests/it/lists.rs"
+category = "email"
+line_pattern = 'assert_eq!\(shown\(&r, "chips"\)'
+reason = "Invented recipient addresses exercise list rendering."
+
+[[exemption]]
+path = "contract/corpus/list-construction.contract"
+category = "email"
+line_pattern = 'state to = '
+reason = "Invented recipient addresses exercise list construction."
+
+[[exemption]]
+path = "host/web/src/document.rs"
+category = "email"
+line_pattern = 'mailto:'
+reason = "A synthetic mail link exercises URL handling."
+
+[[exemption]]
+path = "markdown/tests/commands/mod.rs"
+category = "email"
+line_pattern = 'mailto:'
+reason = "Synthetic mail links exercise Markdown editing."
+
+[[exemption]]
+path = "tools/browser/artifact-record.mjs"
+category = "email"
+line_pattern = 'portable filename'
+reason = "The address-shaped text is an image filename example."
+
+[[exemption]]
+path = "vendor/ibex/third_party/wpt/urltestdata.json"
+category = "email"
+line_pattern = '^\s*"(?:input|base|href|pathname|search|hash)":'
+reason = "URL Standard fixtures include invented mail addresses and path segments."
+
+[[exemption]]
+path = "apple"
+category = "internal-host"
+line_pattern = 'cli[.]internal'
+reason = "The diagnostic id describes an internal failure."
+
+[[exemption]]
+path = "cli"
+category = "internal-host"
+line_pattern = 'cli[.]internal'
+reason = "The diagnostic id describes an internal failure."
+
+[[exemption]]
+path = "diag"
+category = "internal-host"
+line_pattern = 'cli[.]internal'
+reason = "The diagnostic id describes an internal failure."
+
+[[exemption]]
+path = "contract"
+category = "internal-host"
+line_pattern = '\b(?:p|n|shape|self)[.]local\b'
+reason = "Local names are compiler fields and methods."
+
+[[exemption]]
+path = "grants"
+category = "internal-host"
+line_pattern = '(?:10[.]|172[.]|192[.]168[.]|tailnet[.]ts[.]net|[.]local\b|[.]LOCAL\b)'
+reason = "Synthetic origins exercise local network grant boundaries."
+
+[[exemption]]
+path = "host/web-js/request-origin.test.mjs"
+category = "internal-host"
+line_pattern = '192[.]168[.]'
+reason = "Synthetic request origins exercise local network grants."
+
+[[exemption]]
+path = "host/web"
+category = "internal-host"
+line_pattern = '(?:store[.]local|session[.]internal|!a[.]internal)'
+reason = "Storage capability names and implementation state are identifiers."
+
+[[exemption]]
+path = "kernel"
+category = "internal-host"
+line_pattern = '\b(?:env|blocks|self|play)[.]local\b'
+reason = "Local geometry is accessed through fields and methods."
+
+[[exemption]]
+path = "motion"
+category = "internal-host"
+line_pattern = '\b(?:p|self|prior|o|n|play)[.]local\b'
+reason = "Local animation clocks are method calls."
+
+[[exemption]]
+path = "runner"
+category = "internal-host"
+line_pattern = '(?:play[.]local|purpose[.]lan|10[.]0[.]0[.]1|192[.]168[.]1[.]40|wled-a1b2c3[.]local)'
+reason = "Animation clocks and purpose tokens are identifiers; network fixtures exercise grant boundaries."
+
+[[exemption]]
+path = "vendor/ibex/crates/ibex2"
+category = "internal-host"
+line_pattern = '(?:secret[.]internal|laptop[.]tailnet[.]ts[.]net|proxy[.]corp|exact[.]local)'
+reason = "Synthetic origins exercise denial, proxy and URL handling."
+
+[[exemption]]
+path = "vendor/ibex/third_party/wpt/urltestdata.json"
+category = "internal-host"
+line_pattern = '(?:192[.]168[.]|10[.])'
+reason = "URL Standard fixtures include synthetic private addresses."
+
+[[exemption]]
+path = "loop/src/checks/tests.rs"
+category = "internal-host"
+line_pattern = '(?:cli[.]internal|unit[.]internal[.]example)'
+reason = "Synthetic hosts exercise privacy categories."
+
+[[exemption]]
+path = "host/web-js/module.mjs"
+category = "home-path"
+line_pattern = '\.cache/exact/web-modules'
+reason = "The documented location of the shared module cache names no one's directory."

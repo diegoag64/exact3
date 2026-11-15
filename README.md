@@ -30,7 +30,7 @@ Hello, built for the web as a static page with no script:
 cargo run -p exact-static-web -- build apps/hello --out target/site/hello
 ```
 
-M0 brings the gate, as one command. M1 brings a toolchain published for each green commit, so that a new machine does not compile Exact to build an app.
+The gate is one command, `scripts/gate`. M1 brings a toolchain published for each green commit, so that a new machine does not compile Exact to build an app.
 
 ## Status
 
@@ -46,7 +46,7 @@ M0 is under way. On `main`:
 - the walking skeleton: hello on the web as a document with no script (`web/`), and on the iOS simulator through a scene record and a 144-line applier (`scene/`, `apple/`);
 - the single-source trial: rules written once and printed to Rust, JavaScript and Lean (`trials/single-source/`).
 
-Still to land in M0: the gate and the merge queue.
+Still to come in M0: hello's launch read on a phone.
 
 | Milestone | What it holds | State |
 |---|---|---|

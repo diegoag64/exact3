@@ -1,0 +1,210 @@
+//! Squashed three-way integration under a single-writer lease (LLP 1172.025 B1, B5).
+use crate::lease::Lease;
+use crate::owners::Owners;
+use crate::process::capture;
+use crate::tree::digest;
+use crate::{gate, write_json, Finding, GateOptions, Verdict};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub struct SubmitOptions {
+    pub root: PathBuf,
+    pub branch: String,
+    pub message: String,
+    pub owner: String,
+    pub owner_override: Option<String>,
+    pub cache: PathBuf,
+    pub deny: Option<PathBuf>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct QueueVerdict {
+    pub schema: u32,
+    pub passed: bool,
+    pub landed: Option<String>,
+    pub qualification: Option<String>,
+    pub failures: Vec<Finding>,
+    /// The gate on the integrated tree, its revision checks included.
+    pub gate: Option<Verdict>,
+}
+
+#[derive(Serialize)]
+struct Qualification<'a> {
+    schema: u32,
+    revision: &'a str,
+    parent: &'a str,
+    submitted: &'a str,
+    owner: &'a str,
+    owner_override: &'a Option<String>,
+    overridden_rows: &'a [String],
+    host_os: &'a str,
+    host_arch: &'a str,
+    scope: &'a str,
+    gate: &'a Verdict,
+}
+
+pub fn submit(options: &SubmitOptions) -> QueueVerdict {
+    let mut verdict = QueueVerdict {
+        schema: 1,
+        passed: false,
+        landed: None,
+        qualification: None,
+        failures: Vec::new(),
+        gate: None,
+    };
+    if let Err(reason) = integrate(options, &mut verdict) {
+        verdict.failures.push(Finding {
+            unit: "queue".into(),
+            command: format!(
+                "scripts/queue submit {} --owner {} --message-file <message>",
+                options.branch, options.owner
+            ),
+            reason,
+        });
+    }
+    verdict.passed = verdict.landed.is_some();
+    verdict
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let mut command = vec!["git"];
+    command.extend_from_slice(args);
+    capture(root, &command, &[], None).map(|s| s.trim_end().to_string())
+}
+
+fn integrate(options: &SubmitOptions, verdict: &mut QueueVerdict) -> Result<(), String> {
+    if options.message.trim().is_empty() || options.owner.trim().is_empty() {
+        return Err("submit needs a nonempty --message and --owner (or a lane branch name)".into());
+    }
+    if options.owner_override.as_ref().is_some_and(|r| r.trim().is_empty()) {
+        return Err("--owner-override needs a reason".into());
+    }
+    let root = options.root.canonicalize().map_err(|e| e.to_string())?;
+    let common =
+        PathBuf::from(git(&root, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
+    let lease = Lease::acquire(&common.join("exact3-queue.lock"), Duration::from_secs(120))?;
+    let main = git(&root, &["rev-parse", "--verify", "refs/heads/main^{commit}"])?;
+    // Updating a checked-out branch would leave its index and files behind its ref.
+    let worktrees = git(&root, &["worktree", "list", "--porcelain"])?;
+    if worktrees.lines().any(|line| line == "branch refs/heads/main") {
+        return Err("main is checked out; detach that checkout before submitting so its files cannot lag the ref".into());
+    }
+    git(&root, &["check-ref-format", &format!("refs/heads/{}", options.branch)])?;
+    let submitted = git(
+        &root,
+        &["rev-parse", "--verify", &format!("refs/heads/{}^{{commit}}", options.branch)],
+    )?;
+    let base = git(&root, &["merge-base", &main, &submitted])?;
+    let changed =
+        git(&root, &["diff", "--name-only", "--no-renames", "-z", &base, &submitted, "--"])?;
+    let paths: Vec<String> =
+        changed.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
+    if paths.is_empty() {
+        return Err("submission changes no paths; submit a branch with a change".into());
+    }
+    let owners = Owners::parse(&git(&root, &["show", &format!("{main}:owners.toml")])?)?;
+    let denied = owners.authorize(&paths, &options.owner);
+    if !denied.is_empty() && options.owner_override.is_none() {
+        return Err(format!(
+            "{}; ask the row's owner to submit, or provide --owner-override with a reason",
+            denied.join("; ")
+        ));
+    }
+    let view = integration(&root, &common, &options.cache, &main)?;
+    let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let tree = git(&root, &["merge-tree", "--write-tree", &main, &submitted]).map_err(|e| {
+        format!("merge conflict; resolve the named paths on the submission and resubmit: {e}")
+    })?;
+    let message = temporary.path().join("message");
+    fs::write(&message, &options.message).map_err(|e| e.to_string())?;
+    let candidate = git(
+        &view,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit-tree",
+            &tree,
+            "-p",
+            &main,
+            "-F",
+            message.to_str().ok_or("non UTF-8 message path")?,
+        ],
+    )?;
+    git(&view, &["-c", "core.hooksPath=/dev/null", "reset", "--hard", &candidate])?;
+    // The revision checks run inside the gate and cover the squash message.
+    let result = gate(&GateOptions {
+        root: view.clone(),
+        base: main.clone(),
+        cache: options.cache.clone(),
+        budget: Duration::from_secs(30),
+        deny: options.deny.clone(),
+        all: false,
+    });
+    let unchecked = result.checks.as_ref().map_or(Vec::new(), |c| c.unchecked.clone());
+    let passed = result.passed && unchecked.is_empty();
+    verdict.gate = Some(result);
+    if !passed {
+        return Err(if unchecked.is_empty() {
+            "the integrated gate failed; run the reproducing commands in gate.failures and resubmit"
+                .into()
+        } else {
+            format!("privacy categories were unchecked ({}); configure the external deny-list and resubmit", unchecked.join(", "))
+        });
+    }
+    lease.check()?;
+    let records = options.cache.join("qualifications");
+    fs::create_dir_all(&records).map_err(|e| e.to_string())?;
+    let record_path = records.join(format!("{candidate}.json"));
+    write_json(
+        &record_path,
+        &Qualification {
+            schema: 1,
+            revision: &candidate,
+            parent: &main,
+            submitted: &submitted,
+            owner: &options.owner,
+            owner_override: &options.owner_override,
+            overridden_rows: &denied,
+            host_os: std::env::consts::OS,
+            host_arch: std::env::consts::ARCH,
+            scope: "default-features/current-host",
+            gate: verdict.gate.as_ref().unwrap(),
+        },
+    )?;
+    // Compare-and-swap is the last fallible action; a concurrent main move bounces.
+    if let Err(error) = git(&root, &["update-ref", "refs/heads/main", &candidate, &main]) {
+        let _ = fs::remove_file(&record_path);
+        return Err(error);
+    }
+    verdict.qualification = Some(record_path.to_string_lossy().into());
+    verdict.landed = Some(candidate);
+    Ok(())
+}
+
+/// The integration worktree persists in the cache, one per repository, so
+/// its build state stays warm; each submission resets it to main.
+fn integration(root: &Path, common: &Path, cache: &Path, main: &str) -> Result<PathBuf, String> {
+    let path = cache
+        .join("queue")
+        .join(&digest([common.to_string_lossy().as_bytes()])[..16])
+        .join("integration");
+    let hooks = ["-c", "core.hooksPath=/dev/null"];
+    if path.join(".git").exists() {
+        git(&path, &[hooks[0], hooks[1], "checkout", "--detach", "-f", main])?;
+        git(&path, &["clean", "-ffdq"])?;
+    } else {
+        git(root, &["worktree", "prune"])?;
+        if path.exists() {
+            fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
+        }
+        fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        let target = path.to_str().ok_or("non UTF-8 worktree path")?;
+        git(root, &[hooks[0], hooks[1], "worktree", "add", "--detach", target, main])?;
+    }
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests;

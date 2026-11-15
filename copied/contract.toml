@@ -9,6 +9,8 @@ from = "exact2 9d95ed765:contract"
 oracle = "Captured corpus observations after plan encode/decode, with 245 typed rejection fixtures"
 check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --test behavior"
 gate = true
+package = "contract"
+paths = ["host/web-js/conformance/list-items.contract", "kernel/tests/fixtures/icon-forms.json", "apps", "contract/corpus", "contract/lib", "contract/tests", "contract/reference", "forma/tests/fmt/bluesky-clone.forma", "forma/tests/import/shadcn-neutral.css", "kernel/tables/schema.json", "canvas/types.d.ts", "apps/caltrain/watch.contract", "semantics/corpus", "route/tests/corpus.json", "vendor/ibex/crates/ibex2/src/bindings/storage.d.ts"]
 warm_wall_seconds = 0.207
 passed = 35
 hourly = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --no-fail-fast"
@@ -24,6 +26,7 @@ from = "exact2 9d95ed765:contract/syntax"
 oracle = "Parser, expansion and syntax tests"
 check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract-syntax"
 gate = true
+package = "contract-syntax"
 warm_wall_seconds = 0.471
 passed = 73
 
@@ -33,6 +36,7 @@ from = "exact2 9d95ed765:contract/types"
 oracle = "Closed-type inference tests"
 check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract-types"
 gate = true
+package = "contract-types"
 warm_wall_seconds = 0.31
 passed = 28
 
@@ -42,6 +46,8 @@ from = "exact2 9d95ed765:forma"
 oracle = "Design checking, folding, import/export round trips and kernel parity tests"
 check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p exact-forma"
 gate = true
+package = "exact-forma"
+paths = ["kernel/tables/schema.json"]
 warm_wall_seconds = 11.784
 passed = 268
 
@@ -51,6 +57,7 @@ from = "exact2 9d95ed765:host/svg-file"
 oracle = "SVG parsing and kernel scene resolution tests"
 check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p exact-svg-file"
 gate = true
+package = "exact-svg-file"
 warm_wall_seconds = 3.386
 passed = 43
 ignored = 1
@@ -61,6 +68,7 @@ from = "exact2 9d95ed765:data"
 oracle = "Data seam, persistence, crypto, image and embedded runtime tests"
 check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p exact-data -p exact-data-host"
 gate = true
+package = "exact-data"
 warm_wall_seconds = 1.48
 passed = 188
 
@@ -70,6 +78,7 @@ from = "exact2 9d95ed765:apps/{hello,caltrain}"
 oracle = "Authored Caltrain compile, bake, codec round-trip and runner observations, with app data tests"
 check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p caltrain -p caltrain-data -p hello-data"
 gate = true
+package = "caltrain"
 warm_wall_seconds = 0.582
 passed = 17
 plan_checks = ["cargo run --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract -- build apps/hello/app.contract -o target/hello.plan", "cargo run --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract -- build apps/caltrain/app.contract -o target/caltrain.plan"]
@@ -85,6 +94,7 @@ from = "exact2 9d95ed765:docs/{contract-grammar.md,reference.md,recipes,patterns
 oracle = "Compiler vocabulary tables and vocabulary CLI tests"
 check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --bin contract --test it vocab"
 gate = true
+paths = ["contract/reference/docs"]
 warm_wall_seconds = 1.404
 passed = 63
 
@@ -94,6 +104,7 @@ from = "exact2 9d95ed765:docs/{contract-grammar.md,reference.md,recipes,patterns
 oracle = "Guide Contract and Forma examples, assembled guide apps, starter patterns and recipe runner observations"
 check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --test it docs::"
 gate = true
+paths = ["contract/reference/docs"]
 warm_wall_seconds = 0.28
 passed = 6
 
@@ -103,6 +114,7 @@ from = "exact2 9d95ed765:scripts/help.mjs"
 oracle = "Vocabulary card operation text and verify usage tests"
 check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --bin contract vocab::card"
 gate = true
+paths = ["contract/reference/operations.txt"]
 warm_wall_seconds = 0.143
 passed = 7
 
@@ -112,6 +124,7 @@ from = "exact2 9d95ed765:{apps/markdown/assets/monitor.png,packages/camera/{exac
 oracle = "Asset sniffing, module-view admission and snapshot envelope compiler tests"
 check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --no-fail-fast"
 gate = false
+package = "contract"
 warm_wall_seconds = 35.07
 passed = 2957
 ignored = 2
@@ -122,6 +135,7 @@ from = "exact2 9d95ed765:apps/theme-fixture/app.forma"
 oracle = "Forma edit and DTCG export round trips"
 check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p exact-forma"
 gate = true
+package = "exact-forma"
 warm_wall_seconds = 11.784
 passed = 268
 
@@ -131,6 +145,7 @@ from = "exact2 9d95ed765:scripts/fixtures/picker/{compress-trials.json,oriented-
 oracle = "Image search trials, orientation, metadata removal and transform tests"
 check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p exact-data -p exact-data-host"
 gate = true
+package = "exact-data"
 warm_wall_seconds = 1.48
 passed = 188
 
@@ -140,6 +155,7 @@ from = "exact2 9d95ed765:contract/analyze"
 oracle = "Compiler analysis exercised by the captured corpus observation and rejection target"
 check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --test behavior"
 gate = true
+package = "contract-analyze"
 warm_wall_seconds = 0.207
 passed = 35
 unit_check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract-analyze"
@@ -152,5 +168,7 @@ from = "exact2 9d95ed765:contract/lower"
 oracle = "Lowering unit tests"
 check = "cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract-lower"
 gate = true
+package = "contract-lower"
+paths = ["contract/lower", "kernel/tables/schema.json"]
 warm_wall_seconds = 0.457
 passed = 58

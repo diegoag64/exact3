@@ -74,6 +74,20 @@ ceiling = 900
 interim = "engine/interim"
 
 [[piece]]
+path = "loop"
+check = "cargo test -p exact-loop"
+seeded = "cargo test -p exact-loop seeded_failure_fails_every_cargo_unit -- --ignored"
+interface = "loop/src/lib.rs"
+ceiling = 2500
+
+[[piece]]
+path = "scripts"
+check = "cargo test -p exact-loop"
+seeded = "cargo test -p exact-loop seeded_failure_fails_every_cargo_unit -- --ignored"
+interface = "scripts/gate"
+ceiling = 50
+
+[[piece]]
 path = "apps"
 exception = "data"
 reason = "App sources and workload definitions are the acceptance corpus."

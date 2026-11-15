@@ -24,7 +24,7 @@ impl DataSource for Declared {
 #[derive(Clone, Debug)]
 pub struct Capability(CapabilityInfo);
 
-const QUEUE: usize = 16;
+const QUEUE_BOUND: usize = 16;
 
 pub struct Interim {
     app: PathBuf,
@@ -213,7 +213,7 @@ impl Engine for Interim {
     }
 
     fn post(&mut self, event: Event) -> Verdict {
-        if self.at.queue.len() == QUEUE {
+        if self.at.queue.len() == QUEUE_BOUND {
             return Verdict::QueueFull;
         }
         self.at.queue.push_back(event);

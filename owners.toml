@@ -1,0 +1,247 @@
+# Longest matching path prefix owns a file. Container directories have no blanket owner.
+# `prose = true` marks text no unit reads: a change to it alone selects no gate unit.
+
+[[owner]]
+path = "num"
+owner = "kernel"
+
+[[owner]]
+path = "color"
+owner = "kernel"
+
+[[owner]]
+path = "svg-filter"
+owner = "kernel"
+
+[[owner]]
+path = "motion"
+owner = "kernel"
+
+[[owner]]
+path = "textflow"
+owner = "kernel"
+
+[[owner]]
+path = "vendor/taffy"
+owner = "kernel"
+
+[[owner]]
+path = "kernel"
+owner = "kernel"
+
+[[owner]]
+path = "plan"
+owner = "runner"
+
+[[owner]]
+path = "route"
+owner = "runner"
+
+[[owner]]
+path = "grants"
+owner = "runner"
+
+[[owner]]
+path = "js/value"
+owner = "runner"
+
+[[owner]]
+path = "canvas"
+owner = "runner"
+
+[[owner]]
+path = "runner"
+owner = "runner"
+
+[[owner]]
+path = "vendor/ibex"
+owner = "runner"
+
+[[owner]]
+path = "contract"
+owner = "contract"
+
+[[owner]]
+path = "forma"
+owner = "contract"
+
+[[owner]]
+path = "host/svg-file"
+owner = "contract"
+
+[[owner]]
+path = "data"
+owner = "contract"
+
+[[owner]]
+path = "apps"
+owner = "contract"
+
+[[owner]]
+path = "js/bake"
+owner = "contract"
+
+[[owner]]
+path = "packages"
+owner = "contract"
+
+[[owner]]
+path = "semantics"
+owner = "semantics"
+
+[[owner]]
+path = "host/web-js"
+owner = "web"
+
+[[owner]]
+path = "host/web"
+owner = "web"
+
+[[owner]]
+path = "host/web-capabilities"
+owner = "web"
+
+[[owner]]
+path = "host/web-geometry"
+owner = "web"
+
+[[owner]]
+path = "filesystem"
+owner = "web"
+
+[[owner]]
+path = "markdown"
+owner = "web"
+
+[[owner]]
+path = "tools"
+owner = "web"
+
+[[owner]]
+path = "package.json"
+owner = "web"
+
+[[owner]]
+path = "bun.lock"
+owner = "web"
+
+[[owner]]
+path = "cli"
+owner = "cli"
+
+[[owner]]
+path = "diag"
+owner = "cli"
+
+[[owner]]
+path = "loop"
+owner = "loop"
+
+[[owner]]
+path = "scripts"
+owner = "loop"
+
+[[owner]]
+path = "owners.toml"
+owner = "loop"
+
+[[owner]]
+path = "llp"
+owner = "root"
+prose = true
+
+[[owner]]
+path = "rules"
+owner = "root"
+prose = true
+
+[[owner]]
+path = "copied"
+owner = "root"
+
+[[owner]]
+path = "README.md"
+owner = "root"
+prose = true
+
+[[owner]]
+path = "AGENTS.md"
+owner = "root"
+prose = true
+
+[[owner]]
+path = "LICENSE"
+owner = "root"
+prose = true
+
+[[owner]]
+path = "rust-toolchain.toml"
+owner = "root"
+
+[[owner]]
+path = "Cargo.toml"
+owner = "root"
+
+[[owner]]
+path = "Cargo.lock"
+owner = "root"
+
+[[owner]]
+path = ".gitignore"
+owner = "root"
+
+[[owner]]
+path = "model"
+owner = "model"
+
+[[owner]]
+path = "explore"
+owner = "model"
+
+[[owner]]
+path = "location"
+owner = "location"
+
+[[owner]]
+path = "logic"
+owner = "web"
+
+[[owner]]
+path = "bake"
+owner = "web"
+
+[[owner]]
+path = "gpu"
+owner = "web"
+
+[[owner]]
+path = "update"
+owner = "web"
+
+[[owner]]
+path = "web"
+owner = "web"
+
+[[owner]]
+path = "explore-runner"
+owner = "model"
+
+[[owner]]
+path = "scene"
+owner = "scene"
+
+[[owner]]
+path = "apple"
+owner = "apple"
+
+[[owner]]
+path = "trials"
+owner = "trials"
+
+[[owner]]
+path = "pieces.toml"
+owner = "root"
+
+[[owner]]
+path = "engine"
+owner = "engine"

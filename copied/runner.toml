@@ -1,7 +1,6 @@
 # Reference copies from exact2; behavior remains their oracle (LLP 1177 §3).
-# Measurements use runner source d0f4db6 and clean integration d51df4b.
 # Each warm sample immediately repeats the same command after a preparation run.
-# Both trees retain caches and use this lane's target directory for Rust output.
+# Samples retain caches and use the worktree target directory for Rust output.
 # Wall times use a monotonic clock and include process startup; no p95 is claimed.
 # Gate flags retain scheduling; failures and unavailable checks never qualify.
 
@@ -12,6 +11,9 @@ oracle = "Captured plan behavior, codec validation and round-trip tests; differe
 format_compatibility = "Exact3 hashes only declarations, excluding keys beginning with _ at every depth: 0x65ad6ab6c2cc747d differs by construction from exact2 0xafe3eb0915491423. Exact3 plans are compiled by exact3; a plan file from exact2 is refused intentionally."
 check = "cargo test -p exact-plan --no-fail-fast"
 gate = true
+package = "exact-plan"
+paths = [".", "plan"]
+reason = "The plan build script has no proven complete input list; conservatively select every change."
 warm_wall_seconds = 0.892
 warm_exit_status = 0
 warm_result = "57 passed"
@@ -22,6 +24,8 @@ from = "exact2 9d95ed765:route"
 oracle = "Pure router corpus, its runner integration, and differential route traces."
 check = "cargo test -p exact-route --no-fail-fast"
 gate = true
+package = "exact-route"
+paths = ["runner/tests/it/support/router.rs"]
 warm_wall_seconds = 0.145
 warm_exit_status = 0
 warm_result = "24 passed"
@@ -32,6 +36,7 @@ from = "exact2 9d95ed765:grants"
 oracle = "Crate tests and parity with the independent Ibex grant grammar."
 check = "cargo test -p exact-grants --no-fail-fast"
 gate = true
+package = "exact-grants"
 warm_wall_seconds = 0.124
 warm_exit_status = 0
 warm_result = "40 passed"
@@ -42,6 +47,7 @@ from = "exact2 9d95ed765:js/value"
 oracle = "Value codec tests against serde_json and full-decode behavior."
 check = "cargo test -p exact-js-value --no-fail-fast"
 gate = true
+package = "exact-js-value"
 warm_wall_seconds = 0.860
 warm_exit_status = 0
 warm_result = "19 passed"
@@ -52,6 +58,7 @@ from = "exact2 9d95ed765:canvas"
 oracle = "Shared Canvas 2D cases captured from Chrome, Rust/Bun recorder parity and crate tests."
 check = "cargo test -p exact-canvas --no-fail-fast"
 gate = true
+package = "exact-canvas"
 warm_wall_seconds = 0.133
 warm_exit_status = 0
 warm_result = "23 passed"
@@ -60,6 +67,7 @@ warm_result = "23 passed"
 name = "bun"
 check = "bun test canvas/tests/recorder.test.mjs"
 gate = true
+paths = ["canvas"]
 warm_wall_seconds = 0.749
 warm_exit_status = 0
 warm_result = "6 passed; 182 assertions"
@@ -77,10 +85,20 @@ path = "runner"
 from = "exact2 9d95ed765:runner"
 oracle = "VM extraction proof for runner/src/machine.rs; Lean differential tests and the runner test suite."
 check = "cargo test -p exact-runner --no-fail-fast"
-gate = true
+gate = false
+reason = "The complete integration suite moves hourly: 16.5 to 18.4 s in edit samples, 28.269 s including the current rebuild under shared load. Request classification and surface-record behavior block alongside the recorded differential subset. Full library, app and locale suites run hourly; rebuilding the library test harness alone costs 8.884 to 11.475 s in edit samples."
+package = "exact-runner"
+paths = ["grants/tests/fixtures/grants.json", "host/web-js/conformance/heads-tabs.contract"]
 warm_wall_seconds = 4.073
 warm_exit_status = 0
 warm_result = "1230 passed, 1 ignored"
+
+[[copy.verification]]
+name = "blocking"
+check = "cargo test -p exact-runner --test request_class --test surface_record --no-fail-fast"
+gate = true
+package = "exact-runner"
+reason = "Request classification, reply reclassification, typed surface records, refusal preservation, reload and input bounds block alongside the recorded differential subset. These integration harnesses reuse the normal runner library; 4.435 to 6.547 s per edit, 14.258 to 16.221 s for the whole gate in three shared-load samples. The full library harness and broader app and locale cases run hourly."
 
 [[copy.verification]]
 name = "vm-extract"
@@ -122,6 +140,7 @@ warm_result = "45 passed, 1 failed: x86_64-apple-ios Rust standard library unava
 name = "sqlite"
 check = "cargo test --manifest-path vendor/ibex/crates/ibex2-sqlite/Cargo.toml --no-fail-fast"
 gate = true
+paths = ["vendor/ibex"]
 warm_wall_seconds = 5.580
 warm_exit_status = 0
 warm_result = "17 passed"
@@ -139,7 +158,9 @@ path = "runner/src/runner/modules/processes.json"
 from = "exact2 9d95ed765:packages/child-process/exact.json"
 oracle = "The process operation and origin-admission tests in the runner suite."
 check = "cargo test -p exact-runner --no-fail-fast"
-gate = true
+gate = false
+reason = "The complete integration suite moves hourly: 16.5 to 18.4 s in edit samples, 28.269 s including the current rebuild under shared load. Request classification and surface-record behavior block alongside the recorded differential subset. Full library, app and locale suites run hourly; rebuilding the library test harness alone costs 8.884 to 11.475 s in edit samples."
+package = "exact-runner"
 warm_wall_seconds = 4.073
 warm_exit_status = 0
 warm_result = "1230 passed, 1 ignored"

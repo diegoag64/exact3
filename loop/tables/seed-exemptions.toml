@@ -1,0 +1,16 @@
+# Gate commands without a Cargo test harness must state their acceptance path.
+[[exemption]]
+unit = "copied/fixture.toml#copy[0]"
+reason = "Compiles a source fixture through cargo run; compiler rejection is its failure path."
+
+[[exemption]]
+unit = "copied/semantics.toml#check[6]"
+reason = "Runs the recorded differential corpus through cargo run; expectation mismatches fail the command."
+
+[[exemption]]
+unit = "default:caltrain-logic"
+reason = "Its library declares test = false; no Cargo test harness executes a seeded test."
+
+[[exemption]]
+unit = "default:hello-data"
+reason = "Its library declares test = false; no Cargo test harness executes a seeded test."

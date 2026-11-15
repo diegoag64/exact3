@@ -1,0 +1,52 @@
+//! The gate, revision checks and merge queue (LLP 1172.025 B1 to B5).
+pub mod checks;
+mod gate;
+pub mod hourly;
+mod lease;
+pub mod owners;
+mod process;
+pub mod queue;
+mod tree;
+pub mod units;
+
+pub use gate::{gate, Finding, GateOptions, Pass, Verdict};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::Write;
+use std::path::{Component, Path};
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| {
+            format!("{}: {e}; remove the corrupt cache entry and retry", path.display())
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    let mut file =
+        tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut file, value).map_err(|e| e.to_string())?;
+    file.flush().map_err(|e| e.to_string())?;
+    file.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Whether `path` is `directory` or inside it.
+fn under(path: &str, directory: &str) -> bool {
+    directory.is_empty()
+        || path == directory
+        || path.strip_prefix(directory).is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn validate_path(path: &str) -> Result<(), String> {
+    if path.is_empty() || Path::new(path).components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err(format!("path {path:?} must be a nonempty repository-relative path"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
