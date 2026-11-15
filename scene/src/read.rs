@@ -110,8 +110,7 @@ impl Snapshot {
                 return Some(hit);
             }
         }
-        let takes =
-            n.flags & (flag::PRESSABLE | flag::EDITABLE) != 0 && n.flags & flag::DISABLED == 0;
+        let takes = takes(n.flags);
         let (w, h) = (n.width + s.left + s.right, n.height + s.top + s.bottom);
         (takes && within(ox - s.left, oy - s.top, w, h)).then_some(id)
     }
@@ -123,11 +122,15 @@ impl Snapshot {
         if target.revision > held {
             return Err(format!("input against revision {} is ahead of the held {held}; resolve it after that revision applies", target.revision));
         }
-        match self.items.get(&node).map(|i| i.node.generation) {
+        match self.items.get(&node).map(|i| (i.node.generation, i.node.flags)) {
             None => Err(format!("node {node} is gone; the input is dropped")),
-            Some(g) if g != seen => Err(format!("node {node} generation {seen} is stale against the held {g}: it was rebound; the input is dropped")),
+            Some((g, _)) if g != seen => Err(format!("node {node} generation {seen} is stale against the held {g}: it was rebound; the input is dropped")),
             Some(_) if self.inert(node) => Err(format!("node {node} is covered by a later entry; only the top entry takes input")),
+            Some((_, flags)) if !takes(flags) => Err(format!("node {node} takes no input; the input is dropped")),
             Some(_) => Ok(node),
         }
     }
+}
+fn takes(flags: u32) -> bool {
+    flags & (flag::PRESSABLE | flag::EDITABLE) != 0 && flags & flag::DISABLED == 0
 }

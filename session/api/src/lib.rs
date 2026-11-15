@@ -5,8 +5,8 @@
 #![forbid(unsafe_code)]
 
 use exact_engine_api::{
-    Answered, CapabilityInfo, Event, Question, Refusal, Reply as Completion, Revision, Ticket,
-    Turn, Verdict, Work,
+    Acknowledgement, Answered, CapabilityInfo, Event, Question, Refusal, Reply as Completion,
+    Revision, Ticket, Turn, Verdict, Viewport, Work,
 };
 use exact_location::Reason;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -35,6 +35,8 @@ pub enum Op {
     TakeWork,
     TakeCancelled,
     TakeRevision,
+    Resize(Viewport),
+    Acknowledge(Acknowledgement),
     Open(String),
     Url,
     Turns(u64),

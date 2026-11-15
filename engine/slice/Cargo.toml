@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+exact-scene = { path = "../../scene" }
 exact-engine-api = { path = "../api" }
 toml = "0.8"
 serde = { version = "1", features = ["derive"] }

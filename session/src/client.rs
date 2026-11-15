@@ -3,8 +3,8 @@
 
 use crate::api::{self, Answer, Code, Op, Refused, Request};
 use exact_engine_api::{
-    Answered, CapabilityInfo, Engine, Event, Question, Refusal, Reply, Revision, Ticket, Turn,
-    Verdict, Work,
+    Acknowledgement, Answered, CapabilityInfo, Engine, Event, Question, Refusal, Reply, Revision,
+    Ticket, Turn, Verdict, Viewport, Work,
 };
 use std::cell::RefCell;
 use std::io::{self, BufReader};
@@ -144,6 +144,12 @@ impl Engine for Client {
         self.ask(Op::TakeCancelled, tickets).unwrap_or_default()
     }
 
+    fn resize(&mut self, viewport: Viewport) -> Verdict {
+        self.verdict(Op::Resize(viewport))
+    }
+    fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {
+        self.verdict(Op::Acknowledge(shown))
+    }
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
         let revision = pick!(Answer::Revision, r => r.map(|r| r.map(|r| *r)));
         let asked = self.ask(Op::TakeRevision, revision);

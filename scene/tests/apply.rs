@@ -2,12 +2,13 @@
 //! holds one rule of `Snapshot::apply` or `Snapshot::resolve`; each seed breaks it.
 use exact_scene::*;
 
-/// Nodes as (id, generation, children, text), in preorder, under root 1.
+/// Nodes as (id, generation, children, text), in preorder, under root 1. A leaf is pressable.
 fn tables(nodes: &[(u32, u32, &[u32], &str)]) -> Tables {
     let mut t = Tables { roots: vec![1], ..Tables::default() };
     for &(node, generation, children, text) in nodes {
+        let flags = if children.is_empty() { flag::PRESSABLE } else { 0 };
         let item = Item {
-            node: Node { node, generation, ..Node::default() },
+            node: Node { node, generation, flags, ..Node::default() },
             children: children.to_vec(),
         };
         t.items.push(item);
@@ -71,6 +72,14 @@ fn an_input_aimed_at_a_rebound_row_is_refused_by_its_generation() {
         .resolve(&Target { revision: 3, ..target(2) })
         .unwrap_err()
         .contains("ahead of"));
+}
+
+#[test]
+fn an_input_aimed_at_a_node_that_takes_none_is_refused() {
+    let (consumer, applied) = change(&row_a(), &row_x(), |_| {});
+    applied.unwrap();
+    let parent = Target { revision: 2, node: 1, generation: 1 };
+    assert!(consumer.resolve(&parent).unwrap_err().contains("takes no input"));
 }
 
 /// A consumer cannot tell a row rebound at its old generation from an edit of that row: it

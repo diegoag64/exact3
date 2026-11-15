@@ -80,6 +80,8 @@ pub(crate) struct State<E: Engine> {
     engine: E,
     make: Box<dyn Fn() -> Result<E, String>>,
     journal: Vec<Entry>,
+    /// Calls between turns restore the snapshot and viewport a Shown input resolved against.
+    presentation: Vec<(usize, Op)>,
     /// `digests[n]` is the digest of the journal's first `n` entries.
     digests: Vec<u64>,
     books: Books<E::Capability>,
@@ -96,6 +98,7 @@ impl<E: Engine> State<E> {
             engine,
             make,
             journal,
+            presentation: vec![],
             digests,
             books,
             work,
@@ -112,6 +115,8 @@ impl<E: Engine> State<E> {
     }
 
     pub fn handle(&mut self, op: Op) -> Result<Answer, Refused> {
+        let host = matches!(&op, Op::Resize(_) | Op::Acknowledge(_) | Op::TakeRevision)
+            .then(|| op.clone());
         let (mut reply, mut edit) = (None, None);
         let answer = match op {
             Op::Post(event) => Answer::Verdict(self.engine.post(event)),
@@ -119,6 +124,8 @@ impl<E: Engine> State<E> {
                 Verdict::Queued => self.engine.run(),
                 refused => refused,
             }),
+            Op::Resize(viewport) => Answer::Verdict(self.engine.resize(viewport)),
+            Op::Acknowledge(shown) => Answer::Verdict(self.engine.acknowledge(shown)),
             Op::Run => Answer::Verdict(self.engine.run()),
             Op::Sync(question) => {
                 if let Question::SetToken { name, value } = &question {
@@ -156,6 +163,9 @@ impl<E: Engine> State<E> {
             Op::Wait { .. } | Op::Close => unreachable!("the session's loop answers these"),
         };
         self.absorb(reply, edit);
+        if let Some(op) = host {
+            self.presentation.push((self.journal.len(), op));
+        }
         Ok(answer)
     }
 
@@ -214,6 +224,7 @@ impl<E: Engine> State<E> {
         }
         (self.engine, self.books) = (fresh, books);
         self.journal.truncate(n);
+        self.presentation.retain(|(at, _)| *at <= n);
         self.digests.truncate(n + 1);
         (self.work, self.cancelled) = (self.books.outstanding(), vec![]);
         Ok(Answer::Url(self.engine.url()))
@@ -221,8 +232,26 @@ impl<E: Engine> State<E> {
 
     fn replay(&self, n: usize) -> Result<(E, Books<E::Capability>), String> {
         let (mut engine, mut books) = ((self.make)()?, Books::new());
-        for (i, entry) in self.journal[..n].iter().enumerate() {
-            match entry {
+        for i in 0..=n {
+            for (_, op) in self.presentation.iter().filter(|(at, _)| *at == i) {
+                match op {
+                    Op::TakeRevision => {
+                        engine.take_revision()?;
+                    }
+                    Op::Resize(v) => {
+                        engine.resize(*v);
+                    }
+                    Op::Acknowledge(a) => {
+                        engine.acknowledge(*a);
+                    }
+                    _ => unreachable!("only presentation operations are recorded"),
+                }
+                books.take(&mut engine);
+            }
+            if i == n {
+                break;
+            }
+            match &self.journal[i] {
                 Entry::Open(url) => {
                     let _ = engine.open(url);
                 }

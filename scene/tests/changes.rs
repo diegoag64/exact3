@@ -167,6 +167,10 @@ impl Walked {
             } else {
                 self.1.receive(change.clone(), fresh);
             }
+            // This consumer presents every turn, so it acknowledges what it applied.
+            let h = change.header;
+            let shown = Acknowledgement::new(h.session, h.revision, h.generation);
+            assert_eq!(self.0.acknowledge(shown), Verdict::Accepted);
             self.2 = Some(change);
         }
     }
@@ -195,6 +199,15 @@ impl Engine for Walked {
         self.walk();
         verdict
     }
+    fn resize(&mut self, viewport: Viewport) -> Verdict {
+        let verdict = self.0.resize(viewport);
+        self.walk();
+        verdict
+    }
+    /// Already acknowledged when it was applied.
+    fn acknowledge(&mut self, _: Acknowledgement) -> Verdict {
+        Verdict::Accepted
+    }
     fn take_work(&mut self) -> Vec<Work<Capability>> {
         self.0.take_work()
     }
@@ -204,7 +217,15 @@ impl Engine for Walked {
     /// What the turns since the last take published, as the slice asks for it.
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
         self.walk();
-        Ok(self.2.take())
+        // The slice's own presenter did not see the turns between its takes, so it is
+        // handed what this consumer holds, whole.
+        Ok(self.2.take().map(|change| {
+            let (h, held) = (change.header, self.1.consumer.tables().clone());
+            let mut whole =
+                Producer::new(h.session, h.generation).unwrap().next(held).unwrap().unwrap();
+            whole.header.revision = h.revision;
+            whole
+        }))
     }
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
         let opened = self.0.open(url);
@@ -229,6 +250,12 @@ fn app() -> std::path::PathBuf {
     for name in ["app.contract", "app.forma", "slice.toml"] {
         std::fs::copy(source.join(name), app.join(name)).unwrap();
     }
+    // The steps from here on are about a presenter that withholds its acknowledgement
+    // or aims input; this consumer presents every turn, and the interim's own tests run them.
+    let slice = std::fs::read_to_string(app.join("slice.toml")).unwrap();
+    let host = slice.find("[[step]]\nname = \"present the detail before host input\"");
+    let kept = &slice[..host.expect("the slice's presenter steps begin where they did")];
+    std::fs::write(app.join("slice.toml"), kept).unwrap();
     for file in std::fs::read_dir(source.join("data")).unwrap().map(Result::unwrap) {
         std::fs::copy(file.path(), app.join("data").join(file.file_name())).unwrap();
     }

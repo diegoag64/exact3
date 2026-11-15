@@ -52,6 +52,12 @@ impl<E: Engine> Engine for Loaded<E> {
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
         self.engine.sync(question)
     }
+    fn resize(&mut self, viewport: Viewport) -> Verdict {
+        self.engine.resize(viewport)
+    }
+    fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {
+        self.engine.acknowledge(shown)
+    }
     fn deliver(&mut self, exchange: &Exchange, reply: Reply) -> Verdict {
         self.pump();
         let queued = self.loader.complete(exchange, reply, self.now);

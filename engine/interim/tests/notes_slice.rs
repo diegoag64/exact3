@@ -52,6 +52,10 @@ enum Seed {
     FirstLineOnly,
     NoDiff,
     InverseByte,
+    AcknowledgesOnTake,
+    IgnoresGeneration,
+    IgnoresInertness,
+    KeepsViewport,
 }
 
 impl Engine for Seeded {
@@ -60,6 +64,23 @@ impl Engine for Seeded {
         Interim::info(c)
     }
     fn post(&mut self, event: Event) -> Verdict {
+        let event = match event {
+            Event::Shown {
+                input,
+                generation,
+                revision,
+            } if self.1 == Seed::IgnoresGeneration => Event::Shown {
+                input,
+                generation: generation.saturating_sub(1).max(1),
+                revision,
+            },
+            Event::Shown { input, .. }
+                if self.1 == Seed::IgnoresInertness && matches!(*input, Event::Press { .. }) =>
+            {
+                *input
+            }
+            event => event,
+        };
         let verdict = self.0.post(event);
         if self.1 == Seed::RunsNewestFirst {
             self.0.posted().rotate_right(1);
@@ -115,8 +136,26 @@ impl Engine for Seeded {
             t => t,
         }
     }
+    fn resize(&mut self, viewport: exact_engine_api::Viewport) -> Verdict {
+        if self.1 == Seed::KeepsViewport {
+            Verdict::Accepted
+        } else {
+            self.0.resize(viewport)
+        }
+    }
+    fn acknowledge(&mut self, shown: exact_engine_api::Acknowledgement) -> Verdict {
+        self.0.acknowledge(shown)
+    }
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
-        self.0.take_revision()
+        let r = self.0.take_revision()?;
+        if self.1 == Seed::AcknowledgesOnTake {
+            if let Some(r) = &r {
+                let h = r.header;
+                self.0
+                    .acknowledge(Acknowledgement::new(h.session, h.revision, h.generation));
+            }
+        }
+        Ok(r)
     }
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
         match self.0.open(url) {
@@ -271,5 +310,46 @@ fn seeded_an_inverse_leaving_one_byte_different() {
             "set it back: the file restored byte for byte",
             &["restored"]
         )]
+    );
+}
+
+#[test]
+fn seeded_acknowledgement_on_take_publishes_while_in_flight() {
+    let failures = refused(Seed::AcknowledgesOnTake);
+    assert!(
+        failures
+            .iter()
+            .any(|(s, _)| s == "first write while a revision is in flight publishes nothing"),
+        "{failures:?}"
+    );
+}
+#[test]
+fn seeded_generation_is_ignored() {
+    let failures = refused(Seed::IgnoresGeneration);
+    assert!(
+        failures
+            .iter()
+            .any(|(s, _)| s == "input aimed at another generation is dropped without writes"),
+        "{failures:?}"
+    );
+}
+#[test]
+fn seeded_inertness_is_ignored() {
+    let failures = refused(Seed::IgnoresInertness);
+    assert!(
+        failures
+            .iter()
+            .any(|(s, _)| s == "input aimed at a covered list row is dropped"),
+        "{failures:?}"
+    );
+}
+#[test]
+fn seeded_old_viewport_is_kept() {
+    let failures = refused(Seed::KeepsViewport);
+    assert!(
+        failures
+            .iter()
+            .any(|(s, _)| s == "resize to 320 by 568 and withhold presentation"),
+        "{failures:?}"
     );
 }

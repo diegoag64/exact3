@@ -619,6 +619,7 @@ name = "exact-engine-slice"
 version = "0.1.0"
 dependencies = [
  "exact-engine-api",
+ "exact-scene",
  "serde",
  "toml 0.8.23",
 ]

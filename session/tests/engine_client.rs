@@ -85,3 +85,106 @@ fn a_reopen_whose_replay_releases_other_work_is_refused() {
     assert!(message.starts_with("request 1 replays as"), "{message}");
     assert_eq!(client.checkpoint(), checkpoint, "the engine was kept");
 }
+
+#[test]
+fn resize_and_acknowledgement_round_trip_through_the_engine_client() {
+    use exact_engine_api::{Acknowledgement, Viewport};
+    let scratch = Scratch::new("hostseam");
+    let mut client = scratch.session();
+    client.open("/").unwrap();
+    let r = client.take_revision().unwrap().unwrap();
+    let ack = Acknowledgement::new(r.header.session, r.header.revision, r.header.generation);
+    assert_eq!(
+        client.resize(Viewport {
+            width: 320.,
+            height: 568.,
+            font: 17.
+        }),
+        Verdict::Accepted
+    );
+    assert!(client.take_revision().unwrap().is_none());
+    assert_eq!(client.acknowledge(ack), Verdict::Accepted);
+    let resized = client.take_revision().unwrap().unwrap();
+    assert_eq!(resized.header.base, r.header.revision);
+    let mut snapshot = exact_scene::Snapshot::default();
+    snapshot.apply(&r).unwrap();
+    snapshot.apply(&resized).unwrap();
+    let tables = snapshot.tables();
+    assert!(tables
+        .roots
+        .iter()
+        .all(|n| snapshot.item(*n).unwrap().node.width == 320.));
+    assert_eq!(client.acknowledge(ack), Verdict::Accepted);
+    assert!(client.take_revision().unwrap().is_none());
+    assert_eq!(
+        client.resize(Viewport {
+            width: 0.,
+            height: 568.,
+            font: 17.
+        }),
+        Verdict::AppRefused
+    );
+    assert!(client.refusals().is_empty());
+}
+
+#[test]
+fn a_shown_input_replays_with_its_resize_and_presentation_context() {
+    use exact_engine_api::{Acknowledgement, Answered, Event, Question, Viewport};
+    let scratch = Scratch::new("shown-replay");
+    let mut client = scratch.session();
+    client.open("/").unwrap();
+    let work = client.take_work();
+    assert_eq!(
+        client.deliver(&work[0].capability, list()),
+        Verdict::Accepted
+    );
+    assert_eq!(
+        client.resize(Viewport {
+            width: 320.,
+            height: 568.,
+            font: 17.
+        }),
+        Verdict::Accepted
+    );
+    let r = client.take_revision().unwrap().unwrap();
+    let Answered::Node(Some(node)) = client
+        .sync(Question::Find {
+            test_id: "row-1".into(),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let generation = r.nodes.iter().find(|n| n.node == node).unwrap().generation;
+    let shown = Event::Shown {
+        revision: r.header.revision,
+        generation,
+        input: Box::new(Event::Press { node }),
+    };
+    assert_eq!(
+        client.acknowledge(Acknowledgement::new(
+            r.header.session,
+            r.header.revision,
+            r.header.generation
+        )),
+        Verdict::Accepted
+    );
+    client.post(shown);
+    assert_eq!(client.run(), Verdict::Accepted);
+    let checkpoint = client.checkpoint();
+    assert!(matches!(
+        client.call(Op::Reopen(checkpoint)),
+        Ok(Answer::Url(_))
+    ));
+    let r = client.take_revision().unwrap().unwrap();
+    assert_eq!(r.header.whole, 0);
+    assert_eq!(r.header.base, 1);
+    assert_eq!(
+        r.nodes
+            .iter()
+            .find(|n| n.node == r.children[0])
+            .unwrap()
+            .width,
+        320.
+    );
+}

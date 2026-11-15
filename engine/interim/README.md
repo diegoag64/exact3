@@ -1,29 +1,28 @@
 # exact-engine-interim
 
-**Interim.** This crate implements `exact-engine-api`'s `Engine` over the copied runner
-(`runner/`), so the pieces that stand on the interface (the web runtime, the Apple applier, the
-loader and the session) start before the engine they will run against exists. The shell (LLP 1177
-§5, M1 item 2) retires it: the shell implements the same trait, passes the same slice
-(`apps/notes/slice.toml`), and this crate is deleted in the change that lands it. Only this crate
-depends on `exact-runner`.
+This interim implements `exact-engine-api::Engine` over the copied runner. The shell
+retires it when it passes `apps/notes/slice.toml` (LLP 1177 §5).
 
-What it does not do, and the slice records as awaited:
+A presenter starts with `engine/api/src/lib.rs`, then `tests/host.rs` and the host steps
+in `apps/notes/slice.toml`. Construct with `Interim::from_plan`, a session identity,
+`Box<dyn Platform>` and a positive finite `Viewport`. Open a URL, take a revision, present it,
+and acknowledge its header. Nothing else can be taken while it is in flight. Changes
+coalesce against the acknowledged revision and equal a fresh walk.
 
-- publish a scene revision for anything but one text node (`scene/src/lib.rs`);
-- give a write its assignment's source range (`runner/src/vm.rs`);
-- give a declaration's range beyond its first line;
-- set a design token (the design's writer is private to the compiler's command).
+`Platform::measure` answers the kernel's synchronous text questions during host calls.
+`resize` drains earlier posted input and lays out at the supplied viewport and font.
+`Shown` preserves its wrapper as the turn's cause and resolves through
+`exact_scene::Snapshot::resolve` against the last taken revision.
 
-How it answers:
+`Interim::new` compiles source and supplies `DEFAULT_VIEWPORT` and the kernel's test
+measurer through the host interface. Source construction and token editing live in
+`src/build.rs`; only `new` installs the edit function pointer. `from_plan` decodes bytes
+and installs no source map or editor. `Site` and `SetToken` return `AppRefused`, and
+`Sources` returns no files. The compiler is absent from a linked plan-only consumer.
 
-- A turn is a cold boot (the first `open`), a later `open` (the router's `go`), one posted event,
-  or one delivery. Writes are the state slots whose values differ after the turn.
-- Work is the runner's requests after each turn; a ticket is cancelled when the runner stops
-  holding it. A capability carries one session, generation 1 and owner 0: the runner has no
-  owners or generations to give it.
-- The synchronous questions drain the posted queue first, then read the runner's tree. A Back
-  with nowhere to go is accepted and changes nothing; `run` answers `Idle` only for an empty queue.
-- A revision is pending when the kernel's epoch has moved since the last take; the epoch moves
-  only on a commit that changed something, so a turn that changes nothing publishes none.
+Turns carry writes with assignment ranges when a source map exists, released work,
+cancellations and the URL. The copied runner evaluates eagerly and keeps no account of
+reads; the slice records that observation as awaited. No other slice step is awaited.
 
-Acceptance: `cargo test -p exact-engine-interim --test notes_slice`.
+Acceptance: `cargo test -p exact-engine-interim -p exact-engine-slice`.
+The retained seeds in `tests/notes_slice.rs` mutate the same acceptance path.

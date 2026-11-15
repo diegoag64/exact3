@@ -389,6 +389,12 @@ impl Engine for Stub {
     fn take_cancelled(&mut self) -> Vec<Ticket> {
         self.0.take_cancelled()
     }
+    fn resize(&mut self, viewport: exact_engine_api::Viewport) -> Verdict {
+        self.0.resize(viewport)
+    }
+    fn acknowledge(&mut self, shown: exact_engine_api::Acknowledgement) -> Verdict {
+        self.0.acknowledge(shown)
+    }
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
         Ok(self.1.take())
     }

@@ -59,6 +59,12 @@ impl Engine for Stub {
     fn sync(&mut self, _: Question) -> Result<Answered, Verdict> {
         Err(Verdict::Ended)
     }
+    fn resize(&mut self, _: Viewport) -> Verdict {
+        Verdict::Accepted
+    }
+    fn acknowledge(&mut self, _: Acknowledgement) -> Verdict {
+        Verdict::Accepted
+    }
     fn deliver(&mut self, c: &CapabilityInfo, r: Reply) -> Verdict {
         self.delivered.push((c.ticket, r));
         self.refusal.unwrap_or(Verdict::Accepted)

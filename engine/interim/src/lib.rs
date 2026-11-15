@@ -1,83 +1,94 @@
 //! The interim engine: [`Engine`] over the copied runner, so the pieces beside it start
 //! before the shell exists. The shell retires it (README).
 #![forbid(unsafe_code)]
-
+mod build;
 #[cfg(test)]
 mod token_tests;
-
+pub use build::DEFAULT_VIEWPORT;
+mod host;
 use contract_syntax::Span;
 use exact_engine_api::*;
-use exact_kernel::{Kernel, Offer};
+use exact_kernel::Kernel;
 use exact_location::Reason;
 use exact_plan::{Plan, Value};
 use exact_runner::runner::{router::launch_matches, ControlValue, Event as Raw, RunnerError};
 use exact_runner::{agent, DataError, DataSource, FailureKind, Outcome, Response, Runner};
-use exact_scene::{Acknowledgement, Facts, Producer, Tables};
+use exact_scene::{Facts, Producer, Snapshot, Tables, Target};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-
-/// Every source this engine asks is declared in Contract; none is a data module.
 pub struct Declared;
 impl DataSource for Declared {
     fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
         Err(DataError::UnknownSource(name.into()))
     }
 }
-
-/// Minted only here, for work the runner handed out.
 #[derive(Clone, Debug)]
 pub struct Capability(CapabilityInfo);
-
 const QUEUE_BOUND: usize = 16;
-
+type Edit = fn(&mut Interim, String, String) -> Result<Answered, Verdict>;
 pub struct Interim {
     app: PathBuf,
     session: u64,
     plan: Plan,
-    map: contract::SourceMap,
+    map: Option<contract::SourceMap>,
+    edit: Option<Edit>,
+    host: std::rc::Rc<dyn Platform>,
+    viewport: Viewport,
+    snapshot: Snapshot,
+    flight: bool,
     runner: Option<Runner<Declared>>,
     at: Ledger,
     scene: Producer,
 }
-
-/// What the interim keeps beside the runner.
 #[derive(Default)]
 struct Ledger {
     files: Vec<PathBuf>,
     queue: VecDeque<Event>,
-    /// Each issued ticket: `Queued` while pending, then `Consumed` or `Cancelled`.
     issued: BTreeMap<Ticket, Verdict>,
     work: Vec<Work<Capability>>,
     cancelled: Vec<Ticket>,
     turns: Vec<Turn>,
     url: String,
     top: u64,
-    /// The router's retained visits, each with its canonical URL.
     visits: Vec<(u64, String)>,
-    /// The kernel epoch at the last take; it moves only on a commit that changed something.
-    shown: u64,
+    laid_out: Option<u64>,
 }
-
 impl Interim {
-    /// Compile `app.contract` (with its design) for session `session`; nothing runs
-    /// until the first [`Engine::open`].
-    pub fn new(app: &Path, session: u64) -> Result<Self, String> {
-        let (plan, map) = contract::compile_path_mapped(app).map_err(|e| e.to_string())?;
-        let dir = app.parent().ok_or("name the app's app.contract")?;
-        let (app, runner, at) = (dir.to_path_buf(), None, Ledger::default());
-        let scene = Producer::new(session, 1)?;
+    /// Construct from a delivered plan, without compiling or loading source files.
+    pub fn from_plan(
+        plan: &[u8],
+        session: u64,
+        host: Box<dyn Platform>,
+        viewport: Viewport,
+    ) -> Result<Self, String> {
+        let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
+        Self::planned(plan, session, host, viewport)
+    }
+    fn planned(
+        plan: Plan,
+        session: u64,
+        host: Box<dyn Platform>,
+        viewport: Viewport,
+    ) -> Result<Self, String> {
+        if !host::valid(viewport) {
+            return Err("supply a positive finite viewport and font".into());
+        }
         Ok(Self {
-            app,
+            app: PathBuf::new(),
             session,
             plan,
-            map,
-            runner,
-            at,
-            scene,
+            map: None,
+            edit: None,
+            host: host.into(),
+            viewport,
+            runner: None,
+            at: Ledger::default(),
+            scene: Producer::new(session, 1)?,
+            snapshot: Snapshot::default(),
+            flight: false,
         })
     }
-
     /// The fresh walk of what the last take published, for the scene's acceptance check.
     pub fn walk(&self) -> Result<Option<Tables>, String> {
         let facts = Facts {
@@ -88,12 +99,9 @@ impl Interim {
             .map(|r| exact_scene::walk(r.kernel(), &facts))
             .transpose()
     }
-
-    /// The posted input not yet run, oldest first.
     pub fn posted(&mut self) -> &mut VecDeque<Event> {
         &mut self.at.queue
     }
-
     fn slots(&self) -> Vec<(String, String)> {
         let Some(runner) = &self.runner else {
             return vec![];
@@ -102,8 +110,6 @@ impl Interim {
         let value = |n: &str| runner.slot(n).map(|v| (n.to_string(), json(v)));
         names.filter_map(value).collect()
     }
-
-    /// Run `act` as one turn and record it: writes, released work, cancellations, URL.
     fn turn(&mut self, cause: Cause, act: impl FnOnce(&mut Self) -> Verdict) -> Verdict {
         let before = self.slots();
         let verdict = act(self);
@@ -167,7 +173,7 @@ impl Interim {
                     .find(|(_, s, v)| {
                         self.plan.str(self.plan.slots[*s as usize].name) == slot && json(v) == value
                     })
-                    .and_then(|(pc, _, _)| self.map.write(*pc))
+                    .and_then(|(pc, _, _)| self.map.as_ref()?.write(*pc))
                     .and_then(|(file, span)| source(&mut self.at.files, file, span)),
                 slot,
                 value,
@@ -187,8 +193,6 @@ impl Interim {
         self.at.turns.push(turn);
         verdict
     }
-
-    /// The text under `node` in tree order: text nodes' text and fields' values.
     fn texts(&self, node: u64) -> Result<Vec<String>, Verdict> {
         let runner = self.runner.as_ref().ok_or(Verdict::Ended)?;
         let tree: Json = serde_json::from_str(&agent::tree(runner)).or(Err(Verdict::AppRefused))?;
@@ -205,11 +209,12 @@ impl Interim {
         }
         Ok(out)
     }
-
-    /// The node's whole declaration and the tokens its style read.
     fn site(&mut self, node: Node) -> Option<Site> {
         let runner = self.runner.as_ref()?;
-        let (file, span) = self.map.node_extent(runner.site_of(node)?.0 .0 as usize)?;
+        let (file, span) = self
+            .map
+            .as_ref()?
+            .node_extent(runner.site_of(node)?.0 .0 as usize)?;
         let style: Json = serde_json::from_str(&agent::node(runner, node)).ok()?;
         let style = style["style"].as_object().into_iter().flatten();
         let token =
@@ -219,7 +224,6 @@ impl Interim {
         Some(Site { source, tokens })
     }
 }
-
 fn source(files: &mut Vec<PathBuf>, file: &Path, (span, end): (Span, Span)) -> Option<Source> {
     let text = std::fs::read_to_string(file).ok()?;
     let offset = |l, c| {
@@ -240,26 +244,19 @@ fn source(files: &mut Vec<PathBuf>, file: &Path, (span, end): (Span, Span)) -> O
         end: offset(end.line, end.end_col),
     })
 }
-
 fn json(value: &Value) -> String {
     let mut out = String::new();
     agent::untyped_json(value, &mut out);
     out
 }
-
-/// A commit that changed nothing (a Back with nowhere to go) is still accepted;
-/// `Idle` answers only an empty queue.
 fn committed<T>(result: Result<T, RunnerError>) -> Verdict {
     result.map_or(Verdict::CommitRefused, |_| Verdict::Accepted)
 }
-
 impl Engine for Interim {
     type Capability = Capability;
-
     fn info(capability: &Capability) -> CapabilityInfo {
         capability.0.clone()
     }
-
     fn post(&mut self, event: Event) -> Verdict {
         if self.at.queue.len() == QUEUE_BOUND {
             return Verdict::QueueFull;
@@ -267,12 +264,33 @@ impl Engine for Interim {
         self.at.queue.push_back(event);
         Verdict::Queued
     }
-
     fn run(&mut self) -> Verdict {
         let Some(event) = self.at.queue.pop_front() else {
             return Verdict::Idle;
         };
         self.turn(Cause::Event(event.clone()), |me| {
+            let event = if let Event::Shown {
+                revision,
+                generation,
+                input,
+            } = event
+            {
+                let node = match *input {
+                    Event::Press { node } | Event::Text { node, .. } => node,
+                    _ => return Verdict::Dropped,
+                };
+                let target = Target {
+                    revision,
+                    node,
+                    generation,
+                };
+                if me.snapshot.resolve(&target).is_err() {
+                    return Verdict::Dropped;
+                }
+                *input
+            } else {
+                event
+            };
             let Some(runner) = me.runner.as_mut() else {
                 return Verdict::Ended;
             };
@@ -283,10 +301,10 @@ impl Engine for Interim {
                     committed(runner.dispatch(node, raw))
                 }
                 Event::Back => committed(runner.host_back(me.at.top)),
+                Event::Shown { .. } => unreachable!(),
             }
         })
     }
-
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
         while self.run() != Verdict::Idle {}
         let kernel = self.runner.as_ref().ok_or(Verdict::Ended)?.kernel();
@@ -303,26 +321,10 @@ impl Engine for Interim {
                 Answered::Texts(self.at.files.iter().map(name).collect())
             }
             Question::SetToken { name, value } => {
-                let edit = contract::forma_params::edit_design_token(
-                    &self.app.join("app.contract"),
-                    &name,
-                    &value,
-                    |plan, map| {
-                        self.runner
-                            .as_mut()
-                            .ok_or("open the app before editing")?
-                            .replace_design_plan(plan.clone())
-                            .map_err(|e| format!("{e:?}"))?;
-                        (self.plan, self.map) = (plan, map);
-                        Ok(())
-                    },
-                )
-                .map_err(|_| Verdict::AppRefused)?;
-                Answered::Texts(edit.changed_lines())
+                return self.edit.ok_or(Verdict::AppRefused)?(self, name, value)
             }
         })
     }
-
     fn deliver(&mut self, capability: &Capability, reply: Reply) -> Verdict {
         let CapabilityInfo {
             ticket, session, ..
@@ -357,40 +359,56 @@ impl Engine for Interim {
             }
         })
     }
-
     fn take_work(&mut self) -> Vec<Work<Capability>> {
         std::mem::take(&mut self.at.work)
     }
-
     fn take_cancelled(&mut self) -> Vec<Ticket> {
         std::mem::take(&mut self.at.cancelled)
     }
-
+    fn resize(&mut self, viewport: Viewport) -> Verdict {
+        while self.run() != Verdict::Idle {}
+        if !host::valid(viewport) {
+            return Verdict::AppRefused;
+        }
+        if self.viewport != viewport {
+            self.at.laid_out = None;
+        }
+        self.viewport = viewport;
+        self.layout()
+            .map_or(Verdict::AppRefused, |_| Verdict::Accepted)
+    }
+    fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {
+        if shown.session != self.session {
+            return Verdict::WrongSession;
+        }
+        if shown.generation != 1 {
+            return Verdict::StaleGeneration;
+        }
+        if self.scene.acknowledge(&shown).is_err() {
+            return Verdict::OutOfOrder;
+        }
+        self.flight = shown.revision != self.snapshot.header.revision;
+        Verdict::Accepted
+    }
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
-        let runner = self.runner.as_mut();
-        let Some(runner) = runner.filter(|r| r.kernel().epoch() != self.at.shown) else {
+        if self.flight {
+            return Ok(None);
+        }
+        self.layout()?;
+        let Some(runner) = self.runner.as_ref() else {
             return Ok(None);
         };
-        // Laid out at a phone's viewport, as a host lays out before it applies.
-        for root in runner.roots() {
-            let offer = Offer::definite(390., 844.);
-            (runner.kernel_mut().compute_layout(root, offer)).map_err(|e| e.to_string())?;
-        }
-        // A take reports what was published once, refused or not, and acknowledges it.
-        self.at.shown = runner.kernel().epoch();
         let facts = Facts {
             visits: &self.at.visits,
             ..Facts::default()
         };
         let revision = self.scene.publish(runner.kernel(), &facts)?;
-        let taken = revision.as_ref().map(|r| r.header.revision);
-        taken.map_or(Ok(()), |r| {
-            self.scene
-                .acknowledge(&Acknowledgement::new(self.session, r, 1))
-        })?;
+        if let Some(r) = &revision {
+            self.snapshot.apply(r)?;
+            self.flight = true;
+        }
         Ok(revision)
     }
-
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
         let matches = match &self.runner {
             Some(runner) => runner.route_matches(url),
@@ -407,9 +425,17 @@ impl Engine for Interim {
         let verdict = self.turn(Cause::Open(url.into()), |me| match me.runner.as_mut() {
             Some(runner) => committed(runner.host_go(url)),
             None => {
-                let kernel = Kernel::with_monospace();
-                let booted =
-                    Runner::boot(me.plan.clone(), Declared, kernel, Default::default(), url);
+                let kernel = Kernel::new(Box::new(host::Measure(me.host.clone())));
+                let booted = Runner::boot(
+                    me.plan.clone(),
+                    Declared,
+                    kernel,
+                    exact_runner::Viewport::sized(
+                        me.viewport.width as f64,
+                        me.viewport.height as f64,
+                    ),
+                    url,
+                );
                 me.runner = booted.map(Runner::observing_assignments).ok();
                 me.runner
                     .as_ref()
@@ -425,11 +451,9 @@ impl Engine for Interim {
             }),
         }
     }
-
     fn url(&self) -> String {
         self.at.url.clone()
     }
-
     fn turns(&self, from: u64) -> Vec<Turn> {
         self.at.turns.iter().skip(from as usize).cloned().collect()
     }
