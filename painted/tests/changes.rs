@@ -267,13 +267,27 @@ fn stacking_and_text_colour_each_change_only_their_own_table() {
 }
 
 #[test]
-#[ignore = "the kernel must publish native label placement before this acceptance can hold"]
 fn every_notes_screen_is_drawable() {
     let checked = scene_changes::notes(scene_changes::Seed::Unseeded);
     assert_eq!(checked.refused, None);
     for tables in checked.applied {
         let s = fresh(tables);
         let read = exact_painted::read(&s).unwrap();
+        for node in s.paint_order() {
+            let categories = usize::from(read.covered.contains(&node))
+                + usize::from(read.display.iter().any(|d| d.node == node))
+                + usize::from(read.owned.iter().any(|&(n, _)| n == node));
+            assert_eq!(
+                categories, 1,
+                "node {node} must be drawn, covered or control-owned"
+            );
+        }
+        for &(_, owner) in &read.owned {
+            assert!(read
+                .display
+                .iter()
+                .any(|d| d.node == owner && d.drawn_by_role.is_some()));
+        }
         for item in read.display.iter().filter(|d| d.text.is_some()) {
             let mut root = item.node;
             while let Some(parent) = s.parent(root) {

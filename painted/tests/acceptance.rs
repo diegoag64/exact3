@@ -49,13 +49,7 @@ fn reads_the_paint_order_fixtures() {
         let r = whole(runner.kernel());
         let mut s = Snapshot::default();
         s.apply(&r).unwrap();
-        if path.contains("z-index") {
-            assert!(exact_painted::read(&s)
-                .unwrap_err()
-                .contains("publish text placement"));
-        } else {
-            exact_painted::read(&s).unwrap();
-        }
+        exact_painted::read(&s).unwrap();
     }
 }
 #[test]

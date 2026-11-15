@@ -20,14 +20,8 @@ pub fn boot(path: &str) -> Runner<NoData> {
 pub fn source(text: &str) -> Runner<NoData> {
     start(contract::compile(text).unwrap())
 }
-/// The stacking fixture's driver uses a custom face so its label has layout placement.
 pub fn paint_fixture(path: &str) -> Runner<NoData> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path);
-    let text = std::fs::read_to_string(path).unwrap();
-    source(&text.replace(
-        "button \"Advance\"",
-        "button \"Advance\" appearance=\"none\"",
-    ))
+    boot(path)
 }
 pub fn start(plan: exact_plan::Plan) -> Runner<NoData> {
     let mut r = Runner::boot(
@@ -148,3 +142,6 @@ pub fn check_gates(
     }
     Ok(())
 }
+
+// Different borders distinguish the padding edge from every border edge.
+pub const BORDERED: &str = "component Bordered\n  view\n    scroll testId=\"bordered\" width=120 height=80 border-top-width=3 border-right-width=5 border-bottom-width=7 border-left-width=11 border-color=\"#000000\" border-style=\"solid\" border-left-style=\"solid\"\n      box width=200 height=140 flex-shrink=0\n";

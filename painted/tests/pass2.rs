@@ -25,7 +25,37 @@ fn check_clips(kernel: &exact_kernel::Kernel, output: &exact_painted::Read) -> R
         while let Some(parent) = at {
             let n = kernel.node(parent).unwrap();
             if matches!(n.node_type, NodeType::ScrollView | NodeType::List) {
-                bounds.push(n.frame);
+                let style = n.style;
+                let y = if !style.mask.has(exact_kernel::generated::StyleId::OverflowY) {
+                    exact_kernel::Overflow::Auto
+                } else {
+                    style.overflow_y
+                };
+                let x = style.overflow_x;
+                let clips =
+                    [x.computed(y), y.computed(x)].map(|v| v != exact_kernel::Overflow::Visible);
+                assert_eq!(
+                    clips[0], clips[1],
+                    "one-axis fixture must be refused before reading"
+                );
+                if clips[0] {
+                    // Reference: runner geometry intersection's padding_box rule,
+                    // inset the kernel border box by borders except none and hidden.
+                    let border = |width, style| match style {
+                        exact_kernel::BorderStyle::None | exact_kernel::BorderStyle::Hidden => 0.,
+                        _ => width,
+                    };
+                    let left = border(style.border_width_left, style.border_style_left);
+                    let top = border(style.border_width_top, style.border_style_top);
+                    let right = border(style.border_width_right, style.border_style_right);
+                    let bottom = border(style.border_width_bottom, style.border_style_bottom);
+                    let mut f = n.frame;
+                    f.x += left;
+                    f.y += top;
+                    f.width = (f.width - left - right).max(0.);
+                    f.height = (f.height - top - bottom).max(0.);
+                    bounds.push(f);
+                }
             }
             at = n.parent;
         }
@@ -53,12 +83,9 @@ fn check_clips(kernel: &exact_kernel::Kernel, output: &exact_painted::Read) -> R
 
 #[test]
 fn scroll_fixture_keeps_items_outside_their_clip() {
-    // Isolate clipping while the control's label placement is unavailable.
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../contract/corpus/scroll.contract");
-    let input = std::fs::read_to_string(path)
-        .unwrap()
-        .replace("button testId=", "button appearance=\"none\" testId=");
+    let input = std::fs::read_to_string(path).unwrap();
     let mut runner = source(&input);
     let s = snapshot(runner.kernel(), &[]);
     let output = exact_painted::read(&s).unwrap();
@@ -233,6 +260,8 @@ fn clip_record_is_appended_without_changing_existing_records() {
 
 #[test]
 fn smallest_forma_dial_input_keeps_the_diagnostic() {
+    // A dial default is literal (forma/src/check.rs). The starter app's inherit
+    // defaults are the app's error; the checker correctly refuses them.
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/forma-dial/app.contract");
     let error = contract::compile_path(&path).unwrap_err();
@@ -323,9 +352,11 @@ fn native_labels_have_no_kernel_placement_at_any_control_size() {
         let label = kernel.node(kernel.roots()[0]).unwrap().children()[0];
         let frame = kernel.node(label).unwrap().frame;
         assert_eq!((frame.width, frame.height), (0., 0.));
-        assert!(exact_painted::read(&snapshot(kernel, &[]))
-            .unwrap_err()
-            .contains("publish text placement"));
+        let output = exact_painted::read(&snapshot(kernel, &[])).unwrap();
+        assert_eq!(output.owned, vec![(label, kernel.roots()[0])]);
+        assert_eq!(output.display[0].text.as_deref(), Some("Label"));
+        assert_eq!(output.display[0].rectangle.2, width as f32);
+        assert_eq!(output.display[0].rectangle.3, height as f32);
     }
 }
 
@@ -378,4 +409,53 @@ fn a_sink_without_clips_refuses_them_by_name() {
         error.contains("ClipRect") && error.contains("producer"),
         "{error}"
     );
+}
+
+#[test]
+fn bordered_scroll_clips_to_the_padding_box() {
+    for style in ["solid", "none", "hidden"] {
+        let runner = source(&BORDERED.replace(
+            "border-left-style=\"solid\"",
+            &format!("border-left-style=\"{style}\""),
+        ));
+        let output = exact_painted::read(&snapshot(runner.kernel(), &[])).unwrap();
+        check_clips(runner.kernel(), &output).unwrap();
+    }
+}
+
+#[test]
+fn seeded_border_box_clip_is_refused() {
+    let runner = source(BORDERED);
+    let mut tables = walk(runner.kernel(), &Facts::default()).unwrap();
+    let clip = tables.sides.clips.values_mut().next().unwrap();
+    let node = clip.0.node;
+    let f = runner.kernel().node(node).unwrap().frame;
+    clip.0 = ClipRect::new(node, 0., 0., f.width, f.height);
+    let output = exact_painted::read(&fresh(tables)).unwrap();
+    assert!(check_clips(runner.kernel(), &output)
+        .unwrap_err()
+        .contains("clip differs"));
+}
+
+#[test]
+fn visible_scroll_does_not_clip_its_outside_child() {
+    let runner = source("component Open\n  view\n    scroll width=100 height=50 overflow=\"visible\"\n      box width=200 height=100 flex-shrink=0\n");
+    let s = snapshot(runner.kernel(), &[]);
+    assert!(s.tables().sides.clips.is_empty());
+    let output = exact_painted::read(&s).unwrap();
+    check_clips(runner.kernel(), &output).unwrap();
+    assert!(output.display.iter().any(|d| d.rectangle.2 > 100.));
+}
+
+#[test]
+fn one_open_axis_is_refused_by_node() {
+    for overflow in ["visible clip", "clip visible"] {
+        let runner = source(&format!("component OneAxis\n  view\n    scroll width=100 height=50 overflow=\"{overflow}\"\n      box width=200 height=100\n"));
+        let id = runner.roots()[0];
+        let error = walk(runner.kernel(), &Facts::default()).unwrap_err();
+        assert!(
+            error.contains(&format!("node {id}")) && error.contains("one-axis"),
+            "{error}"
+        );
+    }
 }

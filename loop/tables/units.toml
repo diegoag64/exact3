@@ -158,6 +158,13 @@ paths = ["painted", "scene", "engine", "apps/hello", "apps/notes", "apps/forma-s
 reason = "The reader compares the scene with the kernel and extends the scene's slice-driven fresh-walk property."
 
 [[unit]]
+check = "cargo test -p exact-painted --test browser padding_boxes_match_chromium -- --ignored --nocapture"
+gate = false
+package = "exact-painted"
+paths = ["painted", "scene", "kernel", "host/web", "host/web-js", "tools/browser/launch.mjs"]
+reason = "Chromium checks the web fixture's client padding box against scene ClipRect at the layout corpus tolerance."
+
+[[unit]]
 check = "cargo test -p exact-engine-host"
 gate = true
 package = "exact-engine-host"

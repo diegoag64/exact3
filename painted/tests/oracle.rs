@@ -33,6 +33,20 @@ fn oracle_order(k: &Kernel) -> Vec<u32> {
 fn check(k: &Kernel, output: &Read) -> Result<(), String> {
     check_covered(k, output, &[])
 }
+fn owner(k: &Kernel, node: u32) -> Option<u32> {
+    let mut at = k.node(node).unwrap().parent;
+    let mut owner = None;
+    while let Some(id) = at {
+        let n = k.node(id).unwrap();
+        if exact_kernel::ControlKind::of(n.node_type, n.props).is_some()
+            || n.node_type == exact_kernel::NodeType::TextInput
+        {
+            owner = Some(id);
+        }
+        at = n.parent;
+    }
+    owner
+}
 fn check_covered(k: &Kernel, output: &Read, covered: &[u32]) -> Result<(), String> {
     let order = oracle_order(k);
     if output.covered
@@ -44,10 +58,19 @@ fn check_covered(k: &Kernel, output: &Read, covered: &[u32]) -> Result<(), Strin
     {
         return Err("covered nodes differ".into());
     }
+    let owned: Vec<_> = order
+        .iter()
+        .copied()
+        .filter(|n| !covered.contains(n))
+        .filter_map(|n| owner(k, n).map(|control| (n, control)))
+        .collect();
+    if output.owned != owned {
+        return Err("control-owned nodes differ".into());
+    }
     if output.display.iter().map(|d| d.node).collect::<Vec<_>>()
         != order
             .into_iter()
-            .filter(|n| !covered.contains(n))
+            .filter(|n| !covered.contains(n) && owner(k, *n).is_none())
             .collect::<Vec<_>>()
     {
         return Err("paint order differs from the kernel".into());
@@ -155,6 +178,20 @@ fn check_covered(k: &Kernel, output: &Read, covered: &[u32]) -> Result<(), Strin
                 .map(|r| r.text.as_ref())
                 .collect::<String>(),
             Kind::Field => n.props.str(PropId::Value).unwrap_or_default().to_owned(),
+            Kind::Button => {
+                fn labels(k: &Kernel, id: u32, out: &mut Vec<String>) {
+                    let n = k.node(id).unwrap();
+                    if n.node_type == exact_kernel::NodeType::Text {
+                        out.push(n.text_runs().iter().map(|r| r.text.as_ref()).collect());
+                    }
+                    for child in n.children() {
+                        labels(k, child, out);
+                    }
+                }
+                let mut out = Vec::new();
+                labels(k, n.id, &mut out);
+                out.join(" ")
+            }
             _ => String::new(),
         };
         if d.text.as_deref() != (!text.is_empty()).then_some(text.as_str()) {
@@ -338,21 +375,27 @@ fn notes_names_roles_order_and_bounds_have_goldens() {
         assert_eq!(forest, exact_painted::read_accessibility(&oracle).unwrap());
         names(r.kernel(), &forest).unwrap();
         check_gates(r.kernel(), &visits, &forest).unwrap();
-        let drawing = exact_painted::read(&applied);
-        assert_eq!(drawing, exact_painted::read(&oracle));
-        if detail {
-            assert_eq!(
-                drawing.unwrap_err(),
-                "text node 10 has an empty frame; publish text placement before drawing it"
-            );
-        } else {
-            check(r.kernel(), &drawing.unwrap()).unwrap();
-        }
+        let mut drawing = exact_painted::read(&applied).unwrap();
+        let mut whole = exact_painted::read(&oracle).unwrap();
+        drawing.revision = 0;
+        whole.revision = 0;
+        assert_eq!(drawing, whole);
+        check_covered(
+            r.kernel(),
+            &drawing,
+            &applied
+                .all_reading_order()
+                .into_iter()
+                .filter(|&n| applied.inert(n))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
         let output = Read {
             revision: applied.header.revision,
             accessibility: forest,
             display: vec![],
             covered: vec![],
+            owned: vec![],
         };
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("tests/golden/{file}.txt"));
@@ -590,20 +633,16 @@ fn empty_button_name_is_left_to_the_platform() {
 }
 
 #[test]
-fn native_label_without_placement_refuses_with_a_fix() {
+fn native_label_is_drawn_by_its_control() {
     let r = source("component Native\n  view\n    button width=390\n      text \"Save\"\n");
     let s = snapshot(r.kernel(), &[]);
-    let text = s
-        .all_reading_order()
-        .into_iter()
-        .find(|&n| s.row::<Text>(n).is_some())
-        .unwrap();
-    assert_eq!(s.window_frame(text).unwrap().2, 0.);
-    let refusal = exact_painted::read(&s).unwrap_err();
-    assert!(
-        refusal.contains("empty frame") && refusal.contains("publish text placement"),
-        "{refusal}"
-    );
+    let output = exact_painted::read(&s).unwrap();
+    assert_eq!(output.display.len(), 1);
+    assert_eq!(output.display[0].text.as_deref(), Some("Save"));
+    assert_eq!(output.owned.len(), 1);
+    assert_eq!(output.owned[0].1, output.display[0].node);
+    assert!(output.display_text().contains("owned="));
+    check(r.kernel(), &output).unwrap();
 }
 
 #[test]
@@ -741,4 +780,52 @@ fn seeded_covered_content_drawn_without_a_transition_is_refused() {
     assert!(check_covered(r.kernel(), &output, &[node])
         .unwrap_err()
         .contains("covered nodes"));
+}
+
+#[test]
+fn seeded_control_label_dropped_from_its_item_is_refused() {
+    let r = source("component Native\n  view\n    button width=100\n      text \"Save\"\n");
+    let mut output = exact_painted::read(&snapshot(r.kernel(), &[])).unwrap();
+    check(r.kernel(), &output).unwrap();
+    output.display[0].text = None;
+    assert!(check(r.kernel(), &output)
+        .unwrap_err()
+        .contains("text differs"));
+}
+
+#[test]
+fn seeded_owned_label_omitted_silently_is_refused() {
+    let r = source("component Native\n  view\n    button\n      text \"Save\"\n");
+    let mut output = exact_painted::read(&snapshot(r.kernel(), &[])).unwrap();
+    check(r.kernel(), &output).unwrap();
+    output.owned.clear();
+    assert!(check(r.kernel(), &output)
+        .unwrap_err()
+        .contains("control-owned"));
+}
+
+#[test]
+fn the_whole_control_face_is_owned_through_nested_nodes() {
+    let r = source(
+        "component Native\n  view\n    button aria-label=\"Accessible\"\n      text \"Face\"\n",
+    );
+    for kind in [Kind::Box, Kind::Button] {
+        let mut tables = walk(r.kernel(), &Facts::default()).unwrap();
+        let control = &mut tables.items[0];
+        let owner = control.node.node;
+        let children = std::mem::replace(&mut control.children, vec![999]);
+        let text = children[0];
+        tables.items.push(Item {
+            node: Node::new(999, 1, kind as u32, kind.flags(), 0., 0., 0., 0.),
+            children,
+        });
+        let mut s = Snapshot::default();
+        s.apply(&Producer::new(1, 1).unwrap().next(tables).unwrap().unwrap())
+            .unwrap();
+        let output = exact_painted::read(&s).unwrap();
+        assert_eq!(output.display.len(), 1);
+        assert_eq!(output.display[0].text.as_deref(), Some("Face"));
+        assert_eq!(output.accessibility[0].name, "Accessible");
+        assert_eq!(output.owned, vec![(999, owner), (text, owner)]);
+    }
 }

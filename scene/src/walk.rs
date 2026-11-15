@@ -99,7 +99,19 @@ fn record<S: Sink>(kernel: &Kernel, n: &NodeRef<'_>, facts: &Facts, sink: &mut S
         row(sink, Site::new(node, site), String::new)?;
     }
     if flags & flag::SCROLLS != 0 && !n.children().is_empty() {
-        row(sink, ClipRect::new(node, 0., 0., n.frame.width, n.frame.height), String::new)?;
+        let env = kernel.env_of(node);
+        let overflow = n.style.to_taffy(n.node_type, &env).overflow;
+        // The kernel's solver default is visible; Clip also clips without scrolling.
+        let clips = [overflow.x, overflow.y].map(|v| v != Default::default());
+        if clips[0] != clips[1] {
+            return Err(format!("node {node} has one-axis overflow clipping; add an axis-aware clip record before publishing it"));
+        }
+        if clips[0] {
+            let [top, right, bottom, left] = n.style.border_widths_in(&env);
+            let (width, height) =
+                ((n.frame.width - left - right).max(0.), (n.frame.height - top - bottom).max(0.));
+            row(sink, ClipRect::new(node, left, top, width, height), String::new)?;
+        }
     }
     let (f, parent) = (n.frame, n.parent.and_then(|p| kernel.node(p)));
     let (x, y) = parent.map_or((f.x, f.y), |p| (f.x - p.frame.x, f.y - p.frame.y));

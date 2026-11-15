@@ -16,3 +16,5 @@ exact-engine-slice = { path = "../engine/slice" }
 exact-kernel = { path = "../kernel" }
 exact-plan = { path = "../plan" }
 exact-runner = { path = "../runner" }
+serde_json = "1"
+tempfile = "3"

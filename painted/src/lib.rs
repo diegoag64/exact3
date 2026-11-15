@@ -55,6 +55,8 @@ pub struct Read {
     pub display: Vec<Drawing>,
     /// Covered nodes omitted from `display`; only a transition may show them.
     pub covered: Vec<u32>,
+    /// (node, control) pairs omitted from `display` because that control draws their face.
+    pub owned: Vec<(u32, u32)>,
 }
 
 fn accessible(s: &Snapshot, node: u32) -> Result<Accessible, String> {
@@ -91,28 +93,64 @@ pub fn read_accessibility(s: &Snapshot) -> Result<Vec<Accessible>, String> {
     roots.map(|&n| accessible(s, n)).collect()
 }
 
+fn control_owner(s: &Snapshot, node: u32) -> Option<u32> {
+    let mut at = s.parent(node);
+    let mut owner = None;
+    while let Some(parent) = at {
+        if Kind::of(s.item(parent)?.node.kind)?.drawn_by_role() {
+            owner = Some(parent);
+        }
+        at = s.parent(parent);
+    }
+    owner
+}
+
+fn face_text(s: &Snapshot, node: u32) -> String {
+    let mut texts = Vec::new();
+    let mut stack = vec![node];
+    while let Some(id) = stack.pop() {
+        if let Some((_, text)) = s.row::<Text>(id) {
+            texts.push(text.as_str());
+        }
+        stack.extend(s.item(id).unwrap().children.iter().rev().copied());
+    }
+    texts.join(" ")
+}
+
 /// Read the applied records at scroll offset zero; live offsets await observations.
 pub fn read(s: &Snapshot) -> Result<Read, String> {
     let accessibility = read_accessibility(s)?;
     let mut display = Vec::new();
     let mut covered = Vec::new();
+    let mut owned = Vec::new();
     for node in s.paint_order() {
         if s.inert(node) {
             covered.push(node);
             continue;
         }
+        if let Some(control) = control_owner(s, node) {
+            owned.push((node, control));
+            continue;
+        }
+        let record = s.item(node).ok_or("missing node; publish the node")?.node;
+        let kind = Kind::of(record.kind).ok_or("missing kind; publish its scene kind")?;
         let rectangle = s
             .window_frame(node)
             .ok_or("missing frame; publish the node")?;
-        let text = s.row::<Text>(node).map(|(_, t)| t.clone());
-        if text.as_ref().is_some_and(|t| !t.is_empty()) && (rectangle.2 <= 0. || rectangle.3 <= 0.)
+        let text = if kind.drawn_by_role() {
+            let text = face_text(s, node);
+            (!text.is_empty()).then_some(text)
+        } else {
+            s.row::<Text>(node).map(|(_, t)| t.clone())
+        };
+        if !kind.drawn_by_role()
+            && text.as_ref().is_some_and(|t| !t.is_empty())
+            && (rectangle.2 <= 0. || rectangle.3 <= 0.)
         {
             return Err(format!(
                 "text node {node} has an empty frame; publish text placement before drawing it"
             ));
         }
-        let record = s.item(node).ok_or("missing node; publish the node")?.node;
-        let kind = Kind::of(record.kind).ok_or("missing kind; publish its scene kind")?;
         display.push(Drawing {
             node,
             rectangle,
@@ -132,6 +170,7 @@ pub fn read(s: &Snapshot) -> Result<Read, String> {
         accessibility,
         display,
         covered,
+        owned,
     })
 }
 
@@ -177,6 +216,9 @@ impl Read {
             .collect();
         if !self.covered.is_empty() {
             writeln!(out, "covered={:?}", self.covered).unwrap();
+        }
+        if !self.owned.is_empty() {
+            writeln!(out, "owned={:?}", self.owned).unwrap();
         }
         out
     }

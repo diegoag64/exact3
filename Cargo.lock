@@ -873,6 +873,8 @@ dependencies = [
  "exact-plan",
  "exact-runner",
  "exact-scene",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
