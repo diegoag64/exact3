@@ -568,7 +568,7 @@ impl<D: DataSource> Runner<D> {
             let next = self
                 .due_next(now_ms)
                 .filter(|(_, at)| ready(*at))
-                .filter(|(_, at)| then_at.is_none_or(|then| *at < then));
+                .filter(|(_, at)| head_precedes(*at, then_at));
             let answer = answer.filter(|at| ready(*at) && next.is_none());
             let then = then.filter(|(_, at)| ready(*at) && next.is_none() && answer.is_none());
             // The host's process work on the agent's clock (LLP 1133.007 §7),
@@ -639,6 +639,10 @@ impl<D: DataSource> Runner<D> {
                 continue;
             }
             if let Some((m, at)) = next {
+                self.trace_branch("advance/head");
+                if then_at.is_some() {
+                    self.trace_branch("advance/head-before-then");
+                }
                 if receipts.len() == TIMER_FIRE_LIMIT {
                     return Advanced {
                         receipts,
@@ -682,6 +686,10 @@ impl<D: DataSource> Runner<D> {
                 continue;
             }
             if let Some((m, at)) = then {
+                self.trace_branch("advance/then");
+                if self.due_next(now_ms).is_some_and(|(_, head)| head == at) {
+                    self.trace_branch("advance/tie-then");
+                }
                 if receipts.len() == TIMER_FIRE_LIMIT {
                     return Advanced {
                         receipts,
@@ -1091,4 +1099,9 @@ mod tests {
             "and never the beat itself"
         );
     }
+}
+
+/// A continuation wins an equal-time tie with a waiting head.
+pub fn head_precedes(head: f64, continuation: Option<f64>) -> bool {
+    continuation.is_none_or(|at| head < at)
 }

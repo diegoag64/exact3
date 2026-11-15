@@ -16,6 +16,7 @@ impl Shell {
         args: &[Value],
         forced: bool,
     ) -> Result<(), String> {
+        exact_runner::runner::check_arguments(source, args).map_err(|e| format!("{e:?}"))?;
         #[allow(unused_mut)]
         let mut request = if self.plan.fetch_named(source).is_some() {
             exact_runner::runner::declared_request(&self.plan, source, args, |_| None)
@@ -32,7 +33,7 @@ impl Shell {
         let name = match &target {
             Target::Resource(r) => {
                 state.resources[*r].ticket = Some(ticket);
-                self.plan.str(self.plan.resources[*r].name)
+                self.plan.str(state.row(&self.plan, *r).name)
             }
             Target::Mutation(m, _, _) => self.plan.str(self.plan.mutations[*m].name),
         }
@@ -64,6 +65,7 @@ impl Shell {
                 *verdict = Verdict::Cancelled;
             }
         }
+        state.refresh_writes[m] = 0;
         state.pending_mutations[m] = false;
         state.failed_mutations[m] = None;
     }
@@ -80,6 +82,9 @@ impl Shell {
         if cancel {
             Self::forget_mutation(state, m);
         }
+        if self.plan.mutations[m].refreshes.len != 0 {
+            state.refresh_writes[m] += 1;
+        }
         #[cfg(test)]
         let queue = self.seed != Some(acceptance::Seed::Queue);
         #[cfg(not(test))]
@@ -90,8 +95,8 @@ impl Shell {
                 exact_runner::runner::mutation_idle(
                     state.in_flight(m) > 0,
                     state.armed.contains_key(&m),
-                    false,
-                    false,
+                    state.next_due[m].is_finite(),
+                    state.stalled.contains_key(&m),
                 ),
                 !state.waiting[m].is_empty(),
             )
@@ -130,13 +135,66 @@ impl Shell {
         {
             state.expose_unsettled = self.seed == Some(acceptance::Seed::GateOrder);
         }
-        state.settling = Some(vec![false; self.plan.resources.len()]);
+        state.settling = Some(vec![false; state.resources.len()]);
+        let mut joined = std::collections::BTreeSet::new();
         while state.settling.as_ref().unwrap().iter().any(|s| !s) {
             let mut progress = false;
-            for (i, row) in self.plan.resources.iter().enumerate() {
+            for i in 0..state.resources.len() {
+                let row = state.row(&self.plan, i).clone();
                 if state.settling.as_ref().unwrap()[i] {
                     continue;
                 }
+                if row.each.len != 0 {
+                    if !joined.contains(&i) {
+                        match self.join_members(state, i, router) {
+                            Ok(()) => {
+                                joined.insert(i);
+                                progress = true;
+                            }
+                            Err(e) if e.contains("Pending ") => continue,
+                            Err(e) => return Err(e),
+                        }
+                    } else if state.resources[i]
+                        .members
+                        .iter()
+                        .all(|&m| state.settling.as_ref().unwrap()[m])
+                    {
+                        self.gather_members(state, i);
+                        state.settling.as_mut().unwrap()[i] = true;
+                        progress = true;
+                    }
+                    continue;
+                }
+                if let Some(member) = &state.resources[i].member {
+                    let order = joined
+                        .contains(&member.family)
+                        .then(|| state.resources[member.family].members.as_slice());
+                    #[cfg(test)]
+                    if self.seed == Some(acceptance::Seed::MemberEarly)
+                        && self.plan.slots.iter().enumerate().any(|(i, s)| {
+                            self.plan.str(s.name) == "divisor"
+                                && state.slots[i] == Value::Number(0.)
+                        })
+                    {
+                        state.settling.as_mut().unwrap()[i] = true;
+                        progress = true;
+                        continue;
+                    }
+                    match exact_runner::runner::listed_member(member.gone, order, i) {
+                        None => continue,
+                        Some(false) => {
+                            state.settling.as_mut().unwrap()[i] = true;
+                            progress = true;
+                            continue;
+                        }
+                        Some(true) => {}
+                    }
+                }
+                let params = state.resources[i]
+                    .member
+                    .as_ref()
+                    .map(|m| vec![m.item.clone()])
+                    .unwrap_or_default();
                 let gate = match row
                     .gate
                     .iter()
@@ -168,7 +226,7 @@ impl Shell {
                 let args = match row
                     .args
                     .iter()
-                    .map(|a| self.value(state, router, self.plan.arg(a).expr, &[], &[]))
+                    .map(|a| self.value(state, router, self.plan.arg(a).expr, &[], &params))
                     .collect::<Result<Vec<_>, _>>()
                 {
                     Ok(args) => args,
@@ -218,8 +276,8 @@ impl Shell {
     ) -> Result<bool, String> {
         let (ty, source) = match target {
             Target::Resource(r) => (
-                self.plan.resources[*r].ty,
-                self.plan.str(self.plan.resources[*r].source),
+                state.row(&self.plan, *r).ty,
+                self.plan.str(state.row(&self.plan, *r).source),
             ),
             Target::Mutation(m, source, _) => (self.plan.mutations[*m].ty, source.as_str()),
         };
@@ -309,13 +367,36 @@ impl Shell {
                         Err(f) => state.failed_mutations[*m] = Some(f),
                     }
                 }
-                for r in self.plan.mutations[*m].refreshes.iter() {
-                    state.resources[self.plan.mutation_refreshe(r).resource.0 as usize].force =
-                        true;
-                }
+                self.end_refresh_write(state, *m, succeeded);
             }
         }
         Ok(succeeded)
+    }
+    pub(crate) fn end_refresh_write(&self, state: &mut State, m: usize, landed: bool) -> bool {
+        if state.refresh_writes[m] == 0 {
+            return false;
+        }
+        state.refresh_writes[m] -= 1;
+        for r in self.plan.mutations[m].refreshes.iter() {
+            let r = self.plan.mutation_refreshe(r).resource.0 as usize;
+            #[cfg(test)]
+            let landed = landed || self.seed == Some(acceptance::Seed::RefreshEarly);
+            if landed
+                || !exact_runner::runner::refresh_blocked(
+                    &self.plan,
+                    r,
+                    state
+                        .refresh_writes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, n)| **n > 0)
+                        .map(|(m, _)| m),
+                )
+            {
+                state.resources[r].force = true;
+            }
+        }
+        true
     }
     pub(crate) fn release(
         &mut self,

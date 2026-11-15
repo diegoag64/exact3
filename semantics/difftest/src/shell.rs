@@ -11,17 +11,10 @@ use exact_runner::DataSource;
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc};
 
 fn outside(plan: &Plan, case: &Case) -> Option<String> {
-    let why = if !plan.timers.is_empty() || !plan.sequences.is_empty() {
-        "timers and sequences have no shell delivery protocol"
-    } else if plan.slots.iter().any(|s| s.persist) {
-        "the shell has no persistent store"
-    } else if !plan.modules.is_empty() {
-        "the shell has no module binding protocol"
-    } else if plan.slots.iter().any(|s| s.owner.is_some())
-        || plan.resources.iter().any(|r| r.each.len != 0)
-    {
-        "instance-owned state and resource reads are not implemented"
-    } else if case.prerendered {
+    if let Some(class) = Shell::refused_class(plan) {
+        return Some(format!("the shell has no {class}"));
+    }
+    let why = if case.prerendered {
         "the shell has no prerendered tab boot"
     } else {
         return None;
@@ -56,6 +49,9 @@ fn state(shell: &mut Shell, plan: &Plan, out: &mut Vec<String>) {
         ));
     }
 }
+
+#[path = "shell_initializers.rs"]
+mod initializers;
 
 fn execute(plan: &Plan, case: &Case) -> Result<Vec<String>, String> {
     let answers = Rc::new(RefCell::new(Vec::<Reply>::new()));
@@ -109,6 +105,7 @@ fn execute(plan: &Plan, case: &Case) -> Result<Vec<String>, String> {
     for event in &case.events {
         out.push(format!("== {}", event.label()));
         let turn = shell.turns(0).len() as u64;
+        let mut input_checkpoint = None;
         let verdict = match event {
             Event::Tap(test) | Event::Type(test, _) => {
                 let _ = drain(&mut shell, &answers, true)?;
@@ -122,6 +119,7 @@ fn execute(plan: &Plan, case: &Case) -> Result<Vec<String>, String> {
                         },
                         _ => exact_engine_api::Event::Press { node },
                     };
+                    input_checkpoint = Some(shell.checkpoint_fingerprint()?);
                     shell.post(input);
                     shell.run()
                 } else {
@@ -178,6 +176,14 @@ fn execute(plan: &Plan, case: &Case) -> Result<Vec<String>, String> {
         }
         if let Some(kept) = refused {
             out.push(format!("# CommitRefused kept-state={kept}"));
+        }
+        if verdict == Verdict::CommitRefused {
+            if let Some(before) = input_checkpoint {
+                out.push(format!(
+                    "# CommitRefused kept-state={}",
+                    before == shell.checkpoint_fingerprint()?
+                ));
+            }
         }
         state(&mut shell, plan, &mut out);
     }
@@ -267,19 +273,23 @@ fn differing_fields(left: &[String], right: &[String]) -> Vec<String> {
     classes.into_iter().collect()
 }
 
-fn declared(case: &str, expected: &[String], actual: &[String]) -> Result<bool, String> {
+fn declared_law(case: &str) -> Result<Option<String>, String> {
     let table: toml::Value =
         toml::from_str(include_str!("../shell-differences.toml")).map_err(|e| e.to_string())?;
-    let listed = table["law"]
+    Ok(table["law"]
         .as_array()
         .ok_or("expected law rows")?
         .iter()
-        .any(|law| {
+        .find(|law| {
             law["cases"]
                 .as_array()
                 .is_some_and(|rows| rows.iter().any(|v| v.as_str() == Some(case)))
-        });
-    if !listed {
+        })
+        .and_then(|law| law["name"].as_str().map(str::to_owned)))
+}
+
+fn declared(case: &str, expected: &[String], actual: &[String]) -> Result<bool, String> {
+    if declared_law(case)?.as_deref() != Some("refused-commit-preserves-session") {
         return Ok(false);
     }
     let blocks = |lines: &[String]| {
@@ -492,10 +502,16 @@ fn measure(args: &[String]) -> Result<Census, String> {
                 }
             }
         }
-        match declared(&case.name, &runner, &actual) {
+        let law = declared_law(&case.name)?;
+        let declaration = if law.as_deref() == Some("owned-initializers-run-on-first-mount") {
+            initializers::check(&plan, case, &actual)
+        } else {
+            declared(&case.name, &runner, &actual)
+        };
+        match declaration {
             Ok(true) if !fields.contains(&"Lean/runner".into()) => {
                 declarations += 1;
-                println!("DECLARED {}: refused-commit-preserves-session", case.name);
+                println!("DECLARED {}: {}", case.name, law.as_deref().unwrap());
                 continue;
             }
             Err(e) => {

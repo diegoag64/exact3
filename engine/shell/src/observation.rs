@@ -2,13 +2,33 @@
 use crate::*;
 
 impl Shell {
+    pub(crate) fn observation_state(&self) -> State {
+        self.refused_projection
+            .as_deref()
+            .unwrap_or(&self.state)
+            .clone()
+    }
+    pub(crate) fn queue_basis(&self) -> exact_runner::runner::QueueBasis {
+        let state = self.state.clone();
+        #[cfg(test)]
+        if self.seed == Some(acceptance::Seed::UnreadBasis) {
+            for row in &self.plan.derives {
+                let _ = self.value(&state, None, row.body, &[], &[]);
+            }
+        }
+        exact_runner::runner::QueueBasis {
+            slots: state.slots.clone(),
+            derives: state.memo.root_values(self.plan.derives.len()),
+            resources: state.resources.iter().map(|r| r.value.clone()).collect(),
+        }
+    }
+
     /// The complete turn checkpoint and retained publication; diagnostic records are excluded.
     pub fn checkpoint_fingerprint(&self) -> Result<Vec<u8>, String> {
         let mut bytes = format!(
-            "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+            "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
             self.state,
             self.tree,
-            self.views,
             self.host,
             self.commands,
             self.work,
@@ -20,14 +40,19 @@ impl Shell {
             self.viewport
         )
         .into_bytes();
-        #[cfg(debug_assertions)]
-        bytes.extend(format!("{:?}", self.ids).bytes());
-        bytes.extend(self.kernel.export(None).map_err(|e| e.to_string())?);
+        bytes.extend(
+            format!(
+                "{:?}|{:?}|{:?}",
+                self.ids, self.scheduled, self.refused_projection
+            )
+            .bytes(),
+        );
+        bytes.extend(self.kernel.retained_fingerprint().bytes());
         Ok(bytes)
     }
 
     pub fn observed_values(&self) -> Vec<(String, String, Value)> {
-        let state = self.state.clone();
+        let state = self.observation_state();
         let router = self.router().ok().flatten();
         let mut out = vec![];
         for (i, row) in self.plan.slots.iter().enumerate() {

@@ -2,6 +2,58 @@
 use super::*;
 
 impl Kernel {
+    /// Every retained field is named here; adding one requires an observation decision.
+    /// Layout is a projection of the arena. Its binding and cache counters are
+    /// observed; the host measurer is external and contributes binding and revision.
+    pub fn retained_fingerprint(&self) -> String {
+        let Self {
+            arena,
+            layout,
+            measurer,
+            selectors,
+            epoch,
+            incarnation,
+            provisional_layouts,
+            receipts,
+            document_commit,
+            region,
+            region_leases,
+            on_demand,
+            detached,
+            awaiting,
+            symbol_revision,
+            wide,
+        } = self;
+        let mirror = layout.as_deref().map(|l| {
+            (
+                std::ptr::from_ref(l),
+                l.tree_ref()
+                    .map(|t| (t.node_count(), t.row_memo_counts(), t.faulted())),
+            )
+        });
+        let host = (
+            std::ptr::from_ref(measurer.as_ref()),
+            measurer.measure_revision(),
+        );
+        let history = receipts
+            .iter()
+            .map(RetainedReceipt::receipt)
+            .collect::<Vec<_>>();
+        // Region payloads belong to the host. The retained core publication and
+        // admission state contribute their identities and bounded retention facts.
+        let region = region.as_ref().map(|r| {
+            (
+                std::ptr::from_ref(r),
+                r.binding,
+                r.profile,
+                r.retention(),
+                r.pending.as_ref().map(|p| p.ticket()),
+                r.provisional_chrome,
+            )
+        });
+        format!("{arena:?}|{mirror:?}|{host:?}|{selectors:?}|{epoch}|{incarnation}|{provisional_layouts}|{history:?}|{document_commit:?}|{region:?}|{}|{on_demand}|{detached}|{awaiting:?}|{symbol_revision:?}|{wide:?}", region_leases.has_live())
+    }
+
     /// Restore the host's previous scale report after a refused update, including
     /// its absence. An absent report uses the layout default of one.
     pub fn restore_display_scale_report(&mut self, scale: Option<f32>) -> Result<(), KernelError> {
@@ -284,3 +336,7 @@ impl Kernel {
         Ok(!users.is_empty() || controls_dirty || relative_receipt.layout_invalidated)
     }
 }
+
+#[cfg(test)]
+#[path = "environment_tests.rs"]
+mod tests;

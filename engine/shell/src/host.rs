@@ -14,25 +14,14 @@ impl Shell {
         ))
     }
 
-    pub fn from_plan(
-        plan: &[u8],
-        session: u64,
-        platform: Box<dyn Platform>,
-        viewport: Viewport,
-        links: exact_runner::RunnerLinks,
-    ) -> Result<Self, String> {
-        let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
-        links.check(&plan)?;
-        let outside = if !plan.timers.is_empty() || !plan.sequences.is_empty() {
+    /// The construction refusals, shared with the semantic census.
+    pub fn refused_class(plan: &Plan) -> Option<&'static str> {
+        if !plan.timers.is_empty() || !plan.sequences.is_empty() {
             Some("timers and sequences")
         } else if plan.slots.iter().any(|s| s.persist) {
             Some("persistent store")
         } else if !plan.modules.is_empty() {
             Some("module binding")
-        } else if plan.slots.iter().any(|s| s.owner.is_some())
-            || plan.resources.iter().any(|r| r.each.len != 0)
-        {
-            Some("instance-owned state and resource reads")
         } else if plan
             .nodes
             .iter()
@@ -49,8 +38,19 @@ impl Shell {
             Some("keyframes")
         } else {
             None
-        };
-        if let Some(class) = outside {
+        }
+    }
+
+    pub fn from_plan(
+        plan: &[u8],
+        session: u64,
+        platform: Box<dyn Platform>,
+        viewport: Viewport,
+        links: exact_runner::RunnerLinks,
+    ) -> Result<Self, String> {
+        let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
+        links.check(&plan)?;
+        if let Some(class) = Self::refused_class(&plan) {
             return Err(format!(
                 "shell does not implement {class}; supply an engine that implements that class"
             ));
@@ -112,9 +112,9 @@ impl Shell {
             event => Ok(Some(event)),
         };
         match event {
-            Ok(Some(event)) => {
-                self.turn(cause, |me, state, router| me.event(state, router, &event))
-            }
+            Ok(Some(event)) => self.turn(cause, |me, state, tree, router| {
+                me.event(state, router, tree, &event)
+            }),
             result => {
                 let verdict = result.err().unwrap_or(Verdict::Accepted);
                 self.state.memo.begin();

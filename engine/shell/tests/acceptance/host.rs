@@ -135,7 +135,6 @@ fn seeded_refusal_keeps_sending_deltas() {
 fn seeded_kernel_measurer_replaces_platform() {
     let app = notes::Notes::new("measure-seed");
     let mut bad = shell(&app.0);
-    bad.platform = None;
     bad.kernel = Kernel::with_monospace();
     let report = exact_engine_slice::run_both(&mut shell(&app.0), &mut bad, &app.0).unwrap();
     assert!(!report.differences.is_empty());

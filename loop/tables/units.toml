@@ -121,7 +121,7 @@ check = "cargo test -p exact-engine-shell"
 gate = true
 package = "exact-engine-shell"
 paths = ["engine/shell", "engine/host", "engine/slice", "engine/interim", "engine/api", "apps/notes", "apps/web-fixture", "apps/hello", "explore-runner", "runner", "semantics/corpus/shell"]
-reason = "The bounded door and schedule comparisons include the copied runner and generated async programs."
+reason = "The bounded door comparison includes the copied runner, 2,338 asynchronous schedules and 36 generated instance schedules with four retained ownership mutations."
 
 [[unit]]
 check = "cargo test -p exact-engine-worker"

@@ -1,0 +1,18 @@
+source read(id: number) as shape number
+  url "https://example.test/read/{id}"
+component App
+  mutation q0 as shape number queue
+  mutation q1 as shape number queue
+  mutation done as shape number then finish
+  mutation marker as shape number
+  action start
+    send q0 = read(0)
+    send q1 = read(1)
+    send done = read(2)
+  action wait
+    send q0 = read(10)
+    send q1 = read(11)
+  action finish
+    send marker = read(12)
+  view
+    text `${pending(q0)}:${pending(q1)}:${pending(done)}`

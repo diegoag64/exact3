@@ -31,6 +31,22 @@ pub(super) enum Seed {
     EarlyThen,
     ReplyOutcome,
     ThenDrain,
+    KernelScale,
+    KernelSlot,
+    KernelEmptyCommit,
+    Arrival,
+    QueueStop,
+    NestedTrace,
+    DropRootRecord,
+    DropInstanceRecord,
+    WrongRecordSite,
+    HeadTime,
+    DrainThen,
+    MemberEarly,
+    LateQueueArgument,
+    RefreshEarly,
+    UnreadBasis,
+    WrongDuplicate,
 }
 
 pub(super) fn prepare_seed(
@@ -38,6 +54,8 @@ pub(super) fn prepare_seed(
     state: &mut State,
     router: Option<&dyn Routing>,
 ) -> Result<(), String> {
+    record::begin(shell);
+    state.memo.lose_pending_trace = shell.seed == Some(Seed::NestedTrace);
     if shell.seed == Some(Seed::Current) {
         for r in &mut state.resources {
             r.placeholder = !(r.gate && r.ticket.is_none());
@@ -57,13 +75,50 @@ pub(super) fn prepare_seed(
     }
     Ok(())
 }
-pub(super) fn finish_seed(
+pub(super) fn finish(
     shell: &mut Shell,
-    state: &State,
-    verdict: Verdict,
+    observation: (&State, Verdict, &[Write], &Cause),
     reads: &mut Vec<Read>,
 ) {
+    let (state, verdict, writes, cause) = observation;
+    let _ = (writes, cause);
+    shell
+        .observed_reads
+        .borrow_mut()
+        .extend(state.memo.evaluated().into_iter().map(|i| {
+            shell
+                .plan
+                .str(shell.plan.derives[i as usize].name)
+                .to_owned()
+        }));
+    shell.observed_reads.borrow_mut().reads = state.memo.observed.borrow().clone();
     match shell.seed {
+        Some(Seed::KernelEmptyCommit) if verdict == Verdict::CommitRefused => {
+            shell
+                .kernel
+                .begin_document_commit(0, 900, &[], None)
+                .unwrap();
+        }
+        Some(Seed::KernelScale) if verdict == Verdict::CommitRefused => {
+            shell.kernel.set_display_scale(2.0).unwrap();
+        }
+        Some(Seed::KernelSlot) if verdict == Verdict::CommitRefused => {
+            shell
+                .kernel
+                .begin_document_commit(
+                    0,
+                    900,
+                    &[
+                        exact_kernel::Op::CreateView {
+                            id: 900,
+                            node_type: exact_kernel::NodeType::Text,
+                        },
+                        exact_kernel::Op::DestroyView { id: 900 },
+                    ],
+                    None,
+                )
+                .unwrap();
+        }
         Some(Seed::Provenance) => shell.at = None,
         Some(Seed::StatusRead) => {
             reads.retain(|r| r.kind != ReadKind::Mutation && r.kind != ReadKind::Resource)
@@ -364,7 +419,7 @@ fn seeded_stale_memo_is_refused() {
     p.open("/").unwrap();
     p.candidate.state.memo.stale = true;
     // Change parity, so a stale shared result changes both mounted texts.
-    let change = |s: &Shell, state: &mut State, _: Option<&dyn Routing>| {
+    let change = |s: &Shell, state: &mut State, _: Option<&Tree>, _: Option<&dyn Routing>| {
         let i = s
             .plan
             .slots
@@ -503,3 +558,15 @@ pub(crate) mod loads;
 mod differential;
 
 mod host;
+
+mod instances;
+
+mod pending;
+
+mod pass6a;
+
+pub(crate) mod record;
+
+mod pass6b;
+
+mod pass6c;

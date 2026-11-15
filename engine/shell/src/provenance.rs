@@ -51,16 +51,12 @@ impl Shell {
                 at.files.iter().map(|f| f.display().to_string()).collect(),
             )),
             Question::Site { node } => {
-                let site = self
-                    .views
-                    .raw(node)
-                    .and_then(|raw| self.ids.site(raw))
-                    .ok_or(Verdict::AppRefused)?;
+                let site = self.ids.site(node).ok_or(Verdict::AppRefused)?;
                 let source = at.locate(site.0 as u64, false).ok_or(Verdict::AppRefused)?;
                 let tokens = exact_kernel::StyleId::ALL
                     .iter()
                     .filter_map(|id| {
-                        let row = self.ids.theme.row(self.views.raw(node)?, *id)?;
+                        let row = self.ids.theme.row(node, *id)?;
                         Some((id.name().into(), row.text.text().into()))
                     })
                     .collect();
@@ -77,8 +73,10 @@ impl Shell {
                         self.strings = vm::intern(&self.plan);
                         let memo = self.state.memo.clone();
                         self.state.memo.clear();
-                        if self.turn(Cause::Edit(name.clone()), |_, _, _| Ok(()))
-                            != Verdict::Accepted
+                        if self.turn(Cause::Edit(name.clone()), |_, state, _, _| {
+                            state.retheme = true;
+                            Ok(())
+                        }) != Verdict::Accepted
                         {
                             self.plan = old;
                             self.state.memo = memo;

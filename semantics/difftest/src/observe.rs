@@ -7,7 +7,7 @@ use crate::oracle::Oracle;
 use crate::script::Event;
 use exact_kernel::{Kernel, PropId, ViewId};
 use exact_plan::{Plan, Value};
-use exact_runner::{ControlValue, Event as HostEvent, Runner};
+use exact_runner::{ControlValue, DataSource, Event as HostEvent, Runner};
 
 /// A number as the observation prints it: its IEEE bits, NaN canonical.
 pub fn number(n: f64) -> String {
@@ -60,8 +60,8 @@ pub fn value(v: &Value) -> String {
 }
 
 /// Every live element in structural preorder.
-fn preorder(r: &Runner<Oracle>) -> Vec<ViewId> {
-    fn walk(r: &Runner<Oracle>, id: ViewId, out: &mut Vec<ViewId>) {
+fn preorder<D: DataSource>(r: &Runner<D>) -> Vec<ViewId> {
+    fn walk<D: DataSource>(r: &Runner<D>, id: ViewId, out: &mut Vec<ViewId>) {
         out.push(id);
         if let Some(n) = r.kernel().node(id) {
             for c in n.children() {
@@ -79,8 +79,8 @@ fn preorder(r: &Runner<Oracle>) -> Vec<ViewId> {
 /// The elements an observation shows, in preorder: every live element but
 /// a virtualized list's descendants, which are the rows its window lays out
 /// (`Contract.Observe.viewLines` leaves them out too).
-fn observed(r: &Runner<Oracle>) -> Vec<ViewId> {
-    fn walk(r: &Runner<Oracle>, windowed: &[ViewId], id: ViewId, out: &mut Vec<ViewId>) {
+fn observed<D: DataSource>(r: &Runner<D>) -> Vec<ViewId> {
+    fn walk<D: DataSource>(r: &Runner<D>, windowed: &[ViewId], id: ViewId, out: &mut Vec<ViewId>) {
         out.push(id);
         if windowed.contains(&id) {
             return;
@@ -99,7 +99,7 @@ fn observed(r: &Runner<Oracle>) -> Vec<ViewId> {
     out
 }
 
-fn find(r: &Runner<Oracle>, test_id: &str) -> Option<ViewId> {
+fn find<D: DataSource>(r: &Runner<D>, test_id: &str) -> Option<ViewId> {
     preorder(r).into_iter().find(|&id| {
         r.kernel()
             .node(id)
@@ -139,7 +139,7 @@ pub(crate) fn boot(
 }
 
 /// The state, commands and view lines of one configuration.
-fn state(r: &mut Runner<Oracle>, plan: &Plan, out: &mut Vec<String>) {
+pub(crate) fn state<D: DataSource>(r: &mut Runner<D>, plan: &Plan, out: &mut Vec<String>) {
     for (i, row) in plan.slots.iter().enumerate() {
         let id = exact_plan::SlotsId(i as u32);
         if row.owner.is_some() || plan.locale == Some(id) || plan.format == Some(id) {
@@ -427,8 +427,8 @@ pub fn site(plan: Plan, oracle: Oracle, events: &[Event], test_id: &str) -> Opti
 /// nothing and fires nothing due; one it handles fires what is due first
 /// (`Runner::dispatch_at`), and the event's refusal, else the due work's, is
 /// the outcome (`Contract.Observe.dispatchAt`).
-fn deliver(
-    r: &mut Runner<Oracle>,
+fn deliver<D: DataSource>(
+    r: &mut Runner<D>,
     view: ViewId,
     event: HostEvent,
 ) -> (Result<(), exact_runner::RunnerError>, usize) {
@@ -502,8 +502,8 @@ pub const OMITTED_KINDS: &[&str] = &[
 pub const OMITTED_COMMIT: &str = "# a commit the semantics has no branch for";
 
 /// Deliver a primitive event, retaining successful receipts even when a later commit refuses.
-pub(crate) fn apply(
-    r: &mut Runner<Oracle>,
+pub(crate) fn apply<D: DataSource>(
+    r: &mut Runner<D>,
     e: &Event,
 ) -> (Result<(), exact_runner::RunnerError>, usize) {
     match e {

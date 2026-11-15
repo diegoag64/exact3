@@ -380,13 +380,16 @@ impl<D: DataSource> Runner<D> {
                     // A member settles once its family has read its list, and
                     // only while its element is listed.
                     if let Some((family, gone)) = self.member(i).map(|m| (m.family, m.gone)) {
-                        let listed = match lists.get(&family) {
-                            _ if gone => false,
+                        let listed = match super::each::listed_member(
+                            gone,
+                            lists.get(&family).map(Vec::as_slice),
+                            i,
+                        ) {
+                            Some(listed) => listed,
                             None => {
                                 all = false;
                                 continue;
                             }
-                            Some(order) => order.contains(&i),
                         };
                         if !listed {
                             // Leaving: let go when this settlement stands.

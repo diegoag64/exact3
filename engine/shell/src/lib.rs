@@ -14,9 +14,9 @@ pub struct InputRecord {
 }
 mod commit;
 mod host;
-mod views;
 pub use exact_runner::RunnerLinks as Links;
 pub use host::DEFAULT_VIEWPORT;
+mod members;
 mod observation;
 #[cfg(debug_assertions)]
 mod provenance;
@@ -44,14 +44,16 @@ pub struct Capability(CapabilityInfo);
 pub struct Shell {
     session: u64,
     clock: f64,
+    scheduled: Option<f64>,
     sources: Box<Sources>,
     #[cfg(debug_assertions)]
     at: Option<provenance::At>,
-    #[cfg(debug_assertions)]
     ids: exact_runner::instance::Ids,
     plan: Plan,
     strings: Strings,
     state: State,
+    refused_projection: Option<Box<State>>,
+    last_refusal: Option<String>,
     tree: Option<Tree>,
     kernel: Kernel,
     queue: VecDeque<Event>,
@@ -62,14 +64,14 @@ pub struct Shell {
     cancelled: Vec<Ticket>,
     url: String,
     host: exact_engine_host::Host,
-    platform: Option<std::rc::Rc<dyn Platform>>,
     viewport: Viewport,
     router_link: exact_runner::RouterLink,
     canonical: Option<exact_engine_host::Url>,
     visits: Vec<(u64, String)>,
-    views: views::Views,
     #[cfg(test)]
     seed: Option<acceptance::Seed>,
+    #[cfg(test)]
+    observed_reads: std::cell::RefCell<acceptance::record::Observations>,
 }
 
 impl Shell {
@@ -149,14 +151,16 @@ impl Shell {
         Ok(Self {
             session,
             clock: 0.0,
+            scheduled: None,
             sources,
             #[cfg(debug_assertions)]
             at: None,
-            #[cfg(debug_assertions)]
             ids: Default::default(),
             plan,
             strings,
             state,
+            refused_projection: None,
+            last_refusal: None,
             tree: None,
             kernel: platform.as_ref().map_or_else(Kernel::with_monospace, |p| {
                 Kernel::new(Box::new(exact_engine_host::Measure(p.clone())))
@@ -169,47 +173,60 @@ impl Shell {
             cancelled: vec![],
             url: String::new(),
             host: exact_engine_host::Host::new(session)?,
-            platform,
             viewport,
             router_link,
             canonical,
             visits: vec![],
-            views: Default::default(),
             #[cfg(test)]
             seed: None,
+            #[cfg(test)]
+            observed_reads: Default::default(),
         })
     }
-    /// Drain queue heads as independent turns, after replies and continuations.
+    /// Drain continuations and waiting heads in scheduling order, one turn at a time.
     pub fn land(&mut self) -> Verdict {
-        let mut result = Verdict::Accepted;
-        while let Some((m, _)) =
-            exact_runner::runner::next_continuation(self.state.armed.keys().map(|m| (*m, 0.)), 0.)
-        {
-            let action = self.state.armed.remove(&m).unwrap();
-            let verdict = self.turn(
-                Cause::Edit(format!(
-                    "then {}",
-                    self.plan.str(self.plan.action(action).name)
-                )),
-                |me, state, router| me.action(state, router, action, &[], &[]),
+        self.last_refusal = None;
+        loop {
+            let continuation = exact_runner::runner::next_continuation(
+                self.state.armed.iter().map(|(m, (_, at))| (*m, *at)),
+                self.clock,
             );
-            if verdict != Verdict::Accepted {
-                #[cfg(test)]
-                if self.seed == Some(acceptance::Seed::ThenDrain) {
-                    self.land();
-                }
-                return verdict;
+            #[allow(unused_mut)]
+            let mut head = exact_runner::runner::next_continuation(
+                self.state.next_due.iter().copied().enumerate(),
+                self.clock,
+            );
+            #[cfg(test)]
+            if self.seed == Some(acceptance::Seed::DrainThen) && continuation.is_some() {
+                head = None;
             }
-        }
-        for m in 0..self.plan.mutations.len() {
-            if self.state.in_flight(m) == 0 && !self.state.waiting[m].is_empty() {
+            if let Some((m, at)) = head.filter(|(_, at)| {
+                exact_runner::runner::head_precedes(*at, continuation.map(|(_, at)| at))
+            }) {
+                self.state.next_due[m] = f64::INFINITY;
+                self.scheduled = Some(at);
+                let mut ask_failed = false;
                 let verdict = self.turn(
                     Cause::Edit(format!(
                         "queue {}",
                         self.plan.str(self.plan.mutations[m].name)
                     )),
-                    |me, state, _| {
-                        let (source, args) = state.waiting[m].pop_front().unwrap();
+                    |me, state, _, _| {
+                        #[allow(unused_mut)]
+                        let (source, mut args) = state.waiting[m].pop_front().unwrap();
+                        #[cfg(test)]
+                        if me.seed == Some(acceptance::Seed::LateQueueArgument)
+                            && args == [Value::Number(20.)]
+                        {
+                            if let Some(i) = me
+                                .plan
+                                .slots
+                                .iter()
+                                .position(|s| me.plan.str(s.name) == "n")
+                            {
+                                args[0] = state.slots[i].clone();
+                            }
+                        }
                         state.pending_mutations[m] = true;
                         state.failed_mutations[m] = None;
                         me.request(
@@ -219,14 +236,119 @@ impl Shell {
                             &args,
                             false,
                         )
+                        .inspect_err(|_| ask_failed = true)
                     },
                 );
+                self.state.next_due[m] = f64::INFINITY;
+                let mut result = verdict;
                 if verdict != Verdict::Accepted {
-                    result = verdict;
+                    if exact_runner::runner::queue_stalls(ask_failed) {
+                        self.state.stalled.insert(m, self.queue_basis());
+                        #[cfg(test)]
+                        if self.seed == Some(acceptance::Seed::QueueStop) {
+                            self.scheduled = None;
+                            continue;
+                        }
+                    } else {
+                        let published = self
+                            .refused_projection
+                            .as_deref()
+                            .unwrap_or(&self.state)
+                            .clone();
+                        let was = self.state.pending_mutations[m];
+                        self.state.waiting[m].pop_front().unwrap();
+                        let mut state = std::mem::take(&mut self.state);
+                        let shown = self.end_refresh_write(&mut state, m, false);
+                        state.pending_mutations[m] =
+                            !state.waiting[m].is_empty() || state.in_flight(m) > 0;
+                        self.state = state;
+                        if (was && !self.state.pending_mutations[m]) || shown {
+                            result = self
+                                .turn(Cause::Edit("refused queue ask".into()), |_, _, _, _| Ok(()));
+                            if result != Verdict::Accepted {
+                                self.refused_projection = Some(Box::new(published));
+                                if shown {
+                                    let failure = exact_runner::runner::reconciliation_failure(
+                                        self.last_refusal.as_deref().unwrap(),
+                                    );
+                                    for r in self.plan.mutations[m].refreshes.iter() {
+                                        let r = self.plan.mutation_refreshe(r).resource.0 as usize;
+                                        if !self.state.resources[r].force {
+                                            continue;
+                                        }
+                                        let resource = &mut self.state.resources[r];
+                                        resource.force = false;
+                                        resource.failed = Some(failure.clone());
+                                        if let Some(ticket) = resource.ticket.take() {
+                                            self.state.issued.get_mut(&ticket).unwrap().1 =
+                                                Verdict::Cancelled;
+                                            self.cancelled.push(ticket);
+                                        }
+                                    }
+                                    result = self.turn(
+                                        Cause::Edit("refused reconciliation".into()),
+                                        |_, _, _, _| Ok(()),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    self.arm_queues(false);
                 }
+                self.scheduled = None;
+                if result != Verdict::Accepted {
+                    return result;
+                }
+            } else if let Some((m, at)) = continuation {
+                let (action, _) = self.state.armed.remove(&m).unwrap();
+                self.scheduled = Some(at);
+                let verdict = self.turn(
+                    Cause::Edit(format!(
+                        "then {}",
+                        self.plan.str(self.plan.action(action).name)
+                    )),
+                    |me, state, _, router| me.action(state, router, action, &[], &[]),
+                );
+                self.scheduled = None;
+                if verdict != Verdict::Accepted {
+                    #[cfg(test)]
+                    if self.seed == Some(acceptance::Seed::ThenDrain) {
+                        self.land();
+                    }
+                    return verdict;
+                }
+            } else {
+                return Verdict::Accepted;
             }
         }
-        result
+    }
+    fn arm_queues(&mut self, stood: bool) {
+        if stood && !self.state.stalled.is_empty() {
+            let basis = self.queue_basis();
+            self.state.stalled.retain(|_, old| {
+                !old.changed_from(&basis.slots, &basis.derives, (&basis.resources).into())
+            });
+        }
+        for m in 0..self.state.waiting.len() {
+            if !self.state.waiting[m].is_empty()
+                && exact_runner::runner::mutation_idle(
+                    self.state.in_flight(m) > 0,
+                    self.state.armed.contains_key(&m),
+                    self.state.next_due[m].is_finite(),
+                    self.state.stalled.contains_key(&m),
+                )
+            {
+                #[cfg(test)]
+                let at = if self.seed == Some(acceptance::Seed::HeadTime) {
+                    self.clock
+                } else {
+                    self.scheduled.unwrap_or(self.clock)
+                };
+                #[cfg(not(test))]
+                let at = self.scheduled.unwrap_or(self.clock);
+                self.state.next_due[m] = at;
+            }
+        }
     }
     /// An idle clock advance changes no published value or view.
     pub fn advance_clock(&mut self, delta_ms: f64) -> Result<(), String> {
@@ -283,6 +405,10 @@ impl Shell {
         frames: &[Frame],
         params: &[Value],
     ) -> Result<Value, String> {
+        #[cfg(test)]
+        for row in self.plan.derives.iter().filter(|r| r.body == code) {
+            acceptance::record::evaluation(self, row.name);
+        }
         self.evaluate(state, router, code, (frames, params), &[])
             .map(|o| o.value)
     }
@@ -290,6 +416,7 @@ impl Shell {
         &self,
         state: &mut State,
         router: Option<&dyn Routing>,
+        tree: Option<&Tree>,
         event: &Event,
     ) -> Result<(), String> {
         state.input = Some(InputRecord {
@@ -313,18 +440,9 @@ impl Shell {
                 return Err("presented input is not supported by this executor".into())
             }
         };
-        let tree = self.tree.as_ref().ok_or("open the app before input")?;
+        let tree = tree.ok_or("open the app before input")?;
         let (site, frames) = tree
-            .find(
-                self.views.raw(node).ok_or("input targets a mounted node")?,
-                |n| {
-                    self.kernel
-                        .node(self.views.view(n))
-                        .and_then(|n| n.parent)
-                        .and_then(|p| self.views.raw(p))
-                },
-                &mut 0,
-            )
+            .find(node, |n| self.kernel.node(n).and_then(|n| n.parent), &mut 0)
             .ok_or("input targets a mounted node")?;
         if matches!(event, Event::Text { .. })
             && !self
@@ -402,8 +520,29 @@ impl Shell {
             .map(|w| self.plan.write(w).slot.0)
             .collect();
         let out = self.evaluate(state, router, action.body, (frames, params), &allowed)?;
-        if !out.row_writes.is_empty() {
-            return Err("use root state and declared sources with this engine".into());
+        for (slot, value) in out
+            .writes
+            .iter()
+            .map(|(s, v)| (s, v))
+            .chain(out.row_writes.iter().map(|(s, v, _)| (s, v)))
+        {
+            if !value.conforms(&self.plan, self.plan.slots[*slot as usize].ty) {
+                return Err("an instance state value does not conform to its declared type".into());
+            }
+        }
+        for (slot, value, row) in out.row_writes {
+            if !state
+                .row_writes
+                .iter()
+                .any(|(s, _, r)| *s == slot && std::rc::Rc::ptr_eq(r, &row))
+            {
+                state.row_writes.push((
+                    slot,
+                    row.borrow().get(&slot).cloned().unwrap_or(Value::Unit),
+                    row.clone(),
+                ));
+            }
+            row.borrow_mut().insert(slot, value);
         }
         for (name, args) in out.commands {
             match name.as_str() {
@@ -465,9 +604,15 @@ impl Shell {
     fn turn(
         &mut self,
         cause: Cause,
-        prepare: impl FnOnce(&Self, &mut State, Option<&dyn Routing>) -> Result<(), String>,
+        prepare: impl FnOnce(
+            &Self,
+            &mut State,
+            Option<&Tree>,
+            Option<&dyn Routing>,
+        ) -> Result<(), String>,
     ) -> Verdict {
         let mut candidate = self.state.clone();
+        candidate.memo.clear_instances();
         candidate.memo.begin();
         candidate.memo.before_clock = Some(candidate.now_ms);
         candidate.now_ms = self.clock;
@@ -475,8 +620,10 @@ impl Shell {
         if self.seed == Some(acceptance::Seed::Clock) {
             candidate.now_ms = 0.0;
         }
+        candidate.retheme = false;
         candidate.input = None;
         candidate.staged.clear();
+        candidate.row_writes.clear();
         candidate.commands.clear();
         #[cfg(debug_assertions)]
         candidate.assignments.clear();
@@ -484,33 +631,45 @@ impl Shell {
         let mut cancelled = vec![];
         let result: Result<(), String> = (|| {
             let router = self.router()?;
-            prepare(self, &mut candidate, router.as_deref())?;
+            let tree = self
+                .tree
+                .as_ref()
+                .map(Tree::candidate)
+                .transpose()
+                .map_err(|e| format!("candidate tree: {e:?}"))?;
+            prepare(self, &mut candidate, tree.as_ref(), router.as_deref())?;
             candidate.memo.before_clock = None;
             self.settle(&mut candidate, router.as_deref())?;
+            if !candidate.initialized {
+                for (i, slot) in self.plan.slots.iter().enumerate().filter(|(_, s)| s.late) {
+                    candidate.slots[i] =
+                        self.value(&candidate, router.as_deref(), slot.init, &[], &[])?;
+                }
+                candidate.initialized = true;
+            }
             #[cfg(test)]
             acceptance::prepare_seed(self, &mut candidate, router.as_deref())?;
             if candidate
                 .slots
                 .iter()
                 .zip(&self.plan.slots)
-                .any(|(v, s)| !v.conforms(&self.plan, s.ty))
+                .any(|(v, s)| s.owner.is_none() && !v.conforms(&self.plan, s.ty))
             {
                 return Err("a state value does not conform to its declared type".into());
             }
-            let mut views = self.views.clone();
-            let (tree, kernel, _ids, ops) = state::prepare_tree(
+            let (tree, mut ids, ops) = state::prepare_tree(
                 &candidate,
                 &self.plan,
                 &self.strings,
                 router.as_deref(),
-                &mut views,
-                self.platform.clone(),
-                self.viewport,
+                tree,
+                self.ids.candidate(),
             )?;
+            let mut visits = vec![];
             let url = if let Some(r) = router.as_deref() {
                 let value = &candidate.slots[r.slot().0 as usize];
                 let change = r.change(value).map_err(|e| format!("{e:?}"))?;
-                self.visits = change.map_or_else(Vec::new, |c| c.visits);
+                visits = change.map_or_else(Vec::new, |c| c.visits);
                 r.read(value)
                     .and_then(|v| exact_route::top(&v).map(|e| e.location()))
                     .ok_or("the router value is invalid")?
@@ -521,15 +680,13 @@ impl Shell {
                 .canonical
                 .map_or_else(|| Ok(url.clone()), |entry| entry(&self.plan, Some(&url)))
                 .map_err(|e| e.to_string())?;
-            self.commit_kernel(&kernel, ops)?;
+            self.commit_kernel(&ops)?;
             self.release(&candidate, &mut released, &mut cancelled);
-            #[cfg(debug_assertions)]
-            {
-                self.ids = _ids;
-            }
+            ids.retain(|v| self.kernel.node(v).is_some());
+            self.ids = ids;
+            self.visits = visits;
             self.tree = Some(tree);
             self.url = url;
-            self.views = views;
             self.host.retain(&self.kernel);
             Ok(())
         })();
@@ -539,26 +696,33 @@ impl Shell {
             Verdict::CommitRefused
         };
         let writes = if verdict == Verdict::Accepted {
-            candidate
+            let rows = self.tree.as_ref().unwrap().state_rows();
+            let mut changed: Vec<_> = candidate
                 .slots
                 .iter()
                 .zip(&self.state.slots)
-                .zip(&self.plan.slots)
                 .enumerate()
-                .filter(|(_, ((a, b), _))| a != b)
-                .map(|(_slot, ((v, _), s))| {
+                .filter(|(_, (a, b))| a != b)
+                .map(|(slot, (v, _))| (slot as u32, v.clone()))
+                .collect();
+            changed.extend(candidate.row_writes.iter().filter_map(|(slot, old, row)| {
+                let value = row.borrow().get(slot)?.clone();
+                (value != *old && rows.iter().any(|(_, r)| std::rc::Rc::ptr_eq(r, row)))
+                    .then_some((*slot, value))
+            }));
+            changed
+                .into_iter()
+                .map(|(slot, value)| {
                     #[cfg(debug_assertions)]
-                    let source = self.at.as_mut().and_then(|at| {
-                        candidate
-                            .assignments
-                            .get(&(_slot as u32))
-                            .and_then(|pc| at.locate(*pc, true))
-                    });
+                    let source = candidate
+                        .assignments
+                        .get(&slot)
+                        .and_then(|pc| self.at.as_mut().and_then(|at| at.locate(*pc, true)));
                     #[cfg(not(debug_assertions))]
                     let source = None;
                     Write {
-                        slot: self.plan.str(s.name).into(),
-                        value: json(v),
+                        slot: self.plan.str(self.plan.slots[slot as usize].name).into(),
+                        value: json(&value),
                         source,
                     }
                 })
@@ -566,10 +730,15 @@ impl Shell {
         } else {
             vec![]
         };
+        candidate.row_writes.clear();
         #[allow(unused_mut)]
         let mut candidate_reads = candidate.memo.named_reads();
         #[cfg(test)]
-        acceptance::finish_seed(self, &candidate, verdict, &mut candidate_reads);
+        acceptance::finish(
+            self,
+            (&candidate, verdict, &writes, &cause),
+            &mut candidate_reads,
+        );
         let mut input = candidate.input.clone();
         if verdict == Verdict::Accepted {
             if let Some(r) = &mut input {
@@ -581,7 +750,9 @@ impl Shell {
             }
             self.commands.extend(candidate.commands.clone());
             self.state = candidate;
+            self.refused_projection = None;
         }
+        self.arm_queues(verdict == Verdict::Accepted);
         self.inputs.push(input);
         self.turns.push(Turn {
             index: self.turns.len() as u64,
@@ -593,6 +764,9 @@ impl Shell {
             cancelled,
             url: self.url.clone(),
         });
+        self.last_refusal = result.as_ref().err().cloned();
+        #[cfg(test)]
+        acceptance::record::finish(self);
         if let Err(error) = result {
             eprintln!("commit refused: {error}; repair the input and retry");
         }
@@ -679,7 +853,7 @@ impl Engine for Shell {
         }
         let target = self.state.issued[&c.0.ticket].0.clone();
         let mut succeeded = false;
-        let verdict = self.turn(Cause::Deliver(c.0.ticket), |me, state, _| {
+        let verdict = self.turn(Cause::Deliver(c.0.ticket), |me, state, _, _| {
             state.issued.get_mut(&c.0.ticket).unwrap().1 = Verdict::Consumed;
             succeeded = me.answer(state, &target, reply)?;
             #[cfg(test)]
@@ -696,7 +870,10 @@ impl Engine for Shell {
                 succeeded,
                 self.plan.mutations[m].then,
             ) {
-                self.state.armed.insert(m, action);
+                self.state
+                    .armed
+                    .insert(m, (action, self.scheduled.unwrap_or(self.clock)));
+                self.state.next_due[m] = f64::INFINITY;
             }
         }
         #[cfg(test)]
@@ -743,7 +920,7 @@ impl Engine for Shell {
         };
         let url = canonical.as_str();
         let boot = self.tree.is_none();
-        let verdict = self.turn(Cause::Open(url.into()), |me, state, router| {
+        let verdict = self.turn(Cause::Open(url.into()), |me, state, _, router| {
             if let Some(r) = router {
                 let i = r.slot().0 as usize;
                 state.slots[i] = if boot {

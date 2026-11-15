@@ -383,3 +383,55 @@ fn a_refused_boot_reply_cannot_agree_with_its_placeholder() {
     assert!(!differing_fields(&placeholder, &actual).is_empty());
     assert!(actual.iter().any(|l| l == "outcome refused"));
 }
+
+#[test]
+fn nonfinite_owned_initializer_uses_the_preserved_session_law() {
+    let scripts =
+        crate::corpus(&[crate::leanrun::project().join("corpus/edge/row-init-nonfinite.contract")])
+            .unwrap()
+            .0;
+    for script in scripts {
+        let case = script.case;
+        let plan = crate::compile(&case).unwrap();
+        let (expected, _) =
+            observe::run(plan.clone(), Oracle::for_case(&plan, &case), &case.events);
+        let actual = execute(&plan, &case).unwrap();
+        assert_eq!(declared(&case.name, &expected, &actual), Ok(true));
+        let mut seed = actual.clone();
+        for line in &mut seed {
+            if line == "# CommitRefused kept-state=true" {
+                *line = "# CommitRefused kept-state=false".into();
+            }
+        }
+        assert!(declared(&case.name, &expected, &seed).is_err());
+    }
+}
+
+#[test]
+fn first_mount_initializers_match_separate_runner_deliveries() {
+    let scripts =
+        crate::corpus(&[crate::leanrun::project().join("corpus/rows/row-state.contract")])
+            .unwrap()
+            .0;
+    for script in scripts {
+        let case = script.case;
+        let plan = crate::compile(&case).unwrap();
+        let actual = execute(&plan, &case).unwrap();
+        assert_eq!(initializers::check(&plan, &case, &actual), Ok(true));
+        assert_eq!(
+            declared_law(&case.name).unwrap().is_some(),
+            case.name.ends_with("rows keep their own state")
+        );
+        for i in 0..actual.len() {
+            if actual[i].starts_with('#') {
+                continue;
+            }
+            let mut seed = actual.clone();
+            seed[i].push_str(" wrong");
+            assert!(
+                initializers::check(&plan, &case, &seed).is_err(),
+                "observation {i}"
+            );
+        }
+    }
+}

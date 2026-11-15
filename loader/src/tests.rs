@@ -149,12 +149,13 @@ fn warmed() -> (Loader<CapabilityInfo>, Stub, Wire) {
 }
 #[test]
 fn notes_slice() {
-    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes");
+    let app = notes_app();
     let make = || exact_engine_interim::Interim::new(&app.join("app.contract"), 1).unwrap();
     let baseline = exact_engine_slice::run(&mut make(), &app).unwrap();
     let mut loaded = Loaded::new(make(), Faults::default(), 1024 * 1024);
     let got = exact_engine_slice::run(&mut loaded, &app).unwrap();
     compare_slice(got, baseline, false).unwrap();
+    std::fs::remove_dir_all(app).unwrap();
 }
 fn compare_slice(
     got: exact_engine_slice::Report,
@@ -856,4 +857,83 @@ fn fault_kinds_reach_the_app_as_the_copied_runner_classifies_them() {
 #[test]
 fn seeded_fault_kinds_are_flattened() {
     assert!(std::panic::catch_unwind(|| typed_failures(true)).is_err());
+}
+
+// The slice edits Forma on disk, so even an interrupted run owns only this copy.
+fn notes_app() -> std::path::PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes");
+    let app = std::env::temp_dir().join(format!(
+        "exact-loader-notes-{}-{}",
+        std::process::id(),
+        std::thread::current().name().unwrap_or("slice")
+    ));
+    std::fs::create_dir_all(app.join("data")).unwrap();
+    for name in ["app.contract", "app.forma", "slice.toml"] {
+        std::fs::copy(source.join(name), app.join(name)).unwrap();
+    }
+    for entry in std::fs::read_dir(source.join("data")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), app.join("data").join(entry.file_name())).unwrap();
+    }
+    app
+}
+
+#[test]
+fn seeded_interrupted_notes_edit_preserves_the_repository() {
+    const SEED: &str = "EXACT_LOADER_INTERRUPTED_EDIT";
+    if let Some(marker) = std::env::var_os(SEED) {
+        let app = notes_app();
+        let mut engine = exact_engine_interim::Interim::new(&app.join("app.contract"), 1).unwrap();
+        engine.open("/").unwrap();
+        engine
+            .sync(Question::SetToken {
+                name: "note.ink".into(),
+                value: "#b91c1c".into(),
+            })
+            .unwrap();
+        assert!(std::fs::read_to_string(app.join("app.forma"))
+            .unwrap()
+            .contains("#b91c1c"));
+        std::fs::write(marker, app.to_str().unwrap()).unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes/app.forma");
+    let before = std::fs::read(&source).unwrap();
+    let sidecar = source.with_extension("forma.edit");
+    assert!(!sidecar.exists());
+    let marker = std::env::temp_dir().join(format!("exact-loader-edit-{}", std::process::id()));
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::seeded_interrupted_notes_edit_preserves_the_repository",
+            "--nocapture",
+        ])
+        .env(SEED, &marker)
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let start = std::time::Instant::now();
+    while !marker.exists() && start.elapsed().as_secs() < 10 {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let ready = marker.exists();
+    if child.try_wait().unwrap().is_none() {
+        child.kill().unwrap();
+    }
+    let status = child.wait().unwrap();
+    assert!(ready, "child {pid} never reached the edited copy: {status}");
+    assert!(!status.success(), "child {pid} must be interrupted");
+    assert_eq!(std::fs::read(&source).unwrap(), before);
+    assert!(!sidecar.exists());
+    let app = std::fs::read_to_string(&marker).unwrap();
+    std::fs::remove_dir_all(app).unwrap();
+    std::fs::remove_file(marker).unwrap();
+    println!(
+        "interrupted child {pid} after its Forma edit; repository bytes and sidecar unchanged"
+    );
 }

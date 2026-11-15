@@ -72,15 +72,17 @@ impl<const SEED: u8> Subject for ShellSubject<SEED> {
             .iter()
             .position(|a| self.0.plan.str(a.name) == name)
             .unwrap();
-        let verdict = self.0.turn(Cause::Edit(name.into()), |me, state, router| {
-            me.action(
-                state,
-                router,
-                exact_plan::ActionsId(action as u32),
-                &[],
-                &args,
-            )
-        });
+        let verdict = self
+            .0
+            .turn(Cause::Edit(name.into()), |me, state, _, router| {
+                me.action(
+                    state,
+                    router,
+                    exact_plan::ActionsId(action as u32),
+                    &[],
+                    &args,
+                )
+            });
         (verdict == Verdict::Accepted)
             .then_some(())
             .ok_or(format!("{verdict:?}"))
@@ -130,6 +132,7 @@ impl<const SEED: u8> Subject for ShellSubject<SEED> {
                     exact_explore_runner::differential::RequestDescription {
                         method: work.method,
                         url: work.url,
+                        headers: work.headers,
                         body: work.body,
                     },
                 )

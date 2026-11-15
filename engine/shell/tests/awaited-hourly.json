@@ -1,0 +1,7 @@
+[
+  {
+    "command": "cargo test -p exact-engine-shell --test linking -- --ignored",
+    "reason": "The core shell host reaches the copied router and collection code through the default tree and routing links.",
+    "clears": "A registry-selected shell constructor and tree link split that excludes router and collection entry points from the core host."
+  }
+]

@@ -7,7 +7,7 @@ use exact_runner::{FailureKind, Outcome, Response, Runner};
 
 impl<const SEED: u8> Observed for ShellSubject<SEED> {
     fn snapshot(&self, plan: &Plan) -> Snapshot {
-        let state = self.0.state.clone();
+        let state = self.0.observation_state();
         let mut out = diff::snapshot(plan, &self.0.kernel, |kind, name| match kind {
             "slot" => plan
                 .slots
@@ -17,7 +17,7 @@ impl<const SEED: u8> Observed for ShellSubject<SEED> {
             "derive" => plan
                 .derives
                 .iter()
-                .find(|r| plan.str(r.name) == name)
+                .find(|r| plan.str(r.name) == name && name != "unread")
                 .and_then(|r| self.0.value(&state, None, r.body, &[], &[]).ok()),
             _ => plan
                 .resources
@@ -58,28 +58,29 @@ fn fixture_report(report: &mut Report, long: bool) {
     }
 }
 
-struct Pair {
-    shell: ShellSubject,
-    runner: Runner<Carrier>,
-    plan: Plan,
-    issued: Vec<(Capability, u64)>,
+pub(super) struct Pair {
+    pub(super) shell: ShellSubject,
+    pub(super) runner: Runner<Carrier>,
+    pub(super) plan: Plan,
+    pub(super) issued: Vec<(Capability, u64)>,
     spent: std::collections::BTreeSet<u64>,
-    history: String,
+    pub(super) history: String,
     seed: Option<String>,
-    defer_land: bool,
-    boot_verdict: Verdict,
+    pub(super) defer_land: bool,
+    pub(super) boot_verdict: Verdict,
+    pub(super) last_cancelled: Vec<u64>,
 }
 impl Pair {
-    fn boot() -> Self {
+    pub(super) fn boot() -> Self {
         Self::program(include_str!("../apps/differential.contract"))
     }
-    fn program(source: &str) -> Self {
+    pub(super) fn program(source: &str) -> Self {
         Self::program_seed(source, None)
     }
-    fn program_seed(source: &str, seed: Option<Seed>) -> Self {
+    pub(super) fn program_seed(source: &str, seed: Option<Seed>) -> Self {
         Self::plan_seed(diff::probes(source).unwrap(), seed)
     }
-    fn plan_seed(plan: Plan, seed: Option<Seed>) -> Self {
+    pub(super) fn plan_seed(plan: Plan, seed: Option<Seed>) -> Self {
         let p = Prepared::compile(Fixture::Counter)
             .unwrap()
             .with_plan(plan.clone());
@@ -95,9 +96,10 @@ impl Pair {
             seed: None,
             defer_land: false,
             boot_verdict,
+            last_cancelled: vec![],
         }
     }
-    fn check(
+    pub(super) fn check(
         &mut self,
         report: &mut Report,
         a: Verdict,
@@ -124,6 +126,36 @@ impl Pair {
                     .collect::<Vec<_>>()
             ),
         );
+        left.insert(
+            "queues".into(),
+            format!("{:?}", self.shell.0.observed_queues()),
+        );
+        let queued = self.runner.queued();
+        right.insert(
+            "queues".into(),
+            format!(
+                "{:?}",
+                self.plan
+                    .mutations
+                    .iter()
+                    .map(|m| queued
+                        .iter()
+                        .find(|(n, _)| n == self.plan.str(m.name))
+                        .map_or(0, |(_, count)| *count))
+                    .collect::<Vec<_>>()
+            ),
+        );
+        let (contents, pending) = self.runner.queue_observation();
+        left.insert(
+            "queue-contents".into(),
+            format!("{:?}", self.shell.0.state.waiting),
+        );
+        right.insert("queue-contents".into(), format!("{:?}", contents));
+        left.insert(
+            "pending-flags".into(),
+            format!("{:?}", self.shell.0.state.pending_mutations),
+        );
+        right.insert("pending-flags".into(), format!("{:?}", pending));
         left.insert("verdict".into(), format!("{a:?}"));
         right.insert("verdict".into(), format!("{b:?}"));
         left.insert(
@@ -134,6 +166,7 @@ impl Pair {
                     .map(|w| diff::RequestDescription {
                         method: w.method.clone(),
                         url: w.url.clone(),
+                        headers: w.headers.clone(),
                         body: w.body.clone()
                     })
                     .collect::<Vec<_>>()
@@ -148,10 +181,8 @@ impl Pair {
                     .collect::<Vec<_>>()
             ),
         );
-        left.insert(
-            "cancelled".into(),
-            format!("{:?}", self.shell.take_cancelled()),
-        );
+        self.last_cancelled = self.shell.take_cancelled();
+        left.insert("cancelled".into(), format!("{:?}", self.last_cancelled));
         right.insert(
             "cancelled".into(),
             format!(
@@ -172,16 +203,17 @@ impl Pair {
                 self.history.lines().last().unwrap()
             );
         }
+        super::record::compare(&self.shell.0, report, &self.history);
         report.steps += 1;
         report.compare(&left, &right, &self.history, &[]);
     }
-    fn start(report: &mut Report) -> Self {
+    pub(super) fn start(report: &mut Report) -> Self {
         let mut pair = Self::boot();
         report.schedules += 1;
         pair.check(report, Verdict::Accepted, Verdict::Accepted, vec![], None);
         pair
     }
-    fn act(&mut self, name: &str, report: &mut Report) {
+    pub(super) fn act(&mut self, name: &str, report: &mut Report) {
         self.history.push_str(&format!("\nact {name}"));
         let before = self.runner.pending();
         let a = if self.shell.act(name, vec![]).is_ok() {
@@ -189,24 +221,41 @@ impl Pair {
         } else {
             Verdict::CommitRefused
         };
-        let b = if self.runner.act(name, vec![]).is_ok() {
+        let (result, trace) = self.runner.trace_queue_branches(|r| r.act(name, vec![]));
+        branches(report, trace);
+        let b = if result.is_ok() {
             Verdict::Accepted
         } else {
             Verdict::CommitRefused
         };
         self.check(report, a, b, before, None);
     }
-    fn land(&mut self, report: &mut Report) {
+    pub(super) fn land(&mut self, report: &mut Report) {
         self.history.push_str("\nland");
         let a = self.shell.0.land();
-        let b = if self.runner.land_then().error.is_some() {
+        let (advanced, trace) = self.runner.trace_queue_branches(|r| r.land_then());
+        branches(report, trace);
+        let error = advanced.error;
+        let b = if error.is_some() {
             Verdict::CommitRefused
         } else {
             Verdict::Accepted
         };
+        report.compare(
+            &Snapshot::from([(
+                "land-refusal".into(),
+                refusal(self.shell.0.last_refusal.as_deref()),
+            )]),
+            &Snapshot::from([(
+                "land-refusal".into(),
+                refusal(error.as_ref().map(|e| format!("{e:?}")).as_deref()),
+            )]),
+            &self.history,
+            &[],
+        );
         self.check(report, a, b, vec![], None);
     }
-    fn reply(&mut self, i: usize, status: u16, body: &str, report: &mut Report) {
+    pub(super) fn reply(&mut self, i: usize, status: u16, body: &str, report: &mut Report) {
         self.history
             .push_str(&format!("\nreply {i} {status} {body}"));
         let (cap, ticket) = self.issued[i].clone();
@@ -237,7 +286,10 @@ impl Pair {
             })
         };
         let a = self.shell.0.deliver(&cap, reply);
-        let result = self.runner.fulfill(ticket, outcome);
+        let (result, trace) = self
+            .runner
+            .trace_queue_branches(|r| r.fulfill(ticket, outcome));
+        branches(report, trace);
         let b = if !held {
             if self.spent.contains(&ticket) {
                 Verdict::Consumed
@@ -692,4 +744,25 @@ fn generated_reply_outcome_and_continuation_seeds_are_refused() {
     for seed in [Seed::ReplyOutcome, Seed::ThenDrain] {
         assert!(!generated_report(Some(seed)).clean());
     }
+}
+
+fn refusal(error: Option<&str>) -> String {
+    match error {
+        None => "accepted",
+        Some(e)
+            if e.contains("UnknownSource") || e.contains("bind source") || e.contains("Data {") =>
+        {
+            "ask"
+        }
+        Some(_) => "settlement",
+    }
+    .into()
+}
+
+fn branches(report: &mut Report, trace: Vec<String>) {
+    report.reached.extend(trace.into_iter().filter_map(|line| {
+        line.strip_prefix("ran branch ")
+            .and_then(|s| s.strip_suffix(" ok"))
+            .map(str::to_owned)
+    }));
 }

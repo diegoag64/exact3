@@ -13,6 +13,9 @@
 
 /// Variable-height viewport collections and their portable host feedback seam.
 mod bound;
+mod candidate;
+#[cfg(test)]
+mod candidate_tests;
 pub mod collection;
 mod deps;
 mod document;

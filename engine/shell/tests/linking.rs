@@ -52,7 +52,7 @@ fn core_hello_links_no_copied_runner_or_optional_subsystem() {
             .filter(|s| symbols.contains(**s))
             .copied()
             .collect();
-        let stripped = root.join(format!("target/{name}-pass7-stripped"));
+        let stripped = root.join(format!("target/{name}-stripped"));
         std::fs::copy(&binary, &stripped).unwrap();
         assert!(Command::new("xcrun")
             .arg("strip")

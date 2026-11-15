@@ -108,3 +108,41 @@ impl Tree {
         None
     }
 }
+
+impl Tree {
+    /// Owned row cells with the same disambiguated identity used for retention.
+    pub fn state_rows(&self) -> Vec<(String, RowSlots)> {
+        fn walk(children: &[Child], path: &str, out: &mut Vec<(String, RowSlots)>) {
+            for child in children {
+                match child {
+                    Child::Node(n) => walk(&n.children, path, out),
+                    Child::Region(r) => match &r.active {
+                        Active::Arm { roots, frame, .. } => {
+                            let name = format!("{path}/{}:arm", r.region.0);
+                            if let Some(row) = frame.scope().row {
+                                out.push((name.clone(), row));
+                            }
+                            walk(roots, &name, out);
+                        }
+                        Active::Rows { rows } => {
+                            for row in rows {
+                                let name = format!(
+                                    "{path}/{}:{}",
+                                    r.region.0,
+                                    ident(&row.key, row.dup).expect("validated key")
+                                );
+                                if let Some(slots) = &row.slots {
+                                    out.push((name.clone(), slots.clone()));
+                                }
+                                walk(&row.roots, &name, out);
+                            }
+                        }
+                    },
+                }
+            }
+        }
+        let mut out = vec![];
+        walk(&self.children, "", &mut out);
+        out
+    }
+}

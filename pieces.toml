@@ -22,8 +22,8 @@ path = "explore-runner"
 check = "cargo test -p exact-explore-runner"
 seeded = "cargo test -p exact-explore-runner --test conformance catalogue_rows_reproduce_under_their_named_host_and_are_single_deletion_minimal"
 interface = "model/src/protocol.rs"
-# Comparison of the shell with the copied runner after each explored step.
-ceiling = 1840
+# Headers, branch witnesses and mounted observation probes join the comparison.
+ceiling = 1868
 
 [[piece]]
 path = "location"
@@ -79,12 +79,15 @@ ceiling = 1197
 
 [[piece]]
 path = "engine"
-# Counted lines. Strict URL admission through one shared entry, named refusals and the app's query set buy 54 lines over 3,726.
+# Code lines after URL admission and instance-owned state; converted from physical lines.
 check = "cargo test -p exact-engine-shell -p exact-engine-interim -p exact-engine-slice -p exact-engine-host"
 seeded = "cargo test -p exact-engine-shell -p exact-engine-host seeded_"
 interface = "engine/api/src/lib.rs"
-# 3,790 -> 3,790 (+0): location and engine together grow 3 of 12 lines.
-ceiling = 3790
+# Queue scheduling and refusal commits, cross-mutation refresh accounting, demanded
+# stall bases, accepted instance writes, and retained refusal settlement projections
+# share this code-line budget. The URL entry split contributes ten counted lines
+# on the joined tree for external URL admission.
+ceiling = 4108
 interim = "engine/interim"
 
 [[piece]]

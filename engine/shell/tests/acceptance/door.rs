@@ -36,7 +36,7 @@ impl Compared {
             .unwrap();
         assert_eq!(
             self.shell
-                .turn(Cause::Edit(name.into()), |s, state, router| s.action(
+                .turn(Cause::Edit(name.into()), |s, state, _, router| s.action(
                     state,
                     router,
                     exact_plan::ActionsId(id as u32),
@@ -323,7 +323,7 @@ fn only_the_surviving_staged_send_is_released() {
         shell.take_work();
         shell.seed = seed;
         assert_eq!(
-            shell.turn(Cause::Edit("two sends".into()), |me, state, _| {
+            shell.turn(Cause::Edit("two sends".into()), |me, state, _, _| {
                 me.stage_send(state, 0, "save", &[])?;
                 me.stage_send(state, 0, "save", &[])
             }),

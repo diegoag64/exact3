@@ -5,7 +5,9 @@
 //! sites, and applies one atomic kernel batch; hosts then lay out and paint.
 //! Kernel validation precedes every write; a refusal leaves the kernel untouched.
 mod admission;
+pub use admission::reconciliation_failure;
 mod advance;
+pub use advance::head_precedes;
 mod capture;
 mod native_timers;
 mod retirement;
@@ -37,7 +39,8 @@ pub use advance::next_continuation;
 pub use commit::{check_action_arguments, mutation_then};
 pub use in_flight::answer_is_current;
 pub use parallel::{assign_mutation, check_parallel_bound, conclude_number, newest_wins};
-pub use queue::{mutation_idle, queue_asks_now};
+pub use query::check_arguments;
+pub use queue::{mutation_idle, queue_asks_now, queue_stalls, QueueBasis};
 pub use resources::{clear_closed_failure, same_resource_arguments};
 pub use settlement::{resource_placeholder, root_derive};
 mod mapper_turns;
@@ -105,6 +108,7 @@ pub mod picker;
 pub use picker::{Picked, PickerRequest, PICKED};
 mod dated;
 mod each;
+pub use each::{listed_member, resource_elements};
 mod facts;
 mod fragments;
 mod gates;
@@ -162,6 +166,7 @@ pub use checkpoint::Checkpoint;
 pub use router::{launch_matches, routing, RouterChange, Routing};
 pub use split::{press_writes_router, StackSplit};
 pub use uploads::{UploadEnd, UploadMark};
+pub use writes::refresh_blocked;
 
 use crate::instance::{Ids, InstanceError, InstanceStep, SurfaceUpdate, Tree, Update};
 use crate::request::{Answer, Dispatch, Outcome, Request, RequestClass, RequestOut};

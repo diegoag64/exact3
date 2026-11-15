@@ -1,6 +1,6 @@
 //! Lockstep comparison of executed observations, separate from the law witness.
-use crate::{Carrier, Prepared, Subject, replay_checked, replay_checked_on};
-use exact_model::{Command, DoorSubject, PressMode, Schedule, fixtures::Fixture};
+use crate::{replay_checked, replay_checked_on, Carrier, Prepared, Subject};
+use exact_model::{fixtures::Fixture, Command, DoorSubject, PressMode, Schedule};
 use exact_plan::{Plan, Value};
 use exact_runner::Runner;
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct RequestDescription {
     pub method: String,
     pub url: String,
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 impl RequestDescription {
@@ -16,10 +17,12 @@ impl RequestDescription {
         Self {
             method: r.method.clone(),
             url: r.url.clone(),
+            headers: r.headers.clone(),
             body: r.body.clone(),
         }
     }
 }
+const PROBE_READER: &str = "__exact_probe_";
 pub type Snapshot = BTreeMap<String, String>;
 pub trait Observed: Subject {
     fn snapshot(&self, plan: &Plan) -> Snapshot;
@@ -65,9 +68,15 @@ pub fn snapshot(
     let mut texts = vec![];
     while let Some(id) = stack.pop() {
         let n = kernel.node(id).expect("mounted node");
-        for p in [exact_kernel::PropId::Text, exact_kernel::PropId::Value] {
-            if let Some(t) = n.props.str(p) {
-                texts.push(t.to_owned());
+        if !n
+            .props
+            .str(exact_kernel::PropId::TestId)
+            .is_some_and(|id| id.starts_with(PROBE_READER))
+        {
+            for p in [exact_kernel::PropId::Text, exact_kernel::PropId::Value] {
+                if let Some(t) = n.props.str(p) {
+                    texts.push(t.to_owned());
+                }
             }
         }
         stack.extend(n.children().into_iter().rev());
@@ -98,34 +107,43 @@ pub fn probes(source: &str) -> Result<Plan, String> {
         .iter()
         .map(|r| ("mutation", plan.str(r.name)));
     for (kind, name) in resources.chain(mutations) {
-        for flag in [
-            "pending",
-            "failed",
-            "failure_code",
-            "failure_message",
-            "failure_reason",
-            "current",
-        ] {
-            if kind == "mutation" && flag == "current" {
-                continue;
-            }
-            let expression = if let Some(field) = flag.strip_prefix("failure_") {
-                format!("match failure({name}) {{ case some(f) => f.{field}, case none => \"\" }}")
-            } else {
-                format!("{flag}({name})")
-            };
-            readers.push_str(&format!(
-                "  derive probe_{kind}_{name}_{flag} = {expression}\n"
-            ));
+        for line in include_str!("../programs/probes.contract")
+            .lines()
+            .filter(|l| kind == "resource" || !l.contains("_current"))
+        {
+            readers.push_str(&line.replace("KIND", kind).replace("NAME", name));
+            readers.push('\n');
         }
     }
-    contract::compile(&source.replacen("  view\n", &format!("{readers}  view\n"), 1))
-        .map_err(|e| e.to_string())
+    // The probes are real readers: their settled values participate in a queue
+    // basis on both executors, while unrelated unread derives stay unread.
+    let (head, body) = source
+        .split_once("  view\n")
+        .ok_or("add a root view for observation probes")?;
+    let end = body.find("\ncomponent ").map_or(body.len(), |i| i + 1);
+    let mounted: String = readers
+        .lines()
+        .filter_map(|line| line.strip_prefix("  derive "))
+        .map(|line| {
+            let name = line.split(" =").next().unwrap();
+            format!("      text `${{{name}}}` testId=\"{PROBE_READER}{name}\"\n")
+        })
+        .collect();
+    let nested: String = body[..end]
+        .lines()
+        .map(|line| format!("  {line}\n"))
+        .collect();
+    contract::compile(&format!(
+        "{head}{readers}  view\n    column\n{mounted}{nested}{}",
+        &body[end..]
+    ))
+    .map_err(|e| e.to_string())
 }
 
 #[derive(Default, Debug)]
 pub struct Report {
     pub steps: usize,
+    pub reached: BTreeSet<String>,
     pub schedules: usize,
     pub not_compared: BTreeMap<String, usize>,
     pub defects: BTreeMap<String, (usize, String)>,
@@ -306,25 +324,6 @@ pub fn schedules(p: &Prepared, bound: usize) -> Vec<Schedule> {
     out
 }
 
-/// Closed send shapes retain the resource revisit and direct-gate dimensions.
-pub fn async_programs() -> Vec<(String, usize, String)> {
-    ["queue", "parallel"]
-        .into_iter()
-        .flat_map(|mode| {
-            (0..3).map(move |shape| {
-                let tail = ["", "    send saved = read(2)\n", "    saved = some(99)\n"][shape];
-                (
-                    mode.into(),
-                    shape,
-                    include_str!("../programs/resources.contract")
-                        .replace("MODE", mode)
-                        .replace("TAIL", tail),
-                )
-            })
-        })
-        .collect()
-}
-
 /// Mutation cardinality, trapping continuation, mode and sends per action are independent.
 pub fn mutation_program(mode: &str, count: usize, trap: bool, sends: usize) -> String {
     let rows: String = (0..count)
@@ -338,25 +337,57 @@ pub fn mutation_program(mode: &str, count: usize, trap: bool, sends: usize) -> S
     let sends: String = (0..count)
         .flat_map(|i| (0..sends).map(move |_| format!("    send saved{i} = read({i})\n")))
         .collect();
-    format!(
-        "source read(id: number) as shape number\n  url \"https://example.test/read/{{id}}\"\ncomponent App\n  state landed = 0\n{rows}  action save\n{sends}  view\n    text `${{landed}}`\n"
-    )
+    include_str!("../programs/mutations.contract")
+        .replace("ROWS", &rows)
+        .replace("SENDS", &sends)
 }
 
 pub fn status_program(status: &str, reverse: bool, open: bool) -> String {
-    let rows = [
+    let mut rows = [
         "  resource more = read(1) when quiet as shape number else empty()\n",
         "  resource count = read(2) when open as shape number else empty()\n",
     ];
+    rows.rotate_left(usize::from(reverse));
     include_str!("../programs/status.contract")
         .replace("STATUS", status)
         .replace("OPEN", if open { "true" } else { "false" })
+        .replace("ROWS", &rows.concat())
+}
+
+pub fn instance_program(count: usize, resource: bool) -> String {
+    include_str!("../programs/instances.contract")
+        .replace("INITIAL", ["[]", "[1]", "[1, 2]"][count])
         .replace(
-            "ROWS",
-            &format!(
-                "{}{}",
-                rows[usize::from(reverse)],
-                rows[usize::from(!reverse)]
-            ),
+            "RESOURCE",
+            if resource {
+                "  resource answer = read(id) for id in ids.filter(x => enabled) as shape number"
+            } else {
+                ""
+            },
         )
+        .replace(
+            "TEXT",
+            if resource {
+                "      text `${answer.length}`"
+            } else {
+                ""
+            },
+        )
+}
+
+/// Resource modes and send shapes are a closed product over one source template.
+pub fn async_programs() -> Vec<(String, usize, String)> {
+    let template = include_str!("../programs/resources.contract");
+    ["queue", "parallel"]
+        .into_iter()
+        .flat_map(|mode| {
+            ["", "    send saved = read(2)\n", "    saved = some(99)\n"]
+                .into_iter()
+                .enumerate()
+                .map(move |(shape, tail)| {
+                    let source = template.replace("MODE", mode).replace("TAIL", tail);
+                    (mode.into(), shape, source)
+                })
+        })
+        .collect()
 }

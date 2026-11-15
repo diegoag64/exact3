@@ -574,6 +574,7 @@ pub(crate) fn apply_document(
 
 /// Private work retained until a logical document commit publishes once.
 /// The ordinary apply path keeps this on its stack; only continuation boxes it.
+#[derive(Debug)]
 pub(crate) struct DocumentCommit {
     receipt: CommitReceipt,
     touched: Vec<NodeKey>,

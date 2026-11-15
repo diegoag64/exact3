@@ -23,14 +23,16 @@ fn releases_compare_method_url_and_body_instead_of_ticket_numbers() {
     let request = RequestDescription {
         method: "POST".into(),
         url: "https://example.test/item".into(),
+        headers: vec![("X-Test".into(), "one".into())],
         body: b"one".to_vec(),
     };
-    for i in 0..3 {
+    for i in 0..4 {
         let mut seeded = request.clone();
         match i {
             0 => seeded.method = "GET".into(),
             1 => seeded.url.push_str("/wrong"),
-            _ => seeded.body = b"two".to_vec(),
+            2 => seeded.body = b"two".to_vec(),
+            _ => seeded.headers.clear(),
         }
         let mut report = Report::default();
         report.compare(

@@ -10,6 +10,8 @@ use exact_runner::{
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Resource {
+    pub member: Option<crate::members::Member>,
+    pub members: Vec<usize>,
     #[cfg(test)]
     pub seen: Vec<Vec<Value>>,
     pub value: Option<Held>,
@@ -25,6 +27,8 @@ pub(crate) struct Resource {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct State {
+    pub initialized: bool,
+    pub retheme: bool,
     pub input: Option<crate::InputRecord>,
     pub staged: Vec<exact_engine_api::Work<crate::Capability>>,
     pub slots: Vec<Value>,
@@ -36,9 +40,13 @@ pub(crate) struct State {
     pub settling: Option<Vec<bool>>,
     #[cfg(test)]
     pub expose_unsettled: bool,
+    pub next_due: Vec<f64>,
+    pub refresh_writes: Vec<usize>,
+    pub row_writes: Vec<(u32, Value, vm::RowSlots)>,
     pub waiting: Vec<std::collections::VecDeque<(String, Vec<Value>)>>,
     pub concluded: Vec<u64>,
-    pub armed: std::collections::BTreeMap<usize, exact_plan::ActionsId>,
+    pub armed: std::collections::BTreeMap<usize, (exact_plan::ActionsId, f64)>,
+    pub stalled: std::collections::BTreeMap<usize, exact_runner::runner::QueueBasis>,
     pub pending_mutations: Vec<bool>,
     pub failed_mutations: Vec<Option<Failure>>,
     pub issued: std::collections::BTreeMap<u64, (Target, exact_engine_api::Verdict)>,
@@ -95,6 +103,8 @@ impl State {
             slots,
             format,
             resources,
+            next_due: vec![f64::INFINITY; plan.mutations.len()],
+            refresh_writes: vec![0; plan.mutations.len()],
             waiting: vec![Default::default(); plan.mutations.len()],
             concluded: vec![0; plan.mutations.len()],
             pending_mutations: vec![false; plan.mutations.len()],
@@ -103,7 +113,12 @@ impl State {
             ..Self::default()
         };
         let strings = vm::intern(plan);
-        for (i, slot) in plan.slots.iter().enumerate() {
+        for (i, slot) in plan
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.owner.is_none() && !s.late)
+        {
             state.slots[i] = state
                 .with_env(plan, &strings, None, |env| {
                     vm::eval(plan.code(slot.init), &env, &[]).map(|o| o.value)
@@ -134,11 +149,34 @@ impl State {
                 })
             })
             .collect();
-        let pending: Vec<_> = rows.iter().map(|r| r.ticket.is_some()).collect();
+        let pending: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                if self.row(plan, i).each.len == 0 {
+                    r.ticket.is_some()
+                } else {
+                    r.members.iter().any(|&m| rows[m].ticket.is_some())
+                }
+            })
+            .collect();
         let current: Vec<_> = rows
             .iter()
-            .zip(&plan.resources)
-            .map(|(r, row)| {
+            .enumerate()
+            .map(|(i, r)| {
+                let row = self.row(plan, i);
+                if row.each.len != 0 {
+                    return r.members.iter().all(|&m| {
+                        let r = &rows[m];
+                        exact_runner::runner::answer_is_current(
+                            r.placeholder,
+                            r.slept,
+                            r.answered_args.as_deref().unwrap_or_default(),
+                            r.args.as_deref().unwrap_or_default(),
+                            self.row(plan, m).context as usize,
+                        )
+                    });
+                }
                 exact_runner::runner::answer_is_current(
                     r.placeholder,
                     r.slept,
@@ -179,37 +217,33 @@ impl State {
     }
 }
 
-/// Preparation creates the entire instance tree and kernel.
+/// Prepare an independently owned instance candidate and its atomic kernel batch.
 pub(crate) fn prepare_tree(
     state: &State,
     plan: &Plan,
     strings: &Strings,
     router: Option<&dyn Routing>,
-    views: &mut crate::views::Views,
-    platform: Option<std::rc::Rc<dyn exact_engine_api::Platform>>,
-    viewport: exact_engine_api::Viewport,
-) -> Result<(Tree, exact_kernel::Kernel, Ids, Vec<exact_kernel::Op>), String> {
+    tree: Option<Tree>,
+    mut ids: Ids,
+) -> Result<(Tree, Ids, Vec<exact_kernel::Op>), String> {
     let sites = SiteIndex::new(plan);
-    let mut ids = Ids::default();
+    ids.theme.moved |= state.retheme || ids.theme.window != state.mode;
     ids.theme.window = state.mode;
     state.with_env(plan, strings, router, |env| {
         let mut update = Update::new(env, &sites, &mut ids);
-        let tree = Tree::create(&mut update).map_err(|e| format!("tree: {e:?}"))?;
+        update.full = true;
+        let tree = if let Some(mut tree) = tree {
+            tree.update(&mut update)
+                .map_err(|e| format!("tree: {e:?}"))?;
+            tree
+        } else {
+            Tree::create(&mut update).map_err(|e| format!("tree: {e:?}"))?
+        };
         if state.memo.failed() {
             return Err("a mounted reader loaded a trapping derive".into());
         }
-        let mut ops = std::mem::take(&mut update.ops);
+        let ops = std::mem::take(&mut update.ops);
         drop(update);
-        views.prepare(&tree, &ids, &mut ops)?;
-        let mut kernel = platform.map_or_else(exact_kernel::Kernel::with_monospace, |p| {
-            exact_kernel::Kernel::new(Box::new(exact_engine_host::Measure(p)))
-        });
-        kernel
-            .set_root_font_size(viewport.font)
-            .map_err(|e| e.to_string())?;
-        kernel
-            .apply(0, 1, &ops)
-            .map_err(|e| format!("kernel: {e:?}"))?;
-        Ok((tree, kernel, ids, ops))
+        Ok((tree, ids, ops))
     })
 }

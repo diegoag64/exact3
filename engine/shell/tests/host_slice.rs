@@ -31,9 +31,6 @@ fn delivered_slices_agree_step_by_step() {
     fixtures.sort();
     apps.extend(fixtures);
     for app in apps {
-        if app.ends_with("counter") {
-            continue;
-        }
         let plan = contract::compile_path(&app.join("app.contract"))
             .unwrap()
             .encode();
@@ -58,6 +55,12 @@ fn delivered_slices_agree_step_by_step() {
         match Shell::from_plan(&plan, 7, Box::new(Wide), DEFAULT_VIEWPORT, Links::ALL) {
             Ok(mut shell) => {
                 let report = exact_engine_slice::run_both(&mut interim, &mut shell, &app).unwrap();
+                if app.ends_with("counter") {
+                    assert_eq!(report.left.0.len(), 3);
+                    assert_eq!(report.right.0.len(), 3);
+                    failures.extend(report.left.failures());
+                    failures.extend(report.right.failures());
+                }
                 println!(
                     "{}: {} + {} observations, {} differences",
                     app.file_name().unwrap().to_str().unwrap(),
@@ -121,19 +124,6 @@ fn delivered_questions_and_link_refusals_match_the_interim() {
         .unwrap();
     assert_eq!(shell, interim);
     assert!(shell.contains("router"));
-}
-
-#[test]
-fn counter_awaits_instance_owned_state_and_resource_reads() {
-    let app =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/web-fixture/counter/app.contract");
-    let plan = contract::compile_path(&app).unwrap().encode();
-    let refusal = Shell::from_plan(&plan, 7, Box::new(Wide), DEFAULT_VIEWPORT, Links::ALL).err()
-        .expect("replace this awaited refusal with the counter step comparison when construction succeeds");
-    assert!(
-        refusal.contains("instance-owned state and resource reads"),
-        "{refusal}"
-    );
 }
 
 #[test]

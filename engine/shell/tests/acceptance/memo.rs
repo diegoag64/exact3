@@ -72,3 +72,10 @@ fn pending_results_are_not_kept_and_hidden_status_reads_are_stale() {
         );
     });
 }
+
+pub(super) fn trace_seed(memo: &Memo, mut entry: Entry) -> Entry {
+    if memo.lose_pending_trace && matches!(entry.result, Err(Trap::Pending { .. })) {
+        entry.trace.clear();
+    }
+    entry
+}

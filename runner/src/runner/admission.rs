@@ -65,9 +65,7 @@ impl<D: DataSource> Runner<D> {
             self.inspect_request(i);
             self.resources[i].failed_args =
                 self.resources[i].state.as_ref().map(|s| s.args.clone());
-            let failure = Failure::error(format!(
-                "the commit that asked it again was refused: {why:?}"
-            ));
+            let failure = reconciliation_failure(&format!("{why:?}"));
             self.count_failure(i);
             self.alert(super::lines::failed_now(
                 self.plan.str(self.resource_row(i).name),
@@ -744,4 +742,11 @@ mod tests {
                 && r.journal().any(|l| l.ends_with("a failure"))
         );
     }
+}
+
+/// A refused reconciliation keeps its shown answer and records the refusal.
+pub fn reconciliation_failure(reason: &str) -> Failure {
+    Failure::error(format!(
+        "the commit that asked it again was refused: {reason}"
+    ))
 }

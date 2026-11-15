@@ -15,12 +15,31 @@ impl<D: DataSource> Runner<D> {
     /// `ran <kind> <name> <outcome>` format, with `# <Debug error>` on failure.
     /// Recording is confined to this call; ordinary host operations keep no trace.
     pub fn trace_commits<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> (T, Vec<String>) {
+        self.trace_observed(run, false)
+    }
+
+    /// Include branch witnesses for instruments without changing semantic traces.
+    pub fn trace_queue_branches<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> (T, Vec<String>) {
+        self.trace_observed(run, true)
+    }
+
+    fn trace_observed<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> T,
+        branches: bool,
+    ) -> (T, Vec<String>) {
         let previous = self.clock.trace.replace(Vec::new());
         let previous_untraced = std::mem::take(&mut self.clock.untraced_change);
         let result = run(self);
         let trace = std::mem::replace(&mut self.clock.trace, previous).unwrap_or_default();
         let mut lines = Vec::new();
         for ran in trace {
+            if ran.kind == "branch" && !branches {
+                continue;
+            }
             lines.push(format!("ran {} {} {}", ran.kind, ran.name, ran.outcome));
             if let Some(reason) = ran.reason {
                 lines.push(format!("# {reason}"));
@@ -82,6 +101,17 @@ impl<D: DataSource> Runner<D> {
         let result = self.run_action(action, args, frames);
         self.record_ran(kind, self.plan.action(action).name, was, &result);
         result
+    }
+
+    pub(super) fn trace_branch(&mut self, name: &'static str) {
+        if let Some(trace) = &mut self.clock.trace {
+            trace.push(Ran {
+                kind: "branch",
+                name: name.into(),
+                outcome: "ok",
+                reason: None,
+            });
+        }
     }
 
     pub(super) fn record_ran(

@@ -38,10 +38,14 @@ pub(super) struct Waiting {
 /// a resource or a derive value from it clears the stall (D3); one that
 /// changes none of them leaves the send waiting, so a permanently failing
 /// ask is not retried every frame.
-pub(super) struct Basis {
-    slots: Vec<Value>,
-    derives: Vec<Option<Value>>,
-    resources: Vec<Option<crate::held::Held>>,
+#[derive(Clone, Debug)]
+pub struct QueueBasis {
+    /// Slot values at the refused head.
+    pub slots: Vec<Value>,
+    /// Settled root derives at that same basis.
+    pub derives: Vec<Option<Value>>,
+    /// Resource values, independent of pending and failure flags.
+    pub resources: Vec<Option<crate::held::Held>>,
 }
 
 /// Every mutation's waiting sends, when its head is due, and its stall; and
@@ -58,7 +62,7 @@ pub(super) struct Queues {
     /// When each mutation's head is asked, as a one-shot timer: infinite
     /// while nothing is due. Reported by `timer_due_ms` as `then_due` is.
     pub(super) next_due: Vec<f64>,
-    stalled: Vec<Option<Rc<Basis>>>,
+    stalled: Vec<Option<Rc<QueueBasis>>>,
     /// The last advance stopped on a `next`'s refusal: a frame's armed
     /// frame tasks fire anyway (D3).
     pub(super) stopped_on_next: bool,
@@ -67,7 +71,7 @@ pub(super) struct Queues {
 /// What a commit's checkpoint keeps of the queues.
 pub(super) struct Saved {
     waiting: Vec<VecDeque<Waiting>>,
-    stalled: Vec<Option<Rc<Basis>>>,
+    stalled: Vec<Option<Rc<QueueBasis>>>,
     concluded: Vec<u64>,
 }
 
@@ -169,6 +173,7 @@ impl<D: DataSource> Runner<D> {
                     .as_ref()
                     .is_some_and(|b| self.changed_from(b))
             {
+                self.trace_branch("arm/stall-changed");
                 self.queues.stalled[m] = None;
             }
             // A head made before the source could answer waits for it, as
@@ -178,38 +183,19 @@ impl<D: DataSource> Runner<D> {
                     exact_plan::runner_owned_source(&w.source) || self.source_ready(&w.source)
                 });
             if self.queues.waits(m) && self.idle(m) && ready {
+                self.trace_branch("arm/head");
                 self.queues.next_due[m] = self.armed_at();
             }
         }
     }
 
     /// Whether a slot, resource or derive value differs from `basis`.
-    fn changed_from(&self, basis: &Basis) -> bool {
-        use crate::compare::equivalent;
-        let held = |a: &Option<crate::held::Held>, b: &Option<crate::held::Held>| match (a, b) {
-            (Some(a), Some(b)) => crate::held::Held::equivalent(a, b),
-            (a, b) => a.is_none() && b.is_none(),
-        };
-        let derive = |a: &Option<Value>, b: &Option<Value>| match (a, b) {
-            (Some(a), Some(b)) => equivalent(a, b),
-            (a, b) => a.is_none() && b.is_none(),
-        };
-        !(basis.slots.len() == self.slots.len()
-            && basis
-                .slots
-                .iter()
-                .zip(&self.slots)
-                .all(|(a, b)| equivalent(a, b))
-            && basis
-                .derives
-                .iter()
-                .zip(&self.derives)
-                .all(|(a, b)| derive(a, b))
-            && basis
-                .resources
-                .iter()
-                .zip(crate::vm::Column::rows(&self.resources, |row| &row.value))
-                .all(|(a, b)| held(a, b)))
+    fn changed_from(&self, basis: &QueueBasis) -> bool {
+        basis.changed_from(
+            &self.slots,
+            &self.derives,
+            crate::vm::Column::rows(&self.resources, |row| &row.value),
+        )
     }
 
     /// The earliest due `next` by `now_ms`, by index on ties.
@@ -228,6 +214,7 @@ impl<D: DataSource> Runner<D> {
     /// asked) and the successor is due; any other refusal keeps the head
     /// and stalls `m` until a standing commit changes the state.
     pub(super) fn run_next(&mut self, m: usize) -> Result<CommitReceipt, RunnerError> {
+        self.trace_branch("next/pop");
         self.queues.next_due[m] = f64::INFINITY;
         let name = self.plan.str(self.plan.mutations[m].name).to_string();
         let was_poisoned = self.poisoned;
@@ -252,7 +239,8 @@ impl<D: DataSource> Runner<D> {
         if let Err(e) = &result {
             if self.poisoned {
                 self.log_outcome(&format!("{name} next"), &result, was_poisoned);
-            } else if let Some(NextRefusal::Ask) = refusal {
+            } else if !queue_stalls(matches!(refusal, Some(NextRefusal::Ask))) {
+                self.trace_branch("next/drop-ask-error");
                 let was = self.pending_mut[m];
                 let head = self.queues.waiting[m].pop_front().expect("restored head");
                 let shown = self.end_waiting(m, head);
@@ -262,12 +250,14 @@ impl<D: DataSource> Runner<D> {
                 // view hears `pending` end, as after a failed reply; and
                 // the resources its write showed in drop it.
                 if (was && !self.pending_mut[m]) || shown {
+                    self.trace_branch("next/recommit");
                     ended = Some(self.as_invocation_caused(origin, id, causes, |r| {
                         r.commit_again(Vec::new(), "a refused queued send")
                     }));
                 }
             } else {
-                self.queues.stalled[m] = Some(Rc::new(Basis {
+                self.trace_branch("next/stall");
+                self.queues.stalled[m] = Some(Rc::new(QueueBasis {
                     slots: self.slots.clone(),
                     derives: self.derives.clone(),
                     resources: crate::vm::Column::rows(&self.resources, |row| &row.value).to_vec(),
@@ -297,13 +287,23 @@ impl<D: DataSource> Runner<D> {
         self.failed_mut[m] = None;
         let later = match self.ask_send(Target::Mutation(m), &head.source, &head.args, head.write) {
             Ok(Asked::Now(slot, value)) => {
+                self.trace_branch("ask/now");
                 self.slots[slot] = value;
                 self.landed.push(m);
                 None
             }
-            Ok(Asked::Later(request)) => Some(request),
-            Ok(Asked::Failed) => None,
-            Err(e) => return Err((e, NextRefusal::Ask)),
+            Ok(Asked::Later(request)) => {
+                self.trace_branch("ask/later");
+                Some(request)
+            }
+            Ok(Asked::Failed) => {
+                self.trace_branch("ask/structured-failure");
+                None
+            }
+            Err(e) => {
+                self.trace_branch("ask/error");
+                return Err((e, NextRefusal::Ask));
+            }
         };
         self.sync_pending_flags();
         if later.is_some() {
@@ -398,6 +398,23 @@ impl<D: DataSource> Runner<D> {
                 self.log(super::lines::forgot_waiting(n, &name));
             }
         }
+    }
+
+    /// Waiting send descriptions and pending flags in declaration order.
+    /// This observes stored facts without settling any derive.
+    pub fn queue_observation(&self) -> (Vec<Vec<(String, Vec<Value>)>>, Vec<bool>) {
+        (
+            self.queues
+                .waiting
+                .iter()
+                .map(|q| {
+                    q.iter()
+                        .map(|w| (w.source.clone(), w.args.clone()))
+                        .collect()
+                })
+                .collect(),
+            self.pending_mut.clone(),
+        )
     }
 
     /// Each mutation with sends waiting, and how many (the agent's
@@ -527,4 +544,35 @@ pub fn queue_asks_now(idle: bool, waits: bool) -> bool {
 /// A queue is free only after its request, continuation and next turn have ended.
 pub fn mutation_idle(request: bool, continuation: bool, next: bool, stalled: bool) -> bool {
     !request && !continuation && !next && !stalled
+}
+
+/// A settlement refusal keeps its head; an ask refusal drops it.
+pub fn queue_stalls(ask_failed: bool) -> bool {
+    !ask_failed
+}
+
+impl QueueBasis {
+    /// Only standing value changes release a stalled queue.
+    pub fn changed_from(
+        &self,
+        slots: &[Value],
+        derives: &[Option<Value>],
+        resources: crate::vm::Column<'_, Option<crate::held::Held>>,
+    ) -> bool {
+        let held = |a: &Option<crate::held::Held>, b: &Option<crate::held::Held>| match (a, b) {
+            (Some(a), Some(b)) => crate::held::Held::equivalent(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        !(crate::compare::equivalent_all(&self.slots, slots)
+            && self
+                .derives
+                .iter()
+                .zip(derives)
+                .all(|(a, b)| crate::compare::equivalent_opt(a, b))
+            && self
+                .resources
+                .iter()
+                .zip(resources)
+                .all(|(a, b)| held(a, b)))
+    }
 }

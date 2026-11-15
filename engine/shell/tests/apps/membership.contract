@@ -1,0 +1,12 @@
+source read(id: number) as shape number
+  url "https://example.test/read/{id}"
+component App
+  state open = false
+  state divisor = 1
+  resource members = read(id / divisor) for id in [1].filter(x => FILTER) as shape number
+  resource trigger = read(9) when open as shape number
+  action change
+    open = true
+    divisor = DIVISOR
+  view
+    text `${members.length}`

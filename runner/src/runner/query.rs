@@ -6,7 +6,7 @@ use crate::request::Answer;
 use exact_plan::Value;
 
 /// Every executor must be able to carry an argument (LLP 1027 D2).
-pub(super) fn check_arguments(name: &str, args: &[Value]) -> Result<(), RunnerError> {
+pub fn check_arguments(name: &str, args: &[Value]) -> Result<(), RunnerError> {
     fn finite(value: &Value) -> bool {
         match value {
             Value::Number(n) => n.is_finite(),

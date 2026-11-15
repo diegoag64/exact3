@@ -224,10 +224,15 @@ impl<D: DataSource> Runner<D> {
     /// refuses the commit that publishes the end.
     pub(super) fn reconcile_after(&mut self, m: usize) {
         for r in self.declared_refreshes(m) {
-            let still =
-                self.writes.records.iter().any(|w| {
-                    w.landed.is_none() && self.declared_refreshes(w.mutation).contains(&r)
-                });
+            let still = refresh_blocked(
+                &self.plan,
+                r,
+                self.writes
+                    .records
+                    .iter()
+                    .filter(|w| w.landed.is_none())
+                    .map(|w| w.mutation),
+            );
             if !still {
                 self.force_refresh(r);
                 self.owe(&[r]);
@@ -418,4 +423,14 @@ impl<D: DataSource> Runner<D> {
         });
         shown
     }
+}
+
+/// Every pending writer of the resource participates in reconciliation.
+pub fn refresh_blocked(plan: &Plan, resource: usize, pending: impl Iterator<Item = usize>) -> bool {
+    pending.into_iter().any(|m| {
+        plan.mutations[m]
+            .refreshes
+            .iter()
+            .any(|r| plan.mutation_refreshe(r).resource.0 as usize == resource)
+    })
 }

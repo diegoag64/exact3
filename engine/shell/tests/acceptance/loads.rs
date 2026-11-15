@@ -30,7 +30,12 @@ pub(crate) fn observe(memo: &demand::Memo, (op, i): Load, env: &Env<'_>) {
             env.plan.str(env.plan.mutations[i].name).to_owned(),
             None,
         ),
-        Opcode::LoadParam => (ReadKind::Param, memo.params.borrow()[i].clone(), None),
+        Opcode::LoadParam => {
+            let Some(name) = memo.params.borrow().get(i).cloned() else {
+                return;
+            };
+            (ReadKind::Param, name, None)
+        }
         _ => return,
     };
     let end = owner

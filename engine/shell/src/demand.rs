@@ -9,6 +9,7 @@ struct Dependency {
     read: Read,
     named: Option<NamedRead>,
     value: ResultValue,
+    trace: Vec<(Read, Option<NamedRead>)>,
 }
 #[derive(Clone, Debug)]
 struct Entry {
@@ -35,11 +36,20 @@ pub struct Memo {
     #[cfg(test)]
     pub stale: bool,
     #[cfg(test)]
+    pub(crate) lose_pending_trace: bool,
+    #[cfg(test)]
+    pub(crate) check_instances: bool,
+    #[cfg(test)]
     retained: Cell<usize>,
     #[cfg(test)]
     pub(crate) observed: RefCell<Vec<NamedRead>>,
 }
 impl Memo {
+    pub(crate) fn clear_instances(&self) {
+        self.entries
+            .borrow_mut()
+            .retain(|e| e.frames.iter().all(|f| f.row.is_none()));
+    }
     pub fn begin(&self) {
         self.reads.borrow_mut().clear();
         #[cfg(test)]
@@ -60,6 +70,17 @@ impl Memo {
             }
         }
         out
+    }
+    pub(crate) fn root_values(&self, count: usize) -> Vec<Option<Value>> {
+        let entries = self.entries.borrow();
+        (0..count)
+            .map(|i| {
+                entries
+                    .iter()
+                    .find(|e| e.index == i as u32 && e.frames.is_empty())
+                    .and_then(|e| e.result.clone().ok())
+            })
+            .collect()
     }
     pub fn evaluated(&self) -> Vec<u32> {
         self.evaluated.borrow().clone()
@@ -139,22 +160,7 @@ impl Memo {
             let mut trace = vec![];
             for dep in &direct {
                 trace.push((dep.read, dep.named.clone()));
-                if dep.read.0 == Opcode::LoadDerive {
-                    let child_frames = env
-                        .plan
-                        .owner_frames(frames, env.plan.derives[dep.read.1 as usize].owner, |f| {
-                            f.region
-                        })
-                        .unwrap();
-                    if let Some(child) = self
-                        .entries
-                        .borrow()
-                        .iter()
-                        .find(|e| e.index == dep.read.1 as u32 && e.frames == child_frames)
-                    {
-                        trace.extend(child.trace.clone());
-                    }
-                }
+                trace.extend(dep.trace.clone());
             }
             Entry {
                 index,
@@ -165,10 +171,14 @@ impl Memo {
                 result: result.map(|o| o.value),
             }
         };
-        if entry
-            .result
-            .as_ref()
-            .is_ok_and(|v| !v.conforms(env.plan, row.ty))
+        let settled = exact_runner::runner::root_derive(row);
+        #[cfg(test)]
+        let settled = settled || self.check_instances;
+        if settled
+            && entry
+                .result
+                .as_ref()
+                .is_ok_and(|v| !v.conforms(env.plan, row.ty))
         {
             entry.result = Err(Trap::Malformed { pc });
         }
@@ -296,6 +306,7 @@ impl Demand for Memo {
                     read,
                     named,
                     value: Ok(input(env, read)),
+                    trace: vec![],
                 });
             }
         } else {
@@ -304,12 +315,15 @@ impl Demand for Memo {
     }
     fn derive(&self, index: u32, env: &Env<'_>, pc: usize) -> Result<Outcome, Trap> {
         let entry = self.pull(index, env, pc)?;
+        #[cfg(test)]
+        let entry = checks::trace_seed(self, entry);
         if let Some(active) = self.active.borrow_mut().last_mut() {
             let read = (Opcode::LoadDerive, u64::from(index));
             active.push(Dependency {
                 read,
                 named: named(env, read),
                 value: entry.result.clone().map(Some),
+                trace: entry.trace.clone(),
             });
         } else {
             self.reads.borrow_mut().extend(entry.trace.clone());

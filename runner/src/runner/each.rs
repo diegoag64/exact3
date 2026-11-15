@@ -156,52 +156,7 @@ impl<D: DataSource> Runner<D> {
         i: usize,
         env: &Env<'_>,
     ) -> Result<Vec<(String, Value)>, RunnerError> {
-        let (list, key) = self
-            .plan
-            .resource_each(self.resource_row(i))
-            .expect("a family");
-        let Value::List(items) = vm::eval(self.plan.code(list), env, &[])
-            .map_err(|t| {
-                RunnerError::from(t).evaluated(|| {
-                    format!(
-                        "resource {:?} each subject",
-                        self.plan.str(self.resource_row(i).name)
-                    )
-                })
-            })?
-            .value
-        else {
-            return Err(RunnerError::from(Trap::TypeMismatch {
-                pc: 0,
-                op: exact_plan::Opcode::LoadResource,
-            })
-            .evaluated(|| {
-                format!(
-                    "resource {:?} each subject",
-                    self.plan.str(self.resource_row(i).name)
-                )
-            }));
-        };
-        let mut out = Vec::with_capacity(items.len());
-        for item in items.iter() {
-            let params = std::slice::from_ref(item);
-            let key = vm::eval(self.plan.code(key), &Env { params, ..*env }, &[])
-                .map_err(|t| {
-                    RunnerError::from(t).evaluated(|| {
-                        format!(
-                            "resource {:?} each key",
-                            self.plan.str(self.resource_row(i).name)
-                        )
-                    })
-                })?
-                .value;
-            let Some(key) = crate::instance::key_text(&key) else {
-                let resource = self.plan.str(self.resource_row(i).name).to_string();
-                return Err(RunnerError::ResourceKey { resource });
-            };
-            out.push((key, item.clone()));
-        }
-        Ok(out)
+        resource_elements(&self.plan, self.resource_row(i), env)
     }
 
     /// The members of family `i` for `elements`, in their order (an element
@@ -347,6 +302,44 @@ impl<D: DataSource> Runner<D> {
     }
 }
 
+/// Evaluate the declared member list and canonical keys for either engine.
+pub fn resource_elements(
+    plan: &exact_plan::Plan,
+    row: &exact_plan::ResourcesRow,
+    env: &Env<'_>,
+) -> Result<Vec<(String, Value)>, RunnerError> {
+    let (list, key) = plan.resource_each(row).expect("a family");
+    let Value::List(items) = vm::eval(plan.code(list), env, &[])
+        .map_err(|t| {
+            RunnerError::from(t)
+                .evaluated(|| format!("resource {:?} each subject", plan.str(row.name)))
+        })?
+        .value
+    else {
+        return Err(RunnerError::from(Trap::TypeMismatch {
+            pc: 0,
+            op: exact_plan::Opcode::LoadResource,
+        })
+        .evaluated(|| format!("resource {:?} each subject", plan.str(row.name))));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items.iter() {
+        let params = std::slice::from_ref(item);
+        let key = vm::eval(plan.code(key), &Env { params, ..*env }, &[])
+            .map_err(|t| {
+                RunnerError::from(t)
+                    .evaluated(|| format!("resource {:?} each key", plan.str(row.name)))
+            })?
+            .value;
+        let Some(key) = crate::instance::key_text(&key) else {
+            let resource = plan.str(row.name).to_string();
+            return Err(RunnerError::ResourceKey { resource });
+        };
+        out.push((key, item.clone()));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,5 +394,14 @@ mod tests {
             most <= declared + 75,
             "{most} rows for 50 elements live and 25 joining"
         );
+    }
+}
+
+/// Membership is unknown until the current family list settles.
+pub fn listed_member(gone: bool, order: Option<&[usize]>, member: usize) -> Option<bool> {
+    if gone {
+        Some(false)
+    } else {
+        order.map(|order| order.contains(&member))
     }
 }
