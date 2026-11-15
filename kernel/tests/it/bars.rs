@@ -540,7 +540,7 @@ fn a_header_button_is_an_item_when_its_invocation_opens_what_it_names() {
 #[test]
 fn a_menu_written_inside_the_header_is_its_buttons_menu_not_more_items() {
     // header > [heading, button opening "more", menu "more" > [row, row]]:
-    // the euxy port's sort menu, whose rows had become bar buttons.
+    // a sort menu, whose rows must not become bar buttons.
     const OPENS: Props = &[(PropId::Popovertarget, "more")];
     const MENU: Props = &[
         (PropId::Id, "more"),
@@ -638,7 +638,7 @@ fn a_header_button_wrapping_a_popover_with_a_heading_is_an_item_not_the_titles_t
 }
 
 /// A disabled button is UIKit's disabled bar item, shown dimmed, whether or
-/// not anything would press it (the euxy port's "● Clock" as one); a button
+/// not anything would press it (a "● Clock" label as one); a button
 /// that presses nothing and is not disabled is still no item.
 #[test]
 fn a_disabled_header_button_is_an_item_though_nothing_presses_it() {
