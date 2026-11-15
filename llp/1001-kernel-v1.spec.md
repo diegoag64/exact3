@@ -1,0 +1,8 @@
+# LLP 1001: Kernel v1: what `exact-kernel` is, as built
+
+**Type:** Spec
+**Status:** Stub; public text pending
+
+exact2's kernel as built: a binary command stream applied transactionally, layout by Taffy, and columnar exports. It names the web as layout's oracle and declares each place where the kernel deviates from CSS.
+
+Its public text has not been written. Cite it by number, and do not rely on content it does not yet have.
