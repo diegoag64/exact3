@@ -20,6 +20,11 @@ use exact_plan::Opcode;
 #[allow(missing_docs)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Trap {
+    /// A standard call needs a capability omitted by the host.
+    MissingCapability {
+        pc: usize,
+        capability: &'static str,
+    },
     StackUnderflow {
         pc: usize,
     },

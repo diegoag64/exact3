@@ -1157,6 +1157,9 @@ impl<R: ReadLog> Host<Value> for Run<'_, '_, R> {
                 Trap::PathParameter { pc }
             }
             stdlib::CallError::TypeMismatch => Trap::TypeMismatch { pc, op },
+            stdlib::CallError::MissingCapability(capability) => {
+                Trap::MissingCapability { pc, capability }
+            }
             stdlib::CallError::StringTooLong => Trap::StringTooLong { pc },
         })
     }

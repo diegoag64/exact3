@@ -38,12 +38,15 @@ fn requirements_refuse_seeded_router_omission() {
 fn every_compiling_corpus_plan_admits_exactly_its_links_and_refuses_each_removal() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = vec![];
-    for directory in ["apps", "contract/corpus"] {
+    for directory in ["apps", "contract/corpus", "contract/reference"] {
         inputs(&root.join(directory), &mut files);
     }
     files.sort();
-    let (mut compiled, mut refused, mut removals, mut opened, mut boot_refused) = (0, 0, 0, 0, 0);
+    let (mut compiled, mut refused, mut removals, mut completed, mut runtime_refused) =
+        (0, 0, 0, 0, 0);
     let mut failures = vec![];
+    let mut interactions = 0;
+    let mut causes = std::collections::BTreeMap::new();
     for path in &files {
         let plan = match contract::compile_path(path) {
             Ok(p) => p,
@@ -87,32 +90,150 @@ fn every_compiling_corpus_plan_admits_exactly_its_links_and_refuses_each_removal
             .iter()
             .map(|r| plan.str(r.pattern))
             .find(|r| !r.contains([':', '*']))
-            .unwrap_or("/");
-        // The runner's first turn avoids requiring the scene's wider role roster.
-        let boot = exact_runner::Runner::boot_with_delivery_linked(
-            links,
-            plan.clone(),
-            exact_engine_interim::Declared,
-            exact_kernel::Kernel::with_monospace(),
-            None,
-            vec![],
-            Default::default(),
-            exact_runner::Viewport::sized(390., 844.),
-            url,
-        );
-        match boot {
-            Ok(_) => opened += 1,
-            Err(error) => {
-                let error = format!("{error:?}");
-                if error.contains("not linked") || error.contains("missing links:") {
-                    failures.push(format!("{}: {error}", path.display()));
-                }
-                boot_refused += 1;
+            .unwrap_or("/")
+            .to_owned();
+        let (driven, errors) = drive(plan, links, &url);
+        interactions += driven;
+        if errors.is_empty() {
+            completed += 1;
+        }
+        for error in errors {
+            let cause = cause(&error);
+            *causes.entry(cause).or_insert(0) += 1;
+            if missing(&error).is_some() {
+                failures.push(format!("{}: {error:?}", path.display()));
             }
+            runtime_refused += 1;
         }
     }
-    println!("inputs {}, compiled {compiled}, compile refusals {refused}, removals {removals}, opened {opened}, boot refusals {boot_refused}", files.len());
+    println!("inputs {}, compiled {compiled}, compile refusals {refused}, removals {removals}, completed {completed}, runtime refusals {runtime_refused}, interactions {interactions}, causes {causes:?}", files.len());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(compiled + refused, files.len());
     assert!(compiled > 0 && removals > 0);
+}
+
+#[test]
+fn default_locale_time_runs_without_a_format_link() {
+    let plan = contract::compile(
+        "component App\n  view\n    text formatTime(0, 0, \"short\") testId=\"time\"\n",
+    )
+    .unwrap();
+    let links = Interim::required_links(&plan.encode()).unwrap();
+    assert!(links.format.is_none());
+    let mut engine = construct(&plan.encode(), links).unwrap();
+    engine.open("/").unwrap();
+    let Answered::Node(Some(node)) = engine
+        .sync(Question::Find {
+            test_id: "time".into(),
+        })
+        .unwrap()
+    else {
+        panic!("missing formatted text")
+    };
+    assert_eq!(
+        engine.sync(Question::Text { node }),
+        Ok(Answered::Texts(vec!["12:00 AM".into()]))
+    );
+}
+
+fn missing(e: &exact_runner::RunnerError) -> Option<&'static str> {
+    use exact_runner::{instance::InstanceError, vm::Trap, RunnerError};
+    match e {
+        RunnerError::Trap(Trap::MissingCapability { capability, .. }) => Some(capability),
+        RunnerError::Instance(
+            InstanceError::Trap(Trap::MissingCapability { capability, .. })
+            | InstanceError::Evaluation {
+                trap: Trap::MissingCapability { capability, .. },
+                ..
+            },
+        ) => Some(capability),
+        RunnerError::Evaluation { error, .. } | RunnerError::HandlerArguments { error, .. } => {
+            missing(error)
+        }
+        _ => None,
+    }
+}
+fn cause(e: &exact_runner::RunnerError) -> String {
+    use exact_runner::RunnerError::*;
+    match e {
+        Evaluation { error, .. } | HandlerArguments { error, .. } => cause(error),
+        other => format!("{other:?}")
+            .split(['(', ' ', '{'])
+            .next()
+            .unwrap()
+            .into(),
+    }
+}
+fn drive(
+    plan: exact_plan::Plan,
+    links: Links,
+    url: &str,
+) -> (usize, Vec<exact_runner::RunnerError>) {
+    let boot = exact_runner::Runner::boot_with_delivery_linked(
+        links,
+        plan,
+        exact_engine_interim::Declared,
+        exact_kernel::Kernel::with_monospace(),
+        None,
+        vec![],
+        Default::default(),
+        exact_runner::Viewport::sized(390., 844.),
+        url,
+    );
+    let mut runner = match boot {
+        Ok(r) => r,
+        Err(e) => return (0, vec![e]),
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut driven = 0;
+    for _ in 0..32 {
+        let next = runner
+            .kernel()
+            .rows(None)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .find(|id| {
+                !seen.contains(id)
+                    && runner
+                        .handlers_of(*id)
+                        .contains(&exact_plan::EventKind::Press)
+            });
+        let Some(node) = next else { break };
+        seen.insert(node);
+        driven += 1;
+        if let Err(e) = runner.dispatch(node, exact_runner::Event::Press) {
+            return (driven, vec![e]);
+        }
+    }
+    (driven, vec![])
+}
+#[test]
+fn requirements_refuse_seeded_geometry_omission_through_a_press() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let plan = contract::compile_path(&root.join("contract/corpus/let.contract")).unwrap();
+    let required = |p: &exact_plan::Plan| {
+        let mut links = Links::required(p);
+        links.geometry = None;
+        links
+    };
+    let (driven, errors) = drive(plan.clone(), required(&plan), "/");
+    assert_eq!(driven, 6);
+    assert!(
+        errors.iter().any(|e| missing(e) == Some("geometry")),
+        "missing geometry escaped the check: {errors:?}"
+    );
+}
+
+#[test]
+fn requirements_refuse_seeded_format_omission_in_a_binding() {
+    let plan = contract::compile("component App\n  view\n    text (1).toFixed(2)\n").unwrap();
+    let mut links = Links::required(&plan);
+    links.format = None;
+    let (driven, errors) = drive(plan, links, "/");
+    assert_eq!(driven, 0);
+    assert!(
+        errors.iter().any(|e| missing(e) == Some("format")),
+        "missing format escaped the check: {errors:?}"
+    );
 }

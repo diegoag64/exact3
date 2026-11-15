@@ -14,9 +14,14 @@ impl Interim {
             DEFAULT_VIEWPORT,
             Links::ALL,
         )?;
-        let directory = app.parent().ok_or("name the app's app.contract")?;
-        engine.app = directory.into();
-        let table = map.development_table(&engine.plan.encode(), directory)?;
+        let directory = app
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        engine.app = directory.clone();
+        let table = map.development_table(&engine.plan.encode(), &directory)?;
         engine.development_sites(&table)?;
         engine.edit = Some(edit);
         Ok(engine)

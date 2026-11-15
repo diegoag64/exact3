@@ -15,8 +15,28 @@ use exact_plan::{Plan, Stdlib, Value};
 pub enum CallError {
     /// The arguments do not fit the function.
     TypeMismatch,
+    /// The host omitted a capability used by this call.
+    MissingCapability(&'static str),
     /// Interpolation would exceed the VM's string budget.
     StringTooLong,
+}
+
+/// The optional capability a standard call uses in this plan.
+/// Default-locale time formatting stays in core when no format data is carried.
+pub(crate) fn required_capability(f: Stdlib, plan: &Plan) -> Option<&'static str> {
+    use Stdlib::*;
+    match f {
+        FormatTime if plan.format.is_none() => None,
+        FormatTime | FormatDate | FormatNumber | ToFixed | FormatDecimal | FormatDay => {
+            Some("format")
+        }
+        Frame | Measure | RangeFrame | ElementFromPoint | ElementsFromPoint | QuerySelectorAll => {
+            Some("geometry")
+        }
+        Open | Push | Replace | Back | Select | Go | Stack | Top | Depth | Params | SearchParam
+        | Fragment | SharedFiles => Some("router"),
+        _ => None,
+    }
 }
 
 /// Call `f` with `args` (already arity-checked).
@@ -29,6 +49,17 @@ pub fn call(
     format: crate::runner::FormatLink,
     geometry: Option<&crate::geometry::GeometryEnv<'_>>,
 ) -> Result<Value, CallError> {
+    let missing = match required_capability(f, plan) {
+        Some("format") => format.is_none(),
+        Some("geometry") => geometry.is_none(),
+        Some("router") => router.is_none(),
+        _ => false,
+    };
+    if missing {
+        return Err(CallError::MissingCapability(
+            required_capability(f, plan).unwrap(),
+        ));
+    }
     if f == Stdlib::T {
         // The compiler proved the key and placeholder names. Check the
         // expanded byte length before allocating the translated string.
@@ -188,7 +219,9 @@ fn call_value(
         Stdlib::FormatTime => match (args.get(2)?.as_str()?, args.get(3)?.as_str()?) {
             ("short", "") => format_time(num(0)?, num(1)?),
             ("2-digit", "") => format_time_two_digit(num(0)?, num(1)?),
-            ("short" | "2-digit", _) => return format?(f, args, plan),
+            ("short" | "2-digit", _) if required_capability(f, plan) == Some("format") => {
+                return format?(f, args, plan)
+            }
             _ => return None,
         },
         // @ref LLP 1054.000.003 D8 — the linked capability, or a trap.

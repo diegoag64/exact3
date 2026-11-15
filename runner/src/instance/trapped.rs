@@ -20,8 +20,8 @@ pub(super) enum Evaluated {
 }
 
 impl NodeInst {
-    /// Binding `b` of this node. `Pending` is not the binding's: the
-    /// settlement retries it.
+    /// Binding `b` of this node. Settlement retries `Pending`; a missing
+    /// capability refuses the update instead of unsetting the row.
     pub(super) fn eval_row(
         &mut self,
         u: &mut Update<'_>,
@@ -36,7 +36,9 @@ impl NodeInst {
                 }
                 Ok(Evaluated::Value(value))
             }
-            Err(trap @ Trap::Pending { .. }) => Err(InstanceError::Trap(trap)),
+            Err(trap @ (Trap::Pending { .. } | Trap::MissingCapability { .. })) => {
+                Err(InstanceError::Trap(trap))
+            }
             Err(trap) => {
                 let trapped = &mut self.rare().trapped;
                 let first = !trapped.contains(&b.0);

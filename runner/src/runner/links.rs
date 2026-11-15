@@ -4,7 +4,6 @@ use super::{canvas2d, router, RunnerError};
 use crate::DataError;
 use exact_kernel::NodeType::{Canvas, List};
 use exact_plan::{Opcode, Plan, Stdlib, Value};
-use Stdlib::*;
 
 /// What a host links of the answers the runner gives itself (LLP 1047 D3):
 /// each capability's, or `None` when the artifact doesn't link it, so its
@@ -130,14 +129,11 @@ fn requirements(p: &Plan) -> Required {
             if i.op != Opcode::Call {
                 continue;
             }
-            match Stdlib::from_wire(i.args[0] as u8) {
-                Some(
-                    FormatTime | FormatDate | FormatNumber | ToFixed | FormatDecimal | FormatDay,
-                ) => format = true,
-                Some(
-                    Frame | Measure | RangeFrame | ElementFromPoint | ElementsFromPoint
-                    | QuerySelectorAll,
-                ) => geometry = true,
+            match Stdlib::from_wire(i.args[0] as u8)
+                .and_then(|f| crate::stdlib::required_capability(f, p))
+            {
+                Some("format") => format = true,
+                Some("geometry") => geometry = true,
                 _ => {}
             }
         }

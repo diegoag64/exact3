@@ -493,3 +493,57 @@ fn delivered_sites_answer_nodes_and_writes_after_sources_are_removed() {
         .unwrap_err()
         .contains("plan digest mismatch"));
 }
+
+#[test]
+fn basename_entry_with_import_answers_a_relative_site() {
+    const CHILD: &str = "EXACT_BASENAME_SITE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let directory =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/web-fixture/counter");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "basename_entry_with_import_answers_a_relative_site",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .current_dir(directory)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+    let mut e = Interim::new(std::path::Path::new("app.contract"), 7).unwrap();
+    e.open("/").unwrap();
+    e.open("/counter").unwrap();
+    let r = e.take_revision().unwrap().unwrap();
+    for node in &r.nodes {
+        assert!(matches!(
+            e.sync(Question::Site { node: node.node }),
+            Ok(Answered::Site(_))
+        ));
+    }
+    let Answered::Texts(files) = e.sync(Question::Sources).unwrap() else {
+        panic!("missing sources")
+    };
+    assert!(!files.is_empty());
+    assert!(files.iter().all(|f| !std::path::Path::new(f).is_absolute()));
+}
+
+#[test]
+fn readme_describes_the_delivered_table_and_current_link_check() {
+    let readme = include_str!("../README.md");
+    for fact in [
+        "Interim::development_sites(&mut self, bytes: &[u8])",
+        "surface_answer",
+        "`runner/src/runner/links.rs`",
+        "Core passes the absence check",
+    ] {
+        assert!(readme.contains(fact), "README omits {fact}");
+    }
+}

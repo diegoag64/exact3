@@ -531,6 +531,7 @@ impl DevelopmentTable {
     }
 }
 fn public_path(path: &str) -> bool {
+    let path = path.strip_prefix("exact:").unwrap_or(path);
     !path.is_empty()
         && !path.contains(['\\', ':', '\0'])
         && path
@@ -538,27 +539,28 @@ fn public_path(path: &str) -> bool {
             .all(|p| !p.is_empty() && p != "." && p != ".." && p != "~")
 }
 impl SourceMap {
-    /// Build XST version 1 beside the final encoded plan. Sources outside the app are refused.
-    pub fn development_table(&self, plan: &[u8], app: &std::path::Path) -> Result<Vec<u8>, String> {
-        let canonical_app = app.canonicalize().ok();
+    /// Build XST version 1 with compiler-recorded public source identities.
+    pub fn development_table(
+        &self,
+        plan: &[u8],
+        _app: &std::path::Path,
+    ) -> Result<Vec<u8>, String> {
         let mut out = b"XST\x01".to_vec();
         out.extend_from_slice(&Sha256::digest(plan));
         let nodes = (0..self.sites.nodes.len()).map(|id| (0, id as u64));
         let writes = self.sites.writes.iter().map(|(pc, _)| (1, *pc));
         for (kind, id) in nodes.chain(writes) {
-            let (file, (span, end)) = if kind == 0 {
+            let (_, (span, end)) = if kind == 0 {
                 self.node_extent(id as usize)
             } else {
                 self.write(id)
             }
             .ok_or("development sites: missing source range; rebuild the mapped plan")?;
-            let path = file
-                .strip_prefix(app)
-                .or_else(|_| file.strip_prefix(canonical_app.as_deref().unwrap_or(app)))
-                .ok()
-                .and_then(|p| p.to_str())
+            let path = self
+                .sources
+                .home(span.source_id as usize)
                 .filter(|p| public_path(p))
-                .ok_or("development sites: source must have a public path relative to the app")?;
+                .ok_or("development sites: source needs a public identity; name its package")?;
             let text = &self.sources.texts[span.source_id as usize];
             let offset = |line: u32, col: u32| -> Result<u32, String> {
                 let start = std::iter::once(0)
@@ -666,7 +668,7 @@ mod portable_tests {
     use super::*;
     use std::path::Path;
 
-    fn compare(map: &SourceMap, table: &DevelopmentTable, root: &Path) -> Result<(), String> {
+    fn compare(map: &SourceMap, table: &DevelopmentTable, _root: &Path) -> Result<(), String> {
         let offset = |text: &str, line: u32, col: u32| {
             text.split_inclusive('\n')
                 .take(line as usize - 1)
@@ -675,33 +677,74 @@ mod portable_tests {
                 + col
                 - 1
         };
-        let mut count = 0;
         for (kind, id) in (0..map.sites.nodes.len())
             .map(|i| (0, i as u64))
             .chain(map.sites.writes.iter().map(|(pc, _)| (1, *pc)))
         {
-            let (file, (start, end)) = if kind == 0 {
+            let (_, (start, end)) = if kind == 0 {
                 map.node_extent(id as usize)
             } else {
                 map.write(id)
             }
             .unwrap();
-            let text = std::fs::read_to_string(file).unwrap();
+            let text = &map.sources.texts[start.source_id as usize];
             let site = table.get(kind, id).ok_or("missing site")?;
-            if site.path != file.strip_prefix(root).unwrap().to_str().unwrap()
+            if Some(site.path.as_str()) != map.sources.home(start.source_id as usize)
                 || site.range
                     != [
-                        offset(&text, start.line, start.col),
-                        offset(&text, end.line, end.end_col),
+                        offset(text, start.line, start.col),
+                        offset(text, end.line, end.end_col),
                     ]
                 || site.position != [start.line, start.col, end.line, end.end_col]
             {
                 return Err("source range differs".into());
             }
-            count += 1;
         }
-        println!("exhaustive locations: {count}");
         Ok(())
+    }
+
+    #[test]
+    fn portable_every_compiling_input_constructs_a_matching_table() {
+        fn inputs(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    inputs(&path, out);
+                } else if path.extension().is_some_and(|e| e == "contract") {
+                    out.push(path);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = vec![];
+        for dir in ["apps", "contract/corpus", "contract/reference"] {
+            inputs(&root.join(dir), &mut files);
+        }
+        files.sort();
+        let (mut compiled, mut constructed) = (0, 0);
+        let mut failures = vec![];
+        for path in &files {
+            let Ok((plan, map)) = crate::compile_path_mapped(path) else {
+                continue;
+            };
+            compiled += 1;
+            let bytes = plan.encode();
+            match map.development_table(&bytes, path.parent().unwrap()) {
+                Ok(table) => {
+                    constructed += 1;
+                    let table = SourceMap::read_development_table(&table, &bytes).unwrap();
+                    if let Err(e) = compare(&map, &table, path.parent().unwrap()) {
+                        failures.push(format!("{}: {e}", path.display()));
+                    }
+                }
+                Err(e) => failures.push(format!("{}: {e}", path.display())),
+            }
+        }
+        println!(
+            "portable inputs {}, compiled {compiled}, constructed {constructed}",
+            files.len()
+        );
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     fn resign(bytes: &mut [u8]) {
@@ -709,6 +752,45 @@ mod portable_tests {
         let checksum = Sha256::digest(&bytes[..end]);
         bytes[end..].copy_from_slice(&checksum);
     }
+    #[test]
+    fn portable_public_identities_include_builtins_and_linked_packages() {
+        assert!(public_path("exact:content"));
+        assert!(public_path("@scope/site-kit/card.contract"));
+        #[cfg(unix)]
+        {
+            let dir = std::env::temp_dir().join(format!("sites-linked-{}", std::process::id()));
+            let app = dir.join("app");
+            let package = dir.join("package");
+            std::fs::create_dir_all(app.join("node_modules")).unwrap();
+            std::fs::create_dir_all(&package).unwrap();
+            std::fs::write(
+                package.join("package.json"),
+                r#"{"name":"site-kit","version":"1.0.0"}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                package.join("index.contract"),
+                "component Card\n  view\n    text \"card\"\n",
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(&package, app.join("node_modules/site-kit")).unwrap();
+            std::fs::write(
+                app.join("app.contract"),
+                "use Card from \"site-kit\"\ncomponent App\n  view\n    Card()\n",
+            )
+            .unwrap();
+            let (plan, map) = crate::compile_path_mapped(&app.join("app.contract")).unwrap();
+            let bytes = map.development_table(&plan.encode(), &app).unwrap();
+            let table = SourceMap::read_development_table(&bytes, &plan.encode()).unwrap();
+            assert!(table
+                .0
+                .values()
+                .any(|s| s.path == "site-kit/index.contract"));
+            assert_eq!(compare(&map, &table, &app), Ok(()));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     #[test]
     fn portable_paths_refuse_absolute_parent_and_platform_paths() {
         for path in [
@@ -719,6 +801,13 @@ mod portable_tests {
             "a\\app.contract",
             "~",
             "a//app.contract",
+            "exact:/app.contract",
+            "exact:exact:content",
+            "exact:../app.contract",
+            "exact:C:/app.contract",
+            "a/./b",
+            "a/~/b",
+            "a\0b",
         ] {
             assert!(!public_path(path));
         }
@@ -729,9 +818,6 @@ mod portable_tests {
         bytes[49] = b'/';
         resign(&mut bytes);
         assert!(SourceMap::read_development_table(&bytes, &plan).is_err());
-        assert!(map
-            .development_table(&plan, &root.join("elsewhere"))
-            .is_err());
     }
     #[test]
     fn portable_sites_match_maps_and_refuse_seeded_shift_and_wrong_digest() {

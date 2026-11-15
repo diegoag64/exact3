@@ -7,8 +7,11 @@ A presenter starts with `engine/api/src/lib.rs`, then `tests/host.rs` and the ho
 in `apps/notes/slice.toml`. Construct with
 `Interim::from_plan(bytes, session, Box<dyn Platform>, Viewport, Links)`.
 `Links` re-exports the runner's link record: name `CORE`, `ALL`, or individual links.
-Construction refuses missing router, lists, canvas, format, geometry, surface and keyframes
-links by name, together. The guard scans the decoded plan, including action bytecode.
+Construction refuses missing router, lists, canvas, format, geometry, `surface_answer` and
+keyframes links by name, together. Selection and admission share the roster in
+`runner/src/runner/links.rs`, used by both engines. The guard scans the decoded plan,
+including action bytecode. Standard calls and selection use the same capability rule;
+default-locale `formatTime` needs no format link when the plan carries no format data.
 Text-axis animation admission still needs the runner's generated requirement declaration.
 
 Open a URL, take a revision, present it, and acknowledge its header. Until acknowledgement,
@@ -54,9 +57,12 @@ teardown produce `Refused`.
 `Interim::new` compiles source and uses the kernel's monospace measurer at `DEFAULT_VIEWPORT`.
 Source construction and token editing live in `src/build.rs`; only `new` installs the
 editor. A development consumer of delivered bytes calls
-`Interim::development_sites(contract::SourceMap)` with that plan's source table. The
-lookup closure owns the table; a release consumer installs none and links none of its
-lookup or destruction code. There is no `provenance/` crate in this tree; adopting its
+`Interim::development_sites(&mut self, bytes: &[u8])` with that plan's byte table,
+produced by `SourceMap::development_table(plan_bytes, app_root)`. The reader validates
+the plan digest and checksum before installing the table. Paths are compiler-recorded
+public identities: app-relative paths, package paths, or one `exact:` prefix. The lookup
+closure owns the table; a release consumer installs none and links none of its lookup
+or destruction code. There is no `provenance/` crate in this tree; adopting its
 shared record awaits that crate. Without a table, `Site` returns `AppRefused` and `Sources`
 is empty. `SetToken` needs source-backed construction and returns the diff's changed lines.
 
@@ -74,6 +80,7 @@ The optimized binary check is explicit because it exceeds the blocking gate's bo
 `cargo test -p exact-engine-interim --test linking -- --ignored --nocapture`.
 It builds hello consumers with the Apple tool's optimization settings, runs them, checks
 symbols before stripping, then measures stripped copies. `all-host` is the retained
-`ALL` construction seed. The check still refuses `core-host`: generic router/canvas code
-and collection/reorder code remain reachable in the runner even with core links. The
-runner must remove those references before the unused-capability obligation passes.
+`ALL` construction seed. Core passes the absence check for formatting, geometry,
+compiler and development-table code, the fallback measurer, Unicode line breaking and
+list-engine symbols. Router, canvas and collection symbols remain in the explicit
+awaited set; this check requires their presence until they move to the absence set.
