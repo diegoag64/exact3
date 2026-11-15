@@ -360,3 +360,10 @@ check = "cargo test -p exact-painted"
 seeded = "cargo test -p exact-painted seeded_"
 interface = "painted/src/lib.rs"
 ceiling = 524
+
+[[piece]]
+path = "engine/cost"
+check = "cargo test --release -p exact-engine-cost -- --test-threads=1"
+seeded = "cargo test --release -p exact-engine-cost seeded_ -- --test-threads=1"
+interface = "engine/api/src/lib.rs"
+ceiling = 700

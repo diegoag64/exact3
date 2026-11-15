@@ -6,12 +6,8 @@ edition = "2021"
 publish = false
 [dependencies]
 contract = { path = "../../contract/cli" }
-exact-engine-api = { path = "../../engine/api" }
-exact-engine-shell = { path = "../../engine/shell" }
-exact-engine-interim = { path = "../../engine/interim" }
-exact-scene = { path = "../../scene" }
+exact-engine-cost = { path = "../../engine/cost" }
 serde_json = "1"
-libc = "0.2"
 [patch.crates-io]
 taffy = { path = "../../vendor/taffy" }
 [profile.release]

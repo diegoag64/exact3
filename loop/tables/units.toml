@@ -242,3 +242,17 @@ gate = false
 package = "exact-engine-interim"
 paths = ["engine/interim", "contract/cli/src/map.rs"]
 reason = "Optimized binary construction exceeds the blocking gate budget and checks reader and text measurer stripping with a retained development seed."
+
+[[unit]]
+check = "cargo test --release -p exact-engine-cost -- --test-threads=1"
+gate = true
+package = "exact-engine-cost"
+paths = ["engine/cost", "contract", "engine/api", "engine/shell", "engine/interim", "engine/host", "runner", "kernel", "scene", "apps/notes"]
+reason = "Release retired instructions: calibrated process counter, seeded refusals and 36 N=10/100 turn ceilings; one measured test keeps counter brackets single threaded."
+
+[[unit]]
+check = "cargo test --release -p exact-engine-cost hourly -- --ignored --exact tests::hourly --test-threads=1 --nocapture"
+gate = false
+package = "exact-engine-cost"
+paths = ["engine/cost", "contract", "engine/api", "engine/shell", "engine/interim", "engine/host", "runner", "kernel", "scene", "apps/notes"]
+reason = "Release N=100/1000/10000 scaling, publication and unchanged-body laws; awaited failures must remain failures and ratios cannot exceed their recorded readings."

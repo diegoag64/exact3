@@ -21,6 +21,7 @@ members = [
     "data/host",
     "diag",
     "engine/api",
+    "engine/cost",
     "engine/host",
     "engine/interim",
     "engine/slice",

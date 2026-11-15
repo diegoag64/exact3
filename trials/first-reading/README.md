@@ -22,8 +22,10 @@ cargo test --release --manifest-path trials/first-reading/Cargo.toml
 ```
 
 `seed` uses the same smoke comparison with one published title observation
-corrupted; it must exit unsuccessfully. The retained unit test checks that refusal.
-The source ceiling is 500 lines. This is an isolated workspace and builds in its
+corrupted; it must exit unsuccessfully. The smoke command checks parity; the shared cost crate retains its own negative
+acceptance tests.
+The shared harness lives in `engine/cost` under its 700 counted-line ceiling;
+this trial retains the reporting CLI and its 500-line ceiling. This is an isolated workspace and builds in its
 own `target/`. The release profile uses optimization level 3, thin LTO and one
 code generation unit. The toolchain comes from the repository pin.
 

@@ -602,6 +602,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-engine-cost"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-engine-shell",
+ "exact-plan",
+ "exact-runner",
+ "exact-scene",
+ "libc",
+ "serde_json",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "exact-engine-host"
 version = "0.1.0"
 dependencies = [
