@@ -37,7 +37,7 @@ export async function film(s, { carrier, timing, scale }, path, { over, every, w
       }
       const file = resolve(dir, `${String(images.length).padStart(3, '0')}-${t}ms.png`);
       // The frame on disk stays at full size (D2); the sheet takes it at the drive's --scale.
-      told.push(last = await s.tagged(typeof window === 'function' ? await window(file) : await worldTells(s, await carrier.screenshot(file, window, true)))); // a function: a world's look frame; a live frame's tells (LLP 1127.000 D1)
+      told.push(last = await s.tagged(typeof window === 'function' ? await window(file) : await worldTells(s, await carrier.screenshot(file, window, true)))); // a function: a world's look frame; a live frame's tells
       const { image } = s.scaled(last);
       if (scale !== undefined) last = { ...last, scale };
       if (images.length && (image.width !== images[0].width || image.height !== images[0].height)) throw new Error(`frame ${i} is ${image.width}×${image.height}, frame 0 ${images[0].width}×${images[0].height}; film needs one size`);

@@ -247,7 +247,7 @@ let updateQueries;
 const updates = () => updateQueries ??= ["(update: slow)", "(update: none)"].map(q => globalThis.matchMedia?.(q));
 export const UPDATES = ["fast", "slow", "none"];
 export const updateCode = () => updates()[1]?.matches ? 2 : updates()[0]?.matches ? 1 : 0;
-/** A phone-sized screen (its short side under 600 CSS px): the GPU tier's class when the adapter says nothing it knows, and never `high` (LLP 1139.003 D2). */ export const handheld = (platform = globalThis) => Math.min(platform.screen?.width ?? Infinity, platform.screen?.height ?? Infinity) < 600;
+/** A phone-sized screen (its short side under 600 CSS px): the GPU tier's class when the adapter says nothing it knows, and never `high`. */ export const handheld = (platform = globalThis) => Math.min(platform.screen?.width ?? Infinity, platform.screen?.height ?? Infinity) < 600;
 export const onPreferences = (changed) => {
   queries().forEach(([q]) => q.addEventListener("change", changed));
   updates().forEach(q => q?.addEventListener?.("change", changed));
@@ -296,7 +296,7 @@ export function pageReporter(agent, platform = globalThis) {
   const loaded = agent ? "" : platform.performance?.getEntriesByType?.("navigation")?.[0]?.type;
   let told;
   const gpuTier = () => told ?? (handheld(platform) ? "low" : "high");
-  // @ref LLP 1139.003 D2 — the GPU tier: the adapter's, told by gpu-glue.js before the device is made (gpu-tier.js), else the screen's class; the agent's is `high` until `prefer gpu-tier`
+  // The GPU tier: the adapter's, told by gpu-glue.js before the device is made (gpu-tier.js), else the screen's class; the agent's is `high` until `prefer gpu-tier`
   const navigationType = ["reload", "back_forward"].includes(loaded) ? loaded : "navigate";
   const read = () => agent ? {
     ...facts,

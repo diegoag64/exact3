@@ -527,7 +527,7 @@ export async function open({
         return this.clock('settle', round + 1);
       }
       if (soon.length) Object.assign(r, settleBound(soon));
-      return req.settle ? worldTells(s, r) : r; // a drawing world's tells at rest (LLP 1127.000 D1)
+      return req.settle ? worldTells(s, r) : r; // a drawing world's tells at rest
     },
     /** The window to `w`x`h` points (reader: repagination): the browser's viewport, a macOS window, the Linux
      * presenter. The wire's
@@ -660,7 +660,7 @@ export async function open({
           await s.op({ op: 'screenshot', ...(await s.target(target)), world: true, path: resolve(path) }),
         );
       const r = await carrier.screenshot(resolve(path), target, film, form === 'status', form === 'app');
-      if (scale === undefined) return worldTells(s, await s.tagged(r)); // a drawing world's tells (LLP 1127.000 D1)
+      if (scale === undefined) return worldTells(s, await s.tagged(r)); // a drawing world's tells
       const { image, shrunk } = s.scaled(r);
       if (shrunk) writeFileSync(r.screenshot, encodePng(image));
       return worldTells(s, await s.tagged({ ...r, scale }));

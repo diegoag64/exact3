@@ -411,7 +411,7 @@ fn a_generated_painting_hosts_bake_writes_the_apps_hatches_install() {
 
 /// A game's compiler reads `.shells/app.json`, which the bake resolves from its
 /// `app.json`; edited since, the refusal says the copy is stale and how to
-/// regenerate it (LLP 1139.004 D2). The record is the authored file's content.
+/// regenerate it. The record is the authored file's content.
 #[test]
 fn a_word_added_to_a_game_app_json_after_its_shells_names_the_stale_copy() {
     use sha2::{Digest, Sha256};

@@ -62,7 +62,7 @@ export function sessionInput(s, { carrier, host, timing, touch, app }) {
           mode: timing,
         }); // a MIDI input's message (LLP 1125 §4): the runner's input, the arm absent
       if (s.held) throw new Error(`a drag's finger is down (${s.held}): only reads and the clock until it lifts`);
-      // a pad's stick (LLP 1127.003 D3)
+      // a pad's stick
       if (opts.stick !== undefined) return padOp({ op: 'tap', s, target, opts, host, timing });
       let node,
         part = await partTap({ s, host, touch }, target, opts);
@@ -393,7 +393,7 @@ export function sessionInput(s, { carrier, host, timing, touch, app }) {
     /** Deliver a location to a navigation root (LLP 1038 D11), or set an input's text through the host's text input
      * path; an iframe accepts `{text, selector}` or `{key, selector}` for its guest. */
     async type(target, text) {
-      // `type <surface> message <text>`, `post` (LLP 1139.004 D1)
+      // `type <surface> message <text>`, `post`
       if (text?.message !== undefined) return postInto(s, target, text.message, { host, timing });
       if (holdOf(target)) {
         if (s.held) throw new Error(`a drag's finger is down (${s.held}): only reads and the clock until it lifts`);
@@ -401,7 +401,7 @@ export function sessionInput(s, { carrier, host, timing, touch, app }) {
       }
       if (typeof text === 'string' && text.startsWith('share:')) return s.share(target, text);
       const options = typeof text === 'object' && text !== null ? text : { text };
-      // a pad button on a world canvas (LLP 1127.003 D3)
+      // a pad button on a world canvas
       if (/^Gamepad/.test(options.key ?? '')) return padOp({ op: 'type', s, target, opts: options, host, timing });
       keyArguments(options);
       if (options.key != null) await validateKey(options.key, carrier);

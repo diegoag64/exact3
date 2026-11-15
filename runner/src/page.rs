@@ -11,7 +11,7 @@
 //! fixed at launch: [`crate::time::Launch`]). The host observes them; the app reads them
 //! by field name from one reserved source. The word also carries the
 //! device's GPU tier, which an app reads as `exactViewport().gpuTier`.
-//! @ref LLP 1069.000 D2; LLP 1069.003 D5; LLP 1069.010 D2, D8; LLP 1125 D12; LLP 1139.003 D2
+//! @ref LLP 1069.000 D2; LLP 1069.003 D5; LLP 1069.010 D2, D8; LLP 1125 D12
 
 use exact_plan::Value;
 
@@ -99,7 +99,7 @@ pub struct Page {
     /// The device's GPU tier as an index into [`GPU_TIERS`]: chosen once,
     /// before the GPU device is made, from the adapter's facts or the
     /// screen's class; `high` (0) under the agent until `prefer gpu-tier`
-    /// (LLP 1139.003 D2). Read as `exactViewport().gpuTier`.
+    ///. Read as `exactViewport().gpuTier`.
     pub gpu_tier: u8,
 }
 
@@ -254,7 +254,7 @@ mod tests {
             Page::default().field("restores"),
             Some(exact_plan::Value::Number(0.0))
         );
-        // LLP 1139.003 D2: bits 11–12, zero `high`, beside `persisted` (bit 10).
+        // Bits 11–12, zero `high`, beside `persisted` (bit 10).
         assert_eq!(Page::default().gpu_tier(), "high");
         assert_eq!(Page::from_bits(1 << 11).gpu_tier(), "mid");
         assert_eq!(Page::from_bits(2 << 11 | 1024).gpu_tier(), "low");

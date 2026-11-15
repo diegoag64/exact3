@@ -23,7 +23,7 @@ impl<D: DataSource> Runner<D> {
             page,
             SOURCE,
             |r, previous, mut readers| {
-                // The GPU tier is read through `exactViewport` (LLP 1139.003 D2).
+                // The GPU tier is read through `exactViewport`.
                 let tier = previous.gpu_tier != page.gpu_tier;
                 readers.retain(|i| r.page_reads_changed(*i, *previous));
                 if tier {

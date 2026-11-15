@@ -250,7 +250,7 @@ fn page_focus_reanswers_only_the_readers_of_it() {
     assert_eq!(online.resource("onLine").cloned(), one(false));
 }
 
-/// LLP 1139.003 D2: `exactViewport().gpuTier` is the page facts' tier,
+/// `exactViewport().gpuTier` is the page facts' tier,
 /// `high` until a host tells another, and a change re-answers its readers.
 #[test]
 fn gpu_tier_is_a_page_fact_read_through_the_viewport() {

@@ -51,7 +51,7 @@ const router = {
     posts.push([name, text, at]);
     return null;
   },
-  // The driver's `post` (LLP 1139.004 D1), as gpu-glue.js answers it for one artifact.
+  // The driver's `post`, as gpu-glue.js answers it for one artifact.
   surfaceOf: view => names.get(view),
   liveSurface() {
     const live = [...new Set(names.values())];

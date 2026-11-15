@@ -291,7 +291,7 @@ function resetRecovery() {
 function fallback(entry) {
   if (entry.fallbackApplied) return;
   entry.fallbackApplied = true;
-  // No adapter: the canvas's box says why, and world requests are refused by type (LLP 1139.003 D1).
+  // No adapter: the canvas's box says why, and world requests are refused by type.
   if (api.recovery?.code === "no-adapter") { entry.unsupported = refusal(api.recovery.error); showRefusal(entry); }
   entry.terminal = true;
   entry.wants = false;
@@ -603,7 +603,7 @@ function live(view) {
   return entry?.id && exact.views.get(view) === entry.host && entry.el.isConnected ? entry : null;
 }
 // A terminal surface keeps its world, its input and its asset delivery for a later swap,
-// but answers no agent request: it has no renderer (LLP 1139.003 D1).
+// but answers no agent request: it has no renderer.
 function answering(view) {
   const entry = live(view);
   return entry?.terminal ? null : entry;
@@ -931,7 +931,7 @@ const api = {
     for (const { surface, event } of events) { const queued = posts.get(surface) ?? posts.set(surface, []).get(surface); if (queued.length < 1024) queued.push(event); } // a world's queue holds 1,024
     for (const name of new Set(events.map(e => e.surface))) deliverPosts(name);
   },
-  // The driver's `post` (LLP 1139.004 D1): a canvas's surface name, the page's
+  // The driver's `post`: a canvas's surface name, the page's
   // one world's, and whether posts to a name still wait for its canvas.
   surfaceOf: (view) => surfaces.get(view)?.name,
   liveSurface() {
@@ -954,7 +954,7 @@ const api = {
       messages(entry); schedule();
       return ok ? tagged({phase:request.phase, delivery:"recognized"}) : {error:gpu.gpu_error()};
     }
-    // The agent's pad (LLP 1127.003 D3): the world queues it as a host's pad event.
+    // The agent's pad: the world queues it as a host's pad event.
     if ((request.op === "type" && /^Gamepad/.test(request.key ?? "")) || (request.op === "tap" && request.stick !== undefined)) {
       if (!entry.wantsInput) return { error: `view ${request.id}'s surface does not take input` };
       const reply = agent(request.id, request) ?? { error: `view ${request.id} has no world` };
@@ -977,7 +977,7 @@ const api = {
       for (let i = 0; i < bytes.length; i += 8192) encoded += String.fromCharCode(...bytes.subarray(i, i + 8192));
       return tagged({ data: btoa(encoded), bytes: bytes.length, hash: state?.world?.hash, tick: state?.tick });
     }
-    // A look frame (LLP 1127.000) reads back on the page's next turn: the module
+    // A look frame reads back on the page's next turn: the module
     // answers `pending` until its maps land, and this waits, up to 5 s.
     if ((request.op === "screenshot" && request.form === "look") || (request.op === "state" && (request.look || request.draws || request.visible))) return recoveringDevice || recoveryTimer ? { unavailable: "no picture while the device recovers" } : (async () => {
       for (const end = performance.now() + 5000; performance.now() < end; await new Promise((r) => setTimeout(r, 4))) {
@@ -1004,7 +1004,7 @@ const api = {
     if (api.answers(request)) return restoreReply(reply);
     if (request.op === "tree") for (const node of reply.nodes ?? []) {
       const page = surfaces.get(node.id)?.refusalPage;
-      if (page) node.status = page.text; // the refusal page's role=status (LLP 1139.003 D1)
+      if (page) node.status = page.text; // the refusal page's role=status
       const summary = agent(node.id, { op: "tree", summary: true });
       if (summary?.world) node.world = summary.world;
     }
@@ -1169,7 +1169,7 @@ const api = {
     schedule();
     return worlds;
   },
-  /// The agent's `prefer gpu-tier` (LLP 1139.003 D2): each canvas's renderer
+  /// The agent's `prefer gpu-tier`: each canvas's renderer
   /// is made again at the new tier's rung, on the same device, under the same
   /// world and surface; a rung is otherwise read once, when a renderer is made.
   retier(tier) {
@@ -1298,7 +1298,7 @@ async function swap(version) {
 const t0 = performance.now();
 try {
   const version = (stem === "gpu" ? exact.gpuVersion : exact.gpuVersions?.[stem]) ?? 0;
-  // The tier is chosen before the device is made, from the adapter's facts (LLP 1139.003 D2).
+  // The tier is chosen before the device is made, from the adapter's facts.
   tierCode = Math.max(0, TIERS.indexOf(await chooseTier(exact.pageFacts)));
   gpu = guardedModule(await loadModule(version));
   gpu.gpu_tier?.(tierCode);

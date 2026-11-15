@@ -1,21 +1,21 @@
 //! The authority model: carried, not inferred.
 //!
-//! LLP 0067 R2 binds a capability grant to the identity of the binding a
+//! Ibex's design record 0067 R2 binds a capability grant to the identity of the binding a
 //! module was handed at instantiation. Nothing here inspects a call stack,
 //! because nothing in Ibex 2 is permitted to.
 //!
 //! Under D1 and D2 the binary question — *may this module reach the network at
 //! all?* — is answered structurally: a module that was not injected `fetch`
 //! has no expression that evaluates to one. So what lives here is only the
-//! **parameterized** half of LLP 0059.000 §4: the per-family questions asked
-//! against a grant the caller already provably holds (LLP 0067 §2 keeps the
+//! **parameterized** half of Ibex's design record 0059.000 §4: the per-family questions asked
+//! against a grant the caller already provably holds (Ibex's design record 0067 §2 keeps the
 //! current list).
 //!
 //! This is pure Rust and needs no engine, which is why it is the first thing
 //! built.
 //!
-//! @ref LLP 0067 — the parameterized questions the boundary asks
-//! @ref LLP 0059.000 — the six capabilities and their granularity
+//! @ref Ibex's design record 0067 — the parameterized questions the boundary asks
+//! @ref Ibex's design record 0059.000 — the six capabilities and their granularity
 
 use std::collections::BTreeSet;
 mod local;
@@ -62,7 +62,7 @@ impl Origin {
 /// anybody wrote down.
 ///
 /// Paths reaching here are expected to be already resolved through the virtual
-/// filesystem namespace (LLP 0059.000 §3.11), so `..` has no meaning at this
+/// filesystem namespace (Ibex's design record 0059.000 §3.11), so `..` has no meaning at this
 /// layer and is rejected rather than interpreted.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PathPrefix(Vec<String>);
@@ -170,10 +170,10 @@ pub enum Operation {
     /// Open a database by path. Capability `sqlite.open`.
     SqliteOpen { path: String },
     /// Keep — read, replace, forget — one secret by name. Capability
-    /// `secret.keep` (LLP 0069 §1).
+    /// `secret.keep` (Ibex's design record 0069 §1).
     SecretKeep { name: String },
     /// Read, write, delete, and list durable state under one scope.
-    /// Capability `storage.kv` (LLP 0070 §1): keys are free within the
+    /// Capability `storage.kv` (Ibex's design record 0070 §1): keys are free within the
     /// scope, and the scope is the grant.
     StorageKv { scope: String },
 }
@@ -257,7 +257,7 @@ impl Grant {
 
 /// The authority a single binding carries.
 ///
-/// This is the value LLP 0060 D1 is about. It is handed to a binding at module
+/// This is the value Ibex's design record 0060 D1 is about. It is handed to a binding at module
 /// instantiation and consulted at the boundary. It is never derived from a
 /// frame, a `Domain`, or a job queue, and there is deliberately no constructor
 /// that reads ambient state.
@@ -279,7 +279,7 @@ impl GrantSet {
 
     /// The environment variables this set may read, in a stable order.
     ///
-    /// `process.env` is a **snapshot**, not a live proxy (LLP 0059.000 §3.8),
+    /// `process.env` is a **snapshot**, not a live proxy (Ibex's design record 0059.000 §3.8),
     /// and the snapshot is built from exactly this list — so a module cannot
     /// see a variable it was not granted, with no check at read time. The
     /// capability is the object's contents.
@@ -313,7 +313,7 @@ impl GrantSet {
         }
     }
 
-    /// The kv scopes this set may use, in a stable order (LLP 0070 §1).
+    /// The kv scopes this set may use, in a stable order (Ibex's design record 0070 §1).
     pub fn kv_scopes(&self) -> Vec<&str> {
         self.grants
             .iter()
@@ -325,7 +325,7 @@ impl GrantSet {
     }
 
     /// The secrets this set may keep, in a stable order: the load list a
-    /// host reads into a snapshot before its consumer boots (LLP 0069 §1).
+    /// host reads into a snapshot before its consumer boots (Ibex's design record 0069 §1).
     pub fn kept_secrets(&self) -> Vec<&str> {
         self.grants
             .iter()
@@ -369,7 +369,7 @@ impl GrantSet {
     /// Parse a grant spec: one grant per line, `capability target`.
     ///
     /// Fixed at creation, because a grant set that can be added to after the
-    /// fact is ambient authority wearing a struct (LLP 0067 §2). Blank lines
+    /// fact is ambient authority wearing a struct (Ibex's design record 0067 §2). Blank lines
     /// and `#` comments are ignored.
     ///
     /// ```text
@@ -684,7 +684,7 @@ fn origin(target: &str, wildcard: bool) -> Result<Origin, String> {
     Ok(Origin::new(scheme, host, port))
 }
 
-/// Secret and storage scope names (ibex LLP 0069 / 0070).
+/// Secret and storage scope names (Ibex's design record 0069 and 0070).
 pub fn valid_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name.bytes().all(|b| {
@@ -943,7 +943,7 @@ mod tests {
         assert!(set.permits(&Operation::EnvRead {
             name: "NODE_ENV".into()
         }));
-        // The canonical supply-chain case from LLP 0059.000 §3.8.
+        // The canonical supply-chain case from Ibex's design record 0059.000 §3.8.
         assert!(!set.permits(&Operation::EnvRead {
             name: "AWS_SECRET_ACCESS_KEY".into()
         }));

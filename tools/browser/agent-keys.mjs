@@ -473,7 +473,7 @@ export function tapWords(args, held = false) {
     // The mouse's buttons : the left, a double click, the right (`contextmenu`), the middle (`auxclick`), n clicks.
     case 'mouse': case 'dblclick': case 'contextmenu': case 'auxclick': return [first, { [form]: true, ...options(rest, ['at', 'modifiers']) }];
     case 'clicks': return [first, { clicks: number(rest[0], 'clicks'), ...options(rest.slice(1), ['at', 'modifiers']) }];
-    // A pad's stick on a world canvas (LLP 1127.003 D3): `tap world stick left 0.7 -0.2 [for <ms>]`.
+    // A pad's stick on a world canvas: `tap world stick left 0.7 -0.2 [for <ms>]`.
     case 'stick':
       if (!['left', 'right'].includes(rest[0]) || !(rest.length === 3 || (rest.length === 5 && rest[3] === 'for'))) refuse('stick takes left or right, x and y in [-1, 1], and optionally for <ms>');
       return [first, { stick: rest[0], value: [number(rest[1], 'stick'), number(rest[2], 'stick')], ...(rest[3] === 'for' ? { for: number(rest[4], 'for') } : {}) }];
@@ -554,7 +554,7 @@ export function typeArguments(args) {
   return [args[0], {key:args[2], ...(args[3] != null ? {phase:args[3]} : {})}];
 }
 
-/** A pad on a world canvas (LLP 1127.003 D3): `type <canvas> key Gamepad…` presses a pad button, `tap <canvas> stick
+/** A pad on a world canvas: `type <canvas> key Gamepad…` presses a pad button, `tap <canvas> stick
  * left|right <x> <y>` moves a stick in the Gamepad API's axes (positive y is down). Each is the agent's pad 0, reported to
  * the world as a host reports a real one (`delivery: synthesized`) and held across requests; `for <ms>` holds it that long
  * on the clock, then lets go. */
@@ -572,7 +572,7 @@ export async function padOp({ op, s, target, opts, host, timing }) {
   return s.landed(tag({ ...steps[0], for: opts.for, steps }));
 }
 
-/** Post `message` into a world surface, as the page's `postMessage(text, surface)` does (LLP 1139.004 D1):
+/** Post `message` into a world surface, as the page's `postMessage(text, surface)` does:
  * `target` is a canvas the tree finds (a testId, a label) or a surface's name; none, the page's one world.
  * The host queues it as `InputEvent::Message`, the next tick reads it, and a surface with no live canvas
  * holds it, as it holds the page's posts. */
