@@ -1,0 +1,13 @@
+//! A dependency-free location value and the executable trial of LLP 1172.007 step 14.
+//! No navigation history or mutable singleton is part of this crate.
+mod codec;
+mod model;
+mod projection;
+mod restore;
+
+pub use codec::{Query, Spelling, Wire};
+pub use model::*;
+pub use projection::*;
+
+#[cfg(test)]
+mod trial;

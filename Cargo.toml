@@ -2,6 +2,7 @@
 members = [
     "color",
     "kernel",
+    "location",
     "motion",
     "num",
     "svg-filter",
@@ -56,6 +57,11 @@ opt-level = 3
 
 # The runner's tests encode strings at the 64 MiB string limit, byte by byte.
 [profile.dev.package.exact-route]
+opt-level = 3
+
+# Forma folds a design per frame of a dragged value, and its bounded-stack
+# tests are written for optimized frames.
+[profile.dev.package.exact-forma]
 opt-level = 3
 
 # Development native builds: release's optimizations without whole-graph LTO,

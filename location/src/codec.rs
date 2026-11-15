@@ -1,0 +1,353 @@
+use crate::model::{parts, refuse};
+use crate::*;
+use std::collections::BTreeMap;
+
+/// Transport hooks keep alternative spellings in test-only modules.
+pub trait Spelling {
+    fn name(&self) -> &'static str;
+    fn extra_forms(&self) -> usize;
+    #[doc(hidden)]
+    fn write(&self, table: &Routes, wire: Wire) -> Result<String, Refusal>;
+    #[doc(hidden)]
+    fn read(&self, table: &Routes, url: &str) -> Result<Wire, Refusal>;
+
+    fn encode(&self, table: &Routes, value: &Location) -> Result<String, Refusal> {
+        table.validate(value)?;
+        encode_at(self, table, value)
+    }
+    fn parse(&self, table: &Routes, url: &str) -> Result<Location, Refusal> {
+        let value = parse_at(self, table, url, 0, &mut 0)?;
+        table.validate(&value)?;
+        Ok(value)
+    }
+}
+
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Wire {
+    pub path: String,
+    pub query: BTreeMap<String, String>,
+    pub context: Option<String>,
+    pub outlets: BTreeMap<String, String>,
+}
+
+/// The chosen spelling: ordinary path plus typed query parameters.
+pub struct Query;
+impl Spelling for Query {
+    fn name(&self) -> &'static str {
+        "query"
+    }
+    fn extra_forms(&self) -> usize {
+        0
+    }
+    fn write(&self, _table: &Routes, mut w: Wire) -> Result<String, Refusal> {
+        if let Some(context) = w.context {
+            w.query.insert("_context".into(), context);
+        }
+        for (name, location) in w.outlets {
+            w.query.insert(format!("_outlet.{name}"), location);
+        }
+        Ok(join_query(&w.path, w.query))
+    }
+    fn read(&self, _table: &Routes, url: &str) -> Result<Wire, Refusal> {
+        let (path, mut query) = split_query(url)?;
+        let context = query.remove("_context");
+        let mut outlets = BTreeMap::new();
+        let names: Vec<_> = query
+            .keys()
+            .filter(|k| k.starts_with("_outlet."))
+            .cloned()
+            .collect();
+        for key in names {
+            let name = &key[8..];
+            if !crate::model::identifier(name) {
+                return Err(refuse(Reason::Syntax, key, "use a declared outlet name"));
+            }
+            // The key came from this map and has not been removed yet.
+            let value = query
+                .remove(&key)
+                .ok_or_else(|| refuse(Reason::Missing, &key, "supply an outlet location"))?;
+            outlets.insert(name.to_owned(), value);
+        }
+        Ok(Wire {
+            path,
+            query,
+            context,
+            outlets,
+        })
+    }
+}
+
+fn encode_at<S: Spelling + ?Sized>(
+    codec: &S,
+    table: &Routes,
+    value: &Location,
+) -> Result<String, Refusal> {
+    let (path, query) = encode_destination(table, &value.destination)?;
+    let context = value
+        .context
+        .as_ref()
+        .map(|c| encode_destination(table, c).map(|(p, q)| join_query(&p, q)))
+        .transpose()?;
+    let outlets = value
+        .outlets
+        .iter()
+        .map(|(name, child)| Ok((name.clone(), encode_at(codec, table, child)?)))
+        .collect::<Result<_, Refusal>>()?;
+    codec.write(
+        table,
+        Wire {
+            path,
+            query,
+            context,
+            outlets,
+        },
+    )
+}
+fn parse_at<S: Spelling + ?Sized>(
+    codec: &S,
+    table: &Routes,
+    url: &str,
+    depth: usize,
+    count: &mut usize,
+) -> Result<Location, Refusal> {
+    *count += 1;
+    if depth >= MAX_DEPTH || *count > MAX_NODES {
+        return Err(refuse(
+            Reason::Limit,
+            "location tree",
+            "reduce nesting below 8 levels and size to 64 destinations",
+        ));
+    }
+    let w = codec.read(table, url)?;
+    let destination = decode_destination(table, &w.path, w.query)?;
+    let mut context = w
+        .context
+        .map(|c| {
+            *count += 1;
+            let (path, query) = split_query(&c)?;
+            decode_destination(table, &path, query)
+        })
+        .transpose()?;
+    let row = table.row(destination.route())?;
+    if context
+        .as_ref()
+        .is_some_and(|c| Some(c.route()) == row.default_context && c.params.is_empty())
+    {
+        context = None;
+    }
+    let outlets = w
+        .outlets
+        .into_iter()
+        .map(|(name, child)| Ok((name, parse_at(codec, table, &child, depth + 1, count)?)))
+        .collect::<Result<_, Refusal>>()?;
+    Ok(Location {
+        destination,
+        context,
+        outlets,
+    })
+}
+
+pub(crate) fn encode_destination(
+    table: &Routes,
+    d: &Destination,
+) -> Result<(String, BTreeMap<String, String>), Refusal> {
+    let row = table.row(d.route())?;
+    let mut query: BTreeMap<_, _> = d
+        .params
+        .iter()
+        .map(|(k, v)| (k.clone(), v.spelling()))
+        .collect();
+    let mut path = String::new();
+    for part in parts(row.pattern) {
+        path.push('/');
+        if let Some(name) = part.strip_prefix(':') {
+            let value = query
+                .remove(name)
+                .ok_or_else(|| refuse(Reason::Missing, name, "supply the path parameter"))?;
+            path.push_str(&escape(&value));
+        } else {
+            path.push_str(part);
+        }
+    }
+    Ok((path, query))
+}
+pub(crate) fn decode_destination(
+    table: &Routes,
+    path: &str,
+    mut query: BTreeMap<String, String>,
+) -> Result<Destination, Refusal> {
+    if !path.starts_with('/') || path.starts_with("//") || path.contains(['?', '#', '\\']) {
+        return Err(refuse(
+            Reason::Syntax,
+            "path",
+            "use an origin-relative path without a fragment or backslash",
+        ));
+    }
+    let segments = path[1..]
+        .split('/')
+        .map(unescape)
+        .collect::<Result<Vec<_>, _>>()?;
+    let row = table
+        .rows()
+        .iter()
+        .find(|row| {
+            let pattern: Vec<_> = parts(row.pattern).collect();
+            pattern.len() == segments.len()
+                && pattern.iter().zip(&segments).all(|(p, s)| {
+                    if p.starts_with(':') {
+                        !s.is_empty()
+                    } else {
+                        *p == s
+                    }
+                })
+        })
+        .ok_or_else(|| refuse(Reason::UnknownRoute, path, "use a declared path pattern"))?;
+    for (part, segment) in parts(row.pattern).zip(&segments) {
+        if let Some(name) = part.strip_prefix(':') {
+            if query.insert(name.to_owned(), segment.clone()).is_some() {
+                return Err(refuse(
+                    Reason::Duplicate,
+                    name,
+                    "put a path parameter only in the path",
+                ));
+            }
+        }
+    }
+    let params = query
+        .into_iter()
+        .map(|(name, text)| {
+            let p = row.params.iter().find(|p| p.name == name).ok_or_else(|| {
+                refuse(
+                    Reason::UnknownParameter,
+                    &name,
+                    "use a parameter declared on this destination",
+                )
+            })?;
+            let value = match p.kind {
+                Kind::Text => Parameter::Text(text),
+                Kind::Uint => Parameter::Uint(
+                    if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+                        text.parse().ok()
+                    } else {
+                        None
+                    }
+                    .ok_or_else(|| {
+                        refuse(
+                            Reason::Type,
+                            &name,
+                            "use an unsigned 64-bit decimal integer",
+                        )
+                    })?,
+                ),
+                Kind::Bool => Parameter::Bool(match text.as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(refuse(Reason::Type, &name, "use true or false")),
+                }),
+            };
+            Ok((name, value))
+        })
+        .collect::<Result<_, Refusal>>()?;
+    table.destination(row.name, params)
+}
+
+pub(crate) fn join_query(path: &str, query: BTreeMap<String, String>) -> String {
+    let mut result = path.to_owned();
+    for (i, (k, v)) in query.into_iter().enumerate() {
+        result.push(if i == 0 { '?' } else { '&' });
+        result.push_str(&escape(&k));
+        result.push('=');
+        result.push_str(&escape(&v));
+    }
+    result
+}
+pub(crate) fn split_query(url: &str) -> Result<(String, BTreeMap<String, String>), Refusal> {
+    if url.contains('#') {
+        return Err(refuse(
+            Reason::Syntax,
+            "fragment",
+            "this trial accepts path and typed query only",
+        ));
+    }
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    let mut values = BTreeMap::new();
+    if !query.is_empty() {
+        for pair in query.split('&') {
+            let (key, value) = pair.split_once('=').ok_or_else(|| {
+                refuse(
+                    Reason::Syntax,
+                    pair,
+                    "write each query parameter as name=value",
+                )
+            })?;
+            let key = unescape(key)?;
+            let value = unescape(value)?;
+            if values.insert(key.clone(), value).is_some() {
+                return Err(refuse(
+                    Reason::Duplicate,
+                    key,
+                    "supply each parameter exactly once",
+                ));
+            }
+        }
+    }
+    Ok((path.to_owned(), values))
+}
+pub(crate) fn escape(value: &str) -> String {
+    let mut result = String::new();
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            result.push(char::from(b));
+        } else {
+            result.push_str(&format!("%{b:02X}"));
+        }
+    }
+    result
+}
+pub(crate) fn unescape(value: &str) -> Result<String, Refusal> {
+    let bytes = value.as_bytes();
+    let mut result = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = bytes
+                .get(i + 1..i + 3)
+                .filter(|s| s.iter().all(u8::is_ascii_hexdigit))
+                .and_then(|s| std::str::from_utf8(s).ok())
+                .and_then(|s| u8::from_str_radix(s, 16).ok())
+                .ok_or_else(|| {
+                    refuse(
+                        Reason::Escape,
+                        "percent escape",
+                        "write two hexadecimal digits after every percent sign",
+                    )
+                })?;
+            result.push(hex);
+            i += 3;
+        } else {
+            if !(0x21..=0x7e).contains(&bytes[i]) {
+                return Err(refuse(
+                    Reason::Syntax,
+                    "raw URL byte",
+                    "percent-encode spaces, controls and non-ASCII text",
+                ));
+            }
+            result.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(result)
+        .map_err(|_| refuse(Reason::Utf8, "escaped bytes", "encode valid UTF-8 text"))
+}
+
+impl Routes {
+    /// Open with the chosen spelling, using only the table and URL.
+    pub fn open(&self, url: &str) -> Result<Location, Refusal> {
+        Query.parse(self, url)
+    }
+    /// Share the complete location, retaining any visible context and outlets.
+    pub fn url(&self, value: &Location) -> Result<String, Refusal> {
+        Query.encode(self, value)
+    }
+}
