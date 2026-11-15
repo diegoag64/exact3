@@ -162,8 +162,8 @@ impl<D: DataSource> Runner<D> {
     }
 
     /// After a commit: journal the store's writes if it stood; otherwise
-    /// put everything back — only the store, when this very commit poisoned
-    /// the runner (its tree matches nothing to go back to).
+    /// put everything back — only the store and the root slots, when this
+    /// very commit poisoned the runner (its tree matches nothing to go back to).
     pub(super) fn conclude<T>(
         &mut self,
         c: Checkpoint,
@@ -186,6 +186,7 @@ impl<D: DataSource> Runner<D> {
             Err(e) if self.poisoned && !was_poisoned => {
                 self.samples_refused();
                 self.restore_store_refused(c.store);
+                self.slots = c.slots;
                 self.refuse_batches(c.sockets, &crate::failure::Failure::of(e).message);
             }
             Err(e) => {

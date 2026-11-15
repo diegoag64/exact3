@@ -4,7 +4,6 @@ window/apply	live_times
 window/apply	next_ordinary_apply
 window/apply	protocol_and_receipts
 window/apply	retained_tree
-window/apply	root_slots
 window/apply	runner_not_poisoned
 window/apply	side_channels
 window/apply	slot_aliases
@@ -12,7 +11,6 @@ window/deferred_edge	allocator_all_fields
 window/deferred_edge	next_ordinary_apply
 window/deferred_edge	protocol_and_receipts
 window/deferred_edge	retained_tree
-window/deferred_edge	root_slots
 window/deferred_edge	runner_not_poisoned
 window/deferred_edge	side_channels
 window/deferred_edge	slot_aliases
@@ -23,7 +21,6 @@ window/held_edge	live_times
 window/held_edge	next_ordinary_apply
 window/held_edge	protocol_and_receipts
 window/held_edge	retained_tree
-window/held_edge	root_slots
 window/held_edge	runner_not_poisoned
 window/held_edge	side_channels
 window/held_edge	slot_aliases

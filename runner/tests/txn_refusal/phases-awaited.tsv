@@ -5,7 +5,6 @@ phase/nested	kernel_bytes
 phase/nested	live_membership
 phase/nested	protocol_and_receipts
 phase/nested	retained_tree
-phase/nested	root_slots
 phase/nested	runner_not_poisoned
 phase/nested	side_channels
 phase/nested	slot_aliases
@@ -14,7 +13,6 @@ phase/outer	following_read
 phase/outer	kernel_bytes
 phase/outer	protocol_and_receipts
 phase/outer	retained_tree
-phase/outer	root_slots
 phase/outer	runner_not_poisoned
 phase/outer	side_channels
 phase/outer	slot_aliases
