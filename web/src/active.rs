@@ -26,6 +26,7 @@ impl Active {
     ) -> Result<bool, String> {
         let plan = runner.plan();
         let node = plan.node(site);
+        crate::census::Census::one_handler(node.handlers.len)?;
         let mut marked = false;
         for id in node.bindings.iter() {
             let binding = plan.binding(id);
@@ -179,12 +180,23 @@ impl Active {
                 js.push_str(&format!("n{id}.append(document.createTextNode(''));"));
             }
         }
+        let shared_input = self
+            .handlers
+            .values()
+            .filter(|(_, input, _)| *input)
+            .count()
+            > 1;
+        if shared_input {
+            js.push_str("function input(n,run){n.onbeforeinput=()=>n.ending=false;n.addEventListener('compositionstart',()=>{n.ending=false;n.composing=true});n.addEventListener('compositionend',e=>{n.composing=false;n.oninput(e);n.ending=true});n.oninput=e=>{if(e.isComposing||n.composing)return;e.stopPropagation();run(e)}}");
+        }
         for (node, (id, input, writes)) in &self.handlers {
             let key = format!("handler {id}");
             if census.drops(&key) {
                 continue;
             }
-            if *input {
+            if *input && shared_input {
+                js.push_str(&format!("input(n{node},e=>{{"));
+            } else if *input {
                 js.push_str(&format!("n{node}.onbeforeinput=()=>n{node}.ending=false;n{node}.addEventListener('compositionstart',()=>{{n{node}.ending=false;n{node}.composing=true}});n{node}.addEventListener('compositionend',e=>{{n{node}.composing=false;n{node}.oninput(e);n{node}.ending=true}});n{node}.oninput=e=>{{if(e.isComposing||n{node}.composing)return;e.stopPropagation();"));
             } else {
                 js.push_str(&format!("n{node}.onclick=e=>{{e.stopPropagation();"));
@@ -225,7 +237,7 @@ impl Active {
                     }
                 }
             }
-            js.push_str("};");
+            js.push_str(if *input && shared_input { "});" } else { "};" });
             census.record(key, "script");
         }
         js.push_str("})();</script>");

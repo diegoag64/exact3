@@ -970,6 +970,7 @@ dependencies = [
  "exact-engine-interim",
  "exact-engine-slice",
  "exact-kernel",
+ "exact-location",
  "exact-op",
  "exact-plan",
  "exact-route",

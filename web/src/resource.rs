@@ -1,0 +1,384 @@
+//! The asynchronous slice is held to Engine::deliver until LLP 1172.011 step 3a.
+use crate::{active, census::Census, projection::Page};
+use exact_kernel::{NodeType, PropId};
+use exact_plan::{
+    ArmsId, BindingKind, Code, NodesId, Opcode, Plan, RegionKind, Stdlib, TypeKind, TypesId,
+};
+use exact_runner::vm::instructions;
+use Opcode::{Bool, Number, Return, Str};
+type Checked<T> = Result<T, String>;
+fn quote(s: &str) -> String {
+    serde_json::to_string(s).unwrap().replace('<', "\\u003c")
+}
+pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
+    !snapshot && !plan.resources.is_empty()
+}
+fn expr(plan: &Plan, code: Code) -> Checked<String> {
+    let mut stack: Vec<String> = vec![];
+    let mut statements = String::new();
+    let mut locals: Vec<String> = vec![];
+    let mut choices = vec![];
+    let mut joins = std::collections::BTreeMap::new();
+    let mut code = instructions(plan.code(code));
+    let reached = slots(plan);
+    while let Some(instruction) = code.next() {
+        let i = instruction.map_err(|e| format!("{e:?}"))?;
+        if let Some((condition, yes)) = joins.remove(&i.pc) {
+            let no = stack.pop().ok_or("conditional result")?;
+            stack.push(format!("({condition}?{yes}:{no})"));
+        }
+        let id = i.args[0] as u32;
+        let state = || reached.binary_search(&id).map_err(|_| "unreached state");
+        let pop = |s: &mut Vec<String>| s.pop().ok_or("resource expression stack".to_string());
+        let value = match i.op {
+            Opcode::Str => quote(plan.str(exact_plan::StrId(id))),
+            Opcode::Number if i.number.is_finite() => i.number.to_string(),
+            Opcode::Bool => (id != 0).to_string(),
+            Opcode::Unit => "undefined".into(),
+            Opcode::BindLocal => {
+                locals.push(pop(&mut stack)?);
+                continue;
+            }
+            Opcode::DropLocal => {
+                locals.pop().ok_or("resource local")?;
+                continue;
+            }
+            Opcode::LoadLocal => locals
+                .iter()
+                .rev()
+                .nth(id as usize)
+                .ok_or("resource local")?
+                .clone(),
+            Opcode::JumpIfFalse => {
+                choices.push((pop(&mut stack)?, locals.clone()));
+                continue;
+            }
+            Opcode::Jump => {
+                let (condition, saved) = choices.pop().ok_or("resource branch")?;
+                joins.insert(id as usize, (condition, pop(&mut stack)?));
+                locals = saved;
+                continue;
+            }
+            Opcode::LoadSlot => format!("s{}", state()?),
+            Opcode::LoadDerive => expr(plan, plan.derives[id as usize].body)?,
+            Opcode::LoadResource => format!("resources[{id}].value"),
+            Opcode::PendingResource => format!("resources[{id}].pending"),
+            Opcode::FailedResource => format!("resources[{id}].failed"),
+            Opcode::FailureResource => format!("resources[{id}].failure"),
+            Opcode::LoadItem if id == 0 => "v".into(),
+            Opcode::LoadParam => format!("p{id}"),
+            Opcode::LoadBound if id == 0 => {
+                let field = code
+                    .next()
+                    .ok_or("failure field")?
+                    .map_err(|e| format!("{e:?}"))?;
+                if field.op != Opcode::Field || field.args[0] != 0 {
+                    return Err("resource failure projection beyond code".into());
+                }
+                "v[0]".into()
+            }
+            Opcode::Field => format!("{}[{id}]", pop(&mut stack)?),
+            Opcode::Not => format!("(!{})", pop(&mut stack)?),
+            Opcode::Add | Opcode::Concat => {
+                let b = pop(&mut stack)?;
+                format!("({}+{b})", pop(&mut stack)?)
+            }
+            Opcode::Call => match Stdlib::from_wire(id as u8) {
+                Some(Stdlib::ToString) => {
+                    let value = pop(&mut stack)?;
+                    if value == "v" || value.ends_with(".value") || value.ends_with(".failure") {
+                        return Err("resource text needs a scalar projection".into());
+                    }
+                    format!("String({value})")
+                }
+                Some(Stdlib::Length) => {
+                    let value = pop(&mut stack)?;
+                    if !value.ends_with(".value") {
+                        return Err("resource length needs a list projection".into());
+                    }
+                    format!("{value}.length")
+                }
+                _ => return Err("resource standard function".into()),
+            },
+            Opcode::Refresh => {
+                if !statements.is_empty() {
+                    return Err("resource action has several effects".into());
+                }
+                statements.push_str(&format!("ask({id},true);"));
+                continue;
+            }
+            Opcode::StoreSlot => {
+                if !statements.is_empty() {
+                    return Err("resource action has several writes".into());
+                }
+                statements.push_str(&format!("s{}={};", state()?, pop(&mut stack)?));
+                continue;
+            }
+            Opcode::Return => continue,
+            _ => return Err(format!("resource {:?} lowering", i.op)),
+        };
+        stack.push(value);
+    }
+    if statements.is_empty() && stack.len() == 1 {
+        Ok(stack.pop().unwrap())
+    } else if !statements.is_empty() && stack.is_empty() {
+        Ok(statements)
+    } else {
+        Err("resource expression result".into())
+    }
+}
+fn decode(plan: &Plan, ty: TypesId, value: &str) -> Checked<String> {
+    let row = plan.type_(ty);
+    Ok(match row.kind {
+        TypeKind::String => format!("scalar({value},'string')"),
+        TypeKind::Number => format!("scalar({value},'number')"),
+        TypeKind::List => format!(
+            "array({value}).map(v=>{})",
+            decode(plan, row.elem.ok_or("list element")?, "v")?
+        ),
+        TypeKind::Record => format!(
+            "[{}]",
+            row.fields
+                .iter()
+                .map(|id| {
+                    let f = &plan.fields[id.0 as usize];
+                    decode(plan, f.ty, &format!("{value}[{}]", quote(plan.str(f.name))))
+                })
+                .collect::<Checked<Vec<_>>>()?
+                .join(",")
+        ),
+        _ => return Err("resource shape beyond lists and scalar records".into()),
+    })
+}
+fn children(
+    plan: &Plan,
+    parent: Option<NodesId>,
+    arm: Option<ArmsId>,
+    census: &mut Census,
+) -> Checked<String> {
+    let mut rows = vec![];
+    for (id, node) in plan
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.parent == parent && n.arm == arm)
+    {
+        let tag = match node.node_type {
+            n if n == NodeType::View as u8 || n == NodeType::Text as u8 => "div",
+            n if n == NodeType::Control as u8 => "button",
+            _ => return Err("resource node projection".into()),
+        };
+        let (mut attrs, mut styles, mut text, mut press) =
+            (vec![], vec![], None, "null".to_string());
+        for id in node.bindings.iter() {
+            let b = plan.binding(id);
+            let value = expr(plan, b.expr)?;
+            if b.kind == BindingKind::Style {
+                let (.., name, unit) = crate::projection::STYLES
+                    .iter()
+                    .find(|(s, ..)| *s as u16 == b.id)
+                    .ok_or("resource style projection")?;
+                let value = match crate::lowering::lower(plan, b.expr)?.value {
+                    crate::lowering::Expr::Number(n) => exact_plan::Value::Number(n),
+                    crate::lowering::Expr::Text(s) => exact_plan::Value::str(&s),
+                    _ => return Err("resource style needs a constant number or string".into()),
+                };
+                let mut style = exact_kernel::StyleProps::default();
+                let id = exact_runner::bridge::set_binding_style(&mut style, &b, &value, plan)
+                    .map_err(|e| format!("{e:?}"))?;
+                styles.push(quote(&format!(
+                    "{name}:{};",
+                    crate::projection::style_value(&style, id, unit)?
+                )));
+            } else if b.kind == BindingKind::Prop {
+                match b.id {
+                    n if n == PropId::Text as u16 => text = Some(value),
+                    n if n == PropId::TestId as u16 => attrs.push(format!("'data-testid':{value}")),
+                    n if n == PropId::Type as u16 => attrs.push(format!("type:{value}")),
+                    n if n == PropId::AccessibilityRole as u16 => {
+                        attrs.push(format!("role:{value}"))
+                    }
+                    _ => return Err("resource property projection".into()),
+                }
+            } else {
+                return Err("resource binding projection".into());
+            }
+            let key = format!("binding {}", id.0);
+            if !census.drops(&key) {
+                census.record(key, "script");
+            }
+        }
+        if !styles.is_empty() {
+            attrs.push(format!("style:{}", styles.join("+")));
+        }
+        Census::one_handler(node.handlers.len)?;
+        for id in node.handlers.iter() {
+            let h = plan.handler(id);
+            if h.event != exact_plan::EventKind::Press {
+                return Err("resource handler beyond a press".into());
+            }
+            let mut body = expr(plan, plan.action(h.action).body)?;
+            let args: Vec<_> = h.args.iter().collect();
+            for (index, arg) in args.iter().enumerate().rev() {
+                body = format!(
+                    "((p{index})=>{{{body}}})({});",
+                    expr(plan, plan.arg(*arg).expr)?
+                );
+            }
+            press = format!("e=>{{e.stopPropagation();{}gates();render()}}", body);
+            let key = format!("handler {}", id.0);
+            if !census.drops(&key) {
+                census.record(key, "script");
+            }
+        }
+        let content = if let Some(t) = text {
+            format!("text:{t}")
+        } else {
+            format!(
+                "children:{}",
+                children(plan, Some(NodesId(id as u32)), node.arm, census)?
+            )
+        };
+        census.emitted_handlers += usize::from(press != "null");
+        rows.push((
+            node.order,
+            format!(
+                "{{tag:'{tag}',key:'n{id}'+k,attrs:{{{}}},{content},press:{press}}}",
+                attrs.join(",")
+            ),
+        ));
+    }
+    for (id, region) in plan
+        .regions
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.parent == parent && r.arm == arm)
+    {
+        let subject = expr(plan, region.subject)?;
+        let arms = region
+            .arms
+            .iter()
+            .map(|a| children(plan, None, Some(a), census))
+            .collect::<Checked<Vec<_>>>()?;
+        let value = match (region.kind, arms.as_slice()) {
+            (RegionKind::Each, [a]) => format!(
+                "...each({subject},v=>{},(v,key)=>{{const k='r{id}:'+key;return {a}}})",
+                expr(plan, region.key)?
+            ),
+            (RegionKind::Match, [a, b]) => format!("...((v)=>v===null?{b}:{a})({subject})"),
+            _ => return Err("resource region beyond keyed each and option match".into()),
+        };
+        rows.push((region.order, value));
+    }
+    rows.sort_by_key(|r| r.0);
+    let rows = rows.into_iter().map(|r| r.1).collect::<Vec<_>>().join(",");
+    Ok(format!("[{rows}]"))
+}
+fn slots(plan: &Plan) -> Vec<u32> {
+    let mut reached = active::writable(plan);
+    let mut codes = plan.bindings.iter().map(|b| b.expr).collect::<Vec<_>>();
+    codes.extend(plan.regions.iter().flat_map(|r| [r.subject, r.key]));
+    for r in &plan.resources {
+        codes.extend(active::resource_inputs(plan, r));
+    }
+    codes.extend(plan.handlers.iter().map(|h| plan.action(h.action).body));
+    for code in codes {
+        reached.extend(active::access(plan, code, Opcode::LoadSlot));
+    }
+    reached.into_iter().collect()
+}
+pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Checked<()> {
+    if plan.router.is_some() || !plan.mutations.is_empty() {
+        return Err("resource routes or mutations".into());
+    }
+    let mut js = "<script>(()=>{const r=document.currentScript.parentElement;".to_string();
+    for (id, index) in slots(plan).iter().enumerate() {
+        let slot = &plan.slots[*index as usize];
+        if slot.persist
+            || !instructions(plan.code(slot.init))
+                .all(|i| i.is_ok_and(|i| matches!(i.op, Bool | Number | Str | Return)))
+        {
+            return Err("resource state needs a nonpersisted scalar literal".into());
+        }
+        js.push_str(&format!("let s{id}={};", expr(plan, slot.init)?));
+    }
+    js.push_str("function scalar(v,t){if(typeof v!==t||(t==='number'&&!Number.isFinite(v)))throw Error('shape');return v}function array(v){if(!Array.isArray(v))throw Error('shape');return v}const resources=[");
+    for (id, r) in plan.resources.iter().enumerate() {
+        if !r.each.is_empty()
+            || r.placeholder.is_some()
+            || r.reader
+            || r.keep
+            || r.initial.len != 0
+            || (r.placeholder_value.len != 0
+                && !matches!(exact_plan::Value::from_bytes(plan.bytes(r.placeholder_value)), Ok(exact_plan::Value::List(items)) if items.is_empty()))
+            || plan.type_(r.ty).kind != TypeKind::List
+        {
+            return Err("resource beyond an unseeded list with empty placeholder".into());
+        }
+        let fetch = plan
+            .fetches
+            .iter()
+            .find(|f| plan.str(plan.sources[f.source.0 as usize].name) == plan.str(r.source))
+            .ok_or("resource needs a declared source")?;
+        if !fetch.headers.is_empty()
+            || !plan.str(fetch.body).is_empty()
+            || !plan.str(fetch.pointer).is_empty()
+        {
+            return Err("resource declared headers, body or pointer".into());
+        }
+        let mut url = plan.str(fetch.url).to_string();
+        if fetch.params.len != r.args.len {
+            return Err("resource source argument count".into());
+        }
+        for (part, arg) in fetch.params.iter().zip(r.args.iter()) {
+            let arg = crate::lowering::lower(plan, plan.arg(arg).expr)?;
+            let crate::lowering::Expr::Text(value) = arg.value else {
+                return Err("resource request needs constant string arguments".into());
+            };
+            let encoded = value.bytes().fold(String::new(), |mut out, b| {
+                use std::fmt::Write;
+                if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                    out.push(b as char);
+                } else {
+                    write!(out, "%{b:02X}").unwrap();
+                }
+                out
+            });
+            url = url.replace(
+                &format!("{{{}}}", plan.str(plan.fetch_parts[part.0 as usize].name)),
+                &encoded,
+            );
+        }
+        let gate = r
+            .gate
+            .iter()
+            .map(|a| expr(plan, plan.arg(a).expr))
+            .collect::<Checked<Vec<_>>>()?;
+        // An absent gate state is unevaluated; false is the engine's sleeping state.
+        js.push_str(&format!("{{value:[],pending:false,failed:false,failure:null,gate:()=>{},decode:v=>{},request:()=>({{method:{},url:{},body:'',headers:[]}})}},",gate.first().map(String::as_str).unwrap_or("true"),decode(plan,r.ty,"v")?,quote(plan.str(fetch.method)),quote(&url)));
+        let key = format!("resource {id}");
+        if !census.drops(&key) {
+            census.record(key, "script");
+        }
+    }
+    js.push_str("];const k='';function render(){patch(r,");
+    js.push_str(&children(plan, None, None, census)?);
+    js.push_str(")} ");
+    let runtime = include_str!("resource.js");
+    if plan
+        .nodes
+        .iter()
+        .any(|n| !n.handlers.is_empty() && crate::admission::repeated(plan, n.parent, n.arm))
+    {
+        js.push_str(&runtime.replace(
+            "node.onclick=row.press||null;",
+            "node._press=row.press;node._door=e=>r.contains(node)?(node._press(e),'Accepted'):'Dropped';node.onclick=row.press?node._door:null;",
+        ));
+    } else {
+        js.push_str(runtime);
+    }
+    js.push_str("})();</script>");
+    census.handler_count(plan, census.emitted_handlers)?;
+    page.html.push_str(&js);
+    Ok(())
+}

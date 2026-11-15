@@ -70,7 +70,7 @@ contains no table; its page bytes equal the development page bytes.
 | `web.static-required`: style projection | Use display, flex-direction, box-sizing, appearance, width, height, padding sides, font-size, font-weight or line-height. Relative values support em, rem and viewport units; dimensions support auto, points and percentages. Other styles, relative units, dimension forms and value kinds need projection rows. |
 | `web.static-required`: settlement and provenance | Repair a runner settlement failure or restore a node's plan site and compiler source range before projection. |
 | `web.static-required`: route enumeration | Declare literal paths with render=build and no pages source. An authored not-found route also needs render=build and no pages source. |
-| `web.repeated-active-site` | Move the named active site outside its loop, or add per-instance state, bindings and handler lowering. The refusal carries the active node's source range; static loops remain admitted. |
+| `web.repeated-active-site` | Outside live resource projection, move the named active site outside its loop or add per-instance lowering. Live resource rows admit press handlers and scalar arguments. The refusal carries the active node's source range; static loops remain admitted. |
 | `web.input-invalid` | Give every declared snapshot URL a matching route pattern besides notfound. Repair malformed JSON, a missing name, invalid lang, Contract source, unresolved source graph, an input outside the app tree or duplicate route output. Restore source text needed for development provenance. |
 | `web.environment`: inputs | Supply an existing readable app, manifest and source inputs. |
 | `web.environment`: output | Choose a new destination; restore parent-directory write access or disk space for staging, artifact writes and publication. Correct a system clock before the Unix epoch. |
@@ -219,9 +219,9 @@ handler-written slots. Document identity and native button/link roles are carrie
 by the HTML document and element semantics. Missing or conflicting dispositions
 refuse publication with `web.static-required` and every missing item named.
 
-The census uses the same preparation path as publication. Its two retained emitter
-mutations drop a handler before recording it, and read href without emitting or
-recording it. Both fail the unchanged census; neither mutation enters a normal build.
+The census uses the same preparation path as publication. Its retained emitter
+mutations drop a handler, an href, a resource or a resource-dependent binding
+before recording it. Each fails the unchanged census; neither mutation enters a normal build.
 
 ## Committed input and action parameters
 
@@ -254,22 +254,162 @@ assignment, pass a wrong parameter or omit a derive update. The same browser
 acceptance refuses each. The no-op check observes both text mutations and the
 input value setter. Size seeds exceed either raw ceiling by one byte.
 
-Draft ships a 2,356-byte script (435 Brotli) and a 3,464-byte document closure
-(718 Brotli), held by `ratchets.toml`. The expanded fixture, reconciliation and
-composition deduplication cost 1,583/164 script and 1,857/187 closure raw/Brotli
-bytes. Hello, counter and products retain their bytes. Web stays under its
-2,000 source-line ceiling.
+Draft shares composition glue across its four inputs. Its script is 1,588 raw
+and 416 Brotli bytes, down from 2,356/435. Its document is 2,696/703, down from
+3,464/718. A single input keeps its inline glue. Hello, counter and the four
+products documents retain their bytes.
+
+## Asynchronous list resources
+
+`apps/web-fixture/feed` declares one source and two resources. The first shows
+an empty list and count at first paint and has a Refresh button. The second
+is gated by a toggled state. Both expose pending, failed and failure code.
+The first document already contains the placeholder, count zero and pending
+state; it needs no response to paint. The inline script releases the first
+request, adopts the document nodes and updates list rows by their declared key.
+No scene, engine or loader code ships. Pages with no live resource include none
+of the resource runtime. Build snapshots keep their document-only path.
+
+`src/resource.rs` prints the reached view, handler bodies, gates, shape decoder
+and declared request records from the plan. This slice admits unseeded list
+resources with an empty placeholder, nonpersisted scalar literal state, scalar
+record fields, constant string
+source arguments, presses with scalar arguments and one assignment or refresh, keyed
+loops and failure-code option matches. Non-scalar text, non-list lengths and
+other failure fields need additional lowering. Unreached state, actions and sources are omitted; reached state uses dense names
+so inserting an unused declaration preserves the output bytes. Source headers,
+request bodies and JSON pointers,
+routes, mutations and other operators are refused before publication.
+
+`src/resource.js` is the temporary hand-written machine: 12 lines / 3,846 raw
+bytes, separately from the 2,708 printed bytes in the feed's script.
+Those printed bytes include 173 fixed bytes of scalar/array validation primitives,
+authored on one Rust source line. The build tool's source ceiling is 2,400
+lines, including hand-written JavaScript; production source is 2,399 lines.
+
+Each issued capability is a frozen, session-local object carrying session,
+generation, owner, ticket and one-shot kind. Metadata alone is not authority.
+One door validates identity and status before changing a resource. It returns
+Accepted, Cancelled, Consumed, UnknownCapability or WrongSession. Only Accepted
+changes resource state. Refresh cancels prior pending authority; a closed gate
+also clears failure and pending state while preserving the last value. Each
+capability owns an AbortController. Cancellation aborts that request; every
+fetch outcome, including abort and network rejection, calls the same door.
+Abort maps to Refused because Reply's failure vocabulary has no separate abort
+kind. Status and JSON decoding yield error; shape refusal yields shape.
+
+The replacement definition under LLP 1172.011 step 3a must cover issuance and
+capability authority, one-shot consumption, refresh supersession, gate transitions,
+retained values, pending/failure projection, shape validation, cancellation and
+transport completion ordering. The Lean, Rust and JavaScript targets must agree
+on bounded asynchronous schedules; the small plan must cost no more than this
+hand-written equivalent before generated rules replace it.
+
+## Resource comparison
+
+`cargo test -p exact-static-web --test feed` runs the shared slice through
+`exact-engine-slice`, checks first paint and byte ceilings, and runs the engine's
+blocking domain: 12 generated schedules and 23 checkpoints in under a second.
+The normal browser suite includes that same domain and retained mutations.
+
+```sh
+EXACT_WEB_FEED_HOURLY=1 bun test web/tests/browser.test.mjs --test-name-pattern 'feed hourly'
+```
+
+The hourly domain is every word of up to four events after boot: refresh,
+toggle, drop, and each issued ticket's success, status failure, invalid JSON or
+one of the five FailureKinds. Old tickets remain selectable, so duplicates and
+late arrivals are generated. There are 38,794 schedules and 191,577 checkpoints,
+including each boot. This is a declared finite domain, not arbitrary programs,
+bodies or unbounded schedules. At most two requests are live in this fixture.
+
+A controlled HTTP server holds every request until release. Chrome performs
+real fetches. The test replaces only the declared source origin with its local
+server origin and normalizes it for comparison. Server request records compare
+method, URL and body in order; server-side connection closure observes aborts.
+Network failure is injected by DevTools at the held response; Timeout and Refused
+reject the real fetch promise with named platform errors after its response.
+Other outcomes use server status and body. The same ordered replies go through
+Engine::deliver over the interim. After every event the comparison checks texts,
+released work, cancellations and every delivery verdict, including aborts.
+Retained keyed rows keep DOM identity when replies change order. Equal keys
+carry a per-key ordinal, so every duplicate is removed by an empty reply.
+Gate status settles to a fixed point before requests receive capabilities;
+releases follow declaration order. Refresh checks its gate before issuing work.
+Explicit refresh uses `cache: "reload"`; initial and gate-opened requests use
+the default mode. The interim engine currently marks gate-opened work forced.
+The literal comparison reports that discrepancy without normalizing it.
+
+Mutations accept cancelled work, accept duplicates, let an old refresh overwrite
+a newer reply, skip transport abort, lose Timeout's kind, retain failure after
+a gate closes, or replace retained keyed nodes. Each is refused by the same
+comparison using a schedule selected from the generated domain. Raw closure and
+script seeds exceed their ceilings by one byte; census seeds omit a live
+resource and a resource-dependent binding.
+
+## Active keyed rows
+
+A live resource row may carry a press handler. Its action arguments come from
+the row's current item. Child nodes retain their plan arm during projection.
+The keyed patch preserves a surviving row's DOM identity and updates its handler.
+A saved callback goes through the row's door: after removal it returns Dropped
+without running the action. The callback reads the row's current handler.
+Plans without a repeated handler retain their existing script bytes.
+
+The engine and Chrome run five checkpoints on a resource list with selection,
+reordering, changed row text and removal followed by a press in the same task.
+The engine's shown-input door refuses the removed row. Browser seeds replace
+retained nodes, bypass the removed-row check or pass the wrong argument; the
+same comparison refuses each. Both listener candidates pass those checkpoints.
+The listener comparison measures both complete scripts, including the
+selection display, and retains per-row listeners when they cost fewer bytes.
+Production source is 2,398 lines under the unchanged 2,400-line ceiling.
 
 ## Next slice
 
-Notes still needs asynchronous resources. The
-engine interface already supplies Work, Reply, opaque capabilities, cancellation
-and delivery refusals. A browser executor must give the loader only committed
-Work, carry its session/generation/owner identity, stop requests named by
-`take_cancelled`, and deliver successes and failures through the same door so
-late, repeated and retired-owner replies cannot write. The loader must retain
-AbortControllers by issued capability rather than by URL. These resource state
-transitions need the shared asynchronous definition and bounded engine/JavaScript
-traces before printing them by reachability; build snapshots cannot supply them.
-Node and binding ranges still need complete compiler coverage. Active sites inside
-lists remain refused until per-instance bindings and handlers have a definition.
+Navigation needs URL state, visit-owned capabilities and generation retirement,
+so Back cancels work before its visit can commit again. Mutation needs a declared
+send, its outcome through the door, and refresh intents released only after an
+accepted mutation commit. Request ordering, durability and retained source
+answers belong to the shared definition and loader policy. They are outside
+this fixture. Complete node/binding compiler ranges and per-instance state in
+repeated active components still need their owning interfaces.
+
+The widened resource product crosses four key patterns (distinct, adjacent
+repeat, separated repeat, all equal), five gate forms (slot, not-pending,
+failed, and slot combined with each status), both gated resources, three
+nesting forms and three authored style forms. Nine closed event words cover
+success/failure in both slot states followed by refresh/removal, refresh of
+both targets in both slot states, and a cacheable success followed by refresh.
+The product has 3,240 schedules and 11,520 checkpoints. Together with the
+four-event domain, hourly declares 42,034 schedules and 203,097 checkpoints,
+without time sampling. Blocking selects words 0, 1, 2, 3, 6, 7 and 8 with at
+most one non-default fixture dimension, plus every gate in both declaration
+orders with default keys, nesting and style; the default gates extra on its slot and uses distinct keys, sibling
+regions and numeric width. Every request records the engine's forced flag;
+Chrome checks fetch cache modes and computed styles before and after activation.
+The cacheable response carries a server request counter in its body. Chrome
+reads it independently of the application decoder. Relative style fixtures
+put a 1rem child under a 24px parent, so invalid CSS cannot hide as inheritance.
+Constant live styles use the same typed CSS conversion as server projection;
+other live style expressions are refused before publication. Multiple handlers
+on one node use the same refusal in static and live projection. The handler
+census separately counts emitted nodes against recorded and planned handlers.
+Match-in-loop is currently refused at build with `resource LoadItem lowering`;
+the product checks that refusal, while loop-in-match runs through Chrome.
+
+A resource's prior gate state distinguishes first evaluation from waking.
+The state is absent before its first settlement, false after a closed gate,
+and true after an open gate. An initially open ask is unforced. Opening a
+previously closed gate is forced, including a gate closed at boot: the engine
+records that resource as asleep even before its first network request.
+Explicit refresh of an open resource is forced. The carrier uses reload for
+forced requests and default mode otherwise. The forced flag is compared literally.
+The retained waking-default and first-reload mutations fail the same browser
+comparison, which checks both released records and actual fetch cache modes.
+
+The live feed document costs 7,695 raw / 2,192 Brotli bytes and its script
+6,554 / 1,953. Reusing the prior gate state adds no field and removes each
+resource's initial enabled flag: the feed saves 6 raw bytes, its document
+gains 4 Brotli bytes and its script saves 3. Hello, counter, products and
+draft retain byte-identical outputs across all fourteen files.

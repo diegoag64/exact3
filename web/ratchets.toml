@@ -42,11 +42,19 @@ closure = 0
 raw = 710
 brotli = 231
 
-# Committed text, constant and arithmetic actions, including a counted edit.
-# Reconciliation and composition deduplication plus the wider fixture buy
-# +1,857/+187 closure and +1,583/+164 script raw/Brotli bytes.
+# Composition glue is shared by multiple inputs: closure -768/-15 and script -768/-19 raw/Brotli.
 [draft]
-raw = 3464
-brotli = 718
-script = 2356
-script_brotli = 435
+raw = 2696
+brotli = 703
+script = 1588
+script_brotli = 416
+
+# Live resource pages retain duplicate-key ordinals and fixed-point gate settlement.
+# Waking uses the prior gate state: -6 raw/-3 Brotli script, -6 raw/+4 Brotli document.
+# An absent initial gate state distinguishes a first evaluation from a closed gate.
+# Pages without live resources retain their ceilings and exact output bytes.
+[feed]
+raw = 7695
+brotli = 2192
+script = 6554
+script_brotli = 1953

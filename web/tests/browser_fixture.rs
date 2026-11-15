@@ -1,3 +1,7 @@
+#[path = "support/feed.rs"]
+mod feed;
+#[path = "support/repeated.rs"]
+mod repeated;
 mod support;
 
 use exact_kernel::{Kernel, Offer, TextMeasureRequest, TextMeasurer, TextMetrics};
@@ -193,6 +197,23 @@ fn std_site() {
         .unwrap(),
     )
     .unwrap();
+    let result = exact_static_web::build(&support::options(&feed::app(), &site.join("feed-site")));
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    std::fs::write(
+        site.join("feed.plan"),
+        contract::compile_path(&feed::app().join("app.contract"))
+            .unwrap()
+            .encode(),
+    )
+    .unwrap();
+    let repeated = repeated::app(temp.path());
+    let result = exact_static_web::build(&support::options(&repeated, &site.join("repeated-site")));
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    std::fs::write(
+        site.join("repeated.json"),
+        serde_json::to_vec(&repeated::trace(&repeated)).unwrap(),
+    )
+    .unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     println!("SITE_URL=http://{}", listener.local_addr().unwrap());
     std::io::stdout().flush().unwrap();
@@ -234,6 +255,53 @@ fn serve(mut stream: TcpStream, site: &std::path::Path) -> bool {
     let stop = path == "/__stop";
     let (status, mime, bytes) = if stop {
         (200, "text/plain", b"Stopped".to_vec())
+    } else if let Some(hex) = path.strip_prefix("/__product?") {
+        let bytes: Vec<_> = hex
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap())
+            .collect();
+        let scenario: feed::Scenario = serde_json::from_slice(&bytes).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::copy(feed::app().join("app.json"), app.join("app.json")).unwrap();
+        std::fs::write(app.join("app.contract"), feed::source(&scenario)).unwrap();
+        let plan = contract::compile_path(&app.join("app.contract"))
+            .unwrap()
+            .encode();
+        let options = support::options(&app, &temp.path().join("site"));
+        let result = exact_static_web::build(&options);
+        let html = std::fs::read_to_string(options.out.join("index.html")).ok();
+        (200,"application/json",serde_json::to_vec(&serde_json::json!({"html":html,"findings":result.findings,"expected":feed::trace_keys(&plan,&scenario.steps,scenario.keys)})).unwrap())
+    } else if path == "/feed-product" {
+        (
+            200,
+            "application/json",
+            serde_json::to_vec(&feed::product()).unwrap(),
+        )
+    } else if let Some(hex) = path.strip_prefix("/__feed?") {
+        let bytes: Vec<_> = hex
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap())
+            .collect();
+        let steps: Vec<feed::Step> = serde_json::from_slice(&bytes).unwrap();
+        (
+            200,
+            "application/json",
+            serde_json::to_vec(&feed::trace(
+                &std::fs::read(site.join("feed.plan")).unwrap(),
+                &steps,
+            ))
+            .unwrap(),
+        )
+    } else if path == "/feed-schedules" {
+        (
+            200,
+            "application/json",
+            serde_json::to_vec(&feed::schedules(4)).unwrap(),
+        )
     } else if path.starts_with("/__kernel?") {
         (200, "application/json", oracle(path))
     } else if path == "/products-slice.json" {
@@ -257,6 +325,9 @@ fn serve(mut stream: TcpStream, site: &std::path::Path) -> bool {
     } else {
         let name = match path {
             "/" => "index.html",
+            "/feed" => "feed-site/index.html",
+            "/repeated" => "repeated-site/index.html",
+            "/repeated.json" => "repeated.json",
             "/draft" => "draft-site/index.html",
             "/draft-slice.json" => "draft-slice.json",
             "/two.html" => "two.html",
@@ -520,7 +591,7 @@ fn seeded_active_browser_steps() {
             "test",
             "web/tests/browser.test.mjs",
             "--test-name-pattern",
-            "counter|products|draft",
+            "counter|products|draft|feed blocking|feed widened|feed seeded|feed foreign|repeated",
         ])
         .env("EXACT_WEB_TEST_BINARY", std::env::current_exe().unwrap())
         .output()

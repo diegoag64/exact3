@@ -107,8 +107,8 @@ reason = "Its ratchet checks include the applier source and the two Apple tables
 check = "cargo test -p exact-static-web"
 gate = true
 package = "exact-static-web"
-paths = ["web", "apps", "contract/corpus"]
-reason = "The admission census compiles every Contract input in apps, contract/corpus and the web fixtures; byte and browser checks read the shared workloads."
+paths = ["web", "apps", "contract/corpus", "engine", "model", "runner"]
+reason = "The census reads the app corpus; byte and browser checks read the workloads; asynchronous schedules compare the emitted machine with the engine and its runner."
 
 [[unit]]
 check = "cargo run -p contract-difftest -- shell check"
@@ -149,6 +149,13 @@ check = "bun trials/web-copy-cut/run.mjs"
 gate = false
 paths = ["trials/web-copy-cut", "web", "apps/hello", "apps/web-fixture/counter", "apps/web-fixture/products", "host/web-js", "host/web"]
 reason = "Step 2a rebuilds the cut copy and compares the same browser cases over twenty cold loads per document."
+
+[[unit]]
+check = "EXACT_WEB_FEED_HOURLY=1 bun test web/tests/browser.test.mjs --test-name-pattern 'feed hourly'"
+gate = false
+package = "exact-static-web"
+paths = ["web", "apps/web-fixture/feed", "engine", "model", "runner"]
+reason = "Every feed word through four events and the closed fixture product compare Chrome with Engine::deliver, including cache, styles, gates and repeated keys."
 
 [[unit]]
 check = "cargo test -p exact-painted"

@@ -36,8 +36,8 @@ path = "web"
 check = "cargo test -p exact-static-web"
 seeded = "cargo test -p exact-static-web seeded_"
 interface = "web/src/lib.rs"
-# Scalar action arguments and committed text input fit under the existing ceiling; unused pages retain their bytes.
-ceiling = 2000
+# Raised from 2,000 for plan-derived list updates, one asynchronous door and an aborting fetch carrier.
+ceiling = 2400
 
 # Raised from 5,950 by value-bearing arguments and the session verbs.
 [[piece]]

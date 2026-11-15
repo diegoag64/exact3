@@ -18,13 +18,14 @@ pub(crate) fn admit(
     app: &Path,
     snapshot: bool,
 ) -> Result<(), Box<Diagnostic>> {
+    let live = crate::resource::live(plan, snapshot);
     for (site, node) in plan.nodes.iter().enumerate() {
         let active = !node.handlers.is_empty()
             || node
                 .bindings
                 .iter()
                 .any(|id| crate::active::reads_state(plan, plan.binding(id).expr));
-        if active && repeated(plan, node.parent, node.arm) {
+        if !live && active && repeated(plan, node.parent, node.arm) {
             let d = refusal(
                 crate::diagnostic::REPEATED,
                 format!("Node {site} is an active site inside a repeated region"),
@@ -35,16 +36,18 @@ pub(crate) fn admit(
         }
     }
     for region in &plan.regions {
-        if [region.subject, region.key]
-            .iter()
-            .any(|code| crate::active::reads_state(plan, *code))
+        if !live
+            && [region.subject, region.key]
+                .iter()
+                .any(|code| crate::active::reads_state(plan, *code))
         {
             return Err(reject("mutable region structure", None, map, app).into());
         }
     }
     for resource in &plan.resources {
-        if crate::active::resource_inputs(plan, resource)
-            .any(|code| crate::active::depends(plan, code))
+        if !live
+            && crate::active::resource_inputs(plan, resource)
+                .any(|code| crate::active::depends(plan, code))
         {
             return Err(reject(
                 "a resource with writable inputs",
@@ -57,7 +60,12 @@ pub(crate) fn admit(
     }
     let requirements = [
         (
-            !snapshot && !plan.resources.is_empty(),
+            live && plan.resources.iter().any(|r| {
+                !plan
+                    .fetches
+                    .iter()
+                    .any(|f| plan.str(plan.sources[f.source.0 as usize].name) == plan.str(r.source))
+            }),
             "a resource answer or refresh",
             plan.resources
                 .first()
@@ -119,7 +127,7 @@ fn reject(
 }
 
 // A loop may enclose ordinary nodes and conditional regions before the active site.
-fn repeated(
+pub(crate) fn repeated(
     plan: &Plan,
     parent: Option<exact_plan::NodesId>,
     arm: Option<exact_plan::ArmsId>,

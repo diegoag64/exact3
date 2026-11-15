@@ -1,48 +1,18 @@
-use std::{collections::BTreeMap, path::Path};
-
-use exact_diag::{Diagnostic, Range};
-use exact_kernel::{Kernel, NodeRef, NodeType, PropId, RowValue, StyleId};
-use exact_runner::Runner;
-
 use crate::{
     diagnostic::{refusal, STATIC},
     provenance,
 };
-
-struct Element {
-    kind: NodeType,
-    tag: &'static str,
-    content: fn(&NodeRef<'_>) -> String,
-}
-
-const ELEMENTS: &[Element] = &[
-    Element {
-        kind: NodeType::TextInput,
-        tag: "input",
-        content: |_| String::new(),
-    },
-    Element {
-        kind: NodeType::Control,
-        tag: "button",
-        content: |_| String::new(),
-    },
-    Element {
-        kind: NodeType::Pressable,
-        tag: "a",
-        content: |_| String::new(),
-    },
-    Element {
-        kind: NodeType::View,
-        tag: "div",
-        content: |_| String::new(),
-    },
-    Element {
-        kind: NodeType::Text,
-        tag: "div",
-        content: |n| escape(n.props.str(PropId::Text).unwrap_or("")),
-    },
+use exact_diag::{Diagnostic, Range};
+use exact_kernel::{Kernel, NodeRef, NodeType, PropId, RowValue, StyleId};
+use exact_runner::Runner;
+use std::{collections::BTreeMap, path::Path};
+const ELEMENTS: &[(NodeType, &str)] = &[
+    (NodeType::TextInput, "input"),
+    (NodeType::Control, "button"),
+    (NodeType::Pressable, "a"),
+    (NodeType::View, "div"),
+    (NodeType::Text, "div"),
 ];
-
 pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -62,6 +32,7 @@ struct Context<'a> {
     app: &'a Path,
     routes: &'a [(String, String)],
     census: &'a mut crate::census::Census,
+    live: bool,
 }
 
 pub(crate) fn project(
@@ -70,6 +41,7 @@ pub(crate) fn project(
     app: &Path,
     routes: &[(String, String)],
     census: &mut crate::census::Census,
+    live: bool,
 ) -> Result<Page, Box<Diagnostic>> {
     let mut page = Page {
         html: String::new(),
@@ -81,13 +53,18 @@ pub(crate) fn project(
         app,
         routes,
         census,
+        live,
     };
     for (index, root) in runner.kernel().roots().iter().enumerate() {
         let node = runner.kernel().node(*root).expect("A kernel root exists");
         emit(node, &index.to_string(), runner, &mut page, &mut context)?;
     }
-    page.html
-        .push_str(&page.active.script(runner.plan(), context.census));
+    if live {
+        crate::resource::script(runner.plan(), &mut page, context.census).map_err(unsupported)?;
+    } else {
+        page.html
+            .push_str(&page.active.script(runner.plan(), context.census));
+    }
     Ok(page)
 }
 
@@ -103,6 +80,7 @@ fn emit(
         app,
         routes,
         census,
+        live,
     } = context;
     let site = runner
         .site_of(node.id)
@@ -126,12 +104,12 @@ fn emit(
             .range(range)
             .into());
     }
-    let element = ELEMENTS
+    let (_, tag) = ELEMENTS
         .iter()
-        .find(|e| {
-            e.kind == node.node_type
-                && (e.kind != NodeType::Pressable || node.props.str(PropId::Href).is_some())
-                && (e.kind != NodeType::Control || node.props.str(PropId::Type) == Some("button"))
+        .find(|(kind, _)| {
+            *kind == node.node_type
+                && (*kind != NodeType::Pressable || node.props.str(PropId::Href).is_some())
+                && (*kind != NodeType::Control || node.props.str(PropId::Type) == Some("button"))
         })
         .ok_or_else(|| {
             unsupported(format!(
@@ -142,7 +120,11 @@ fn emit(
         })?;
     let css = styles(&node, site.0, census)
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
-    let mut attrs = String::new();
+    let mut attrs = if *live {
+        format!(" data-k=\"n{}\"", site.0)
+    } else {
+        String::new()
+    };
     for (id, value) in node.props.iter() {
         let key = format!("property {}:{}", site.0, id.name());
         census.want(key.clone());
@@ -160,7 +142,7 @@ fn emit(
             PropId::NavigationKey => {}
             PropId::NavigationBack if value.as_str() == Some("") => {}
             PropId::Href => {
-                if element.tag != "a" {
+                if *tag != "a" {
                     return Err(unsupported("A link handler needs anchor projection")
                         .range(range.clone())
                         .into());
@@ -207,6 +189,7 @@ fn emit(
             let b = runner.plan().binding(binding);
             if b.kind == exact_plan::BindingKind::Prop
                 && b.id == id as u16
+                && !*live
                 && !crate::active::reads_state(runner.plan(), b.expr)
             {
                 census.record(format!("binding {}", binding.0), "markup");
@@ -214,33 +197,37 @@ fn emit(
         }
         census.record(key, "markup");
     }
-    if page
-        .active
-        .node(
-            runner,
-            site,
-            element.tag == "a",
-            node.props.str(PropId::Text) == Some(""),
-            census,
-        )
-        .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?
+    if !*live
+        && page
+            .active
+            .node(
+                runner,
+                site,
+                *tag == "a",
+                node.props.str(PropId::Text) == Some(""),
+                census,
+            )
+            .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?
     {
         attrs.push_str(&format!(" data-x=\"{}\"", site.0));
     }
     page.elements.insert(path.into(), range);
-    page.html.push_str(&format!("<{}{attrs}", element.tag));
+    page.html.push_str(&format!("<{tag}{attrs}"));
     if !css.is_empty() {
         page.html.push_str(&format!(" style=\"{}\"", escape(&css)));
     }
     page.html.push('>');
-    if element.tag == "input" {
+    if *tag == "input" {
         return Ok(());
     }
-    page.html.push_str(&(element.content)(&node));
+    if node.node_type == NodeType::Text {
+        page.html
+            .push_str(&escape(node.props.str(PropId::Text).unwrap_or("")));
+    }
     for (index, child) in node.child_nodes().enumerate() {
         emit(child, &format!("{path}/{index}"), runner, page, context)?;
     }
-    page.html.push_str(&format!("</{}>", element.tag));
+    page.html.push_str(&format!("</{tag}>"));
     Ok(())
 }
 
@@ -253,7 +240,7 @@ fn unsupported(message: impl Into<String>) -> Diagnostic {
 }
 
 // Units and names come from the kernel vocabulary; this table admits the thin static slice.
-const STYLES: &[(StyleId, &str, &str)] = &[
+pub(crate) const STYLES: &[(StyleId, &str, &str)] = &[
     (StyleId::PositionType, "position", ""),
     (StyleId::BoxSizing, "box-sizing", ""),
     (StyleId::Appearance, "appearance", ""),
@@ -283,34 +270,42 @@ fn styles(
             .iter()
             .find(|(row, ..)| *row == id)
             .ok_or_else(|| format!("style {} projection", id.name()))?;
-        let value = if !node.style.mask.has(id) {
-            "unset".into()
-        } else if let Some((relative, value)) = node.style.relative.get(id) {
-            use exact_kernel::style::relative::Unit;
-            match relative {
-                Unit::Rem => format!("{value}rem"),
-                Unit::Em => format!("{value}em"),
-                Unit::Viewport(unit) => format!("{value}{}", unit.name()),
-                _ => return Err(format!("relative style {} projection", id.name())),
-            }
-        } else {
-            match node.style.get(id) {
-                RowValue::Enum(value) => value.into(),
-                RowValue::Number(value) => format!("{value}{unit}"),
-                RowValue::Dimension(value) => match value {
-                    exact_kernel::Dimension::Auto => "auto".into(),
-                    exact_kernel::Dimension::Points(value) => format!("{value}px"),
-                    exact_kernel::Dimension::Percent(value) => format!("{value}%"),
-                    _ => return Err(format!("dimension {} projection", id.name())),
-                },
-                RowValue::LineHeight(value) => value.css(),
-                _ => return Err(format!("style {} value projection", id.name())),
-            }
-        };
+        let value = style_value(node.style, id, unit)?;
         css.push_str(&format!("{name}:{value};"));
         census.record(key, "markup");
     }
     Ok(css)
+}
+
+pub(crate) fn style_value(
+    style: &exact_kernel::StyleProps,
+    id: StyleId,
+    unit: &str,
+) -> Result<String, String> {
+    Ok(if !style.mask.has(id) {
+        "unset".into()
+    } else if let Some((relative, value)) = style.relative.get(id) {
+        use exact_kernel::style::relative::Unit;
+        match relative {
+            Unit::Rem => format!("{value}rem"),
+            Unit::Em => format!("{value}em"),
+            Unit::Viewport(unit) => format!("{value}{}", unit.name()),
+            _ => return Err(format!("relative style {} projection", id.name())),
+        }
+    } else {
+        match style.get(id) {
+            RowValue::Enum(value) => value.into(),
+            RowValue::Number(value) => format!("{value}{unit}"),
+            RowValue::Dimension(value) => match value {
+                exact_kernel::Dimension::Auto => "auto".into(),
+                exact_kernel::Dimension::Points(value) => format!("{value}px"),
+                exact_kernel::Dimension::Percent(value) => format!("{value}%"),
+                _ => return Err(format!("dimension {} projection", id.name())),
+            },
+            RowValue::LineHeight(value) => value.css(),
+            _ => return Err(format!("style {} value projection", id.name())),
+        }
+    })
 }
 
 pub(crate) fn boot(plan: exact_plan::Plan, route: &str) -> Result<Runner<()>, Box<Diagnostic>> {

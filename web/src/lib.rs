@@ -9,6 +9,7 @@ mod lowering;
 mod output;
 mod projection;
 mod provenance;
+mod resource;
 mod snapshot;
 mod url_inputs;
 
@@ -245,7 +246,14 @@ fn prepare_recorded(
                 if let Some(snapshot) = &snapshot {
                     snapshot.settle(&mut runner, census)?;
                 }
-                projection::project(&runner, &map, &app, &routes, census)
+                projection::project(
+                    &runner,
+                    &map,
+                    &app,
+                    &routes,
+                    census,
+                    resource::live(&plan, snapshot.is_some()),
+                )
             })
             .map_err(|mut d| {
                 if file == "404.html" {
@@ -286,7 +294,7 @@ fn prepare_recorded(
                 .map_err(|e| refusal(diagnostic::IO, e.to_string(), "Rebuild the site"))?,
         );
     }
-    census.finish(&plan)?;
+    census.finish(&plan, resource::live(&plan, snapshot.is_some()))?;
     Ok(Prepared {
         files,
         inputs_sha256: hash,

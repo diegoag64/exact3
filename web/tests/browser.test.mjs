@@ -6,6 +6,19 @@ import { resolve } from 'node:path';
 const root = resolve(import.meta.dir, '../..');
 let server, chrome, cdp, site, profile;
 
+// The browser comparison cannot begin until this public build path admits pages.
+// Run explicitly while the location and publication prerequisites are unresolved.
+test.skipIf(!process.env.EXACT_WEB_PAGES_ACCEPTANCE)('pages publication prerequisite for browser comparison', async () => {
+  const temp = mkdtempSync(resolve(tmpdir(), 'exact-pages-acceptance-'));
+  try {
+    const child = Bun.spawn(['cargo', 'run', '-q', '-p', 'exact-static-web', '--', 'build',
+      'apps/web-fixture/pages', '--out', resolve(temp, 'site'), '--json'],
+      {cwd: root, stdout: 'pipe', stderr: 'inherit'});
+    const envelope = await new Response(child.stdout).json();
+    expect(await child.exited, JSON.stringify(envelope.findings)).toBe(0);
+  } finally { rmSync(temp, {recursive: true, force: true}); }
+}, 30000);
+
 async function lineMatch(stream, pattern) {
   const reader = stream.getReader();
   let text = '', timer;
@@ -502,3 +515,69 @@ for(const [name,mutate,failure] of [
     console.info(`${name}: unchanged acceptance refuses emitted mutant`);
   }finally{cdp.listeners.delete(listener);await page.close();}
 });
+
+const {feedTests}=await import('./feed-browser.mjs');
+feedTests({test,expect,tab,site:()=>site,connection:()=>cdp});
+
+async function repeatedSteps(mutate=s=>s) {
+  const original=await(await fetch(`${site}/repeated`)).text();
+  const html=mutate(original);if(mutate.seed)expect(html,mutate.seed).not.toBe(original);
+  const expected=await(await fetch(`${site}/repeated.json`)).json();
+  const page=await tab();
+  const listener=async m=>{
+    if(m.sessionId!==page.sessionId||m.method!=='Fetch.requestPaused')return;
+    const {requestId,request}=m.params;
+    if(request.url.endsWith('/repeated'))await page.call('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/html'}],body:Buffer.from(html).toString('base64')});
+    else await page.call('Fetch.continueRequest',{requestId});
+  };
+  let index=0;
+  async function check(verdict='Accepted') {
+    const actual=await page.evaluate(`({verdict:${JSON.stringify(verdict)},selected:document.querySelector('[data-testid="selected"]').textContent,rows:document.querySelector('[data-testid="list"]').textContent})`);
+    expect(actual,`repeated checkpoint ${index}`).toEqual(expected[index++]);
+  }
+  async function reply(ticket,rows) {
+    return page.evaluate(`document.body.exact.deliver(document.body.exact.capabilities[${ticket}],{status:200,body:${JSON.stringify(JSON.stringify(rows))}})`);
+  }
+  try {
+    cdp.listeners.add(listener);
+    await page.call('Fetch.enable',{patterns:[{urlPattern:'*/repeated',requestStage:'Request'}]});
+    await page.call('Page.addScriptToEvaluateOnNewDocument',{source:'self.fetch=()=>new Promise(()=>{});'});
+    await page.navigate(`${site}/repeated`);
+    expect(await reply(0,[{id:'a',title:'First'},{id:'b',title:'Second'}])).toBe('Accepted');
+    await check();
+    await page.evaluate(`self.savedRow=document.querySelector('[data-testid="button-a"]');self.savedPress=savedRow._door;self.otherRow=document.querySelector('[data-testid="button-b"]');savedRow.click()`);
+    await check();
+    await page.evaluate(`document.querySelector('[data-testid="refresh"]').click()`);
+    await reply(1,[{id:'b',title:'Second'},{id:'a',title:'Changed'}]);
+    await check();
+    expect(await page.evaluate(`savedRow===document.querySelector('[data-testid="button-a"]')&&otherRow===document.querySelector('[data-testid="button-b"]')`),'repeated keys preserve row identity').toBe(true);
+    await page.evaluate(`document.querySelector('[data-testid="button-b"]').click()`);await check();
+    await page.evaluate(`document.querySelector('[data-testid="refresh"]').click()`);
+    const verdict=await page.evaluate(`(()=>{document.body.exact.deliver(document.body.exact.capabilities[2],{status:200,body:'[]'});return savedPress({stopPropagation(){}})})()`);
+    await check(verdict);
+    expect(index).toBe(expected.length);
+  } finally {cdp.listeners.delete(listener);await page.close();}
+}
+
+test('repeated active rows agree with the engine',()=>repeatedSteps());
+test('repeated per-row listeners cost fewer bytes than delegation',async()=>{
+  const original=await(await fetch(`${site}/repeated`)).text();
+  const delegated=s=>{s=s.replace('node.onclick=row.press?node._door:null;', '');const at=s.lastIndexOf('gates();render();');return s.slice(0,at)+"r.addEventListener('click',e=>{for(let n=e.target;n&&n!==r;n=n.parentElement)if(n._press){n._door(e);break}});"+s.slice(at);};
+  const {brotliCompressSync,constants}=await import('node:zlib');
+  const measure=s=>{const script=s.split('<script>')[1].split('</script>')[0];return [script.length,brotliCompressSync(script,{params:{[constants.BROTLI_PARAM_QUALITY]:11,[constants.BROTLI_PARAM_LGWIN]:22}}).length]};
+  await repeatedSteps();await repeatedSteps(delegated);
+  const perRow=measure(original),region=measure(delegated(original));
+  expect(perRow[0]).toBeLessThan(region[0]);expect(perRow[1]).toBeLessThan(region[1]);
+  console.info(`repeated listener scripts raw/Brotli: per row ${perRow.join('/')}, delegated ${region.join('/')}`);
+});
+test('seeded repeated row identity and retired press fail the same comparison',async()=>{
+  for(const [name,mutate] of [
+    ['row identity',s=>s.replace('let node=old.get(row.key);','let node=old.get(row.key);if(node){node.remove();node=null;}')],
+    ['retired press',s=>s.replace('r.contains(node)?', 'true?')],
+    ['row argument',s=>s.replace('})(v[0]);',"})('wrong');")],
+  ]) {
+    await repeatedSteps();mutate.seed=name;
+    await expect(repeatedSteps(mutate),name).rejects.toThrow();
+    console.info(`repeated seed refused: ${name}`);
+  }
+},30000);

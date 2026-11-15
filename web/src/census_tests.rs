@@ -91,6 +91,8 @@ fn seeded_emitter_omissions_fail_the_same_census() {
     for (app, key) in [
         ("apps/web-fixture/counter", "handler 0"),
         ("apps/web-fixture/products", "property 2:href"),
+        ("apps/web-fixture/feed", "resource 0"),
+        ("apps/web-fixture/feed", "binding 16"),
     ] {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let temp = tempfile::tempdir().unwrap();
@@ -121,4 +123,60 @@ fn resource_reads_follow_transitive_resource_and_derive_inputs() {
     assert!(crate::active::depends(&plan, code));
     // Without the transitive walk, this expression contains no direct slot load.
     assert!(!plan.code(code).is_empty());
+}
+
+#[test]
+fn resource_two_press_handlers_are_refused_like_static_handlers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut plan =
+        contract::compile_path(&root.join("apps/web-fixture/feed/app.contract")).unwrap();
+    let first = plan.nodes.iter().position(|n| n.handlers.len == 1).unwrap();
+    let second = plan
+        .nodes
+        .iter()
+        .enumerate()
+        .find(|(i, n)| *i != first && n.handlers.len == 1)
+        .unwrap()
+        .0;
+    plan.nodes.to_mut()[first].handlers.len = 2;
+    plan.nodes.to_mut()[second].handlers.len = 0;
+    let mut census = Census::default();
+    census.plan(&plan);
+    for live in [false, true] {
+        let d = crate::projection::project(
+            &crate::projection::boot(plan.clone(), "/").unwrap(),
+            &contract::compile_path_mapped(&root.join("apps/web-fixture/feed/app.contract"))
+                .unwrap()
+                .1,
+            &root.join("apps/web-fixture/feed"),
+            &[],
+            &mut Census::default(),
+            live,
+        )
+        .err()
+        .expect("two handlers must be refused");
+        assert_eq!(d.id, "web.static-required");
+        assert!(
+            d.message.contains("one handler per node is required"),
+            "{d:?}"
+        );
+    }
+}
+
+#[test]
+fn seeded_record_two_emit_one_fails_the_handler_census() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let plan = contract::compile_path(&root.join("apps/web-fixture/feed/app.contract")).unwrap();
+    let mut census = Census::default();
+    census.plan(&plan);
+    for id in 0..plan.handlers.len() {
+        census.record(format!("handler {id}"), "script");
+    }
+    assert!(census.handler_count(&plan, plan.handlers.len()).is_ok());
+    let refusal = census.handler_count(&plan, 1).unwrap_err();
+    assert!(
+        refusal.contains("1 emitted, 2 recorded, 2 planned"),
+        "{refusal}"
+    );
+    println!("seed refused: {refusal}");
 }

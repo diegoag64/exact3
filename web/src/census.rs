@@ -8,11 +8,35 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default)]
 pub(crate) struct Census {
     expected: BTreeSet<String>,
+    pub emitted_handlers: usize,
     pub emitted: BTreeMap<String, BTreeSet<&'static str>>,
     #[cfg(test)]
     pub omit: Option<String>,
 }
 impl Census {
+    pub fn one_handler(count: u32) -> Result<(), String> {
+        if count > 1 {
+            Err("one handler per node is required".into())
+        } else {
+            Ok(())
+        }
+    }
+    pub fn handler_count(&self, plan: &Plan, count: usize) -> Result<(), String> {
+        let recorded = self
+            .emitted
+            .keys()
+            .filter(|k| k.starts_with("handler "))
+            .count();
+        if count == recorded && count == plan.handlers.len() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Handler census: {count} emitted, {recorded} recorded, {} planned",
+                plan.handlers.len()
+            ))
+        }
+    }
+
     pub fn want(&mut self, key: String) {
         self.expected.insert(key);
     }
@@ -38,11 +62,13 @@ impl Census {
             self.want(format!("resource {id}"));
         }
     }
-    pub fn finish(&mut self, plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
+    pub fn finish(&mut self, plan: &Plan, live: bool) -> Result<(), Box<exact_diag::Diagnostic>> {
         for node in plan.nodes.iter() {
             for id in node.bindings.iter() {
                 let key = format!("binding {}", id.0);
-                if !self.emitted.contains_key(&key) && !active::depends(plan, plan.binding(id).expr)
+                if !live
+                    && !self.emitted.contains_key(&key)
+                    && !active::depends(plan, plan.binding(id).expr)
                 {
                     self.record(key, "build");
                 }
