@@ -1,4 +1,4 @@
-//! Selected commands run in place, with receipts for the whole tree (LLP 1172.025 B1).
+//! Selected commands run in place, with receipts for declared inputs (LLP 1172.025 B1).
 use crate::checks::{self, CheckReport};
 use crate::owners::Owners;
 use crate::process::{capture, tail, Output};
@@ -77,7 +77,6 @@ pub struct Pass {
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     key: String,
-    tree: String,
     command: String,
     wall_ms: u64,
 }
@@ -211,18 +210,16 @@ fn run(
     let start = Instant::now();
     let tools = tools(&root, Some(deadline))?;
     verdict.overhead_seconds.insert("tools".into(), start.elapsed().as_secs_f64());
+    let start = Instant::now();
+    let inputs = crate::receipt::Inputs::load(&root, &before, deadline)?;
+    verdict.overhead_seconds.insert("receipt_inputs".into(), start.elapsed().as_secs_f64());
     let mut outcomes = BTreeMap::<String, (String, String)>::new();
+    let mut completed = BTreeMap::new();
     let mut stopped: Option<String> = None;
     let mut changed = false;
     for unit in selected {
         let command = text(unit);
-        let key = digest([
-            b"build-test-v2".as_slice(),
-            before.0.as_bytes(),
-            before.1.as_bytes(),
-            command.as_bytes(),
-            tools.as_bytes(),
-        ]);
+        let key = inputs.key(&units, unit, &command, &tools, &prose);
         let receipt_path = options.cache.join("receipts").join(format!("{key}.json"));
         if changed || stopped.is_some() || verdict.cost.test_seconds >= options.budget.as_secs_f64()
         {
@@ -232,14 +229,20 @@ fn run(
             continue;
         }
         if let Some(receipt) = read_json::<Receipt>(&receipt_path)? {
-            if receipt.key != key || receipt.tree != before.0 {
+            if receipt.key != key {
                 return Err(format!("{receipt_path:?}: receipt does not match its key; remove it"));
             }
             verdict.cost.units_reused += 1;
             verdict.passed_units.push(pass(unit, true, receipt.wall_ms));
             continue;
         }
-        if let Some((command, reason)) = outcomes.get(&key) {
+        if let Some(&wall_ms) = completed.get(&command) {
+            write_json(&receipt_path, &Receipt { key, command, wall_ms })?;
+            verdict.cost.units_reused += 1;
+            verdict.passed_units.push(pass(unit, true, wall_ms));
+            continue;
+        }
+        if let Some((command, reason)) = outcomes.get(&command) {
             verdict
                 .failures
                 .push(Finding { command: command.clone(), ..finding(unit, reason.clone()) });
@@ -305,7 +308,7 @@ fn run(
             None
         };
         if let Some(reason) = &failure {
-            outcomes.insert(key.clone(), (step.to_string(), reason.clone()));
+            outcomes.insert(command.clone(), (step.to_string(), reason.clone()));
             verdict
                 .failures
                 .push(Finding { command: step.into(), ..finding(unit, reason.clone()) });
@@ -320,7 +323,8 @@ fn run(
         }
         write_json(&timing(unit), &((test_seconds * 1000.0) as u64))?;
         if failure.is_none() {
-            write_json(&receipt_path, &Receipt { key, tree: before.0.clone(), command, wall_ms })?;
+            completed.insert(command.clone(), wall_ms);
+            write_json(&receipt_path, &Receipt { key, command, wall_ms })?;
             verdict.passed_units.push(pass(unit, false, wall_ms));
         }
     }
@@ -469,5 +473,26 @@ fn tools(root: &Path, deadline: Option<Instant>) -> Result<String, String> {
         result => result.unwrap_or_else(|_| "absent".into()),
     };
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    Ok(format!("{}\n{}\n{os}\n{arch}", rustc.trim(), bun.trim()))
+    let version = if cfg!(target_os = "macos") {
+        capture(root, &["sw_vers", "-productVersion"], &[], deadline)?
+    } else {
+        capture(root, &["uname", "-r"], &[], deadline)?
+    };
+    let developer = if cfg!(target_os = "macos") {
+        match capture(root, &["xcodebuild", "-version"], &[], deadline) {
+            Err(e) if e.starts_with("budget-exceeded") || e.starts_with("interrupted") => {
+                return Err(e)
+            }
+            result => result.unwrap_or_else(|_| "absent".into()),
+        }
+    } else {
+        "absent".into()
+    };
+    Ok(format!(
+        "{}\n{}\n{os}\n{arch}\n{}\n{}",
+        rustc.trim(),
+        bun.trim(),
+        version.trim(),
+        developer.trim()
+    ))
 }

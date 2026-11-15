@@ -8,7 +8,7 @@ use crate::{gate, read_json, write_json, Finding, GateOptions, Verdict};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct SubmitOptions {
     pub root: PathBuf,
@@ -24,6 +24,8 @@ pub struct SubmitOptions {
 pub struct QueueVerdict {
     pub schema: u32,
     pub passed: bool,
+    #[serde(default)]
+    pub wall_ms: u64,
     pub landed: Option<String>,
     pub qualification: Option<String>,
     pub failures: Vec<Finding>,
@@ -79,6 +81,7 @@ fn integrate(
     verdict: &mut QueueVerdict,
     run_gate: &mut impl FnMut(&GateOptions) -> Verdict,
 ) -> Result<(), String> {
+    let start = Instant::now();
     if options.message.trim().is_empty() || options.owner.trim().is_empty() {
         return Err("submit needs a nonempty --message and --owner (or a lane branch name)".into());
     }
@@ -226,25 +229,24 @@ fn integrate(
     let records = options.cache.join("qualifications");
     fs::create_dir_all(&records).map_err(|e| e.to_string())?;
     let record_path = records.join(format!("{candidate}.json"));
-    write_json(
-        &record_path,
-        &serde_json::json!({
-            "schema": 1, "revision": candidate, "parent": main,
-            "submitted": submitted, "owner": options.owner,
-            "owner_override": options.owner_override, "overridden_rows": denied,
-            "authorized_rows": verdict.authorized_rows, "budget_misses": verdict.budget_misses,
-            "findings": verdict.findings, "host_os": std::env::consts::OS,
-            "host_arch": std::env::consts::ARCH, "scope": "default-features/current-host",
-            "gate": verdict.gate, "cost": verdict.cost,
-        }),
-    )?;
-    // Compare-and-swap is the last fallible action; a concurrent main move bounces.
+    let record = serde_json::json!({
+        "schema": 1, "revision": candidate, "parent": main,
+        "submitted": submitted, "owner": options.owner,
+        "owner_override": options.owner_override, "overridden_rows": denied,
+        "authorized_rows": verdict.authorized_rows, "budget_misses": verdict.budget_misses,
+        "findings": verdict.findings, "host_os": std::env::consts::OS,
+        "host_arch": std::env::consts::ARCH, "scope": "default-features/current-host",
+        "gate": verdict.gate, "cost": verdict.cost, "wall_ms": start.elapsed().as_millis() as u64,
+    });
+    write_json(&record_path, &record)?;
+    // Updating main is the last fallible action; a concurrent move bounces.
     if let Err(error) = git(&root, &["update-ref", "refs/heads/main", &candidate, &main]) {
         let _ = fs::remove_file(&record_path);
         return Err(error);
     }
     verdict.qualification = Some(record_path.to_string_lossy().into());
     verdict.landed = Some(candidate);
+    verdict.wall_ms = start.elapsed().as_millis() as u64;
     Ok(())
 }
 

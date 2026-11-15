@@ -187,3 +187,39 @@ fn inserted_row_preserves_budget_history_without_false_repeats() {
     let different = submit_with(&options, run);
     assert!(different.passed && different.findings.is_empty(), "{different:?}");
 }
+
+#[test]
+fn a_record_directory_becoming_unwritable_respects_the_ref_boundary() {
+    use std::os::unix::fs::PermissionsExt;
+    for during_ref_update in [false, true] {
+        let (repo, options, before) = setup();
+        let records = options.cache.join("qualifications");
+        fs::create_dir(&records).unwrap();
+        if during_ref_update {
+            let hook = repo.directory.path().join(".git/hooks/reference-transaction");
+            fs::write(&hook, format!("#!/bin/sh\nchmod a-w '{}'\n", records.display())).unwrap();
+            fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let result = submit_with(&options, |o| {
+            let verdict = crate::gate(o);
+            assert!(verdict.passed, "{verdict:?}");
+            if !during_ref_update {
+                fs::set_permissions(&records, fs::Permissions::from_mode(0o555)).unwrap();
+            }
+            verdict
+        });
+        fs::set_permissions(&records, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(result.passed, during_ref_update, "{result:?}");
+        if during_ref_update {
+            assert!(result.failures.is_empty(), "{result:?}");
+            let record: serde_json::Value =
+                serde_json::from_slice(&fs::read(result.qualification.unwrap()).unwrap()).unwrap();
+            assert!(record["wall_ms"].is_u64(), "{record}");
+            assert!(record["wall_ms"].as_u64().unwrap() <= result.wall_ms);
+        } else {
+            assert!(!result.failures.is_empty() && result.landed.is_none(), "{result:?}");
+            assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), before);
+            assert_eq!(fs::read_dir(&records).unwrap().count(), 0);
+        }
+    }
+}

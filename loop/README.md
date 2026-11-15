@@ -130,15 +130,21 @@ for their original tree. The tree is read again before the verdict, including
 runs that reuse every unit or select none. A unit that
 writes into the tree is fixed by committing its output or ignoring it.
 
-A receipt is for a whole tree. Its key is the working tree id, the ordinary index tree id, the `prepare` and
-`check` text, `rustc -V`, `bun --version`, and the OS and architecture. It is
-written immediately after the unit ran here, exited 0, and the tree was unchanged.
-An overrun, interrupt or later failure leaves those completed receipts intact;
-resubmitting the same tree resumes, while the overrun itself still fails.
-A unit with a receipt for this tree is reported as reused and not run. Units
-with the same command run once per invocation. Receipts and timings live
-under `$HOME/.cache/exact3/gate` (`EXACT3_GATE_CACHE` or `--cache`), shared by
-worktrees.
+A receipt keys the sorted paths, worktree and index blob ids and modes (or
+absent markers) of the unit's declared
+inputs, its package and blocking dependency closure, its copy source, and every
+workspace control file and undeclared non-prose input, together with `prepare`,
+`check`, `rustc -V`, `bun --version`, OS name and version, architecture and, on
+macOS, both lines of `xcodebuild -version` or `absent`; `"."` includes the whole tree.
+OS version comes from `sw_vers -productVersion` on macOS and `uname -r` elsewhere.
+It is written immediately after a complete clean pass with the working tree and
+index unchanged, and reused across worktrees when those inputs are identical.
+A receipts directory copied between machines is reused only when the input bytes
+and every listed tool match.
+Hourly always executes commands without receipts, so it can catch undeclared reads.
+Run the gate where you built, then submit: the queue reuses what passed;
+receipts and timings live under `$HOME/.cache/exact3/gate`
+(`EXACT3_GATE_CACHE` or `--cache`).
 
 Revision checks and units are independent: both always run and both are
 reported. The verdict carries `passed_units` (run or reused), `failures`,
@@ -233,7 +239,10 @@ identity in main's qualification history also produces a
 with their kind: `budget-exceeded`, `unit-failed`, `check-failed`, `ownership` or
 `merge-conflict`; cancellation retains `interrupted`.
 Their `cost`, also on queue stdout,
-records build seconds, test seconds, commands run and unit rows reused. Nothing pushes.
+records build seconds, test seconds, commands run and unit rows reused.
+The qualification record is written once, before main moves, with `wall_ms`
+measured up to that write. A landing prints wall time through the ref update
+and units run and reused to stderr. Nothing pushes.
 
 ## Hourly
 

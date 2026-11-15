@@ -110,6 +110,12 @@ fn execute() -> Result<(serde_json::Value, bool), String> {
                 cache: options.cache,
                 deny: options.deny,
             });
+            if result.landed.is_some() {
+                eprintln!(
+                    "landed: {} ms, {} units run, {} units reused",
+                    result.wall_ms, result.cost.units_run, result.cost.units_reused
+                );
+            }
             Ok((serde_json::to_value(&result).unwrap(), result.passed))
         }
         "hourly" => {

@@ -42,7 +42,7 @@ pub struct Unit {
     pub reason: Option<String>,
     /// The copy table file that declares the unit, if any.
     #[serde(skip)]
-    source: Option<String>,
+    pub(crate) source: Option<String>,
 }
 
 impl Unit {
@@ -201,7 +201,7 @@ impl Units {
         containing.max_by_key(|(_, p)| p.directory.len()).map(|(name, _)| name.as_str())
     }
 
-    fn closure(&self, name: &str) -> BTreeSet<&str> {
+    pub(crate) fn closure(&self, name: &str) -> BTreeSet<&str> {
         let mut seen = BTreeSet::new();
         let mut stack = vec![name];
         while let Some(next) = stack.pop() {
@@ -214,6 +214,17 @@ impl Units {
         seen
     }
 
+    pub(crate) fn undeclared(&self, path: &str, prose: &impl Fn(&str) -> bool) -> bool {
+        !self
+            .owner(path)
+            .is_some_and(|p| self.units.iter().any(|u| u.package.as_deref() == Some(p)))
+            && !self.units.iter().any(|u| {
+                u.source.as_deref() == Some(path)
+                    || u.paths.iter().any(|p| p != "." && under(path, p))
+            })
+            && !prose(path)
+    }
+
     pub(crate) fn select(
         &self,
         changed: &BTreeSet<String>,
@@ -222,43 +233,20 @@ impl Units {
     ) -> Selection {
         let owners: BTreeMap<&str, Option<&str>> =
             changed.iter().map(|c| (c.as_str(), self.owner(c))).collect();
-        let named: BTreeSet<&str> =
-            self.units.iter().filter_map(|u| u.package.as_deref()).collect();
-        let covered = |path: &str| {
-            owners[path].is_some_and(|p| named.contains(p))
-                || self.units.iter().any(|u| {
-                    u.source.as_deref() == Some(path)
-                        || u.paths.iter().any(|p| p != "." && under(path, p))
-                })
-        };
         let widened = if all {
             Some("--all selects every gate unit".to_string())
         } else if let Some(path) = changed.iter().find(|p| control(p)) {
             Some(format!("{path} is a workspace control file"))
         } else {
-            let unknown = changed.iter().find(|p| !covered(p) && !prose(p));
+            let unknown = changed.iter().find(|p| self.undeclared(p, &prose));
             unknown.map(|path| {
                 format!("{path} is in no unit's paths and is not prose; declare its reader")
             })
         };
         let mut selection = Selection { gate: Vec::new(), hourly: Vec::new(), widened };
         for (index, unit) in self.units.iter().enumerate() {
-            // A unit is selected by its paths, its package and its blocking
-            // closure, each with the paths declared for those packages.
-            let mut packages = BTreeSet::new();
-            if let Some(package) = &unit.package {
-                packages.insert(package.as_str());
-                if unit.block_on_dependency_change {
-                    packages.extend(self.closure(package));
-                }
-            }
-            let declared = packages.iter().flat_map(|p| self.inputs.get(*p).into_iter().flatten());
-            let paths: BTreeSet<&String> = unit.paths.iter().chain(declared).collect();
-            let hit = changed.iter().any(|c| {
-                unit.source.as_deref() == Some(c.as_str())
-                    || paths.iter().any(|p| *p == "." || under(c, p))
-                    || owners[c.as_str()].is_some_and(|o| packages.contains(o))
-            });
+            let reads = self.reads(unit);
+            let hit = changed.iter().any(|c| reads(c));
             if unit.gate() && (hit || selection.widened.is_some()) {
                 selection.gate.push(index);
             } else if hit || all {
@@ -375,7 +363,7 @@ fn packages(root: &Path, deadline: Option<Instant>) -> Result<BTreeMap<String, P
 }
 
 /// A change to one of these can affect any unit.
-fn control(path: &str) -> bool {
+pub(crate) fn control(path: &str) -> bool {
     let files = [
         "Cargo.toml",
         "Cargo.lock",

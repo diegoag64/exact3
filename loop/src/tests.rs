@@ -133,7 +133,7 @@ fn a_failing_test_fails_the_gate_and_earns_no_receipt() {
 }
 
 #[test]
-fn a_pass_is_reused_for_the_same_tree_and_any_change_runs_it_again() {
+fn a_pass_is_reused_until_its_package_input_changes() {
     let repo = Repo::new();
     repo.write("leaf/src/lib.rs", &format!("{PASSING}// edited\n"));
     let first = repo.gate();
@@ -142,12 +142,12 @@ fn a_pass_is_reused_for_the_same_tree_and_any_change_runs_it_again() {
     assert_eq!(repo.receipts(), 1);
     let second = repo.gate();
     assert_eq!(ran(&second), [("default:leaf", true)]);
-    repo.write("spare/notes.txt", "untracked\n");
+    repo.write("leaf/notes.txt", "untracked\n");
     let third = repo.gate();
     assert!(third.passed, "{third:?}");
     let mut units = ran(&third);
     units.sort();
-    assert_eq!(units, [("default:leaf", false), ("default:spare", false)]);
+    assert_eq!(units, [("default:leaf", false)]);
 }
 
 #[test]
@@ -433,7 +433,7 @@ fn index_flags_and_sparse_checkout_are_refused_with_fixes() {
 }
 
 #[test]
-fn staging_changes_invalidates_a_receipt_and_an_unmerged_index_refuses() {
+fn staging_identical_inputs_invalidates_a_receipt_and_an_unmerged_index_refuses() {
     let repo = Repo::new();
     repo.write(
         "loop/tables/units.toml",
@@ -450,7 +450,8 @@ package = "leaf"
     assert!(repo.gate().passed_units[0].reused);
     repo.command(&["git", "add", "leaf/untracked.txt"]);
     let staged = repo.gate();
-    assert!(!staged.passed && !staged.failures.is_empty(), "{staged:?}");
+    assert!(!staged.passed && staged.cost.units_run == 1, "{staged:?}");
+    assert_eq!(failed(&staged), ["loop/tables/units.toml#unit[0]"], "{staged:?}");
     // Construct an unmerged index without touching the working bytes.
     let root = repo.directory.path();
     let blob =
@@ -670,3 +671,4 @@ fn runner_full_suite_is_hourly_with_a_blocking_subset() {
 }
 
 mod followup;
+mod receipts;
