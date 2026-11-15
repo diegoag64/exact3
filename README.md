@@ -16,11 +16,34 @@ Platforms arrive in this order: the web, iOS, macOS, Android, Linux, Windows, th
 
 ## Building
 
-To be written at M0, when the first crates build. M0 brings the gate, as one command. M1 brings a toolchain published for each green commit, so that a new machine does not compile Exact to build an app.
+The Rust toolchain is pinned in `rust-toolchain.toml`; the JavaScript tests run on [Bun](https://bun.sh).
+
+```sh
+bun install --frozen-lockfile
+(cd semantics && bun install --frozen-lockfile)
+cargo test --no-fail-fast
+```
+
+Hello, built for the web as a static page with no script:
+
+```sh
+cargo run -p exact-static-web -- build apps/hello --out target/site/hello
+```
+
+M0 brings the gate, as one command. M1 brings a toolchain published for each green commit, so that a new machine does not compile Exact to build an app.
 
 ## Status
 
-M0 is under way. The design record and the repository's rules are in, with the first copied crates.
+M0 is under way. On `main`:
+
+- the design record (`llp/`) and the rules (`rules/RULES.md`);
+- exact2's kernel, runner, compiler, semantics and web target, copied as the reference, each naming its oracle in `copied/`;
+- the operation table and the diagnostic record (`cli/`, `diag/`), with `exact fix`;
+- the engine's contracts as an executable model, and the explorer that holds it to its laws (`model/`, `explore/`);
+- the location value (`location/`);
+- the web side of the walking skeleton (`web/`).
+
+Still to land in M0: the gate and the merge queue, `exact governs`, the iOS side of the skeleton, and the explorer over the copied runner.
 
 | Milestone | What it holds | State |
 |---|---|---|
