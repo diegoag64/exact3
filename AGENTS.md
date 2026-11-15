@@ -34,6 +34,18 @@ A merge queue is the only writer to `main`. Do not push to `main`.
 - **Kill only processes you started,** by the PID you recorded.
 - **Add no apparatus** (scripts, checks, services) unless a person asks for it.
 
+## Writing a fresh piece
+
+LLP 1177.010 binds a piece written fresh; its rules are W1 to W9. Before the piece has code:
+
+- **A check that has been seen to fail** (W1): one command or named test, and a seeded failure it refuses.
+- **A ceiling** (W2), in lines or shipped bytes. It only falls; raising it states what the growth buys.
+- **An interface fixed first** (W3), in its own small crate, with an interim implementation so nothing waits.
+
+Build one thin slice that runs end to end before widening it (W4). Report lines before and after, and delete what you replace (W5). Keep an instrument simpler than what it checks (W6). After three failed passes, make the piece smaller instead of patching it (W9).
+
+Copied code, the edges, trials, platform behaviour and vendored code are written the older way, each for the reason LLP 1177.010 §3 gives.
+
 ## Code copied from exact2
 
 exact2 is a reference, not a pin. A copy is its own commit, which names the exact2 commit and path it came from and the oracle it answers to (the Lean semantics, the difftest, Chrome parity, or the captured plans' behaviour). A change to a copied path runs that oracle: in the gate if it fits in 30 s, otherwise hourly. Nothing reaches exact3 by merging exact2.
