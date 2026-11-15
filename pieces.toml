@@ -76,12 +76,12 @@ ceiling = 1400
 
 [[piece]]
 path = "engine"
-check = "cargo test -p exact-engine-slice -p exact-engine-interim"
-seeded = "cargo test -p exact-engine-interim seeded_"
+check = "cargo test -p exact-engine-slice -p exact-engine-interim -p contract"
+seeded = "cargo test -p exact-engine-interim -p contract seeded_"
 interface = "engine/api/src/lib.rs"
-# Refusal recovery, observations, explicit links, delivered development sites, and the
-# interface's documentation.
-ceiling = 1345
+# Portable development lookup, typed link selection, and isolated source measurement
+# add 33 lines in engine/interim.
+ceiling = 1378
 interim = "engine/interim"
 
 [[piece]]

@@ -10,11 +10,12 @@ impl Platform for Fixed {
         }
     }
 }
-fn run(links: Links) {
+fn run(links: Links) -> Interim {
     let bytes = std::fs::read(std::env::args().nth(1).expect("supply hello's plan")).unwrap();
     let mut e = Interim::from_plan(&bytes, 7, Box::new(Fixed), DEFAULT_VIEWPORT, links).unwrap();
     e.open("/").unwrap();
     println!("{:?}", e.take_revision().unwrap().unwrap().header);
+    e
 }
 fn main() {
     run(Links::CORE);

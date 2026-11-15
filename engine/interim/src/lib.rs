@@ -7,7 +7,6 @@ pub use build::DEFAULT_VIEWPORT;
 mod host;
 mod links;
 mod observed;
-use contract_syntax::Span;
 use exact_engine_api::*;
 use exact_kernel::Kernel;
 use exact_location::Reason;
@@ -38,7 +37,7 @@ pub struct Interim {
     links: Links,
     map: Option<Box<build::Sites>>,
     edit: Option<Edit>,
-    host: Option<std::rc::Rc<dyn Platform>>,
+    measure: Box<dyn Fn() -> Box<dyn exact_kernel::TextMeasurer>>,
     viewport: Viewport,
     snapshot: Snapshot,
     flight: bool,
@@ -71,12 +70,19 @@ impl Interim {
     ) -> Result<Self, String> {
         let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
         links::check(&plan, links)?;
-        Self::planned(plan, session, Some(host), viewport, links)
+        let host: std::rc::Rc<dyn Platform> = host.into();
+        Self::planned(
+            plan,
+            session,
+            Box::new(move || Box::new(host::Measure(host.clone()))),
+            viewport,
+            links,
+        )
     }
     fn planned(
         plan: Plan,
         session: u64,
-        host: Option<Box<dyn Platform>>,
+        measure: Box<dyn Fn() -> Box<dyn exact_kernel::TextMeasurer>>,
         viewport: Viewport,
         links: Links,
     ) -> Result<Self, String> {
@@ -90,7 +96,7 @@ impl Interim {
             links,
             map: None,
             edit: None,
-            host: host.map(Into::into),
+            measure,
             viewport,
             runner: None,
             at: Ledger::default(),
@@ -255,22 +261,6 @@ impl Interim {
             .collect();
         Some(Site { source, tokens })
     }
-}
-fn source(files: &mut Vec<PathBuf>, file: &Path, (span, end): (Span, Span)) -> Option<Source> {
-    let text = std::fs::read_to_string(file).ok()?;
-    let offset = |l, c| {
-        let lines = text.split_inclusive('\n').take(l as usize - 1);
-        lines.map(str::len).sum::<usize>() as u32 + c - 1
-    };
-    let index = files.iter().position(|f| f == file).unwrap_or(files.len());
-    if index == files.len() {
-        files.push(file.to_path_buf());
-    }
-    Some(Source {
-        file: index as u32,
-        start: offset(span.line, span.col),
-        end: offset(end.line, end.end_col),
-    })
 }
 fn json(value: &Value) -> String {
     let mut out = String::new();
@@ -481,11 +471,7 @@ impl Engine for Interim {
         let verdict = self.turn(Cause::Open(url.into()), |me| match me.runner.as_mut() {
             Some(runner) => committed(runner.host_go(url)),
             None => {
-                let measurer: Box<dyn exact_kernel::TextMeasurer> = match &me.host {
-                    Some(host) => Box::new(host::Measure(host.clone())),
-                    None => Box::new(exact_kernel::MonospaceMeasurer::default()),
-                };
-                let kernel = Kernel::new(measurer);
+                let kernel = Kernel::new((me.measure)());
                 let booted = Runner::boot_with_delivery_linked(
                     me.links,
                     me.plan.clone(),

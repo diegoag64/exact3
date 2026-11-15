@@ -20,13 +20,16 @@ const ABSENT: &[&str] = &[
     "9SourceMap",
     "contract_syntax5parse",
     "development_sites",
+    "read_development_table",
+    "unicode_linebreak",
+    "MonospaceMeasurer",
+    "exact_runner8instance4list",
 ];
 /// What the copied runner still reaches from every construction. The check requires these to
 /// be present, so that the change which removes one fails here and moves it to `ABSENT`.
 const AWAITED: &[&str] = &[
     "exact_runner6runner6router",
     "exact_runner8instance10collection",
-    "exact_runner8instance4list",
     "exact_runner6runner8canvas2d",
 ];
 fn absent(symbols: &str) -> Result<(), Vec<&'static str>> {
@@ -66,7 +69,10 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
         ]);
     }
     assert!(build.status().unwrap().success());
-    let plan = contract::compile_path(&root.join("apps/hello/app.contract")).unwrap();
+    let app = root.join("apps/hello");
+    let (plan, map) = contract::compile_path_mapped(&app.join("app.contract")).unwrap();
+    let sites = root.join("target/hostseam-hello.sites");
+    std::fs::write(&sites, map.development_table(&plan.encode(), &app).unwrap()).unwrap();
     let delivered = root.join("target/hostseam-hello.plan");
     std::fs::write(&delivered, plan.encode()).unwrap();
     let mut core = None;
@@ -74,6 +80,7 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
         let binary = root.join(format!("target/release/examples/{name}"));
         assert!(Command::new(&binary)
             .arg(&delivered)
+            .arg(&sites)
             .status()
             .unwrap()
             .success());
@@ -104,6 +111,10 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
             );
             core = Some(absent(&seen));
         } else {
+            assert!(
+                seen.contains("read_development_table"),
+                "development seed lost its reader"
+            );
             assert!(
                 absent(&seen).is_err(),
                 "ALL seed must fail the same absence check"

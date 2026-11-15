@@ -122,3 +122,24 @@ gate = true
 package = "exact-painted"
 paths = ["painted", "scene", "engine", "apps/hello", "apps/notes", "apps/forma-starter", "contract/corpus/z-index.contract", "contract/corpus/sticky.contract", "contract/corpus/scroll.contract", "llp/1172.023.000-the-scene.spec.md"]
 reason = "The reader compares the scene with the kernel and extends the scene's slice-driven fresh-walk property."
+
+[[unit]]
+check = "cargo test -p contract --lib portable_"
+gate = true
+package = "contract"
+paths = ["contract/cli/src/map.rs", "engine/interim/src/build.rs", "apps/hello", "apps/notes"]
+reason = "The portable table compares every mapped node and write with compiler locations and refuses corruption and seeded changes."
+
+[[unit]]
+check = "cargo test -p exact-engine-interim --test requirements --test presenter"
+gate = true
+package = "exact-engine-interim"
+paths = ["engine/interim", "apps", "contract/corpus", "contract/cli/src/map.rs"]
+reason = "Link selection reads every compiling app and corpus plan; delivered development lookup runs without source files."
+
+[[unit]]
+check = "cargo test -p exact-engine-interim --test linking -- --ignored --nocapture"
+gate = false
+package = "exact-engine-interim"
+paths = ["engine/interim", "contract/cli/src/map.rs"]
+reason = "Optimized binary construction exceeds the blocking gate budget and checks reader and text measurer stripping with a retained development seed."

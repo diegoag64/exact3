@@ -260,7 +260,10 @@ fn development(seed: bool) {
     )
     .unwrap();
     if !seed {
-        e.development_sites(map);
+        let table = map
+            .development_table(&plan.encode(), path.parent().unwrap())
+            .unwrap();
+        e.development_sites(&table).unwrap();
     }
     e.open("/").unwrap();
     let r = e.take_revision().unwrap().unwrap();
@@ -425,4 +428,68 @@ fn route_free_root_exposes_the_location_tables_root_disagreement() {
     let mut e = engine("component App\n  view\n    text \"Hello\"\n");
     assert_eq!(e.open("/").unwrap(), canonical);
     assert_eq!(e.open("/").unwrap(), canonical);
+}
+
+#[test]
+fn delivered_sites_answer_nodes_and_writes_after_sources_are_removed() {
+    let directory =
+        std::env::temp_dir().join(format!("exact-portable-sites-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("app.contract");
+    let source = "component App\n  state draft = \"before\"\n  action edit(v: string)\n    draft = v\n  view\n    input value=draft input=edit testId=\"field\"\n";
+    std::fs::write(&path, source).unwrap();
+    let (plan, map) = contract::compile_path_mapped(&path).unwrap();
+    let bytes = plan.encode();
+    let table = map.development_table(&bytes, &directory).unwrap();
+    std::fs::remove_dir_all(&directory).unwrap();
+    let mut e =
+        Interim::from_plan(&bytes, 7, Box::new(Fixed), DEFAULT_VIEWPORT, Links::CORE).unwrap();
+    e.development_sites(&table).unwrap();
+    e.open("/").unwrap();
+    let Answered::Node(Some(node)) = e
+        .sync(Question::Find {
+            test_id: "field".into(),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let Answered::Site(site) = e.sync(Question::Site { node }).unwrap() else {
+        panic!()
+    };
+    assert!(source[site.source.start as usize..site.source.end as usize].contains("input"));
+    e.post(Event::Text {
+        node,
+        text: "after".into(),
+    });
+    assert_eq!(e.run(), Verdict::Accepted);
+    let writes: Vec<_> = e.turns(0).into_iter().flat_map(|t| t.writes).collect();
+    let range = writes
+        .iter()
+        .find(|w| w.slot == "draft" && w.value == "\"after\"")
+        .unwrap()
+        .source
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        &source[range.start as usize..range.end as usize],
+        "draft = v"
+    );
+    assert_eq!(
+        e.sync(Question::Sources),
+        Ok(Answered::Texts(vec!["app.contract".into()]))
+    );
+    let other = contract::compile("component App\n  view\n    text \"other\"\n").unwrap();
+    let mut wrong = Interim::from_plan(
+        &other.encode(),
+        9,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::CORE,
+    )
+    .unwrap();
+    assert!(wrong
+        .development_sites(&table)
+        .unwrap_err()
+        .contains("plan digest mismatch"));
 }

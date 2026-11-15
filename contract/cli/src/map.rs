@@ -515,3 +515,293 @@ impl SourceMap {
 fn quote(out: &mut Vec<u8>, value: &str) {
     serde_json::to_writer(out, value).expect("writing JSON into a Vec cannot fail");
 }
+
+/// A development location, with byte offsets and one-based printed positions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevelopmentLocation {
+    pub path: String,
+    pub range: [u32; 2],
+    pub position: [u32; 4],
+}
+/// One lookup for source-backed and delivered development sessions.
+pub struct DevelopmentTable(std::collections::BTreeMap<(u8, u64), DevelopmentLocation>);
+impl DevelopmentTable {
+    pub fn get(&self, kind: u8, id: u64) -> Option<&DevelopmentLocation> {
+        self.0.get(&(kind, id))
+    }
+}
+fn public_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains(['\\', ':', '\0'])
+        && path
+            .split('/')
+            .all(|p| !p.is_empty() && p != "." && p != ".." && p != "~")
+}
+impl SourceMap {
+    /// Build XST version 1 beside the final encoded plan. Sources outside the app are refused.
+    pub fn development_table(&self, plan: &[u8], app: &std::path::Path) -> Result<Vec<u8>, String> {
+        let canonical_app = app.canonicalize().ok();
+        let mut out = b"XST\x01".to_vec();
+        out.extend_from_slice(&Sha256::digest(plan));
+        let nodes = (0..self.sites.nodes.len()).map(|id| (0, id as u64));
+        let writes = self.sites.writes.iter().map(|(pc, _)| (1, *pc));
+        for (kind, id) in nodes.chain(writes) {
+            let (file, (span, end)) = if kind == 0 {
+                self.node_extent(id as usize)
+            } else {
+                self.write(id)
+            }
+            .ok_or("development sites: missing source range; rebuild the mapped plan")?;
+            let path = file
+                .strip_prefix(app)
+                .or_else(|_| file.strip_prefix(canonical_app.as_deref().unwrap_or(app)))
+                .ok()
+                .and_then(|p| p.to_str())
+                .filter(|p| public_path(p))
+                .ok_or("development sites: source must have a public path relative to the app")?;
+            let text = &self.sources.texts[span.source_id as usize];
+            let offset = |line: u32, col: u32| -> Result<u32, String> {
+                let start = std::iter::once(0)
+                    .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+                    .nth(
+                        line.checked_sub(1)
+                            .ok_or("development sites: invalid line")?
+                            as usize,
+                    )
+                    .ok_or("development sites: invalid line")?;
+                let at = start
+                    .checked_add(
+                        col.checked_sub(1)
+                            .ok_or("development sites: invalid column")?
+                            as usize,
+                    )
+                    .filter(|at| *at <= text.len())
+                    .ok_or("development sites: invalid offset")?;
+                u32::try_from(at)
+                    .map_err(|_| "development sites: source exceeds u32 offsets".into())
+            };
+            out.push(kind);
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(
+                &u32::try_from(path.len())
+                    .map_err(|_| "development sites: path too long")?
+                    .to_le_bytes(),
+            );
+            out.extend_from_slice(path.as_bytes());
+            for n in [
+                offset(span.line, span.col)?,
+                offset(end.line, end.end_col)?,
+                span.line,
+                span.col,
+                end.line,
+                end.end_col,
+            ] {
+                out.extend_from_slice(&n.to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&Sha256::digest(&out));
+        Ok(out)
+    }
+    /// Validate before lookup; the reader needs neither a compiler nor source files.
+    #[inline(never)]
+    pub fn read_development_table(bytes: &[u8], plan: &[u8]) -> Result<DevelopmentTable, String> {
+        let invalid = "development sites: corrupt table; rebuild the development bundle";
+        if bytes.len() < 68 || &bytes[..4] != b"XST\x01" {
+            return Err(invalid.into());
+        }
+        if bytes[4..36] != Sha256::digest(plan)[..] {
+            return Err(
+                "development sites: plan digest mismatch; rebuild the development bundle".into(),
+            );
+        }
+        let (mut input, checksum) = bytes.split_at(bytes.len() - 32);
+        if Sha256::digest(input)[..] != *checksum {
+            return Err(invalid.into());
+        }
+        input = &input[36..];
+        let mut entries = std::collections::BTreeMap::new();
+        fn take<'a>(input: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+            let out = input.get(..n)?;
+            *input = &input[n..];
+            Some(out)
+        }
+        let read = |input: &mut &[u8]| -> Option<((u8, u64), DevelopmentLocation)> {
+            let kind = take(input, 1)?[0];
+            let id = u64::from_le_bytes(take(input, 8)?.try_into().ok()?);
+            let len = u32::from_le_bytes(take(input, 4)?.try_into().ok()?) as usize;
+            let path = std::str::from_utf8(take(input, len)?).ok()?.to_owned();
+            let mut n = [0; 6];
+            for value in &mut n {
+                *value = u32::from_le_bytes(take(input, 4)?.try_into().ok()?);
+            }
+            if kind > 1
+                || !public_path(&path)
+                || n[0] > n[1]
+                || n[2..].contains(&0)
+                || (n[2], n[3]) > (n[4], n[5])
+            {
+                return None;
+            }
+            Some((
+                (kind, id),
+                DevelopmentLocation {
+                    path,
+                    range: [n[0], n[1]],
+                    position: [n[2], n[3], n[4], n[5]],
+                },
+            ))
+        };
+        while !input.is_empty() {
+            let (key, site) = read(&mut input).ok_or(invalid)?;
+            if entries.insert(key, site).is_some() {
+                return Err(invalid.into());
+            }
+        }
+        Ok(DevelopmentTable(entries))
+    }
+}
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn compare(map: &SourceMap, table: &DevelopmentTable, root: &Path) -> Result<(), String> {
+        let offset = |text: &str, line: u32, col: u32| {
+            text.split_inclusive('\n')
+                .take(line as usize - 1)
+                .map(str::len)
+                .sum::<usize>() as u32
+                + col
+                - 1
+        };
+        let mut count = 0;
+        for (kind, id) in (0..map.sites.nodes.len())
+            .map(|i| (0, i as u64))
+            .chain(map.sites.writes.iter().map(|(pc, _)| (1, *pc)))
+        {
+            let (file, (start, end)) = if kind == 0 {
+                map.node_extent(id as usize)
+            } else {
+                map.write(id)
+            }
+            .unwrap();
+            let text = std::fs::read_to_string(file).unwrap();
+            let site = table.get(kind, id).ok_or("missing site")?;
+            if site.path != file.strip_prefix(root).unwrap().to_str().unwrap()
+                || site.range
+                    != [
+                        offset(&text, start.line, start.col),
+                        offset(&text, end.line, end.end_col),
+                    ]
+                || site.position != [start.line, start.col, end.line, end.end_col]
+            {
+                return Err("source range differs".into());
+            }
+            count += 1;
+        }
+        println!("exhaustive locations: {count}");
+        Ok(())
+    }
+
+    fn resign(bytes: &mut [u8]) {
+        let end = bytes.len() - 32;
+        let checksum = Sha256::digest(&bytes[..end]);
+        bytes[end..].copy_from_slice(&checksum);
+    }
+    #[test]
+    fn portable_paths_refuse_absolute_parent_and_platform_paths() {
+        for path in [
+            "/app.contract",
+            "../app.contract",
+            "a/../app.contract",
+            "C:/app.contract",
+            "a\\app.contract",
+            "~",
+            "a//app.contract",
+        ] {
+            assert!(!public_path(path));
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/hello");
+        let (plan, map) = crate::compile_path_mapped(&root.join("app.contract")).unwrap();
+        let plan = plan.encode();
+        let mut bytes = map.development_table(&plan, &root).unwrap();
+        bytes[49] = b'/';
+        resign(&mut bytes);
+        assert!(SourceMap::read_development_table(&bytes, &plan).is_err());
+        assert!(map
+            .development_table(&plan, &root.join("elsewhere"))
+            .is_err());
+    }
+    #[test]
+    fn portable_sites_match_maps_and_refuse_seeded_shift_and_wrong_digest() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        for app in ["hello", "notes"] {
+            let directory = root.join("apps").join(app);
+            let (plan, map) = crate::compile_path_mapped(&directory.join("app.contract")).unwrap();
+            assert_eq!(map.sites.nodes.len(), plan.nodes.len());
+            let mut writes = 0;
+            for (index, action) in plan.actions.iter().enumerate() {
+                for instruction in exact_runner::vm::instructions(plan.code(action.body)) {
+                    let instruction = instruction.unwrap();
+                    if instruction.op == exact_plan::Opcode::StoreSlot {
+                        let pc = ((index as u64) << 32) | instruction.pc as u64;
+                        assert!(map.write(pc).is_some(), "plan write lacks a source range");
+                        writes += 1;
+                    }
+                }
+            }
+            assert_eq!(writes, map.sites.writes.len());
+            println!("{app}: {} nodes, {writes} writes", plan.nodes.len());
+            let plan = plan.encode();
+            let bytes = map.development_table(&plan, &directory).unwrap();
+            println!("{app}: {} table bytes", bytes.len());
+            let table = SourceMap::read_development_table(&bytes, &plan).unwrap();
+            assert_eq!(compare(&map, &table, &directory), Ok(()));
+            let mut shifted = bytes.clone();
+            let mut at = 36;
+            while at < shifted.len() - 32 {
+                let len = u32::from_le_bytes(shifted[at + 9..at + 13].try_into().unwrap()) as usize;
+                at += 13 + len;
+                for start in [at, at + 4] {
+                    let n = u32::from_le_bytes(shifted[start..start + 4].try_into().unwrap()) + 1;
+                    shifted[start..start + 4].copy_from_slice(&n.to_le_bytes());
+                }
+                at += 24;
+            }
+            resign(&mut shifted);
+            let shifted = SourceMap::read_development_table(&shifted, &plan).unwrap();
+            assert!(
+                compare(&map, &shifted, &directory).is_err(),
+                "shift seed escaped oracle"
+            );
+            let check_digest =
+                |reader: &dyn Fn(&[u8]) -> Result<DevelopmentTable, String>| match reader(
+                    b"another plan",
+                ) {
+                    Err(error) if error.contains("digest") => Ok(()),
+                    _ => Err("reader accepted the wrong plan"),
+                };
+            assert_eq!(
+                check_digest(&|plan| SourceMap::read_development_table(&bytes, plan)),
+                Ok(())
+            );
+            assert!(check_digest(&|_| SourceMap::read_development_table(&bytes, &plan)).is_err());
+            for end in 0..bytes.len() {
+                assert!(SourceMap::read_development_table(&bytes[..end], &plan).is_err());
+            }
+            for index in 0..bytes.len() {
+                let mut corrupt = bytes.clone();
+                corrupt[index] ^= 1;
+                assert!(
+                    SourceMap::read_development_table(&corrupt, &plan).is_err(),
+                    "corruption {index}"
+                );
+            }
+            assert!(!String::from_utf8_lossy(&bytes).contains(directory.to_str().unwrap()));
+        }
+    }
+}
