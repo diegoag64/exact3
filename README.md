@@ -24,8 +24,8 @@ Design only. This first commit holds the design record and the repository's rule
 
 | Milestone | What it holds | State |
 |---|---|---|
-| M0 | The repository and its loop: the 30 s gate, the merge queue with its privacy check, the operation table, the diagnostic record, ratchets on hello's size, launch and web bytes, the web fixture and the Forma workload defined, the hostless explorer, the copied crates building, M3's budget | Not started |
-| M1 | The core on hello, Caltrain, the web fixture and the Forma workload; the agent's tools and a toolchain per green commit | Not started |
+| M0 | The loop, the contracts and a walking skeleton: the 30 s gate and the merge queue with its privacy check; the operation table and the diagnostic record; the shell's contracts as executable code, and the hostless explorer against the door; readings of exact2 and the agent benchmark's baseline; trials of the link model, the layout unit and the location value; the copied crates building; the web fixture and the Forma workload defined; M3's budget. It ends with hello running from Contract source to pixels on the web and the iOS simulator, with ratchets on its size, launch and web bytes | In progress |
+| M1 | The core, in order: the scene's comparison and a hostless painted reader, the shell, the web runtime, the Apple applier, the resident session. One complete slice comes first, on the web and then iOS; then hello, Caltrain, the web fixture and the Forma workload. A toolchain per green commit | Not started |
 | M2 | The decision point: the shop benchmark's app on the web and iOS, on a phone and in the field, measured against exact2's head on the same day | Not started |
 | M3 | The other platforms, in the order above, with packages, delivery and signing | Not started |
 | M4 | exact2's apps move to exact3, and exact2 goes into maintenance | Not started |

@@ -5,16 +5,16 @@ How work lands here, and where to look.
 ## Read
 
 1. [`rules/RULES.md`](rules/RULES.md). It binds; this file does not.
-2. The `AGENTS.md` nearest the files you change. Each is scoped to its directory and kept within a token budget. Read only those on your path.
+2. The `AGENTS.md` nearest the files you change. Each is scoped to its directory and budgeted. Read only those on your path.
 3. The design that governs your paths. [`llp/0000-exact3.explainer.md`](llp/0000-exact3.explainer.md) maps the LLPs by number. From M0, `exact governs <path>` lists the properties, decisions and checks that govern a path.
 
 Do not read the LLPs front to back. Look up the property or step a change touches.
 
 ## The gate
 
-The gate (one command, arriving at M0) runs the tests a change can affect, computed from the build graph, over a content-addressed cache that every worktree shares. It finishes within 30 s at the 95th percentile and returns one JSON verdict with every failure. Run it before you hand a change to the queue.
+The gate (one command, arriving at M0) runs the tests a change can affect, computed from Cargo's graph and declared inputs, over a content-addressed store that worktrees share. An unknown dependency widens what runs. It finishes within 30 s at p95 and returns one JSON verdict with every failure. Run it before you hand a change to the queue.
 
-Everything else (device runs, long suites, cross-platform builds) runs asynchronously, about hourly, and a failure there is attributed to the commit that caused it. Do not run the slow suites before landing; the gate decides what blocks.
+Everything else (device runs, long suites, cross-platform builds) runs about hourly, and a failure there is attributed to its commit. Do not run the slow suites before landing; the gate decides what blocks.
 
 ## How a change lands
 
@@ -22,16 +22,17 @@ A merge queue is the only writer to `main`. Do not push to `main`.
 
 - Hand the queue your branch. It integrates it, runs the gate and the privacy check on the integrated revision, and lands it at once if they pass.
 - A bounce returns the command that reproduces it. Fix that and resubmit; do not rebase over someone else's landed change to make yours pass.
-- Each integrated revision has a qualification record: what passed, what was reused from the cache and what is pending, by host and capability scope.
+- Each integrated revision has a qualification record: what passed, what was reused from the store and what is pending, by host and capability scope.
 
 ## Repository rules
 
 - **Never `git stash`.** Every worktree of a checkout shares the stash, and work in it is lost silently. Commit to a branch.
-- **A source file is at most 1,500 lines.** The gate checks it. Split by responsibility.
+- **A source file is at most 1,500 lines.** The gate checks it.
 - **Pay for what you use** (RULES.md, P9). Hello's size, launch and web bytes are ratchets; growth fails unless it is a recorded exception.
 - **Edit the table, never generated code** (P15).
+- **No process-wide mutable state** (P12). Everything mutable hangs off a session.
 - **Kill only processes you started,** by the PID you recorded.
-- **Add no apparatus** (scripts, checks, services) unless a person asks for it. Removing unused apparatus is welcome.
+- **Add no apparatus** (scripts, checks, services) unless a person asks for it.
 
 ## Code copied from exact2
 
