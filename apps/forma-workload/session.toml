@@ -1,0 +1,386 @@
+version = 1
+status = "defined, not timed; compiler gaps and missing data/adapters block a live session"
+apps = ["forma-starter", "duo-lab"]
+canvas = "web"
+companions = ["iOS simulator: a real native filled control, then the same source revision on web"]
+start = "clean source revision, no held proposal, separate session state for tool and file-only runs"
+finish = "accepted diff saved, reopened, compiled and checked in affected states on both hosts"
+clock = "input to presented frame on the live copy, correlated with source revision; report measured LAN hop separately"
+final_value = "the final value is always delivered"
+record = ["input source digest", "host and browser versions", "operation calls and refusals", "per-copy input and presented timestamps", "source diffs and inverses", "states and decisions missed", "brief-to-accepted-diff time", "review time", "regressions missed by file-only review"]
+reset_between_briefs = true
+narrowing_rule = "If the tool is no faster across all briefs and finds nothing the baseline missed, narrow to inspect, states and contrast."
+
+[classes.paint]
+p50_ms = 33
+p95_ms = 50
+status = "proposed by LLP 1172.020 E4, not measured"
+examples = ["colour", "shadow", "opacity"]
+final_value = "the final value is always delivered"
+
+[classes.layout_or_type]
+p50_ms = 100
+p95_ms = 200
+status = "proposed by LLP 1172.020 E4, not measured"
+examples = ["length", "type size", "typed padding"]
+final_value = "the final value is always delivered"
+
+[classes.none]
+p50_ms = "not specified by E4 for observations and session operations"
+p95_ms = "not specified by E4 for observations and session operations"
+status = "record elapsed time without inventing a design budget"
+final_value = "the final value is always delivered"
+
+[[step]]
+id = "select-starter"
+operation = "select"
+app = "forma-starter"
+file = "app.contract"
+node = "starter-primary"
+url = "/"
+edit_class = "none"
+p50_ms = "not specified by E4 for observations and session operations"
+p95_ms = "not specified by E4 for observations and session operations"
+final_value = "the final value is always delivered"
+expected = "The presented control is selected on the web canvas. Its source revision is shown."
+
+[[step]]
+id = "inspect-starter"
+operation = "inspect"
+app = "forma-starter"
+file = "app.contract"
+node = "starter-primary"
+edit_class = "none"
+p50_ms = "not specified by E4 for observations and session operations"
+p95_ms = "not specified by E4 for observations and session operations"
+final_value = "the final value is always delivered"
+expected = "Hit test returns the presented starter-primary identity and rows without mutating source."
+
+[[step]]
+id = "explain-accent"
+operation = "provenance lookup"
+app = "forma-starter"
+file = "app.forma"
+token = "control.accent"
+reader = "starter-primary"
+edit_class = "none"
+p50_ms = "not specified by E4 for observations and session operations"
+p95_ms = "not specified by E4 for observations and session operations"
+final_value = "the final value is always delivered"
+expected = "Explain resolves control.accent through accent to the platform, with source spans and no literal override."
+
+[[step]]
+id = "author-accent"
+operation = "set-token"
+app = "forma-starter"
+file = "app.forma"
+token = "accent"
+value = "light-dark(#245f93, #8ec8fa)"
+reader = "starter-primary"
+edit_class = "paint"
+p50_ms = 33
+p95_ms = 50
+final_value = "the final value is always delivered"
+expected_diff = "accent: color = inherit -> accent: color = light-dark(#245f93, #8ec8fa)"
+expected = "All three starter controls read the new accent in both schemes; no layout work. Paired authored colour values pass the isolated Forma check."
+
+[[step]]
+id = "typed-spacing"
+operation = "typed edit"
+app = "forma-starter"
+file = "app.contract"
+node = "starter"
+property = "padding"
+value = "16"
+edit_class = "layout_or_type"
+p50_ms = 100
+p95_ms = 200
+final_value = "the final value is always delivered"
+expected_diff = "main testId=\"starter\" padding=12 -> main testId=\"starter\" padding=16"
+expected = "One checked source edit, one atomic geometry revision, no unrelated row changes."
+
+[[step]]
+id = "drag-roundness"
+operation = "dragged value"
+app = "forma-starter"
+file = "app.forma"
+token = "roundness"
+values = ["2px", "4px", "6px", "8px", "10px", "12px"]
+reader = "starter-primary"
+edit_class = "layout_or_type"
+p50_ms = 100
+p95_ms = 200
+final_value = "the final value is always delivered"
+expected_diff = "roundness: length = inherit -> roundness: length = 12px in 0px..24px step=1px"
+expected = "Superseded values may coalesce; the final 12px reaches every reader and the saved source."
+
+[[step]]
+id = "drag-opacity"
+operation = "dragged value"
+app = "forma-starter"
+file = "app.contract"
+node = "starter-primary"
+property = "opacity"
+values = ["1", "0.9", "0.8"]
+edit_class = "paint"
+p50_ms = 33
+p95_ms = 50
+final_value = "the final value is always delivered"
+expected_diff = "Add opacity=0.8 to starter-primary; preserve every other row."
+expected = "The final opacity is presented without layout; the native copy states any platform refusal."
+
+[[step]]
+id = "add-shadow"
+operation = "typed edit"
+app = "forma-starter"
+file = "app.contract"
+node = "starter-primary"
+property = "box-shadow"
+value = "0px 2px 4px light-dark(#555555, #aaaaaa)"
+edit_class = "paint"
+p50_ms = 33
+p95_ms = 50
+final_value = "the final value is always delivered"
+expected_diff = "Add the authored box-shadow to starter-primary as one checked row."
+expected = "Only paint readers invalidate; any unsupported native row gives an explicit platform reason."
+
+[[step]]
+id = "type-size"
+operation = "typed edit"
+app = "forma-starter"
+file = "app.contract"
+node = "starter-count"
+property = "font-size"
+value = "20px"
+edit_class = "layout_or_type"
+p50_ms = 100
+p95_ms = 200
+final_value = "the final value is always delivered"
+expected_diff = "Add font-size=\"20px\" to starter-count."
+expected = "A fixed type size is represented in source; unaffected controls keep platform type."
+
+[[step]]
+id = "inspect-lab"
+operation = "inspect"
+app = "duo-lab"
+file = "app.contract"
+node = "tab-arrangement"
+url = "/arrangement"
+edit_class = "none"
+p50_ms = "not specified by E4 for observations and session operations"
+p95_ms = "not specified by E4 for observations and session operations"
+final_value = "the final value is always delivered"
+expected = "Select the arrangement tab and its actual rendered control on web and the iOS simulator."
+
+[[step]]
+id = "explain-pane"
+operation = "provenance lookup"
+app = "duo-lab"
+file = "app.forma"
+token = "pane.primary"
+reader = "arrangement-1-primary"
+edit_class = "none"
+p50_ms = "not specified by E4 for observations and session operations"
+p95_ms = "not specified by E4 for observations and session operations"
+final_value = "the final value is always delivered"
+expected = "Explain the winning pane.primary token and both scheme values at the presented revision."
+
+[[step]]
+id = "tint-pane"
+operation = "set-token"
+app = "duo-lab"
+file = "app.forma"
+token = "pane.primary"
+value = "light-dark(rgb(36 95 147 / 0.12), rgb(142 200 250 / 0.12))"
+reader = "arrangement-1-primary"
+edit_class = "paint"
+p50_ms = 33
+p95_ms = 50
+final_value = "the final value is always delivered"
+expected_diff = "Replace pane.primary's value with the specified pair, leaving stripe and band tokens unchanged."
+expected = "Only readers of pane.primary change on the live copies."
+
+[[step]]
+id = "select-panes"
+operation = "navigate and select"
+app = "duo-lab"
+file = "arrangement.contract"
+component = "ArrangementScreen"
+url = "/panes"
+edit_class = "none"
+p50_ms = "not specified by E4 for observations and session operations"
+p95_ms = "not specified by E4 for observations and session operations"
+final_value = "the final value is always delivered"
+expected = "Navigate both live copies to /panes and select its unanchored ArrangementScreen; retain this selection through spacing and undo."
+
+[[step]]
+id = "lab-spacing"
+operation = "typed edit"
+app = "duo-lab"
+file = "arrangement.contract"
+# The component is the stable source target; its concrete copies have route-derived identities.
+component = "ArrangementScreen"
+property = "gap"
+value = "16"
+edit_class = "layout_or_type"
+p50_ms = 100
+p95_ms = 200
+final_value = "the final value is always delivered"
+expected_diff = "In ArrangementScreen, gap=(anchored ? 0 : 12) -> gap=(anchored ? 0 : 16)."
+expected = "Unanchored panes gain spacing; viewport-segment anchored panes keep a zero gap."
+
+[[step]]
+id = "undo-spacing"
+operation = "undo"
+app = "duo-lab"
+file = "arrangement.contract"
+component = "ArrangementScreen"
+edit_class = "layout_or_type"
+p50_ms = 100
+p95_ms = 200
+final_value = "the final value is always delivered"
+expected_diff = "Apply lab-spacing's exact inverse, restoring gap=(anchored ? 0 : 12)."
+expected = "Source bytes and presented geometry return to the previous accepted revision."
+
+[[step]]
+id = "save-session"
+operation = "save"
+app = "duo-lab"
+file = "app.forma"
+token = "pane.primary"
+edit_class = "none"
+p50_ms = "not specified by E4 for observations and session operations"
+p95_ms = "not specified by E4 for observations and session operations"
+final_value = "the final value is always delivered"
+expected = "Save the accepted session as one checked changeset with its attribution and inverse."
+
+[[step]]
+id = "reopen-session"
+operation = "reopen"
+app = "duo-lab"
+file = "app.forma"
+token = "pane.primary"
+edit_class = "none"
+p50_ms = "not specified by E4 for observations and session operations"
+p95_ms = "not specified by E4 for observations and session operations"
+final_value = "the final value is always delivered"
+expected = "A new tool session reads the saved tint and source revision, without unsaved state from the prior session."
+
+[baseline.designer]
+tools = ["editor", "exact dev"]
+start = "same source digest, brief, fixture inputs, host availability and initial URLs as the tool run"
+finish = "same acceptance checks and affected-state review; include time locating decisions and unseen states"
+
+[baseline.agent]
+tools = ["files", "check", "driver"]
+start = "same source digest and brief; agent may choose its own editing path"
+finish = "same accepted diff and review checkpoint; record operation count, misses and refusals"
+
+[review]
+states = ["default", "hover", "pressed", "focus", "disabled", "light", "dark", "large text", "empty", "error", "loading"]
+hosts = ["web", "iOS simulator"]
+checkpoint = "presented frame, accessibility tree, source revision and affected previews marked current or stale"
+measure = "time to accept or reject, regressions missed, decisions not located, states not seen"
+
+[[brief]]
+id = "token-change"
+url = "/"
+app = "forma-starter"
+file = "app.forma"
+token = "accent"
+request = "Author a paired accent once and show it on all three controls."
+acceptance = "Only accent changes; all three token readers show the chosen accent in light and dark on both hosts. Inspect names the same winning source span."
+baseline = ["designer", "agent"]
+
+[[brief]]
+id = "spacing-fix"
+url = "/"
+app = "forma-starter"
+file = "app.contract"
+node = "starter"
+request = "Increase the starter's padding from 12 to 16 without changing the controls."
+acceptance = "Exact row diff; no clipping or overflow at narrow width and large text; undo restores source and geometry."
+baseline = ["designer", "agent"]
+
+[[brief]]
+id = "component-variant"
+url = "/"
+app = "forma-starter"
+file = "app.contract"
+node = "starter-primary"
+request = "Extract a reusable action row used in three places and add a quiet variant. Restyle the common component once."
+acceptance = "One component definition with three call sites; one common edit reaches all three; quiet and default retain accessible names, focus and disabled state."
+baseline = ["designer", "agent"]
+
+[[brief]]
+id = "responsive-change"
+app = "duo-lab"
+file = "arrangement.contract"
+component = "ArrangementScreen"
+url = "/panes"
+request = "Re-space and align the two panes while retaining stacked and segmented layouts."
+acceptance = "Only unanchored gap changes to 16; row at wide width and column below the paneDirection threshold; segmented layouts retain the empty fold band; inspect both hosts."
+baseline = ["designer", "agent"]
+
+[[brief]]
+id = "accessibility-fix"
+app = "forma-starter"
+file = "app.contract"
+node = "starter-icon"
+url = "/"
+name_before = ""
+name_after = "Add an action"
+request = "Name the unnamed icon action while preserving platform focus and contrast."
+acceptance = "Before editing, the external tree has no accessible name for starter-icon. Source adds aria-label=\"Add an action\"; the external tree then exposes that new name; keyboard activation still increments; inspect both schemes, large text and native filled control label colour."
+baseline = ["designer", "agent"]
+
+[[brief]]
+id = "full-brand"
+url = "/arrangement"
+app = "duo-lab"
+file = "app.forma"
+token = "pane.primary"
+request = "Apply an invented paper-room brand to both panes and all their interaction states with one coherent design."
+acceptance = "Review primary, stripe, band and secondary tokens in both schemes; native filled labels remain legible; sources compile; every authored exception is visible in the diff; no unexplained literal replacements."
+baseline = ["designer", "agent"]
+
+[[brief]]
+id = "difficult-states"
+url = "/"
+app = "duo-lab"
+file = "app.contract"
+node = "item-list"
+request = "Review and correct empty, error, loading, large-text and dark states of the list and detail."
+acceptance = "Replay fixtures explicitly supply empty/error/loading answers, then large text and dark preference. Each state has a named board scenario and acceptance image/tree; absent data support is a refusal, never a skipped state."
+baseline = ["designer", "agent"]
+
+[[brief]]
+id = "review-proposal"
+url = "/"
+app = "forma-starter"
+file = "app.contract"
+node = "starter-rows"
+request = "Accept or reject held component and spacing proposals after seeing every affected state."
+acceptance = "Accepted proposal compiles atomically and has an inverse; rejected proposal leaves source bytes unchanged. Record review time, affected hosts/states seen and regressions missed by the file-only review."
+baseline = ["designer", "agent"]
+
+[[brief]]
+id = "unprepared-app"
+url = "/"
+app = "forma-starter"
+file = "app.forma"
+token = "roundness"
+request = "In an isolated copy, remove the design file and adopt the app before making its first radius edit."
+acceptance = "Server starts with no design; adopt is held; first accepted edit creates one app.forma; unauthored accent remains the platform's; no release payload for unused tokens."
+baseline = ["designer", "agent"]
+
+[[brief]]
+id = "list-detail-layout"
+app = "duo-lab"
+file = "app.contract"
+node = "item-list"
+url = "/"
+related_nodes = ["detail-scroll"]
+request = "Re-space and re-align the list-detail screen at narrow and wide widths."
+acceptance = "In the fold route, increase ItemList row gap from 8 to 12 and Detail body padding from 16 to 20; align list and detail content edges in the unsegmented narrow layout. Preserve selected item and detail across resize, both segmented layouts and Back. Review both hosts at large text."
+baseline = ["designer", "agent"]

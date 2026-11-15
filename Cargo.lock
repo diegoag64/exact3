@@ -546,6 +546,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-fixture-workload"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-kernel",
+ "exact-plan",
+ "exact-runner",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "exact-forma"
 version = "0.1.0"
 dependencies = [

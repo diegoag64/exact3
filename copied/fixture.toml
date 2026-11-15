@@ -1,0 +1,11 @@
+# LLP 1177 §3: retained fixture source, not a runtime qualification.
+[[copy]]
+path = "apps/duo-lab"
+from = "exact2 9d95ed765:apps/duo-lab"
+oracle = "Captured plan behavior; current check proves source acceptance only. Live comparison awaits the data module and host adapters."
+check = "cargo run --locked -p contract -- build apps/duo-lab/app.contract -o target/duo-lab.plan"
+gate = true
+retained = ["app.contract", "arrangement.contract", "arrangement-view.contract", "app.forma", "assets/icons/keyboard.svg", "assets/icons/split.svg", "assets/icons/next.svg"]
+manifest = "app.json is a minimal declaration of the retained data words and native hatches; it installs no adapter"
+omitted = ["TypeScript data module", "generated declarations", "diary", "host adapters", "native modules", "raster pictures and app artwork", "tests requiring omitted hosts or data"]
+limits = "Compilation emits two inherited heading warnings. The copied JS target also warns that a spring transition is skipped. Compiled-route tests use deterministic in-test answers; no live behavior, delivered-closure or timing qualification is claimed."

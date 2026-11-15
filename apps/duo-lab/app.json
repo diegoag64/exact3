@@ -1,0 +1,34 @@
+{
+  "name": "Duo Lab",
+  "app": {
+    "id": "org.exact.fixture.duolab",
+    "name": "Duo Lab"
+  },
+  "data": [
+    "keyboard-screen",
+    "focus-on-show",
+    "pane-layout",
+    "title-display",
+    "bar-minimization",
+    "safe-area-adjustment",
+    "content-scroll"
+  ],
+  "hatches": {
+    "keyboard-field": [
+      "ios"
+    ],
+    "keyboard-route": [
+      "ios"
+    ],
+    "arranged-panes": [
+      "ios"
+    ],
+    "arrangement-pane": [
+      "ios"
+    ]
+  },
+  "host": {
+    "web": {},
+    "ios": {}
+  }
+}
