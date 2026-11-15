@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Instant;
 
 const UNITS: &str = "loop/tables/units.toml";
-const KEYS: [&str; 9] = [
+pub(crate) const KEYS: [&str; 9] = [
     "check",
     "gate",
     "paths",

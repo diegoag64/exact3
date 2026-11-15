@@ -4,7 +4,7 @@ use crate::lease::Lease;
 use crate::owners::Owners;
 use crate::process::capture;
 use crate::tree::digest;
-use crate::{gate, write_json, Finding, GateOptions, Verdict};
+use crate::{gate, read_json, write_json, Finding, GateOptions, Verdict};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,52 +20,49 @@ pub struct SubmitOptions {
     pub deny: Option<PathBuf>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct QueueVerdict {
     pub schema: u32,
     pub passed: bool,
     pub landed: Option<String>,
     pub qualification: Option<String>,
     pub failures: Vec<Finding>,
+    pub authorized_rows: Vec<String>,
+    pub budget_misses: Vec<BudgetMiss>,
+    pub findings: Vec<Finding>,
     /// The gate on the integrated tree, its revision checks included.
     pub gate: Option<Verdict>,
     pub cost: Cost,
 }
 
-#[derive(Serialize)]
-struct Qualification<'a> {
-    schema: u32,
-    revision: &'a str,
-    parent: &'a str,
-    submitted: &'a str,
-    owner: &'a str,
-    owner_override: &'a Option<String>,
-    overridden_rows: &'a [String],
-    host_os: &'a str,
-    host_arch: &'a str,
-    scope: &'a str,
-    gate: &'a Verdict,
-    cost: &'a Cost,
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BudgetMiss {
+    unit: String,
+    identity: String,
+    over_ms: u64,
 }
 
 pub fn submit(options: &SubmitOptions) -> QueueVerdict {
-    let mut verdict = QueueVerdict {
-        schema: 1,
-        passed: false,
-        landed: None,
-        qualification: None,
-        failures: Vec::new(),
-        gate: None,
-        cost: Cost::default(),
-    };
-    if let Err(reason) = integrate(options, &mut verdict) {
+    submit_with(options, gate)
+}
+
+fn submit_with(
+    options: &SubmitOptions,
+    mut run_gate: impl FnMut(&GateOptions) -> Verdict,
+) -> QueueVerdict {
+    let mut verdict = QueueVerdict { schema: 1, ..QueueVerdict::default() };
+    if let Err(reason) = integrate(options, &mut verdict, &mut run_gate) {
         verdict.failures.push(Finding {
             unit: "queue".into(),
             command: format!(
                 "scripts/queue submit {} --owner {} --message-file <message>",
                 options.branch, options.owner
             ),
-            reason,
+            reason: if reason.starts_with("ownership:") || reason.starts_with("merge-conflict:") {
+                reason
+            } else {
+                format!("check-failed: {reason}")
+            },
         });
     }
     verdict.passed = verdict.landed.is_some();
@@ -73,12 +70,15 @@ pub fn submit(options: &SubmitOptions) -> QueueVerdict {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String, String> {
-    let mut command = vec!["git"];
-    command.extend_from_slice(args);
+    let command: Vec<_> = std::iter::once("git").chain(args.iter().copied()).collect();
     capture(root, &command, &[], None).map(|s| s.trim_end().to_string())
 }
 
-fn integrate(options: &SubmitOptions, verdict: &mut QueueVerdict) -> Result<(), String> {
+fn integrate(
+    options: &SubmitOptions,
+    verdict: &mut QueueVerdict,
+    run_gate: &mut impl FnMut(&GateOptions) -> Verdict,
+) -> Result<(), String> {
     if options.message.trim().is_empty() || options.owner.trim().is_empty() {
         return Err("submit needs a nonempty --message and --owner (or a lane branch name)".into());
     }
@@ -109,36 +109,52 @@ fn integrate(options: &SubmitOptions, verdict: &mut QueueVerdict) -> Result<(), 
         return Err("submission changes no paths; submit a branch with a change".into());
     }
     let owners = Owners::parse(&git(&root, &["show", &format!("{main}:owners.toml")])?)?;
-    let denied = owners.authorize(&paths, &options.owner);
+    let packages = if paths.iter().any(|p| owners.shared_file(p)) {
+        Some((revision_packages(&root, &base)?, revision_packages(&root, &submitted)?))
+    } else {
+        None
+    };
+    let mut denied = Vec::new();
+    for path in &paths {
+        let contents = |revision: &str| -> Result<String, String> {
+            if !owners.shared_file(path)
+                || git(&root, &["ls-tree", revision, "--", path])?.is_empty()
+            {
+                Ok(String::new())
+            } else {
+                capture(&root, &["git", "show", &format!("{revision}:{path}")], &[], None)
+            }
+        };
+        for (row, owner) in
+            owners.authorize(path, &contents(&base)?, &contents(&submitted)?, |name, old| {
+                let maps = packages.as_ref()?;
+                (if old { &maps.0 } else { &maps.1 }).get(name)?.clone()
+            })?
+        {
+            if owner == options.owner {
+                verdict.authorized_rows.push(row);
+            } else {
+                denied.push(format!("{row}, submission owner is {}", options.owner));
+            }
+        }
+    }
     if !denied.is_empty() && options.owner_override.is_none() {
         return Err(format!(
-            "{}; ask the row's owner to submit, or provide --owner-override with a reason",
+            "ownership: {}; ask the row's owner to submit, or provide --owner-override with a reason",
             denied.join("; ")
         ));
     }
     let view = integration(&root, &common, &options.cache, &main)?;
-    let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
     let tree = git(&root, &["merge-tree", "--write-tree", &main, &submitted]).map_err(|e| {
-        format!("merge conflict; resolve the named paths on the submission and resubmit: {e}")
+        format!("merge-conflict: resolve the named paths on the submission and resubmit: {e}")
     })?;
-    let message = temporary.path().join("message");
-    fs::write(&message, &options.message).map_err(|e| e.to_string())?;
     let candidate = git(
         &view,
-        &[
-            "-c",
-            "commit.gpgsign=false",
-            "commit-tree",
-            &tree,
-            "-p",
-            &main,
-            "-F",
-            message.to_str().ok_or("non UTF-8 message path")?,
-        ],
+        &["-c", "commit.gpgsign=false", "commit-tree", &tree, "-p", &main, "-m", &options.message],
     )?;
     git(&view, &["-c", "core.hooksPath=/dev/null", "reset", "--hard", &candidate])?;
     // The revision checks run inside the gate and cover the squash message.
-    let result = gate(&GateOptions {
+    let mut gate_options = GateOptions {
         root: view.clone(),
         base: main.clone(),
         cache: options.cache.clone(),
@@ -146,17 +162,64 @@ fn integrate(options: &SubmitOptions, verdict: &mut QueueVerdict) -> Result<(), 
         budget: Duration::from_secs(30),
         deny: options.deny.clone(),
         all: false,
-    });
+    };
+    let mut result = run_gate(&gate_options);
+    if !result.failures.is_empty()
+        && result.failures.iter().all(|f| f.reason.starts_with("budget-exceeded:"))
+    {
+        let first = result;
+        gate_options.budget = Duration::MAX;
+        result = run_gate(&gate_options);
+        if result.tree != first.tree {
+            return Err("check-failed: retry changed the integrated tree; resubmit".into());
+        }
+        if let Some(failure) = first.failures.iter().find(|f| f.unit != "budget-exceeded") {
+            let units = crate::units::Units::load(&view, None)?;
+            let unit = units.units.iter().find(|u| u.id == failure.unit).ok_or_else(|| {
+                format!("budget unit {} no longer resolves; resubmit", failure.unit)
+            })?;
+            let identity = serde_json::to_string(&(&unit.package, &unit.check)).unwrap();
+            let mut prior_misses = 0;
+            for revision in git(&root, &["rev-list", &main])?.lines() {
+                if let Some(record) = read_json::<serde_json::Value>(
+                    &options.cache.join("qualifications").join(format!("{revision}.json")),
+                )? {
+                    prior_misses += usize::from(
+                        record["budget_misses"]
+                            .as_array()
+                            .is_some_and(|rows| rows.iter().any(|m| m["identity"] == identity)),
+                    );
+                }
+            }
+            let interrupted = first.unit_times.last().map_or(0.0, |t| t.test_seconds);
+            let required_ms = ((first.cost.test_seconds - interrupted + result.cost.test_seconds)
+                * 1000.0) as u64;
+            verdict.budget_misses.push(BudgetMiss {
+                unit: failure.unit.clone(),
+                identity,
+                over_ms: required_ms
+                    .max((first.cost.test_seconds * 1000.0) as u64)
+                    .saturating_sub(first.budget_ms),
+            });
+            if prior_misses > 0 {
+                verdict.findings.push(Finding { unit: failure.unit.clone(), command: failure.command.clone(), reason: "repeated-budget-miss: this blocking unit missed its budget before; reduce its blocking subset".into() });
+            }
+        }
+        result.cost.build_seconds += first.cost.build_seconds;
+        result.cost.test_seconds += first.cost.test_seconds;
+        result.cost.units_run += first.cost.units_run;
+        result.cost.units_reused += first.cost.units_reused;
+    }
     let unchecked = result.checks.as_ref().map_or(Vec::new(), |c| c.unchecked.clone());
     let passed = result.passed && unchecked.is_empty();
     verdict.cost = result.cost.clone();
     verdict.gate = Some(result);
     if !passed {
         return Err(if unchecked.is_empty() {
-            "the integrated gate failed; run the reproducing commands in gate.failures and resubmit"
+            "check-failed: the integrated gate failed; run the reproducing commands in gate.failures and resubmit"
                 .into()
         } else {
-            format!("privacy categories were unchecked ({}); configure the external deny-list and resubmit", unchecked.join(", "))
+            format!("check-failed: privacy categories were unchecked ({}); configure the external deny-list and resubmit", unchecked.join(", "))
         });
     }
     lease.check()?;
@@ -165,20 +228,15 @@ fn integrate(options: &SubmitOptions, verdict: &mut QueueVerdict) -> Result<(), 
     let record_path = records.join(format!("{candidate}.json"));
     write_json(
         &record_path,
-        &Qualification {
-            schema: 1,
-            revision: &candidate,
-            parent: &main,
-            submitted: &submitted,
-            owner: &options.owner,
-            owner_override: &options.owner_override,
-            overridden_rows: &denied,
-            host_os: std::env::consts::OS,
-            host_arch: std::env::consts::ARCH,
-            scope: "default-features/current-host",
-            gate: verdict.gate.as_ref().unwrap(),
-            cost: &verdict.cost,
-        },
+        &serde_json::json!({
+            "schema": 1, "revision": candidate, "parent": main,
+            "submitted": submitted, "owner": options.owner,
+            "owner_override": options.owner_override, "overridden_rows": denied,
+            "authorized_rows": verdict.authorized_rows, "budget_misses": verdict.budget_misses,
+            "findings": verdict.findings, "host_os": std::env::consts::OS,
+            "host_arch": std::env::consts::ARCH, "scope": "default-features/current-host",
+            "gate": verdict.gate, "cost": verdict.cost,
+        }),
     )?;
     // Compare-and-swap is the last fallible action; a concurrent main move bounces.
     if let Err(error) = git(&root, &["update-ref", "refs/heads/main", &candidate, &main]) {
@@ -188,6 +246,29 @@ fn integrate(options: &SubmitOptions, verdict: &mut QueueVerdict) -> Result<(), 
     verdict.qualification = Some(record_path.to_string_lossy().into());
     verdict.landed = Some(candidate);
     Ok(())
+}
+
+/// Package directories are read from committed manifests, never the caller's files.
+fn revision_packages(
+    root: &Path,
+    revision: &str,
+) -> Result<std::collections::BTreeMap<String, Option<String>>, String> {
+    let mut packages = std::collections::BTreeMap::new();
+    for file in git(root, &["ls-tree", "-r", "--name-only", "-z", revision])?.split('\0') {
+        if file != "Cargo.toml" && !file.ends_with("/Cargo.toml") {
+            continue;
+        }
+        let text = git(root, &["show", &format!("{revision}:{file}")])?;
+        let table: toml::Value =
+            toml::from_str(&text).map_err(|e| format!("{revision}:{file}: {e}"))?;
+        if let Some(name) =
+            table.get("package").and_then(|p| p.get("name")).and_then(|n| n.as_str())
+        {
+            let directory = file.strip_suffix("/Cargo.toml").unwrap_or(".").to_string();
+            packages.entry(name.to_string()).and_modify(|p| *p = None).or_insert(Some(directory));
+        }
+    }
+    Ok(packages)
 }
 
 /// The integration worktree persists in the cache, one per repository, so

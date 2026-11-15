@@ -126,7 +126,7 @@ fn main() {
     let (value, passed) = execute().unwrap_or_else(|reason| {
         (
             serde_json::json!({"schema": 1, "passed": false,
-                "failures": [{"unit": "operation", "command": "scripts/gate", "reason": reason}]}),
+                "failures": [{"unit": "operation", "command": "scripts/gate", "reason": format!("check-failed: {reason}")}]}),
             false,
         )
     });

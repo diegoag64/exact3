@@ -339,3 +339,32 @@ fn a_completed_check_at_the_test_deadline_earns_no_receipt() {
     assert!(!verdict.passed, "{verdict:?}");
     assert_eq!(repo.receipts(), 0, "{verdict:?}");
 }
+
+fn blocking_checks(name: &str) -> Vec<String> {
+    let table: toml::Value = toml::from_str(include_str!("../../tables/units.toml")).unwrap();
+    table["unit"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            r.get("package").and_then(|p| p.as_str()) == Some(name)
+                && r["gate"].as_bool() == Some(true)
+        })
+        .map(|r| r["check"].as_str().unwrap().into())
+        .collect()
+}
+
+#[test]
+fn blocking_loop_row_keeps_its_correctness_suites() {
+    assert!(blocking_checks("exact-loop").iter().any(|c| c == "cargo test -p exact-loop -- --skip interrupt_and_terminate_reap_the_active_group_without_receipts"), "the gate must exercise receipts, selection, queue, leases and ownership");
+}
+
+#[test]
+fn blocking_apple_row_keeps_its_full_library() {
+    assert!(
+        blocking_checks("exact-apple-session")
+            .iter()
+            .any(|c| c == "cargo test -p exact-apple-session --lib"),
+        "the median whole suite fits"
+    );
+}

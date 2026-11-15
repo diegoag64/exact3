@@ -38,6 +38,183 @@ fn setup() -> (Repo, SubmitOptions, String) {
 }
 
 #[test]
+fn blank_separated_own_row_appends_without_override() {
+    shared_rows("append");
+}
+
+#[test]
+fn blank_separated_own_row_inserts_without_override() {
+    shared_rows("insert");
+}
+
+#[test]
+fn blank_separated_own_row_removes_without_override() {
+    shared_rows("remove");
+}
+
+#[test]
+fn blank_separated_own_row_removes_at_end_without_override() {
+    shared_rows("remove-end");
+}
+
+#[test]
+fn papercut_rows_own() {
+    shared_rows("own");
+}
+
+#[test]
+fn papercut_rows_foreign() {
+    shared_rows("foreign");
+}
+
+#[test]
+fn papercut_rows_reorder() {
+    shared_rows("reorder");
+}
+
+#[test]
+fn papercut_rows_ceiling() {
+    shared_rows("ceiling");
+}
+
+fn shared_rows(change: &str) {
+    let (repo, options, _) = setup();
+    let owners = fs::read_to_string(repo.directory.path().join("owners.toml")).unwrap();
+    let owners = owners
+        .replace("path = \"loop\"\nowner = \"fixture\"", "path = \"loop\"\nowner = \"table\"");
+    repo.write("owners.toml", &format!("{owners}\n[[owner]]\npath = 'pieces.toml'\nowner = 'table'\n[[shared]]\nfile = 'pieces.toml'\narray = 'piece'\nkey = 'path'\n[[shared]]\nfile = 'loop/tables/units.toml'\narray = 'unit'\nkey = 'package'\n"));
+    let a = "[[piece]]\npath = 'leaf'\n# Room for the interface.\nceiling = 3\n";
+    let b = "[[piece]]\npath = 'loop'\nceiling = 4\n";
+    let c = "[[piece]]\npath = 'app'\nceiling = 2\n";
+    let d = "[[piece]]\npath = 'loop/other'\nceiling = 4\n";
+    let before = match change {
+        "append" => b.to_string(),
+        "insert" => format!("{b}{d}"),
+        "remove" => format!("{b}\n{c}\n{d}"),
+        "remove-end" => format!("{b}\n{c}"),
+        _ => format!("{a}{b}"),
+    };
+    repo.write("pieces.toml", &before);
+    repo.commit();
+    let base = git(repo.directory.path(), &["rev-parse", "HEAD"]).unwrap();
+    repo.command(&["git", "update-ref", "refs/heads/main", &base]);
+    match change {
+        "append" => repo.write("pieces.toml", &format!("{b}\n{c}")),
+        "insert" => repo.write("pieces.toml", &format!("{b}\n{c}\n{d}")),
+        "remove" => repo.write("pieces.toml", &format!("{b}{d}")),
+        "remove-end" => repo.write("pieces.toml", b),
+        "own" => {
+            repo.write("pieces.toml", &format!("{a}{b}[[piece]]\npath = 'app'\nceiling = 2\n"));
+            repo.write(
+                "loop/tables/units.toml",
+                "[[unit]]\npackage = 'leaf'\ncheck = 'cargo test -p leaf'\ngate = true\n",
+            );
+        }
+        "foreign" => repo.write("pieces.toml", &format!("{a}{}", b.replace("4", "5"))),
+        "reorder" => repo.write("pieces.toml", &format!("{b}{a}")),
+        _ => repo.write(
+            "pieces.toml",
+            &format!(
+                "{}{b}",
+                a.replace("3", "6")
+                    .replace("Room for the interface.", "The interface carries another field.")
+            ),
+        ),
+    }
+    repo.commit();
+    let result = submit(&options);
+    assert_eq!(
+        result.passed,
+        matches!(change, "own" | "ceiling" | "append" | "insert" | "remove" | "remove-end"),
+        "{change}: {result:?}"
+    );
+    if result.passed {
+        let record = fs::read_to_string(result.qualification.unwrap()).unwrap();
+        let record: serde_json::Value = serde_json::from_str(&record).unwrap();
+        let expected = if change == "own" {
+            vec![
+                "pieces.toml#piece[app]: owners.toml row app allows fixture",
+                "loop/tables/units.toml#unit[leaf]: owners.toml row leaf allows fixture",
+            ]
+        } else if change == "ceiling" {
+            vec!["pieces.toml#piece[leaf]: owners.toml row leaf allows fixture"]
+        } else {
+            vec!["pieces.toml#piece[app]: owners.toml row app allows fixture"]
+        };
+        for row in expected {
+            assert!(
+                record["authorized_rows"].as_array().unwrap().iter().any(|r| r == row),
+                "{record}"
+            );
+        }
+    } else {
+        assert!(result.failures[0].reason.starts_with("ownership:"), "{result:?}");
+        assert!(result.failures[0].reason.contains(if change == "foreign" {
+            "piece[loop]"
+        } else {
+            "pieces.toml"
+        }));
+    }
+}
+
+#[test]
+fn papercut_retry_slow_pass() {
+    budget_retry(true, true);
+}
+
+#[test]
+fn papercut_retry_slow_fail() {
+    budget_retry(true, false);
+}
+
+#[test]
+fn papercut_retry_fast_fail() {
+    budget_retry(false, false);
+}
+
+fn budget_retry(slow: bool, success: bool) {
+    let (repo, options, before) = setup();
+    let calls = std::cell::Cell::new(0);
+    let trees = std::cell::RefCell::new(Vec::new());
+    let mut run = |o: &GateOptions| {
+        trees.borrow_mut().push(crate::gate::tree_id(&o.root, None).unwrap());
+        crate::gate::gate_with(o, |_, command, budget| {
+            let testing = !command.ends_with("--no-run");
+            if testing {
+                calls.set(calls.get() + 1);
+            }
+            let timed_out = testing && slow && budget < Duration::from_secs(31);
+            Ok(crate::process::Output {
+                success: !testing || (!timed_out && success),
+                timed_out,
+                code: if timed_out { None } else { Some(if !testing || success { 0 } else { 1 }) },
+                log: String::new(),
+                elapsed_ms: if testing && slow { 31_000 } else { 1 },
+            })
+        })
+    };
+    let result = submit_with(&options, &mut run);
+    assert_eq!(result.passed, success, "{result:?}");
+    assert_eq!(calls.get(), if slow { 2 } else { 1 }, "{result:?}");
+    assert!(trees.borrow().windows(2).all(|t| t[0] == t[1]));
+    if success {
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(result.qualification.unwrap()).unwrap()).unwrap();
+        assert_eq!(record["budget_misses"][0]["unit"], "default:leaf");
+        assert_eq!(record["budget_misses"][0]["over_ms"], 1000);
+        assert!(result.cost.test_seconds >= 62.0);
+        repo.command(&["git", "reset", "--hard", "main"]);
+        repo.write("leaf/src/lib.rs", "pub fn value() -> u8 { 3 }\n");
+        repo.commit();
+        let repeated = submit_with(&options, &mut run);
+        assert!(repeated.passed, "{repeated:?}");
+        assert!(serde_json::to_string(&repeated).unwrap().contains("repeated-budget-miss"));
+    } else {
+        assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), before);
+    }
+}
+
+#[test]
 fn squash_preserves_main_only_paths_and_records_qualification() {
     let (repo, options, before) = setup();
     // Move main independently without switching this checkout.
@@ -238,3 +415,33 @@ fn three_way_merge_bounces_overlap_and_delete_modify_by_path() {
         assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), parent);
     }
 }
+
+#[test]
+fn papercut_row_boundaries_duplicates_and_unknown_keys_fall_back_to_the_file_owner() {
+    let owners = Owners::parse("[[owner]]\npath='p'\nowner='piece'\n[[owner]]\npath='pieces.toml'\nowner='table'\n[[owner]]\npath='owners.toml'\nowner='table'\n[[shared]]\nfile='pieces.toml'\narray='piece'\nkey='path'\n[[shared]]\nfile='owners.toml'\narray='owner'\nkey='path'\n").unwrap();
+    let a = "[[piece]]\npath='p'\nceiling=2\n";
+    let b = "[[piece]]\npath='p'\nceiling=3\n";
+    for (before, after, expected) in [
+        (a.to_string(), String::new(), "piece"),
+        (a.to_string(), format!("{a}{a}"), "piece"),
+        ("[[piece]]\npath='p/a'\n# first\nceiling=2\n[[piece]]\npath='p/b'\n# second\nceiling=3\n".into(), "[[piece]]\npath='p/b'\n# changed formatting\nceiling=3\n[[piece]]\npath='p/a'\n# changed comment\nceiling=2\n".into(), "table"),
+        (format!("# outside\n{a}"), a.to_string(), "table"),
+        (a.to_string(), format!("{a}unknown=1\n"), "table"),
+        (format!("{a}{b}"), format!("{b}{a}"), "table"),
+    ] {
+        let rows = owners.authorize("pieces.toml", &before, &after, |_, _| None).unwrap();
+        assert_eq!(rows[0].1, expected, "{rows:?}");
+    }
+    let base = "[[shared]]\nfile='pieces.toml'\narray='piece'\nkey='path'\n[[owner]]\npath='p'\nowner='piece'\n";
+    let rows = owners
+        .authorize(
+            "owners.toml",
+            base,
+            &format!("{base}[[owner]]\npath='p/sub'\nowner='piece'\n"),
+            |_, _| None,
+        )
+        .unwrap();
+    assert_eq!(rows[0].1, "piece", "{rows:?}");
+}
+
+mod regressions;

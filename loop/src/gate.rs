@@ -1,7 +1,7 @@
 //! Selected commands run in place, with receipts for the whole tree (LLP 1172.025 B1).
 use crate::checks::{self, CheckReport};
 use crate::owners::Owners;
-use crate::process::{capture, shell, tail, Output};
+use crate::process::{capture, tail, Output};
 use crate::tree::digest;
 use crate::units::{Unit, Units};
 use crate::{read_json, write_json};
@@ -84,7 +84,10 @@ struct Receipt {
 
 /// One verdict, whatever fails. Revision checks and units both always run.
 pub fn gate(options: &GateOptions) -> Verdict {
-    gate_with(options, |root, command, budget| shell(root, command, Instant::now() + budget))
+    gate_with(options, |root, command, budget| {
+        let deadline = Instant::now().checked_add(budget);
+        crate::process::shell_until(root, command, || deadline.is_some_and(|d| Instant::now() >= d))
+    })
 }
 
 pub(crate) fn gate_with(
@@ -110,8 +113,18 @@ pub(crate) fn gate_with(
         verdict.failures.push(Finding {
             unit: "budget-exceeded".into(),
             command: "scripts/gate".into(),
-            reason: "the whole run exceeded its budget; make its blocking set faster".into(),
+            reason:
+                "budget-exceeded: the whole run exceeded its budget; make its blocking set faster"
+                    .into(),
         });
+    }
+    for f in &mut verdict.failures {
+        if !["budget-exceeded:", "unit-failed:", "check-failed:", "interrupted:"]
+            .iter()
+            .any(|kind| f.reason.starts_with(kind))
+        {
+            f.reason = format!("check-failed: {}", f.reason);
+        }
     }
     verdict.passed = verdict.failures.is_empty();
     verdict
@@ -220,10 +233,7 @@ fn run(
         }
         if let Some(receipt) = read_json::<Receipt>(&receipt_path)? {
             if receipt.key != key || receipt.tree != before.0 {
-                return Err(format!(
-                    "{}: a receipt that does not match its key; remove it",
-                    receipt_path.display()
-                ));
+                return Err(format!("{receipt_path:?}: receipt does not match its key; remove it"));
             }
             verdict.cost.units_reused += 1;
             verdict.passed_units.push(pass(unit, true, receipt.wall_ms));
@@ -283,12 +293,14 @@ fn run(
                 continue;
             }
         };
-        let failure = if output.timed_out
-            || verdict.cost.test_seconds >= options.budget.as_secs_f64()
-        {
+        let failure = if output.timed_out {
             Some(format!("budget-exceeded: the command exhausted its budget; reduce this step or declare an hourly suite with a blocking subset\n{}", tail(&output.log, 12000)))
         } else if !output.success {
-            Some(format!("command exited nonzero:\n{}", tail(&output.log, 12000)))
+            Some(format!("unit-failed: command exited nonzero:\n{}", tail(&output.log, 12000)))
+        } else if verdict.cost.test_seconds >= options.budget.as_secs_f64() {
+            Some(
+                "budget-exceeded: the command exhausted its budget; reduce the blocking set".into(),
+            )
         } else {
             None
         };
@@ -403,11 +415,8 @@ pub(crate) fn tree_id(root: &Path, deadline: Option<Instant>) -> Result<(String,
         .split('\0')
         .filter(|p| p.as_bytes().first().is_some_and(|b| b.is_ascii_lowercase() || *b == b'S'))
         .map(|p| {
-            format!(
-                "{}: git update-index --no-assume-unchanged --no-skip-worktree -- {:?}",
-                &p[2..],
-                &p[2..]
-            )
+            let path = &p[2..];
+            format!("{path}: git update-index --no-assume-unchanged --no-skip-worktree -- {path:?}")
         })
         .collect();
     if !hidden.is_empty() {

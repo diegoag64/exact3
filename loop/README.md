@@ -59,6 +59,14 @@ they select all of its units. A package with a build script must declare them
 target declared the same way, including includes written across lines. Both are revision-check findings
 (`undeclared-input`).
 
+The loop's blocking row runs its correctness suite, omitting only the signal
+subprocess cleanup test; the full suite remains hourly. The Apple session's full
+library blocks because its whole-suite median fits. Forma's limit and scale
+sweeps and the runner's full corpus boots and minimal-schedule replay remain
+hourly: their whole-suite medians exceed eight seconds. The blocking subsets
+retain design admission, edit/undo, import/export and kernel parity, and runner
+isolation, timer retirement, refusal and asynchronous lifetime conformance.
+
 ## Selection
 
 Changed files are the working tree against `--base` (default `main`): edits,
@@ -186,8 +194,23 @@ squash message; the wrapper infers the owner from `lane/<owner>`. A 22-minute le
 Git's common directory covers the build and test bounds and serializes submissions; a live lock cannot be stolen.
 A checked-out `main` refuses.
 
-The queue authorizes the branch's changed paths against main's `owners.toml`
-(`--owner-override REASON` records the reason and rows), merges main and the
+The queue authorizes the branch's changes against main's `owners.toml`.
+Its `[[shared]]` list declares each shared file, array and identifying key.
+A piece, owner or copy row uses its path; a unit uses its package's directory,
+or its first declared path. Package names resolve from tracked manifests read
+with `git show`: old rows use the merge base and new rows use the submitted
+commit. Missing or ambiguous packages refuse authorization by row, including
+when an override is supplied. The caller's manifests cannot authorize a row.
+Each changed or removed row is authorized against
+the longest owning prefix, and `authorized_rows` names that owner row.
+Surviving rows keep their order. Changes outside rows, unknown schema keys and
+reordering require the file's owner. A whitespace separator changed beside an
+added, removed or edited row belongs to that row; a standalone whitespace change
+requires its existing row's owner. A piece's ceiling and its explaining
+comment belong to its row. Copy records admit measurement keys and nested
+verification rows. `--owner-override REASON` records exceptions and their rows, including paths
+without an owner when the submission adds their first ownership declaration.
+The queue merges main and the
 submission with `git merge-tree --write-tree`, and commits the merged tree
 once, with main as its only parent and with the
 operator's Git identity. A conflict bounces with its paths; the queue resolves
@@ -197,7 +220,19 @@ to main. It then always runs the gate on the merged tree, whose revision
 checks cover the squash message, and lands by compare-and-swap only when the
 gate passes and no privacy category is unchecked. A refusal leaves branch refs,
 the caller's files and main unchanged. Qualification records live under the
-cache's `qualifications/`, keyed by revision. Their `cost`, also on queue stdout,
+cache's `qualifications/`, keyed by revision. A gate whose failures are exclusively
+`budget-exceeded` runs its selected set again on that same integrated tree with
+no test budget. Completed receipts are reused. Any other failure refuses without
+a retry. A passing retry can land; `budget_misses` records its running unit and
+the greater of the observed overrun and the completed set's excess milliseconds.
+Each miss retains its display location and a stable identity: its package and
+command text. Row insertion or reordering preserves that identity. Older records
+without an identity cannot establish a repeat. A unit with an earlier matching
+identity in main's qualification history also produces a
+`repeated-budget-miss` finding on stdout and in the record. Refusal reasons start
+with their kind: `budget-exceeded`, `unit-failed`, `check-failed`, `ownership` or
+`merge-conflict`; cancellation retains `interrupted`.
+Their `cost`, also on queue stdout,
 records build seconds, test seconds, commands run and unit rows reused. Nothing pushes.
 
 ## Hourly
@@ -224,6 +259,15 @@ Keychain on macOS with prompts disabled: it must be unlocked and support a
 fresh temporary write, read and deletion. Other platforms need no Keychain.
 
 ## Limits
+
+The pieces check counts Rust lines containing code, excluding blank lines and
+line or block comments, with trailing comments still counting as code. Its line
+scanner does not open a block comment after a double quote on the same line,
+so quoted glob patterns cannot hide subsequent code. It still treats `//` inside
+strings as a comment: a comment-shaped line inside a multiline string is
+undercounted. Fixtures pin both cases. Other source
+languages retain their line count. Ceilings retain their proportional headroom when remeasured from physical
+source lines; the corrected quote handling restores previously uncounted code.
 
 - Optional-feature dependencies: selection reads Cargo's default-feature graph.
   Covering these requires resolving the feature set declared by each command

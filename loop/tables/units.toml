@@ -6,10 +6,10 @@
 
 [[unit]]
 check = "cargo test -p exact-loop"
-gate = true
+gate = false
 package = "exact-loop"
 paths = ["loop", "scripts", "owners.toml", "copied/loop.toml"]
-reason = "The gate reads owners.toml for prose rows; the build script hashes loop sources."
+reason = "Whole suite: 8.086, 8.940 and 8.606 s warm beside an unrelated build; the blocking suite omits only the signal subprocess cleanup test; the complete suite runs hourly."
 
 [[unit]]
 check = "cargo test -p exact-cli"
@@ -163,6 +163,44 @@ gate = true
 package = "exact-painted"
 paths = ["painted", "scene", "engine", "apps/hello", "apps/notes", "apps/forma-starter", "contract/corpus/z-index.contract", "contract/corpus/sticky.contract", "contract/corpus/scroll.contract", "llp/1172.023.000-the-scene.spec.md"]
 reason = "The reader compares the scene with the kernel and extends the scene's slice-driven fresh-walk property."
+
+[[unit]]
+check = "cargo test -p exact-loop -- --skip interrupt_and_terminate_reap_the_active_group_without_receipts"
+gate = true
+package = "exact-loop"
+paths = ["loop", "scripts", "owners.toml", "copied/loop.toml"]
+reason = "Blocking samples: 8.066, 7.352, 7.352 s (median 7.352). Only signal subprocess cleanup moves hourly (1.301 s). Receipts, selection, merge, leases, ownership and queue retries block."
+
+[[unit]]
+check = "cargo test --locked -p exact-forma --test it -- --skip limits --skip scale"
+gate = true
+package = "exact-forma"
+paths = ["kernel/tables/schema.json"]
+reason = "Whole-suite median 15.498 s exceeds eight seconds. Blocking samples: 3.625, 3.339, 3.334 s. Design admission, edit/undo, theme formatting, DTCG import/export and kernel parity block; exhaustive limit/scale sweeps remain hourly."
+
+[[unit]]
+check = "cargo test -p exact-apple-session"
+gate = false
+package = "exact-apple-session"
+reason = "Whole suite: 2.076, 10.775 and 2.106 s warm beside an unrelated build; median 2.106 s. The complete library blocks and all targets remain hourly."
+
+[[unit]]
+check = "cargo test -p exact-apple-session --lib"
+gate = true
+package = "exact-apple-session"
+reason = "Whole-suite median 2.106 s justifies the complete library. Current library samples: 0.714, 0.088, 0.072 s. Session and C revision lifecycles block; all targets remain hourly."
+
+[[unit]]
+check = "cargo test -p exact-explore-runner"
+gate = false
+package = "exact-explore-runner"
+reason = "Whole suite: 9.319, 8.415 and 8.329 s warm beside an unrelated build; median 8.415 s exceeds eight seconds. The bounded conformance subset blocks."
+
+[[unit]]
+check = "cargo test -p exact-explore-runner --test conformance -- --skip all_contract_apps_compile_and_boot --skip catalogue_rows_reproduce_under_their_named_host_and_are_single_deletion_minimal"
+gate = true
+package = "exact-explore-runner"
+reason = "Whole-suite median 8.415 s exceeds eight seconds. Blocking samples: 4.435, 3.733, 3.740 s. Isolation, timer retirement, refusal and reply/stream/storage lifetimes block; corpus boots and complete minimal-schedule replay remain hourly."
 
 [[unit]]
 check = "cargo test -p exact-painted --test browser padding_boxes_match_chromium -- --ignored --nocapture"

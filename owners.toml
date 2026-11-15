@@ -1,6 +1,26 @@
 # Longest matching path prefix owns a file. Container directories have no blanket owner.
 # `prose = true` marks text no unit reads: a change to it alone selects no gate unit.
 
+[[shared]]
+file = "pieces.toml"
+array = "piece"
+key = "path"
+
+[[shared]]
+file = "loop/tables/units.toml"
+array = "unit"
+key = "package"
+
+[[shared]]
+file = "owners.toml"
+array = "owner"
+key = "path"
+
+[[shared]]
+file = "copied/*.toml"
+array = "copy"
+key = "path"
+
 [[owner]]
 path = "num"
 owner = "kernel"

@@ -1,5 +1,6 @@
 # One row per piece; the longest matching directory prefix owns each file.
 # Source lines: tracked .rs, .swift, .c, .h, .js, .mjs and .ts files,
+# with Rust blanks and comment-only lines excluded,
 # except directories named tests and files tests.rs, *_tests.rs or *.test.*.
 
 [[piece]]
@@ -7,14 +8,14 @@ path = "model"
 check = "cargo test -p exact-model"
 seeded = "cargo test -p exact-model mutants_are_found_with_minimal_schedules"
 interface = "model/src/protocol.rs"
-ceiling = 3100
+ceiling = 2948
 
 [[piece]]
 path = "explore"
 check = "cargo test -p exact-explore -p exact-model"
 seeded = "cargo run -p exact-explore -- mutants"
 interface = "model/src/protocol.rs"
-ceiling = 1550
+ceiling = 1496
 
 [[piece]]
 path = "explore-runner"
@@ -22,58 +23,58 @@ check = "cargo test -p exact-explore-runner"
 seeded = "cargo test -p exact-explore-runner --test conformance catalogue_rows_reproduce_under_their_named_host_and_are_single_deletion_minimal"
 interface = "model/src/protocol.rs"
 # Comparison of the shell with the copied runner after each explored step.
-ceiling = 1950
+ceiling = 1840
 
 [[piece]]
 path = "location"
 check = "cargo test -p exact-location"
 seeded = "cargo test -p exact-location trial::seeded_tests::seeded_"
 interface = "location/src/lib.rs"
-ceiling = 3000
+ceiling = 2920
 
 [[piece]]
 path = "web"
 check = "cargo test -p exact-static-web"
 seeded = "cargo test -p exact-static-web seeded_"
 interface = "web/src/lib.rs"
-# Raised from 2,000 for plan-derived list updates, one asynchronous door and an aborting fetch carrier.
-ceiling = 2400
+# Counted lines. Plan-derived list updates, one asynchronous door and an aborting fetch carrier.
+ceiling = 2317
 
-# Raised from 5,950 by value-bearing arguments and the session verbs.
 [[piece]]
 path = "cli"
 check = "cargo test -p exact-cli -p exact-governs"
 seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
-ceiling = 6278
+# The corrected scanner counts 34 existing lines after a quoted glob pattern.
+ceiling = 5463
 
 [[piece]]
 path = "diag"
 check = "cargo test -p exact-diag"
 seeded = "cargo test -p exact-diag --test fixtures seeded::seeded_"
 interface = "diag/src/lib.rs"
-ceiling = 1050
+ceiling = 865
 
 [[piece]]
 path = "scene"
 check = "cargo test -p exact-scene"
 seeded = "cargo test -p exact-scene --test changes seeded_"
 interface = "scene/src/lib.rs"
-ceiling = 1350
+ceiling = 1125
 
 [[piece]]
 path = "apple"
 check = "cargo test -p exact-apple-session -p exact-apple-tool"
 seeded = "cargo test -p exact-apple-session an_invalid_resize_is_refused_and_publishes_nothing"
 interface = "apple/include/Session.h"
-ceiling = 2600
+ceiling = 2377
 
 [[piece]]
 path = "session"
 check = "cargo test -p exact-session"
 seeded = "cargo test -p exact-session seeded_"
 interface = "session/api/src/lib.rs"
-ceiling = 1400
+ceiling = 1197
 
 [[piece]]
 path = "engine"
@@ -82,7 +83,7 @@ path = "engine"
 check = "cargo test -p exact-engine-shell -p exact-engine-interim -p exact-engine-slice -p exact-engine-host"
 seeded = "cargo test -p exact-engine-shell seeded_"
 interface = "engine/api/src/lib.rs"
-ceiling = 3821
+ceiling = 3726
 interim = "engine/interim"
 
 [[piece]]
@@ -90,14 +91,16 @@ path = "engine/worker"
 check = "cargo test -p exact-engine-worker"
 seeded = "cargo test -p exact-engine-worker seeded_"
 interface = "engine/worker/src/lib.rs"
-ceiling = 350
+ceiling = 330
 
 [[piece]]
 path = "loop"
 check = "cargo test -p exact-loop"
 seeded = "cargo test -p exact-loop seeded_failure_fails_every_cargo_unit -- --ignored"
 interface = "loop/src/lib.rs"
-ceiling = 2750
+# 59 additional code lines buy missing-owner overrides, revision-bound package
+# authorization, stable budget history, and operation reason prefixes.
+ceiling = 2808
 
 [[piece]]
 path = "scripts"
@@ -346,11 +349,11 @@ path = "loader"
 check = "cargo test -p exact-loader --no-fail-fast"
 seeded = "cargo test -p exact-loader seeded_"
 interface = "loader/src/lib.rs"
-ceiling = 800
+ceiling = 774
 
 [[piece]]
 path = "painted"
 check = "cargo test -p exact-painted"
 seeded = "cargo test -p exact-painted seeded_"
 interface = "painted/src/lib.rs"
-ceiling = 600
+ceiling = 524

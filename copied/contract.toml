@@ -48,12 +48,12 @@ path = "forma"
 from = "exact2 9d95ed765:forma"
 oracle = "Design checking, folding, import/export round trips and kernel parity tests"
 check = "cargo test --locked -p exact-forma"
-gate = true
+gate = false
 package = "exact-forma"
 paths = ["kernel/tables/schema.json"]
 warm_wall_seconds = 11.784
 passed = 268
-reason = "Without the command-local profile setting this check passes in 12.523 s; with it, 25.122 s. Single command wall samples include compilation and lock waits. The workspace profile already supplies the Forma optimization; blocking commands share it."
+reason = "Whole suite: 13.048, 15.498 and 17.558 s warm beside an unrelated build; functional design checks block and limit/scale sweeps run hourly."
 
 [[copy]]
 path = "host/svg-file"
@@ -144,11 +144,11 @@ path = "forma/tests/reference"
 from = "exact2 9d95ed765:apps/theme-fixture/app.forma"
 oracle = "Forma edit and DTCG export round trips"
 check = "cargo test --locked -p exact-forma"
-gate = true
+gate = false
 package = "exact-forma"
 warm_wall_seconds = 11.784
 passed = 268
-reason = "Without the command-local profile setting this check passes in 12.523 s; with it, 25.122 s. Single command wall samples include compilation and lock waits. The workspace profile already supplies the Forma optimization; blocking commands share it."
+reason = "Whole suite: 13.048, 15.498 and 17.558 s warm beside an unrelated build; functional design checks block and limit/scale sweeps run hourly."
 
 [[copy]]
 path = "data/tests/reference"

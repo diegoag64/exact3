@@ -84,6 +84,44 @@ mod pieces {
     }
 
     #[test]
+    fn seeded_comment_counter_is_refused_and_code_growth_still_fails() {
+        let tree = invented("comments");
+        tree.table(&fresh(2));
+        tree.write("p/src/lib.rs", "//! Interface.\n\n/* Block\n * documentation.\n */\n#[test] // counts\nfn acceptance() {}\n");
+        refuses_none(tree.read().ceilings());
+        tree.write(
+            "p/src/lib.rs",
+            "#[test]\nfn acceptance() {}\nfn extra() {}\n",
+        );
+        refused(tree.read().ceilings(), "p: 3 source lines exceed ceiling 2");
+    }
+
+    #[test]
+    fn line_scanner_keeps_trailing_code_and_documents_its_string_limit() {
+        assert_eq!(
+            rust_lines("/* outer /* inner */\n */ fn f() {} // tail\n// doc\n\n"),
+            1
+        );
+        // A comment-shaped line inside a multiline string is undercounted.
+        assert_eq!(rust_lines("let s = \"first\n// string data\n\";\n"), 2);
+    }
+
+    #[test]
+    fn seeded_quoted_block_opener_cannot_hide_growth() {
+        let tree = invented("quoted-block");
+        tree.table(&fresh(2));
+        tree.write(
+            "p/src/lib.rs",
+            "let path = \"/cli/*.tmp\";\nfn acceptance() {}\nfn extra() {}\n",
+        );
+        refused(tree.read().ceilings(), "p: 3 source lines exceed ceiling 2");
+        assert_eq!(
+            rust_lines("let url = \"https://example.test\";\nfn next() {}\n"),
+            2
+        );
+    }
+
+    #[test]
     fn seeded_commands_and_interfaces_are_refused() {
         let tree = invented("commands");
         let good = fresh(50);
@@ -332,7 +370,13 @@ mod pieces {
                         continue;
                     }
                     match std::fs::read_to_string(self.root.join(file)) {
-                        Ok(text) => lines += text.lines().count(),
+                        Ok(text) => {
+                            lines += if file.ends_with(".rs") {
+                                rust_lines(&text)
+                            } else {
+                                text.lines().count()
+                            }
+                        }
                         Err(e) => failures.push(format!(
                             "{}: cannot count {file}: {e}; restore a readable tracked source",
                             row.path
@@ -402,6 +446,34 @@ mod pieces {
             && name != "tests.rs"
             && !name.ends_with("_tests.rs")
             && !name.contains(".test.")
+    }
+
+    // A line scanner: comment markers in multiline strings are treated as comments.
+    fn rust_lines(text: &str) -> usize {
+        let mut depth = 0;
+        text.lines()
+            .filter(|line| {
+                let (mut i, mut code) = (0, false);
+                let bytes = line.as_bytes();
+                while i < bytes.len() {
+                    let pair = bytes.get(i..i + 2);
+                    if depth == 0 && pair == Some(b"//") {
+                        break;
+                    }
+                    if pair == Some(b"/*") && (depth > 0 || !bytes[..i].contains(&b'"')) {
+                        depth += 1;
+                        i += 2;
+                    } else if depth > 0 && pair == Some(b"*/") {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        code |= depth == 0 && !bytes[i].is_ascii_whitespace();
+                        i += 1;
+                    }
+                }
+                code
+            })
+            .count()
     }
 
     struct Invented(PathBuf);
