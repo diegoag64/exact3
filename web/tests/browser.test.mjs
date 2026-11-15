@@ -517,7 +517,9 @@ for(const [name,mutate,failure] of [
 });
 
 const {feedTests}=await import('./feed-browser.mjs');
-feedTests({test,expect,tab,site:()=>site,connection:()=>cdp});
+const compareFeed=feedTests({test,expect,tab,site:()=>site,connection:()=>cdp});
+const {savesTests}=await import('./saves-browser.mjs');
+savesTests({test,expect,compare:compareFeed,site:()=>site});
 
 async function repeatedSteps(mutate=s=>s) {
   const original=await(await fetch(`${site}/repeated`)).text();
@@ -581,3 +583,6 @@ test('seeded repeated row identity and retired press fail the same comparison',a
     console.info(`repeated seed refused: ${name}`);
   }
 },30000);
+
+const {routesTests}=await import('./routes-browser.mjs');
+routesTests({test,expect,tab,compare:compareFeed,connection:()=>cdp});

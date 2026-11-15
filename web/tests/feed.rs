@@ -57,9 +57,7 @@ fn feed_bytes(html: &[u8], script: &[u8]) {
         for (key, count) in [(raw, bytes.len()), (compressed, brotli)] {
             println!("feed.{key} = {count}");
             if count > ratchets["feed"][key].as_integer().unwrap() as usize {
-                failures.push(format!(
-                    "feed.{key} = {count}: growth needs a recorded exception"
-                ));
+                failures.push(format!("feed.{key} = {count}: growth needs a recorded exception"));
             }
         }
     }
@@ -180,10 +178,7 @@ fn feed_two_press_handlers_are_refused_before_publication() {
     std::fs::copy(feed::app().join("app.json"), app.join("app.json")).unwrap();
     let source = std::fs::read_to_string(feed::app().join("app.contract"))
         .unwrap()
-        .replace(
-            "press=refreshFeed testId",
-            "press=refreshFeed press=toggle testId",
-        );
+        .replace("press=refreshFeed testId", "press=refreshFeed press=toggle testId");
     std::fs::write(app.join("app.contract"), source).unwrap();
     let options = support::options(&app, &temp.path().join("site"));
     let result = exact_static_web::build(&options);
@@ -198,10 +193,7 @@ fn feed_product_generates_valid_plans_for_every_fixture_choice() {
     let product = feed::product();
     let names: std::collections::BTreeSet<_> = product.iter().map(|s| &s.name).collect();
     assert_eq!(names.len(), 3240);
-    assert_eq!(
-        product.iter().map(|s| s.steps.len() + 1).sum::<usize>(),
-        11520
-    );
+    assert_eq!(product.iter().map(|s| s.steps.len() + 1).sum::<usize>(), 11520);
     let sources: std::collections::BTreeSet<_> = product.iter().map(feed::source).collect();
     assert_eq!(sources.len(), 90);
     for source in sources {
@@ -235,4 +227,124 @@ fn feed_refuses_a_live_style_without_constant_typed_conversion() {
         result.findings
     );
     assert!(!options.out.exists());
+}
+
+fn hostless_rows(rows: Vec<feed::Scenario>, seed: bool) {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::copy(feed::app().join("app.json"), app.join("app.json")).unwrap();
+    let mut programs = std::collections::BTreeMap::new();
+    let mut payloads = vec![];
+    let mut failures = vec![];
+    let mut checked = 0;
+    let wire = |reply: exact_engine_api::Reply| match reply {
+        exact_engine_api::Reply::Response { status, body, .. } => {
+            serde_json::json!({"status":status,"body":String::from_utf8(body).unwrap()})
+        }
+        exact_engine_api::Reply::Failed { kind, message } => {
+            serde_json::json!({"kind":format!("{kind:?}"),"message":message})
+        }
+    };
+    for s in rows {
+        let source = feed::source(&s);
+        if !programs.contains_key(&source) {
+            std::fs::write(app.join("app.contract"), &source).unwrap();
+            let plan = contract::compile_path(&app.join("app.contract")).unwrap().encode();
+            let options = support::options(&app, &temp.path().join(format!("site-{}", programs.len())));
+            let result = exact_static_web::build(&options);
+            let html = std::fs::read_to_string(options.out.join("index.html"))
+                .ok()
+                .filter(|_| result.exit_code == 0);
+            if s.nesting == 1 {
+                assert!(html.is_none());
+                assert!(result
+                    .findings
+                    .iter()
+                    .any(|f| f.message == "resource LoadItem lowering"));
+                programs.insert(source.clone(), None);
+            } else {
+                assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+                programs.insert(source.clone(), Some((html.unwrap(), plan)));
+            }
+        }
+        let Some((html, plan)) = &programs[&source] else {
+            continue;
+        };
+        let expected = feed::trace_keys(plan, &s.steps, s.keys);
+        let tickets = expected.iter().flat_map(|f| f["released"].as_array().unwrap()).count();
+        let replies: Vec<Vec<_>> = (0..tickets)
+            .map(|ticket| {
+                (0..9)
+                    .map(|outcome| wire(feed::reply_keys(ticket, outcome, s.keys)))
+                    .collect()
+            })
+            .collect();
+        payloads.push(serde_json::json!({"html":html,"name":s.name,"steps":s.steps,"expected":expected,"ids":feed::TEXTS,"replies":replies,"outcomes":(0..9).map(|o|wire(feed::reply_keys(0,o,s.keys))).collect::<Vec<_>>(),"seed":seed}));
+        checked += 1;
+        if payloads.len() == 128 {
+            if !hostless_batch(&payloads) {
+                failures.push(checked);
+            }
+            payloads.clear();
+        }
+    }
+    if !payloads.is_empty() && !hostless_batch(&payloads) {
+        failures.push(checked);
+    }
+    assert!(failures.is_empty(), "feed hostless batches: {failures:?}");
+    println!("feed hostless: {checked} accepted schedules");
+    fn hostless_batch(payloads: &[serde_json::Value]) -> bool {
+        let mut child = std::process::Command::new("bun")
+            .arg("web/tests/feed-hostless.mjs")
+            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(payloads).unwrap())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        println!("{}", String::from_utf8_lossy(&out.stdout));
+        if !out.status.success() {
+            println!("{}", String::from_utf8_lossy(&out.stderr));
+        }
+        out.status.success()
+    }
+}
+#[test]
+fn seeded_feed_hostless_forced_refresh() {
+    let mut s = feed::product()
+        .into_iter()
+        .find(|s| s.keys == 0 && s.gate == 0 && s.nesting == 0 && s.style == 0 && s.gated == 1)
+        .unwrap();
+    s.steps = vec![feed::Step::Refresh];
+    hostless_rows(vec![s], true);
+}
+#[test]
+#[ignore = "Exhaustive emitted feed pages run hourly."]
+fn feed_hourly_hostless_product() {
+    let mut rows = feed::product();
+    let base = rows
+        .iter()
+        .find(|s| s.keys == 0 && s.gate == 0 && s.nesting == 0 && s.style == 0 && s.gated == 1)
+        .unwrap()
+        .clone();
+    rows.extend(
+        feed::schedules(4)
+            .into_iter()
+            .enumerate()
+            .map(|(i, steps)| feed::Scenario {
+                name: format!("word-{i}"),
+                steps,
+                ..base.clone()
+            }),
+    );
+    hostless_rows(rows, false);
 }

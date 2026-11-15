@@ -1,0 +1,2 @@
+if(typeof globalThis.exactClockNow==='function')sample=globalThis.exactClockNow;
+r.exact={deliver:complete,capabilities,work,cancelled,deliveries,status:index=>book.get(capabilities[index]).status,land,wait:()=>verdict='Dropped',get verdict(){return verdict},get deferLanding(){return defer},set deferLanding(value){defer=value;if(defer&&wake!==null){clearTimeout(wake);wake=null;}else schedule();}};

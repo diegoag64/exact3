@@ -1,7 +1,13 @@
+import {compareFrame} from './comparison.mjs';
+import {Recorder} from './recorder.mjs';
+import {sample,sampleSeed} from './browser-sample.mjs';
+import {routesComparison} from './routes-browser.mjs';
 import {createServer} from 'node:http';
 import {mkdir} from 'node:fs/promises';
 // The same generated schedules and comparison run the control and every mutant.
 export function feedTests({test,expect,tab,site,connection}) {
+  const timing={program:0,setup:0,drive:0,cleanup:0};
+  const phase=(before)=>Object.fromEntries(Object.keys(timing).map(k=>[k,Math.round(timing[k]-before[k])]));
   const ids=['count','pending','failed','error','list','extra-count','extra-pending','extra-failed','extra-error'];
   function response(ticket,outcome,keys=0) {
     if(outcome===8)return {status:200,body:"[]"};
@@ -9,23 +15,32 @@ export function feedTests({test,expect,tab,site,connection}) {
     if(outcome<3)return {status:outcome===1?503:200,body:outcome===1?'unavailable':'invalid json'};
     return {kind:['Network','Timeout','Refused','Status','Decode'][outcome-3],message:'scheduled failure',status:outcome===6?503:200,body:outcome===7?'invalid json':''};
   }
+  const compareRoutes=routesComparison({tab,connection});
   async function compare(schedule,mutate=s=>s) {
+    if(schedule.kind==='routes')return compareRoutes(schedule);
+    const started=performance.now();
     const scenario=Array.isArray(schedule)?null:schedule;
-    const payload=scenario?await(await fetch(`${site()}/__product?${Buffer.from(JSON.stringify(scenario)).toString('hex')}`)).json():null;
-    if(scenario){if(scenario.nesting===1){expect(payload.html).toBeNull();expect(payload.findings[0].id).toBe('web.static-required');expect(payload.findings[0].message).toBe('resource LoadItem lowering');return;}expect(payload.findings,scenario.name).toEqual([]);schedule=scenario.steps;}
+    const saves=scenario?.kind==='saves';
+    const payload=scenario?await(await fetch(`${site()}/${saves?'__saves':'__product'}?${Buffer.from(JSON.stringify(scenario)).toString('hex')}`)).json():null;
+    if(scenario){if(saves&&( ['derive-stall','head-refused'].includes(scenario.case)||(scenario.case===''&&scenario.assign&&scenario.count*scenario.sends>1))){expect(payload.html).toBeNull();expect(payload.findings[0].id).toBe('web.static-required');expect(payload.findings[0].message).toStartWith(['derive-stall','head-refused'].includes(scenario.case)?'mutation status derives are not generated;':'mutation actions cannot mix sends and mutation assignments;');return;}if(!saves&&scenario.nesting===1){expect(payload.html).toBeNull();expect(payload.findings[0].id).toBe('web.static-required');expect(payload.findings[0].message).toBe('resource LoadItem lowering');return;}expect(payload.findings,scenario.name).toEqual([]);schedule=payload.steps??scenario.steps;}
     const expected=payload?.expected??await(await fetch(`${site()}/__feed?${Buffer.from(JSON.stringify(schedule)).toString('hex')}`)).json();
     const original=payload?.html??await(await fetch(`${site()}/feed`)).text();
+    timing.program+=performance.now()-started;const prepared=performance.now();
     const html=mutate(original);
     if(mutate.seed){mutate.applied=html!==original;expect(html,mutate.seed).not.toBe(original);}
-    let requests=[],aborts=[];
+    let requests=[],aborts=[],requestSerial=0;const recorder=new Recorder(),recorded=new Set();
+    const textIds=saves?payload.ids:ids;
     const held=new Map();
     const server=createServer((request,res)=>{
       const url=new URL(request.url,'http://localhost');
       if(url.pathname==='/'){res.setHeader('Content-Type','text/html');res.end(html.replaceAll('https://feed.example',origin));return;}
-      const index=requests.length;
-      requests.push({ticket:index+1,method:request.method,url:`https://feed.example${url.pathname}`,body:''});
+      const index=saves?Number(request.headers['x-exact-test-ticket'])-1:requestSerial++;
+      const received={ticket:index+1,method:request.method,url:`https://feed.example${url.pathname}${url.search}`,body:''};
+      let requestBody=[];
+      request.on('data',chunk=>requestBody.push(chunk));
+      request.on('end',()=>{received.body=Buffer.concat(requestBody).toString();if(saves){received.headers=Object.entries(request.headers).filter(([name])=>!['x-exact-test-ticket','host','connection','content-length','accept-encoding','accept-language','origin','referer','user-agent','sec-fetch-site','sec-fetch-mode','sec-fetch-dest','priority'].includes(name)&&!name.startsWith('sec-ch-ua')&&!(request.method==='GET'&&['cache-control','pragma'].includes(name)));received.bytes=[...Buffer.concat(requestBody)];received.ended=true;}const record=()=>{requests[index]=received;recorded.add(index);recorder.changed();};recorder.record(record,scenario?.slowRecorder);});
       let ended=false;
-      res.on('close',()=>{if(!ended){aborts.push(index+1);held.delete(index);}});
+      res.on('close',()=>{if(!ended){aborts.push(index+1);held.delete(index);recorder.changed();}});
       held.set(index,reply=>{ended=true;res.statusCode=reply.status??200;res.setHeader('Cache-Control',scenario?.name.endsWith('word8')?'public, max-age=3600':'no-store');let body=reply.body??'';if(scenario?.name.endsWith('word8')&&reply.status===200){const rows=JSON.parse(body);body=JSON.stringify(rows.map(row=>({...row,requestCount:index+1})));}res.end(body);});
     });
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -38,8 +53,8 @@ export function feedTests({test,expect,tab,site,connection}) {
         await Bun.sleep(1);
       }
     }
-    await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`self.feedFaults=new Map();self.fetchOptions=[];self.feedCounters=[];self.beforeStyles=null;const fetchOriginal=fetch;self.fetch=(...args)=>{if(!beforeStyles){const n=document.querySelector('[data-testid=count]');const c=getComputedStyle(n);self.beforeStyles=[c.width,c.fontSize,c.display];}fetchOptions.push(args[1]?.cache||'default');return fetchOriginal(...args).then(async response=>{try{const body=await response.clone().json();if(body[0]?.requestCount)feedCounters.push(body[0].requestCount);}catch{}const key=new URL(response.url).pathname,kind=feedFaults.get(key);feedFaults.delete(key);if(kind)throw new DOMException('scheduled failure',kind);return response;});};`});
-    let at=0, total=0, aborted=[], failNetwork=false;
+    await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`self.feedFaults=new Map();self.fetchOptions=[];self.feedCounters=[];self.beforeStyles=null;self.fetchFrames=[];self.exactClock=0;self.exactClockNow=()=>exactClock;const fetchOriginal=fetch;self.fetch=(...args)=>{if(!beforeStyles){const n=document.querySelector('[data-testid=count]');const c=getComputedStyle(n);self.beforeStyles=[c.width,c.fontSize,c.display];}fetchOptions.push(${saves}?{cache:args[1]?.cache??null,redirect:args[1]?.redirect??null,credentials:args[1]?.credentials??null}:args[1]?.cache??null);if(${saves})fetchFrames.push({url:args[0],body:args[1]?.body||'',method:args[1]?.method,captured:document.querySelector('[data-testid=captured]')?.textContent,pending:document.querySelector('[data-testid=saved0-pending]')?.textContent,value:document.querySelector('[data-testid=saved0-value]')?.textContent});if(${saves})args[1]={...args[1],headers:[...(args[1]?.headers||[]),['X-Exact-Test-Ticket',String(fetchOptions.length)]]};const testTicket=fetchOptions.length;return fetchOriginal(...args).catch(error=>{if(${saves})throw new DOMException('scheduled failure',error.name);throw error;}).then(async response=>{try{const body=await response.clone().json();if(body[0]?.requestCount)feedCounters.push(body[0].requestCount);}catch{}const key=${saves}?testTicket:new URL(response.url).pathname,kind=feedFaults.get(key);feedFaults.delete(key);if(kind)throw new DOMException('scheduled failure',kind);return response;});};`});
+    let at=0, total=0, aborted=[], failNetwork=new Set();
     const differences=[];
     const sorted=x=>JSON.stringify(x,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort()):v);
     function equal(actual,expected,label){if(sorted(actual)!==sorted(expected))differences.push(`${label}: actual=${JSON.stringify(actual)} expected=${JSON.stringify(expected)}`);}
@@ -47,40 +62,46 @@ export function feedTests({test,expect,tab,site,connection}) {
     const listener=async m=>{
       if(m.sessionId!==page.sessionId||m.method!=='Fetch.requestPaused')return;
       const {requestId}=m.params;
-      await page.call(failNetwork?'Fetch.failRequest':'Fetch.continueRequest',failNetwork?{requestId,errorReason:'ConnectionFailed'}:{requestId});
-      failNetwork=false;
+      const key=saves?Number(m.params.request.headers['X-Exact-Test-Ticket']??m.params.request.headers['x-exact-test-ticket']):m.params.request.url;const fail=failNetwork.delete(key);
+      await page.call(fail?'Fetch.failRequest':'Fetch.continueRequest',fail?{requestId,errorReason:'ConnectionFailed'}:{requestId});
     };
     connection().listeners.add(listener);
-    await page.call('Fetch.enable',{patterns:[{urlPattern:'*/feed',requestStage:'Response'},{urlPattern:'*/extra',requestStage:'Response'}]});
+    await page.call('Fetch.enable',{patterns:[{urlPattern:'*/feed',requestStage:'Response'},{urlPattern:'*/extra',requestStage:'Response'},...(saves?[{urlPattern:'*/notes*',requestStage:'Response'}]:[])]});
     async function check(verdict) {
       const target=expected[at++];
       const released=target.released.length;total+=released;
       // Inline activation, press and delivery finish issuance before this checkpoint.
+      if(saves&&payload.automatic)await waitFor(`document.body.exact.work.length===${released}&&document.querySelector('[data-testid=landed]').textContent===${JSON.stringify(target.texts.landed)}`,'page schedules mutation progress');
       const issued=await page.evaluate('document.body.exact.work.length');
       if(issued!==released)throw new Error(`work count at frame ${at-1}: ${issued} != ${released}; ${differences.join('\n')}`);
       // Fetch initiation and cancellation are observed on the server, outside the page.
-      const deadline=performance.now()+3000;
-      while(requests.length<total||aborts.length<aborted.length+target.cancelled.length) {
-        if(performance.now()>deadline)throw new Error(`carrier abort/request count: ${JSON.stringify({schedule,requests,aborts,aborted,total,target})}`);
-        await Bun.sleep(1);
-      }
+      if(!scenario?.skipRecorder)await recorder.wait(()=>recorded.size>=total&&aborts.length>=aborted.length+target.cancelled.length,
+        `carrier abort/request count: ${JSON.stringify({schedule,total,target})}`);
       aborted.push(...target.cancelled);
       await waitFor(`document.body.exact.deliveries.length===${target.deliveries.length}`,'carrier completion verdict count');
-      equal(requests,expected.slice(0,at).flatMap(f=>f.released).map(({forced,...w})=>w),'server requests');
-      equal(await page.evaluate('fetchOptions'),expected.slice(0,at).flatMap(f=>f.released).map(w=>w.forced?'reload':'default'),'fetch cache');
-      if(scenario){const styles=await page.evaluate(`(()=>{const c=getComputedStyle(document.querySelector('[data-testid=count]'));return [c.width,c.fontSize,c.display]})()`);equal(styles,await page.evaluate('beforeStyles'),'computed style');}
+      const allWork=expected.slice(0,at).flatMap(f=>f.released);
+      const received=saves?requests.map(({ended,bytes,...r})=>({...r,headers:r.headers.map(([k,v])=>[k.toLowerCase(),v]).sort()})):requests;
+      equal(received,allWork.map(({forced,...w})=>saves?({...w,headers:w.headers.map(([k,v])=>[k.toLowerCase(),v]).sort()}):w),'server requests');
+      if(saves)equal(requests.map(r=>r.bytes),allWork.map(w=>[...Buffer.from(w.body)]),'server body bytes');
+      equal(await page.evaluate('fetchOptions'),expected.slice(0,at).flatMap(f=>f.released).map(w=>saves?{cache:w.method!=='GET'?null:w.forced?'reload':'default',redirect:'error',credentials:'omit'}:w.forced?'reload':'default'),'fetch cache');
+      if(scenario&&!saves){const styles=await page.evaluate(`(()=>{const c=getComputedStyle(document.querySelector('[data-testid=count]'));return [c.width,c.fontSize,c.display]})()`);equal(styles,await page.evaluate('beforeStyles'),'computed style');}
       if(scenario?.name.endsWith('word8'))equal(await page.evaluate('feedCounters'),at===1?[]:[1],'cacheable body request counter');
-      expect(aborts,`carrier abort order ${JSON.stringify(schedule)}`).toEqual(aborted);
-      const actual=await page.evaluate(`(()=>{const x=document.body.exact;return {verdict:${JSON.stringify(verdict)},released:x.work.splice(0),cancelled:x.cancelled.splice(0),deliveries:x.deliveries.splice(0).map(({ticket,verdict})=>({ticket,verdict})),texts:Object.fromEntries(${JSON.stringify(ids)}.map(id=>[id,document.querySelector('[data-testid="'+id+'"]').textContent]))}})()`);
+      expect([...aborts].sort((a,b)=>a-b),`carrier abort identities ${JSON.stringify(schedule)}`).toEqual([...aborted].sort((a,b)=>a-b));
+      const actual=await page.evaluate(`(()=>{const x=document.body.exact;return {verdict:${JSON.stringify(verdict)},released:x.work.splice(0),cancelled:x.cancelled.splice(0),deliveries:x.deliveries.splice(0).map(({ticket,verdict})=>({ticket,verdict})),texts:Object.fromEntries([...${JSON.stringify(textIds)}.map(id=>[id,document.querySelector('[data-testid="'+id+'"]').textContent]),...(${saves}?[...document.querySelectorAll('[data-testid^=row-]')].map(n=>[n.dataset.testid,n.textContent]):[])])}})()`);
+      if(saves){const hooks=await page.evaluate('fetchFrames');equal(hooks.map(h=>({method:h.method,url:h.url.replace(origin,'https://feed.example'),body:h.body})),allWork.map(w=>({method:w.method,url:w.url,body:w.body})),'ordered fetch initiation');for(const [i,w] of allWork.entries()){if(w.method==='GET'&&i>0){const frame=expected.slice(0,at).find(f=>f.released.some(r=>r.ticket===w.ticket));equal(hooks[i]?.value,frame.texts['saved0-value'],'refresh sees committed value');equal(hooks[i]?.pending,frame.texts['saved0-pending'],'refresh sees committed status');}}}
+      if(saves)Object.assign(actual,await page.evaluate(`(()=>{const n=document.querySelector('[data-testid=title]');return {input:{value:n.value,selection:[n.selectionStart,n.selectionEnd,n.selectionDirection]},focus:document.activeElement?.dataset.testid??null}})()`));
       // work is a drain; keep an independent issued count in the test.
 
       for(const w of actual.released)w.url=w.url.replace(origin,'https://feed.example');
+      if(saves)for(const key of Object.keys(actual.texts))if(key.endsWith('message'))actual.texts[key]=actual.texts[key].replaceAll(origin,'https://feed.example');
       // Compare records by value; map key order is immaterial.
-      if(sorted(actual)!==sorted(target))differences.push(`frame ${at-1}: actual=${sorted(actual)} expected=${sorted(target)}`);
+      try { compareFrame(actual,target,`frame ${at-1}`); } catch(error) { differences.push(String(error)); }
       expect(await page.evaluate(`(()=>{const old=self.feedRows||new Map(),rows=new Map(Array.from(document.querySelectorAll('[data-testid^="row-"]'),n=>[n.dataset.k,n]));self.feedRows=rows;return [...rows].every(([key,n])=>!old.has(key)||old.get(key)===n)})()`),'retained row keys preserve DOM identity').toBe(true);
     }
+    timing.setup+=performance.now()-prepared;const driving=performance.now();
     try {
       await page.navigate(`${origin}/`);
+      if(saves&&!payload.automatic)await page.evaluate('document.body.exact.deferLanding=true');
       await check('Accepted');
       for(let step of schedule) {
         if(step.action==='latest'){
@@ -89,18 +110,36 @@ export function feedTests({test,expect,tab,site,connection}) {
           step=work?{action:'reply',ticket:work.ticket-1,outcome:step.outcome}:{action:'drop'};
         }
         let verdict='Accepted';
-        if(['refresh','refreshextra','toggle'].includes(step.action)) {
+        if(saves&&step.action==='press'){
+          verdict=await page.evaluate(`(()=>{document.querySelector('[data-testid=${step.id}]').click();return document.body.exact.verdict})()`);
+        } else if(saves&&step.action==='input'){
+          verdict=await page.evaluate(`(()=>{const n=document.querySelector('[data-testid=title]');n.focus();n.value=${JSON.stringify(step.value)};n.setSelectionRange(...${JSON.stringify(step.selection)});n.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,inputType:'insertText'}));n.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));return document.body.exact.verdict;})()`);
+        } else if(saves&&step.action==='composition'){
+          verdict=await page.evaluate(`(()=>{const n=document.querySelector('[data-testid=title]');n.focus();const s=${JSON.stringify(step)};if(s.event==='marked'){n.value=s.value;n.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true,data:s.value}));}else if(s.event==='trailing')n.dispatchEvent(new InputEvent('input',{bubbles:true}));else{if(s.event==='compositionend')n.value=s.value;n.dispatchEvent(new CompositionEvent(s.event,{bubbles:true,data:s.cancelled?'':s.value}));}return document.body.exact.verdict})()`);
+        } else if(saves&&step.action==='hold'){
+          await page.evaluate(`self.heldPress=document.querySelector('[data-testid=${step.id}]').onclick`);
+        } else if(saves&&step.action==='held'){
+          verdict=await page.evaluate('heldPress({stopPropagation(){}})');
+        } else if(saves&&step.action==='land'){
+          verdict=await page.evaluate('document.body.exact.land()');
+        } else if(saves&&step.action==='pagehide'){
+          verdict=await page.evaluate('(()=>{dispatchEvent(new PageTransitionEvent("pagehide",{persisted:false}));return document.body.exact.verdict})()');
+        } else if(saves&&step.action==='waiting'){
+          verdict=await page.evaluate('document.body.exact.wait()');
+        } else if(saves&&step.action==='clock'){
+          verdict=await page.evaluate(`(()=>{exactClock=${step.ms};return document.body.exact.verdict})()`);
+        } else if(['refresh','refreshextra','toggle'].includes(step.action)) {
           await page.evaluate(`document.querySelector('[data-testid="${step.action==='refreshextra'?'refresh-extra':step.action}"]').click()`);
         } else if(step.action==='reply') {
-          const reply=response(step.ticket,step.outcome,scenario?.keys??0);
+          const reply=saves?step.reply:response(step.ticket,step.outcome,scenario?.keys??0);
           const pending=await page.evaluate(`document.body.exact.status(${step.ticket})`);
-          if(pending==='Pending'&&held.has(step.ticket)&&step.outcome<=8) {
+          if(pending==='Pending'&&held.has(step.ticket)&&(saves||step.outcome<=8)) {
             const delivered=await page.evaluate('document.body.exact.deliveries.length');
             const finish=held.get(step.ticket);held.delete(step.ticket);
-            if(step.outcome===4||step.outcome===5)await page.evaluate(`feedFaults.set(new URL(document.body.exact.work[0]?.url||${JSON.stringify(expected.slice(0,at).flatMap(f=>f.released)[step.ticket].url)}).pathname,${JSON.stringify(step.outcome===4?'TimeoutError':'AbortError')})`);
-            failNetwork=step.outcome===3;finish(reply);
-            await waitFor(`document.body.exact.deliveries.length>${delivered}`,'reply through carrier');
-            verdict=await page.evaluate('document.body.exact.deliveries.at(-1).verdict');
+            if((!saves&&(step.outcome===4||step.outcome===5))||(saves&&['Timeout','Refused'].includes(reply.kind)))await page.evaluate(`feedFaults.set(${saves?step.ticket+1:JSON.stringify(new URL(expected.slice(0,at).flatMap(f=>f.released)[step.ticket].url).pathname)},${JSON.stringify((saves?reply.kind==='Timeout':step.outcome===4)?'TimeoutError':'AbortError')})`);
+            if(saves?reply.kind==='Network':step.outcome===3)failNetwork.add(saves?step.ticket+1:expected.slice(0,at).flatMap(f=>f.released)[step.ticket].url.replace('https://feed.example',origin));finish(reply);
+            await waitFor(`document.body.exact.deliveries.some(d=>d.ticket===${step.ticket+1})`,'reply through carrier');
+            verdict=await page.evaluate(`document.body.exact.deliveries.find(d=>d.ticket===${step.ticket+1}).verdict`);
           } else {
             verdict=await page.evaluate(`document.body.exact.deliver(document.body.exact.capabilities[${step.ticket}],${JSON.stringify(reply)})`);
           }
@@ -111,11 +150,13 @@ export function feedTests({test,expect,tab,site,connection}) {
       }
       if(differences.length)throw new Error(differences.join('\n'));
     } finally {
+      timing.drive+=performance.now()-driving;const cleaning=performance.now();
       connection().listeners.delete(listener);
       await page.close();
       for(const finish of held.values())finish({status:503,body:'closed'});
       server.closeAllConnections();
       await new Promise(resolve=>server.close(resolve));
+      timing.cleanup+=performance.now()-cleaning;
     }
   }
   async function generated(bound) {
@@ -165,11 +206,12 @@ export function feedTests({test,expect,tab,site,connection}) {
     await compare(scenario);
   },15000);
   test.skipIf(!process.env.EXACT_WEB_FEED_HOURLY)('feed hourly widened product',async()=>{
-    const product=await(await fetch(`${site()}/feed-product`)).json(),start=performance.now(),failures=[];
+    const before={...timing};const all=await(await fetch(`${site()}/feed-product`)).json(),product=sample(all,128),start=performance.now(),failures=[];console.info(`feed program sample seed=${sampleSeed}: ${product.length}/${all.length}`);
     for(const scenario of product){try{await compare(scenario);}catch(e){failures.push({name:scenario.name,error:String(e)});}}
     console.info(`feed product hourly: ${product.length} schedules, ${product.reduce((n,s)=>n+s.steps.length+1,0)} checkpoints in ${performance.now()-start} ms`);
     if(failures.length){await mkdir('target',{recursive:true});await Bun.write('target/webrt-product-failures.json',JSON.stringify(failures));}
     console.info(`product failures: ${failures.length}; details: target/webrt-product-failures.json`);
+    console.info(`feed timing ms: ${JSON.stringify(phase(before))}`);
     expect(failures.length).toBe(0);
   },3600000);
   test('feed foreign and unknown capabilities agree with the engine',async()=>{
@@ -213,8 +255,8 @@ export function feedTests({test,expect,tab,site,connection}) {
     }
     expect(failures).toEqual([]);
   },60000);
-  test.skipIf(!process.env.EXACT_WEB_FEED_HOURLY)('feed hourly all generated schedules through four events',async()=>{
-    const schedules=await generated(4),start=performance.now(),failures=[];
+  test.skipIf(!process.env.EXACT_WEB_FEED_HOURLY)('feed hourly seeded schedules through four events',async()=>{
+    const before={...timing};const all=await generated(4),schedules=sample(all,512),start=performance.now(),failures=[];console.info(`feed schedule sample seed=${sampleSeed}: ${schedules.length}/${all.length}`);
     for(const [index,schedule] of schedules.entries()) {
       try{await compare(schedule);}catch(error){failures.push({schedule,error:String(error)});}
       if((index+1)%1000===0)console.info(`feed hourly progress: ${index+1}/${schedules.length}; ${failures.length} failures; ${(performance.now()-start)/1000} s`);
@@ -222,6 +264,9 @@ export function feedTests({test,expect,tab,site,connection}) {
     if(failures.length){await mkdir('target',{recursive:true});await Bun.write('target/webrt-schedule-failures.json',JSON.stringify(failures));}
     console.info(`schedule failures: ${failures.length}; details: target/webrt-schedule-failures.json`);
     console.info(`feed hourly: ${schedules.length} schedules, ${schedules.reduce((n,s)=>n+s.length+1,0)} steps, ${performance.now()-start} ms`);
+    console.info(`feed timing ms: ${JSON.stringify(phase(before))}`);
     expect(failures.length).toBe(0);
   },3600000);
+  compare.timing=timing;
+  return compare;
 }

@@ -2,6 +2,10 @@
 mod feed;
 #[path = "support/repeated.rs"]
 mod repeated;
+#[path = "support/saves.rs"]
+mod saves;
+#[path = "support/saves_product.rs"]
+mod saves_product;
 mod support;
 
 use exact_kernel::{Kernel, Offer, TextMeasureRequest, TextMeasurer, TextMetrics};
@@ -255,6 +259,41 @@ fn serve(mut stream: TcpStream, site: &std::path::Path) -> bool {
     let stop = path == "/__stop";
     let (status, mime, bytes) = if stop {
         (200, "text/plain", b"Stopped".to_vec())
+    } else if path == "/saves-product" {
+        (
+            200,
+            "application/json",
+            serde_json::to_vec(&saves_product::product()).unwrap(),
+        )
+    } else if let Some(hex) = path.strip_prefix("/__saves?") {
+        let bytes: Vec<_> = hex
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap())
+            .collect();
+        let scenario: saves_product::Scenario = serde_json::from_slice(&bytes).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::copy(saves_product::app().join("app.json"), app.join("app.json")).unwrap();
+        std::fs::write(app.join("app.contract"), saves_product::source(&scenario)).unwrap();
+        let mut options = support::options(&app, &temp.path().join("site"));
+        options.development = true;
+        let result = exact_static_web::build(&options);
+        let mut payload = if result.exit_code == 0 {
+            saves::trace(&scenario)
+        } else {
+            serde_json::json!({})
+        };
+        payload["html"] = std::fs::read_to_string(options.out.join("index.html"))
+            .ok()
+            .into();
+        payload["findings"] = serde_json::to_value(result.findings).unwrap();
+        (
+            200,
+            "application/json",
+            serde_json::to_vec(&payload).unwrap(),
+        )
     } else if let Some(hex) = path.strip_prefix("/__product?") {
         let bytes: Vec<_> = hex
             .as_bytes()

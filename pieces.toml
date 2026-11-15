@@ -38,8 +38,8 @@ path = "web"
 check = "cargo test -p exact-static-web"
 seeded = "cargo test -p exact-static-web seeded_"
 interface = "web/src/lib.rs"
-# Counted lines. Plan-derived list updates, one asynchronous door and an aborting fetch carrier.
-ceiling = 2317
+# Mutation programs retain the shared ceiling while deleting the old DOM surgery.
+ceiling = 2689
 
 [[piece]]
 path = "cli"

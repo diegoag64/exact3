@@ -99,7 +99,6 @@ fn route(name: &'static str, pattern: &'static str) -> exact_location::Route<'st
 }
 
 #[test]
-#[ignore = "Await loc on main: root route admission in location/"]
 fn pages_location_accepts_its_routes_table() {
     let mut detail = route("note", "/notes/:id");
     detail.parent = Some("notes");
@@ -108,7 +107,6 @@ fn pages_location_accepts_its_routes_table() {
 }
 
 #[test]
-#[ignore = "Await loc on main: engine URL refusal and canonical encoding conform to location/"]
 fn pages_generated_urls_agree_with_location() {
     use exact_engine_api::Engine;
     // The detail-only table isolates codec differences from the root-table refusal.

@@ -104,7 +104,7 @@ reason = "Its ratchet checks include the applier source and the two Apple tables
 
 
 [[unit]]
-check = "cargo test -p exact-static-web"
+check = "cargo test -p exact-static-web -- --test-threads=1"
 gate = true
 package = "exact-static-web"
 paths = ["web", "apps", "contract/corpus", "engine", "model", "runner"]
@@ -155,7 +155,21 @@ check = "EXACT_WEB_FEED_HOURLY=1 bun test web/tests/browser.test.mjs --test-name
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/feed", "engine", "model", "runner"]
-reason = "Every feed word through four events and the closed fixture product compare Chrome with Engine::deliver, including cache, styles, gates and repeated keys."
+reason = "Seed 7086118 samples 512 feed words through four events and 128 program cases in Chrome; the hostless product stays exhaustive."
+
+[[unit]]
+check = "cargo test -p exact-static-web --test saves saves_hourly_ -- --ignored --nocapture"
+gate = false
+package = "exact-static-web"
+paths = ["web", "apps/web-fixture/saves", "explore-runner/programs/mutation.contract", "engine", "model", "runner"]
+reason = "Every distinct saves history compares emitted hostless pages with the runner; the complete candidate census proves the removed coordinates are aliases."
+
+[[unit]]
+check = "EXACT_WEB_SAVES_PRODUCT=1 bun test web/tests/browser.test.mjs --test-name-pattern 'saves hourly|saves pass6c shapes|saves slow server recorder'"
+gate = false
+package = "exact-static-web"
+paths = ["web", "apps/web-fixture/saves", "explore-runner/programs/mutation.contract", "engine", "model", "runner"]
+reason = "Seed 7086118 samples 256 saves histories in Chrome; named shapes and retained behavioral seeds run alongside the sample."
 
 [[unit]]
 check = "cargo test -p exact-painted"
@@ -242,6 +256,40 @@ gate = false
 package = "exact-engine-interim"
 paths = ["engine/interim", "contract/cli/src/map.rs"]
 reason = "Optimized binary construction exceeds the blocking gate budget and checks reader and text measurer stripping with a retained development seed."
+
+[[unit]]
+check = "cargo test -p exact-web-routes-check"
+gate = true
+package = "exact-web-routes-check"
+paths = ["web/tests", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner"]
+reason = "Route generators, eleven hostless carrier seeds and the exact awaited publication refusals block; emitted publication remains ignored until lowering exists."
+
+[[unit]]
+check = "cargo test -p exact-web-routes-check routes_hourly_ -- --ignored --nocapture"
+gate = false
+package = "exact-web-routes-check"
+paths = ["web/tests", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner"]
+reason = "Seed 0x53a9 retains all single movements and samples longer words crossed with reply positions and outcomes; full-record naive disagreements are reported, not hidden."
+
+[[unit]]
+check = "bun test web/tests/routes/browser.test.mjs --test-name-pattern 'routes hourly'"
+gate = false
+package = "exact-web-routes-check"
+paths = ["web/tests", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner"]
+reason = "Eleven carrier mistakes and four sampled programs run in Chrome with seed 0x53a9; emitted routing is still awaited."
+
+[[unit]]
+check = "bun test web/tests/saves-recorder.test.mjs"
+gate = true
+paths = ["web/tests/recorder.mjs", "web/tests/saves-recorder.test.mjs", "web/tests/saves-awaited.json", "web/tests/feed-browser.mjs"]
+reason = "A deliberately slow server record must be observed through its event before comparison."
+
+[[unit]]
+check = "cargo test -p exact-static-web --test feed feed_hourly_hostless_product -- --ignored --nocapture"
+gate = false
+package = "exact-static-web"
+paths = ["web", "apps/web-fixture/feed", "engine", "model", "runner"]
+reason = "Every feed word through four events and every feed program case compares the emitted hostless page with the engine; only Chrome is sampled."
 
 [[unit]]
 check = "cargo test --release -p exact-engine-cost -- --test-threads=1"

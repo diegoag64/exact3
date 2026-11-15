@@ -1077,6 +1077,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-web-routes-check"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-engine-host",
+ "exact-kernel",
+ "exact-location",
+ "exact-plan",
+ "exact-route",
+ "exact-runner",
+ "exact-static-web",
+ "proc-macro2",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "tempfile",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

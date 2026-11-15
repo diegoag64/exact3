@@ -59,6 +59,7 @@ members = [
     "svg-filter",
     "textflow",
     "web",
+    "web/tests/routes",
 ]
 exclude = ["vendor"]
 resolver = "2"

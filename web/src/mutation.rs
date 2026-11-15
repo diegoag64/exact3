@@ -1,0 +1,251 @@
+//! Transactional mutation lowering, compared with the runner (LLP 1172.011 E10).
+use crate::{
+    census::Census,
+    projection::Page,
+    resource::{children, expr, quote, slots},
+};
+use exact_plan::{Opcode, Plan, TypeKind, TypesId};
+use exact_runner::vm::instructions;
+type Checked<T> = Result<T, String>;
+fn decode(plan: &Plan, ty: TypesId, value: &str) -> Checked<String> {
+    let row = plan.type_(ty);
+    Ok(match row.kind {
+        TypeKind::String => format!("scalar({value},'string')"),
+        TypeKind::Number => format!("scalar({value},'number')"),
+        TypeKind::List => format!(
+            "array({value}).map(v=>{})",
+            decode(plan, row.elem.ok_or("list element")?, "v")?
+        ),
+        TypeKind::Record => format!(
+            "[{}]",
+            row.fields
+                .iter()
+                .map(|id| {
+                    let f = &plan.fields[id.0 as usize];
+                    Ok(format!(
+                        "field({value},{},v=>{})",
+                        quote(plan.str(f.name)),
+                        decode(plan, f.ty, "v")?
+                    ))
+                })
+                .collect::<Checked<Vec<_>>>()?
+                .join(",")
+        ),
+        _ => return Err("mutation shape needs scalar records or lists".into()),
+    })
+}
+pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, development: bool) -> Checked<()> {
+    if plan.router.is_some() {
+        return Err("mutation routes".into());
+    }
+    if plan.derives.iter().any(|d| {
+        instructions(plan.code(d.body)).any(|i| {
+            i.is_ok_and(|i| {
+                matches!(
+                    i.op,
+                    Opcode::PendingMutation | Opcode::FailedMutation | Opcode::FailureMutation
+                )
+            })
+        })
+    }) {
+        return Err(
+            "mutation status derives are not generated; read mutation status directly in the view or gate".into(),
+        );
+    }
+    for action in &plan.actions {
+        let ops = instructions(plan.code(action.body))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("{e:?}"))?;
+        if ops.iter().any(|i| i.op == Opcode::Send)
+            && ops
+                .iter()
+                .any(|i| i.op == Opcode::StoreSlot && plan.mutations.iter().any(|m| m.slot.0 == i.args[0] as u32))
+        {
+            return Err(
+                "mutation actions cannot mix sends and mutation assignments; put the assignment in a separate action"
+                    .into(),
+            );
+        }
+    }
+    let reached = slots(plan);
+    let mut js = "<script>(()=>{const r=document.currentScript.parentElement;".to_owned();
+    for (i, id) in reached.iter().enumerate() {
+        let slot = &plan.slots[*id as usize];
+        if slot.persist
+            || !instructions(plan.code(slot.init)).all(|i| {
+                i.is_ok_and(|i| {
+                    matches!(
+                        i.op,
+                        Opcode::Bool | Opcode::Number | Opcode::Str | Opcode::None | Opcode::Return
+                    )
+                })
+            })
+        {
+            return Err("mutation state needs a nonpersisted scalar or empty option literal".into());
+        }
+        js.push_str(&format!("let s{i}={};", expr(plan, slot.init)?));
+    }
+    let values = (0..reached.len())
+        .map(|i| format!("s{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    js.push_str(&format!(
+        "const read=()=>[{values}],restore=v=>{{[{values}]=v}},writes=[{}];",
+        reached
+            .iter()
+            .map(|id| plan
+                .mutations
+                .iter()
+                .position(|m| m.slot.0 == *id)
+                .map_or("-1".into(), |i| i.to_string()))
+            .collect::<Vec<_>>()
+            .join(",")
+    ));
+    js.push_str("function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'){if(m.active.length)ended.add(writes[i]);m.active=[];}}}const sources=[");
+    for f in &plan.fetches {
+        if !f.headers.is_empty()
+            || !plan.str(f.pointer).is_empty()
+            || (!plan.str(f.body).is_empty() && plan.str(f.body) != "json")
+        {
+            return Err("mutation source needs plain JSON without headers or pointer".into());
+        }
+        let params = plan.fetch_parts(f.params).map(|(name, _)| name).collect::<Vec<_>>();
+        let signature = &plan.sources[f.source.0 as usize];
+        if signature.params.iter().any(|p| {
+            !matches!(
+                plan.type_(plan.source_params[p.0 as usize].ty).kind,
+                TypeKind::String | TypeKind::Number | TypeKind::Bool
+            )
+        }) {
+            return Err(
+                "mutation source arguments need scalar types; flatten the record into scalar parameters".into(),
+            );
+        }
+        if plan.str(f.body) == "json" && params.windows(2).any(|w| w[0] > w[1]) {
+            return Err(
+                "mutation JSON parameters need lexical declaration order; reorder the source parameters and its calls"
+                    .into(),
+            );
+        }
+        let body = if plan.str(f.body).is_empty() {
+            "''".into()
+        } else {
+            format!(
+                "JSON.stringify({{{}}})",
+                params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| format!("{}:args[{i}]", quote(name)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
+        js.push_str(&format!(
+            "args=>({{method:{},url:{},body:{body},headers:{}}}),",
+            quote(plan.str(f.method)),
+            params
+                .iter()
+                .enumerate()
+                .fold(quote(plan.str(f.url)), |url, (i, name)| format!(
+                    "{url}.replaceAll({},encode(args[{i}]))",
+                    quote(&format!("{{{name}}}"))
+                )),
+            if plan.str(f.body).is_empty() {
+                "[['Accept','application/json']]"
+            } else {
+                "[['Accept','application/json'],['Content-Type','application/json']]"
+            }
+        ));
+    }
+    js.push_str("],resources=[");
+    for (i, row) in plan.resources.iter().enumerate() {
+        if !row.each.is_empty()
+            || row.keep
+            || row.reader
+            || row.placeholder.is_some()
+            || row.initial.len != 0
+            || (row.placeholder_value.len != 0
+                && !matches!(exact_plan::Value::from_bytes(plan.bytes(row.placeholder_value)),Ok(exact_plan::Value::List(items)) if items.is_empty()))
+            || plan.type_(row.ty).kind != TypeKind::List
+        {
+            return Err("mutation refresh needs an unseeded list resource".into());
+        }
+        let source = plan
+            .fetches
+            .iter()
+            .position(|f| plan.str(plan.sources[f.source.0 as usize].name) == plan.str(row.source))
+            .ok_or("mutation refresh needs a declared source")?;
+        let args = row
+            .args
+            .iter()
+            .map(|a| match crate::lowering::lower(plan, plan.arg(a).expr)?.value {
+                crate::lowering::Expr::Text(text) => Ok(quote(&text)),
+                _ => Err("mutation refresh needs constant string source arguments".into()),
+            })
+            .collect::<Checked<Vec<_>>>()?
+            .join(",");
+        let gates = row
+            .gate
+            .iter()
+            .map(|a| expr(plan, plan.arg(a).expr))
+            .collect::<Checked<Vec<_>>>()?;
+        js.push_str(&format!("{{value:[],pending:false,failed:false,failure:null,active:null,gate:()=>{},request:()=>requestFor({source},[{args}]),decode:v=>{},source:{},origin:{}}},",gates.first().map_or("true",String::as_str),decode(plan,row.ty,"v")?,quote(plan.str(row.source)),quote(plan.str(plan.fetches[source].origin))));
+        let key = format!("resource {i}");
+        if !census.drops(&key) {
+            census.record(key, "script");
+        }
+    }
+    js.push_str("],mutations=[");
+    for row in &plan.mutations {
+        let slot = reached.binary_search(&row.slot.0).map_err(|_| "mutation slot")?;
+        let refresh =
+            &plan.mutation_refreshes[row.refreshes.start as usize..(row.refreshes.start + row.refreshes.len) as usize];
+        js.push_str(&format!("{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{},pending:false,failure:null,active:[],waiting:[],then:{},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{}],decode:v=>{}}},",quote(match row.mode {exact_plan::MutationMode::Newest=>"newest",exact_plan::MutationMode::Queue=>"queue",_=>"parallel"}),row.then.map(|id|expr(plan,plan.action(id).body).map(|b|format!("()=>{{{b}}}"))).transpose()?.unwrap_or("null".into()),refresh.iter().map(|r|r.resource.0.to_string()).collect::<Vec<_>>().join(","),decode(plan,row.ty,"v")?));
+    }
+    js.push_str("];const k='';const view=()=>");
+    js.push_str(&children(plan, None, None, census)?);
+    js.push(';');
+    js.push_str(&format!(
+        "const sourceNames=[{}],origins=[{}];",
+        plan.fetches
+            .iter()
+            .map(|f| quote(plan.str(plan.sources[f.source.0 as usize].name)))
+            .collect::<Vec<_>>()
+            .join(","),
+        plan.fetches
+            .iter()
+            .map(|f| quote(plan.str(f.origin)))
+            .collect::<Vec<_>>()
+            .join(",")
+    ));
+    let runtime = include_str!("mutation.js");
+    let runtime = if development {
+        runtime.to_owned()
+    } else {
+        runtime.replace(",capabilities=[],work=[],cancelled=[],deliveries=[]", "")
+            .replace("capabilities.push(capability);", "")
+            .replace("cancelled.push(entry.capability.ticket);", "")
+            .replace("work.push({ticket,forced,method:request.method,url:request.url,body:request.body,headers:request.headers});", "")
+            .replace("deliveries.push({ticket:capability.ticket,kind:reply.kind||'Response',verdict:result});", "")
+            .replace("function complete(capability,reply){const result=deliver(capability,reply);return result;}", "const complete=deliver;")
+            .replace("defer=false,", "").replace("hidden||defer||pumping", "hidden||pumping")
+    };
+    js.push_str(&runtime);
+    let each = include_str!("resource.js")
+        .split_once("function each(")
+        .unwrap()
+        .1
+        .split_once("function patch(")
+        .unwrap()
+        .0;
+    js.push_str("function each(");
+    js.push_str(each);
+    js.push_str(include_str!("mutation-dom.js"));
+    if development {
+        js.push_str(include_str!("mutation-dev.js"));
+    }
+    js.push_str("adopt(r,view());turn(()=>{});})();</script>");
+    census.handler_count(plan, census.emitted_handlers)?;
+    page.html.push_str(&js);
+    Ok(())
+}

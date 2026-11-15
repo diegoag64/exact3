@@ -58,3 +58,13 @@ raw = 7695
 brotli = 2192
 script = 6554
 script_brotli = 1953
+
+# Mutation pages pay for transactional sends, continuations, refreshes and request policy.
+# Composition ownership, retired-row doors, send ordering and structural equality
+# and idle assignment settlement add 442 raw / 94 Brotli document bytes.
+# Other pages keep their existing bytes.
+[saves]
+raw = 21111
+brotli = 5098
+script = 18092
+script_brotli = 4662

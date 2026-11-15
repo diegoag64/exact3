@@ -1,0 +1,25 @@
+[package]
+name = "exact-web-routes-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[test]]
+name = "routes"
+path = "check.rs"
+
+[dev-dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+syn = "2"
+exact-route = { path = "../../../route" }
+contract = { path = "../../../contract/cli" }
+exact-static-web = { path = "../.." }
+exact-engine-host = { path = "../../../engine/host" }
+exact-location = { path = "../../../location" }
+exact-kernel = { path = "../../../kernel" }
+exact-plan = { path = "../../../plan" }
+exact-runner = { path = "../../../runner" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"

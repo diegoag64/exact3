@@ -1,19 +1,17 @@
 //! The asynchronous slice is held to Engine::deliver until LLP 1172.011 step 3a.
 use crate::{active, census::Census, projection::Page};
 use exact_kernel::{NodeType, PropId};
-use exact_plan::{
-    ArmsId, BindingKind, Code, NodesId, Opcode, Plan, RegionKind, Stdlib, TypeKind, TypesId,
-};
+use exact_plan::{ArmsId, BindingKind, Code, NodesId, Opcode, Plan, RegionKind, Stdlib, TypeKind, TypesId};
 use exact_runner::vm::instructions;
 use Opcode::{Bool, Number, Return, Str};
 type Checked<T> = Result<T, String>;
-fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     serde_json::to_string(s).unwrap().replace('<', "\\u003c")
 }
 pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
-    !snapshot && !plan.resources.is_empty()
+    !snapshot && (!plan.resources.is_empty() || !plan.mutations.is_empty())
 }
-fn expr(plan: &Plan, code: Code) -> Checked<String> {
+pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
     let mut stack: Vec<String> = vec![];
     let mut statements = String::new();
     let mut locals: Vec<String> = vec![];
@@ -43,24 +41,68 @@ fn expr(plan: &Plan, code: Code) -> Checked<String> {
                 locals.pop().ok_or("resource local")?;
                 continue;
             }
-            Opcode::LoadLocal => locals
-                .iter()
-                .rev()
-                .nth(id as usize)
-                .ok_or("resource local")?
-                .clone(),
+            Opcode::LoadLocal => locals.iter().rev().nth(id as usize).ok_or("resource local")?.clone(),
             Opcode::JumpIfFalse => {
-                choices.push((pop(&mut stack)?, locals.clone()));
+                choices.push((pop(&mut stack)?, locals.clone(), stack.clone()));
+                continue;
+            }
+            Opcode::JumpIfNone => {
+                choices.push((
+                    format!("({}!==null)", stack.last().ok_or("option match")?),
+                    locals.clone(),
+                    stack.clone(),
+                ));
+                continue;
+            }
+            Opcode::Unwrap => pop(&mut stack)?,
+            Opcode::Pop => {
+                pop(&mut stack)?;
                 continue;
             }
             Opcode::Jump => {
-                let (condition, saved) = choices.pop().ok_or("resource branch")?;
+                let (condition, saved, saved_stack) = choices.pop().ok_or("resource branch")?;
                 joins.insert(id as usize, (condition, pop(&mut stack)?));
                 locals = saved;
+                stack = saved_stack;
                 continue;
             }
             Opcode::LoadSlot => format!("s{}", state()?),
-            Opcode::LoadDerive => expr(plan, plan.derives[id as usize].body)?,
+            Opcode::LoadDerive => {
+                let d = &plan.derives[id as usize];
+                let value = expr(plan, d.body)?;
+                if plan.mutations.is_empty() {
+                    value
+                } else {
+                    format!("finite({value},{})", quote(plan.str(d.name)))
+                }
+            }
+            Opcode::None => "null".into(),
+            Opcode::Some => pop(&mut stack)?,
+            Opcode::List if !plan.mutations.is_empty() => {
+                let values = stack.split_off(stack.len().checked_sub(id as usize).ok_or("list items")?);
+                format!("[{}]", values.join(","))
+            }
+            Opcode::Record => {
+                let n = plan.type_(TypesId(id)).fields.len as usize;
+                let values = stack.split_off(stack.len().checked_sub(n).ok_or("record fields")?);
+                format!("[{}]", values.join(","))
+            }
+            Opcode::PendingMutation => format!("mutations[{id}].pending"),
+            Opcode::FailedMutation => format!("(mutations[{id}].failure!==null)"),
+            Opcode::FailureMutation => format!("mutations[{id}].failure"),
+            Opcode::Send => {
+                let args = stack.split_off(stack.len().checked_sub(i.args[2] as usize).ok_or("send arguments")?);
+                let source = plan
+                    .fetches
+                    .iter()
+                    .position(|f| {
+                        plan.str(plan.sources[f.source.0 as usize].name)
+                            == plan.str(exact_plan::StrId(i.args[1] as u32))
+                    })
+                    .ok_or("mutation needs a declared source")?;
+                statements.push_str(&format!("send({id},{source},[{}]);", args.join(",")));
+                continue;
+            }
             Opcode::LoadResource => format!("resources[{id}].value"),
             Opcode::PendingResource => format!("resources[{id}].pending"),
             Opcode::FailedResource => format!("resources[{id}].failed"),
@@ -68,14 +110,31 @@ fn expr(plan: &Plan, code: Code) -> Checked<String> {
             Opcode::LoadItem if id == 0 => "v".into(),
             Opcode::LoadParam => format!("p{id}"),
             Opcode::LoadBound if id == 0 => {
-                let field = code
-                    .next()
-                    .ok_or("failure field")?
-                    .map_err(|e| format!("{e:?}"))?;
-                if field.op != Opcode::Field || field.args[0] != 0 {
-                    return Err("resource failure projection beyond code".into());
+                if !plan.mutations.is_empty() {
+                    "v".into()
+                } else {
+                    let field = code.next().ok_or("failure field")?.map_err(|e| format!("{e:?}"))?;
+                    if field.op != Opcode::Field || field.args[0] != 0 {
+                        return Err("resource failure projection beyond code".into());
+                    }
+                    "v[0]".into()
                 }
-                "v[0]".into()
+            }
+            Opcode::Eq | Opcode::Ne | Opcode::Div | Opcode::Sub | Opcode::Mul => {
+                let b = pop(&mut stack)?;
+                let op = match i.op {
+                    Opcode::Eq => "===",
+                    Opcode::Ne => "!==",
+                    Opcode::Div => "/",
+                    Opcode::Sub => "-",
+                    _ => "*",
+                };
+                let a = pop(&mut stack)?;
+                if !plan.mutations.is_empty() && matches!(i.op, Opcode::Eq | Opcode::Ne) {
+                    format!("({}equal({a},{b}))", if i.op == Opcode::Ne { "!" } else { "" })
+                } else {
+                    format!("({a}{op}{b})")
+                }
             }
             Opcode::Field => format!("{}[{id}]", pop(&mut stack)?),
             Opcode::Not => format!("(!{})", pop(&mut stack)?),
@@ -101,6 +160,10 @@ fn expr(plan: &Plan, code: Code) -> Checked<String> {
                 _ => return Err("resource standard function".into()),
             },
             Opcode::Refresh => {
+                if !plan.mutations.is_empty() {
+                    statements.push_str(&format!("forced.add({id});"));
+                    continue;
+                }
                 if !statements.is_empty() {
                     return Err("resource action has several effects".into());
                 }
@@ -108,10 +171,19 @@ fn expr(plan: &Plan, code: Code) -> Checked<String> {
                 continue;
             }
             Opcode::StoreSlot => {
-                if !statements.is_empty() {
-                    return Err("resource action has several writes".into());
+                if plan.mutations.is_empty() {
+                    if !statements.is_empty() {
+                        return Err("resource action has several writes".into());
+                    }
+                    statements.push_str(&format!("s{}={};", state()?, pop(&mut stack)?));
+                } else {
+                    let value = pop(&mut stack)?;
+                    statements.push_str(&format!(
+                        "write({},finite({value},{}));",
+                        state()?,
+                        quote(plan.str(plan.slots[id as usize].name))
+                    ));
                 }
-                statements.push_str(&format!("s{}={};", state()?, pop(&mut stack)?));
                 continue;
             }
             Opcode::Return => continue,
@@ -150,7 +222,7 @@ fn decode(plan: &Plan, ty: TypesId, value: &str) -> Checked<String> {
         _ => return Err("resource shape beyond lists and scalar records".into()),
     })
 }
-fn children(
+pub(crate) fn children(
     plan: &Plan,
     parent: Option<NodesId>,
     arm: Option<ArmsId>,
@@ -166,10 +238,10 @@ fn children(
         let tag = match node.node_type {
             n if n == NodeType::View as u8 || n == NodeType::Text as u8 => "div",
             n if n == NodeType::Control as u8 => "button",
+            n if n == NodeType::TextInput as u8 => "input",
             _ => return Err("resource node projection".into()),
         };
-        let (mut attrs, mut styles, mut text, mut press) =
-            (vec![], vec![], None, "null".to_string());
+        let (mut attrs, mut styles, mut text, mut press) = (vec![], vec![], None, "null".to_string());
         for id in node.bindings.iter() {
             let b = plan.binding(id);
             let value = expr(plan, b.expr)?;
@@ -193,11 +265,11 @@ fn children(
             } else if b.kind == BindingKind::Prop {
                 match b.id {
                     n if n == PropId::Text as u16 => text = Some(value),
+                    n if n == PropId::Value as u16 => attrs.push(format!("value:{value}")),
+                    n if n == PropId::AccessibilityLabel as u16 => attrs.push(format!("'aria-label':{value}")),
                     n if n == PropId::TestId as u16 => attrs.push(format!("'data-testid':{value}")),
                     n if n == PropId::Type as u16 => attrs.push(format!("type:{value}")),
-                    n if n == PropId::AccessibilityRole as u16 => {
-                        attrs.push(format!("role:{value}"))
-                    }
+                    n if n == PropId::AccessibilityRole as u16 => attrs.push(format!("role:{value}")),
                     _ => return Err("resource property projection".into()),
                 }
             } else {
@@ -214,18 +286,26 @@ fn children(
         Census::one_handler(node.handlers.len)?;
         for id in node.handlers.iter() {
             let h = plan.handler(id);
-            if h.event != exact_plan::EventKind::Press {
+            if h.event != exact_plan::EventKind::Press
+                && (plan.mutations.is_empty() || h.event != exact_plan::EventKind::Input)
+            {
                 return Err("resource handler beyond a press".into());
             }
             let mut body = expr(plan, plan.action(h.action).body)?;
             let args: Vec<_> = h.args.iter().collect();
             for (index, arg) in args.iter().enumerate().rev() {
-                body = format!(
-                    "((p{index})=>{{{body}}})({});",
-                    expr(plan, plan.arg(*arg).expr)?
-                );
+                body = format!("((p{index})=>{{{body}}})({});", expr(plan, plan.arg(*arg).expr)?);
             }
-            press = format!("e=>{{e.stopPropagation();{}gates();render()}}", body);
+            press = if plan.mutations.is_empty() {
+                format!("e=>{{e.stopPropagation();{}gates();render()}}", body)
+            } else {
+                let body = if h.event == exact_plan::EventKind::Input {
+                    format!("const p0=e.target.value;{body}")
+                } else {
+                    body
+                };
+                format!("e=>{{e.stopPropagation();turn(()=>{{{body}}})}}")
+            };
             let key = format!("handler {}", id.0);
             if !census.drops(&key) {
                 census.record(key, "script");
@@ -274,8 +354,9 @@ fn children(
     let rows = rows.into_iter().map(|r| r.1).collect::<Vec<_>>().join(",");
     Ok(format!("[{rows}]"))
 }
-fn slots(plan: &Plan) -> Vec<u32> {
+pub(crate) fn slots(plan: &Plan) -> Vec<u32> {
     let mut reached = active::writable(plan);
+    reached.extend(plan.mutations.iter().map(|m| m.slot.0));
     let mut codes = plan.bindings.iter().map(|b| b.expr).collect::<Vec<_>>();
     codes.extend(plan.regions.iter().flat_map(|r| [r.subject, r.key]));
     for r in &plan.resources {
@@ -288,6 +369,9 @@ fn slots(plan: &Plan) -> Vec<u32> {
     reached.into_iter().collect()
 }
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Checked<()> {
+    if !plan.mutations.is_empty() {
+        return crate::mutation::script(plan, page, census, census.development);
+    }
     if plan.router.is_some() || !plan.mutations.is_empty() {
         return Err("resource routes or mutations".into());
     }
@@ -320,10 +404,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
             .iter()
             .find(|f| plan.str(plan.sources[f.source.0 as usize].name) == plan.str(r.source))
             .ok_or("resource needs a declared source")?;
-        if !fetch.headers.is_empty()
-            || !plan.str(fetch.body).is_empty()
-            || !plan.str(fetch.pointer).is_empty()
-        {
+        if !fetch.headers.is_empty() || !plan.str(fetch.body).is_empty() || !plan.str(fetch.pointer).is_empty() {
             return Err("resource declared headers, body or pointer".into());
         }
         let mut url = plan.str(fetch.url).to_string();

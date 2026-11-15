@@ -1,0 +1,219 @@
+use super::generate::{self, Case};
+use exact_kernel::{Kernel, PropId};
+use exact_runner::{Runner, Value as Vm};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+
+pub fn admission(plan: &exact_plan::Plan, raw: &str) -> Value {
+    match exact_engine_host::web_entry_url(plan, raw) {
+        Ok(url) => json!({"status":200,"url":url}),
+        Err(r) => {
+            json!({"status":if r.reason == exact_location::Reason::UnknownRoute {404}else{400},
+            "refusal":{"reason":format!("{:?}",r.reason),"detail":r.detail,"fix":r.fix}})
+        }
+    }
+}
+struct Trace {
+    runner: Runner<()>,
+    url: String,
+    visits: Value,
+    top: u64,
+    requests: Vec<Value>,
+    spent: BTreeSet<u64>,
+    retired: BTreeSet<u64>,
+    deliveries: Vec<Value>,
+    frames: Vec<Value>,
+    entry: Value,
+    title: String,
+}
+impl Trace {
+    fn frame(&mut self) {
+        let mut removed = vec![];
+        if let Some(c) = self.runner.take_router_change() {
+            self.url = c.location();
+            self.top = c.top;
+            self.visits = json!(c.visits);
+            removed = c.removed;
+        }
+        self.requests.extend(self.runner.take_requests().into_iter().map(|w|json!({"ticket":w.ticket,"method":w.request.method,"url":w.request.url,"headers":w.request.headers,"body":String::from_utf8(w.request.body).unwrap(),"forced":w.forced})));
+        for w in &self.requests {
+            let ticket = w["ticket"].as_u64().unwrap();
+            if !self.spent.contains(&ticket) && !self.runner.holds(ticket) {
+                self.retired.insert(ticket);
+            }
+        }
+        fn read(k: &Kernel, id: &str, prop: PropId, node: u32) -> Option<String> {
+            let n = k.node(node)?;
+            if n.props.str(PropId::TestId) == Some(id) {
+                return Some(n.props.str(prop).unwrap_or("").into());
+            }
+            n.children().into_iter().find_map(|c| read(k, id, prop, c))
+        }
+        let read = |id: &str, prop| {
+            self.runner
+                .kernel()
+                .roots()
+                .into_iter()
+                .find_map(|n| read(self.runner.kernel(), id, prop, n))
+                .unwrap_or_default()
+        };
+        let visible = if self.url.starts_with("/items/") {
+            "item"
+        } else if self.url.starts_with("/notes/") {
+            "note"
+        } else if self.url.starts_with("/about") {
+            "about"
+        } else {
+            "home"
+        };
+        self.frames.push(json!({"entry":self.entry,"url":self.url,"visits":self.visits,"visit":self.top,"removed":removed,
+            "heading":read("heading",PropId::Text),"pending":read("pending",PropId::Text),"failed":read("failed",PropId::Text),"title":self.title,"count":read("count",PropId::Text),"value":read("title",PropId::Value),"visible":visible,
+            "requests":self.requests,"cancelled":self.retired,"deliveries":self.deliveries}));
+    }
+    fn step(&mut self, step: &Value, notes: bool) -> Result<(), String> {
+        let op = step["op"].as_str().unwrap();
+        let raw = step["url"].as_str().unwrap_or("");
+        match op {
+            "reply" => {
+                let ticket = step["ticket"].as_u64().unwrap();
+                let verdict = if self.spent.contains(&ticket) {
+                    "Consumed"
+                } else if !self.runner.holds(ticket) {
+                    "Cancelled"
+                } else {
+                    self.spent.insert(ticket);
+                    let w = self
+                        .requests
+                        .iter()
+                        .find(|w| w["ticket"] == ticket)
+                        .ok_or("reply names no released ticket")?;
+                    let id = w["url"].as_str().unwrap().rsplit('/').next().unwrap();
+                    let body = if id == "notes" {
+                        json!([{"id":1,"title":"One"},{"id":2,"title":"Two"}])
+                    } else {
+                        json!({"id":if id=="1"{json!(1)}else if id=="2"{json!(2)}else{json!(id)},"title":format!("Answer {ticket}")})
+                    };
+                    self.runner
+                        .fulfill(
+                            ticket,
+                            if step["status"] == 0 {
+                                exact_runner::Outcome::Failed {
+                                    kind: exact_runner::FailureKind::Network,
+                                    message: "scheduled failure".into(),
+                                }
+                            } else {
+                                exact_runner::Outcome::Response(exact_runner::Response {
+                                    status: step["status"].as_u64().unwrap_or(200) as u16,
+                                    headers: vec![],
+                                    body: body.to_string().into_bytes(),
+                                })
+                            },
+                        )
+                        .map_err(|e| format!("{e:?}"))?;
+                    "Accepted"
+                };
+                self.deliveries
+                    .push(json!({"ticket":ticket,"verdict":verdict}));
+            }
+            "back" => {
+                self.runner
+                    .host_back(self.top)
+                    .map_err(|e| format!("{e:?}"))?;
+            }
+            "forward" => {
+                self.runner
+                    .host_forward(self.runner.roots()[0])
+                    .map_err(|e| format!("{e:?}"))?;
+            }
+            "land" => {
+                self.runner.land_then();
+            }
+            "edit" => {
+                self.runner
+                    .act("edit", vec![Vm::str(step["value"].as_str().unwrap())])
+                    .map_err(|e| format!("{e:?}"))?;
+            }
+            "increment" | "save" | "refresh" | "cancelPrerequisite" => {
+                self.runner
+                    .act(if op == "refresh" { "refreshItem" } else { op }, vec![])
+                    .map_err(|e| format!("{e:?}"))?;
+            }
+            "push" | "replace" | "go" | "open" => {
+                let plan = contract::compile_path(
+                    &generate::root()
+                        .join(if notes {
+                            generate::NOTES
+                        } else {
+                            generate::FIXTURE
+                        })
+                        .join("app.contract"),
+                )
+                .unwrap();
+                if let Ok(url) = exact_engine_host::canonical_url(&plan, Some(raw)) {
+                    if notes {
+                        if op == "push" {
+                            let id = url
+                                .rsplit('/')
+                                .next()
+                                .unwrap()
+                                .parse::<f64>()
+                                .map_err(|_| "notes has no push action for this URL")?;
+                            self.runner
+                                .act("open", vec![Vm::Number(id)])
+                                .map_err(|e| format!("{e:?}"))?;
+                        } else if op == "go" {
+                            self.runner.host_go(&url).map_err(|e| format!("{e:?}"))?;
+                        } else {
+                            return Err(format!("notes has no {op} action"));
+                        }
+                    } else {
+                        self.runner
+                            .act(&format!("{op}To"), vec![Vm::str(&url)])
+                            .map_err(|e| format!("{e:?}"))?;
+                    }
+                }
+            }
+            _ => return Err(format!("unimplemented product operation {op}")),
+        }
+        self.frame();
+        Ok(())
+    }
+}
+pub fn trace(c: &Case) -> Value {
+    let plan =
+        contract::compile_path(&generate::root().join(&c.subject).join("app.contract")).unwrap();
+    let manifest: Value = serde_json::from_slice(
+        &std::fs::read(generate::root().join(&c.subject).join("app.json")).unwrap(),
+    )
+    .unwrap();
+    let title = manifest["name"].as_str().expect("fixture title").to_owned();
+    let entry = admission(&plan, &c.entry);
+    if entry.get("refusal").is_some() {
+        return json!({"name":c.name,"scenario":c,"entry":entry,"expected":[{"entry":entry,"url":c.entry}],"steps":[],"observe":c.observe});
+    }
+    let url = entry["url"].as_str().unwrap().to_owned();
+    let runner =
+        Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), &url).unwrap();
+    let mut t = Trace {
+        runner,
+        url,
+        top: 0,
+        visits: json!([]),
+        requests: vec![],
+        spent: BTreeSet::new(),
+        retired: BTreeSet::new(),
+        deliveries: vec![],
+        frames: vec![],
+        entry,
+        title,
+    };
+    t.frame();
+    let mut refusal = None;
+    for step in &c.steps {
+        if let Err(reason) = t.step(step, c.subject == generate::NOTES) {
+            refusal = Some(reason);
+            break;
+        }
+    }
+    json!({"name":c.name,"scenario":c,"entry":t.entry,"expected":t.frames,"steps":c.steps,"observe":c.observe,"unavailable":refusal})
+}

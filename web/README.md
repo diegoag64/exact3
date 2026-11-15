@@ -284,8 +284,8 @@ routes, mutations and other operators are refused before publication.
 `src/resource.js` is the temporary hand-written machine: 12 lines / 3,846 raw
 bytes, separately from the 2,708 printed bytes in the feed's script.
 Those printed bytes include 173 fixed bytes of scalar/array validation primitives,
-authored on one Rust source line. The build tool's source ceiling is 2,400
-lines, including hand-written JavaScript; production source is 2,399 lines.
+authored on one Rust source line. The build tool's production ceiling counts Rust and hand-written JavaScript.
+The mutation slice uses 2,677 counted lines under a 2,704-line ceiling.
 
 Each issued capability is a frozen, session-local object carrying session,
 generation, owner, ticket and one-shot kind. Metadata alone is not authority.
@@ -363,16 +363,14 @@ retained nodes, bypass the removed-row check or pass the wrong argument; the
 same comparison refuses each. Both listener candidates pass those checkpoints.
 The listener comparison measures both complete scripts, including the
 selection display, and retains per-row listeners when they cost fewer bytes.
-Production source is 2,398 lines under the unchanged 2,400-line ceiling.
+The repeated-handler path keeps its existing emitted bytes.
 
 ## Next slice
 
 Navigation needs URL state, visit-owned capabilities and generation retirement,
-so Back cancels work before its visit can commit again. Mutation needs a declared
-send, its outcome through the door, and refresh intents released only after an
-accepted mutation commit. Request ordering, durability and retained source
-answers belong to the shared definition and loader policy. They are outside
-this fixture. Complete node/binding compiler ranges and per-instance state in
+so Back cancels work before its visit can commit again. Request ordering, durability and retained source answers belong to the shared
+definition and loader policy. The saves slice below covers declared mutation
+sends and refresh intents through the capability door. Complete node/binding compiler ranges and per-instance state in
 repeated active components still need their owning interfaces.
 
 The widened resource product crosses four key patterns (distinct, adjacent
@@ -413,3 +411,65 @@ The live feed document costs 7,695 raw / 2,192 Brotli bytes and its script
 resource's initial enabled flag: the feed saves 6 raw bytes, its document
 gains 4 Brotli bytes and its script saves 3. Hello, counter, products and
 draft retain byte-identical outputs across all fourteen files.
+
+## Mutation comparison
+
+The saves product has 39,250 schedules. It retains the engine's mode, send,
+assignment, reply-order and landing axes and the input, refresh and lifetime
+cross. A continuation-presence axis admits real parallel source with no `then`;
+parallel with `then` is outside the public language. The reverse-order coordinate applies to independent mutations and parallel
+sends; one serialized queue has no second request to reverse. Deferred queue histories
+retain waiting sends instead of forcing a landing. Executed histories witness
+that distinction and automatic scheduling, rather than counting scenario names.
+
+Twenty-three named fixtures, each with manual and automatic scheduling, cover:
+parallel ordering and atomic in-flight overflow; reply-settlement rollback and
+spent authority; a refused assignment preserving a ticket; a stalled queue head
+beside another queue; slot and mutation-status refresh gates; state read by a
+continuation; atomic two-send overflow and readmission; failed refresh recovery;
+per-send URL and JSON arguments; 201, empty 204, shape and JSON failures, timeout
+and refusal; clock-ordered continuations; waiting and armed work at pagehide;
+and repeated list keys. Failure code, message and reason are rendered. The
+carrier hook observes committed mutation state at fetch initiation. Comparisons
+also read request redirect and credentials, retained row identity, and the
+page's own verdict for input, waiting and disposal.
+
+Blocking hostless selection is closed: every manual named fixture, automatic
+state-reading, queue-overflow and refresh-recovery fixtures, plus the default
+history in each legal mode/continuation pair, plus grouped parallel overflow
+followed by disposal through an independent send. It runs the emitted page against
+the runner trace. The complete hostless and browser products are hourly units.
+Reference-only runs are not acceptance. Hourly hostless batches hold at most 64
+emitted pages and aggregate every failure. Five primary artifact seeds change duplicate
+consumption, failed-reply continuation, refresh release order, argument capture
+and queue admission; each comparison requires the original page to pass first.
+
+The runner reconciles after a failed or rolled-back mutation write when no
+other pending write shows in the refreshed resource (`runner/src/runner/writes.rs`
+lines 200–235). That is a forced request even though the answer did not land;
+the comparison follows it. Slot writes are buffered until the action finishes
+(`runner/src/vm.rs` lines 859 and 1190), so both sends in one action capture the
+original input even with a slot assignment between them. Across actions, each
+send captures that action's current values.
+
+The saves release document is 20,669 raw / 5,004 Brotli bytes; its script is
+17,650 / 4,571. Brotli uses quality 11, window 22. A minimal resource page grows
+from 4,750 / 1,668 script bytes to 11,868 / 3,763 when it gains one queue mutation
+and a send handler: +7,118 raw / 2,095 Brotli. Its document grows by 7,118 /
+2,091. The mutation machine itself is 9,383 raw / 2,897 Brotli bytes, replacing
+the resource-only machine on that path. All sixteen files emitted by hello,
+counter, products, draft and feed remain byte-identical. Release mutation pages
+contain no development landing controls or request-log drains. The byte refusal is witnessed by a
+one-byte growth seed through the same ratchet.
+
+Twenty-three more emitted-artifact seeds cover parallel ordering and capacity,
+reply retirement, refused assignment, stalled-head progress, gate cancellation,
+continuation state, queue readmission, refresh failure clearing, reply validation,
+failure fields, request policy, clock order, duplicate keys and automatic progress.
+Each requires the original page to pass and the artifact to change before the
+comparison can count a refusal. The extended Chrome seeds run hourly; all 28
+behavioral seeds run hostlessly in the blocking suite.
+
+An action reads the mutation's failure from its starting snapshot even after a
+send statement (`runner/src/vm.rs` lines 1041–1070). Failure clears when the
+send's turn commits. The action-status fixture and seed hold that boundary.

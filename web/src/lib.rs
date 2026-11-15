@@ -6,6 +6,7 @@ mod admission;
 mod census;
 mod diagnostic;
 mod lowering;
+mod mutation;
 mod output;
 mod projection;
 mod provenance;
@@ -89,6 +90,7 @@ fn prepare_recorded(
     options: &Build,
     census: &mut census::Census,
 ) -> Result<Prepared, Box<Diagnostic>> {
+    census.development = options.development;
     use diagnostic::{refusal, INPUT, IO};
     let app = options.app.canonicalize().map_err(|e| {
         refusal(
