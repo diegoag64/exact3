@@ -1,0 +1,6 @@
+{
+  "name": "single-source-trial",
+  "private": true,
+  "packageManager": "bun@1.4.2",
+  "devDependencies": { "rolldown": "1.2.9" }
+}
