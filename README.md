@@ -41,9 +41,11 @@ M0 is under way. On `main`:
 - the operation table and the diagnostic record (`cli/`, `diag/`), with `exact fix`;
 - the engine's contracts as an executable model, and the explorer that holds it to its laws (`model/`, `explore/`);
 - the location value (`location/`);
+- `exact governs <path>`: the documents, properties and checks that govern a path;
+- the web fixture's bar and the Forma workload, as definitions (`apps/web-fixture`, `apps/forma-workload`);
 - the web side of the walking skeleton (`web/`).
 
-Still to land in M0: the gate and the merge queue, `exact governs`, the iOS side of the skeleton, and the explorer over the copied runner.
+Still to land in M0: the gate and the merge queue, the iOS side of the skeleton, and the explorer over the copied runner.
 
 | Milestone | What it holds | State |
 |---|---|---|
