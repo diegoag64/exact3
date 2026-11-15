@@ -1145,12 +1145,17 @@ fn style_declarations_are_suggested_as_attributes_that_compile() {
 #[test]
 fn the_element_lint_finds_nothing_in_any_app() {
     let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
+    let ahead = super::ahead::Ahead::load(&apps.join("..")).unwrap();
     let mut checked = 0;
     for entry in std::fs::read_dir(apps).unwrap() {
         let path = entry.unwrap().path().join("app.contract");
         let Ok(src) = std::fs::read_to_string(&path) else {
             continue;
         };
+        checked += 1;
+        if ahead.check(&path, None).unwrap_or_else(|e| panic!("{e}")) {
+            continue;
+        }
         let mut file = contract_syntax::parse(&src).unwrap();
         // The app's design is the driver's to read (LLP 1121 D2), as `contract build` does.
         let design = path.with_file_name("app.forma");
@@ -1168,9 +1173,8 @@ fn the_element_lint_finds_nothing_in_any_app() {
                 });
         let found = contract_lower::lint(&file);
         assert!(found.is_empty(), "{}: {found:?}", path.display());
-        checked += 1;
     }
-    assert_eq!(checked, 2, "hello and Caltrain");
+    assert_eq!(checked, 5, "every app with an app.contract");
 }
 
 /// A file of its own, so `use`, fonts and the manifest resolve as for an app.

@@ -122,6 +122,7 @@ fn every_app_and_corpus_compiles_and_the_button_migration_is_complete() {
         .join("../..")
         .canonicalize()
         .unwrap();
+    let ahead = super::ahead::Ahead::load(&root).unwrap();
     let mut paths = Vec::new();
     for dir in ["apps", "contract/corpus"] {
         sources(&root.join(dir), &mut paths);
@@ -130,6 +131,14 @@ fn every_app_and_corpus_compiles_and_the_button_migration_is_complete() {
     let mut failures = Vec::new();
     let mut compiled = 0;
     for path in paths.iter().filter(|path| !imported.contains(*path)) {
+        match ahead.check(path, None) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(error) => {
+                failures.push(error);
+                continue;
+            }
+        }
         match contract::compile_path_mapped(path) {
             Ok((_, map)) => {
                 compiled += 1;

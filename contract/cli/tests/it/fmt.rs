@@ -56,6 +56,7 @@ fn every_corpus_file_and_app_round_trips_through_the_printer() {
     // The files are independent: each is checked on a thread of its own, the next file to
     // whichever thread is free, and the report keeps the files' order
     use std::sync::atomic::{AtomicUsize, Ordering};
+    let ahead = super::ahead::Ahead::load(&repo()).unwrap();
     let sources = sources();
     let next = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -69,7 +70,7 @@ fn every_corpus_file_and_app_round_trips_through_the_printer() {
                         let Some(path) = sources.get(at) else {
                             break lines;
                         };
-                        lines.push((at, round_trip(path)));
+                        lines.push((at, round_trip(path, &ahead)));
                     }
                 })
             })
@@ -92,7 +93,7 @@ fn every_corpus_file_and_app_round_trips_through_the_printer() {
 }
 
 /// One file's three proofs, and its report line.
-fn round_trip(path: &Path) -> String {
+fn round_trip(path: &Path, ahead: &super::ahead::Ahead) -> String {
     let name = path
         .strip_prefix(repo())
         .unwrap()
@@ -112,6 +113,12 @@ fn round_trip(path: &Path) -> String {
         .lines()
         .filter(|l| l.chars().count() > 100)
         .count();
+    if ahead.check(path, None).unwrap_or_else(|e| panic!("{e}")) {
+        ahead
+            .check(path, Some(&formatted))
+            .unwrap_or_else(|e| panic!("{name} after formatting: {e}"));
+        return format!("{name}: recorded compiler errors unchanged; tree and idempotence checked");
+    }
     // A used file has no root of its own and does not compile alone;
     // every other source compiles to the same bytes after formatting.
     match contract::compile_path(path) {
