@@ -39,13 +39,14 @@ M0 is under way. On `main`:
 - the design record (`llp/`) and the rules (`rules/RULES.md`);
 - exact2's kernel, runner, compiler, semantics and web target, copied as the reference, each naming its oracle in `copied/`;
 - the operation table and the diagnostic record (`cli/`, `diag/`), with `exact fix`;
-- the engine's contracts as an executable model, and the explorer that holds it to its laws (`model/`, `explore/`);
+- the engine's contracts as an executable model, and the explorer that holds it to its laws (`model/`, `explore/`), with the copied runner behind the same door (`explore-runner/`);
 - the location value (`location/`);
 - `exact governs <path>`: the documents, properties and checks that govern a path;
 - the web fixture's bar and the Forma workload, as definitions (`apps/web-fixture`, `apps/forma-workload`);
-- the web side of the walking skeleton (`web/`).
+- the web side of the walking skeleton (`web/`);
+- the single-source trial: rules written once and printed to Rust, JavaScript and Lean (`trials/single-source/`).
 
-Still to land in M0: the gate and the merge queue, the iOS side of the skeleton, and the explorer over the copied runner.
+Still to land in M0: the gate and the merge queue, and the iOS side of the skeleton.
 
 | Milestone | What it holds | State |
 |---|---|---|
