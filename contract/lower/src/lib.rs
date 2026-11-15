@@ -440,7 +440,7 @@ fn lower_with_sites(
     let mut l = Lowerer {
         b: PlanBuilder::new(exact_kernel::SCHEMA_DIGEST, compiler_identity()),
         theme: Vec::new(),
-        sites: capture_sites.then(|| Sites::declared(ex)),
+        sites: capture_sites.then(|| Sites::declared(file, ex)),
         text_styles,
         types,
         sharing: sharing::Sharing::new(ex),
@@ -751,8 +751,14 @@ fn lower_body(
         );
         let mut asm = Asm::new();
         let mut locals = 0u16;
+        let first = l.sites.as_ref().map_or(0, |s| s.writes.len());
         l.block(&mut asm, &a.body, &inner, &mut locals)?;
         let code = l.b.code(asm);
+        if let Some(sites) = &mut l.sites {
+            for (pc, _) in &mut sites.writes[first..] {
+                *pc |= u64::from(l.actions[i].0) << 32;
+            }
+        }
         l.b.set_action_body(l.actions[i], code);
     }
     for (i, m) in root.mutations.iter().enumerate() {

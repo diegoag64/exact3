@@ -11,6 +11,43 @@ use contract_syntax::params::ParamValue;
 use serde_json::{json, Value};
 use std::path::Path;
 
+/// Check and publish a host's token edit with the same fold inputs as the CLI.
+/// A refused running plan restores the design file before returning the refusal.
+pub fn edit_design_token(
+    app: &Path,
+    name: &str,
+    value: &str,
+    publish: impl FnOnce(crate::Plan, crate::SourceMap) -> Result<(), String>,
+) -> Result<exact_forma::FileEdit, String> {
+    let path = app.with_extension("forma");
+    let params = params_of(app);
+    if params.failed {
+        return Err("the app did not load; repair it before editing its design".into());
+    }
+    exact_forma::set_token_file_with(
+        &path,
+        name,
+        value,
+        &contract_lower::forma_vocab(),
+        &params.folds(&path.to_string_lossy()),
+        |before, edit| {
+            let (plan, map) = crate::with_design_text(&path, edit.edited.text.clone(), || {
+                crate::compile_path_mapped(app)
+            })
+            .map_err(|e| e.to_string())?;
+            exact_forma::write_file(&path, before, &edit.edited.text)?;
+            if let Err(error) = publish(plan, map) {
+                exact_forma::write_file(&path, &edit.edited.text, before).map_err(|restore| {
+                    format!("{error}; restoring the design failed: {restore}")
+                })?;
+                return Err(error);
+            }
+            Ok(())
+        },
+    )
+    .map_err(|e: exact_forma::FileError<String>| format!("{e:?}"))
+}
+
 /// The app's params, and the identity of every component it has, with
 /// params or none (a short name is ambiguous when two share a name).
 #[derive(Debug, Clone, Default)]
@@ -56,6 +93,16 @@ impl std::fmt::Debug for ShownIndex {
 }
 
 impl AppParams {
+    /// The design's fold inputs, including imported package tokens.
+    pub fn folds(&self, file: &str) -> exact_forma::params::Params {
+        let (joined, joined_icons) = joined_all(self);
+        exact_forma::params::Params {
+            joined,
+            joined_icons,
+            ..params::folds(&self.tokens, &self.identities, Some(file))
+        }
+    }
+
     /// `message` with each param's token name written as its full name
     /// ([`params::shown`]), the index built once for the app's params.
     pub fn shown(&self, message: &str) -> String {

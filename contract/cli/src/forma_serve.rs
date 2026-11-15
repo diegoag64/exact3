@@ -1206,7 +1206,37 @@ impl Server {
             .filter_map(|(p, _, _)| snap.iter().find(|(f, _, _)| f == p))
             .map(|(f, _, d)| (f.clone(), d.clone()))
             .collect();
-        self.commit(&planned.files, &expected)?;
+        let token = match all_ops {
+            [(
+                file,
+                Op::SetToken {
+                    name,
+                    value,
+                    when,
+                    at: None,
+                    comment: None,
+                },
+            )] if when.is_empty()
+                && contract_ops.is_empty()
+                && !undo
+                && planned.files.len() == 1 =>
+            {
+                Some((file, name, value))
+            }
+            _ => None,
+        };
+        if let Some((file, name, value)) = token {
+            let path = self.dir.join(file);
+            let vocab = self.vocab.clone();
+            exact_forma::set_token_file_with(&path, name, value, &vocab, &params, |_, edit| {
+                if edit.edited.text != planned.files[0].1 {
+                    return Err(json!({"conflict": true, "message": "the design changed while the write was planned; read it and retry", "stale": [file]}));
+                }
+                self.commit(&planned.files, &expected)
+            }).map_err(|e| match e { exact_forma::FileError::Host(e) => e, e => json!({"message": format!("{e:?}")}) })?;
+        } else {
+            self.commit(&planned.files, &expected)?;
+        }
         // The inverse holds while each file it restores has the text written.
         let after: Vec<(String, String)> = planned
             .files

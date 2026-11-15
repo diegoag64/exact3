@@ -11,6 +11,8 @@ use exact_plan::{BindingKind, BindingsRow};
 /// Where every row the map describes came from, in plan order.
 #[derive(Debug, Clone)]
 pub struct Sites {
+    /// Last authored tokens keyed by diagnostic declaration spans.
+    pub extents: std::collections::BTreeMap<Span, Span>,
     /// Every component instantiation, the root first (`Expanded::instances`).
     pub instances: Vec<Instance>,
     /// The declaring instance of each plan region.
@@ -26,6 +28,8 @@ pub struct Sites {
     pub resources: Vec<Declared>,
     /// The plan's actions, a child's lifted `name#N` included.
     pub actions: Vec<Declared>,
+    /// Assignment ranges keyed by action index (high 32 bits) and StoreSlot offset.
+    pub writes: Vec<(u64, Span)>,
 }
 
 /// One plan node's declaration.
@@ -33,6 +37,8 @@ pub struct Sites {
 pub struct NodeSite {
     /// The element in its component's view.
     pub span: Span,
+    /// The last authored token of the whole declaration.
+    pub end: Span,
     /// The instantiation it was expanded in (`Sites::instances`).
     pub instance: u32,
     /// The plan node it is placed under (its parent in the plan's tree), none for a root: the walk a page makes
@@ -156,7 +162,7 @@ impl Sites {
 
     /// The declarations' sites from the expansion; nodes are pushed as the
     /// lowering emits them.
-    pub(crate) fn declared(ex: &Expanded) -> Sites {
+    pub(crate) fn declared(file: &contract_syntax::File, ex: &Expanded) -> Sites {
         let root = &ex.root;
         let declared = |name: &str, span: Span, instance: u32| Declared {
             name: name.to_string(),
@@ -173,10 +179,12 @@ impl Sites {
             site
         };
         Sites {
+            extents: file.names.extents.clone(),
             instances: ex.instances.clone(),
             regions: Vec::new(),
             region_tags: ex.region_instances.clone(),
             nodes: Vec::new(),
+            writes: Vec::new(),
             slots: root
                 .states
                 .iter()
@@ -223,6 +231,7 @@ pub(crate) fn node_site(
 ) -> NodeSite {
     NodeSite {
         span,
+        end: span,
         instance,
         parent,
         rows: style_rows(bindings, origins),

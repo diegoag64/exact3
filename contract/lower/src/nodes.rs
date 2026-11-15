@@ -1049,6 +1049,7 @@ impl Lowerer<'_> {
                 origins.as_deref().expect("site origins"),
                 look_sites,
             );
+            site.end = sites.extents.get(span).copied().unwrap_or(*span);
             site.part = self
                 .part_names
                 .iter()

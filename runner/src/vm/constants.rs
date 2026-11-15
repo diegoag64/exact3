@@ -148,6 +148,8 @@ mod tests {
         let strings = Strings::with_constants(&plan, Arc::clone(&pool));
         let environment = env(&plan, &strings);
         let mut run = vm::Run {
+            #[cfg(debug_assertions)]
+            trace_writes: false,
             env: &environment,
             code: plan.code(code),
             allowed_writes: &[],

@@ -1170,6 +1170,9 @@ impl Loader<'_> {
         let mut files: Vec<File> = self.units.drain(..).map(|unit| unit.file).collect();
         let mut names = NameSpans::default();
         for file in &mut files {
+            names
+                .extents
+                .extend(std::mem::take(&mut file.names.extents));
             names.names.extend(std::mem::take(&mut file.names.names));
             names
                 .sources

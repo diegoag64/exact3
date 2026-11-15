@@ -2,6 +2,10 @@
 //! before the shell exists. The shell retires it (README).
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+mod token_tests;
+
+use contract_syntax::Span;
 use exact_engine_api::*;
 use exact_kernel::Kernel;
 use exact_location::Reason;
@@ -127,12 +131,29 @@ impl Interim {
         }
         at.cancelled.extend(&cancelled);
         let url = at.url.clone();
-        let after = self.slots().into_iter().filter(|w| !before.contains(w));
+        let assignments = self
+            .runner
+            .as_mut()
+            .map(|r| r.take_assignment_writes())
+            .unwrap_or_default();
+        let after: Vec<_> = self
+            .slots()
+            .into_iter()
+            .filter(|w| !before.contains(w))
+            .collect();
         let writes = after
+            .into_iter()
             .map(|(slot, value)| Write {
+                source: assignments
+                    .iter()
+                    .rev()
+                    .find(|(_, s, v)| {
+                        self.plan.str(self.plan.slots[*s as usize].name) == slot && json(v) == value
+                    })
+                    .and_then(|(pc, _, _)| self.map.write(*pc))
+                    .and_then(|(file, span)| source(&mut self.at.files, file, span)),
                 slot,
                 value,
-                source: None,
             })
             .collect();
         let turn = Turn {
@@ -168,31 +189,39 @@ impl Interim {
         Ok(out)
     }
 
-    /// The node's declaration, to the end of its first line, and the tokens its style read.
+    /// The node's whole declaration and the tokens its style read.
     fn site(&mut self, node: Node) -> Option<Site> {
         let runner = self.runner.as_ref()?;
-        let (file, span) = self.map.node(runner.site_of(node)?.0 .0 as usize)?;
-        let text = std::fs::read_to_string(file).ok()?;
-        let lines = text.split_inclusive('\n').take(span.line as usize - 1);
-        let start = lines.map(str::len).sum::<usize>() + span.col as usize - 1;
-        let end = start + text[start..].find('\n').unwrap_or(text.len() - start);
+        let (file, span) = self.map.node_extent(runner.site_of(node)?.0 .0 as usize)?;
         let style: Json = serde_json::from_str(&agent::node(runner, node)).ok()?;
         let style = style["style"].as_object().into_iter().flatten();
         let token =
             |(k, v): (&String, &Json)| Some((k.clone(), v["token"]["text"].as_str()?.into()));
         let tokens = style.filter_map(token).collect();
-        let files = &mut self.at.files;
-        let index = files.iter().position(|f| f == file).unwrap_or(files.len());
-        if index == files.len() {
-            files.push(file.to_path_buf());
-        }
-        let source = Source {
-            file: index as u32,
-            start: start as u32,
-            end: end as u32,
-        };
+        let source = source(&mut self.at.files, file, span)?;
         Some(Site { source, tokens })
     }
+}
+
+fn source(files: &mut Vec<PathBuf>, file: &Path, (span, end): (Span, Span)) -> Option<Source> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let offset = |l, c| {
+        text.split_inclusive('\n')
+            .take(l as usize - 1)
+            .map(str::len)
+            .sum::<usize>() as u32
+            + c
+            - 1
+    };
+    let index = files.iter().position(|f| f == file).unwrap_or(files.len());
+    if index == files.len() {
+        files.push(file.to_path_buf());
+    }
+    Some(Source {
+        file: index as u32,
+        start: offset(span.line, span.col),
+        end: offset(end.line, end.end_col),
+    })
 }
 
 fn json(value: &Value) -> String {
@@ -256,8 +285,24 @@ impl Engine for Interim {
                     |f: &PathBuf| f.strip_prefix(&self.app).unwrap_or(f).display().to_string();
                 Answered::Texts(self.at.files.iter().map(name).collect())
             }
-            // The design's writer is private to the compiler's command (slice.toml).
-            Question::SetToken { .. } => return Err(Verdict::AppRefused),
+            Question::SetToken { name, value } => {
+                let edit = contract::forma_params::edit_design_token(
+                    &self.app.join("app.contract"),
+                    &name,
+                    &value,
+                    |plan, map| {
+                        self.runner
+                            .as_mut()
+                            .ok_or("open the app before editing")?
+                            .replace_design_plan(plan.clone())
+                            .map_err(|e| format!("{e:?}"))?;
+                        (self.plan, self.map) = (plan, map);
+                        Ok(())
+                    },
+                )
+                .map_err(|_| Verdict::AppRefused)?;
+                Answered::Texts(edit.changed_lines())
+            }
         })
     }
 
@@ -335,7 +380,7 @@ impl Engine for Interim {
                 let kernel = Kernel::with_monospace();
                 let booted =
                     Runner::boot(me.plan.clone(), Declared, kernel, Default::default(), url);
-                me.runner = booted.ok();
+                me.runner = booted.map(Runner::observing_assignments).ok();
                 me.runner
                     .as_ref()
                     .map_or(Verdict::CommitRefused, |_| Verdict::Accepted)

@@ -190,10 +190,23 @@ impl SourceMap {
         out.push(b'}');
     }
 
+    /// The assignment identified by action index and relative StoreSlot offset.
+    pub fn write(&self, pc: u64) -> Option<(&std::path::Path, (Span, Span))> {
+        let (_, span) = self.sites.writes.iter().find(|(at, _)| *at == pc)?;
+        let end = self.sites.extents.get(span).copied().unwrap_or(*span);
+        Some((self.sources.path(*span), (*span, end)))
+    }
+
     /// Where plan node `node` was declared: its file and span.
     pub fn node(&self, node: usize) -> Option<(&std::path::Path, Span)> {
         let site = self.sites.nodes.get(node)?;
         Some((self.sources.path(site.span), site.span))
+    }
+
+    /// Both ends of the node's whole declaration, across source lines.
+    pub fn node_extent(&self, node: usize) -> Option<(&std::path::Path, (Span, Span))> {
+        let site = self.sites.nodes.get(node)?;
+        Some((self.sources.path(site.span), (site.span, site.end)))
     }
 
     /// Source buttons D9's migration must make explicitly bare. These facts
@@ -321,6 +334,12 @@ impl SourceMap {
             }
             out.push(b'{');
             self.at(&mut out, node.span);
+            write!(
+                out,
+                ",\"end_line\":{},\"extent_col\":{}",
+                node.end.line, node.end.end_col
+            )
+            .unwrap();
             out.extend_from_slice(b",\"component\":");
             quote(
                 &mut out,

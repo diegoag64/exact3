@@ -12,6 +12,7 @@ mod animation_trigger;
 mod announce;
 mod aria;
 mod asset_paths;
+mod assignment_diagnostics;
 mod at;
 mod auth;
 mod baked_release;

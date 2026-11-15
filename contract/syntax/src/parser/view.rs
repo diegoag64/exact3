@@ -3,6 +3,19 @@
 use super::*;
 
 impl Parser {
+    #[inline(never)]
+    pub(super) fn record_extent(&mut self, span: Span) {
+        let end = self.tokens[..self.pos].iter().rev().find(|t| {
+            !matches!(
+                t.kind,
+                TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof
+            )
+        });
+        self.names
+            .extents
+            .insert(span, end.map_or(span, |t| t.span));
+    }
+
     /// `if cond`, with `else if` and `else` as an action's (@ref LLP 1116.015 D1).
     #[inline(never)]
     pub(super) fn node_if(&mut self, span: Span) -> R<Node> {
@@ -26,6 +39,7 @@ impl Parser {
                 otherwise = self.required_block(span, "else", |p| p.node())?;
             }
         }
+        self.record_extent(span);
         Ok(Node::When {
             tag: 0,
             cond,
@@ -63,6 +77,7 @@ impl Parser {
         let key = self.expr()?;
         self.newline()?;
         let body = self.block(|p| p.node())?;
+        self.record_extent(span);
         Ok(Node::Each {
             tag: 0,
             var,
@@ -119,6 +134,7 @@ impl Parser {
             message: "`match` needs `case none`".into(),
             span,
         })?;
+        self.record_extent(span);
         Ok(Node::Match {
             tag: 0,
             subject,
@@ -173,6 +189,7 @@ impl Parser {
         let args = self.named_args()?;
         self.newline()?;
         let children = self.block(|p| p.node())?;
+        self.record_extent(span);
         Ok(Node::Use {
             name: word,
             args,
@@ -229,6 +246,7 @@ impl Parser {
             );
         }
         let tag = heading(word, span, &mut attrs)?;
+        self.record_extent(span);
         Ok(Node::Element {
             tag,
             positional,

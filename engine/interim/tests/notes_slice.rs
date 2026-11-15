@@ -4,11 +4,16 @@ use exact_engine_interim::{Capability, Interim};
 use std::path::{Path, PathBuf};
 
 fn app() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes")
+    std::env::temp_dir().join(format!(
+        "exact-notes-{}-{}",
+        std::process::id(),
+        std::thread::current().name().unwrap_or("slice")
+    ))
 }
 
 fn report<E: Engine>(engine: &mut E) -> exact_engine_slice::Report {
     let report = exact_engine_slice::run(engine, &app()).expect("slice.toml reads");
+    std::fs::remove_dir_all(app()).unwrap();
     for (i, o) in report.0.iter().enumerate() {
         println!("{:>2} {:<5} {} {:?}", i + 1, o.holds, o.name, o.failed);
     }
@@ -16,6 +21,15 @@ fn report<E: Engine>(engine: &mut E) -> exact_engine_slice::Report {
 }
 
 fn interim() -> Interim {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes");
+    std::fs::create_dir_all(app().join("data")).unwrap();
+    for name in ["app.contract", "app.forma", "slice.toml"] {
+        std::fs::copy(source.join(name), app().join(name)).unwrap();
+    }
+    for file in std::fs::read_dir(source.join("data")).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), app().join("data").join(file.file_name())).unwrap();
+    }
     Interim::new(&app().join("app.contract"), 1).expect("the notes app compiles")
 }
 
@@ -34,6 +48,10 @@ enum Seed {
     OpensAnyUrl,
     ForgetsCancellations,
     LosesWrites,
+    WrongAssignment,
+    FirstLineOnly,
+    NoDiff,
+    InverseByte,
 }
 
 impl Engine for Seeded {
@@ -52,7 +70,35 @@ impl Engine for Seeded {
         self.0.run()
     }
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
-        self.0.sync(question)
+        let first = matches!(&question, Question::SetToken { value, .. } if value == "#b91c1c");
+        let back = matches!(&question, Question::SetToken { value, .. } if value == "#1d4ed8");
+        let answer = self.0.sync(question)?;
+        if self.1 == Seed::NoDiff && first {
+            return Ok(Answered::Texts(vec![]));
+        }
+        if self.1 == Seed::InverseByte && back {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(app().join("app.forma"))
+                .unwrap()
+                .write_all(b"\n")
+                .unwrap();
+        }
+        Ok(match answer {
+            Answered::Site(mut site) if self.1 == Seed::FirstLineOnly => {
+                let Answered::Texts(files) = self.0.sync(Question::Sources)? else {
+                    unreachable!()
+                };
+                let text =
+                    std::fs::read_to_string(app().join(&files[site.source.file as usize])).unwrap();
+                let start = site.source.start as usize;
+                site.source.end =
+                    (start + text[start..].find('\n').unwrap_or(text.len() - start)) as u32;
+                Answered::Site(site)
+            }
+            answer => answer,
+        })
     }
     fn deliver(&mut self, c: &Capability, reply: Reply) -> Verdict {
         match self.0.deliver(c, reply) {
@@ -85,6 +131,22 @@ impl Engine for Seeded {
         let mut turns = self.0.turns(from);
         if self.1 == Seed::LosesWrites {
             turns.iter_mut().for_each(|t| t.writes.clear());
+        }
+        if self.1 == Seed::WrongAssignment {
+            let other = self
+                .0
+                .turns(0)
+                .iter()
+                .flat_map(|t| &t.writes)
+                .find(|w| w.slot == "draftOf")
+                .and_then(|w| w.source);
+            for w in turns
+                .iter_mut()
+                .flat_map(|t| &mut t.writes)
+                .filter(|w| w.value == "\"Ideas, sort\"")
+            {
+                w.source = other;
+            }
         }
         turns
     }
@@ -172,5 +234,42 @@ fn seeded_an_accepted_input_that_writes_nothing() {
                 &["writes", "source"]
             ),
         ]
+    );
+}
+
+#[test]
+fn seeded_a_write_with_another_assignments_range() {
+    assert_eq!(
+        refused(Seed::WrongAssignment),
+        [at("a write carries its assignment's range", &["source"])]
+    );
+}
+
+#[test]
+fn seeded_a_declaration_ending_on_its_first_line() {
+    assert_eq!(
+        refused(Seed::FirstLineOnly),
+        [at(
+            "inspect a row: a declaration over two lines",
+            &["extent"]
+        )]
+    );
+}
+
+#[test]
+fn seeded_a_token_edit_that_writes_without_a_diff() {
+    assert_eq!(
+        refused(Seed::NoDiff),
+        [at("set the list's token", &["diff"])]
+    );
+}
+#[test]
+fn seeded_an_inverse_leaving_one_byte_different() {
+    assert_eq!(
+        refused(Seed::InverseByte),
+        [at(
+            "set it back: the file restored byte for byte",
+            &["restored"]
+        )]
     );
 }

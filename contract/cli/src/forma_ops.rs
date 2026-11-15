@@ -132,13 +132,7 @@ pub(crate) fn params(
     app: &contract::forma_params::AppParams,
     file: &str,
 ) -> exact_forma::params::Params {
-    // And its packages' tokens (LLP 1121 D11), which every plan folds beside the design.
-    let (joined, joined_icons) = contract::forma_params::joined_all(app);
-    exact_forma::params::Params {
-        joined,
-        joined_icons,
-        ..contract_lower::params::folds(&app.tokens, &app.identities, Some(file))
-    }
+    app.folds(file)
 }
 
 /// Each `set-param` and `unset-param` by a name the app has: refused for a

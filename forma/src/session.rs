@@ -558,7 +558,7 @@ fn shape(f: &Folding, retention: Option<&Retention>, vocab: &Vocab) -> String {
 /// One unified hunk: the lines `a` and `b` differ in, `-` and `+`, under
 /// the path, with each side's start and count; a last line with no newline
 /// is marked so.
-fn file_diff(path: &str, a: &str, b: &str) -> String {
+pub(crate) fn file_diff(path: &str, a: &str, b: &str) -> String {
     let (x, y): (Vec<&str>, Vec<&str>) = (
         a.split_inclusive('\n').collect(),
         b.split_inclusive('\n').collect(),

@@ -600,6 +600,7 @@ name = "exact-engine-interim"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "contract-syntax",
  "exact-engine-api",
  "exact-engine-slice",
  "exact-kernel",

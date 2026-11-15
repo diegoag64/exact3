@@ -1078,6 +1078,7 @@ impl Parser {
         let (name, span) = self.ident()?;
         if self.eat_punct("=") {
             let expr = self.expr()?;
+            self.record_extent(span);
             self.newline()?;
             return Ok(Stmt::Assign {
                 target: name,
@@ -1169,6 +1170,7 @@ impl Parser {
             "children" => {
                 self.next();
                 self.newline()?;
+                self.record_extent(span);
                 Ok(Node::Children { span })
             }
             "if" => self.node_if(span),

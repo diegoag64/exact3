@@ -56,6 +56,55 @@ pub(super) struct Published {
 }
 
 impl<D: DataSource> Runner<D> {
+    pub(super) fn env<'a>(&'a self, params: &'a [Value], frames: &'a [Frame]) -> Env<'a> {
+        Env {
+            plan: &self.plan,
+            strings: &self.strings,
+            router: self.router.as_deref(),
+            lists: self.links.lists,
+            format: self.links.format,
+            geometry: None,
+            slots: &self.slots,
+            derives: &self.derives,
+            resources: crate::vm::Column::rows(
+                &self.resources[..self.plan.resources.len()],
+                |row| &row.value,
+            ),
+            params,
+            frames,
+            now_ms: self.now_ms,
+            pending_resources: crate::vm::Column::rows(
+                &self.resources[..self.plan.resources.len()],
+                |row| &row.pending,
+            ),
+            current_resources: crate::vm::Column::rows(
+                &self.resources[..self.plan.resources.len()],
+                |row| &row.current,
+            ),
+            failed_resources: crate::vm::Column::rows(
+                &self.resources[..self.plan.resources.len()],
+                |row| &row.failed_args,
+            ),
+            failed_why: crate::vm::Column::rows(
+                &self.resources[..self.plan.resources.len()],
+                |row| &row.failed_why,
+            ),
+            pending_mutations: &self.pending_mut,
+            failed_mutations: &self.failed_mut,
+            store_dependent_derives: &[],
+            store_dependent_resources: (&[]).into(),
+        }
+    }
+    pub(super) fn eval(
+        &self,
+        code: Code,
+        params: &[Value],
+        frames: &[Frame],
+    ) -> Result<Value, RunnerError> {
+        let env = self.env(params, frames);
+        Ok(vm::eval(self.plan.code(code), &env, &[])?.value)
+    }
+
     /// The presenter's on-demand geometry for shaped inline runs.
     pub fn set_inline_geometry(
         &mut self,
@@ -389,7 +438,14 @@ impl<D: DataSource> Runner<D> {
             // a row action reads and writes its row through them.
             let mut env = self.env(&args, frames);
             env.geometry = geometry.as_ref();
-            vm::eval(self.plan.code(row.body), &env, &allowed).map_err(|t| {
+            let eval = vm::eval;
+            #[cfg(debug_assertions)]
+            let eval = if self.assignment_writes.is_some() {
+                vm::eval_observed
+            } else {
+                eval
+            };
+            eval(self.plan.code(row.body), &env, &allowed).map_err(|t| {
                 RunnerError::from(t).evaluated(|| format!("action {:?}", self.plan.str(row.name)))
             })?
         };
@@ -752,6 +808,12 @@ impl<D: DataSource> Runner<D> {
         // Commands are journaled only once the update committed: a failure
         // there poisons the runner and clears them.
         if result.is_ok() {
+            #[cfg(debug_assertions)]
+            if let Some(writes) = &mut self.assignment_writes {
+                writes.extend(outcome.write_sites.into_iter().map(|(pc, slot, value)| {
+                    ((u64::from(action.0) << 32) | u64::from(pc), slot, value)
+                }));
+            }
             for line in commands {
                 self.log(line);
             }
@@ -759,6 +821,36 @@ impl<D: DataSource> Runner<D> {
             self.run_module_effects(effects);
         }
         result
+    }
+
+    /// Enable assignment observation for this development runner. Ordinary
+    /// runners retain no assignment history; release runners carry none.
+    pub fn observing_assignments(self) -> Self {
+        #[cfg(debug_assertions)]
+        {
+            let mut observed = self;
+            observed.assignment_writes = Some(Vec::new());
+            observed
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            self
+        }
+    }
+
+    /// Committed writes keyed by action index and relative byte offset, only in development.
+    pub fn take_assignment_writes(&mut self) -> Vec<(u64, u32, Value)> {
+        #[cfg(debug_assertions)]
+        {
+            self.assignment_writes
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default()
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            Vec::new()
+        }
     }
 
     /// Whether `value` conforms to `ty`, checking only the list items not

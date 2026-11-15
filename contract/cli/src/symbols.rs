@@ -829,7 +829,11 @@ impl<'a> Resolver<'a> {
                     lets += 1;
                 }
                 Stmt::Assign { target, expr, span } => {
-                    self.target(&["state", "mutation"], target, *span);
+                    let span = Span {
+                        end_col: span.col + target.len() as u32,
+                        ..*span
+                    };
+                    self.target(&["state", "mutation"], target, span);
                     self.expr(expr);
                 }
                 Stmt::Command { name, args, span } => {

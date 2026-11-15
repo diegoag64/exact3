@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 /// Compiler tooling consumes these; they never enter an executable plan.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NameSpans {
+    /// Whole declarations beside their diagnostic token positions.
+    pub extents: BTreeMap<Span, Span>,
     /// Declaration, local binding, or target name, keyed by its construct.
     pub names: BTreeMap<Span, Span>,
     /// Data source name in a resource or send, keyed by its construct.

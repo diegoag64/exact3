@@ -587,6 +587,8 @@ pub struct Runner<D: DataSource> {
     /// The view whose event is being dispatched, stamped on the commands
     /// its action issues (LLP 1069.003 D3).
     input_source: Option<ViewId>,
+    #[cfg(debug_assertions)]
+    assignment_writes: Option<Vec<(u64, u32, Value)>>,
     journal_start: usize,
     flow_warned: exact_kernel::SortedSet<exact_kernel::NodeKey>,
     fragment_warned: exact_kernel::SortedSet<exact_kernel::NodeKey>,
@@ -963,6 +965,8 @@ impl<D: DataSource> Runner<D> {
             auth: Default::default(),
             device_links: DeviceLinks::CORE,
             input_source: None,
+            #[cfg(debug_assertions)]
+            assignment_writes: None,
             journal_start: 0,
             flow_warned: Default::default(),
             fragment_warned: Default::default(),
@@ -1448,49 +1452,6 @@ impl<D: DataSource> Runner<D> {
     /// [`RunnerError::Poisoned`]).
     pub fn is_poisoned(&self) -> bool {
         self.poisoned
-    }
-    fn env<'a>(&'a self, params: &'a [Value], frames: &'a [Frame]) -> Env<'a> {
-        Env {
-            plan: &self.plan,
-            strings: &self.strings,
-            router: self.router.as_deref(),
-            lists: self.links.lists,
-            format: self.links.format,
-            geometry: None,
-            slots: &self.slots,
-            derives: &self.derives,
-            resources: crate::vm::Column::rows(
-                &self.resources[..self.plan.resources.len()],
-                |row| &row.value,
-            ),
-            params,
-            frames,
-            now_ms: self.now_ms,
-            pending_resources: crate::vm::Column::rows(
-                &self.resources[..self.plan.resources.len()],
-                |row| &row.pending,
-            ),
-            current_resources: crate::vm::Column::rows(
-                &self.resources[..self.plan.resources.len()],
-                |row| &row.current,
-            ),
-            failed_resources: crate::vm::Column::rows(
-                &self.resources[..self.plan.resources.len()],
-                |row| &row.failed_args,
-            ),
-            failed_why: crate::vm::Column::rows(
-                &self.resources[..self.plan.resources.len()],
-                |row| &row.failed_why,
-            ),
-            pending_mutations: &self.pending_mut,
-            failed_mutations: &self.failed_mut,
-            store_dependent_derives: &[],
-            store_dependent_resources: (&[]).into(),
-        }
-    }
-    fn eval(&self, code: Code, params: &[Value], frames: &[Frame]) -> Result<Value, RunnerError> {
-        let env = self.env(params, frames);
-        Ok(vm::eval(self.plan.code(code), &env, &[])?.value)
     }
 }
 #[cfg(test)]

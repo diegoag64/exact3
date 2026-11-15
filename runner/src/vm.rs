@@ -279,6 +279,9 @@ pub struct Outcome {
     pub value: Value,
     /// `(slot, value)` writes in execution order.
     pub writes: Vec<(u32, Value)>,
+    /// Development-only assignment offsets beside the ordinary writes.
+    #[cfg(debug_assertions)]
+    pub write_sites: Vec<(u32, u32, Value)>,
     /// `(slot, value, row)` writes to row slots, with the row they belong to
     /// (LLP 1017 P4c).
     pub row_writes: Vec<(u32, Value, RowSlots)>,
@@ -447,9 +450,20 @@ pub fn eval(code: &[u8], env: &Env<'_>, allowed_writes: &[u32]) -> Result<Outcom
     eval_reusing(code, env, allowed_writes, &mut Scratch::default())
 }
 
+#[cfg(debug_assertions)]
+pub(crate) fn eval_observed(code: &[u8], env: &Env<'_>, allowed: &[u32]) -> Result<Outcome, Trap> {
+    let mut scratch = Scratch {
+        trace_writes: true,
+        ..Scratch::default()
+    };
+    eval_reusing(code, env, allowed, &mut scratch)
+}
+
 /// Allocation storage shared by evaluations in one tree update. Values
 /// never survive an evaluation, including one that traps inside a callback.
 pub(crate) struct Scratch {
+    #[cfg(debug_assertions)]
+    trace_writes: bool,
     machine: Machine<Value, Extent>,
     extents: Extents,
     decoded: Decoded,
@@ -460,6 +474,8 @@ impl Default for Scratch {
         let mut machine = Machine::new();
         machine.stack = Vec::with_capacity(16);
         Self {
+            #[cfg(debug_assertions)]
+            trace_writes: false,
             machine,
             extents: Extents::default(),
             decoded: Decoded::default(),
@@ -545,6 +561,8 @@ fn eval_machine(
     scratch: &mut Scratch,
 ) -> Result<Outcome, Trap> {
     let mut run = Run {
+        #[cfg(debug_assertions)]
+        trace_writes: scratch.trace_writes,
         env,
         code,
         allowed_writes,
@@ -730,6 +748,8 @@ struct Run<'e, 'a> {
     cursor: Reader<'e>,
     constants: Option<(&'e Constants, usize)>,
     out: Outcome,
+    #[cfg(debug_assertions)]
+    trace_writes: bool,
     extents: Extents,
     decoded: Decoded,
     steps: u32,
@@ -816,6 +836,8 @@ impl Host<Value> for Run<'_, '_> {
             };
             let code = env.plan.code(row.body);
             let mut nested = Run {
+                #[cfg(debug_assertions)]
+                trace_writes: false,
                 env: &nested_env,
                 code,
                 allowed_writes: &[],
@@ -1070,6 +1092,10 @@ impl Host<Value> for Run<'_, '_> {
             .slots
             .get(slot as usize)
             .ok_or(Trap::Malformed { pc })?;
+        #[cfg(debug_assertions)]
+        if self.trace_writes {
+            self.out.write_sites.push((pc as u32, slot, v.clone()));
+        }
         match plan.owner_region(row) {
             Some(region) => {
                 // An owned slot: written to the instance in force — an action

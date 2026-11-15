@@ -67,8 +67,11 @@ impl Lowerer<'_> {
         let root = self.root;
         match stmt {
             Stmt::Let { .. } => unreachable!("bound by the block"),
-            Stmt::Assign { target, expr, .. } => {
+            Stmt::Assign { target, expr, span } => {
                 expr::compile(self, asm, expr, scope, locals)?;
+                if let Some(sites) = &mut self.sites {
+                    sites.writes.push((u64::from(asm.position()), *span));
+                }
                 asm.store_slot(self.slot_named(target));
             }
             Stmt::Send {

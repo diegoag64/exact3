@@ -8,6 +8,36 @@ use super::{DataSource, Runner, RunnerError};
 use exact_kernel::{CommitReceipt, Op, StyleProps};
 
 impl<D: DataSource> Runner<D> {
+    /// Replace a checked design-only plan without rebooting state or pending work.
+    /// Structure changes require a reload; the live rows take the checked values.
+    pub fn replace_design_plan(&mut self, plan: exact_plan::Plan) -> Result<(), RunnerError> {
+        if self.plan.structure() != plan.structure() {
+            return Err(RunnerError::InvalidValue {
+                event: "setToken",
+                reason: "the app structure changed; reload before editing a token".into(),
+            });
+        }
+        let tokens = crate::design::tokens(&plan);
+        let slices: Vec<Vec<&str>> = tokens
+            .iter()
+            .map(|t| t.slices.iter().map(String::as_str).collect())
+            .collect();
+        let edits: Vec<_> = tokens
+            .iter()
+            .zip(&slices)
+            .map(|(t, s)| (t.name.as_str(), t.value.as_str(), s.as_slice()))
+            .collect();
+        self.set_tokens(&edits)?;
+        // Retire outgoing live edits and clear any cache keyed by reused buffers.
+        let _ = crate::bridge::role_overrides(&self.plan);
+        let _ = crate::bridge::role_overrides(&plan);
+        self.strings = crate::vm::Strings::new(&plan);
+        self.sites = crate::instance::SiteIndex::linked(&plan, self.links.keyframes);
+        self.plan = plan;
+        self.design = None;
+        Ok(())
+    }
+
     /// Edit token `name`: its default tuple's value and, when it varies,
     /// every tuple's (the editor's edit, D13). Each row the index keeps that
     /// read it is set again in one commit; how many is the second value.
