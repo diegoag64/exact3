@@ -1,10 +1,10 @@
 //! Squashed three-way integration under a single-writer lease (LLP 1172.025 B1, B5).
-use crate::gate::Cost;
+use crate::gate::{BudgetMiss, Cost};
 use crate::lease::Lease;
 use crate::owners::Owners;
 use crate::process::capture;
 use crate::tree::digest;
-use crate::{gate, read_json, write_json, Finding, GateOptions, Verdict};
+use crate::{gate, write_json, Finding, GateOptions, Verdict};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,17 +31,9 @@ pub struct QueueVerdict {
     pub failures: Vec<Finding>,
     pub authorized_rows: Vec<String>,
     pub budget_misses: Vec<BudgetMiss>,
-    pub findings: Vec<Finding>,
     /// The gate on the integrated tree, its revision checks included.
     pub gate: Option<Verdict>,
     pub cost: Cost,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct BudgetMiss {
-    unit: String,
-    identity: String,
-    over_ms: u64,
 }
 
 pub fn submit(options: &SubmitOptions) -> QueueVerdict {
@@ -157,7 +149,7 @@ fn integrate(
     )?;
     git(&view, &["-c", "core.hooksPath=/dev/null", "reset", "--hard", &candidate])?;
     // The revision checks run inside the gate and cover the squash message.
-    let mut gate_options = GateOptions {
+    let gate_options = GateOptions {
         root: view.clone(),
         base: main.clone(),
         cache: options.cache.clone(),
@@ -167,53 +159,8 @@ fn integrate(
         all: false,
         remeasure: None,
     };
-    let mut result = run_gate(&gate_options);
-    if !result.failures.is_empty()
-        && result.failures.iter().all(|f| f.reason.starts_with("budget-exceeded:"))
-    {
-        let first = result;
-        gate_options.budget = Duration::MAX;
-        result = run_gate(&gate_options);
-        if result.tree != first.tree {
-            return Err("check-failed: retry changed the integrated tree; resubmit".into());
-        }
-        if let Some(failure) = first.failures.iter().find(|f| f.unit != "budget-exceeded") {
-            let units = crate::units::Units::load(&view, None)?;
-            let unit = units.units.iter().find(|u| u.id == failure.unit).ok_or_else(|| {
-                format!("budget unit {} no longer resolves; resubmit", failure.unit)
-            })?;
-            let identity = serde_json::to_string(&(&unit.package, &unit.check)).unwrap();
-            let mut prior_misses = 0;
-            for revision in git(&root, &["rev-list", &main])?.lines() {
-                if let Some(record) = read_json::<serde_json::Value>(
-                    &options.cache.join("qualifications").join(format!("{revision}.json")),
-                )? {
-                    prior_misses += usize::from(
-                        record["budget_misses"]
-                            .as_array()
-                            .is_some_and(|rows| rows.iter().any(|m| m["identity"] == identity)),
-                    );
-                }
-            }
-            let interrupted = first.unit_times.last().map_or(0.0, |t| t.test_seconds);
-            let required_ms = ((first.cost.test_seconds - interrupted + result.cost.test_seconds)
-                * 1000.0) as u64;
-            verdict.budget_misses.push(BudgetMiss {
-                unit: failure.unit.clone(),
-                identity,
-                over_ms: required_ms
-                    .max((first.cost.test_seconds * 1000.0) as u64)
-                    .saturating_sub(first.budget_ms),
-            });
-            if prior_misses > 0 {
-                verdict.findings.push(Finding { unit: failure.unit.clone(), command: failure.command.clone(), reason: "repeated-budget-miss: this blocking unit missed its budget before; reduce its blocking subset".into() });
-            }
-        }
-        result.cost.build_seconds += first.cost.build_seconds;
-        result.cost.test_seconds += first.cost.test_seconds;
-        result.cost.units_run += first.cost.units_run;
-        result.cost.units_reused += first.cost.units_reused;
-    }
+    let result = run_gate(&gate_options);
+    verdict.budget_misses = result.budget_misses.clone();
     let unchecked = result.checks.as_ref().map_or(Vec::new(), |c| c.unchecked.clone());
     let passed = result.passed && unchecked.is_empty();
     verdict.cost = result.cost.clone();
@@ -235,7 +182,7 @@ fn integrate(
         "submitted": submitted, "owner": options.owner,
         "owner_override": options.owner_override, "overridden_rows": denied,
         "authorized_rows": verdict.authorized_rows, "budget_misses": verdict.budget_misses,
-        "findings": verdict.findings, "host_os": std::env::consts::OS,
+        "host_os": std::env::consts::OS,
         "host_arch": std::env::consts::ARCH, "scope": "default-features/current-host",
         "gate": verdict.gate, "cost": verdict.cost, "wall_ms": start.elapsed().as_millis() as u64,
     });

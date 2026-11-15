@@ -188,7 +188,7 @@ impl Shared {
         for (i, row) in rows.iter().enumerate() {
             let row = row.as_table()?;
             let known = match self.array.as_str() {
-                "unit" => crate::units::KEYS.join(" "),
+                "unit" => crate::units::KEYS.to_string(),
                 "owner" => "path owner prose".into(),
                 "piece" => "path check seeded interface interim ceiling exception reason".into(),
                 "copy" => row.keys().cloned().collect::<Vec<_>>().join(" "),

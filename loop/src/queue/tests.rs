@@ -158,61 +158,36 @@ fn shared_rows(change: &str) {
 }
 
 #[test]
-fn papercut_retry_slow_pass() {
-    budget_retry(true, true);
-}
-
-#[test]
-fn papercut_retry_slow_fail() {
-    budget_retry(true, false);
-}
-
-#[test]
-fn papercut_retry_fast_fail() {
-    budget_retry(false, false);
-}
-
-fn budget_retry(slow: bool, success: bool) {
-    let (repo, options, before) = setup();
-    let calls = std::cell::Cell::new(0);
-    let trees = std::cell::RefCell::new(Vec::new());
-    let mut run = |o: &GateOptions| {
-        trees.borrow_mut().push(crate::gate::tree_id(&o.root, None).unwrap());
-        let result = crate::gate::gate_with(o, |_, command, _budget| {
-            let testing = !command.ends_with("--no-run");
-            if testing {
-                calls.set(calls.get() + 1);
-            }
-            let timed_out = testing && slow && o.budget < Duration::from_secs(31);
-            Ok(crate::process::Output {
-                success: !testing || (!timed_out && success),
-                timed_out,
-                code: if timed_out { None } else { Some(if !testing || success { 0 } else { 1 }) },
-                log: String::new(),
-                elapsed_ms: if timed_out { 31_000 } else { 1 },
-                cpu_ms: if timed_out { 31_000 } else { 1 },
+fn budget_misses_land_once_with_a_record_and_hard_failures_never_retry() {
+    for (cpu, success, lands) in [(1001, true, true), (10001, true, false), (1001, false, false)] {
+        let (repo, options, before) = setup();
+        let mut calls = 0;
+        let result = submit_with(&options, |o| {
+            calls += 1;
+            crate::gate::gate_with(o, |_, command, _| {
+                let build = command.ends_with("--no-run");
+                Ok(crate::process::Output {
+                    success: build || success,
+                    timed_out: false,
+                    code: Some(if build || success { 0 } else { 7 }),
+                    log: String::new(),
+                    elapsed_ms: if build { 1 } else { cpu },
+                    cpu_ms: if build { 1 } else { cpu },
+                })
             })
         });
-        whole_run_fixture(result, slow)
-    };
-    let result = submit_with(&options, &mut run);
-    assert_eq!(result.passed, success, "{result:?}");
-    assert_eq!(calls.get(), if slow { 2 } else { 1 }, "{result:?}");
-    assert!(trees.borrow().windows(2).all(|t| t[0] == t[1]));
-    if success {
-        let record: serde_json::Value =
-            serde_json::from_slice(&fs::read(result.qualification.unwrap()).unwrap()).unwrap();
-        assert_eq!(record["budget_misses"][0]["unit"], "default:leaf");
-        assert_eq!(record["budget_misses"][0]["over_ms"], 1000);
-        assert!(result.cost.test_seconds >= 62.0);
-        repo.command(&["git", "reset", "--hard", "main"]);
-        repo.write("leaf/src/lib.rs", "pub fn value() -> u8 { 3 }\n");
-        repo.commit();
-        let repeated = submit_with(&options, &mut run);
-        assert!(repeated.passed, "{repeated:?}");
-        assert!(serde_json::to_string(&repeated).unwrap().contains("repeated-budget-miss"));
-    } else {
-        assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), before);
+        assert_eq!(result.passed, lands, "{result:?}");
+        assert_eq!(calls, 1);
+        if lands {
+            let record: serde_json::Value =
+                serde_json::from_slice(&fs::read(result.qualification.unwrap()).unwrap()).unwrap();
+            assert_eq!(record["budget_misses"][0]["unit"], "default:leaf");
+            assert_eq!(record["budget_misses"][0]["observed_ms"], cpu);
+            assert_eq!(record["budget_misses"][0]["measured_ms"], 1000);
+            assert_eq!(record["budget_misses"][0]["budget_ms"], 1000);
+        } else {
+            assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), before);
+        }
     }
 }
 
@@ -413,47 +388,3 @@ fn papercut_row_boundaries_duplicates_and_unknown_keys_fall_back_to_the_file_own
 }
 
 mod regressions;
-
-// The queue's legacy whole-run retry remains independent of per-unit limits.
-fn whole_run_fixture(mut result: crate::Verdict, slow: bool) -> crate::Verdict {
-    if slow {
-        for failure in &mut result.failures {
-            failure.reason = failure.reason.replace("unit-budget-exceeded:", "budget-exceeded:");
-        }
-        result.cost.test_seconds = 31.0;
-        for time in &mut result.unit_times {
-            if time.test_seconds > 0.0 {
-                time.test_seconds = 31.0;
-            }
-        }
-    }
-    result
-}
-
-#[test]
-fn a_unit_budget_refusal_never_uses_the_whole_run_retry() {
-    let (repo, options, before) = setup();
-    let mut calls = 0;
-    let result = submit_with(&options, |o| {
-        calls += 1;
-        crate::gate::gate_with(o, |_, command, _| {
-            Ok(crate::process::Output {
-                success: true,
-                timed_out: false,
-                code: Some(0),
-                log: String::new(),
-                elapsed_ms: if command.ends_with("--no-run") { 1 } else { 1001 },
-                cpu_ms: if command.ends_with("--no-run") { 1 } else { 1001 },
-            })
-        })
-    });
-    assert!(!result.passed && result.budget_misses.is_empty(), "{result:?}");
-    assert_eq!(calls, 1);
-    assert!(result
-        .gate
-        .unwrap()
-        .failures
-        .iter()
-        .any(|f| f.reason.starts_with("unit-budget-exceeded:")));
-    assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), before);
-}

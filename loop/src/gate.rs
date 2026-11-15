@@ -2,7 +2,6 @@
 use crate::checks::{self, CheckReport};
 use crate::owners::Owners;
 use crate::process::{capture, tail, Output};
-use crate::tree::digest;
 use crate::units::{Unit, Units};
 use crate::{read_json, write_json};
 use serde::{Deserialize, Serialize};
@@ -45,6 +44,16 @@ pub struct Verdict {
     pub checks: Option<CheckReport>,
     pub cost: Cost,
     pub unit_times: Vec<UnitTime>,
+    #[serde(default)]
+    pub budget_misses: Vec<BudgetMiss>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BudgetMiss {
+    pub unit: String,
+    pub observed_ms: u64,
+    pub measured_ms: u64,
+    pub budget_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -89,8 +98,8 @@ struct Receipt {
 /// One verdict, whatever fails. Revision checks and units both always run.
 pub fn gate(options: &GateOptions) -> Verdict {
     gate_with(options, |root, command, budget| {
-        let deadline = Instant::now().checked_add(budget);
-        crate::process::shell_until(root, command, || deadline.is_some_and(|d| Instant::now() >= d))
+        let start = Instant::now();
+        crate::process::shell_until(root, command, || start.elapsed() >= budget)
     })
 }
 
@@ -111,17 +120,6 @@ pub(crate) fn gate_with(
         verdict.failures.push(Finding { unit: "discovery".into(), command, reason });
     }
     verdict.wall_ms = start.elapsed().as_millis() as u64;
-    if verdict.cost.test_seconds * 1000.0 >= verdict.budget_ms as f64
-        && !verdict.failures.iter().any(|f| f.unit == "budget-exceeded")
-    {
-        verdict.failures.push(Finding {
-            unit: "budget-exceeded".into(),
-            command: "scripts/gate".into(),
-            reason:
-                "budget-exceeded: the whole run exceeded its budget; make its blocking set faster"
-                    .into(),
-        });
-    }
     for f in &mut verdict.failures {
         let kinds =
             "budget-exceeded: unit-budget-exceeded: unit-failed: check-failed: interrupted:";
@@ -138,6 +136,9 @@ fn run(
     execute: &mut impl FnMut(&Path, &str, Duration) -> Result<Output, String>,
     verdict: &mut Verdict,
 ) -> Result<(), String> {
+    if options.budget.is_zero() {
+        return Err("budget-exceeded: set a positive run allowance".into());
+    }
     let deadline = Instant::now() + Duration::from_secs(30);
     let start = Instant::now();
     let root = options.root.canonicalize().map_err(|e| e.to_string())?;
@@ -176,11 +177,8 @@ fn run(
         return Err("interrupted: completed receipts remain; retry scripts/gate".into());
     }
     let units = units?;
-    let owners = match std::fs::read_to_string(root.join("owners.toml")) {
-        Ok(text) => Some(Owners::parse(&text)?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("owners.toml: {e}")),
-    };
+    let owners =
+        crate::units::read(&root, "owners.toml")?.map(|text| Owners::parse(&text)).transpose()?;
     let prose = |path: &str| {
         let row = owners.as_ref().map(|o| o.row(path));
         path.ends_with(".md") || row.is_some_and(|r| r.is_ok_and(|r| r.prose))
@@ -218,18 +216,8 @@ fn run(
         }
     }
     let mut selected: Vec<&Unit> = selection.gate.iter().map(|&i| &units.units[i]).collect();
-    for directory in ["receipts", "timings"] {
-        std::fs::create_dir_all(options.cache.join(directory)).map_err(|e| e.to_string())?;
-    }
-    let timing = |unit: &Unit| {
-        let name = format!("{}.json", digest([text(unit).as_bytes()]));
-        options.cache.join("timings").join(name)
-    };
-    let mut estimates = BTreeMap::new();
-    for unit in &selected {
-        estimates.insert(&unit.id, read_json::<u64>(&timing(unit))?.unwrap_or(0));
-    }
-    selected.sort_by_key(|u| (estimates[&u.id], u.id.clone()));
+    std::fs::create_dir_all(options.cache.join("receipts")).map_err(|e| e.to_string())?;
+    selected.sort_by_key(|u| (u.measured_ms.or(u.budget_ms).unwrap(), &u.id));
     let start = Instant::now();
     let tools = tools(&root, Some(deadline))?;
     verdict.overhead_seconds.insert("tools".into(), start.elapsed().as_secs_f64());
@@ -272,48 +260,35 @@ fn run(
             continue;
         }
         verdict.cost.units_run += 1;
-        let build = build_command(&unit.check);
         let (build_before, test_before) = (verdict.cost.build_seconds, verdict.cost.test_seconds);
-        let mut result = None;
-        let mut unit_ms = 0;
-        for (step, building) in unit
-            .prepare
-            .as_deref()
-            .map(|s| (s, s.split(" && ").any(|part| build_command(part).is_some())))
-            .into_iter()
-            .chain(build.as_deref().map(|s| (s, true)))
-            .chain((build.as_deref() != Some(&unit.check)).then_some((&*unit.check, false)))
-        {
+        let (mut unit_ms, mut unit_wall_ms) = (0, 0);
+        let mut step = unit.check.clone();
+        let output = crate::measure::reading(unit, |command, building| {
+            step = command.into();
             let (limit, charged) = if building {
                 (options.build_budget, &mut verdict.cost.build_seconds)
             } else {
                 (budget, &mut verdict.cost.test_seconds)
             };
             let remaining = limit.saturating_sub(Duration::from_secs_f64(*charged));
-            let output = if remaining.is_zero() {
-                Err("budget-exceeded: no time to start a command".into())
+            if remaining.is_zero() {
+                return Err("budget-exceeded: no time to start a command".into());
+            }
+            let allowance = if building {
+                remaining
             } else {
-                execute(&root, step, remaining)
+                remaining.min(Duration::from_millis(120000_u64.saturating_sub(unit_wall_ms)))
             };
-            let output = crate::process::command_output(output);
-            if let Ok(output) = &output {
-                *charged += output.elapsed_ms as f64 / 1000.0;
-                // Charge the reaped process tree's user + system time. Sleep and
-                // waits are bounded only by the whole run's wall-time allowance.
-                if !building {
-                    unit_ms += output.cpu_ms;
-                }
+            let mut output = crate::process::command_output(execute(&root, command, allowance))?;
+            *charged += output.elapsed_ms as f64 / 1000.0;
+            if !building {
+                unit_ms += output.cpu_ms;
+                unit_wall_ms += output.elapsed_ms;
             }
-            let success = output.as_ref().is_ok_and(|o| o.success);
-            result = Some((output, step));
-            if !success
-                || unit_ms > unit.budget_ms.unwrap()
-                || verdict.cost.test_seconds >= budget.as_secs_f64()
-            {
-                break;
-            }
-        }
-        let (output, step) = result.unwrap();
+            output.timed_out |= verdict.cost.test_seconds >= budget.as_secs_f64();
+            output.success &= !unit.hard_over(unit_ms, unit_wall_ms) && !output.timed_out;
+            Ok(output)
+        });
         let build_seconds = verdict.cost.build_seconds - build_before;
         let test_seconds = verdict.cost.test_seconds - test_before;
         verdict.unit_times.push(UnitTime {
@@ -328,22 +303,25 @@ fn run(
             Err(reason) => {
                 verdict
                     .failures
-                    .push(Finding { command: step.into(), ..finding(unit, reason.clone()) });
+                    .push(Finding { command: step.clone(), ..finding(unit, reason.clone()) });
                 stopped = Some(reason);
                 continue;
             }
         };
-        let unit_over = unit_ms > unit.budget_ms.unwrap();
-        let failure = if unit_over {
-            Some(format!("unit-budget-exceeded: observed {unit_ms} ms processor time; measured {} ms; budget {} ms; reduce this unit or split its hourly suite; re-measure: scripts/gate --all --remeasure '{}' --budget-ms 3600000\n{}", unit.measured_ms.unwrap_or(unit.budget_ms.unwrap()), unit.budget_ms.unwrap(), unit.id, tail(&output.log, 12000)))
+        if unit_ms > unit.budget_ms.unwrap() {
+            verdict.budget_misses.push(BudgetMiss {
+                unit: unit.id.clone(),
+                observed_ms: unit_ms,
+                measured_ms: unit.measured_ms.unwrap_or(unit.budget_ms.unwrap()),
+                budget_ms: unit.budget_ms.unwrap(),
+            });
+        }
+        let failure = if unit.hard_over(unit_ms, unit_wall_ms) {
+            Some(format!("unit-budget-exceeded: observed {unit_ms} ms processor, {unit_wall_ms} ms wall; hard bound is ten times measured and over 5000 ms processor, or over 120000 ms wall; reduce this unit"))
         } else if output.timed_out {
             Some(format!("budget-exceeded: the command exhausted its budget; reduce this step or declare an hourly suite with a blocking subset\n{}", tail(&output.log, 12000)))
         } else if !output.success {
             Some(format!("unit-failed: command exited nonzero:\n{}", tail(&output.log, 12000)))
-        } else if verdict.cost.test_seconds >= budget.as_secs_f64() {
-            Some(
-                "budget-exceeded: the command exhausted its budget; reduce the blocking set".into(),
-            )
         } else {
             None
         };
@@ -351,9 +329,9 @@ fn run(
             outcomes.insert(command.clone(), (step.to_string(), reason.clone()));
             verdict
                 .failures
-                .push(Finding { command: step.into(), ..finding(unit, reason.clone()) });
+                .push(Finding { command: step.clone(), ..finding(unit, reason.clone()) });
         }
-        if (output.timed_out && !unit_over) || verdict.cost.test_seconds >= budget.as_secs_f64() {
+        if output.timed_out || verdict.cost.test_seconds >= budget.as_secs_f64() {
             stopped = failure.clone();
         }
         // Verification must finish even after a timeout, to retain earlier true passes.
@@ -361,7 +339,6 @@ fn run(
         if changed {
             continue;
         }
-        write_json(&timing(unit), &((test_seconds * 1000.0) as u64))?;
         if failure.is_none() {
             completed.insert(command.clone(), wall_ms);
             write_json(&receipt_path, &Receipt { key, command, wall_ms })?;
@@ -432,7 +409,7 @@ pub(crate) fn build_command(check: &str) -> Option<String> {
     Some(format!("{} --no-run", cargo.trim()))
 }
 
-fn text(unit: &Unit) -> String {
+pub(crate) fn text(unit: &Unit) -> String {
     match &unit.prepare {
         Some(prepare) => format!("prepare: {prepare}\ncheck: {}", unit.check),
         None => unit.check.clone(),
@@ -455,12 +432,8 @@ fn git(root: &Path, args: &[&str], deadline: Option<Instant>) -> Result<String, 
 /// The Git tree of the working tree as it is, untracked unignored files
 /// included, written through an empty temporary index.
 pub(crate) fn tree_id(root: &Path, deadline: Option<Instant>) -> Result<(String, String), String> {
-    if git(
-        root,
-        &["config", "--bool", "--default=false", "--get", "core.sparseCheckout"],
-        deadline,
-    )? == "true"
-    {
+    let sparse = ["config", "--bool", "--default=false", "--get", "core.sparseCheckout"];
+    if git(root, &sparse, deadline)? == "true" {
         return Err("sparse checkout hides inputs; run git sparse-checkout disable".into());
     }
     let flags = git(root, &["ls-files", "-v", "-z"], deadline)?;
@@ -482,33 +455,27 @@ pub(crate) fn tree_id(root: &Path, deadline: Option<Instant>) -> Result<(String,
     let env = [("GIT_INDEX_FILE", index.as_path())];
     capture(root, &["git", "read-tree", "--empty"], &env, deadline)?;
     // Seed only tracked names, never stat data; ignored tracked inputs still belong.
-    capture(root, &["git", "ls-files", "-z", "--cached"], &[], deadline).and_then(|names| {
+    let names = capture(root, &["git", "ls-files", "-z", "--cached"], &[], deadline)?;
+    let names: String = names
+        .split('\0')
+        .filter(|n| !n.is_empty() && root.join(n).symlink_metadata().is_ok())
+        .map(|n| format!("{n}\0"))
+        .collect();
+    if !names.is_empty() {
         let list = temporary.path().join("paths");
-        let names: String = names
-            .split('\0')
-            .filter(|n| !n.is_empty() && root.join(n).symlink_metadata().is_ok())
-            .map(|n| format!("{n}\0"))
-            .collect();
-        if names.is_empty() {
-            return Ok(String::new());
-        }
         std::fs::write(&list, names).map_err(|e| e.to_string())?;
         let list = list.to_str().ok_or("non UTF-8 temporary path")?;
-        capture(
-            root,
-            &[
-                "git",
-                "--literal-pathspecs",
-                "add",
-                "-f",
-                "--pathspec-from-file",
-                list,
-                "--pathspec-file-nul",
-            ],
-            &env,
-            deadline,
-        )
-    })?;
+        let args = [
+            "git",
+            "--literal-pathspecs",
+            "add",
+            "-f",
+            "--pathspec-from-file",
+            list,
+            "--pathspec-file-nul",
+        ];
+        capture(root, &args, &env, deadline)?;
+    }
     capture(root, &["git", "add", "-A", "--", "."], &env, deadline)?;
     Ok((capture(root, &["git", "write-tree"], &env, deadline)?.trim().to_string(), indexed))
 }

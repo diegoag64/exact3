@@ -74,7 +74,7 @@ fn the_queue_cli_reports_landing_cost_and_reuses_the_worktree_pass() {
     assert_eq!(summary.len(), 1, "{stderr}");
     assert_eq!(
         summary[0],
-        format!("landed: {} ms, 0 units run, 1 units reused", landed["wall_ms"])
+        format!("landed: {} ms, 0 units run, 1 units reused, 0 budget misses", landed["wall_ms"])
     );
     assert_eq!(git(root, &["rev-parse", "main"]), landed["landed"].as_str().unwrap());
     let record: serde_json::Value =

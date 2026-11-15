@@ -391,8 +391,8 @@ reason = "Serial correctness partitions retain receipts, selection, queue, lease
 [[unit]]
 check = "cargo test -p exact-loop --lib queue::tests -- --skip regressions::"
 gate = true
-budget_ms = 43200
-measured_ms = 21590
+budget_ms = 40200
+measured_ms = 20076
 # Processor readings_ms = [20654, 20649, 21590, 20739, 21062]
 package = "exact-loop"
 paths = ["loop"]
@@ -421,8 +421,8 @@ reason = "Serial correctness partitions retain receipts, selection, queue, lease
 [[unit]]
 check = "cargo test -p exact-loop --test operation"
 gate = true
-budget_ms = 200
-measured_ms = 93
+budget_ms = 400
+measured_ms = 161
 # Processor readings_ms = [80, 62, 73, 65, 93]
 package = "exact-loop"
 paths = ["loop"]

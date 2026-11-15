@@ -8,6 +8,7 @@ go to stderr; stdout is one JSON verdict. No app links this crate.
 ```sh
 scripts/gate                       # what this change selects, within 30 s
 scripts/gate --all --budget-ms 3600000
+scripts/gate measure 'loop/tables/units.toml#unit[0]' --check
 scripts/gate check --range main..HEAD --summary
 scripts/queue submit lane/loop --message-file target/submission-message.txt
 scripts/hourly
@@ -119,26 +120,40 @@ package without `block_on_dependency_change`, are listed in the verdict's
 
 ## Execution and receipts
 
-Selected units run one at a time, cheapest first by last measured duration.
-A unit passes when `prepare` and `check` each exit 0 within its processor budget.
+Selected units run one at a time, cheapest first by declared `measured_ms`.
+A unit passes when `prepare` and `check` each exit 0 within the hard bounds.
 A landing using the loop exception prints its name in `exceptions` and uses its
 declared run allowance. A larger caller allowance remains in effect.
-An overrun fails by unit name with observed and allowed milliseconds; later units
-still run within the whole-run allowance. The table check applies `Units::select`
+A processor reading over `budget_ms` is a recorded miss, not a failure. The
+verdict's `budget_misses` carries one row per executed overrun: `unit`,
+`observed_ms`, `measured_ms` and `budget_ms`. A passing unit earns its receipt;
+nothing is retried and the run changes no budget. A hard bound still fails:
+processor time greater than ten times `measured_ms` and greater than 5 s, or
+execution wall time over 120 s. These bounds catch runaway work while leaving
+room for low-priority work scheduled on efficiency cores. Separately charged
+Cargo preparation retains its build allowance; prepare/check execution shares
+the unit's 120 s wall limit. Later units still run within the whole-run allowance. The table check applies `Units::select`
 to every package and non-package unit path, without widening, and refuses each
 selection whose unique prepare/check measurements sum above 30000 ms, naming the path,
 sum and units. Its JSON reports the largest five, median, path count and wide cost.
 Control files the lock rule cannot narrow and paths with no declared reader widen
 to every blocking unit; their wide cost is reported but is outside this bound.
 Each copied declaration also bounds its command and whole-table validators.
-Unit charges use `wait4`'s user plus system time for the reaped process tree;
-sleep and waits are bounded only by the whole run's wall time. Each row records five processor readings' maximum and twice that amount of
-headroom. `scripts/gate --all --remeasure all --budget-ms 3600000` runs fresh
-readings while retaining all checks and declared tiers. `--remeasure exact-loop`
-ignores only receipts for commands naming that package; a complete row id also
-selects which receipt to ignore. Other unchanged receipts remain reusable.
-An overrun names observed, recorded and budget milliseconds and its remeasurement
-command. Exactly twice a measurement remains within its declared budget.
+Unit readings use `wait4`'s user plus system time for the reaped process tree.
+Processor time varies with the scheduler's choice of cores; sleep and waits
+also consume the whole-run wall allowance.
+
+`scripts/gate measure <row id>...` runs each requested command five times,
+without receipts, and writes the largest reading to `measured_ms` and twice
+that value, rounded up to 100 ms, to `budget_ms`. The minimum budget is 100 ms.
+A row id is its displayed `file#table[index]` location. Identical declared
+commands share five readings and receive identical values. `--check` prints the
+values it would write without changing a file. Existing whitespace, comments,
+and every other value are preserved. Missing budget fields are inserted, so a
+new row is measured with one command. Any failed check prevents every write.
+`scripts/gate --all --remeasure all --budget-ms 3600000` ignores receipts for a
+qualification run without writing measurements; a package or row id can replace
+`all` to ignore just those receipts.
 Budgets and tiers stay fixed when `--budget-ms` changes the whole-run allowance. The test budget is 30 s
 of prepare and check commands; `--budget-ms` sets it for measurement. Discovery,
 Cargo metadata, revision checks and tree verification are gate overhead, reported
@@ -197,7 +212,7 @@ A receipts directory copied between machines is reused only when the input bytes
 and every listed tool match.
 Hourly always executes commands without receipts, so it can catch undeclared reads.
 Run the gate where you built, then submit: the queue reuses what passed;
-receipts and timings live under `$HOME/.cache/exact3/gate`
+receipts live under `$HOME/.cache/exact3/gate`
 (`EXACT3_GATE_CACHE` or `--cache`).
 
 Revision checks and units are independent: both always run and both are
@@ -280,16 +295,10 @@ to main. It then always runs the gate on the merged tree, whose revision
 checks cover the squash message, and lands by compare-and-swap only when the
 gate passes and no privacy category is unchecked. A refusal leaves branch refs,
 the caller's files and main unchanged. Qualification records live under the
-cache's `qualifications/`, keyed by revision. A gate whose failures are exclusively
-`budget-exceeded` runs its selected set again on that same integrated tree with
-no test budget. Completed receipts are reused. Any other failure refuses without
-a retry. A passing retry can land; `budget_misses` records its running unit and
-the greater of the observed overrun and the completed set's excess milliseconds.
-Each miss retains its display location and a stable identity: its package and
-command text. Row insertion or reordering preserves that identity. Older records
-without an identity cannot establish a repeat. A unit with an earlier matching
-identity in main's qualification history also produces a
-`repeated-budget-miss` finding on stdout and in the record. Refusal reasons start
+cache's `qualifications/`, keyed by revision. The qualification record and queue stdout copy the
+gate's `budget_misses`, and the landing summary counts them. The queue runs the
+gate once; a failed gate refuses the candidate without a retry.
+Refusal reasons start
 with their kind: `budget-exceeded`, `unit-failed`, `check-failed`, `ownership` or
 `merge-conflict`; cancellation retains `interrupted`.
 Their `cost`, also on queue stdout,
@@ -302,8 +311,11 @@ and units run and reused to stderr. Nothing pushes.
 
 `scripts/hourly` runs in place with no budget: `cargo test --workspace
 --no-fail-fast`, `cargo clippy --workspace --all-targets --keep-going -- -D
-warnings`, `cargo fmt --all -- --check`, then every unit of both tiers, each
-command once. It uses the same process-group executor as the gate: `prepare` and
+warnings`, `cargo fmt --all -- --check`, then every unit of both tiers. Each blocking command takes three fresh processor
+readings; a row fails growth when the smallest exceeds `budget_ms`. The smallest
+is least affected by the scheduler placing work on slower cores. All three
+readings appear in `readings_ms`; any failed check fails its row even when a
+later reading passes. Hourly-only commands run once. It uses the same process-group executor as the gate: `prepare` and
 `check` run separately, unchanged, and both must exit 0 to pass. It writes one JSON record to the cache's `hourly/<revision>.json`
 and stdout: per command its units, status (`passed`, `failed` or `skipped`),
 exit code, seconds and a log tail on failure or skip, with the revision and tree id.
@@ -312,7 +324,8 @@ An interruption stops scheduling immediately, marks the active command and recor
 rows also carry status `not_started`. The record is written before returning.
 A normal record has status `complete`.
 `passed_count`, `failed_count` and `skipped_count` count commands, with shared
-commands counted once when their requirements and unavailable exit codes match. An absent requirement is
+command records counted once when their requirements and unavailable exit codes match;
+a record with a blocking row takes three readings. An absent requirement is
 named in the log tail; that command does not run, pass or earn a receipt. Skips
 also appear in `gate --all`, alongside the hourly commands that could run here.
 A record with skips or an interruption is incomplete and has `passed = false`.

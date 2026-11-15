@@ -125,15 +125,13 @@ pub(crate) fn for_gate(
     });
     match report {
         Ok(report) => {
-            let failures = report.findings.iter().map(|f| Finding {
-                unit: format!("revision:{}", f.category),
-                command: f.command.clone(),
-                reason: format!(
-                    "{}:{}{}",
-                    f.file,
-                    f.line,
-                    f.fix.as_ref().map_or(String::new(), |x| format!(": {x}"))
-                ),
+            let failures = report.findings.iter().map(|f| {
+                let fix = f.fix.as_ref().map_or(String::new(), |x| format!(": {x}"));
+                Finding {
+                    unit: format!("revision:{}", f.category),
+                    command: f.command.clone(),
+                    reason: format!("{}:{}{fix}", f.file, f.line),
+                }
             });
             let failures = failures.collect();
             (Some(report), failures)
@@ -266,14 +264,14 @@ pub(crate) fn inspect(
         };
         report.files_checked += file.files_checked;
         report.source_files += file.source_files;
-        for (category, count) in file.by_category {
-            *report.by_category.entry(category).or_default() += count;
-        }
-        for (directory, count) in file.by_directory {
-            *report.by_directory.entry(directory).or_default() += count;
-        }
-        for (directory, count) in file.binary_unchecked {
-            *report.binary_unchecked.entry(directory).or_default() += count;
+        for (totals, counts) in [
+            (&mut report.by_category, file.by_category),
+            (&mut report.by_directory, file.by_directory),
+            (&mut report.binary_unchecked, file.binary_unchecked),
+        ] {
+            for (key, count) in counts {
+                *totals.entry(key).or_default() += count;
+            }
         }
         report.findings.extend(file.findings);
     }
@@ -338,11 +336,9 @@ fn inspect_file(
 fn is_binary(name: &str) -> bool {
     let extension =
         Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-    [
-        "wav", "der", "heic", "heif", "png", "jpg", "jpeg", "gif", "webp", "ico", "avif", "ttf",
-        "otf", "woff", "woff2", "wasm", "pdf", "zip", "gz", "mp3", "mp4",
-    ]
-    .contains(&extension.as_str())
+    "wav der heic heif png jpg jpeg gif webp ico avif ttf otf woff woff2 wasm pdf zip gz mp3 mp4"
+        .split_whitespace()
+        .any(|e| e == extension)
 }
 
 fn is_text(name: &str) -> bool {
@@ -354,13 +350,8 @@ fn is_text(name: &str) -> bool {
 
 fn is_source(name: &str, bytes: &[u8]) -> bool {
     let extension = Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or("");
-    [
-        "rs", "js", "mjs", "cjs", "jsx", "ts", "tsx", "py", "sh", "bash", "zsh", "c", "h", "cc",
-        "cpp", "hpp", "m", "mm", "swift", "kt", "java", "go", "lean", "css", "html", "wgsl",
-        "glsl", "contract", "ex", "sql", "rb",
-    ]
-    .contains(&extension)
-        || bytes.starts_with(b"#!")
+    "rs js mjs cjs jsx ts tsx py sh bash zsh c h cc cpp hpp m mm swift kt java go lean css html wgsl glsl contract ex sql rb"
+        .split_whitespace().any(|e| e == extension) || bytes.starts_with(b"#!")
 }
 
 struct Patterns {
@@ -401,40 +392,34 @@ impl Patterns {
         let mut categories: Vec<String> = builtins.iter().map(|(c, _)| (*c).into()).collect();
         let mut expressions: Vec<String> = builtins.iter().map(|(_, p)| (*p).into()).collect();
         let mut unchecked = Vec::new();
-        let external = deny.map(fs::read_to_string).transpose();
-        match external {
-            Ok(Some(text)) => {
-                for (i, line) in text.lines().enumerate() {
-                    if line.trim().is_empty() || line.trim_start().starts_with('#') {
-                        continue;
-                    }
-                    let (category, pattern) = line.split_once('\t').ok_or_else(|| {
-                        format!("deny-list line {} needs category, tab, regex", i + 1)
-                    })?;
-                    if category.trim().is_empty() || pattern.is_empty() {
-                        return Err(format!("deny-list line {} is empty", i + 1));
-                    }
-                    // Never echo the expression, even in a regex parser error.
-                    RegexBuilder::new(pattern).case_insensitive(true).build().map_err(|_| {
-                        format!("deny-list line {} has invalid Rust regex syntax", i + 1)
-                    })?;
-                    categories.push(category.into());
-                    expressions.push(format!("(?i:{pattern})"));
-                }
-            }
-            Ok(None) => unchecked.extend([
-                "people".into(),
-                "frameworks".into(),
-                "private-references".into(),
-                "private-design".into(),
-            ]),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => unchecked.extend([
-                "people".into(),
-                "frameworks".into(),
-                "private-references".into(),
-                "private-design".into(),
-            ]),
+        let external = match deny.map(fs::read_to_string).transpose() {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => return Err("cannot read privacy deny-list; check its permissions".into()),
+        };
+        if let Some(text) = external {
+            for (i, line) in text.lines().enumerate() {
+                if line.trim().is_empty() || line.trim_start().starts_with('#') {
+                    continue;
+                }
+                let (category, pattern) = line.split_once('\t').ok_or_else(|| {
+                    format!("deny-list line {} needs category, tab, regex", i + 1)
+                })?;
+                if category.trim().is_empty() || pattern.is_empty() {
+                    return Err(format!("deny-list line {} is empty", i + 1));
+                }
+                // Never echo the expression, even in a regex parser error.
+                RegexBuilder::new(pattern).case_insensitive(true).build().map_err(|_| {
+                    format!("deny-list line {} has invalid Rust regex syntax", i + 1)
+                })?;
+                categories.push(category.into());
+                expressions.push(format!("(?i:{pattern})"));
+            }
+        } else {
+            unchecked.extend(
+                ["people", "frameworks", "private-references", "private-design"]
+                    .map(str::to_string),
+            );
         }
         Ok(Self {
             set: RegexSet::new(expressions)

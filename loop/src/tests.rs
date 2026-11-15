@@ -221,8 +221,10 @@ fn an_overrun_stops_the_group_and_writes_no_receipt() {
         output.elapsed_ms = 10;
         Ok(output)
     });
-    let units = failed(&verdict);
-    assert!(units.contains(&"budget-exceeded"), "{verdict:?}");
+    assert!(
+        verdict.failures.iter().any(|f| f.reason.starts_with("budget-exceeded:")),
+        "{verdict:?}"
+    );
     assert!(!verdict.not_started.is_empty(), "{verdict:?}");
     assert_eq!(repo.receipts(), 0);
     let child: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
@@ -352,7 +354,7 @@ fn the_cheapest_measured_unit_runs_first() {
     let repo = Repo::new();
     repo.write(
         "loop/tables/units.toml",
-        "[[unit]]\ncheck = \"true # slower\"\ngate = true\nbudget_ms = 1000\npaths = [\"leaf\"]\n[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npaths = [\"leaf\"]\n",
+        "[[unit]]\ncheck = \"true # slower\"\ngate = true\nbudget_ms = 1000\nmeasured_ms = 1000\npaths = [\"leaf\"]\n[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\nmeasured_ms = 100\npaths = [\"leaf\"]\n",
     );
     repo.write("leaf/src/lib.rs", &format!("{PASSING}// edited\n"));
     let mut options = repo.options();

@@ -17,21 +17,81 @@ fn table(repo: &Repo, rows: &[(&str, u64)]) {
 }
 
 #[test]
-fn a_unit_over_its_budget_names_both_numbers_and_later_failures_run() {
-    let repo = Repo::new();
-    let burn = "sh -c 'i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done'; :";
-    table(&repo, &[(burn, 20), ("exit 7", 1000)]);
-    repo.write("leaf/build.rs", "fn main() {}\n");
-    let verdict = repo.gate();
-    let over = verdict.failures.iter().find(|f| f.command == burn).unwrap();
-    println!("CPU REFUSAL {}", over.reason);
-    assert!(over.reason.starts_with("unit-budget-exceeded: observed "), "{verdict:?}");
-    assert!(over.reason.contains("budget 20 ms"), "{verdict:?}");
-    assert!(over.reason.contains("measured") && over.reason.contains("--remeasure"), "{verdict:?}");
-    assert!(verdict.failures.iter().any(|f| f.unit.starts_with("revision:")), "{verdict:?}");
-    assert!(verdict.failures.iter().any(|f| f.command == "exit 7"), "{verdict:?}");
-    assert!(verdict.not_started.is_empty(), "{verdict:?}");
-    assert_eq!(repo.receipts(), 0);
+fn busy_budget_misses_pass_once_and_hard_bounds_and_test_failures_refuse_receipts() {
+    for (cpu, wall, success, passes) in [
+        (201, 201, true, true),
+        (1000, 5000, true, true),
+        (5001, 5001, true, false),
+        (100, 120001, true, false),
+        (201, 201, false, false),
+    ] {
+        let repo = Repo::new();
+        table(&repo, &[("true # measured", 200)]);
+        let mut options = repo.options();
+        options.budget = Duration::from_secs(300);
+        let mut calls = 0;
+        let verdict = crate::gate::gate_with(&options, |_, _, _| {
+            calls += 1;
+            Ok(process::Output {
+                success,
+                timed_out: false,
+                code: Some(if success { 0 } else { 7 }),
+                log: "seeded failure".into(),
+                elapsed_ms: wall,
+                cpu_ms: cpu,
+            })
+        });
+        assert_eq!(verdict.passed, passes, "{verdict:?}");
+        assert_eq!(calls, 1);
+        assert_eq!(repo.receipts(), usize::from(passes));
+        let json = serde_json::to_value(&verdict).unwrap();
+        let misses = json["budget_misses"].as_array().expect("budget misses are recorded");
+        assert_eq!(misses.len(), usize::from(cpu > 200));
+        if cpu > 200 {
+            assert_eq!(misses[0]["observed_ms"], cpu);
+            assert_eq!(misses[0]["measured_ms"], 200);
+            assert_eq!(misses[0]["budget_ms"], 200);
+        }
+        if passes {
+            assert_eq!(repo.gate().cost.units_reused, 1);
+        }
+    }
+}
+
+#[test]
+fn hourly_smallest_of_three_refuses_only_sustained_growth_and_never_masks_failure() {
+    for (readings, fails) in
+        [([201, 202, 203], true), ([201, 200, 203], false), ([0, 200, 203], true)]
+    {
+        let repo = Repo::new();
+        table(&repo, &[("true # hourly reading", 200)]);
+        let mut samples = Vec::new();
+        let (record, _) = crate::hourly::hourly_with(
+            repo.directory.path(),
+            repo.cache.path(),
+            |_, command, _| {
+                let ms = if command == "true # hourly reading" {
+                    let ms = readings[samples.len()];
+                    samples.push(ms);
+                    ms
+                } else {
+                    1
+                };
+                Ok(process::Output {
+                    success: ms != 0,
+                    timed_out: false,
+                    code: Some(if ms == 0 { 7 } else { 0 }),
+                    log: "seeded failure".into(),
+                    elapsed_ms: ms,
+                    cpu_ms: ms,
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(record.passed, !fails, "{record:?}");
+        assert_eq!(samples.len(), 3);
+        assert_eq!(repo.receipts(), 0);
+    }
 }
 
 #[test]
@@ -203,7 +263,7 @@ fn measurements_bound_selections_and_explicit_rows_refuse_missing_readings() {
 }
 
 #[test]
-fn remeasurement_ignores_only_requested_receipts_and_refuses_the_over_budget_seed() {
+fn remeasurement_ignores_only_requested_receipts_and_records_the_over_budget_seed() {
     let repo = Repo::new();
     table(&repo, &[("true # leaf", 200)]);
     repo.write(
@@ -230,15 +290,36 @@ fn remeasurement_ignores_only_requested_receipts_and_refuses_the_over_budget_see
     options.remeasure = Some("leaf".into());
     assert!(run(&options, 200).passed); // Exactly twice the reading remains within its budget.
     let seed = run(&options, 201);
-    assert!(!seed.passed && seed.not_started.is_empty(), "{seed:?}");
-    let refusal = &seed.failures[0].reason;
-    println!("MEASURED SEED {refusal}");
-    for text in [
-        "observed 201 ms",
-        "measured 100 ms",
-        "budget 200 ms",
-        "--remeasure 'loop/tables/units.toml#unit[0]'",
-    ] {
-        assert!(refusal.contains(text), "{seed:?}");
+    assert!(seed.passed && seed.not_started.is_empty(), "{seed:?}");
+    let json = serde_json::to_value(seed).unwrap();
+    assert_eq!(json["budget_misses"][0]["observed_ms"], 201);
+}
+
+#[test]
+fn a_prepare_miss_still_runs_the_declared_check_and_failure_never_earns_a_receipt() {
+    for failing_check in [false, true] {
+        let repo = Repo::new();
+        table(&repo, &[("true", 200)]);
+        let path = repo.directory.path().join("loop/tables/units.toml");
+        let text = fs::read_to_string(&path).unwrap();
+        repo.write("loop/tables/units.toml", &text.replace("check =", "prepare = 'true'\ncheck ="));
+        let mut calls = 0;
+        let verdict = crate::gate::gate_with(&repo.options(), |_, command, _| {
+            calls += 1;
+            assert_eq!(command, "true");
+            let success = calls == 1 || !failing_check;
+            Ok(process::Output {
+                success,
+                timed_out: false,
+                code: Some(if success { 0 } else { 7 }),
+                log: "seeded check failure".into(),
+                elapsed_ms: 201,
+                cpu_ms: 201,
+            })
+        });
+        assert_eq!(calls, 2, "a prepare miss cannot skip the check");
+        assert_eq!(verdict.passed, !failing_check, "{verdict:?}");
+        assert_eq!(repo.receipts(), usize::from(!failing_check));
+        assert_eq!(verdict.budget_misses[0].observed_ms, 402);
     }
 }

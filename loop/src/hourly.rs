@@ -32,6 +32,7 @@ pub struct Command {
     pub status: String,
     pub seconds: f64,
     pub log_tail: Option<String>,
+    pub readings_ms: Vec<u64>,
 }
 
 const WORKSPACE: [&str; 3] = [
@@ -62,23 +63,18 @@ pub(crate) fn hourly_with(
         .map(|c| Command { units: Vec::new(), command: c.to_string(), ..Command::default() })
         .collect();
     for unit in &units.units {
-        let command = match &unit.prepare {
-            Some(prepare) => format!("prepare: {prepare}\ncheck: {}", unit.check),
-            None => unit.check.clone(),
-        };
-        match commands.iter_mut().find(|c| {
+        let command = crate::gate::text(unit);
+        let same = |c: &&mut Command| {
             let prior = units.units.iter().find(|u| c.units.contains(&u.id));
             c.command == command
                 && prior.map_or(unit.requires.is_empty() && unit.unavailable_exit.is_none(), |p| {
                     p.requires == unit.requires && p.unavailable_exit == unit.unavailable_exit
                 })
-        }) {
-            Some(existing) => existing.units.push(unit.id.clone()),
-            None => commands.push(Command {
-                units: vec![unit.id.clone()],
-                command,
-                ..Command::default()
-            }),
+        };
+        if let Some(existing) = commands.iter_mut().find(same) {
+            existing.units.push(unit.id.clone());
+        } else {
+            commands.push(Command { units: vec![unit.id.clone()], command, ..Command::default() });
         }
     }
     let unbounded = Instant::now() + Duration::from_secs(365 * 24 * 3600);
@@ -88,30 +84,39 @@ pub(crate) fn hourly_with(
         if interrupted {
             continue;
         }
-        let unit = units.units.iter().find(|u| command.units.contains(&u.id));
-        let result: Result<Option<Output>, String> = (|| {
+        let unit =
+            units.units.iter().filter(|u| command.units.contains(&u.id)).max_by_key(|u| u.gate());
+        let result: Result<Output, String> = (|| {
             let missing =
                 unit.map(|u| u.missing(&root, unbounded)).transpose()?.unwrap_or_default();
             if !missing.is_empty() {
-                command.status = "skipped".into();
-                command.log_tail = Some(format!("missing requirements: {}", missing.join(", ")));
-                return Ok(None);
+                return Err(format!("missing requirements: {}", missing.join(", ")));
             }
-            let prepare = unit.and_then(|u| u.prepare.as_deref());
-            let check = unit.map_or(command.command.as_str(), |u| u.check.as_str());
-            let mut elapsed = 0;
-            for (step, last) in prepare.into_iter().map(|p| (p, false)).chain([(check, true)]) {
-                let mut output = crate::process::command_output(execute(&root, step, unbounded))?;
-                elapsed += output.elapsed_ms;
-                output.elapsed_ms = elapsed;
-                if !output.success || last {
-                    return Ok(Some(output));
+            let mut readings = Vec::new();
+            for _ in 0..if unit.is_some_and(|u| u.gate()) { 3 } else { 1 } {
+                let output = if let Some(unit) = unit {
+                    crate::measure::reading(unit, |step, _| execute(&root, step, unbounded))?
+                } else {
+                    crate::process::command_output(execute(&root, &command.command, unbounded))?
+                };
+                command.seconds += output.elapsed_ms as f64 / 1000.0;
+                if unit.is_some_and(|u| u.gate()) {
+                    command.readings_ms.push(output.cpu_ms);
+                }
+                readings.push(output);
+            }
+            let mut output = readings.into_iter().min_by_key(|o| o.success).unwrap();
+            if let Some(unit) = unit.filter(|u| u.gate()) {
+                let smallest = *command.readings_ms.iter().min().unwrap();
+                if smallest > unit.budget_ms.unwrap() {
+                    output.success = false;
+                    output.log.push_str(&format!("\nunit-budget-exceeded: smallest of three {smallest} ms; measured {} ms; budget {} ms; reduce this unit", unit.measured_ms.unwrap_or(unit.budget_ms.unwrap()), unit.budget_ms.unwrap()));
                 }
             }
-            unreachable!()
+            Ok(output)
         })();
         match result {
-            Ok(Some(output)) => {
+            Ok(output) => {
                 command.status = if output.success {
                     "passed"
                 } else if !output.timed_out
@@ -125,15 +130,21 @@ pub(crate) fn hourly_with(
                 }
                 .into();
                 command.exit_code = output.code;
-                command.seconds = output.elapsed_ms as f64 / 1000.0;
+
                 if !output.success {
                     command.log_tail = Some(tail(&output.log, 8000));
                 }
             }
-            Ok(None) => {}
             Err(reason) => {
                 interrupted = reason.starts_with("interrupted");
-                command.status = if interrupted { "interrupted" } else { "failed" }.into();
+                command.status = if interrupted {
+                    "interrupted"
+                } else if reason.starts_with("missing requirements:") {
+                    "skipped"
+                } else {
+                    "failed"
+                }
+                .into();
                 command.log_tail = Some(reason);
             }
         }

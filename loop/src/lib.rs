@@ -4,6 +4,7 @@ mod gate;
 pub mod hourly;
 mod lease;
 mod lock;
+pub mod measure;
 pub mod owners;
 mod process;
 pub mod queue;

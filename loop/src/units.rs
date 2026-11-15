@@ -11,20 +11,7 @@ use std::path::Path;
 use std::time::Instant;
 
 const UNITS: &str = "loop/tables/units.toml";
-pub(crate) const KEYS: [&str; 12] = [
-    "whole_tables",
-    "check",
-    "gate",
-    "paths",
-    "package",
-    "block_on_dependency_change",
-    "prepare",
-    "reason",
-    "requires",
-    "unavailable_exit",
-    "budget_ms",
-    "measured_ms",
-];
+pub(crate) const KEYS: &str = "whole_tables check gate paths package block_on_dependency_change prepare reason requires unavailable_exit budget_ms measured_ms";
 
 /// The keys the gate reads; other keys of a copy table are measurements.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -46,13 +33,17 @@ pub struct Unit {
     pub package: Option<String>,
     #[serde(default)]
     pub block_on_dependency_change: bool,
-    pub reason: Option<String>,
     /// The copy table file that declares the unit, if any.
     #[serde(skip)]
     pub(crate) source: Option<String>,
 }
 
 impl Unit {
+    pub(crate) fn hard_over(&self, cpu: u64, wall: u64) -> bool {
+        let bound = self.measured_ms.or(self.budget_ms).unwrap().saturating_mul(10);
+        wall > 120000 || cpu > 5000 && cpu > bound
+    }
+
     /// True blocks; false is hourly. Discovery refuses a unit without one.
     pub fn gate(&self) -> bool {
         self.gate == Some(true)
@@ -114,6 +105,15 @@ struct Settings {
     loop_exception: Option<BudgetException>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Declarations {
+    #[serde(default)]
+    settings: Settings,
+    #[serde(default)]
+    unit: Vec<toml::Value>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BudgetDistribution {
     pub largest: Vec<(String, u64)>,
@@ -155,23 +155,23 @@ struct Node {
 
 impl Units {
     pub(crate) fn load(root: &Path, deadline: Option<Instant>) -> Result<Self, String> {
+        Self::load_for(root, deadline, false)
+    }
+
+    pub(crate) fn load_for(
+        root: &Path,
+        deadline: Option<Instant>,
+        measuring: bool,
+    ) -> Result<Self, String> {
         let root = &root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
         let start = Instant::now();
         let packages = packages(root, deadline)?;
         let metadata_seconds = start.elapsed().as_secs_f64();
         let mut units = Vec::new();
         let rows = read(root, UNITS)?.unwrap_or_default();
-        let rows: toml::Table = toml::from_str(&rows).map_err(|e| format!("{UNITS}: {e}"))?;
-        if let Some(key) = rows.keys().find(|k| !["unit", "settings"].contains(&k.as_str())) {
-            return Err(format!("{UNITS}: unknown key {key:?}; declare units as [[unit]]"));
-        }
-        let settings: Settings = rows
-            .get("settings")
-            .cloned()
-            .map(|v| v.try_into())
-            .transpose()
-            .map_err(|e| format!("{UNITS}: {e}"))?
-            .unwrap_or_default();
+        let rows: Declarations = toml::from_str(&rows)
+            .map_err(|e| format!("{UNITS}: {e}").replace("unknown field", "unknown key"))?;
+        let settings = rows.settings;
         if settings.loop_exception.as_ref().is_some_and(|e| {
             e.name.trim().is_empty()
                 || e.reason.trim().is_empty()
@@ -180,18 +180,17 @@ impl Units {
         }) {
             return Err(format!("{UNITS}: settings need a named, measured loop exception with reason and sufficient budget"));
         }
-        if rows.get("unit").is_some_and(|u| !u.is_array()) {
-            return Err(format!("{UNITS}: unit must be an array; use [[unit]]"));
-        }
-        let rows = rows.get("unit").and_then(|u| u.as_array()).into_iter().flatten();
-        for (index, row) in rows.enumerate() {
+        for (index, row) in rows.unit.iter().enumerate() {
             let at = format!("unit[{index}]");
             let keys = row.as_table().into_iter().flat_map(|t| t.keys());
-            if let Some(key) = keys.into_iter().find(|k| !KEYS.contains(&k.as_str())) {
-                let keys = KEYS.join(", ");
+            if let Some(key) = keys
+                .into_iter()
+                .find(|k| !KEYS.split_whitespace().any(|allowed| allowed == k.as_str()))
+            {
+                let keys = KEYS.replace(' ', ", ");
                 return Err(format!("{UNITS}#{at}: unknown key {key:?}; the keys are {keys}"));
             }
-            units.push(unit(UNITS, &at, row)?);
+            units.push(unit(UNITS, &at, row, measuring)?);
         }
         let mut copies = Vec::new();
         if let Ok(entries) = std::fs::read_dir(root.join("copied")) {
@@ -208,7 +207,7 @@ impl Units {
             let mut rows = Vec::new();
             visit("", &table, &mut rows);
             for (at, row) in rows {
-                units.push(unit(&file, &at, &row)?);
+                units.push(unit(&file, &at, &row, measuring)?);
             }
         }
         let named: BTreeSet<_> = units.iter().filter_map(|u| u.package.clone()).collect();
@@ -393,7 +392,7 @@ impl Units {
     }
 }
 
-fn read(root: &Path, file: &str) -> Result<Option<String>, String> {
+pub(crate) fn read(root: &Path, file: &str) -> Result<Option<String>, String> {
     match std::fs::read_to_string(root.join(file)) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -421,7 +420,7 @@ pub(crate) fn visit(at: &str, value: &toml::Value, rows: &mut Vec<(String, toml:
     }
 }
 
-fn unit(file: &str, at: &str, table: &toml::Value) -> Result<Unit, String> {
+fn unit(file: &str, at: &str, table: &toml::Value, measuring: bool) -> Result<Unit, String> {
     let id = format!("{file}#{at}");
     let mut unit: Unit = table.clone().try_into().map_err(|e| format!("{id}: {e}"))?;
     unit.id = id.clone();
@@ -432,8 +431,8 @@ fn unit(file: &str, at: &str, table: &toml::Value) -> Result<Unit, String> {
     }
     let refusal = match (unit.gate, &unit.package) {
         _ if unit.check.trim().is_empty() => Some("check is empty"),
-        (Some(true), _) if unit.budget_ms.is_none_or(|b| b == 0 || b > 60000 && unit.package.as_deref() != Some("exact-loop")) => Some("a blocking row needs budget_ms within 1..60000, or exact-loop under its named exception"),
-        (Some(true), _) if unit.measured_ms.is_none() => Some("a blocking row needs measured_ms; run scripts/gate --all --remeasure all --budget-ms 3600000 and record five readings"),
+        (Some(true), _) if !measuring && unit.budget_ms.is_none_or(|b| b == 0 || b > 60000 && unit.package.as_deref() != Some("exact-loop")) => Some("a blocking row needs budget_ms within 1..60000, or exact-loop under its named exception"),
+        (Some(true), _) if !measuring && unit.measured_ms.is_none() => Some("a blocking row needs measured_ms; run scripts/gate measure <row id>"),
         (Some(true), _) if table.get("requires").is_some() || unit.unavailable_exit.is_some() => {
             Some("a blocking unit may not declare requires or unavailable_exit; install its tools everywhere or declare it hourly")
         }

@@ -144,55 +144,6 @@ fn whitespace_between_rows_requires_an_owner() {
 }
 
 #[test]
-fn inserted_row_preserves_budget_history_without_false_repeats() {
-    let (repo, options, _) = setup();
-    repo.write("loop/tables/units.toml", &unit("leaf", "cargo test -p leaf"));
-    repo.commit();
-    let target = std::cell::Cell::new("cargo test -p leaf");
-    let run = |o: &GateOptions| {
-        let result = crate::gate::gate_with(o, |_, command, _budget| {
-            let testing = command == target.get();
-            let timed_out = testing && o.budget < Duration::from_secs(31);
-            Ok(crate::process::Output {
-                success: !timed_out,
-                timed_out,
-                code: (!timed_out).then_some(0),
-                log: String::new(),
-                elapsed_ms: if timed_out { 31_000 } else { 1 },
-                cpu_ms: if timed_out { 31_000 } else { 1 },
-            })
-        });
-        whole_run_fixture(result, true)
-    };
-    let first = submit_with(&options, run);
-    assert!(first.passed, "{first:?}");
-    assert!(first.findings.is_empty());
-    repo.command(&["git", "reset", "--hard", "main"]);
-    // The row insertion is unread by leaf; its input edit exercises the same miss identity.
-    repo.write("leaf/src/lib.rs", "pub fn value() -> u8 { 3 }\n");
-    // The inserted hourly row occupies the old display location but never runs.
-    repo.write(
-        "loop/tables/units.toml",
-        &format!(
-            "{}{}",
-            unit("spare", "cargo test -p spare").replace("gate=true", "gate=false"),
-            unit("leaf", "cargo test -p leaf")
-        ),
-    );
-    repo.commit();
-    let second = submit_with(&options, run);
-    assert!(second.passed, "{second:?}");
-    assert_eq!(second.findings.len(), 1, "{second:?}");
-    assert!(second.findings[0].reason.starts_with("repeated-budget-miss:"));
-    repo.command(&["git", "reset", "--hard", "main"]);
-    repo.write("loop/tables/units.toml", &unit("spare", "cargo test -p spare"));
-    repo.commit();
-    target.set("cargo test -p spare");
-    let different = submit_with(&options, run);
-    assert!(different.passed && different.findings.is_empty(), "{different:?}");
-}
-
-#[test]
 fn a_record_directory_becoming_unwritable_respects_the_ref_boundary() {
     use std::os::unix::fs::PermissionsExt;
     for during_ref_update in [false, true] {

@@ -7,12 +7,20 @@ use std::time::Duration;
 
 const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate check [--range A..B] [--summary] | queue submit BRANCH --message TEXT | hourly";
 
-fn execute() -> Result<(serde_json::Value, bool), String> {
+fn execute() -> Result<serde_json::Value, String> {
     let mut args = std::env::args().skip(1).peekable();
     let mut operation = args.next().ok_or(USAGE)?;
-    if operation == "gate" && args.peek().is_some_and(|a| a == "check") {
-        args.next();
-        operation = "check".into();
+    if operation == "gate" && args.peek().is_some_and(|a| a == "check" || a == "measure") {
+        operation = args.next().unwrap();
+    }
+    if operation == "measure" {
+        let args: Vec<_> = args.collect();
+        let ids: Vec<_> = args.iter().filter(|a| a.as_str() != "--check").cloned().collect();
+        return exact_loop::measure::measure(
+            &std::env::current_dir().map_err(|e| e.to_string())?,
+            &ids,
+            args.iter().any(|a| a == "--check"),
+        );
     }
     let branch = if operation == "queue" {
         if args.next().as_deref() != Some("submit") {
@@ -22,9 +30,6 @@ fn execute() -> Result<(serde_json::Value, bool), String> {
     } else {
         None
     };
-    if !matches!(operation.as_str(), "gate" | "check" | "queue" | "hourly") {
-        return Err(USAGE.into());
-    }
     let current = std::env::current_dir().map_err(|e| e.to_string())?;
     let mut options = GateOptions {
         root: current.clone(),
@@ -47,16 +52,11 @@ fn execute() -> Result<(serde_json::Value, bool), String> {
     let mut owner_override = None;
     let mut summary = false;
     while let Some(arg) = args.next() {
-        match (operation.as_str(), arg.as_str()) {
-            ("check", "--summary") => {
-                summary = true;
-                continue;
-            }
-            ("gate", "--all") => {
-                options.all = true;
-                continue;
-            }
-            _ => {}
+        let flag = (operation.as_str(), arg.as_str());
+        if matches!(flag, ("check", "--summary") | ("gate", "--all")) {
+            summary |= arg == "--summary";
+            options.all |= arg == "--all";
+            continue;
         }
         let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
         match (operation.as_str(), arg.as_str()) {
@@ -89,18 +89,14 @@ fn execute() -> Result<(serde_json::Value, bool), String> {
         }
     }
     match operation.as_str() {
-        "gate" => {
-            let result = gate(&options);
-            Ok((serde_json::to_value(&result).unwrap(), result.passed))
-        }
+        "gate" => Ok(serde_json::to_value(gate(&options)).unwrap()),
         "check" => {
             let result = check(&CheckOptions { root: options.root, range, deny: options.deny })?;
-            let passed = result.passed;
             let mut value = serde_json::to_value(result).unwrap();
             if summary {
                 value.as_object_mut().unwrap().remove("findings");
             }
-            Ok((value, passed))
+            Ok(value)
         }
         "queue" => {
             let result = submit(&SubmitOptions {
@@ -114,32 +110,30 @@ fn execute() -> Result<(serde_json::Value, bool), String> {
             });
             if result.landed.is_some() {
                 eprintln!(
-                    "landed: {} ms, {} units run, {} units reused",
-                    result.wall_ms, result.cost.units_run, result.cost.units_reused
+                    "landed: {} ms, {} units run, {} units reused, {} budget misses",
+                    result.wall_ms,
+                    result.cost.units_run,
+                    result.cost.units_reused,
+                    result.budget_misses.len()
                 );
             }
-            Ok((serde_json::to_value(&result).unwrap(), result.passed))
+            Ok(serde_json::to_value(&result).unwrap())
         }
         "hourly" => {
             let (record, path) = hourly(&options.root, &options.cache)?;
             let mut value = serde_json::to_value(&record).unwrap();
             value["path"] = path.to_string_lossy().into();
-            Ok((value, record.passed))
+            Ok(value)
         }
-        _ => unreachable!(),
+        _ => Err(USAGE.into()),
     }
 }
 
 fn main() {
-    let (value, passed) = execute().unwrap_or_else(|reason| {
-        (
-            serde_json::json!({"schema": 1, "passed": false,
-                "failures": [{"unit": "operation", "command": "scripts/gate", "reason": format!("check-failed: {reason}")}]}),
-            false,
-        )
-    });
+    let value = execute().unwrap_or_else(|reason| serde_json::json!({"schema": 1, "passed": false,
+        "failures": [{"unit": "operation", "command": "scripts/gate", "reason": format!("check-failed: {reason}")}]}));
     println!("{value}");
-    if !passed {
+    if value["passed"] != true {
         std::process::exit(1);
     }
 }
