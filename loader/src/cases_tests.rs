@@ -20,11 +20,11 @@ fn expected(req: &toml::Value, got: &[(Exchange, Reply)], name: &str) {
     match s(req, "gets") {
         "pass" | "pending" | "parked" => assert!(got.is_empty(), "{name}: {got:?}"),
         "unreachable" => assert!(
-            matches!(got, [(_, Reply::Failed { message })] if message.contains("unreachable")),
+            matches!(got, [(_, Reply::Failed { kind: exact_engine_api::FailureKind::Network, message })] if message.contains("unreachable")),
             "{name}: {got:?}"
         ),
         "dropped" => assert!(
-            matches!(got, [(_, Reply::Failed { message })] if message.contains("dropped after headers")),
+            matches!(got, [(_, Reply::Failed { kind: exact_engine_api::FailureKind::Network, message })] if message.contains("dropped after headers")),
             "{name}: {got:?}"
         ),
         status => {

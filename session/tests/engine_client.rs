@@ -188,3 +188,63 @@ fn a_shown_input_replays_with_its_resize_and_presentation_context() {
         320.
     );
 }
+
+#[test]
+fn checkpoint_stops_before_later_resize_and_take() {
+    use exact_engine_api::{Acknowledgement, Viewport};
+    let scratch = Scratch::new("presentation-cursor");
+    let mut client = scratch.session();
+    client.open("/").unwrap();
+    let checkpoint = client.checkpoint();
+    client.resize(Viewport {
+        width: 320.,
+        height: 568.,
+        font: 21.,
+    });
+    let resized = client.checkpoint();
+    assert_ne!(resized, checkpoint);
+    client.take_revision().unwrap().unwrap();
+    assert_ne!(client.checkpoint(), resized);
+    assert!(matches!(
+        client.call(Op::Reopen(checkpoint.clone())),
+        Ok(Answer::Url(_))
+    ));
+    assert_eq!(client.checkpoint(), checkpoint);
+    let r = client
+        .take_revision()
+        .unwrap()
+        .expect("nothing was in flight at capture");
+    assert!(r.nodes.iter().any(|n| n.width == 390.));
+    assert_eq!(
+        client.acknowledge(Acknowledgement::new(
+            r.header.session,
+            r.header.revision,
+            r.header.generation
+        )),
+        Verdict::Accepted
+    );
+}
+
+#[test]
+fn checkpoint_after_resize_excludes_a_later_take() {
+    use exact_engine_api::Viewport;
+    let scratch = Scratch::new("resize-cursor");
+    let mut client = scratch.session();
+    client.open("/").unwrap();
+    client.resize(Viewport {
+        width: 320.,
+        height: 568.,
+        font: 21.,
+    });
+    let checkpoint = client.checkpoint();
+    client.take_revision().unwrap().unwrap();
+    assert!(matches!(
+        client.call(Op::Reopen(checkpoint)),
+        Ok(Answer::Url(_))
+    ));
+    let r = client
+        .take_revision()
+        .unwrap()
+        .expect("take occurred after capture");
+    assert!(r.nodes.iter().any(|n| n.width == 320.));
+}

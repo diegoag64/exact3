@@ -222,3 +222,32 @@ fn shown_input_keeps_its_cause_and_drops_unresolvable_or_noninput_targets() {
         assert!(turn.writes.is_empty());
     }
 }
+
+#[test]
+fn text_queries_preserve_password_masking_and_descendant_order() {
+    let plan = contract::compile("component App\n  view\n    column testId=\"root\"\n      text \"Before\"\n      input type=\"password\" value=\"secret\"\n      text \"After\"\n").unwrap();
+    let mut e = Interim::from_plan(
+        &plan.encode(),
+        7,
+        Box::new(Measured(Rc::default())),
+        viewport(),
+    )
+    .unwrap();
+    e.open("/").unwrap();
+    let Answered::Node(Some(node)) = e
+        .sync(Question::Find {
+            test_id: "root".into(),
+        })
+        .unwrap()
+    else {
+        panic!("root");
+    };
+    assert_eq!(
+        e.sync(Question::Text { node }),
+        Ok(Answered::Texts(vec![
+            "Before".into(),
+            exact_runner::agent::MASKED.into(),
+            "After".into()
+        ]))
+    );
+}

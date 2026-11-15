@@ -14,3 +14,5 @@ toml = "0.8"
 exact-engine-slice = { path = "../engine/slice" }
 exact-engine-interim = { path = "../engine/interim" }
 exact-runner = { path = "../runner" }
+contract = { path = "../contract/cli" }
+exact-kernel = { path = "../kernel" }

@@ -3,8 +3,8 @@ use super::*;
 use exact_kernel::{AxisOffer, Offer, TextMeasureRequest, TextMeasurer, TextMetrics};
 pub(super) fn valid(v: Viewport) -> bool {
     [v.width, v.height, v.font]
-        .iter()
-        .all(|n| n.is_finite() && *n > 0.)
+        .into_iter()
+        .all(|n| n.is_finite() && n > 0.)
 }
 pub(super) struct Measure(pub std::rc::Rc<dyn Platform>);
 impl TextMeasurer for Measure {
@@ -12,7 +12,8 @@ impl TextMeasurer for Measure {
         let text: String = r.runs.iter().map(|r| r.text.as_ref()).collect();
         let width = match r.width {
             AxisOffer::Definite(w) => w,
-            _ => f32::INFINITY,
+            AxisOffer::MinContent => 0.,
+            AxisOffer::MaxContent => f32::INFINITY,
         };
         let m = self.0.measure(&text, r.runs[0].style.font_size, width);
         TextMetrics {
@@ -31,12 +32,12 @@ impl Interim {
         if self.at.laid_out == Some(runner.kernel().epoch()) {
             return Ok(());
         }
-        runner
+        let result = runner
             .set_viewport(self.viewport.width as f64, self.viewport.height as f64)
-            .map_err(|e| format!("{e:?}"))?;
-        runner
-            .set_root_font_size(self.viewport.font as f64)
-            .map_err(|e| format!("{e:?}"))?;
+            .and_then(|_| runner.set_root_font_size(self.viewport.font as f64));
+        self.effects();
+        result.map_err(|e| format!("{e:?}"))?;
+        let runner = self.runner.as_mut().expect("layout has a runner");
         for root in runner.roots() {
             let v = self.viewport;
             runner

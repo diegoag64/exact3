@@ -1,5 +1,4 @@
-//! The interim engine: [`Engine`] over the copied runner, so the pieces beside it start
-//! before the shell exists. The shell retires it (README).
+//! Interim [`Engine`] over the copied runner, retired by the shell (README).
 #![forbid(unsafe_code)]
 mod build;
 #[cfg(test)]
@@ -12,7 +11,9 @@ use exact_kernel::Kernel;
 use exact_location::Reason;
 use exact_plan::{Plan, Value};
 use exact_runner::runner::{router::launch_matches, ControlValue, Event as Raw, RunnerError};
-use exact_runner::{agent, DataError, DataSource, FailureKind, Outcome, Response, Runner};
+use exact_runner::{
+    agent, DataError, DataSource, FailureKind as RunnerFailure, Outcome, Response, Runner,
+};
 use exact_scene::{Facts, Producer, Snapshot, Tables, Target};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, VecDeque};
@@ -103,69 +104,28 @@ impl Interim {
         &mut self.at.queue
     }
     fn slots(&self) -> Vec<(String, String)> {
-        let Some(runner) = &self.runner else {
-            return vec![];
-        };
-        let names = self.plan.slots.iter().map(|s| self.plan.str(s.name));
-        let value = |n: &str| runner.slot(n).map(|v| (n.to_string(), json(v)));
-        names.filter_map(value).collect()
+        self.plan
+            .slots
+            .iter()
+            .filter_map(|s| {
+                let name = self.plan.str(s.name);
+                Some((name.into(), json(self.runner.as_ref()?.slot(name)?)))
+            })
+            .collect()
     }
     fn turn(&mut self, cause: Cause, act: impl FnOnce(&mut Self) -> Verdict) -> Verdict {
         let before = self.slots();
         let verdict = act(self);
-        let (index, at) = (self.at.turns.len() as u64, &mut self.at);
-        let (mut released, mut cancelled) = (vec![], vec![]);
-        if let Some(runner) = self.runner.as_mut() {
-            if let Some(change) = runner.take_router_change() {
-                (at.url, at.top) = (change.location(), change.top);
-                at.visits = change.visits;
-            }
-            for out in runner.take_requests() {
-                let (ticket, session) = (out.ticket, self.session);
-                let kind = exact_model::Kind::OneShot;
-                let info = CapabilityInfo {
-                    ticket,
-                    session,
-                    generation: 1,
-                    owner: 0,
-                    kind,
-                };
-                at.issued.insert(ticket, Verdict::Queued);
-                released.push(ticket);
-                let (target, forced, r) = (out.target, out.forced, out.request);
-                let (method, url, headers, body) = (r.method, r.url, r.headers, r.body);
-                let capability = Capability(info);
-                at.work.push(Work {
-                    capability,
-                    target,
-                    method,
-                    url,
-                    headers,
-                    body,
-                    forced,
-                });
-            }
-            for (ticket, status) in &mut at.issued {
-                if *status == Verdict::Queued && !runner.holds(*ticket) {
-                    *status = Verdict::Cancelled;
-                    cancelled.push(*ticket);
-                }
-            }
-        }
-        at.cancelled.extend(&cancelled);
-        let url = at.url.clone();
+        let (released, cancelled) = self.effects();
         let assignments = self
             .runner
             .as_mut()
             .map(|r| r.take_assignment_writes())
             .unwrap_or_default();
-        let after: Vec<_> = self
+        let writes = self
             .slots()
             .into_iter()
             .filter(|w| !before.contains(w))
-            .collect();
-        let writes = after
-            .into_iter()
             .map(|(slot, value)| Write {
                 source: assignments
                     .iter()
@@ -179,8 +139,8 @@ impl Interim {
                 value,
             })
             .collect();
-        let turn = Turn {
-            index,
+        self.at.turns.push(Turn {
+            index: self.at.turns.len() as u64,
             cause,
             // The copied runner evaluates eagerly and keeps no account of what it read.
             reads: Vec::new(),
@@ -188,24 +148,74 @@ impl Interim {
             verdict,
             released,
             cancelled,
-            url,
-        };
-        self.at.turns.push(turn);
+            url: self.at.url.clone(),
+        });
         verdict
     }
-    fn texts(&self, node: u64) -> Result<Vec<String>, Verdict> {
-        let runner = self.runner.as_ref().ok_or(Verdict::Ended)?;
-        let tree: Json = serde_json::from_str(&agent::tree(runner)).or(Err(Verdict::AppRefused))?;
-        let nodes = tree["nodes"].as_array().ok_or(Verdict::AppRefused)?;
+    fn effects(&mut self) -> (Vec<Ticket>, Vec<Ticket>) {
+        let at = &mut self.at;
+        let (mut released, mut cancelled) = (vec![], vec![]);
+        if let Some(runner) = self.runner.as_mut() {
+            if let Some(change) = runner.take_router_change() {
+                (at.url, at.top) = (change.location(), change.top);
+                at.visits = change.visits;
+            }
+            for out in runner.take_requests() {
+                let ticket = out.ticket;
+                let capability = Capability(CapabilityInfo {
+                    ticket,
+                    session: self.session,
+                    generation: 1,
+                    owner: 0,
+                    kind: exact_model::Kind::OneShot,
+                });
+                at.issued.insert(ticket, Verdict::Queued);
+                released.push(ticket);
+
+                at.work.push(Work {
+                    capability,
+                    target: out.target,
+                    method: out.request.method,
+                    url: out.request.url,
+                    headers: out.request.headers,
+                    body: out.request.body,
+                    forced: out.forced,
+                });
+            }
+            for (ticket, status) in &mut at.issued {
+                if *status == Verdict::Queued && !runner.holds(*ticket) {
+                    *status = Verdict::Cancelled;
+                    cancelled.push(*ticket);
+                }
+            }
+        }
+        at.cancelled.extend(&cancelled);
+        (released, cancelled)
+    }
+    fn current(&self) -> Result<Snapshot, String> {
+        let mut current = Snapshot::default();
+        if let Some(tables) = self.walk()? {
+            let r = Producer::new(self.session, 1)?
+                .next(tables)?
+                .expect("fresh scene");
+            current.apply(&r)?;
+        }
+        Ok(current)
+    }
+    fn texts(&self, node: Node) -> Result<Vec<String>, Verdict> {
+        let kernel = self.runner.as_ref().ok_or(Verdict::Ended)?.kernel();
         let (mut stack, mut out) = (vec![node], vec![]);
         while let Some(id) = stack.pop() {
-            let Some(n) = nodes.iter().find(|n| n["id"] == id) else {
-                continue;
-            };
-            let props = ["text", "value"].map(|k| n["props"][k].as_str());
-            out.extend(props.into_iter().flatten().map(String::from));
-            let children = n["children"].as_array().into_iter().flatten();
-            stack.extend(children.rev().filter_map(Json::as_u64));
+            if let Some(n) = kernel.node(id) {
+                for prop in [exact_kernel::PropId::Text, exact_kernel::PropId::Value] {
+                    out.extend(
+                        n.props
+                            .str(prop)
+                            .map(|v| agent::shown_value(n.props, v).into()),
+                    );
+                }
+                stack.extend(n.children().into_iter().rev());
+            }
         }
         Ok(out)
     }
@@ -216,23 +226,22 @@ impl Interim {
             .as_ref()?
             .node_extent(runner.site_of(node)?.0 .0 as usize)?;
         let style: Json = serde_json::from_str(&agent::node(runner, node)).ok()?;
-        let style = style["style"].as_object().into_iter().flatten();
-        let token =
-            |(k, v): (&String, &Json)| Some((k.clone(), v["token"]["text"].as_str()?.into()));
-        let tokens = style.filter_map(token).collect();
-        let source = source(&mut self.at.files, file, span)?;
-        Some(Site { source, tokens })
+        let tokens = style["style"]
+            .as_object()?
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), v["token"]["text"].as_str()?.into())))
+            .collect();
+        Some(Site {
+            source: source(&mut self.at.files, file, span)?,
+            tokens,
+        })
     }
 }
 fn source(files: &mut Vec<PathBuf>, file: &Path, (span, end): (Span, Span)) -> Option<Source> {
     let text = std::fs::read_to_string(file).ok()?;
     let offset = |l, c| {
-        text.split_inclusive('\n')
-            .take(l as usize - 1)
-            .map(str::len)
-            .sum::<usize>() as u32
-            + c
-            - 1
+        let lines = text.split_inclusive('\n').take(l as usize - 1);
+        lines.map(str::len).sum::<usize>() as u32 + c - 1
     };
     let index = files.iter().position(|f| f == file).unwrap_or(files.len());
     if index == files.len() {
@@ -284,7 +293,13 @@ impl Engine for Interim {
                     node,
                     generation,
                 };
-                if me.snapshot.resolve(&target).is_err() {
+                let current = Target {
+                    revision: 0,
+                    ..target
+                };
+                if me.snapshot.resolve(&target).is_err()
+                    || me.current().and_then(|s| s.resolve(&current)).is_err()
+                {
                     return Verdict::Dropped;
                 }
                 *input
@@ -313,7 +328,7 @@ impl Engine for Interim {
                 let key = kernel.find_first_by_test_id(&test_id);
                 Answered::Node(key.and_then(|k| kernel.node_by_key(k)).map(|n| n.id))
             }
-            Question::Text { node } => Answered::Texts(self.texts(node as u64)?),
+            Question::Text { node } => Answered::Texts(self.texts(node)?),
             Question::Site { node } => Answered::Site(self.site(node).ok_or(Verdict::AppRefused)?),
             Question::Sources => {
                 let name =
@@ -346,8 +361,13 @@ impl Engine for Interim {
                     headers,
                     body,
                 }),
-                Reply::Failed { message } => Outcome::Failed {
-                    kind: FailureKind::Network,
+                Reply::Failed { kind, message } => Outcome::Failed {
+                    kind: match kind {
+                        FailureKind::Network => RunnerFailure::Network,
+                        FailureKind::Timeout => RunnerFailure::Timeout,
+                        FailureKind::Refused => RunnerFailure::Refused,
+                        FailureKind::Status | FailureKind::Decode => RunnerFailure::Unsupported,
+                    },
                     message,
                 },
             };
@@ -395,14 +415,10 @@ impl Engine for Interim {
             return Ok(None);
         }
         self.layout()?;
-        let Some(runner) = self.runner.as_ref() else {
+        let Some(tables) = self.walk()? else {
             return Ok(None);
         };
-        let facts = Facts {
-            visits: &self.at.visits,
-            ..Facts::default()
-        };
-        let revision = self.scene.publish(runner.kernel(), &facts)?;
+        let revision = self.scene.next(tables)?;
         if let Some(r) = &revision {
             self.snapshot.apply(r)?;
             self.flight = true;

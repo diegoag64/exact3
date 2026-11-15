@@ -733,9 +733,11 @@ dependencies = [
 name = "exact-loader"
 version = "0.1.0"
 dependencies = [
+ "contract",
  "exact-engine-api",
  "exact-engine-interim",
  "exact-engine-slice",
+ "exact-kernel",
  "exact-model",
  "exact-runner",
  "toml 0.8.23",

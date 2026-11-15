@@ -115,6 +115,7 @@ impl Faults {
                 #[cfg(test)]
                 let reply = if self.wrong_answer {
                     Reply::Failed {
+                        kind: exact_engine_api::FailureKind::Network,
                         message: "seeded wrong answer".into(),
                     }
                 } else {
@@ -175,8 +176,8 @@ impl Transport for Faults {
         let reply = match &e.row.action {
             Action::Pass => return,
             Action::Answer(reply) => reply.clone(),
-            Action::Unreachable => Reply::Failed { message: format!("unreachable server: {}; retry when reachable", request.url) },
-            Action::Dropped { status, headers } => Reply::Failed { message: format!("connection dropped after headers: status {status}, headers {headers:?}; retry the exchange") },
+            Action::Unreachable => Reply::Failed { kind: exact_engine_api::FailureKind::Network, message: format!("unreachable server: {}; retry when reachable", request.url) },
+            Action::Dropped { status, headers } => Reply::Failed { kind: exact_engine_api::FailureKind::Network, message: format!("connection dropped after headers: status {status}, headers {headers:?}; retry the exchange") },
         };
         self.pending.push(Pending {
             exchange,

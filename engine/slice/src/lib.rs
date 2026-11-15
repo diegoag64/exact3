@@ -1,6 +1,7 @@
 //! Drives `slice.toml` through an engine and reports every step, including awaited failures.
 #![forbid(unsafe_code)]
 use exact_engine_api::*;
+use exact_scene::Snapshot;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -80,11 +81,10 @@ pub struct Outcome {
 }
 impl Outcome {
     pub fn wrong(&self) -> Option<String> {
-        let names: Vec<&str> = self.failed.iter().map(|(o, _)| o.as_str()).collect();
         let (failed, awaits) = (&self.failed, &self.awaits);
-        match (self.holds, names.as_slice()) {
+        match (self.holds, failed.as_slice()) {
             (true, []) => None,
-            (false, [one]) if *one == self.fails => None,
+            (false, [(one, _)]) if *one == self.fails => None,
             (false, []) => Some(format!(
                 "passes: flip it to holds = true; it awaited {awaits}"
             )),
@@ -112,7 +112,7 @@ pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Result<Report, String> {
     }
     let mut labels: BTreeMap<String, E::Capability> = BTreeMap::new();
     let mut outcomes = vec![];
-    let mut snapshot = exact_scene::Snapshot::default();
+    let mut snapshot = Snapshot::default();
     for step in &slice.step {
         let mut failed = vec![];
         let mut fail = |o: &str, seen: String| failed.push((o.to_string(), seen));
@@ -133,41 +133,40 @@ pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Result<Report, String> {
         }
         // Every node of a batch is resolved before any of it is posted: a question
         // asked between two posts would drain the first.
-        let events: Result<Vec<Event>, String> = (step.events.iter())
-            .map(|input| match input {
-                Input::Press(id) => find(engine, id).map(|node| Event::Press { node }),
-                Input::Text(id, text) => find(engine, id).map(|node| Event::Text {
-                    node,
-                    text: text.clone(),
-                }),
-                Input::Back(back) => back
-                    .then_some(Event::Back)
-                    .ok_or("write back = true".into()),
+        let events: Result<Vec<Event>, String> = step
+            .events
+            .iter()
+            .map(|input| {
+                let input = match input {
+                    Input::Press(id) => Event::Press {
+                        node: find(engine, id)?,
+                    },
+                    Input::Text(id, text) => Event::Text {
+                        node: find(engine, id)?,
+                        text: text.clone(),
+                    },
+                    Input::Back(true) => Event::Back,
+                    Input::Back(false) => return Err("write back = true".into()),
+                };
+                let Some(offset) = step.shown else {
+                    return Ok(input);
+                };
+                let node = match &input {
+                    Event::Press { node } | Event::Text { node, .. } => *node,
+                    _ => return Err("aim Press or Text".into()),
+                };
+                let generation = snapshot
+                    .item(node)
+                    .ok_or("take the node's revision first")?
+                    .node
+                    .generation;
+                Ok(Event::Shown {
+                    revision: snapshot.header.revision,
+                    generation: generation + offset,
+                    input: Box::new(input),
+                })
             })
             .collect();
-        let events = events.and_then(|events| {
-            events
-                .into_iter()
-                .map(|input| {
-                    let Some(offset) = step.shown else {
-                        return Ok(input);
-                    };
-                    let node = match &input {
-                        Event::Press { node } | Event::Text { node, .. } => *node,
-                        _ => return Err("aim Press or Text".into()),
-                    };
-                    let item = snapshot
-                        .item(node)
-                        .ok_or("take the node's revision first")?;
-                    let generation = item.node.generation;
-                    Ok(Event::Shown {
-                        revision: snapshot.header.revision,
-                        generation: generation + offset,
-                        input: Box::new(input),
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()
-        });
         let posted = events.map(|e| e.into_iter().map(|e| engine.post(e)).collect::<Vec<_>>());
         if !posted
             .as_ref()
@@ -197,6 +196,7 @@ pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Result<Report, String> {
             let body = r.body.as_deref().map_or(Ok(vec![]), read);
             let reply = match (&r.failed, body) {
                 (Some(message), _) => Ok(Reply::Failed {
+                    kind: exact_engine_api::FailureKind::Network,
                     message: message.clone(),
                 }),
                 (None, body) => body.map(|body| Reply::Response {
@@ -216,7 +216,6 @@ pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Result<Report, String> {
                 Ok(Answered::Site(s)) if s.tokens == *tokens => at(engine, app, s.source),
                 _ => None,
             };
-            // `site`: the file, the tokens and where the range starts; `extent`: where it ends.
             match seen {
                 Some((f, t)) if f == *file && !t.is_empty() && text.starts_with(&t) => {
                     if t != *text {
@@ -265,11 +264,11 @@ pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Result<Report, String> {
         if engine.url() != *step.url.as_ref().unwrap_or(&before) {
             fail("url", engine.url());
         }
-        let held: Vec<_> = labels.iter().map(|(l, c)| (E::info(c).ticket, l)).collect();
         let label = |t: &u64| {
-            held.iter()
-                .find(|h| h.0 == *t)
-                .map_or(t.to_string(), |h| h.1.clone())
+            labels
+                .iter()
+                .find(|(_, c)| E::info(c).ticket == *t)
+                .map_or(t.to_string(), |(l, _)| l.clone())
         };
         let mut cancelled: Vec<String> = engine.take_cancelled().iter().map(label).collect();
         cancelled.sort();
@@ -311,13 +310,12 @@ pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Result<Report, String> {
                 fail("source", format!("{seen:?}"));
             }
         }
-        let seen: Vec<_> = turns.iter().flat_map(|t| &t.reads).collect();
-        let named = |want: &String| {
-            let kind = |r: &Read| format!("{:?}", r.kind).to_lowercase();
-            seen.iter()
-                .any(|r| format!("{} {}", kind(r), r.name) == *want)
-        };
-        if !step.reads.iter().all(named) {
+        let seen: Vec<_> = turns
+            .iter()
+            .flat_map(|t| &t.reads)
+            .map(|r| format!("{} {}", format!("{:?}", r.kind).to_lowercase(), r.name))
+            .collect();
+        if !step.reads.iter().all(|r| seen.contains(r)) {
             fail("reads", format!("{seen:?}"));
         }
         if step
@@ -338,12 +336,11 @@ pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Result<Report, String> {
                 fail("root_width", format!("{width:?}"));
             }
         }
-        let (name, awaits, fails) = (step.name.clone(), step.awaits.clone(), step.fails.clone());
         outcomes.push(Outcome {
-            name,
-            awaits,
+            name: step.name.clone(),
+            awaits: step.awaits.clone(),
             holds: step.holds,
-            fails,
+            fails: step.fails.clone(),
             failed,
         });
     }
@@ -366,21 +363,15 @@ fn ask<E: Engine>(engine: &mut E, question: Question) -> Result<Answered, String
         .map_err(|v| format!("{v:?}: {}", v.fix()))
 }
 fn find<E: Engine>(engine: &mut E, test_id: &str) -> Result<u32, String> {
-    match ask(
-        engine,
-        Question::Find {
-            test_id: test_id.to_string(),
-        },
-    )? {
+    let question = Question::Find {
+        test_id: test_id.into(),
+    };
+    match ask(engine, question)? {
         Answered::Node(Some(node)) => Ok(node),
         other => Err(format!("no node has test id {test_id}: {other:?}")),
     }
 }
-fn take<E: Engine>(
-    engine: &mut E,
-    held: &mut exact_scene::Snapshot,
-    ack: bool,
-) -> Result<bool, String> {
+fn take<E: Engine>(engine: &mut E, held: &mut Snapshot, ack: bool) -> Result<bool, String> {
     let Some(r) = engine.take_revision()? else {
         return Ok(false);
     };

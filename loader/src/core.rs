@@ -107,6 +107,7 @@ impl<C> State<C> {
                     flight.invalidates = false;
                 }
                 reply = Reply::Failed {
+                    kind: exact_engine_api::FailureKind::Refused,
                     message: format!(
                         "body-ceiling: {} bytes exceeds bound {}; raise Loader::new(body_ceiling)",
                         body.len(),
@@ -125,6 +126,7 @@ impl<C> State<C> {
             let mut life = flight.exchange.life.borrow_mut();
             life.verdict = Verdict::Ended;
             life.failure = Some(Reply::Failed {
+                kind: exact_engine_api::FailureKind::Refused,
                 message: "loader closed: start a new loader before issuing work".into(),
             });
         }

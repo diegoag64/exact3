@@ -11,17 +11,15 @@ pub const DEFAULT_VIEWPORT: Viewport = Viewport {
 struct Monospace;
 impl Platform for Monospace {
     fn measure(&self, text: &str, size: f32, width: f32) -> Metrics {
-        let runs = [TextRun::new(
-            text,
-            TextStyle {
-                font_size: size,
-                ..TextStyle::from_style(&Default::default())
-            },
-        )];
+        let mut style = TextStyle::from_style(&Default::default());
+        style.font_size = size;
+        let runs = [TextRun::new(text, style)];
         let request = TextMeasureRequest {
             runs: &runs,
             paragraph: exact_kernel::text::Paragraph::from_style(&Default::default()),
-            width: if width.is_finite() {
+            width: if width == 0. {
+                AxisOffer::MinContent
+            } else if width.is_finite() {
                 AxisOffer::Definite(width)
             } else {
                 AxisOffer::MaxContent

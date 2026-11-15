@@ -3,17 +3,14 @@
 //! The journal has one entry per turn the engine recorded, in order: the external event
 //! that caused it, with what the turn record leaves out (a delivery's reply, an edit's
 //! value). A checkpoint is a prefix of it. Reopening one builds a fresh engine and replays
-//! the prefix; it stands only if the replay gives the same turn records.
-
+//! the prefix, including its presentation cursor; replay must give the same turn records.
 use crate::api::{self, Answer, Code, Op, Refused, Until};
 use exact_engine_api::{
     Answered, CapabilityInfo, Cause, Engine, Event, Question, Reply, Ticket, Verdict, Work,
 };
 use std::collections::{BTreeMap, BTreeSet};
-
 /// Work as a carrier records it.
 type Seen = Work<CapabilityInfo>;
-
 #[derive(Clone, Debug)]
 enum Entry {
     Open(String),
@@ -22,20 +19,17 @@ enum Entry {
     Deliver(Ticket, Option<Reply>),
     Edit(Option<(String, String)>),
 }
-
 /// Every capability the engine released, with its work, and the work not yet answered or
 /// cancelled.
 struct Books<C> {
     held: BTreeMap<Ticket, (C, Seen)>,
     outstanding: BTreeSet<Ticket>,
 }
-
 impl<C: Clone> Books<C> {
     fn new() -> Self {
         let (held, outstanding) = (BTreeMap::new(), BTreeSet::new());
         Self { held, outstanding }
     }
-
     /// Take what the engine released and cancelled since the last take.
     fn take<E: Engine<Capability = C>>(&mut self, engine: &mut E) -> (Vec<Seen>, Vec<Ticket>) {
         let mut released = vec![];
@@ -69,19 +63,19 @@ impl<C: Clone> Books<C> {
         }
         (released, cancelled)
     }
-
     fn outstanding(&self) -> Vec<Seen> {
         let seen = |t| self.held[t].1.clone();
         self.outstanding.iter().map(seen).collect()
     }
 }
-
 pub(crate) struct State<E: Engine> {
     engine: E,
     make: Box<dyn Fn() -> Result<E, String>>,
     journal: Vec<Entry>,
     /// Calls between turns restore the snapshot and viewport a Shown input resolved against.
     presentation: Vec<(usize, Op)>,
+    #[cfg(test)]
+    ignore_cursor: bool,
     /// `digests[n]` is the digest of the journal's first `n` entries.
     digests: Vec<u64>,
     books: Books<E::Capability>,
@@ -89,7 +83,6 @@ pub(crate) struct State<E: Engine> {
     work: Vec<Seen>,
     cancelled: Vec<Ticket>,
 }
-
 impl<E: Engine> State<E> {
     pub fn new(engine: E, make: Box<dyn Fn() -> Result<E, String>>) -> Self {
         let (journal, digests, books) = (vec![], vec![crate::digest(0, b"")], Books::new());
@@ -99,21 +92,28 @@ impl<E: Engine> State<E> {
             make,
             journal,
             presentation: vec![],
+            #[cfg(test)]
+            ignore_cursor: false,
             digests,
             books,
             work,
             cancelled,
         }
     }
-
     pub fn turns(&self) -> u64 {
         self.journal.len() as u64
     }
-
     pub fn checkpoint(&self) -> String {
-        api::checkpoint(self.turns(), self.digests[self.journal.len()])
+        self.checkpoint_at(self.journal.len(), self.presentation.len())
     }
-
+    fn checkpoint_at(&self, n: usize, cursor: usize) -> String {
+        let digest = self.presentation[..cursor]
+            .iter()
+            .fold(self.digests[n], |d, op| {
+                crate::digest(d, format!("{op:?}").as_bytes())
+            });
+        api::checkpoint(n as u64, digest)
+    }
     pub fn handle(&mut self, op: Op) -> Result<Answer, Refused> {
         let host = matches!(&op, Op::Resize(_) | Op::Acknowledge(_) | Op::TakeRevision)
             .then(|| op.clone());
@@ -168,7 +168,6 @@ impl<E: Engine> State<E> {
         }
         Ok(answer)
     }
-
     /// Journal the turns the last request caused, and take the work they released.
     fn absorb(&mut self, mut reply: Option<Reply>, mut edit: Option<(String, String)>) {
         for turn in self.engine.turns(self.turns()) {
@@ -187,18 +186,23 @@ impl<E: Engine> State<E> {
         self.work.extend(released);
         self.cancelled.extend(cancelled);
     }
-
     /// Replace the engine with a fresh one replayed to checkpoint `id`.
     fn reopen(&mut self, id: &str) -> Result<Answer, Refused> {
         let message = format!("no checkpoint {id} on this session's journal");
         let unknown = || Refused::new(Code::UnknownCheckpoint, message.clone());
-        let (turns, digest) = api::parse_checkpoint(id).ok_or_else(unknown)?;
+        let (turns, _) = api::parse_checkpoint(id).ok_or_else(unknown)?;
         let n = turns as usize;
-        if self.digests.get(n) != Some(&digest) {
+        if n >= self.digests.len() {
             return Err(unknown());
         }
+        let cursor = (0..=self.presentation.len())
+            .find(|&p| {
+                self.presentation[..p].iter().all(|(at, _)| *at <= n)
+                    && self.checkpoint_at(n, p) == id
+            })
+            .ok_or_else(unknown)?;
         let not = |message: String| Refused::new(Code::NotReproduced, message);
-        let (fresh, books) = self.replay(n).map_err(not)?;
+        let (fresh, books) = self.replay(n, cursor).map_err(not)?;
         let (mut was, now) = (self.engine.turns(0), fresh.turns(0));
         was.truncate(n);
         let changed = "; the app or the engine changed since";
@@ -224,16 +228,24 @@ impl<E: Engine> State<E> {
         }
         (self.engine, self.books) = (fresh, books);
         self.journal.truncate(n);
-        self.presentation.retain(|(at, _)| *at <= n);
+        self.presentation.truncate(cursor);
         self.digests.truncate(n + 1);
         (self.work, self.cancelled) = (self.books.outstanding(), vec![]);
         Ok(Answer::Url(self.engine.url()))
     }
-
-    fn replay(&self, n: usize) -> Result<(E, Books<E::Capability>), String> {
+    fn replay(&self, n: usize, cursor: usize) -> Result<(E, Books<E::Capability>), String> {
+        #[cfg(test)]
+        let cursor = if self.ignore_cursor {
+            self.presentation.len()
+        } else {
+            cursor
+        };
         let (mut engine, mut books) = ((self.make)()?, Books::new());
         for i in 0..=n {
-            for (_, op) in self.presentation.iter().filter(|(at, _)| *at == i) {
+            for (_, op) in self.presentation[..cursor]
+                .iter()
+                .filter(|(at, _)| *at == i)
+            {
                 match op {
                     Op::TakeRevision => {
                         engine.take_revision()?;
@@ -277,7 +289,6 @@ impl<E: Engine> State<E> {
         }
         Ok((engine, books))
     }
-
     /// Whether a wait's condition holds: what satisfied it, or the last value seen.
     pub fn holds(&mut self, until: &Until) -> Result<String, String> {
         let seen = match until {
@@ -314,3 +325,6 @@ impl<E: Engine> State<E> {
         }
     }
 }
+#[cfg(test)]
+#[path = "state_tests.rs"]
+mod tests;

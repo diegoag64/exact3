@@ -282,7 +282,10 @@ pub fn answer(request: &Request) -> Outcome {
             },
             Err(e) => return Outcome::refused(vec![internal(&e.to_string())]),
         },
-        (None, Some(message), None) => Reply::Failed { message },
+        (None, Some(message), None) => Reply::Failed {
+            kind: exact_engine_api::FailureKind::Network,
+            message,
+        },
         _ => return conflicting("give `--body` (with `--status` if not 200) or `--failed`"),
     };
     let ticket: Option<u64> = target(request).parse().ok();

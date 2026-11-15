@@ -77,7 +77,7 @@ ceiling = 1400
 [[piece]]
 path = "engine"
 check = "cargo test -p exact-engine-slice -p exact-engine-interim"
-seeded = "cargo test -p exact-engine-interim --test notes_slice seeded_"
+seeded = "cargo test -p exact-engine-interim seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 1150
 interim = "engine/interim"
