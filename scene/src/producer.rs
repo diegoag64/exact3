@@ -9,6 +9,8 @@ use exact_kernel::Kernel;
 #[derive(Debug)]
 pub struct Producer {
     session: u64,
+    receipts: Option<Box<crate::receipts::Receipts>>,
+    empty: Snapshot,
     generation: u32,
     revision: u64,
     acknowledged: Option<(u64, Tables)>,
@@ -25,12 +27,39 @@ impl Producer {
             return Err("session or generation is zero; supply nonzero identities".into());
         }
         let (revision, acknowledged, out, pending) = (0, None, None, None);
-        Ok(Self { session, generation, revision, acknowledged, out, pending })
+        Ok(Self {
+            session,
+            generation,
+            revision,
+            acknowledged,
+            out,
+            pending,
+            receipts: None,
+            empty: Snapshot::default(),
+        })
     }
 
     /// [`Producer::next`] for the settled kernel.
     pub fn publish(&mut self, kernel: &Kernel, facts: &Facts) -> Refused<Option<Revision>> {
-        self.next(walk(kernel, facts)?)
+        self.publish_keeping(kernel, facts, &BTreeMap::new())
+    }
+
+    /// Publish while retaining platform composition values for the named generations.
+    pub fn publish_keeping(
+        &mut self,
+        kernel: &Kernel,
+        facts: &Facts,
+        composing: &BTreeMap<u32, (u32, u32, String)>,
+    ) -> Refused<Option<Revision>> {
+        let state = self.receipts.get_or_insert_with(|| {
+            Box::new(crate::receipts::Receipts::new(self.session, self.generation))
+        });
+        state.publish(kernel, facts, composing)
+    }
+
+    /// The immutable snapshot of the latest receipt publication, including one in flight.
+    pub fn snapshot(&self) -> &Snapshot {
+        self.receipts.as_ref().map_or(&self.empty, |r| &r.snapshot)
     }
 
     /// Offer a fresh walk and take what that publishes, for a caller that hands each revision
@@ -64,6 +93,9 @@ impl Producer {
     /// The consumer presented `ack.revision`, the one in flight; later changes are made
     /// against it, starting with what changed meanwhile.
     pub fn acknowledge(&mut self, ack: &Acknowledgement) -> Refusal {
+        if let Some(state) = &mut self.receipts {
+            return state.acknowledge(ack);
+        }
         if (ack.session, ack.generation) != (self.session, self.generation) {
             return Err("an acknowledgement from another session; restart that consumer".into());
         }
@@ -82,6 +114,9 @@ impl Producer {
 
     /// The consumer refused a revision: the next is whole, even if nothing changed.
     pub fn refused(&mut self) {
+        if let Some(state) = &mut self.receipts {
+            state.refused();
+        }
         (self.acknowledged, self.out, self.pending) = (None, None, None);
     }
 

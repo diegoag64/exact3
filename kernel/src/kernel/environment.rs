@@ -15,6 +15,7 @@ impl Kernel {
             incarnation,
             provisional_layouts,
             receipts,
+            publication,
             document_commit,
             region,
             region_leases,
@@ -51,7 +52,7 @@ impl Kernel {
                 r.provisional_chrome,
             )
         });
-        format!("{arena:?}|{mirror:?}|{host:?}|{selectors:?}|{epoch}|{incarnation}|{provisional_layouts}|{history:?}|{document_commit:?}|{region:?}|{}|{on_demand}|{detached}|{awaiting:?}|{symbol_revision:?}|{wide:?}", region_leases.has_live())
+        format!("{arena:?}|{mirror:?}|{host:?}|{selectors:?}|{epoch}|{incarnation}|{provisional_layouts}|{history:?}|{publication:?}|{document_commit:?}|{region:?}|{}|{on_demand}|{detached}|{awaiting:?}|{symbol_revision:?}|{wide:?}", region_leases.has_live())
     }
 
     /// Restore the host's previous scale report after a refused update, including

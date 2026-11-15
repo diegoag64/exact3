@@ -28,6 +28,7 @@ mod document;
 mod environment;
 mod geometry;
 mod history;
+mod publication;
 use history::RetainedReceipt;
 mod intrinsic;
 pub(crate) mod owner;
@@ -344,6 +345,7 @@ pub struct Kernel {
     incarnation: u64,
     provisional_layouts: u64,
     receipts: VecDeque<RetainedReceipt>,
+    publication: publication::Publication,
     document_commit: Option<Box<txn::DocumentCommit>>,
     region: Option<crate::region::RegionState>,
     region_leases: crate::region::RegionLeases,
@@ -420,6 +422,7 @@ impl Kernel {
             incarnation: 1,
             provisional_layouts: 0,
             receipts: VecDeque::new(),
+            publication: Default::default(),
             document_commit: None,
             region: None,
             region_leases: Default::default(),
@@ -707,6 +710,7 @@ impl Kernel {
             }
         };
         receipt.epoch = self.epoch;
+        self.publication.record(&receipt);
         if engine(&mut self.layout).provisional_chrome() {
             self.provisional_layouts += 1;
         }
@@ -1096,6 +1100,7 @@ impl Kernel {
             (!self.on_demand).then(|| Box::new(LayoutTree::new()) as Box<dyn LayoutMirror>);
         self.selectors.clear();
         self.receipts.clear();
+        self.publication = Default::default();
         self.incarnation += 1;
         self.epoch += 1;
         self.wide_changed();
@@ -1122,6 +1127,7 @@ impl Kernel {
             incarnation: self.incarnation,
             provisional_layouts: self.provisional_layouts,
             receipts: VecDeque::new(),
+            publication: Default::default(),
             document_commit: None,
             region: None,
             region_leases: Default::default(),

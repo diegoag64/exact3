@@ -196,7 +196,9 @@ impl Kernel {
         // this commit left.
         receipt.timelines = crate::timeline::refresh(&mut self.arena, &receipt);
         if self.receipts.len() == RECEIPT_RING {
-            self.receipts.pop_front();
+            if let Some(old) = self.receipts.pop_front() {
+                self.publication.commit_floor = self.publication.commit_floor.max(old.epoch());
+            }
         }
         if self
             .region

@@ -158,7 +158,7 @@ impl Snapshot {
     /// In each outlet only the top entry takes input; the content of the others is covered.
     /// An entry not yet realised has no outlet of its own: it is in the stack of the entry
     /// before it in the router's order, so a push whose content is not realised still covers.
-    fn cover(&mut self) {
+    pub(crate) fn cover(&mut self) {
         let (mut top, mut outlet) = (BTreeMap::new(), 0);
         for (e, _) in self.entries() {
             outlet = if e.node != 0 { e.outlet } else { outlet };

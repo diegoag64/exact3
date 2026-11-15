@@ -156,8 +156,12 @@ struct Walked(Interim, Check, Option<Revision>);
 
 impl Walked {
     fn walk(&mut self) {
-        if let Some(change) = self.0.take_revision().expect("the interim publishes") {
-            let fresh = self.0.walk().expect("the interim walks").expect("it booted");
+        let published = self.0.take_revision().expect("the interim publishes");
+        let Some(fresh) = self.0.walk().expect("the interim walks") else { return };
+        let expected = self.1.producer.next(fresh.clone()).expect("the reference publishes");
+        assert_eq!(serde_json::to_vec(&published).unwrap(), serde_json::to_vec(&expected).unwrap());
+        if let Some(r) = &expected { self.1.producer.acknowledge(&Acknowledgement::new(r.header.session, r.header.revision, r.header.generation)).unwrap(); }
+        if let Some(change) = published {
             if self.1.seed == Seed::StaleGenerationWhole && change.header.whole == 0 {
                 // As if the consumer refused: the producer answers with a whole snapshot.
                 let mut whole = Producer::new(1, 1).unwrap().next(fresh.clone()).unwrap().unwrap();

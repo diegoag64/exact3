@@ -19,3 +19,5 @@ exact-engine-shell = { path = "../shell" }
 exact-route = { path = "../../route" }
 serde_json = "1.0"
 exact-diag = { path = "../../diag" }
+exact-runner = { path = "../../runner" }
+libc = "0.2"

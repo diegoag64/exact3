@@ -631,7 +631,9 @@ dependencies = [
  "exact-location",
  "exact-plan",
  "exact-route",
+ "exact-runner",
  "exact-scene",
+ "libc",
  "serde_json",
 ]
 

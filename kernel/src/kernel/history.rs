@@ -99,6 +99,8 @@ impl RetainedReceipt {
         }
     }
 
+    pub(super) fn epoch(&self) -> u64 { self.epoch }
+
     pub(super) fn receipt(&self) -> CommitReceipt {
         CommitReceipt {
             batch: self.batch,

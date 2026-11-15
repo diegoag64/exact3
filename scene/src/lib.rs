@@ -9,6 +9,7 @@ pub const SWIFT: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene.swift"));
 
 mod paint;
 mod producer;
+mod receipts;
 mod read;
 mod sides;
 mod snapshot;

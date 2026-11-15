@@ -52,7 +52,12 @@ fn authored_size(kernel: &Kernel, node: u32) -> bool {
 }
 
 /// One node's record, and its rows in the side tables it has.
-fn record<S: Sink>(kernel: &Kernel, n: &NodeRef<'_>, facts: &Facts, sink: &mut S) -> Refused<Item> {
+pub(crate) fn record<S: Sink>(
+    kernel: &Kernel,
+    n: &NodeRef<'_>,
+    facts: &Facts,
+    sink: &mut S,
+) -> Refused<Item> {
     crate::paint::record(kernel, n, sink)?;
     let (control, node, props) = (n.props.str(PropId::Type), n.id, &n.props);
     let kind = kind_of(n.node_type, control).ok_or_else(|| {

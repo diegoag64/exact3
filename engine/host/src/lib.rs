@@ -34,7 +34,6 @@ impl TextMeasurer for Measure {
 pub struct Host {
     session: u64,
     scene: Producer,
-    snapshot: Snapshot,
     flight: bool,
     composing: BTreeMap<Node, (u32, u32, String)>,
 }
@@ -43,7 +42,6 @@ impl Host {
         Ok(Self {
             session,
             scene: Producer::new(session, 1)?,
-            snapshot: Snapshot::default(),
             flight: false,
             composing: BTreeMap::new(),
         })
@@ -88,7 +86,7 @@ impl Host {
         };
         let target = Target::new(revision, node, generation);
         let current = Target::new(0, node, generation);
-        if self.snapshot.resolve(&target).is_err()
+        if self.scene.snapshot().resolve(&target).is_err()
             || self
                 .current(kernel, facts)
                 .and_then(|s| s.resolve(&current))
@@ -113,8 +111,8 @@ impl Host {
             return Err(Verdict::StaleGeneration);
         }
         let generation = |s: &Snapshot| s.item(o.node).map(|i| i.node.generation);
-        if o.revision != self.snapshot.header.revision
-            || generation(&self.snapshot) != Some(o.node_generation)
+        if o.revision != self.scene.snapshot().header.revision
+            || generation(&self.scene.snapshot()) != Some(o.node_generation)
             || self
                 .current(kernel, facts)
                 .ok()
@@ -135,7 +133,7 @@ impl Host {
         match kind {
             Observed::Composition | Observed::Value => {
                 let target = Target::new(o.revision, o.node, o.node_generation);
-                self.snapshot
+                self.scene.snapshot()
                     .resolve(&target)
                     .map_err(|_| Verdict::Dropped)?;
                 if let Some((g, interaction, _)) = self.composing.get(&o.node) {
@@ -144,8 +142,7 @@ impl Host {
                     }
                 }
                 if kind == Observed::Composition && matches!(phase, Phase::Began | Phase::Changed) {
-                    let held = self
-                        .snapshot
+                    let held = self.scene.snapshot()
                         .row::<Text>(o.node)
                         .map_or(String::new(), |(_, t)| t.clone());
                     self.composing.entry(o.node).or_insert((
@@ -186,14 +183,14 @@ impl Host {
         if self.scene.acknowledge(&shown).is_err() {
             return Verdict::OutOfOrder;
         }
-        self.flight = shown.revision != self.snapshot.header.revision;
+        self.flight = shown.revision != self.scene.snapshot().header.revision;
         Verdict::Accepted
     }
     pub fn refuse(&mut self, shown: Acknowledgement) -> Verdict {
         if let Err(v) = self.identity(shown) {
             return v;
         }
-        if !self.flight || shown.revision != self.snapshot.header.revision {
+        if !self.flight || shown.revision != self.scene.snapshot().header.revision {
             return Verdict::OutOfOrder;
         }
         self.scene.refused();
@@ -207,9 +204,8 @@ impl Host {
         if self.flight {
             return Ok(None);
         }
-        let revision = self.scene.next(self.walk(kernel, facts)?)?;
-        if let Some(r) = &revision {
-            self.snapshot.apply(r)?;
+        let revision = self.scene.publish_keeping(kernel, facts, &self.composing)?;
+        if revision.is_some() {
             self.flight = true;
         }
         Ok(revision)

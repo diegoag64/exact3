@@ -62,8 +62,8 @@ path = "scene"
 check = "cargo test -p exact-scene"
 seeded = "cargo test -p exact-scene --test changes seeded_"
 interface = "scene/src/lib.rs"
-# Heading level, resolved text style and generated range validation add 31 source lines.
-ceiling = 1156
+# Receipt publication retains sparse rows, tree order and acknowledgement coverage (+600 lines).
+ceiling = 1756
 
 [[piece]]
 path = "apple"
