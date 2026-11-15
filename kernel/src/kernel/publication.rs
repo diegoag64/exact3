@@ -22,6 +22,21 @@ impl Publication {
     }
 }
 impl Kernel {
+    /// Whether ordinary layout has unsettled inputs. This is conservative across roots
+    /// and host blocks; paint-only exports do not dirty the layout projection.
+    pub fn needs_layout(&self, root: ViewId, offer: Offer) -> Result<bool, KernelError> {
+        let slot = self.layout_root_slot(root, offer)?;
+        let Some(tree) = self.layout.as_deref().and_then(LayoutMirror::tree_ref) else {
+            return Ok(true);
+        };
+        let Some(node) = self.arena.taffy(slot) else { return Ok(true) };
+        Ok(!self.arena.layout_dirty.is_empty()
+            || self.symbols_pending()
+            || tree.has_presented_height()
+            || tree.last_offer(node) != Some(offer)
+            || tree.is_dirty(node)
+            || self.arena.env().with_viewport(offer) != *self.arena.env())
+    }
     /// Last retained layout publication. Unchanged layout passes do not advance it.
     pub fn publication_serial(&self) -> u64 {
         self.publication.serial

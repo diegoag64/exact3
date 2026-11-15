@@ -55,7 +55,7 @@ fn paint_change() -> (Snapshot, Revision, Tables) {
         .unwrap();
     press(&mut r, "change");
     let tables = walk(r.kernel(), &Facts::default()).unwrap();
-    (s, p.next(tables.clone()).unwrap().unwrap(), tables)
+    (s, p.publish(r.kernel(), &Facts::default()).unwrap().unwrap(), tables)
 }
 #[test]
 fn a_paint_only_change_changes_only_its_table() {

@@ -51,6 +51,9 @@ impl Producer {
         facts: &Facts,
         composing: &BTreeMap<u32, (u32, u32, String)>,
     ) -> Refused<Option<Revision>> {
+        if self.revision != 0 {
+            return Err("table input is already selected; use a new producer for publish".into());
+        }
         let state = self.receipts.get_or_insert_with(|| {
             Box::new(crate::receipts::Receipts::new(self.session, self.generation))
         });
@@ -77,6 +80,9 @@ impl Producer {
     /// A fresh walk. With a revision in flight it waits for the acknowledgement; otherwise it
     /// is published, replacing a revision not taken. Nothing changed publishes nothing.
     pub fn offer(&mut self, tables: Tables) -> Refusal {
+        if self.receipts.is_some() {
+            return Err("receipt input is already selected; use publish for this producer".into());
+        }
         match &self.out {
             Some((_, _, None)) => self.pending = Some(tables),
             Some((_, t, _)) if *t == tables => {}

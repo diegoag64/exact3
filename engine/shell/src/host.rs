@@ -82,12 +82,10 @@ impl Shell {
                 .map_err(|e| e.to_string())?;
         }
         for root in self.kernel.roots() {
-            self.kernel
-                .compute_layout(
-                    root,
-                    exact_kernel::Offer::definite(self.viewport.width, self.viewport.height),
-                )
-                .map_err(|e| e.to_string())?;
+            let offer = exact_kernel::Offer::definite(self.viewport.width, self.viewport.height);
+            if self.kernel.needs_layout(root, offer).map_err(|e| e.to_string())? {
+                self.kernel.compute_layout(root, offer).map_err(|e| e.to_string())?;
+            }
         }
         Ok(())
     }

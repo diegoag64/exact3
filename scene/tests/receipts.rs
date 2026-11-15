@@ -1,6 +1,8 @@
 //! The retained producer is judged by the whole-walk definition after every kernel turn.
-#[path = "receipts/reference.rs"]
+#[path = "../../engine/host/tests/support/receipt_reference.rs"]
 mod reference;
+#[path = "receipts/product.rs"]
+mod product;
 use exact_kernel::{Kernel, NodeType, Offer, Op, PropId, StyleId, StyleProps, StyleValue};
 use exact_scene::*;
 
@@ -71,9 +73,12 @@ impl Differential {
         }
     }
     fn turn(&mut self, k: &Kernel, take: bool) -> Option<Revision> {
+        self.turn_against(k, k, take)
+    }
+    fn turn_against(&mut self, k: &Kernel, oracle: &Kernel, take: bool) -> Option<Revision> {
         let facts = Facts::default();
         let mut a = self.actual.publish(k, &facts).unwrap();
-        let b = self.reference.publish(k, &facts).unwrap();
+        let b = self.reference.publish(oracle, &facts).unwrap();
         if std::env::var_os("EXACT_SCENE_STUB_OMITS_MOVED").is_some() && self.turns > 0 {
             if let Some(r) = &mut a {
                 r.nodes.pop();
@@ -96,17 +101,8 @@ impl Differential {
         a
     }
 }
-#[test]
-fn generated_kernel_product_equals_the_whole_walk() {
-    let started = std::time::Instant::now();
-    let mut turns = 0;
-    for first in 0..15 {
-        for second in 0..15 {
-            let mut k = fixture();
-            let mut d = Differential::new();
-            d.turn(&k, true);
-            for op in [first, second] {
-                let ops = match op {
+fn mutation(op: usize) -> Vec<Op> {
+    match op {
                     0 => vec![text(4, "changed")],
                     1 => vec![Op::SetChildren { id: 2, children: vec![5, 4] }],
                     2 => vec![
@@ -141,14 +137,30 @@ fn generated_kernel_product_equals_the_whole_walk() {
                     }],
                     14 => vec![style(4, StyleId::Opacity, StyleValue::Number(0.5))],
                     _ => vec![Op::SetChildren { id: 1, children: vec![1] }],
-                };
+                }
+}
+#[test]
+fn generated_kernel_product_equals_the_whole_walk() {
+    let started = std::time::Instant::now();
+    let mut turns = 0;
+    for first in 0..15 {
+        for second in 0..15 {
+            let mut k = fixture();
+            let mut oracle = fixture();
+            let mut d = Differential::new();
+            d.turn(&k, true);
+            for op in [first, second] {
+                let ops = mutation(op);
                 for op in &ops {
                     assert!(operation(op) < 9);
                 }
                 let _ = k.apply(0, d.turns as u64, &ops);
-                k.compute_layout(1, Offer::definite(300., 500.)).unwrap();
-                d.turn(&k, true);
-                d.turn(&k, true);
+                let _ = oracle.apply(0, d.turns as u64, &ops);
+                let offer = Offer::definite(300., 500.);
+                if k.needs_layout(1, offer).unwrap() { k.compute_layout(1, offer).unwrap(); }
+                oracle.compute_layout(1, offer).unwrap();
+                d.turn_against(&k, &oracle, true);
+                d.turn_against(&k, &oracle, true);
             }
             turns += d.turns;
         }
@@ -185,8 +197,8 @@ fn seeded(seed: Seed) -> Result<(), String> {
     let mut k = fixture();
     let mut actual = Producer::new(1, 1)?;
     let mut reference = reference::Producer::new(1, 1)?;
-    let first = actual.publish(&k, &Facts::default())?.unwrap();
-    reference.publish(&k, &Facts::default())?;
+    let first = actual.publish(&k, &Facts::default()).expect("unmodified producer publishes").unwrap();
+    reference.publish(&k, &Facts::default()).expect("unmodified reference publishes");
     actual.acknowledge(&ack(&first))?;
     reference.acknowledge(&ack(&first))?;
     let ops = match seed {
@@ -203,8 +215,10 @@ fn seeded(seed: Seed) -> Result<(), String> {
     };
     k.apply(0, 2, &ops).unwrap();
     k.compute_layout(1, Offer::definite(300., 500.)).unwrap();
-    let mut a = actual.publish(&k, &Facts::default())?;
-    let mut b = reference.publish(&k, &Facts::default())?;
+    let a = actual.publish(&k, &Facts::default()).expect("unmodified producer publishes");
+    let mut b = reference.publish(&k, &Facts::default()).expect("unmodified reference publishes");
+    assert_eq!(bytes(&a), bytes(&b), "unmodified {seed:?}");
+    let mut a = a.clone();
     match seed {
         Seed::Moved => a.as_mut().unwrap().nodes.retain(|n| n.node != 4),
         Seed::FrameParent => a.as_mut().unwrap().nodes.retain(|n| n.node != 2),

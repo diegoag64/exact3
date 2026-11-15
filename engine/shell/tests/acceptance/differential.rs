@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../../host/tests/support/receipt_reference.rs"]
+mod receipt_reference;
 use super::explorer::ShellSubject;
 use super::*;
 use diff::{Observed, Report, Snapshot};
@@ -63,6 +66,8 @@ pub(super) struct Pair {
     pub(super) runner: Runner<Carrier>,
     pub(super) plan: Plan,
     pub(super) issued: Vec<(Capability, u64)>,
+    receipts: exact_scene::Producer,
+    receipt_walk: receipt_reference::Producer,
     spent: std::collections::BTreeSet<u64>,
     pub(super) history: String,
     seed: Option<String>,
@@ -91,6 +96,8 @@ impl Pair {
             runner: <Runner<Carrier> as Subject>::boot(&p, vec![]),
             plan,
             issued: vec![],
+            receipts: exact_scene::Producer::new(1, 1).unwrap(),
+            receipt_walk: receipt_reference::Producer::new(1, 1).unwrap(),
             spent: Default::default(),
             history: "declared\nboot".into(),
             seed: None,
@@ -107,6 +114,20 @@ impl Pair {
         _before: Vec<(String, u64)>,
         _delivering: Option<u64>,
     ) {
+        // Compare both publications after every generated turn, including empty attempts.
+        self.shell.0.layout().unwrap();
+        let facts = self.shell.0.facts();
+        for _ in 0..2 {
+            let actual = self.receipts.publish(&self.shell.0.kernel, &facts).unwrap();
+            let expected = self.receipt_walk.publish(&self.shell.0.kernel, &facts).unwrap();
+            assert_eq!(serde_json::to_vec(&actual).unwrap(), serde_json::to_vec(&expected).unwrap(), "{}", self.history);
+            if let Some(r) = actual {
+                let h = r.header;
+                let ack = exact_scene::Acknowledgement::new(h.session, h.revision, h.generation);
+                self.receipts.acknowledge(&ack).unwrap();
+                self.receipt_walk.acknowledge(&ack).unwrap();
+            }
+        }
         let sw = self.shell.0.take_work();
         let rw = self.runner.take_requests();
         let mut left = self.shell.snapshot(&self.plan);

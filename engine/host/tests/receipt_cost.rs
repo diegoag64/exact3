@@ -1,6 +1,8 @@
-//! Instruction readings for ordinary layout and receipt publication over the cost subjects.
+#[path = "support/receipt_subjects.rs"]
+mod subjects;
+// Instruction readings for ordinary layout and receipt publication over the cost subjects.
 #[allow(dead_code)]
-#[path = "../../../scene/tests/receipts/reference.rs"]
+#[path = "support/receipt_reference.rs"]
 mod reference;
 use exact_kernel::{Kernel, Offer};
 use exact_runner::{Outcome, Response, Runner};

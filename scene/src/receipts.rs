@@ -17,7 +17,7 @@ pub(crate) struct Receipts {
     keys: BTreeMap<NodeKey, u32>,
     allocations: BTreeMap<u32, NodeKey>,
     positions: BTreeMap<u32, usize>,
-    paint: BTreeMap<u32, (po::Own, bool, bool)>,
+    paint: BTreeMap<u32, (po::Own, bool, bool, usize)>,
     potentials: BTreeMap<u32, po::Potentials>,
     navigation: BTreeMap<u32, (u64, u32, Presentation)>,
     composing: BTreeMap<u32, (u32, u32, String)>,
@@ -76,10 +76,16 @@ impl Receipts {
         let fresh = self.stamp.is_none_or(|s| s.0 != stamp.0 || s.1 > stamp.1 || s.2 > stamp.2);
         let (mut dirty, mut gone) = (Ids::new(), Ids::new());
         let mut rebuild = fresh;
+        let mut invalid = Ids::new();
         if let Some(s) = self.stamp.filter(|_| !fresh) {
             match (kernel.receipts_since(s.1), kernel.layouts_since(s.2)) {
                 (Some(commits), Some(layouts)) => {
                     for r in commits {
+                        for key in &r.display_changed {
+                            if let Some(n) = kernel.node_by_key(*key) {
+                                ancestors(kernel, n.id, &mut invalid);
+                            }
+                        }
                         for key in r.destroyed {
                             if let Some(&id) = self.keys.get(&key) {
                                 gone.insert(id);
@@ -104,7 +110,7 @@ impl Receipts {
             dirty.extend(kernel.roots());
             gone.extend(self.snapshot.items.keys().copied());
         }
-        if self.sites != facts.site.is_some() {
+        if facts.site.is_some() || self.sites {
             dirty.extend(self.snapshot.items.keys());
         }
         for (&id, value) in composing.iter().chain(&self.composing) {
@@ -115,17 +121,23 @@ impl Receipts {
         let roots = kernel.roots();
         let mut todo: Vec<_> = dirty.iter().copied().collect();
         while let Some(id) = todo.pop() {
-            let live = kernel.node(id).filter(|_| attached(kernel, id));
+            let live = kernel.node(id).filter(|_| attached(kernel, id, false));
             match live {
                 Some(n) if n.is_inline_run() => {
+                    ancestors(kernel, id, &mut invalid);
                     if let Some(p) = n.parent {
                         if dirty.insert(p) {
                             todo.push(p);
                         }
                     }
+                    gone.insert(id);
                     dirty.remove(&id);
                 }
                 Some(n) => {
+                    for child in n.children() {
+                        if kernel.node(child).is_some_and(|c| c.parent != self.snapshot.parents.get(&child).copied())
+                            && dirty.insert(child) { todo.push(child); }
+                    }
                     if rebuild || !self.snapshot.items.contains_key(&id) {
                         for child in n.children() {
                             if dirty.insert(child) {
@@ -146,7 +158,7 @@ impl Receipts {
         while let Some(id) = todo.pop() {
             if let Some(item) = self.snapshot.items.get(&id) {
                 for &child in &item.children {
-                    if !attached(kernel, child) && gone.insert(child) {
+                    if !attached(kernel, child, true) && gone.insert(child) {
                         todo.push(child);
                     }
                 }
@@ -172,7 +184,7 @@ impl Receipts {
                 lost.extend(
                     old.children
                         .iter()
-                        .filter(|c| !listed.contains(c) && !attached(kernel, **c))
+                        .filter(|c| !listed.contains(c) && !attached(kernel, **c, true))
                         .copied(),
                 );
             }
@@ -191,7 +203,6 @@ impl Receipts {
                 }
             }
         }
-        let mut invalid = Ids::new();
         for item in delta.items.iter().filter(|_| !rebuild) {
             let id = item.node.node;
             let n = kernel.node(id).unwrap();
@@ -274,7 +285,7 @@ impl Receipts {
         let known: Vec<_> = navigation.keys().copied().collect();
         for id in known {
             navigation.remove(&id);
-            if attached(kernel, id) {
+            if attached(kernel, id, false) {
                 if let Some(binding) = navigation_binding(kernel, id)? {
                     navigation.insert(id, binding);
                 }
@@ -460,11 +471,10 @@ impl Receipts {
         path
     }
 }
-fn attached(k: &Kernel, mut id: u32) -> bool {
+fn attached(k: &Kernel, mut id: u32, scene: bool) -> bool {
     while let Some(n) = k.node(id) {
-        if n.is_root {
-            return true;
-        }
+        if scene && n.is_inline_run() { return false; }
+        if n.is_root { return true; }
         let Some(p) = n.parent else { return false };
         id = p;
     }
@@ -476,7 +486,7 @@ fn ancestors(k: &Kernel, mut id: u32, ids: &mut Ids) {
         id = p;
     }
 }
-fn paint_signature(k: &Kernel, id: u32) -> (po::Own, bool, bool) {
+fn paint_signature(k: &Kernel, id: u32) -> (po::Own, bool, bool, usize) {
     let n = k.node(id).unwrap();
     let own = po::own_from(po::Facts {
         style: n.style,
@@ -492,6 +502,7 @@ fn paint_signature(k: &Kernel, id: u32) -> (po::Own, bool, bool) {
         own,
         n.style.wrap_flow == exact_kernel::generated::WrapFlow::Both,
         n.style.mask.has(exact_kernel::StyleId::LayoutTransition),
+        n.children().len(),
     )
 }
 fn navigation_binding(k: &Kernel, id: u32) -> Refused<Option<(u64, u32, Presentation)>> {

@@ -55,7 +55,6 @@ struct Ledger {
     url: String,
     top: u64,
     visits: Vec<(u64, String)>,
-    laid_out: Option<u64>,
 }
 impl Interim {
     /// The optional links selected by a delivered plan, before construction.
@@ -402,9 +401,6 @@ impl Engine for Interim {
         while self.run() != Verdict::Idle {}
         if !host::valid(viewport) {
             return Verdict::AppRefused;
-        }
-        if self.viewport != viewport {
-            self.at.laid_out = None;
         }
         self.viewport = viewport;
         self.layout()

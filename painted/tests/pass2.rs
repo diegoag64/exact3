@@ -330,7 +330,7 @@ fn long_notes_list_keeps_offscreen_rows_with_their_clip() {
                 .unwrap();
         }
         let tables = walk(runner.kernel(), &Facts::default()).unwrap();
-        let change = producer.next(tables.clone()).unwrap().unwrap();
+        let change = producer.publish(runner.kernel(), &Facts::default()).unwrap().unwrap();
         applied.apply(&change).unwrap();
         same(&applied, &fresh(tables)).unwrap();
         check_clips(runner.kernel(), &exact_painted::read(&applied).unwrap()).unwrap();
