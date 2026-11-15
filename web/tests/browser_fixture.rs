@@ -82,6 +82,88 @@ fn std_site() {
     let result = exact_static_web::build(&support::options(&support::hello(), &site));
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     std::fs::write(site.join("two.html"), support::two_copies(temp.path())).unwrap();
+    let counter = support::counter_site(temp.path());
+    for name in ["index.html", "counter/index.html"] {
+        let target = site.join(name);
+        if name != "index.html" {
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::copy(counter.join(name), target).unwrap();
+        }
+    }
+    let mut fragments = Vec::new();
+    for root in ["left", "right"] {
+        let mut request = support::options(
+            &support::counter(),
+            &temp.path().join(format!("active-{root}")),
+        );
+        request.fragment = Some(root.into());
+        let result = exact_static_web::build(&request);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        fragments.push(std::fs::read_to_string(request.out.join("counter/index.html")).unwrap());
+    }
+    let two = include_str!("two-copies.html")
+        .replace("{{left}}", &fragments[0])
+        .replace("{{right}}", &fragments[1]);
+    std::fs::write(site.join("active-two.html"), two).unwrap();
+    std::fs::write(
+        site.join("slice.json"),
+        serde_json::to_vec(
+            &toml::from_str::<toml::Value>(
+                &std::fs::read_to_string(support::counter().join("slice.toml")).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let variant = support::variant(temp.path());
+    let output = support::options(&variant, &site.join("variant"));
+    assert_eq!(exact_static_web::build(&output).exit_code, 0);
+    std::fs::write(
+        output.out.join("slice.json"),
+        serde_json::to_vec(
+            &toml::from_str::<toml::Value>(
+                &std::fs::read_to_string(variant.join("slice.toml")).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let nested = support::nested(&temp.path().join("nested-app"));
+    let output = support::options(&nested, &site.join("nested"));
+    assert_eq!(exact_static_web::build(&output).exit_code, 0);
+    let plan = contract::compile_path(&nested.join("app.contract")).unwrap();
+    let mut engine = Runner::boot(
+        plan,
+        (),
+        Kernel::with_monospace(),
+        Default::default(),
+        "/counter",
+    )
+    .unwrap();
+    let button = engine
+        .kernel()
+        .find_first_by_test_id("counter-increment")
+        .unwrap();
+    let button = engine.kernel().node_by_key(button).unwrap().id;
+    engine.dispatch(button, exact_runner::Event::Press).unwrap();
+    let count = engine
+        .kernel()
+        .find_first_by_test_id("counter-value")
+        .unwrap();
+    let count = engine
+        .kernel()
+        .node_by_key(count)
+        .unwrap()
+        .props
+        .str(exact_kernel::PropId::Text)
+        .unwrap();
+    std::fs::write(
+        site.join("nested-state.json"),
+        serde_json::to_vec(count).unwrap(),
+    )
+    .unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     println!("SITE_URL=http://{}", listener.local_addr().unwrap());
     std::io::stdout().flush().unwrap();
@@ -129,6 +211,13 @@ fn serve(mut stream: TcpStream, site: &std::path::Path) -> bool {
         let name = match path {
             "/" => "index.html",
             "/two.html" => "two.html",
+            "/counter" => "counter/index.html",
+            "/active-two.html" => "active-two.html",
+            "/slice.json" => "slice.json",
+            "/variant/counter" => "variant/counter/index.html",
+            "/variant/slice.json" => "variant/slice.json",
+            "/nested/counter" => "nested/counter/index.html",
+            "/nested-state.json" => "nested-state.json",
             _ => "404.html",
         };
         (
@@ -218,7 +307,7 @@ fn seeded_script_free_document() {
     assert_eq!(exact_static_web::build(&request).exit_code, 0);
     let mut bytes = std::fs::read(request.out.join("index.html")).unwrap();
     assert_script_free(&bytes);
-    bytes.extend_from_slice(b"<script>void 0</script>");
+    bytes.extend_from_slice(b"<script>0</script>");
     seed_refused(
         || assert_script_free(&bytes),
         "static document contains script",
@@ -257,7 +346,7 @@ fn seeded_exact_render_admission() {
     );
     std::fs::write(
         app.join("app.contract"),
-        source.replace("text \"Hello world\"", "button \"Hello world\""),
+        source.replace("text \"Hello world\"", "text \"Hello world\" color=\"red\""),
     )
     .unwrap();
     let request = support::options(&app, &temp.path().join("mutant"));
@@ -266,7 +355,7 @@ fn seeded_exact_render_admission() {
     let refusal = &result.findings[0];
     assert_eq!(refusal.id, "web.static-required");
     assert!(
-        refusal.message == "Node 0 needs Control projection",
+        refusal.message == "Node 0 needs style text_color projection",
         "{refusal:?}"
     );
     assert_eq!(
@@ -309,4 +398,89 @@ fn seeded_text_geometry() {
             println!("seed refused: phone x: browser=1, kernel=0");
         }
     }
+}
+
+#[test]
+fn counter_engine_steps() {
+    let mut engine =
+        exact_engine_interim::Interim::new(&support::counter().join("app.contract"), 1).unwrap();
+    let report = exact_engine_slice::run(&mut engine, &support::counter()).unwrap();
+    assert!(report.failures().is_empty(), "{:?}", report.failures());
+    let temp = tempfile::tempdir().unwrap();
+    let app = support::variant(temp.path());
+    let mut engine = exact_engine_interim::Interim::new(&app.join("app.contract"), 2).unwrap();
+    let report = exact_engine_slice::run(&mut engine, &app).unwrap();
+    assert!(report.failures().is_empty(), "{:?}", report.failures());
+}
+
+#[test]
+fn counter_closure_ratchet() {
+    let temp = tempfile::tempdir().unwrap();
+    let site = support::counter_site(temp.path());
+    let bytes = std::fs::read(site.join("counter/index.html")).unwrap();
+    let ratchets: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let mut compressed = Vec::new();
+    brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22)
+        .write_all(&bytes)
+        .unwrap();
+    for (key, value) in [("raw", bytes.len()), ("brotli", compressed.len())] {
+        assert!(
+            value <= ratchets["counter"][key].as_integer().unwrap() as usize,
+            "counter.{key} = {value}"
+        );
+    }
+    assert!(compressed.len() < 3072);
+    let closure_brotli = compressed.len();
+    let html = String::from_utf8(bytes).unwrap();
+    assert_eq!(html.matches("<script>").count(), 1);
+    let script = html
+        .split_once("<script>")
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    let mut compressed = Vec::new();
+    brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22)
+        .write_all(script.as_bytes())
+        .unwrap();
+    assert!(script.len() <= ratchets["counter"]["script"].as_integer().unwrap() as usize);
+    assert!(
+        compressed.len() <= ratchets["counter"]["script_brotli"].as_integer().unwrap() as usize
+    );
+    assert!(compressed.len() < 1024);
+    println!(
+        "counter: document {} raw, {} Brotli; script {} raw, {} Brotli",
+        html.len(),
+        closure_brotli,
+        script.len(),
+        compressed.len()
+    );
+    assert_script_free(&std::fs::read(site.join("index.html")).unwrap());
+}
+
+#[test]
+fn counter_browser_steps_and_seeded_failures() {
+    let output = std::process::Command::new("bun")
+        .current_dir(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap(),
+        )
+        .args([
+            "test",
+            "web/tests/browser.test.mjs",
+            "--test-name-pattern",
+            "counter",
+        ])
+        .env("EXACT_WEB_TEST_BINARY", std::env::current_exe().unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    println!("{}", String::from_utf8_lossy(&output.stdout));
 }

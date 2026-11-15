@@ -148,3 +148,46 @@ fn location_fields_do_not_capture_query_or_fragment_at_build() {
         assert_eq!(d.range.unwrap().line, 6);
     }
 }
+
+#[test]
+fn repeated_active_site_is_refused_with_its_range_and_fix() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repeated-active");
+    let source = std::fs::read_to_string(app.join("app.contract")).unwrap();
+    let request = Build {
+        app,
+        out: temp.path().join("site"),
+        development: false,
+        fragment: None,
+    };
+    let result = build(&request);
+    assert_eq!(result.verdict, Verdict::Findings, "{:?}", result.findings);
+    let d = &result.findings[0];
+    assert_eq!(d.id, "web.repeated-active-site");
+    assert!(d.message.contains("Node"), "{d:?}");
+    let range = d.range.as_ref().unwrap();
+    assert_eq!(range.line, 10);
+    assert_eq!(&source[range.start..range.end], "button");
+    assert!(d.fixes[0].title.contains("instance"), "{d:?}");
+    assert!(!request.out.exists());
+}
+
+#[test]
+fn repeated_binding_without_a_repeated_handler_is_refused() {
+    let source = "component App\n  state count = 0\n  action increment\n    count = count + 1\n  view\n    column\n      button press=increment\n        text \"Add\"\n      for item in [1, 2] key=item\n        text `${count}`\n";
+    let (_temp, request) = fixture(source);
+    let result = build(&request);
+    assert_eq!(result.verdict, Verdict::Findings);
+    assert_eq!(result.findings[0].id, "web.repeated-active-site");
+    assert_eq!(result.findings[0].range.as_ref().unwrap().line, 10);
+}
+
+#[test]
+fn repeated_static_sites_still_ship_no_script() {
+    let (_temp, request) = fixture("component App\n  view\n    column\n      for item in [1, 2] key=item\n        text \"Static\"\n");
+    let result = build(&request);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+    assert_eq!(html.matches(">Static</div>").count(), 2);
+    assert!(!html.contains("<script"));
+}

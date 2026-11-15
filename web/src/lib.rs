@@ -1,8 +1,10 @@
 //! The static web tier: settled Contract trees become documents (LLP 1172.011 E1, E14).
 #![forbid(unsafe_code)]
 
+mod active;
 mod admission;
 mod diagnostic;
+mod lowering;
 mod output;
 mod projection;
 mod provenance;

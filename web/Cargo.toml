@@ -17,6 +17,8 @@ serde_json = "1"
 sha2 = "0.10"
 
 [dev-dependencies]
+exact-engine-interim = { path = "../engine/interim" }
+exact-engine-slice = { path = "../engine/slice" }
 brotli = "8"
 tempfile = "3"
 toml = "1"

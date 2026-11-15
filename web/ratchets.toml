@@ -8,3 +8,10 @@ brotli = 118
 script = 0
 raw = 466
 brotli = 170
+
+# One press stops at its innermost handler: +1 raw script byte, +5 Brotli.
+[counter]
+raw = 973
+brotli = 356
+script = 224
+script_brotli = 127

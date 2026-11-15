@@ -79,7 +79,7 @@ beforeAll(async () => {
   const executable = process.env.CHROME ?? launcher?.chromium().executable
     ?? (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : Bun.which('google-chrome'));
   if (!executable) throw new Error('Install Chrome or set CHROME to its executable');
-  server = Bun.spawn(['cargo', 'test', '-p', 'exact-static-web', '--test', 'browser_fixture', 'std_site', '--', '--ignored', '--nocapture'],
+  server = Bun.spawn(process.env.EXACT_WEB_TEST_BINARY ? [process.env.EXACT_WEB_TEST_BINARY, 'std_site', '--ignored', '--nocapture'] : ['cargo', 'test', '-p', 'exact-static-web', '--test', 'browser_fixture', 'std_site', '--', '--ignored', '--nocapture'],
     { cwd: root, stdout: 'pipe', stderr: 'inherit' });
   site = await lineMatch(server.stdout, /SITE_URL=(http:\/\/[^\s]+)/);
   profile = mkdtempSync(resolve(tmpdir(), 'exact-static-browser-'));
@@ -188,3 +188,186 @@ test('/nope answers with the emitted 404 document', async () => {
   try { await page.navigate(`${site}/nope`); expect(await page.evaluate('document.body.innerText')).toBe('Not found'); }
   finally { await page.close(); }
 });
+
+
+async function counterSteps(page, prefix = '', origin = site) {
+  const slice = await (await fetch(`${origin}/slice.json`)).json();
+  for (const step of slice.step) {
+    if (step.open) {
+      await page.navigate(`${origin}${step.open}`);
+      if(origin===site) await page.evaluate(`self.counterNodes=['counter-heading','counter-value','counter-increment'].map(id=>document.querySelector('[data-testid="'+id+'"]'))`);
+    }
+    for (const event of step.events ?? []) {
+      const selector = `${prefix} [data-testid="${event.press}"]`;
+      const box = await page.evaluate(`(()=>{const b=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()`);
+      await page.call('Input.dispatchMouseEvent', {type:'mousePressed',button:'left',clickCount:1,...box});
+      await page.call('Input.dispatchMouseEvent', {type:'mouseReleased',button:'left',clickCount:1,...box});
+      await page.evaluate('Promise.resolve(self.exact?.ready).then(()=>null)');
+    }
+    for (const [id, texts] of Object.entries(step.shows)) {
+      const expression = `document.querySelector(${JSON.stringify(`${prefix} [data-testid="${id}"]`)}).textContent`;
+      if(origin !== site) {
+        const deadline = Date.now()+2000;
+        while(await page.evaluate(expression)!==texts.join('') && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,10));
+      }
+      expect(await page.evaluate(expression), step.name).toBe(texts.join(''));
+    }
+    if(origin===site) expect(await page.evaluate(`self.counterNodes.every(n=>n.isConnected && n===document.querySelector('[data-testid="'+n.dataset.testid+'"]'))`)).toBe(true);
+  }
+}
+
+test('counter steps match the engine definition', async () => {
+  const page = await tab();
+  const errors=[];
+  const listener=message=>{ if(message.sessionId===page.sessionId && message.method==='Runtime.exceptionThrown') errors.push(message.params); };
+  cdp.listeners.add(listener);
+  try { await counterSteps(page); expect(errors).toEqual([]); expect(await page.evaluate('document.scripts.length')).toBe(1); }
+  finally { cdp.listeners.delete(listener); await page.close(); }
+});
+
+async function nestedPress(page) {
+  const expected = await (await fetch(`${site}/nested-state.json`)).json();
+  await page.navigate(`${site}/nested/counter`);
+  const box = await page.evaluate(`(()=>{const b=document.querySelector('[data-testid="counter-increment"]').getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()`);
+  await page.call('Input.dispatchMouseEvent', {type:'mousePressed',button:'left',clickCount:1,...box});
+  await page.call('Input.dispatchMouseEvent', {type:'mouseReleased',button:'left',clickCount:1,...box});
+  expect(await page.evaluate(`document.querySelector('[data-testid="counter-value"]').textContent`), 'innermost press matches engine').toBe(expected);
+}
+
+test('counter nested press runs only the engine handler', async () => {
+  const page = await tab();
+  try { await nestedPress(page); } finally { await page.close(); }
+});
+
+async function variantSteps(page) {
+  await counterSteps(page, '', `${site}/variant`);
+  expect(await page.evaluate(`[...document.scripts].map(s=>s.textContent).join('\\n')`), 'unreachable action').not.toContain('unused');
+}
+
+test('counter uses the changed plan and omits an unreachable action', async () => {
+  const page = await tab();
+  try { await variantSteps(page); }
+  finally { await page.close(); }
+});
+
+test('counter first paint survives disabled JavaScript', async () => {
+  const page = await tab();
+  try {
+    await page.call('Emulation.setScriptExecutionDisabled', {value:true});
+    await page.navigate(`${site}/counter`);
+    expect(await page.evaluate(`document.querySelector('[data-testid="counter-value"]').textContent`)).toBe('0');
+  } finally { await page.close(); }
+});
+
+async function independent(page) {
+  await page.navigate(`${site}/active-two.html`);
+  await page.evaluate(`document.querySelector('#left [data-testid="counter-increment"]').click()`);
+  expect(await page.evaluate(`['left','right'].map(id=>document.querySelector('#'+id+' [data-testid="counter-value"]').textContent)`)).toEqual(['1','0']);
+  await page.evaluate(`document.querySelector('#right [data-testid="counter-increment"]').click()`);
+  expect(await page.evaluate(`['left','right'].map(id=>document.querySelector('#'+id+' [data-testid="counter-value"]').textContent)`)).toEqual(['1','1']);
+}
+
+test('counter mounts own independent state', async () => {
+  const page = await tab();
+  try { await independent(page); } finally { await page.close(); }
+});
+
+for (const [name, mutate, two, path, accept, failure] of [
+  ['seeded_counter_nested_press_bubbles', html=>html.replaceAll('e.stopPropagation();', ''), false, '/nested/counter', nestedPress, 'innermost press matches engine'],
+  ['seeded_counter_emitter_prints_every_action', html=>html.replace('</script>', 'function unused(){focus("unused")}</script>'), false, '/variant/counter', variantSteps, 'unreachable action'],
+  ['seeded_counter_handler_adds_two', html=>html.replaceAll('+1)', '+2)'), false],
+  ['seeded_counter_binding_targets_another_node', html=>html.replace('.firstChild.data=', `.ownerDocument.querySelector('[data-testid="counter-heading"]').firstChild.data=`), false],
+  ['seeded_counter_module_state', html=>html.replace(/let s(\d+)=0;/g, 'window.shared??=0;').replace(/s\d+/g, 'window.shared'), true],
+]) {
+  test(name, async () => {
+    const page = await tab();
+    try {
+      await page.call('Fetch.enable', {patterns:[{urlPattern:'*',requestStage:'Response'}]});
+      const listener = async message => {
+        if(message.sessionId!==page.sessionId || message.method!=='Fetch.requestPaused') return;
+        const {requestId,request}=message.params;
+        if(!request.url.endsWith(path ?? (two ? '/active-two.html' : '/counter'))) return page.call('Fetch.continueRequest',{requestId});
+        const response=await page.call('Fetch.getResponseBody',{requestId});
+        const original=response.base64Encoded ? Buffer.from(response.body,'base64').toString() : response.body;
+        const body=mutate(original);
+        expect(body).not.toBe(original);
+        await page.call('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/html'}],body:Buffer.from(body).toString('base64')});
+      };
+      cdp.listeners.add(listener);
+      try { await expect(accept ? accept(page) : two ? independent(page) : counterSteps(page)).rejects.toThrow(failure ?? (two ? 'expect(received)' : 'press once')); }
+      finally { cdp.listeners.delete(listener); }
+      console.info(`${name}: acceptance refused mutated emitted page`);
+    } finally { await page.close(); }
+  });
+}
+
+
+test.skipIf(!process.env.EXACT_WEB_COPY)('counter comparison reading: unchanged copied build and fresh output', async () => {
+  const { writeFileSync } = await import('node:fs');
+  const { brotliCompressSync, constants } = await import('node:zlib');
+  const copy = resolve(process.env.EXACT_WEB_COPY);
+  const server = Bun.serve({port:0, hostname:'127.0.0.1', fetch(request) {
+    const path = new URL(request.url).pathname;
+    if(path==='/slice.json') return fetch(`${site}/slice.json`);
+    const name = path === '/counter' ? 'counter/index.html' : path.slice(1);
+    const file = Bun.file(resolve(copy, name));
+    return new Response(file, {headers:{'Content-Type': name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'}});
+  }});
+  const readings = {};
+  try {
+    for (const [name, origin] of [['fresh',site], ['copy',server.url.origin]]) {
+      const samples = [];
+      let closure;
+      for (let i=0;i<5;i++) {
+        const page = await tab();
+        const urls = new Set(), errors = [];
+        const listener = message => {
+          if(message.sessionId !== page.sessionId) return;
+          if(message.method==='Network.responseReceived' && message.params.response.url.startsWith(origin)) urls.add(message.params.response.url);
+          if(message.method==='Runtime.exceptionThrown') errors.push(message.params);
+        };
+        try {
+          cdp.listeners.add(listener);
+          await page.call('Network.enable');
+          await page.call('Network.setCacheDisabled',{cacheDisabled:true});
+          await cdp.call('Tracing.start',{categories:'v8,devtools.timeline,disabled-by-default-v8.compile,disabled-by-default-v8.runtime_stats',transferMode:'ReturnAsStream'});
+          await counterSteps(page, '', origin);
+          const complete = cdp.event('Tracing.tracingComplete');
+          await cdp.call('Tracing.end');
+          const {stream} = await complete;
+          let trace = '';
+          for (;;) { const part=await cdp.call('IO.read',{handle:stream}); trace+=part.data; if(part.eof) break; }
+          await cdp.call('IO.close',{handle:stream});
+          const events=JSON.parse(trace).traceEvents;
+          writeFileSync(resolve(root,`target/webrt-${name}-trace-${i}.json`),trace);
+          samples.push(events);
+          expect(errors).toEqual([]);
+          closure = await Promise.all([...urls].map(async url=>{
+            const body=Buffer.from(await (await fetch(url)).arrayBuffer());
+            return {file:new URL(url).pathname,raw:body.length,brotli:brotliCompressSync(body,{params:{[constants.BROTLI_PARAM_QUALITY]:11,[constants.BROTLI_PARAM_LGWIN]:22}}).length};
+          }));
+        } finally { cdp.listeners.delete(listener); await page.close(); }
+      }
+      readings[name] = {closure, samples:samples.map(events=>events.filter(e=>e.ph==='X' && /parse|compile|evaluate|FunctionCall/i.test(e.name)))};
+    }
+    readings.browser=await cdp.call('Browser.getVersion');
+    for(const name of ['fresh','copy']) {
+      const metrics=readings[name].samples.map(events=>{
+        const scopes=events.filter(e=>['EvaluateScript','v8.compileModule','v8.evaluateModule','FunctionCall','v8.parseOnBackground'].includes(e.name));
+        const parse=events.filter(e=>['V8.ParseProgram','V8.ParseFunction','V8.PreParse','v8.parseOnBackgroundParsing'].includes(e.name) && scopes.some(s=>s.tid===e.tid && s.ts<=e.ts && s.ts+s.dur>=e.ts+e.dur));
+        let parseUs=0;
+        for(const tid of new Set(parse.map(e=>e.tid))) {
+          let end=0;
+          for(const e of parse.filter(e=>e.tid===tid).sort((a,b)=>a.ts-b.ts)) { parseUs+=Math.max(0,e.ts+e.dur-Math.max(end,e.ts)); end=Math.max(end,e.ts+e.dur); }
+        }
+        return {parse_ms:parseUs/1000,evaluation_ms:events.filter(e=>['EvaluateScript','v8.evaluateModule'].includes(e.name)).reduce((sum,e)=>sum+e.dur,0)/1000};
+      });
+      readings[name].metrics=metrics;
+      readings[name].median=Object.fromEntries(['parse_ms','evaluation_ms'].map(key=>[key,metrics.map(m=>m[key]).sort((a,b)=>a-b)[2]]));
+      console.info(`${name}: ${JSON.stringify({closure:readings[name].closure,median:readings[name].median})}`);
+    }
+    const out=resolve(root,'target/webrt-comparison.json');
+    writeFileSync(out,JSON.stringify(readings,null,2));
+    console.info(`comparison recorded in target/webrt-comparison.json`);
+  } finally { server.stop(true); }
+},30000);

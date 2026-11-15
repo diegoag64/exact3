@@ -30,6 +30,14 @@ pub fn web_plan() -> Plan {
     plan.unwrap_or_else(|error| panic!("{error}"))
 }
 
+/// The plan of a route that names its own entry (`entry_source` in the bar), compiled from
+/// that entry with its imports.
+#[allow(dead_code)]
+pub fn entry_plan(entry: &str) -> Plan {
+    let path = apps().join("web-fixture").join(entry);
+    contract::compile_path(&path).unwrap_or_else(|e| panic!("{e}"))
+}
+
 #[allow(dead_code)]
 pub fn starter_plan() -> Plan {
     let source = read("forma-starter", "app.contract").replace(

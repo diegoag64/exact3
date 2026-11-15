@@ -35,6 +35,9 @@ Direct dependencies are `contract`, `exact-diag`, `exact-op`, `exact-kernel`,
 `exact-plan`, `exact-runner`, `serde` (provenance records), `serde_json`
 (manifest and envelope data), and `sha2` (input and artifact identities).
 The copied compiler and runner account for the remaining repository crates.
+`exact-engine-interim` and `exact-engine-slice` are test-only dependencies: they
+run the shared counter steps against the engine definition. They add nothing
+to the build tool's normal dependency closure or the delivered page.
 
 ## Registry crates
 

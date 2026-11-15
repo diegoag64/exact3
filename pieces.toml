@@ -35,7 +35,8 @@ path = "web"
 check = "cargo test -p exact-static-web"
 seeded = "cargo test -p exact-static-web --test browser_fixture seeded_"
 interface = "web/src/lib.rs"
-ceiling = 1250
+# active regions: lowering, the printer and the activation the counter needs
+ceiling = 2000
 
 # Raised from 5,950 by value-bearing arguments and the session verbs.
 [[piece]]

@@ -17,21 +17,31 @@ pub(crate) fn admit(
     map: &contract::SourceMap,
     app: &Path,
 ) -> Result<(), Box<Diagnostic>> {
-    let handler = plan.nodes.iter().position(|n| !n.handlers.is_empty());
-    let slot = plan
-        .slots
-        .iter()
-        .enumerate()
-        .find(|(i, _)| plan.router != Some(exact_plan::SlotsId(*i as u32)))
-        .map(|(_, s)| Source::Declaration(plan.str(s.name)));
-    // Retain the requirement's own site; tables without source sites keep no range.
+    for (site, node) in plan.nodes.iter().enumerate() {
+        let active = !node.handlers.is_empty()
+            || node
+                .bindings
+                .iter()
+                .any(|id| crate::active::reads_state(plan, plan.binding(id).expr));
+        if active && repeated(plan, node.parent, node.arm) {
+            let d = refusal(
+                crate::diagnostic::REPEATED,
+                format!("Node {site} is an active site inside a repeated region"),
+                "Move the active site outside the loop, or add per-instance active lowering",
+            )
+            .range(provenance::range(map, site, app).map_err(|e| reject(&e, None, map, app))?);
+            return Err(d.into());
+        }
+    }
+    for region in &plan.regions {
+        if [region.subject, region.key]
+            .iter()
+            .any(|code| crate::active::reads_state(plan, *code))
+        {
+            return Err(reject("mutable region structure", None, map, app).into());
+        }
+    }
     let requirements = [
-        (
-            !plan.handlers.is_empty(),
-            "an event handler",
-            handler.map(Source::Node),
-        ),
-        (slot.is_some(), "mutable or browser-kept state", slot),
         (
             !plan.resources.is_empty(),
             "a resource answer or refresh",
@@ -92,4 +102,19 @@ fn reject(
         Err(e) => d.message.push_str(&format!("; {e}")),
     }
     d
+}
+
+// A loop may enclose ordinary nodes and conditional regions before the active site.
+fn repeated(
+    plan: &Plan,
+    parent: Option<exact_plan::NodesId>,
+    arm: Option<exact_plan::ArmsId>,
+) -> bool {
+    parent.is_some_and(|id| {
+        let node = plan.node(id);
+        repeated(plan, node.parent, node.arm)
+    }) || arm.is_some_and(|id| {
+        let region = &plan.regions[plan.arms[id.0 as usize].region.0 as usize];
+        region.kind == exact_plan::RegionKind::Each || repeated(plan, region.parent, region.arm)
+    })
 }

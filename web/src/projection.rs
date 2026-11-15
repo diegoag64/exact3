@@ -17,6 +17,11 @@ struct Element {
 
 const ELEMENTS: &[Element] = &[
     Element {
+        kind: NodeType::Control,
+        tag: "button",
+        content: |_| String::new(),
+    },
+    Element {
         kind: NodeType::View,
         tag: "div",
         content: |_| String::new(),
@@ -39,6 +44,7 @@ pub(crate) fn escape(text: &str) -> String {
 pub(crate) struct Page {
     pub html: String,
     pub elements: BTreeMap<String, Range>,
+    active: crate::active::Active,
 }
 
 pub(crate) fn project(
@@ -49,11 +55,13 @@ pub(crate) fn project(
     let mut page = Page {
         html: String::new(),
         elements: BTreeMap::new(),
+        active: Default::default(),
     };
     for (index, root) in runner.kernel().roots().iter().enumerate() {
         let node = runner.kernel().node(*root).expect("A kernel root exists");
         emit(node, &index.to_string(), runner, map, app, &mut page)?;
     }
+    page.html.push_str(&page.active.script());
     Ok(page)
 }
 
@@ -89,7 +97,10 @@ fn emit(
     }
     let element = ELEMENTS
         .iter()
-        .find(|e| e.kind == node.node_type)
+        .find(|e| {
+            e.kind == node.node_type
+                && (e.kind != NodeType::Control || node.props.str(PropId::Type) == Some("button"))
+        })
         .ok_or_else(|| {
             unsupported(format!(
                 "Node {} needs {:?} projection",
@@ -103,6 +114,15 @@ fn emit(
     for (id, value) in node.props.iter() {
         match id {
             PropId::Text => {}
+            PropId::Type if node.node_type == NodeType::Control => {
+                attrs.push_str(" type=\"button\"")
+            }
+            PropId::AccessibilityRole
+                if node.node_type == NodeType::Control && value.as_str() == Some("button") => {}
+            PropId::TestId => attrs.push_str(&format!(
+                " data-testid=\"{}\"",
+                escape(value.as_str().unwrap_or(""))
+            )),
             PropId::AccessibilityLabel => attrs.push_str(&format!(
                 " aria-label=\"{}\"",
                 escape(value.as_str().unwrap_or(""))
@@ -115,6 +135,13 @@ fn emit(
                 )
             }
         }
+    }
+    if page
+        .active
+        .node(runner, site)
+        .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?
+    {
+        attrs.push_str(&format!(" data-x=\"{}\"", site.0));
     }
     page.elements.insert(path.into(), range);
     page.html.push_str(&format!("<{}{attrs}", element.tag));
@@ -140,6 +167,8 @@ fn unsupported(message: impl Into<String>) -> Diagnostic {
 
 // Units and names come from the kernel vocabulary; this table admits the thin static slice.
 const STYLES: &[(StyleId, &str, &str)] = &[
+    (StyleId::BoxSizing, "box-sizing", ""),
+    (StyleId::Appearance, "appearance", ""),
     (StyleId::Display, "display", ""),
     (StyleId::FlexDirection, "flex-direction", ""),
     (StyleId::Width, "width", ""),

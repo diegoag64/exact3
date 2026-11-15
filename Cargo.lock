@@ -892,6 +892,8 @@ dependencies = [
  "brotli",
  "contract",
  "exact-diag",
+ "exact-engine-interim",
+ "exact-engine-slice",
  "exact-kernel",
  "exact-op",
  "exact-plan",

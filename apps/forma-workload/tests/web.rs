@@ -11,8 +11,10 @@ fn navigate(r: &mut Runner<Answers>, url: &str) {
 #[test]
 fn every_bar_target_exists_on_the_route_open_at_that_step() {
     let bar = manifest("web-fixture", "bar.toml");
-    let plan = web_plan();
+    let full = web_plan();
     for row in bar["route"].as_array().unwrap() {
+        let entry = row.get("entry_source").and_then(toml::Value::as_str);
+        let plan = entry.map_or_else(|| full.clone(), entry_plan);
         for leg in [
             row["interaction"].as_array().unwrap(),
             bar["measures"]["repeat"]["steps"].as_array().unwrap(),

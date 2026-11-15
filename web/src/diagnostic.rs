@@ -7,6 +7,12 @@ pub(crate) const STATIC: Id = Id {
     severity: Severity::Error,
     title: "The route needs an active region",
 };
+pub(crate) const REPEATED: Id = Id {
+    name: "web.repeated-active-site",
+    class: Class::Finding,
+    severity: Severity::Error,
+    title: "An active plan site needs separate instances",
+};
 pub(crate) const INPUT: Id = Id {
     name: "web.input-invalid",
     class: Class::Finding,
@@ -31,7 +37,7 @@ pub(crate) fn refusal(id: Id, message: impl Into<String>, fix: impl Into<String>
         .lost("No site is published.")
         .host_fact(
             "web",
-            "This emitter accepts only build-time state and static elements.",
+            "This emitter supports static elements, numeric state, text bindings and parameterless presses.",
         )
         .fix(Fix::command(
             fix,
