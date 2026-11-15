@@ -1,0 +1,15 @@
+[package]
+name = "exact-engine-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-engine-api = { path = "../api" }
+
+[dev-dependencies]
+exact-engine-interim = { path = "../interim" }
+exact-engine-slice = { path = "../slice" }
+contract = { path = "../../contract/cli" }
+exact-scene = { path = "../../scene" }

@@ -80,9 +80,17 @@ check = "cargo test -p exact-engine-slice -p exact-engine-interim -p contract"
 seeded = "cargo test -p exact-engine-interim -p contract seeded_"
 interface = "engine/api/src/lib.rs"
 # Portable development lookup, typed link selection, and isolated source measurement
-# add 33 lines in engine/interim.
-ceiling = 1378
+# add 33 lines in engine/interim; the slice's presenter scheduling entry point, which
+# direct and worker consumers both use to present each revision between steps, adds 17.
+ceiling = 1395
 interim = "engine/interim"
+
+[[piece]]
+path = "engine/worker"
+check = "cargo test -p exact-engine-worker"
+seeded = "cargo test -p exact-engine-worker seeded_"
+interface = "engine/worker/src/lib.rs"
+ceiling = 350
 
 [[piece]]
 path = "loop"

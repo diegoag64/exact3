@@ -107,6 +107,15 @@ impl Report {
     }
 }
 pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Checked<Report> {
+    drive(engine, app, false)
+}
+/// A presenter takes and acknowledges available revisions after each step, except a
+/// step that explicitly takes or withholds one. A publication observation includes
+/// revisions presented since its previous observation. `run` keeps deferred takes.
+pub fn run_presented<E: Engine>(engine: &mut E, app: &Path) -> Checked<Report> {
+    drive(engine, app, true)
+}
+fn drive<E: Engine>(engine: &mut E, app: &Path, present: bool) -> Checked<Report> {
     let read = |name: &str| std::fs::read(app.join(name)).map_err(|e| format!("{name}: {e}"));
     let text = String::from_utf8(read("slice.toml")?).map_err(|e| e.to_string())?;
     let slice: Slice = toml::from_str(&text).map_err(|e| format!("slice.toml: {e}"))?;
@@ -116,15 +125,16 @@ pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Checked<Report> {
     }
     let mut labels: BTreeMap<String, E::Capability> = BTreeMap::new();
     let mut outcomes = vec![];
-    let mut snapshot = Snapshot::default();
+    let (mut snapshot, mut presented) = (Snapshot::default(), None);
     for step in &slice.step {
         let mut failed = vec![];
         let mut fail = |o: &str, seen: String| failed.push((o.to_string(), seen));
         let (from, before) = (engine.turns(0).len() as u64, engine.url());
         let mut verdicts = vec![];
         if step.revision == Some(false) {
+            presented = None;
             // What earlier steps published, refused or not, is not this step's.
-            if let Err(e) = take(engine, &mut snapshot, true, None) {
+            if let Err(e) = take(engine, &mut snapshot, true) {
                 fail("revision", e);
             }
         }
@@ -357,14 +367,24 @@ pub fn run<E: Engine>(engine: &mut E, app: &Path) -> Checked<Report> {
             fail("restored", "differs from its bytes at the start".into());
         }
         if let Some(want) = step.revision {
-            match take(engine, &mut snapshot, !step.withhold, step.whole) {
-                Ok(seen) if seen == want => {}
-                Ok(seen) => fail("published", seen.to_string()),
+            match take(engine, &mut snapshot, !step.withhold).map(|s| s.or(presented)) {
+                Ok(s) if step.whole.zip(s).is_some_and(|(w, s)| w != s) => {
+                    fail("revision", "revision has the wrong full flag".into())
+                }
+                Ok(s) if s.is_some() == want => {}
+                Ok(s) => fail("published", s.is_some().to_string()),
                 Err(e) => fail("revision", e),
             }
+            presented = None;
             let width = snapshot.tables().items.first().map(|i| i.node.width);
             if step.root_width.is_some() && width != step.root_width {
                 fail("root_width", format!("{width:?}"));
+            }
+        }
+        if present && step.revision.is_none() {
+            match take(engine, &mut snapshot, true) {
+                Ok(seen) => presented = seen.or(presented),
+                Err(e) => fail("revision", e),
             }
         }
         outcomes.push(Outcome {
@@ -402,18 +422,15 @@ fn find<E: Engine>(engine: &mut E, test_id: &str) -> Checked<u32> {
         other => Err(format!("no node has test id {test_id}: {other:?}")),
     }
 }
-fn take<E: Engine>(e: &mut E, held: &mut Snapshot, ack: bool, full: Option<bool>) -> Checked<bool> {
+fn take<E: Engine>(e: &mut E, held: &mut Snapshot, ack: bool) -> Checked<Option<bool>> {
     let Some(r) = e.take_revision()? else {
-        return Ok(false);
+        return Ok(None);
     };
-    if full.is_some_and(|want| (r.header.whole != 0) != want) {
-        return Err("revision has the wrong full flag".into());
-    }
     held.apply(&r)?;
     let h = r.header;
     let shown = Acknowledgement::new(h.session, h.revision, h.generation);
     if ack && e.acknowledge(shown) != Verdict::Accepted {
         return Err("presentation acknowledgement refused".into());
     }
-    Ok(true)
+    Ok(Some(h.whole != 0))
 }

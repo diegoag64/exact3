@@ -1,0 +1,350 @@
+//! A bounded host handle; only `sync` and `turns` wait for engine execution.
+#![forbid(unsafe_code)]
+use exact_engine_api::*;
+use std::collections::VecDeque;
+use std::marker::PhantomData;
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+/// The sequence returned by an accepted enqueue, scoped to this worker.
+pub type Sequence = u64;
+/// A posted call's result, or the terminal report after stop or panic.
+#[derive(Debug)]
+pub enum Notification {
+    Verdict {
+        sequence: Sequence,
+        verdict: Verdict,
+    },
+    Opened {
+        sequence: Sequence,
+        result: Result<String, Refusal>,
+    },
+    /// Includes the call interrupted by a panic, if any. Keep a mailbox to read after drop.
+    Stopped {
+        unrun: Vec<Sequence>,
+        panicked: bool,
+    },
+}
+/// One atomic mailbox drain. A revision remains in flight until explicitly settled.
+pub struct Published<C> {
+    pub revision: Result<Option<Revision>, String>,
+    pub work: Vec<Work<C>>,
+    pub cancelled: Vec<Ticket>,
+    pub notifications: Vec<Notification>,
+}
+impl<C> Default for Published<C> {
+    fn default() -> Self {
+        Self {
+            revision: Ok(None),
+            work: vec![],
+            cancelled: vec![],
+            notifications: vec![],
+        }
+    }
+}
+enum Call<C> {
+    Post(Event),
+    Deliver(C, Reply),
+    Resize(Viewport),
+    Acknowledge(Acknowledgement),
+    Refuse(Acknowledgement),
+    Open(String),
+    Sync(Question, mpsc::Sender<Result<Answered, Verdict>>),
+    Turns(u64, mpsc::Sender<Vec<Turn>>),
+}
+struct State<C> {
+    queue: VecDeque<(Sequence, Call<C>)>,
+    capacity: usize,
+    next: Sequence,
+    active: Option<Sequence>,
+    stopping: bool,
+    notified: bool,
+    url: Option<String>,
+    published: Published<C>,
+    #[cfg(test)]
+    seed: tests::Seed,
+}
+struct Shared<C> {
+    state: Mutex<State<C>>,
+    ready: Condvar,
+}
+/// Cloneable publication access, independent of the handle's lifetime.
+/// Locks protect transfers only; engine calls and the wake never hold them.
+pub struct Mailbox<C> {
+    shared: Arc<Shared<C>>,
+}
+impl<C> Clone for Mailbox<C> {
+    fn clone(&self) -> Self {
+        Self {
+            shared: self.shared.clone(),
+        }
+    }
+}
+impl<C> Mailbox<C> {
+    /// Drain all availability and rearm the coalesced wake atomically.
+    pub fn drain(&self) -> Published<C> {
+        let mut s = self.shared.state.lock().unwrap();
+        s.notified = false;
+        #[cfg(test)]
+        tests::after_drain(&mut s);
+        std::mem::take(&mut s.published)
+    }
+    /// Last canonical URL; `None` means construction has not published yet.
+    pub fn url(&self) -> Option<String> {
+        self.shared.state.lock().unwrap().url.clone()
+    }
+    /// Taking individual fields does not rearm the wake: finish each host turn with `drain`.
+    pub fn take_revision(&self) -> Result<Option<Revision>, String> {
+        std::mem::replace(
+            &mut self.shared.state.lock().unwrap().published.revision,
+            Ok(None),
+        )
+    }
+    pub fn take_work(&self) -> Vec<Work<C>> {
+        std::mem::take(&mut self.shared.state.lock().unwrap().published.work)
+    }
+    pub fn take_cancelled(&self) -> Vec<Ticket> {
+        std::mem::take(&mut self.shared.state.lock().unwrap().published.cancelled)
+    }
+}
+/// One engine and platform, constructed and destroyed on one owned thread.
+/// Nothing that does not construct a worker links its scheduling code.
+pub struct Worker<E: Engine> {
+    mailbox: Mailbox<E::Capability>,
+    engine: PhantomData<fn() -> E>,
+}
+impl<E: Engine> std::ops::Deref for Worker<E> {
+    type Target = Mailbox<E::Capability>;
+    fn deref(&self) -> &Self::Target {
+        &self.mailbox
+    }
+}
+impl<E: Engine + 'static> Worker<E>
+where
+    E::Capability: Send + 'static,
+{
+    /// Starts without waiting for construction. A zero capacity is refused.
+    /// `wake` schedules a host turn; it must return promptly and must not wait for the host.
+    pub fn start(
+        capacity: usize,
+        construct: impl FnOnce() -> E + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
+        if capacity == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "supply a positive queue capacity",
+            ));
+        }
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                queue: VecDeque::new(),
+                capacity,
+                next: 0,
+                active: None,
+                stopping: false,
+                notified: false,
+                url: None,
+                published: Published::default(),
+                #[cfg(test)]
+                seed: tests::Seed::None,
+            }),
+            ready: Condvar::new(),
+        });
+        let thread = shared.clone();
+        std::thread::Builder::new()
+            .name("exact.engine".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut e = construct();
+                    publish(&thread, &mut e, None, &wake);
+                    loop {
+                        let (sequence, call) = {
+                            let mut s = thread.state.lock().unwrap();
+                            while s.queue.is_empty() && !s.stopping {
+                                s = thread.ready.wait(s).unwrap();
+                            }
+                            if s.stopping {
+                                break;
+                            }
+                            let item = s.queue.pop_front().unwrap();
+                            s.active = (item.0 != 0).then_some(item.0);
+                            thread.ready.notify_all();
+                            item
+                        };
+                        let verdict = match call {
+                            Call::Post(event) => {
+                                let v = e.post(event);
+                                if v == Verdict::Queued {
+                                    e.run()
+                                } else {
+                                    v
+                                }
+                            }
+                            Call::Deliver(c, r) => e.deliver(&c, r),
+                            Call::Resize(v) => e.resize(v),
+                            Call::Acknowledge(a) => e.acknowledge(a),
+                            Call::Refuse(a) => e.refuse(a),
+                            Call::Open(url) => {
+                                let result = e.open(&url);
+                                let opened = Notification::Opened { sequence, result };
+                                publish(&thread, &mut e, Some(opened), &wake);
+                                continue;
+                            }
+                            Call::Sync(q, answer) => {
+                                let result = e.sync(q);
+                                publish(&thread, &mut e, None, &wake);
+                                let _ = answer.send(result);
+                                continue;
+                            }
+                            Call::Turns(from, answer) => {
+                                let result = e.turns(from);
+                                publish(&thread, &mut e, None, &wake);
+                                let _ = answer.send(result);
+                                continue;
+                            }
+                        };
+                        publish(
+                            &thread,
+                            &mut e,
+                            Some(Notification::Verdict { sequence, verdict }),
+                            &wake,
+                        );
+                    }
+                }));
+                let mut s = thread.state.lock().unwrap();
+                s.stopping = true;
+                let mut unrun: Vec<_> = s.active.take().into_iter().collect();
+                let queued = std::mem::take(&mut s.queue);
+                unrun.extend(queued.iter().filter_map(|(n, _)| (*n != 0).then_some(*n)));
+                s.published.notifications.push(Notification::Stopped {
+                    unrun,
+                    panicked: result.is_err(),
+                });
+                let notify = !s.notified;
+                s.notified = true;
+                thread.ready.notify_all();
+                drop(s);
+                if notify {
+                    wake();
+                }
+                // Payload destruction may call back into this mailbox.
+                drop(queued);
+            })?;
+        Ok(Self {
+            mailbox: Mailbox { shared },
+            engine: PhantomData,
+        })
+    }
+    pub fn mailbox(&self) -> Mailbox<E::Capability> {
+        self.mailbox.clone()
+    }
+    fn enqueue(&self, call: Call<E::Capability>, synchronous: bool) -> Result<Sequence, Verdict> {
+        let mut s = self.mailbox.shared.state.lock().unwrap();
+        while synchronous && s.queue.len() >= s.capacity && !s.stopping {
+            s = self.mailbox.shared.ready.wait(s).unwrap();
+        }
+        if s.stopping {
+            return Err(Verdict::Ended);
+        }
+        let full = s.queue.len() >= s.capacity;
+        #[cfg(test)]
+        let full = full && s.seed != tests::Seed::Unbounded;
+        if !synchronous && full {
+            return Err(Verdict::QueueFull);
+        }
+        let sequence = if synchronous {
+            0
+        } else {
+            s.next += 1;
+            s.next
+        };
+        #[cfg(test)]
+        let seed = s.seed;
+        s.queue.push_back((sequence, call));
+        #[cfg(test)]
+        tests::after_enqueue(&mut s);
+        self.mailbox.shared.ready.notify_one();
+        drop(s);
+        #[cfg(test)]
+        if seed == tests::Seed::Wait && !synchronous {
+            self.turns(0)?;
+        }
+        Ok(sequence)
+    }
+    /// Nonblocking admission. `QueueFull` enqueues nothing; retry after a host drain.
+    /// The notification carries the eventual turn verdict, rather than `Queued`.
+    pub fn post(&self, event: Event) -> Result<Sequence, Verdict> {
+        self.enqueue(Call::Post(event), false)
+    }
+    pub fn deliver(&self, capability: E::Capability, reply: Reply) -> Result<Sequence, Verdict> {
+        self.enqueue(Call::Deliver(capability, reply), false)
+    }
+    pub fn resize(&self, viewport: Viewport) -> Result<Sequence, Verdict> {
+        self.enqueue(Call::Resize(viewport), false)
+    }
+    pub fn acknowledge(&self, a: Acknowledgement) -> Result<Sequence, Verdict> {
+        self.enqueue(Call::Acknowledge(a), false)
+    }
+    pub fn refuse(&self, a: Acknowledgement) -> Result<Sequence, Verdict> {
+        self.enqueue(Call::Refuse(a), false)
+    }
+    pub fn open(&self, url: impl Into<String>) -> Result<Sequence, Verdict> {
+        self.enqueue(Call::Open(url.into()), false)
+    }
+    /// Waits behind all earlier calls. Presenters must not call this on a thread that must stay live.
+    pub fn sync(&self, question: Question) -> Result<Answered, Verdict> {
+        let (tx, rx) = mpsc::channel();
+        self.enqueue(Call::Sync(question, tx), true)?;
+        rx.recv().unwrap_or(Err(Verdict::Ended))
+    }
+    /// Waits behind all earlier calls. Presenters must not call this on a thread that must stay live.
+    pub fn turns(&self, from: u64) -> Result<Vec<Turn>, Verdict> {
+        let (tx, rx) = mpsc::channel();
+        self.enqueue(Call::Turns(from, tx), true)?;
+        rx.recv().map_err(|_| Verdict::Ended)
+    }
+}
+impl<E: Engine> Drop for Worker<E> {
+    fn drop(&mut self) {
+        self.mailbox.shared.state.lock().unwrap().stopping = true;
+        self.mailbox.shared.ready.notify_all();
+    }
+}
+fn publish<E: Engine>(
+    shared: &Shared<E::Capability>,
+    e: &mut E,
+    notification: Option<Notification>,
+    wake: &impl Fn(),
+) {
+    // Queued calls coalesce before a take; an unread handover keeps its slot.
+    let take = {
+        let s = shared.state.lock().unwrap();
+        s.queue.is_empty() && matches!(s.published.revision, Ok(None))
+    };
+    let revision = if take { e.take_revision() } else { Ok(None) };
+    let work = e.take_work();
+    let cancelled = e.take_cancelled();
+    let url = e.url();
+    let available = !matches!(revision, Ok(None))
+        || !work.is_empty()
+        || !cancelled.is_empty()
+        || notification.is_some();
+    let mut s = shared.state.lock().unwrap();
+    s.active = None;
+    s.url = Some(url);
+    if !matches!(revision, Ok(None)) {
+        s.published.revision = revision;
+    }
+    s.published.work.extend(work);
+    s.published.cancelled.extend(cancelled);
+    s.published.notifications.extend(notification);
+    let notify = available && !s.notified;
+    #[cfg(test)]
+    let notify = notify || (available && s.seed == tests::Seed::PerItem);
+    s.notified |= available;
+    drop(s);
+    if notify {
+        wake();
+    }
+}
+#[cfg(test)]
+mod tests;

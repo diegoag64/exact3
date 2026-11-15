@@ -625,6 +625,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-engine-worker"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-engine-slice",
+ "exact-scene",
+]
+
+[[package]]
 name = "exact-explore"
 version = "0.1.0"
 dependencies = [

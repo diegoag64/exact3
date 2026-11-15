@@ -111,6 +111,27 @@ paths = ["web", "apps", "contract/corpus"]
 reason = "The admission census compiles every Contract input in apps, contract/corpus and the web fixtures; byte and browser checks read the shared workloads."
 
 [[unit]]
+check = "cargo test -p exact-engine-worker"
+gate = true
+package = "exact-engine-worker"
+paths = ["engine/worker", "engine/api", "engine/slice", "engine/interim", "scene", "apps/notes"]
+reason = "The worker compares applied scene tables and whole/delta flags over all 45 notes steps; 1,000 distinct schedules check ordering, alongside wake races, overload, nonblocking reads, shutdown and revision handover regressions."
+
+[[unit]]
+check = "cargo test -p exact-engine-interim --test host --test presenter --test regressions --test measurement"
+gate = true
+package = "exact-engine-interim"
+paths = ["engine/api", "engine/interim", "engine/slice", "apps/notes"]
+reason = "The blocking host, presentation, regression and measurement subset measured 5.33 s including build (27 tests); the whole suite measured 10.23 s here and exceeds 30 s under load."
+
+[[unit]]
+check = "cargo test -p exact-engine-interim --no-fail-fast"
+gate = false
+package = "exact-engine-interim"
+paths = ["engine/api", "engine/interim", "engine/slice", "apps/notes"]
+reason = "The complete interim suite measured 10.23 s including build (50 passed, one explicitly ignored binary-link check); it is hourly because the whole exceeds the 30 s blocking budget under load."
+
+[[unit]]
 check = "bun trials/web-copy-cut/run.mjs"
 gate = false
 paths = ["trials/web-copy-cut", "web", "apps/hello", "apps/web-fixture/counter", "apps/web-fixture/products", "host/web-js", "host/web"]

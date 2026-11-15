@@ -23,6 +23,7 @@ members = [
     "engine/api",
     "engine/interim",
     "engine/slice",
+    "engine/worker",
     "explore",
     "explore-runner",
     "filesystem",
