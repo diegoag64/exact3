@@ -324,3 +324,10 @@ reason = "Changed in place against its oracle (copied/runner.toml)."
 path = "vendor/taffy"
 exception = "copied"
 reason = "Changed in place against its oracle (copied/kernel.toml)."
+
+[[piece]]
+path = "loader"
+check = "cargo test -p exact-loader --no-fail-fast"
+seeded = "cargo test -p exact-loader seeded_"
+interface = "loader/src/lib.rs"
+ceiling = 800

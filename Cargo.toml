@@ -36,6 +36,7 @@ members = [
     "js/value",
     "kernel",
     "location",
+    "loader",
     "logic/abi",
     "loop",
     "markdown",

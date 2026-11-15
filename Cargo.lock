@@ -729,6 +729,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-loader"
+version = "0.1.0"
+dependencies = [
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-engine-slice",
+ "exact-model",
+ "exact-runner",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "exact-location"
 version = "0.1.0"
 dependencies = [

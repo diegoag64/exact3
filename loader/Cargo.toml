@@ -1,0 +1,16 @@
+[package]
+name = "exact-loader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-engine-api = { path = "../engine/api" }
+exact-model = { path = "../model" }
+
+[dev-dependencies]
+toml = "0.8"
+exact-engine-slice = { path = "../engine/slice" }
+exact-engine-interim = { path = "../engine/interim" }
+exact-runner = { path = "../runner" }

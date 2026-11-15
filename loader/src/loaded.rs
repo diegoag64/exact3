@@ -1,0 +1,117 @@
+use super::*;
+use exact_engine_api::*;
+
+/// The slice drives the same loader and fault transport as a host.
+pub struct Loaded<E: Engine> {
+    pub engine: E,
+    pub loader: Loader<E::Capability>,
+    pub faults: faults::Faults,
+    now: Time,
+    refused: Vec<(u64, Turn)>,
+}
+impl<E: Engine> Loaded<E> {
+    pub fn new(engine: E, faults: faults::Faults, body_ceiling: usize) -> Self {
+        Self {
+            engine,
+            faults,
+            loader: Loader::new(body_ceiling),
+            now: 0,
+            refused: vec![],
+        }
+    }
+    fn pump(&mut self) -> Vec<(Exchange, Verdict)> {
+        self.faults.clock(self.now);
+        self.loader
+            .pump(&mut self.engine, &mut self.faults, self.now)
+    }
+    pub fn settle(&mut self, now: Time) -> faults::Settled {
+        self.now = now;
+        loop {
+            self.pump();
+            let settled = self.faults.settle(now);
+            if settled.completed.is_empty() {
+                return settled;
+            }
+            for (x, reply) in settled.completed {
+                self.loader.complete(&x, reply, now);
+            }
+        }
+    }
+}
+impl<E: Engine> Engine for Loaded<E> {
+    type Capability = Exchange;
+    fn info(c: &Exchange) -> CapabilityInfo {
+        c.info()
+    }
+    fn post(&mut self, event: Event) -> Verdict {
+        self.engine.post(event)
+    }
+    fn run(&mut self) -> Verdict {
+        self.engine.run()
+    }
+    fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
+        self.engine.sync(question)
+    }
+    fn deliver(&mut self, exchange: &Exchange, reply: Reply) -> Verdict {
+        self.pump();
+        let queued = self.loader.complete(exchange, reply, self.now);
+        if queued != Verdict::Queued {
+            let at = self.engine.turns(0).len() as u64;
+            let turn = Turn {
+                index: at + self.refused.len() as u64,
+                cause: Cause::Deliver(exchange.info().ticket),
+                writes: vec![],
+                reads: vec![],
+                verdict: queued,
+                released: vec![],
+                cancelled: vec![],
+                url: self.engine.url(),
+            };
+            self.refused.push((at, turn));
+            return queued;
+        }
+        self.faults.forget(exchange);
+        self.pump()
+            .into_iter()
+            .find(|(x, _)| x.same(exchange))
+            .map_or(Verdict::Ended, |(_, v)| v)
+    }
+    fn take_work(&mut self) -> Vec<Work<Exchange>> {
+        self.pump();
+        self.faults.take_started()
+    }
+    fn take_cancelled(&mut self) -> Vec<Ticket> {
+        self.pump();
+        self.faults
+            .take_aborted()
+            .iter()
+            .map(|e| e.info().ticket)
+            .collect()
+    }
+    fn take_revision(&mut self) -> Result<Option<Revision>, String> {
+        self.engine.take_revision()
+    }
+    fn open(&mut self, url: &str) -> Result<String, Refusal> {
+        self.engine.open(url)
+    }
+    fn url(&self) -> String {
+        self.engine.url()
+    }
+    fn turns(&self, from: u64) -> Vec<Turn> {
+        // A loader refusal is a real boundary observation with no engine call.
+        let mut turns = self.engine.turns(0);
+        for turn in &mut turns {
+            turn.index += self
+                .refused
+                .iter()
+                .filter(|(at, _)| *at <= turn.index)
+                .count() as u64;
+        }
+        turns.extend(self.refused.iter().map(|(_, turn)| turn.clone()));
+        turns.sort_by_key(|turn| turn.index);
+        turns
+            .into_iter()
+            .filter(|turn| turn.index >= from)
+            .collect()
+    }
+}

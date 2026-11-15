@@ -249,3 +249,7 @@ owner = "root"
 [[owner]]
 path = "engine"
 owner = "engine"
+
+[[owner]]
+path = "loader"
+owner = "loader"
