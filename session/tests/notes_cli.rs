@@ -3,13 +3,14 @@
 //! typed edit, a failed save and a successful one answered by hand, Back, an inspection, a
 //! token set and restored across reopens, and a reopen of an earlier checkpoint. Each
 //! envelope's verdict, checkpoint and result fields are checked, and each envelope against
-//! its verb's schema.
+//! its verb's schema. The token edit reads the colour a title presents with `exact style`,
+//! and the walk ends with `exact close`.
 //! The session's seeds run the same walk and are refused at a named step.
 mod support;
 
 use serde_json::json;
 use std::path::Path;
-use support::walk::{run, walk};
+use support::walk::{self, run, walk};
 use support::{exact, Scratch, Seed};
 
 /// A copy of the notes app whose session is closed when the copy is dropped.
@@ -27,7 +28,8 @@ fn close(app: &Path) {
 fn notes_cli() {
     let scratch = Scratch::new("cli");
     let app = copied(&scratch);
-    let walked = walk(&app, None);
+    let dir = exact_session::default_dir(&app).unwrap();
+    let walked = walk(&app, None).and_then(|()| walk::close(&app, &dir, &[]));
     close(&app);
     assert_eq!(walked, Ok(()));
 }
@@ -41,9 +43,23 @@ fn seeded(name: &str, seed: Seed) -> Option<String> {
     let started = exact_session::start(&real, move || exact_session::interim(&served));
     assert!(matches!(started, Ok(exact_session::Started::New(_))));
     support::proxy(&exact_session::default_dir(&app).unwrap(), &real, seed);
-    let walked = walk(&app, None);
+    let walked = walk(&app, None).and_then(|()| walk::close(&app, &real, &[]));
     let _ = exact_session::close(&real);
     walked.err().map(|(step, _)| step)
+}
+
+#[test]
+fn seeded_a_style_read_answered_from_the_last_edit_sent() {
+    let step = seeded("lastedit", Seed::AnswersLastEdit);
+    let read = "reopen before the edit: the colour as it was";
+    assert_eq!(step.as_deref(), Some(read));
+}
+
+#[test]
+fn seeded_a_close_that_answers_and_leaves_the_session_running() {
+    let step = seeded("answers", Seed::AnswersClose);
+    let gone = "close removes the session's socket and directory";
+    assert_eq!(step.as_deref(), Some(gone));
 }
 
 #[test]

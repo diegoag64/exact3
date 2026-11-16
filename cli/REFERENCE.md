@@ -27,6 +27,8 @@ Verbs:
   inspect    Print where a node was declared and the tokens its style read.
   set-token  Set a design token's value in the app's design.
   reopen     Reopen a checkpoint: a fresh engine replayed to it.
+  style      Print the value a style property has on a node.
+  close      End the session, or close one of its hosts.
 
 Hosts: web, ios, macos, android, linux, windows, watchos, tvos. Each verb's help names the hosts it runs on.
 
@@ -1737,6 +1739,107 @@ Its result, when it passes:
   "required": [
     "checkpoint",
     "url"
+  ],
+  "type": "object"
+}
+```
+
+## `style`
+
+```text
+exact style: Print the value a style property has on a node.
+
+Usage: exact style [host] <test-id> --property <string>
+
+The property on the first node with the test id, as the host presents it or
+the engine resolves it: `#rrggbbaa` for a colour. A host that refuses
+`set-token` refuses this, naming that verb.
+
+Hosts: web, ios; or none, for the session's engine.
+Target: <test-id>, required. The node's test id.
+Arguments:
+  --property <string>  required. The property, such as text_color.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.no-target, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "property": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    },
+    "value": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "target",
+    "property",
+    "value"
+  ],
+  "type": "object"
+}
+```
+
+## `close`
+
+```text
+exact close: End the session, or close one of its hosts.
+
+Usage: exact close [host]
+
+With no host, closes every host, each releasing what it holds, and ends the
+session, removing its socket and directory. With a host, closes it alone; the
+next verb aimed at it launches it fresh.
+
+Hosts: web, ios; or none, for the session's engine.
+Target: none.
+Global flags: --json, --strict, --help.
+Side effects: writes-files, device.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "closed": {
+      "description": "The hosts it closed, each having released what it held; `engine` when the session ended.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "session": {
+      "description": "`closed`: its socket and directory are gone, and a session verb is refused until `exact open`.",
+      "enum": [
+        "closed",
+        "running"
+      ]
+    }
+  },
+  "required": [
+    "closed",
+    "session"
   ],
   "type": "object"
 }

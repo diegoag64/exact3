@@ -52,7 +52,7 @@ fn a_request_on_a_closed_session_is_refused_by_id_not_hung() {
     let dir = scratch.start("a");
     let waiting = Client::connect(&dir).unwrap();
     let closer = Client::connect(&dir).unwrap();
-    assert!(matches!(closer.call(Op::Close), Ok(Answer::Closed)));
+    assert!(matches!(closer.call(Op::Close), Ok(Answer::Closed(_))));
     let (tell, told) = mpsc::channel();
     std::thread::spawn(move || tell.send(waiting.call(Op::Url).map(drop).map_err(|r| r.code)));
     let answered = told.recv_timeout(Duration::from_secs(5));

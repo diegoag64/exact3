@@ -136,7 +136,12 @@ interface = "session/api/src/lib.rs"
 # (hosts.rs, +40); `set-token <host>` routed to it with the host's answer (cli.rs, +21);
 # the edit's answer carried (api, +4); and the app copy a host runs, moved here from the
 # interim host so the check shares it (lib.rs, +13).
-ceiling = 1714 # Edits journaled between turns, and the design file restored before a replay.
+# +112 buys ending a session and reading what a node presents (LLP 1172.025 A2, A2a): the
+# `close` and `style` handlers (cli.rs, +55); one host closed and forgotten, its directory
+# removed once it closed (hosts.rs, +19); the engine's resolved scene read without
+# presenting it, and the close answered with each host's answer (lib.rs, +19); the style
+# read on the engine (state.rs, +14); the records' carriage (api, +5).
+ceiling = 1826 # Edits journaled between turns, and the design file restored before a replay.
 
 [[piece]]
 path = "session/host"

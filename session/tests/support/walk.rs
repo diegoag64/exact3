@@ -3,10 +3,17 @@
 //! cached list, a note, a typed edit, a failed save and a successful one answered by hand,
 //! Back, an inspection, a token set and restored across reopens (on the engine, or on a
 //! host, whose edit writes the design file once, unless the host states it refuses
-//! `set-token`), and a reopen of an earlier checkpoint.
+//! `set-token`), and a reopen of an earlier checkpoint. Around each token edit the colour a
+//! node presents is read with `exact style`; [`close`] then ends the session.
+// Each carrier's walk uses the steps its hosts reach.
+#![allow(dead_code)]
 use super::exact;
 use serde_json::{json, Value};
 use std::path::Path;
+
+/// The colours `title-1` presents: the design's `note.ink`, and the value the walk sets.
+const INK: &str = "#1d4ed8ff";
+const EDITED: &str = "#b91c1cff";
 
 /// The step that went wrong first, and what it saw.
 pub type Wrong = (String, String);
@@ -263,11 +270,17 @@ fn host_tokens(app: &Path, host: &str, before: &str) -> Result<(), Wrong> {
     let (old, new) = (line("#1d4ed8"), line("#b91c1c"));
     let set = |name, value| at(name, &["set-token", "note.ink", "--value", value]);
     let shown = at("the list before the edit", &["show", "list"])?["result"]["texts"].clone();
+    let name = "the colour before the edit";
+    let e = at(name, &STYLE)?;
+    if refused_by_name(&e, host, before, true) {
+        let name = "set the token on the host: refused by name, as the style read was";
+        let e = set(name, "#b91c1c")?;
+        let refused = refused_by_name(&e, host, before, design() == opened);
+        return refused.then_some(()).ok_or((name.into(), e.to_string()));
+    }
+    colour(name, &e, 13, before, INK)?;
     let name = "set the token on the host: its checkpoint moves";
     let e = set(name, "#b91c1c")?;
-    if refused_by_name(&e, host, before, design() == opened) {
-        return Ok(());
-    }
     let after = passes(name, &e, 14, |r| {
         r["checkpoint"] != before
             && r["applied"] == "kept"
@@ -277,6 +290,8 @@ fn host_tokens(app: &Path, host: &str, before: &str) -> Result<(), Wrong> {
     file("the host's edit is in the file", edited != opened)?;
     let e = at("the list as it was", &["show", "list"])?;
     passes("the list as it was", &e, 14, |r| r["texts"] == shown)?;
+    let name = "the colour after the edit";
+    colour(name, &at(name, &STYLE)?, 14, &after, EDITED)?;
     let name = "an unknown token on the host";
     let words = ["set-token", host, "note.nowhere", "--value", "#000000"];
     let e = run(app, name, &words)?;
@@ -285,10 +300,14 @@ fn host_tokens(app: &Path, host: &str, before: &str) -> Result<(), Wrong> {
     kept.then_some(())
         .ok_or((name.to_string(), e.to_string()))?;
     file("a refused edit writes nothing", design() == edited)?;
+    let name = "a refused edit leaves the colour";
+    colour(name, &at(name, &STYLE)?, 14, &after, EDITED)?;
     let e = set("set it back on the host", "#1d4ed8")?;
-    passes("set it back on the host", &e, 15, |r| {
+    let back = passes("set it back on the host", &e, 15, |r| {
         r["diff"] == json!([format!("-{new}"), format!("+{old}")])
     })?;
+    let name = "the colour set back";
+    colour(name, &at(name, &STYLE)?, 15, &back, INK)?;
     file(
         "set it back on the host: the file restored",
         design() == opened,
@@ -299,11 +318,47 @@ fn host_tokens(app: &Path, host: &str, before: &str) -> Result<(), Wrong> {
     })?;
     let once = "the replayed edit reaches the host alone: the file is as last written";
     file(once, design() == opened)?;
+    let name = "the replayed edit is presented";
+    colour(name, &at(name, &STYLE)?, 14, &after, EDITED)?;
     let e = at("reopen the host before the edits", &["reopen", before])?;
     passes("reopen the host before the edits", &e, 13, |r| {
         r["checkpoint"] == before
     })?;
-    Ok(())
+    let name = "reopen the host before the edits: the colour as launched";
+    colour(name, &at(name, &STYLE)?, 13, before, INK)
+}
+
+/// `exact style <test-id> --property text_color` on `title-1`, after the verb's host.
+const STYLE: [&str; 4] = ["style", "title-1", "--property", "text_color"];
+
+/// A style read that presents `want` and leaves the checkpoint at `at`, of `turns` turns.
+fn colour(name: &str, e: &Value, turns: u64, at: &str, want: &str) -> Result<(), Wrong> {
+    passes(name, e, turns, |r| {
+        r["checkpoint"] == at && r["value"] == want && r["property"] == "text_color"
+    })
+    .map(drop)
+}
+
+/// `exact close` ends the session: it names each host it closed, `hosts` in order, and then
+/// the engine; the session's socket and directory `dir` are gone; and a verb after it is
+/// refused by name with its fix.
+pub fn close(app: &Path, dir: &Path, hosts: &[&str]) -> Result<(), Wrong> {
+    let e = run(app, "close", &["close"])?;
+    let closed: Vec<&str> = hosts.iter().copied().chain(["engine"]).collect();
+    let r = &e["result"];
+    let fine = e["verdict"] == "pass" && r["session"] == "closed" && r["closed"] == json!(closed);
+    fine.then_some(())
+        .ok_or(("close".to_string(), e.to_string()))?;
+    let name = "close removes the session's socket and directory";
+    let gone = !dir.exists();
+    gone.then_some(())
+        .ok_or((name.to_string(), dir.display().to_string()))?;
+    let name = "a verb after close is refused by name";
+    let e = run(app, name, &["show", "list"])?;
+    let f = &e["findings"][0];
+    let fix = f["fixes"][0]["action"]["argv"] == json!(["exact", "open", "/"]);
+    let fine = e["verdict"] != "pass" && f["id"] == "session.not-running" && fix;
+    fine.then_some(()).ok_or((name.to_string(), e.to_string()))
 }
 
 /// A token edit is an event of the checkpoint: it moves it, and a reopen rebuilds the app
@@ -316,17 +371,23 @@ fn tokens(app: &Path, before: &str) -> Result<(), Wrong> {
     let (opened, line) = (design(), |v| format!("  note.ink = {v}  scheme=fixed"));
     let (old, new) = (line("#1d4ed8"), line("#b91c1c"));
     let set = |name, value| at(name, &["set-token", "note.ink", "--value", value]);
+    let name = "the colour before the edit";
+    colour(name, &at(name, &STYLE)?, 13, before, INK)?;
     let e = set("set the token: the checkpoint moves", "#b91c1c")?;
     let after = passes("set the token: the checkpoint moves", &e, 13, |r| {
         r["checkpoint"] != before && r["diff"] == json!([format!("-{old}"), format!("+{new}")])
     })?;
     let edited = design();
     file("the edit is in the file", edited != opened)?;
+    let name = "the colour after the edit";
+    colour(name, &at(name, &STYLE)?, 13, &after, EDITED)?;
     let e = at("reopen after the edit", &["reopen", &after])?;
     passes("reopen after the edit", &e, 13, |r| {
         r["checkpoint"] == after
     })?;
     file("reopen after the edit: the edited app", design() == edited)?;
+    let name = "reopen after the edit: the edited colour";
+    colour(name, &at(name, &STYLE)?, 13, &after, EDITED)?;
     let e = at("reopen before the edit", &["reopen", before])?;
     passes("reopen before the edit", &e, 13, |r| {
         r["checkpoint"] == before
@@ -335,12 +396,16 @@ fn tokens(app: &Path, before: &str) -> Result<(), Wrong> {
         "reopen before the edit: the app as it was",
         design() == opened,
     )?;
+    let name = "reopen before the edit: the colour as it was";
+    colour(name, &at(name, &STYLE)?, 13, before, INK)?;
     let e = set("set the token again", "#b91c1c")?;
     passes("set the token again", &e, 13, |r| r["checkpoint"] == after)?;
     let e = set("set it back", "#1d4ed8")?;
-    passes("set it back", &e, 13, |r| {
+    let back = passes("set it back", &e, 13, |r| {
         r["checkpoint"] != after && r["diff"] == json!([format!("-{new}"), format!("+{old}")])
     })?;
+    let name = "the colour set back";
+    colour(name, &at(name, &STYLE)?, 13, &back, INK)?;
     file(
         "set it back: the file restored byte for byte",
         design() == opened,

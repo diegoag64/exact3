@@ -50,7 +50,7 @@ impl Scratch {
     }
 
     /// Start a session in `<scratch>/<name>` whose engine `make` builds.
-    pub fn start_with<E: Engine + 'static>(
+    pub fn start_with<E: Engine + exact_session::Resolved + 'static>(
         &self,
         name: &str,
         make: impl Fn() -> Result<E, String> + Send + 'static,
@@ -110,6 +110,13 @@ pub enum Seed {
     SharesJournal,
     /// A wait aimed at a host is evaluated over the engine.
     WaitsOnEngine,
+    /// A style read, on the engine or a host, answered with the value of the last token
+    /// edit sent, accepted or not, in the form the read gives.
+    AnswersLastEdit,
+    /// A close aimed at one host closes the session, and its answer names that host alone.
+    ClosesSession,
+    /// The carrier answers a close itself, naming no host, and the session runs on.
+    AnswersClose,
     /// Not a mutation: after each reply, until one to a request that runs a turn, a
     /// second client reads what `title` shows, and the carrier keeps it.
     ReadsTitle,
@@ -128,6 +135,8 @@ pub struct Memory {
     first: Option<Value>,
     /// The events sent to any host.
     hosted: u64,
+    /// The value of the last token edit sent.
+    edited: Option<String>,
 }
 
 /// What `title` shows, as a second client of the session at `to` reads it.
@@ -216,7 +225,19 @@ fn relay(
         if let Some(first) = held.take() {
             carry(&first);
         }
+        if seed == Seed::AnswersClose && op == json!("close") {
+            let closed =
+                json!({"seq": request["seq"], "checkpoint": "", "result": {"Ok": {"closed": []}}});
+            put(&mut out, &closed);
+            continue;
+        }
         let mut memory = memory_of.lock().unwrap();
+        let record = &op["host"]["record"];
+        let edit =
+            (op["sync"]["SetToken"]["value"].as_str()).or(record["set_token"]["value"].as_str());
+        if let Some(value) = edit {
+            memory.edited = Some(value.to_string());
+        }
         let asked = op.get("reopen").and_then(Value::as_str).map(String::from);
         if let (Seed::ReopensOneShort, Some(asked)) = (seed, &asked) {
             let at = memory.checkpoints.iter().position(|c| c == asked);
@@ -231,6 +252,9 @@ fn relay(
             Seed::WaitsOnEngine => {
                 let wait = request["op"].get_mut("wait").and_then(Value::as_object_mut);
                 drop(wait.map(|w| w.remove("host")))
+            }
+            Seed::ClosesSession if op["host"]["record"] == "close" => {
+                request["op"] = json!("close")
             }
             Seed::EditsTheEngine if op["host"]["record"].get("set_token").is_some() => {
                 let edit = &op["host"]["record"]["set_token"];
@@ -254,7 +278,6 @@ fn relay(
         if !checkpoint.is_empty() && memory.checkpoints.last() != Some(&checkpoint) {
             memory.checkpoints.push(checkpoint.clone());
         }
-        let record = &op["host"]["record"];
         let event = ["open", "press", "type", "reply"]
             .iter()
             .any(|k| record.get(k).is_some());
@@ -320,6 +343,25 @@ fn relay(
             {
                 let n = memory.checkpoints.len();
                 reply["checkpoint"] = json!(memory.checkpoints[n.saturating_sub(2)]);
+            }
+            Seed::AnswersLastEdit if memory.edited.is_some() => {
+                let read = match () {
+                    _ if op.get("style").is_some() => {
+                        Some(&mut reply["result"]["Ok"]["style"]["Ok"])
+                    }
+                    _ if record.get("style").is_some() => {
+                        Some(&mut reply["result"]["Ok"]["host"]["result"]["Ok"]["style"])
+                    }
+                    _ => None,
+                };
+                if let Some(read) = read.filter(|r| r.is_string()) {
+                    *read = json!(format!("{}ff", memory.edited.as_deref().unwrap_or("")));
+                }
+            }
+            Seed::ClosesSession if op["host"]["record"] == "close" => {
+                let host = &op["host"]["host"];
+                let closed = reply["result"]["Ok"]["closed"].as_array_mut();
+                closed.into_iter().for_each(|c| c.retain(|e| &e[0] == host));
             }
             Seed::ReplaysCurrentFile if asked.is_some() => {
                 std::fs::write(design, &file).unwrap();
@@ -452,6 +494,12 @@ pub fn revision() -> Revision {
         texts: vec![text],
         utf8: b"hi".to_vec(),
         ..Default::default()
+    }
+}
+
+impl exact_session::Resolved for Stub {
+    fn resolved(&self) -> Result<Option<exact_scene::Tables>, String> {
+        self.0.walk()
     }
 }
 

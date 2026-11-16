@@ -69,9 +69,12 @@ refusals = [
 # `[host]`, to 12,190 bytes.
 # Raised by a token edit aimed at a host (LLP 1172.025 A2a): `set-token` lists `web`
 # and `ios`, so its page names them and its usage takes `[host]`, to 12,226 bytes.
+# Raised by ending a session and reading what a node presents (LLP 1172.025 A2,
+# A2a): two verbs, `close` and `style`, which were reachable only through the
+# session's interface, their pages and their lines in the list, to 13,625 bytes.
 [budget]
-verbs = 17
-help_bytes = 12226
+verbs = 19
+help_bytes = 13625
 
 [[flag]]
 name = "json"
@@ -901,6 +904,64 @@ output = '''
   "properties": {
     "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
     "url": { "type": "string" }
+  }
+}
+'''
+
+[[operation]]
+verb = "style"
+summary = "Print the value a style property has on a node."
+description = """
+The property on the first node with the test id, as the host presents it or
+the engine resolves it: `#rrggbbaa` for a colour. A host that refuses
+`set-token` refuses this, naming that verb."""
+handler = "exact_session::cli::style"
+hosts = ["web", "ios"]
+engine = true
+target = { name = "test-id", required = true, help = "The node's test id." }
+args = [{ name = "property", type = "string", required = true, help = "The property, such as text_color." }]
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.no-target"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["checkpoint", "target", "property", "value"],
+  "properties": {
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "target": { "type": "string" },
+    "property": { "type": "string" },
+    "value": { "type": "string" }
+  }
+}
+'''
+
+[[operation]]
+verb = "close"
+summary = "End the session, or close one of its hosts."
+description = """
+With no host, closes every host, each releasing what it holds, and ends the
+session, removing its socket and directory. With a host, closes it alone; the
+next verb aimed at it launches it fresh."""
+handler = "exact_session::cli::close"
+hosts = ["web", "ios"]
+engine = true
+side_effects = ["writes-files", "device"]
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stood at, and the hosts that closed when another did not.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" }, "closed": { "type": "array", "items": { "type": "string" } }, "session": { "enum": ["closed", "running"] } } }'
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["closed", "session"],
+  "properties": {
+    "closed": { "type": "array", "items": { "type": "string" }, "description": "The hosts it closed, each having released what it held; `engine` when the session ended." },
+    "session": { "enum": ["closed", "running"], "description": "`closed`: its socket and directory are gone, and a session verb is refused until `exact open`." }
   }
 }
 '''

@@ -80,14 +80,14 @@ fn a_host_the_session_cannot_hold_is_refused_by_name() {
     assert_eq!(errors[0].message, "`show` does not run on `ios`");
 }
 
-/// The table's session rows: all eleven list `web` and `ios`, whose host the parser hands
+/// The table's session rows: all thirteen list `web` and `ios`, whose host the parser hands
 /// to the session (`exact open web /` and `exact set-token web …` outside an app are the
 /// session's refusal, not the parser's).
 #[test]
 fn session_rows_take_the_hosts_they_list() {
     let session_rows = exact_cli::table::OPERATIONS.iter().filter(|o| o.engine);
     let listed: Vec<(&str, usize)> = session_rows.map(|o| (o.verb, o.hosts.len())).collect();
-    assert_eq!(listed.len(), 11, "{listed:?}");
+    assert_eq!(listed.len(), 13, "{listed:?}");
     assert!(listed.iter().all(|&(_, n)| n == 2), "{listed:?}");
     let run = |words: &[&str]| {
         let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();

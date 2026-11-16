@@ -92,7 +92,7 @@ pub(crate) struct State<E: Engine> {
     work: Vec<Seen>,
     cancelled: Vec<Ticket>,
 }
-impl<E: Engine> State<E> {
+impl<E: Engine + crate::Resolved> State<E> {
     pub fn new(engine: E, make: Box<dyn Fn() -> Result<E, String>>, app: Option<&Path>) -> Self {
         let (journal, digests, books) = (vec![], vec![crate::digest(0, b"")], Books::new());
         let (work, cancelled) = (vec![], vec![]);
@@ -171,6 +171,7 @@ impl<E: Engine> State<E> {
             Op::Turns(from) => Answer::Turns(self.engine.turns(from)),
             Op::Outstanding => Answer::Work(self.books.outstanding()),
             Op::Reopen(id) => return self.reopen(&id),
+            Op::Style { test_id, property } => return self.style(&test_id, &property),
             Op::Wait { .. } | Op::Close | Op::Host { .. } | Op::ReopenHost { .. } => {
                 unreachable!("the session's loop answers these")
             }
@@ -366,7 +367,25 @@ impl<E: Engine> State<E> {
             _ => Err(format!("no node has test id {test_id}")),
         }
     }
+
+    /// The value `property` resolves to on the first node with `test_id`, in the engine's
+    /// resolved scene: none where no node has it.
+    fn style(&mut self, test_id: &str, property: &str) -> Result<Answer, Refused> {
+        let found = self.engine.sync(Question::Find {
+            test_id: test_id.into(),
+        });
+        // A question drains posted input, so it may have run turns.
+        self.absorb(None);
+        let Ok(Answered::Node(Some(node))) = found else {
+            return Ok(Answer::Style(Ok(None)));
+        };
+        let refused = |e: String| Refused::new(Code::Malformed, format!("the scene: {e}"));
+        let scene = self.engine.resolved().map_err(refused)?;
+        let read = |s: exact_scene::Tables| crate::resolved(&s.sides, node, property);
+        Ok(Answer::Style(scene.map_or(Ok(None), read)))
+    }
 }
+
 #[cfg(test)]
 #[path = "state_tests.rs"]
 mod tests;

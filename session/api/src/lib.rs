@@ -53,9 +53,16 @@ pub enum Op {
     },
     /// Replace the engine with a fresh one replayed to this checkpoint.
     Reopen(String),
+    /// The value `property` resolves to on the first node with this test id, read from the
+    /// engine's resolved scene without presenting it, so the read moves nothing.
+    Style {
+        test_id: String,
+        property: String,
+    },
     /// One record for the host the session holds by this name, as `exact-session-host`
     /// writes it. That crate names this one's records, so this one carries its records as
-    /// JSON; the session reads them back as that crate's types (LLP 1172.025 A2a).
+    /// JSON; the session reads them back as that crate's types (LLP 1172.025 A2a). A close
+    /// ends that host alone, and the session forgets it: the next record launches it again.
     Host {
         host: String,
         record: serde_json::Value,
@@ -65,6 +72,7 @@ pub enum Op {
         host: String,
         checkpoint: String,
     },
+    /// End the session: close every host it holds, then remove its socket and directory.
     Close,
 }
 /// The longest bound a wait takes: a day.
@@ -108,7 +116,12 @@ pub enum Answer {
         diff: Vec<String>,
         host: serde_json::Value,
     },
-    Closed,
+    /// `#rrggbbaa` for a colour, or none where no node has the test id or it sets none; a
+    /// property the session does not read is refused with the one it does.
+    Style(Result<Option<String>, String>),
+    /// Each host a close ended, by name, with its answer to the close as
+    /// `exact-session-host` writes it.
+    Closed(Vec<(String, serde_json::Value)>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

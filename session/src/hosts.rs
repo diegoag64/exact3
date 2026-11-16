@@ -9,8 +9,11 @@
 //! A token edit aimed at a host is checked against the app's design file, sent to the host,
 //! and written to the file once the host has taken it: the file is the session's, so it
 //! changes once per accepted edit, and a replay sends the edit to the host alone.
+//!
+//! A close ends a host and the session forgets it, so the next record aimed at it launches
+//! it fresh. The host's directory, which the session keyed, goes once the host has closed.
 use crate::api::{self, Answer as Said, Code, Refused, Until};
-use exact_diag::{ids, Diagnostic};
+use exact_diag::{ids, Applicability, Diagnostic, Fix};
 use exact_session_host::{Answer, Answered, CapabilityInfo, Completion, Host, Record, Revisions};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -218,6 +221,14 @@ impl Running {
     pub fn record(&mut self, name: &str, record: serde_json::Value) -> Result<Said, Refused> {
         let malformed = |e: String| Refused::new(Code::Malformed, e);
         let record = serde_json::from_value(record).map_err(|e| malformed(e.to_string()))?;
+        if record == Record::Close {
+            let unheld = Refused::new(Code::NoHost, format!("the session holds no `{name}`"));
+            if !self.hosts.0.contains_key(name) {
+                return Err(unheld);
+            }
+            self.sent += 1;
+            return Ok(Said::Closed(self.end(name).into_iter().collect()));
+        }
         let app = self.app.clone();
         let held = self.get(name)?;
         if let Record::SetToken { .. } = record {
@@ -225,9 +236,7 @@ impl Running {
             return self.get(name)?.edit(app, record);
         }
         let answer = match record {
-            Record::Relaunch | Record::Close => {
-                Err("the session relaunches and closes hosts".into())
-            }
+            Record::Relaunch | Record::Close => Err("the session relaunches hosts".into()),
             Record::Open(_) | Record::Press(_) | Record::Type { .. } | Record::Back => {
                 held.event(Sent::Record(record))
             }
@@ -313,11 +322,26 @@ impl Running {
         }
     }
 
-    /// Close every host the session holds.
-    pub fn close(&mut self) {
-        for held in self.held.values_mut() {
-            let _ = held.host.send(Record::Close);
+    /// Close the named host, if it runs, and forget it: its name and its answer, as JSON.
+    fn end(&mut self, name: &str) -> Option<(String, serde_json::Value)> {
+        let mut answer = self.held.remove(name)?.host.send(Record::Close);
+        let dir = self.dir.join(name);
+        let closed = matches!(answer.result, Ok(Answered::Closed));
+        if let (true, Err(e)) = (closed && dir.exists(), std::fs::remove_dir_all(&dir)) {
+            let (shown, path) = (dir.display(), dir.to_string_lossy().into_owned());
+            let message = format!("`{name}` closed, and its directory {shown} stays: {e}");
+            let rm = ["rm", "-r", &path];
+            let fix = Fix::command("Remove it", Applicability::PossiblyWrong, rm);
+            let d = Diagnostic::new(ids::CLI_INTERNAL, message).fix(fix);
+            answer.result = Err(Box::new(d.host_fact(name, "its close left its directory")));
         }
-        self.held.clear();
+        let answer = serde_json::to_value(answer).unwrap_or_else(|e| e.to_string().into());
+        Some((name.into(), answer))
+    }
+
+    /// Close every host the session holds, in name order: each one's answer.
+    pub fn close(&mut self) -> Vec<(String, serde_json::Value)> {
+        let names: Vec<String> = self.held.keys().cloned().collect();
+        names.iter().filter_map(|name| self.end(name)).collect()
     }
 }

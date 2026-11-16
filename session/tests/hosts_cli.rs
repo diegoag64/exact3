@@ -2,17 +2,19 @@
 //! through the built `exact`, one process per verb. The hosts are the interim host, the
 //! session's own engine behind the host interface, registered under table host names (the
 //! parser reads a host only among the table's), each in its own session under the outer
-//! session's directory. The seeds are refused at a named step.
+//! session's directory. Closing one host leaves the engine and the other host as they were,
+//! and `exact close` closes them all. The seeds are refused at a named step.
 mod support;
 
+use exact_session::api::Op;
+use exact_session::client::Client;
 use exact_session::{Hosts, Launch};
 use exact_session_host::{About, Answer, Answered, Host, Record};
 use exact_session_host_interim::Interim;
 use serde_json::{json, Value};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use support::walk::{asked, passes, refused, req, run, walk, Wrong};
+use support::walk::{self, asked, passes, refused, req, run, walk, Wrong};
 use support::{Scratch, Seed};
 
 /// A mutation of the interim host's answers.
@@ -110,25 +112,29 @@ fn held(
     (app, dir)
 }
 
-/// Close the session; then no host it held answers on its socket.
-fn closes(dir: &Path, hosts: &[&str]) -> Result<(), Wrong> {
-    let _ = exact_session::close(dir);
-    for host in hosts {
-        // The interim host's own session, under the copy of the app it runs.
-        let inner = exact_session::default_dir(&dir.join(host).join("app")).unwrap();
-        let socket = exact_session::socket(&inner);
-        let gone = (0..200).any(|_| {
-            std::thread::sleep(Duration::from_millis(10));
-            UnixStream::connect(&socket).is_err()
-        });
-        if !gone {
-            return Err((
-                format!("closing the session closes `{host}`"),
-                "it answers".into(),
-            ));
-        }
-    }
-    Ok(())
+/// A client of the interim host's own session, under the copy of the app it runs: it reads
+/// the end of the stream once that session has closed, whatever became of its files.
+fn inner(dir: &Path, host: &str) -> Client {
+    let inner = exact_session::default_dir(&dir.join(host).join("app")).unwrap();
+    Client::connect(&inner).expect("the host's own session answers")
+}
+
+/// `host`'s app has ended: its session answers no request.
+fn ended(client: &Client, host: &str, name: &str) -> Result<(), Wrong> {
+    let answered = client.call(Op::Url);
+    let ended = answered.is_err();
+    ended.then_some(()).ok_or((
+        format!("{name} `{host}`"),
+        format!("it answers {answered:?}"),
+    ))
+}
+
+/// `exact close` ends the session, as the walk's last step; then no host it held answers.
+fn closes(app: &Path, dir: &Path, hosts: &[&str]) -> Result<(), Wrong> {
+    let held: Vec<Client> = hosts.iter().map(|h| inner(dir, h)).collect();
+    walk::close(app, dir, hosts)?;
+    let mut held = hosts.iter().zip(&held);
+    held.try_for_each(|(host, client)| ended(client, host, "closing the session closes"))
 }
 
 /// A refusal by name: the finding `id`, naming `host`, whose message names `word`.
@@ -205,7 +211,7 @@ fn apart(app: &Path, dir: &Path) -> Result<(), Wrong> {
         "answer ios's list",
         &["answer", "ios", "1", "--body", "data/notes.json"],
     )?;
-    passes("answer ios's list", &e, 2, |r| r["url"] == "/")?;
+    let listed = passes("answer ios's list", &e, 2, |r| r["url"] == "/")?;
     let e = waiter.join().expect("the waiter ran")?;
     passes("a wait ios's answer wakes", &e, 2, |r| {
         r["held"] == r#"["Groceries"]"#
@@ -222,7 +228,39 @@ fn apart(app: &Path, dir: &Path) -> Result<(), Wrong> {
     by_name("ios refuses inspect by name", &e, "ios", "`inspect`")?;
     let e = at("web inspects", &["inspect", "web", "title"])?;
     passes("web inspects", &e, 3, |r| r["file"] == "app.contract")?;
-    closes(dir, &["web", "ios"])
+    one_closes(app, dir, &listed)?;
+    closes(app, dir, &["ios", "web"])
+}
+
+/// `exact close web` closes `web` alone: `ios`, at checkpoint `listed`, and the engine are
+/// as they were, and the next verb aimed at `web` launches it fresh.
+fn one_closes(app: &Path, dir: &Path, listed: &str) -> Result<(), Wrong> {
+    let at = |name, words: &[&str]| run(app, name, words);
+    let web = inner(dir, "web");
+    let e = at("close web", &["close", "web"])?;
+    let r = &e["result"];
+    let fine = e["verdict"] == "pass" && r["session"] == "running" && r["closed"] == json!(["web"]);
+    fine.then_some(())
+        .ok_or(("close web".to_string(), e.to_string()))?;
+    ended(&web, "web", "close web ends")?;
+    let name = "closing web leaves ios as it was";
+    let e = at(name, &["show", "ios", "title-1"])?;
+    passes(name, &e, 2, |r| {
+        r["checkpoint"] == listed && r["texts"] == json!(["Groceries"])
+    })?;
+    let name = "closing web leaves the engine as it was";
+    let e = at(name, &["requests"])?;
+    passes(name, &e, 0, |r| r["outstanding"] == json!([]))?;
+    let name = "the next verb aimed at web launches it fresh";
+    let e = at(name, &["requests", "web"])?;
+    passes(name, &e, 0, |r| r["outstanding"] == json!([]))?;
+    // The closed app had released two requests; a fresh one mints its first again.
+    let name = "a fresh web releases its first request";
+    let e = at(name, &["open", "web", "/"])?;
+    passes(name, &e, 1, |r| {
+        asked(&r["released"]) == [req(1, "GET", "/notes")]
+    })
+    .map(drop)
 }
 
 fn two(app: &Path, mutation: Option<Mutation>) -> Hosts {
@@ -245,7 +283,7 @@ fn the_notes_walk_on_a_named_host_passes_as_it_does_on_the_engine() {
         passes("the engine has not moved", &e, 0, |r| {
             r["outstanding"] == json!([])
         })?;
-        closes(&dir, &["web"])
+        closes(&app, &dir, &["web"])
     });
     let _ = exact_session::close(&dir);
     assert_eq!(walked, Ok(()));
@@ -321,9 +359,38 @@ fn seeded_a_wait_that_reads_the_engine_when_a_host_was_named() {
 }
 
 #[test]
+fn seeded_a_close_of_one_host_that_closes_the_session() {
+    let step = seeded_apart("hcloses", Some(Seed::ClosesSession), None);
+    assert_eq!(step.as_deref(), Some("closing web leaves ios as it was"));
+}
+
+#[test]
+fn seeded_a_style_read_on_a_host_answered_from_the_last_edit_sent() {
+    let step = seeded_walk("hlastedit", Seed::AnswersLastEdit);
+    assert_eq!(step.as_deref(), Some("a refused edit leaves the colour"));
+}
+
+/// A close that answers and leaves a host running.
+#[test]
 fn seeded_a_closed_host_that_still_answers() {
     let step = seeded_apart("hclosed", None, Some(Mutation::AnswersAfterClose));
-    assert_eq!(step.as_deref(), Some("closing the session closes `web`"));
+    assert_eq!(step.as_deref(), Some("close web ends `web`"));
+}
+
+/// The session's close, when `ios` answers a close and keeps running and `web` does not.
+#[test]
+fn seeded_a_session_close_that_leaves_a_host_running() {
+    let scratch = Scratch::new("hleaves");
+    let hosts = |app: &Path| {
+        let ios = named(app, "ios", &["inspect"], Some(Mutation::AnswersAfterClose));
+        Hosts::default()
+            .with("web", named(app, "web", &[], None))
+            .with("ios", ios)
+    };
+    let (app, dir) = held(&scratch, hosts, None);
+    let step = apart(&app, &dir).err().map(|(step, _)| step);
+    let _ = exact_session::close(&dir);
+    assert_eq!(step.as_deref(), Some("closing the session closes `ios`"));
 }
 
 /// The step at which the walk on a named `web`, with `seed`'s carrier, goes wrong.
@@ -362,6 +429,6 @@ fn seeded_a_reopen_that_replays_without_relaunching() {
     let _ = exact_session::close(&dir);
     assert_eq!(
         walked.err().map(|(step, _)| step).as_deref(),
-        Some("reopen")
+        Some("reopen the host before the edits: the colour as launched")
     );
 }

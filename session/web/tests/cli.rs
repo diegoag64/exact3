@@ -1,4 +1,6 @@
 //! The real page through the built command line, with the same notes walk as the engine.
+//! `exact close web` ends the page alone and the next verb launches it again; `exact close`
+//! ends the session. Each close leaves no browser and no port.
 #[path = "../../../cli/tests/support/mod.rs"]
 mod schema;
 #[path = "../../tests/support/walk.rs"]
@@ -106,24 +108,10 @@ fn notes_cli_web() {
     assert_eq!(inspected["verdict"], "pass");
     assert_eq!(inspected["result"]["file"], "app.contract");
     let read_colour = || {
-        // Style is a host record, with no command-line verb of its own.
-        let code = r#"import json,os,socket;s=socket.socket(socket.AF_UNIX);s.connect(os.environ['EXACT_SESSION_SOCKET']);s.sendall(b'{"seq":1,"op":{"host":{"host":"web","record":{"style":{"test_id":"title-1","property":"text_color"}}}}}\n');print(s.makefile().readline().strip())"#;
-        let output = Command::new("python3")
-            .args(["-c", code])
-            .env("EXACT_SESSION_SOCKET", exact_session::socket(&dir))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        eprintln!(
-            "python3 -c {code:?}\n{}",
-            String::from_utf8_lossy(&output.stdout).trim()
-        );
-        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
-        answer["result"]["Ok"]["host"]["result"]["Ok"]["style"].clone()
+        let words = ["style", "web", "title-1", "--property", "text_color"];
+        let read = exact(&app, &words).unwrap();
+        assert_eq!(read["verdict"], "pass", "{read}");
+        read["result"]["value"].clone()
     };
     assert_eq!(read_colour(), "#1d4ed8ff");
     let start_edit = std::time::Instant::now();
@@ -137,6 +125,19 @@ fn notes_cli_web() {
     assert_eq!(edited["result"]["applied"], "kept");
     assert_eq!(read_colour(), "#b91c1cff");
     eprintln!("web CLI walk completed in {:?}", start.elapsed());
+    let first = resources(&dir);
+    let closed = exact(&app, &["close", "web"]).unwrap();
+    assert_eq!(
+        closed["result"]["closed"],
+        serde_json::json!(["web"]),
+        "{closed}"
+    );
+    released(&first);
+    assert_eq!(exact(&app, &["requests"]).unwrap()["verdict"], "pass");
+    assert_eq!(
+        exact(&app, &["open", "web", "/"]).unwrap()["verdict"],
+        "pass"
+    );
     let first = resources(&dir);
     let mut second = Command::new(binary().with_file_name("exact-session"))
         .args([&app, &second_dir])
@@ -160,7 +161,7 @@ fn notes_cli_web() {
     let other = resources(&second_dir);
     assert_ne!(first["port"], other["port"]);
     assert_ne!(first["browser"], other["browser"]);
-    exact_session::close(&dir).unwrap();
+    walk::close(&app, &dir, &["web"]).unwrap();
     released(&first);
     assert!(alive(&other["browser"]));
     exact_session::close(&second_dir).unwrap();

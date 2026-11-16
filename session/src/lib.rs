@@ -28,6 +28,7 @@ pub use exact_session_api as api;
 use api::{send, Code, Op, Refused, Reply, Request};
 use exact_engine_api::Engine;
 use exact_engine_interim::Interim;
+use exact_scene::{Side, Sides, Tables, TextColour};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::fs::MetadataExt;
@@ -76,6 +77,34 @@ pub fn copy_app(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// An engine's resolved scene, walked without presenting it, so that reading it moves no
+/// revision and no checkpoint. The session reads a style on its own engine from it, as a
+/// host reads one from the scene it presents (LLP 1172.025 A2a).
+pub trait Resolved {
+    /// The scene as a whole snapshot would carry it; none before the app has a root.
+    fn resolved(&self) -> Result<Option<Tables>, String>;
+}
+
+impl Resolved for Interim {
+    fn resolved(&self) -> Result<Option<Tables>, String> {
+        self.walk()
+    }
+}
+
+/// The value `property` resolves to on `node` in a scene's side tables: `#rrggbbaa` for a
+/// colour, in the light scheme; none where the node sets none. Only `text_color` is read.
+pub fn resolved(sides: &Sides, node: u32, property: &str) -> Result<Option<String>, String> {
+    let row = match property {
+        "text_color" => TextColour::of(sides).get(&u64::from(node)),
+        _ => {
+            return Err(format!(
+                "no property `{property}` is read; read `text_color`"
+            ))
+        }
+    };
+    Ok(row.map(|(c, _)| format!("#{:08x}", c.light)))
+}
+
 /// FNV-1a, continued from `from` (zero starts it).
 pub(crate) fn digest(from: u64, bytes: &[u8]) -> u64 {
     const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
@@ -105,7 +134,7 @@ impl Handle {
 /// a reopen rebuilds the app each checkpoint names.
 pub fn start<E, F>(dir: &Path, make: F) -> Result<Started, String>
 where
-    E: Engine + 'static,
+    E: Engine + Resolved + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
     start_with(dir, make, Hosts::default())
@@ -114,7 +143,7 @@ where
 /// [`start`], holding the hosts `hosts` launches as well as the engine.
 pub fn start_with<E, F>(dir: &Path, make: F, hosts: Hosts) -> Result<Started, String>
 where
-    E: Engine + 'static,
+    E: Engine + Resolved + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
     let path = socket(dir);
@@ -142,7 +171,10 @@ where
         let hosts = hosts::Running::new(hosts, &dir, app);
         let closing = serve(state::State::new(engine, Box::new(make), app), hosts, inbox);
         drop(ending);
+        // A close leaves nothing of the session's: its hosts' directories went as each
+        // closed, and the socket with `ending`. Anything else here is not the session's.
         if let Some((tell, reply)) = closing {
+            let _ = std::fs::remove_dir(&dir);
             let _ = tell.send(reply);
         }
     });
@@ -276,12 +308,17 @@ struct Waiting {
 
 /// The session's one thread that touches the engine.
 /// Returns the reply to the request that closed it, to give once the socket is gone.
-fn serve<E: Engine>(
+fn serve<E: Engine + Resolved>(
     mut state: state::State<E>,
     mut hosts: hosts::Running,
     inbox: mpsc::Receiver<Msg>,
 ) -> Option<(mpsc::Sender<Reply>, Reply)> {
     let (mut waiting, mut streams, mut closing) = (Vec::<Waiting>::new(), BTreeMap::new(), None);
+    let reply = |checkpoint: String, seq, result| Reply {
+        seq,
+        checkpoint,
+        result,
+    };
     loop {
         let soonest = waiting.iter().map(|w| w.by).min();
         let before = (state.turns(), hosts.sent);
@@ -289,19 +326,11 @@ fn serve<E: Engine>(
             Some(by) => inbox.recv_timeout(by.saturating_duration_since(Instant::now())),
             None => inbox.recv().map_err(|_| Woke::Disconnected),
         };
-        let reply = |checkpoint: String, seq, result| Reply {
-            seq,
-            checkpoint,
-            result,
-        };
         match msg {
             Ok(Msg::Attach(id, stream)) => drop(streams.insert(id, stream)),
             Ok(Msg::Detach(id)) => drop(streams.remove(&id)),
             Ok(Msg::Call(seq, Ok(Op::Close), tell)) => {
-                closing = Some((
-                    tell,
-                    reply(state.checkpoint(), seq, Ok(api::Answer::Closed)),
-                ));
+                closing = Some((tell, seq, state.checkpoint()));
                 break;
             }
             Ok(Msg::Call(
@@ -378,7 +407,7 @@ fn serve<E: Engine>(
             false
         });
     }
-    hosts.close();
+    let ended = hosts.close();
     for w in waiting {
         let _ = w.tell.send(refused(w.seq, Code::Closed, CLOSED));
     }
@@ -386,7 +415,8 @@ fn serve<E: Engine>(
     for stream in streams.values() {
         let _ = stream.shutdown(std::net::Shutdown::Read);
     }
-    closing
+    let result = Ok(api::Answer::Closed(ended));
+    closing.map(|(tell, seq, checkpoint)| (tell, reply(checkpoint, seq, result)))
 }
 
 /// Ask a session to close, by its directory.

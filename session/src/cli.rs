@@ -525,3 +525,65 @@ pub fn reopen(request: &Request) -> Outcome {
         ))
     })
 }
+
+/// The value a style property resolves to on a node, from what the host presents, or from
+/// the engine's resolved scene. It serves `set-token`, so a host that refuses that verb
+/// refuses this read by naming it.
+pub fn style(request: &Request) -> Outcome {
+    let property = request.string("property").unwrap_or_default().to_string();
+    run(request, |r, client| {
+        let (test_id, property) = (target(r).to_string(), property.clone());
+        let (no, read) = (
+            |e| explained(ids::SESSION_NO_TARGET, e),
+            pick!(Answer::Style, v => v),
+        );
+        let value = match r.host {
+            None => ask(client, Op::Style { test_id, property }, read)?,
+            Some(host) => match on(client, host, Record::Style { test_id, property })? {
+                Hosted::Style(value) => Ok(value),
+                answered => return Err(other(answered)),
+            },
+        };
+        let (target, property) = (target(r), request.string("property").unwrap_or_default());
+        let none = format!("`{target}` presents no `{property}`: no node has it, or it sets none");
+        let value = value.map_err(no)?.ok_or_else(|| no(none))?;
+        let result = json!({ "checkpoint": client.checkpoint(), "target": target, "property": property, "value": value });
+        Ok(Outcome::new(result, format!("{value}\n")))
+    })
+}
+
+/// End the session, or with a host close that host alone. Each host's refusal to close is
+/// a finding naming it, beside the hosts that closed.
+pub fn close(request: &Request) -> Outcome {
+    run(request, |r, client| {
+        let op = match r.host {
+            Some(host) => Op::Host {
+                host: host.into(),
+                record: json!(Record::Close),
+            },
+            None => Op::Close,
+        };
+        let ended = asked(client, r.host, op, pick!(Answer::Closed, c => c))?;
+        let (mut closed, mut refused) = (vec![], vec![]);
+        for (host, answer) in ended {
+            let answer = serde_json::from_value::<exact_session_host::Answer>(answer);
+            let answer = answer.map_err(|e| internal(&e.to_string()));
+            match answer.and_then(|a| a.result.map_err(|d| *d)) {
+                Ok(Hosted::Closed) => closed.push(host),
+                Ok(answered) => refused.push(other(answered).host_fact(host, "it did not close")),
+                Err(d) => refused.push(d.host_fact(host, "it did not close")),
+            }
+        }
+        let session = ["closed", "running"][r.host.is_some() as usize];
+        let engine = r.host.is_none().then(|| exact_session_host::ENGINE.into());
+        closed.extend(engine);
+        let text = format!("closed {:?}; the session is {session}\n", closed);
+        let mut result = json!({ "closed": closed, "session": session });
+        if refused.is_empty() {
+            return Ok(Outcome::new(result, text));
+        }
+        result["checkpoint"] = json!(client.checkpoint());
+        let refused = Outcome::refused(refused);
+        Ok(Outcome { result, ..refused })
+    })
+}
