@@ -36,6 +36,22 @@ data favicon prevents a second network request without shipping an icon.
 
 ## Results and provenance
 
+The routed development publication exposes `sessionHost` on its mount. Its
+style table is printed by the same lowering as the release publication. A
+checked token edit rebuilds that table against the host's launched design
+and accepted edits, then replaces the page's table and patches its existing
+nodes. The notes token `note.ink` answers `Kept`: URL, field contents, focus
+and request capabilities survive. Relaunch restores the launched design;
+the session's journal reapplies edits. The host never writes `app.forma`.
+
+`Style` finds the rendered element by test id and reads `getComputedStyle`;
+colours are normalised to `#rrggbbaa`. Its property names come from the
+emitter's style table. The browser test compares every computed property on
+every rendered node with a fresh publication built from the edited design,
+and refuses colour drift, a reload reported as kept, and a read from the
+emitted table instead of the presented node. This surface ships only in
+development. Release publications retain their bytes.
+
 `build(&Build)` returns `exact_op::Envelope`. The verdict and exit status
 come from `exact-diag` findings. Each artifact has its raw bytes and SHA-256
 revision; `result.files` adds raw and Brotli sizes by filename. Compression

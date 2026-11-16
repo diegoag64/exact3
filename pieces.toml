@@ -62,7 +62,13 @@ interface = "web/src/lib.rs"
 # +45 buys plan-bound development sites, printed source positions, winning tokens
 # and element-selected inspection; duplicate development predicates are deleted.
 # Release publications retain their bytes.
-ceiling = 3200
+# 3200 -> 3300 (+100) buys a checked token edit against the host's design,
+# the publication's editable style table and browser-computed property reads.
+# The design holder keeps launched and accepted text out of the carrier;
+# changed Rust hunks use the repository formatter.
+# Six repeated test-id admission lines are replaced by an all-node site entry.
+# Release publications retain their bytes; session/web stays below 350.
+ceiling = 3300
 
 [[piece]]
 path = "cli"

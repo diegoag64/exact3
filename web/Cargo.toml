@@ -7,6 +7,8 @@ description = "Static Contract routes as documents and scoped fragments"
 
 [dependencies]
 contract = { path = "../contract/cli" }
+contract-lower = { path = "../contract/lower" }
+exact-forma = { path = "../forma" }
 exact-diag = { path = "../diag" }
 exact-op = { path = "../cli/op" }
 exact-kernel = { path = "../kernel" }

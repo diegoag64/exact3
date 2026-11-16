@@ -13,6 +13,7 @@ mod provenance;
 mod resource;
 mod routes;
 mod snapshot;
+mod tokens;
 mod url_inputs;
 
 use std::{collections::BTreeMap, path::PathBuf, time::Instant};
@@ -23,6 +24,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 pub use provenance::why;
+pub use tokens::Design;
 
 pub fn usage(message: impl Into<String>) -> Envelope {
     Envelope::new(

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct Census {
     pub development: bool,
     pub sites: Vec<serde_json::Value>,
+    pub styles: BTreeMap<usize, String>,
     /// Some documents of this publication are static and others live, so an item may be markup in one and script in another.
     pub mixed: bool,
     expected: BTreeSet<String>,

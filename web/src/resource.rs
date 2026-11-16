@@ -315,14 +315,17 @@ pub(crate) fn children(
         }
         if let Some(site) = census.sites.get_mut(id) {
             site["site"]["tokens"] = serde_json::json!(tokens.into_iter().collect::<Vec<_>>());
-            if node.bindings.iter().any(|b| {
-                plan.binding(b).kind == BindingKind::Prop
-                    && plan.binding(b).id == PropId::TestId as u16
-            }) {
-                attrs.push(format!("'data-site':{id}"));
-            }
+            attrs.push(format!("'data-site':{id}"));
+            census.styles.insert(
+                id,
+                styles
+                    .iter()
+                    .map(|s| serde_json::from_str::<String>(s).unwrap())
+                    .collect(),
+            );
+            attrs.push(format!("style:hostStyles[{id}]"));
         }
-        if !styles.is_empty() {
+        if census.sites.is_empty() && !styles.is_empty() {
             attrs.push(format!("style:{}", styles.join("+")));
         }
         Census::one_handler(node.handlers.len)?;

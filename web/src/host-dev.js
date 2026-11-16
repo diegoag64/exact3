@@ -27,6 +27,16 @@ function hostTexts(row,out=[]){
 r.sessionHost={
   node:id=>[...r.querySelectorAll('[data-testid]')].find(n=>n.dataset.testid===id),
   texts:id=>hostTexts(hostFind(hostRows,id)),
+  setTokens(styles,sites){hostStyles=styles;hostSites.splice(0,hostSites.length,...sites);prepared=view();commitView();},
+  style(id,property){
+    const css=hostProperties[property];if(!css)throw Error('No development property '+property+'; use a published style property');
+    const node=this.node(id);if(!node)return null;
+    const value=getComputedStyle(node).getPropertyValue(css);
+    if(css!=='color')return value;
+    if(!/^rgba?\(/.test(value))throw Error('Cannot normalise '+value+'; use an sRGB colour');
+    const [red,green,blue,alpha=1]=value.match(/[\d.]+/g).map(Number);
+    return '#'+[red,green,blue,Math.round(alpha*255)].map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');
+  },
   inspect(id){
     const node=this.node(id),entry=node&&hostSites[node.dataset.site];
     if(!entry)throw Error('No rendered development site for '+id+'; inspect a mounted test id');

@@ -63,7 +63,9 @@ impl Running {
                 "emit({at,result:{Ok:result}});",
                 "if(JSON.parse(line)==='revisions')at={applied:0,presented:0};emit({at,result:{Ok:result}});",
             ),
-            "stale-texts" | "" => {}
+            "edit-drift" => source = source.replace("return {token_set:'kept'};", "await evaluate(`${surface}.node('title-1').style.color='#000000'`);return {token_set:'kept'};"),
+            "reload-kept" => source = source.replace("return {token_set:'kept'};", "await call('Page.reload');await new Promise(resolve=>setTimeout(resolve,100));return {token_set:'kept'};"),
+            "stale-texts" | "table-style" | "" => {}
             _ => panic!("unknown seed"),
         }
         if seed == "false-platform" {
@@ -82,6 +84,15 @@ impl Running {
                     "r.sessionHost={",
                     "const hostReads=new Map();r.sessionHost={",
                 );
+                assert_ne!(seeded, html);
+                std::fs::write(path, seeded).unwrap();
+            }
+        }
+        if seed == "table-style" {
+            for name in ["index.html", "routes/1.html", "404.html"] {
+                let path = host.dir.join("publication").join(name);
+                let html = std::fs::read_to_string(&path).unwrap();
+                let seeded = html.replace("const value=getComputedStyle(node).getPropertyValue(css);", "const copy=node.cloneNode(false);copy.style.cssText=hostStyles[node.dataset.site];r.append(copy);const value=getComputedStyle(copy).getPropertyValue(css);copy.remove();");
                 assert_ne!(seeded, html);
                 std::fs::write(path, seeded).unwrap();
             }
@@ -310,11 +321,8 @@ fn check_conformance(seed: &str) {
             "{report:?}"
         );
     }
-    // The page refuses `set-token`, so the round trip is the one step not reached.
-    let steps = vec!["round trip".to_string()];
-    let verb = "set-token";
-    let unreached = [exact_session_host_conformance::Unreached { verb, steps }];
-    assert_eq!(report.unreached, unreached);
+    assert_eq!(report.unreached, []);
+    assert_eq!(report.refused, []);
     assert!(!alive(running.resources["browser"].as_u64().unwrap()));
     assert!(TcpListener::bind((
         "127.0.0.1",
@@ -325,3 +333,6 @@ fn check_conformance(seed: &str) {
 
 #[path = "inspection.rs"]
 mod inspection;
+
+#[path = "tokens.rs"]
+mod tokens;

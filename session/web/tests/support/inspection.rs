@@ -4,7 +4,7 @@ use exact_session_host_interim::Interim;
 fn source_app() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes")
 }
-fn loaded(host: &mut dyn Host) {
+pub(super) fn loaded(host: &mut dyn Host) {
     assert!(host.send(Record::Open("/".into())).result.is_ok());
     let Answered::Requests(work) = host.send(Record::Requests).result.unwrap() else {
         panic!("requests")

@@ -11,6 +11,7 @@ pub struct Web {
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     dir: PathBuf,
+    design: exact_static_web::Design,
     at: Revisions,
     closed: bool,
 }
@@ -26,6 +27,7 @@ impl Web {
         )
     }
     fn start(app: &Path, scratch: &Path, session_id: &str, helper: &Path) -> Result<Self, String> {
+        let design = exact_static_web::Design::read(app)?;
         if session_id.is_empty()
             || !session_id
                 .bytes()
@@ -81,7 +83,7 @@ impl Web {
         let about = About {
             host: "web".into(),
             platform: Some("web".into()),
-            refuses: vec!["set-token".into()],
+            refuses: vec![],
         };
         let mut host = Self {
             about,
@@ -89,6 +91,7 @@ impl Web {
             input,
             output,
             dir,
+            design,
             at: Revisions::default(),
             closed: false,
         };
@@ -108,7 +111,14 @@ impl Web {
         serde_json::from_str(&line).map_err(|e| format!("Web carrier did not answer: {e}"))
     }
     fn exchange(&mut self, record: &Record) -> Result<Answer, String> {
-        let mut line = serde_json::to_vec(record).map_err(|e| e.to_string())?;
+        let mut wire = serde_json::to_value(record).map_err(|e| e.to_string())?;
+        let mut design = None;
+        if let Record::SetToken { name, value } = record {
+            let (text, table) = self.design.prepare(name, value)?;
+            wire["set_token"]["publication"] = table;
+            design = Some(text);
+        }
+        let mut line = serde_json::to_vec(&wire).map_err(|e| e.to_string())?;
         line.push(b'\n');
         self.input
             .write_all(&line)
@@ -118,15 +128,28 @@ impl Web {
         if let Some(error) = reply["error"].as_str() {
             return Err(error.into());
         }
-        serde_json::from_value(reply).map_err(|e| format!("Web answer: {e}"))
+        let answer: Answer =
+            serde_json::from_value(reply).map_err(|e| format!("Web answer: {e}"))?;
+        if matches!(answer.result, Ok(Answered::TokenSet(_))) {
+            self.design.accept(design)?;
+        }
+        if matches!(answer.result, Ok(Answered::Relaunched)) {
+            self.design.reset();
+        }
+        Ok(answer)
     }
-    fn refused(&self, message: String) -> Answer {
-        let d =
-            Diagnostic::new(exact_diag::ids::CLI_INTERNAL, message).fix(exact_diag::Fix::command(
-                "Restart this host",
-                exact_diag::Applicability::None,
-                ["exact", "reopen", "--host", "web"],
-            ));
+    fn refused(&self, id: exact_diag::Id, message: String) -> Answer {
+        let verb = if id.name == "session.refused" {
+            "set-token"
+        } else {
+            "reopen"
+        };
+        let fix = exact_diag::Fix::command(
+            "Read this operation",
+            exact_diag::Applicability::None,
+            ["exact", "help", verb],
+        );
+        let d = Diagnostic::new(id, message).fix(fix);
         Answer {
             at: self.at,
             result: Err(Box::new(d)),
@@ -139,20 +162,10 @@ impl Host for Web {
     }
     fn send(&mut self, record: Record) -> Answer {
         if self.closed {
-            return self.refused("The web host is closed; launch a new host".into());
-        }
-        if let Some(verb) = record
-            .verb()
-            .filter(|v| self.about.refuses.iter().any(|r| r == v))
-        {
-            match self.exchange(&Record::Revisions) {
-                Ok(answer) => self.at = answer.at,
-                Err(error) => return self.refused(error),
-            }
-            return Answer {
-                at: self.at,
-                result: Err(Box::new(self.about.refusal(verb))),
-            };
+            return self.refused(
+                exact_diag::ids::CLI_INTERNAL,
+                "The web host is closed; launch a new host".into(),
+            );
         }
         match self.exchange(&record) {
             Ok(answer) => {
@@ -160,15 +173,28 @@ impl Host for Web {
                 if matches!(answer.result, Ok(Answered::Closed)) {
                     self.closed = true;
                     if let Err(e) = self.child.wait() {
-                        return self.refused(format!("Reap web helper: {e}"));
+                        return self.refused(
+                            exact_diag::ids::CLI_INTERNAL,
+                            format!("Reap web helper: {e}"),
+                        );
                     }
                     if let Err(e) = std::fs::remove_dir_all(&self.dir) {
-                        return self.refused(format!("Release session lease: {e}"));
+                        return self.refused(
+                            exact_diag::ids::CLI_INTERNAL,
+                            format!("Release session lease: {e}"),
+                        );
                     }
                 }
                 answer
             }
-            Err(error) => self.refused(error),
+            Err(error) => self.refused(
+                if matches!(record, Record::SetToken { .. }) {
+                    exact_diag::ids::SESSION_REFUSED
+                } else {
+                    exact_diag::ids::CLI_INTERNAL
+                },
+                error,
+            ),
         }
     }
 }

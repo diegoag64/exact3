@@ -105,6 +105,37 @@ fn notes_cli_web() {
     let inspected = exact(&app, &["inspect", "web", "row-2"]).unwrap();
     assert_eq!(inspected["verdict"], "pass");
     assert_eq!(inspected["result"]["file"], "app.contract");
+    let read_colour = || {
+        // Style is a host record, with no command-line verb of its own.
+        let code = r#"import json,os,socket;s=socket.socket(socket.AF_UNIX);s.connect(os.environ['EXACT_SESSION_SOCKET']);s.sendall(b'{"seq":1,"op":{"host":{"host":"web","record":{"style":{"test_id":"title-1","property":"text_color"}}}}}\n');print(s.makefile().readline().strip())"#;
+        let output = Command::new("python3")
+            .args(["-c", code])
+            .env("EXACT_SESSION_SOCKET", exact_session::socket(&dir))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        eprintln!(
+            "python3 -c {code:?}\n{}",
+            String::from_utf8_lossy(&output.stdout).trim()
+        );
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        answer["result"]["Ok"]["host"]["result"]["Ok"]["style"].clone()
+    };
+    assert_eq!(read_colour(), "#1d4ed8ff");
+    let start_edit = std::time::Instant::now();
+    let edited = exact(
+        &app,
+        &["set-token", "web", "note.ink", "--value", "#B91C1C"],
+    )
+    .unwrap();
+    eprintln!("command to presented colour: {:?}", start_edit.elapsed());
+    assert_eq!(edited["verdict"], "pass");
+    assert_eq!(edited["result"]["applied"], "kept");
+    assert_eq!(read_colour(), "#b91c1cff");
     eprintln!("web CLI walk completed in {:?}", start.elapsed());
     let first = resources(&dir);
     let mut second = Command::new(binary().with_file_name("exact-session"))

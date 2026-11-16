@@ -280,6 +280,16 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
                 .unwrap()
                 .replace('<', "\\u003c")
         ));
+        js.push_str(&format!(
+            "let hostStyles={};const hostProperties={};",
+            serde_json::to_string(&census.styles)
+                .unwrap()
+                .replace('<', "\\u003c"),
+            serde_json::json!(crate::projection::STYLES
+                .iter()
+                .map(|(id, css, _)| (id.name(), *css))
+                .collect::<std::collections::BTreeMap<_, _>>())
+        ));
         js.push_str(include_str!("host-dev.js"));
         js.push_str("adopt(r,view());if(!globalThis.exactSessionCold)turn(()=>{});})();</script>");
     } else {

@@ -1090,10 +1090,12 @@ version = "0.1.0"
 dependencies = [
  "brotli",
  "contract",
+ "contract-lower",
  "exact-diag",
  "exact-engine-api",
  "exact-engine-interim",
  "exact-engine-slice",
+ "exact-forma",
  "exact-kernel",
  "exact-location",
  "exact-op",

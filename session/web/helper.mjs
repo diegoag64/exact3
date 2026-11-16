@@ -60,6 +60,7 @@ async function act(record){
   if(!booted){
     if(op==='url')return {url:'/'};
     if(op==='texts')return {texts:[]};
+    if(op==='style')return {style:null};
     if(op==='requests')return {requests:[]};
     if(op==='cancelled')return {cancelled:[]};
     if(op==='revisions')return 'revisions';
@@ -67,6 +68,10 @@ async function act(record){
   }
   const kind=op==='type'?'input':'click',before=(await evaluate(surface+'.frame()')).input?.[kind]?.serial||0;
   switch(op){
+    case 'set_token':
+      await evaluate(`${surface}.setTokens(${JSON.stringify(value.publication.styles)},${JSON.stringify(value.publication.sites)})`);
+      return {token_set:'kept'};
+    case 'style': return {style:await evaluate(`${surface}.style(${JSON.stringify(value.test_id)},${JSON.stringify(value.property)})`)};
     case 'press': await inputBox(value);break;
     case 'type': {
       await inputBox(value.test_id);
