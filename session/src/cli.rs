@@ -117,7 +117,7 @@ fn asked<T>(client: &Client, host: Option<&str>, op: Op, pick: Pick<T>) -> Resul
 
 /// One record to the host the session holds by `host`; a refusal is the host's.
 fn on(client: &Client, host: &str, record: Record) -> Result<Hosted, Diagnostic> {
-    hosted(client, host, record).map(|(_, answered)| answered)
+    hosted(client, host, record).map(|(_, answered, _)| answered)
 }
 
 /// [`on`], with the file's changed lines when the record was an edit the host took.
@@ -125,20 +125,20 @@ fn hosted(
     client: &Client,
     host: &str,
     record: Record,
-) -> Result<(Vec<String>, Hosted), Diagnostic> {
+) -> Result<(Vec<String>, Hosted, Option<String>), Diagnostic> {
     let json = |e: serde_json::Error| internal(&e.to_string());
     let (named, record) = (Some(host), serde_json::to_value(record).map_err(json)?);
     let op = Op::Host {
         host: host.into(),
         record,
     };
-    let (diff, answer) = asked(client, named, op, |a| match a {
-        Answer::Edited { diff, host } => Ok((diff, host)),
-        Answer::Host(answer) => Ok((vec![], answer)),
+    let (diff, answer, design) = asked(client, named, op, |a| match a {
+        Answer::Edited { diff, host, design } => Ok((diff, host, Some(design))),
+        Answer::Host(answer) => Ok((vec![], answer, None)),
         other => Err(other),
     })?;
     let answer: exact_session_host::Answer = serde_json::from_value(answer).map_err(json)?;
-    Ok((diff, answer.result.map_err(|d| *d)?))
+    Ok((diff, answer.result.map_err(|d| *d)?, design))
 }
 
 fn other(answered: Hosted) -> Diagnostic {
@@ -243,8 +243,12 @@ fn texts(answered: Answered) -> Result<Vec<String>, Diagnostic> {
 }
 
 /// The turn count of the client's last checkpoint.
-fn turns(client: &Client) -> u64 {
-    crate::api::parse_checkpoint(&client.checkpoint()).map_or(0, |c| c.0)
+fn turns(client: &Client) -> Result<u64, Diagnostic> {
+    ask(
+        client,
+        Op::Turns(0),
+        pick!(Answer::Turns, turns => turns.len() as u64),
+    )
 }
 
 fn released(w: &Work<CapabilityInfo>) -> Value {
@@ -290,9 +294,9 @@ fn unrouted(r: crate::api::Unrouted) -> Diagnostic {
 
 /// Post one input and run it as one turn, in one request, so no other runs it.
 fn input(client: &Client, event: Event) -> Done {
-    let from = turns(client);
+    let from = turns(client)?;
     let verdict = verdict(client, Op::Input(event))?;
-    if turns(client) == from {
+    if turns(client)? == from {
         return Err(engine_refused("the input", verdict));
     }
     settle(client, from)
@@ -304,7 +308,7 @@ fn target(request: &Request) -> &str {
 
 pub fn open(request: &Request) -> Outcome {
     acted(app(request).and_then(|app| start(&app)), |client| {
-        let (from, url) = (turns(client), target(request).to_string());
+        let (from, url) = (turns(client)?, target(request).to_string());
         if let Some(host) = request.host {
             return step(client, host, Record::Open(url));
         }
@@ -522,7 +526,7 @@ pub fn answer(request: &Request) -> Outcome {
     };
     let ticket: Option<u64> = target(request).parse().ok();
     run(request, |r, client| {
-        let from = turns(client);
+        let from = turns(client)?;
         let unknown = || engine_refused("the ticket", Verdict::UnknownCapability);
         let mut listed = listed(r, client)?.into_iter().map(|w| w.capability);
         let found = listed.find(|c| Some(c.ticket) == ticket);
@@ -595,18 +599,25 @@ pub fn set_token(request: &Request) -> Outcome {
     let value = request.string("value").unwrap_or_default().to_string();
     run(request, |r, client| {
         let name = target(r).to_string();
-        let (diff, applied) = match r.host {
-            None => (
-                texts(sync(client, Question::SetToken { name, value })?)?,
-                None,
-            ),
+        let (diff, applied, design, checkpoint) = match r.host {
+            None => {
+                let diff = texts(sync(client, Question::SetToken { name, value })?)?;
+                let checkpoint = client.checkpoint();
+                let design = ask(client, Op::Design, pick!(Answer::Design,d => d))?;
+                (diff, None, Some(design), checkpoint)
+            }
             Some(host) => match hosted(client, host, Record::SetToken { name, value })? {
-                (diff, Hosted::TokenSet(applied)) => (diff, Some(applied)),
-                (_, answered) => return Err(other(answered)),
+                (diff, Hosted::TokenSet(applied), design) => {
+                    (diff, Some(applied), design, client.checkpoint())
+                }
+                (_, answered, _) => return Err(other(answered)),
             },
         };
         let text = format!("{}\n", diff.join("\n"));
-        let mut result = json!({ "checkpoint": client.checkpoint(), "diff": diff });
+        let mut result = json!({ "checkpoint": checkpoint, "diff": diff });
+        if let Some(design) = design {
+            result["design"] = json!(design);
+        }
         if let Some(applied) = applied {
             result["applied"] = json!(applied);
         }
@@ -648,8 +659,8 @@ pub fn set_style(request: &Request) -> Outcome {
                     value,
                 },
             )? {
-                (diff, Hosted::StyleSet(applied)) => (diff, applied),
-                (_, answered) => return Err(other(answered)),
+                (diff, Hosted::StyleSet(applied), _) => (diff, applied),
+                (_, answered, _) => return Err(other(answered)),
             },
         };
         let text = format!("{}\n", diff.join("\n"));
@@ -773,3 +784,7 @@ pub fn why(request: &Request) -> Outcome {
         Ok(Outcome::new(result, text))
     })
 }
+
+#[path = "studio_cli.rs"]
+mod studio;
+pub use studio::{checkpoint, studio};

@@ -573,8 +573,11 @@ dependencies = [
  "exact-governs",
  "exact-op",
  "exact-session",
+ "exact-session-host",
+ "exact-session-host-interim",
  "exact-session-ios",
  "exact-session-web",
+ "exact-studio-api",
  "serde",
  "serde_json",
  "toml 1.2.1+spec-1.1.0",
@@ -1026,6 +1029,7 @@ dependencies = [
  "exact-session-api",
  "exact-session-host",
  "exact-session-host-interim",
+ "exact-studio",
  "serde_json",
 ]
 
@@ -1034,8 +1038,9 @@ name = "exact-session-api"
 version = "0.1.0"
 dependencies = [
  "exact-engine-api",
- "exact-location",
  "exact-scene",
+ "exact-session-host",
+ "exact-studio-api",
  "serde",
  "serde_json",
 ]
@@ -1044,9 +1049,10 @@ dependencies = [
 name = "exact-session-host"
 version = "0.1.0"
 dependencies = [
+ "contract",
  "exact-diag",
  "exact-engine-api",
- "exact-session-api",
+ "exact-location",
  "serde",
 ]
 

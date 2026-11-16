@@ -22,7 +22,7 @@
 # 30: `why` adds one, a subject the record does not answer (LLP 1172.025 A3).
 # 31: the retained compiler read-after-assignment id joins the catalogue.
 [budget]
-ids = 31
+ids = 37 # Six board refusal codes, each carried unchanged from the Studio interface.
 
 [[diagnostic]]
 id = "cli.missing-verb"
@@ -429,3 +429,51 @@ Intent is ambiguous, so no edit is machine-applicable. Related locations name
 the write and each call; the message names the derive dependency path.
 Snapshot execution, the Lean semantics and proofs retain their meaning.
 """
+
+[[diagnostic]]
+id = "studio.unknown"
+layer = "studio"
+class = "finding"
+severity = "error"
+title = "Board unknown refusal"
+rule = "The Studio interface refuses this operation by name and states its fix. Read the board and repair the named scenario, carrier, bound or token before retrying."
+
+[[diagnostic]]
+id = "studio.declared"
+layer = "studio"
+class = "finding"
+severity = "error"
+title = "Board declared refusal"
+rule = "The Studio interface refuses this operation by name and states its fix. Read the board and repair the named scenario, carrier, bound or token before retrying."
+
+[[diagnostic]]
+id = "studio.no-host"
+layer = "studio"
+class = "finding"
+severity = "error"
+title = "Board no-host refusal"
+rule = "The Studio interface refuses this operation by name and states its fix. Read the board and repair the named scenario, carrier, bound or token before retrying."
+
+[[diagnostic]]
+id = "studio.live-bound"
+layer = "studio"
+class = "finding"
+severity = "error"
+title = "Board live-bound refusal"
+rule = "The Studio interface refuses this operation by name and states its fix. Read the board and repair the named scenario, carrier, bound or token before retrying."
+
+[[diagnostic]]
+id = "studio.not-reproduced"
+layer = "studio"
+class = "finding"
+severity = "error"
+title = "Board not-reproduced refusal"
+rule = "The Studio interface refuses this operation by name and states its fix. Read the board and repair the named scenario, carrier, bound or token before retrying."
+
+[[diagnostic]]
+id = "studio.edit"
+layer = "studio"
+class = "finding"
+severity = "error"
+title = "Board edit refusal"
+rule = "The Studio interface refuses this operation by name and states its fix. Read the board and repair the named scenario, carrier, bound or token before retrying."

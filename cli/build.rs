@@ -40,6 +40,8 @@ struct Arg {
     #[serde(rename = "type")]
     kind: String,
     required: bool,
+    #[serde(default)]
+    positional: bool,
     help: String,
     /// An integer's bounds, both inclusive and both required.
     min: Option<i64>,
@@ -125,8 +127,8 @@ fn main() {
             row.engine,
             flags(&row.flags),
             row.args.iter().map(|a| format!(
-                "ArgSpec {{ name: {:?}, kind: ArgKind::{}, required: {}, help: {:?}, range: {:?} }}",
-                a.name, variant(&a.kind), a.required, a.help, a.min.zip(a.max)
+                "ArgSpec {{ name: {:?}, kind: ArgKind::{}, required: {}, positional: {}, help: {:?}, range: {:?} }}",
+                a.name, variant(&a.kind), a.required, a.positional, a.help, a.min.zip(a.max)
             )).collect::<Vec<_>>().join(", "),
             row.side_effects.iter().map(|s| format!("SideEffect::{}", variant(s))).collect::<Vec<_>>().join(", "),
             variant(&row.progress),
@@ -162,7 +164,9 @@ fn check_row(
     verbs: &mut BTreeSet<String>,
 ) {
     let at = format!("operation `{}`", row.verb);
-    check_word(&row.verb, "verb");
+    for word in row.verb.split(' ') {
+        check_word(word, "verb");
+    }
     if hosts.contains(row.verb.as_str()) {
         fail(&format!("{at}: a verb may not be a host's name"));
     }

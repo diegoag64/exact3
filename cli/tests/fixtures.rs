@@ -165,7 +165,7 @@ fn every_cli_id_is_produced_by_its_fixture() {
         for id in op
             .refusals
             .iter()
-            .filter(|id| !id.name.starts_with("session."))
+            .filter(|id| !id.name.starts_with("session.") && !id.name.starts_with("studio."))
         {
             if !emitted.contains(&(op.verb.to_string(), id.name.to_string())) {
                 failures.push(format!(

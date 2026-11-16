@@ -13,10 +13,13 @@
 #![forbid(unsafe_code)]
 pub use exact_diag::Diagnostic;
 use exact_diag::{ids, Applicability, Fix};
+use exact_engine_api::Refusal;
 pub use exact_engine_api::{CapabilityInfo, Reply as Completion, Site, Ticket, Verdict, Work};
 pub use exact_engine_api::{ScrollMotion, ScrollPosition};
-pub use exact_session_api::Unrouted;
+use exact_location::Reason;
 use serde::{Deserialize, Serialize};
+mod launch;
+pub use launch::{edit_token, revision, revision_of, Copy, Hosts, Launch};
 
 /// The session's own engine as a host: the one with no platform, named when none is.
 pub const ENGINE: &str = "engine";
@@ -197,6 +200,8 @@ pub struct Answer {
 pub struct About {
     /// What a command names it by: [`ENGINE`], or a host of the operation table.
     pub host: String,
+    /// Digest of the source and design held by this running host.
+    pub design: String,
     /// The platform whose own input path it takes; `None` for the engine.
     pub platform: Option<String>,
     /// The verbs it refuses by name.
@@ -218,8 +223,57 @@ impl About {
 
 /// A running host. A carrier launches one for a session, on resources the session leases
 /// (LLP 1172.025 A7), and it states its [`About`]; launching is the carrier's constructor.
-pub trait Host {
+/// A carrier cannot implement the host interface with thread-local mutable state.
+/// ```compile_fail
+/// use exact_session_host::{About, Answer, Host, Record};
+/// struct Local(std::rc::Rc<()>);
+/// impl Host for Local {
+///     fn about(&self) -> &About { unreachable!() }
+///     fn send(&mut self, _: Record) -> Answer { unreachable!() }
+/// }
+/// ```
+
+pub trait Host: Send {
     fn about(&self) -> &About;
     /// Act on one record and answer it.
     fn send(&mut self, record: Record) -> Answer;
+}
+
+/// A URL no route matched: the router's refusal, its fix as owned text, since the engine
+/// keeps it as static text.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Unrouted {
+    pub reason: Reason,
+    pub detail: String,
+    pub fix: String,
+}
+
+impl From<Refusal> for Unrouted {
+    fn from(
+        Refusal {
+            reason,
+            detail,
+            fix,
+        }: Refusal,
+    ) -> Self {
+        let fix = fix.to_string();
+        Self {
+            reason,
+            detail,
+            fix,
+        }
+    }
+}
+
+impl Unrouted {
+    /// The refusal again. A client keeps its fix for as long as it runs, one per refused
+    /// open it reads.
+    pub fn refusal(self) -> Refusal {
+        let (reason, detail, fix) = (self.reason, self.detail, self.fix.leak());
+        Refusal {
+            reason,
+            detail,
+            fix,
+        }
+    }
 }

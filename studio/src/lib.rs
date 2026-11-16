@@ -19,15 +19,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// A running copy of the app, as a carrier launched it.
-pub type Copy = Box<dyn Host + Send>;
-
-/// How a board reaches hosts: the carriers it may launch, each on the app's files as they
-/// stand, holding what it leases under `dir`.
-pub trait Launcher: Send + Sync {
-    fn carries(&self, host: &str) -> bool;
-    fn launch(&self, host: &str, app: &Path, dir: &Path) -> Result<Copy, String>;
-}
+pub use exact_session_host::{Copy, Hosts};
 
 /// The longest run of fixture answers a replay gives before it calls the scenario unsettled.
 const ANSWERS: usize = 64;
@@ -50,8 +42,9 @@ pub struct Board {
     /// Each launch gets a new directory under it.
     scratch: PathBuf,
     launched: u64,
-    launcher: Arc<dyn Launcher>,
+    launcher: Arc<Hosts>,
     bounds: Bounds,
+    design: Revision,
     entries: Vec<Entry>,
     done: (Sender<Done>, Receiver<Done>),
     running: usize,
@@ -63,13 +56,26 @@ pub struct Board {
 }
 
 impl Board {
-    pub fn new(app: &Path, scratch: &Path, launcher: Arc<dyn Launcher>, bounds: Bounds) -> Board {
-        Board {
+    pub fn new(
+        app: &Path,
+        scratch: &Path,
+        launcher: Arc<Hosts>,
+        bounds: Bounds,
+    ) -> Result<Board, Refused> {
+        let design = exact_session_host::revision(app).map_err(|e| {
+            Refused::new(
+                Code::NotReproduced,
+                e,
+                "Restore the source and design before declaring the board",
+            )
+        })?;
+        Ok(Board {
             app: app.into(),
             scratch: scratch.into(),
             launched: 0,
             launcher,
             bounds,
+            design,
             entries: vec![],
             done: channel(),
             running: 0,
@@ -77,7 +83,7 @@ impl Board {
             kept: vec![],
             #[cfg(test)]
             fault: Fault::None,
-        }
+        })
     }
 
     fn find(&mut self, name: &str) -> Result<usize, Refused> {
@@ -95,7 +101,7 @@ impl Board {
     }
 
     fn shown(&self) -> Shown {
-        let design = revision(&self.app);
+        let design = self.design.clone();
         let card = |e: &Entry| Card {
             name: e.scenario.name.clone(),
             host: e.scenario.host.clone(),
@@ -178,7 +184,7 @@ impl Board {
         let dir = self.dir();
         let scenario = &self.entries[at].scenario;
         let mut copy = start(&*self.launcher, scenario, &self.app, &dir)?;
-        let made = preview(&mut *copy, scenario, revision(&self.app));
+        let made = preview(&mut *copy, scenario);
         let entry = &mut self.entries[at];
         entry.made = Some(made.inspect_err(|_| close(copy.as_mut()))?);
         entry.copy = Some(copy);
@@ -195,12 +201,11 @@ impl Board {
 
     fn input(&mut self, name: &str, input: &Input) -> Result<(), Refused> {
         let at = self.select(name)?;
-        let design = revision(&self.app);
         let entry = &mut self.entries[at];
         let (copy, scenario) = (entry.copy.as_mut().expect("selected"), &entry.scenario);
         send(&mut **copy, scenario, record(input))?;
         settle(&mut **copy, scenario)?;
-        entry.made = Some(preview(&mut **copy, scenario, design)?);
+        entry.made = Some(preview(&mut **copy, scenario)?);
         Ok(())
     }
 
@@ -212,8 +217,7 @@ impl Board {
         let one = self.faulty(Fault::EditOneCopy);
         let live = self.entries.iter_mut().filter(|e| e.copy.is_some());
         let live: Vec<_> = live.take(if one { 1 } else { usize::MAX }).collect();
-        let contract = self.app.join("app.contract");
-        let edited = contract::forma_params::edit_design_token(&contract, token, value, |_, _| {
+        let edited = exact_session_host::edit_token(&self.app, token, value, || {
             for entry in live {
                 let (name, value) = (token.into(), value.into());
                 let copy = entry.copy.as_mut().expect("live");
@@ -228,15 +232,15 @@ impl Board {
             }
         });
         let fix = "Name a token the design declares, with a value of its kind";
-        edited.map_err(|e| Refused::new(Code::Edit, e, fix))?;
+        self.design = edited.map_err(|e| Refused::new(Code::Edit, e, fix))?.1;
         for (entry, _) in refused {
             close(entry.copy.take().expect("live").as_mut());
         }
-        let design = revision(&self.app);
+        let design = self.design.clone();
         let mut taken = vec![];
         for (entry, applied) in copies {
             let copy = entry.copy.as_mut().expect("live");
-            match preview(&mut **copy, &entry.scenario, design.clone()) {
+            match preview(&mut **copy, &entry.scenario) {
                 Ok(made) => entry.made = Some(made),
                 Err(_) => close(entry.copy.take().expect("live").as_mut()),
             }
@@ -257,7 +261,7 @@ impl Board {
     /// Take what finished, then start stale previews' refreshes up to the bound.
     fn tick(&mut self, wait_ms: u64) -> Said {
         let mut finished = self.take(Duration::ZERO);
-        let design = revision(&self.app);
+        let design = self.design.clone();
         let mut started = vec![];
         let past = self.faulty(Fault::PastBound);
         let bound = if past {
@@ -304,7 +308,7 @@ impl Board {
             #[cfg(test)]
             self.kept.extend(_kept);
             self.running -= 1;
-            let design = revision(&self.app);
+            let design = self.design.clone();
             if let Some(entry) = self.entries.iter_mut().find(|e| e.scenario.name == name) {
                 entry.refreshing = false;
                 match made {
@@ -346,37 +350,34 @@ impl Drop for Board {
         while self.running > 0 {
             self.take(Duration::from_secs(600));
         }
+        let _ = std::fs::remove_dir_all(&self.scratch);
     }
 }
 
 /// A refresh on its own thread: a copy launched, replayed, read and closed. The preview is
 /// kept only if the files did not change while it ran.
 fn refresh(
-    launcher: &dyn Launcher,
+    launcher: &Hosts,
     s: &Scenario,
     app: &Path,
     dir: &Path,
     stays: bool,
 ) -> (Result<Made, String>, Option<Copy>) {
-    let design = revision(app);
     let mut copy = match start(launcher, s, app, dir) {
         Ok(copy) => copy,
         Err(r) => return (Err(r.message), None),
     };
-    let made = preview(&mut *copy, s, design.clone()).map_err(|r| r.message);
+    let made = preview(&mut *copy, s).map_err(|r| r.message);
     if stays {
         return (made, Some(copy));
     }
     close(copy.as_mut());
-    match revision(app) == design {
-        true => (made, None),
-        false => (Err("the design changed while it refreshed".into()), None),
-    }
+    (made, None)
 }
 
 /// A copy of the scenario: launched, opened at its URL, its prefix replayed with its
 /// fixture's answers.
-fn start(launcher: &dyn Launcher, s: &Scenario, app: &Path, dir: &Path) -> Result<Copy, Refused> {
+fn start(launcher: &Hosts, s: &Scenario, app: &Path, dir: &Path) -> Result<Copy, Refused> {
     let launched = launcher.launch(&s.host, app, dir);
     let mut copy =
         launched.map_err(|e| unreproduced(s, format!("`{}` did not launch: {e}", s.host)))?;
@@ -465,7 +466,8 @@ fn send(copy: &mut dyn Host, s: &Scenario, record: Record) -> Result<Answered, R
     }
 }
 
-fn preview(copy: &mut dyn Host, s: &Scenario, design: Revision) -> Result<Made, Refused> {
+fn preview(copy: &mut dyn Host, s: &Scenario) -> Result<Made, Refused> {
+    let design = copy.about().design.clone();
     let Answered::Url(url) = send(copy, s, Record::Url)? else {
         return Err(unreproduced(s, "the host answered `url` with another kind"));
     };
@@ -521,18 +523,6 @@ fn unreproduced(s: &Scenario, why: impl std::fmt::Display) -> Refused {
     let message = format!("`{}` did not reproduce: {why}", s.name);
     let fix = "Open its URL and replay its prefix by hand to see where it differs";
     Refused::new(Code::NotReproduced, message, fix)
-}
-
-/// A digest of the files a launch reads: the design and the source (FNV-1a, 64 bits).
-pub fn revision(app: &Path) -> Revision {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for file in ["app.forma", "app.contract"] {
-        let bytes = std::fs::read(app.join(file)).unwrap_or_default();
-        for byte in bytes.iter().chain(&[0xff]) {
-            hash = (hash ^ *byte as u64).wrapping_mul(0x100000001b3);
-        }
-    }
-    format!("{hash:016x}")
 }
 
 /// One mutation of a behaviour the board claims, each refused by the check (LLP 1177.010

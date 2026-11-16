@@ -12,7 +12,7 @@ pub use exact_session_host::Applied;
 use serde::{Deserialize, Serialize};
 
 /// A named state of the app on one host, without running it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scenario {
     /// Unique on a board.
     pub name: String,
@@ -144,7 +144,7 @@ pub struct Card {
 }
 
 /// What a client asks of a board.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
     /// Add scenarios; launches nothing.
@@ -172,7 +172,7 @@ pub enum Op {
     Read,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Said {
     /// Declare, select, deselect, input and read answer the board as it now stands.

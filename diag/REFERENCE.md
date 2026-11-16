@@ -43,7 +43,7 @@ Its record:
   error[cli.unknown-verb] usage: The verb is not in the operation table
     `verison` is not a verb
     at        command:1:7 (bytes 6..13)
-    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, requests, answer, wait, inspect, set-token, set-style, reopen, style, close, record, why, scroll, clock
+    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, requests, answer, wait, inspect, set-token, set-style, reopen, style, close, record, why, scroll, clock, studio declare, studio select, studio deselect, studio input, studio edit, studio tick, studio show, checkpoint
     actual    `verison`
     lost      Nothing ran.
     fix       Did you mean `version`?: exact version [possibly wrong: read it first]
@@ -1262,6 +1262,144 @@ Its record:
     fix       For the new value, bind let next = count + 1 before assigning and read next.: exact explain analyze-read-after-assign [a step to complete]
     fix       For the old value, bind let was = count before assigning and read was.: exact explain analyze-read-after-assign [a step to complete]
     doc       diag/REFERENCE.md#analyze-read-after-assign
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="studio.unknown"></a>
+## `studio.unknown`
+
+Board unknown refusal. finding, error; emitted by studio.
+
+```text
+The Studio interface refuses this operation by name and states its fix. Read the board and repair the named scenario, carrier, bound or token before retrying.
+
+Failing input:
+  --- code
+  unknown
+  $ exact studio select absent
+
+Its record:
+  error[studio.unknown] finding: Board unknown refusal
+    no scenario `absent`
+    lost      Nothing ran.
+    fix       Declare it, or read the board for the names it holds: exact help 'studio select' [a step to complete]
+    doc       diag/REFERENCE.md#studio.unknown
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="studio.declared"></a>
+## `studio.declared`
+
+Board declared refusal. finding, error; emitted by studio.
+
+```text
+The Studio interface refuses this operation by name and states its fix. Read the board and repair the named scenario, carrier, bound or token before retrying.
+
+Failing input:
+  --- code
+  declared
+  $ exact studio declare board.json
+
+Its record:
+  error[studio.declared] finding: Board declared refusal
+    `list` is declared twice
+    lost      Nothing ran.
+    fix       Give each a unique name: exact help 'studio declare' [a step to complete]
+    doc       diag/REFERENCE.md#studio.declared
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="studio.no-host"></a>
+## `studio.no-host`
+
+Board no-host refusal. finding, error; emitted by studio.
+
+```text
+The Studio interface refuses this operation by name and states its fix. Read the board and repair the named scenario, carrier, bound or token before retrying.
+
+Failing input:
+  --- code
+  no-host
+  $ exact studio declare unavailable.json
+
+Its record:
+  error[studio.no-host] finding: Board no-host refusal
+    `unavailable` runs on `absent`, which no launcher carries
+    lost      Nothing ran.
+    fix       Name a host the board's launcher carries: exact help 'studio declare' [a step to complete]
+    doc       diag/REFERENCE.md#studio.no-host
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="studio.live-bound"></a>
+## `studio.live-bound`
+
+Board live-bound refusal. finding, error; emitted by studio.
+
+```text
+The Studio interface refuses this operation by name and states its fix. Read the board and repair the named scenario, carrier, bound or token before retrying.
+
+Failing input:
+  --- code
+  live-bound
+  $ exact studio select third
+
+Its record:
+  error[studio.live-bound] finding: Board live-bound refusal
+    2 copies are live, the bound
+    lost      Nothing ran.
+    fix       Deselect one of `list`, `detail`, then select `third`: exact help 'studio select' [a step to complete]
+    doc       diag/REFERENCE.md#studio.live-bound
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="studio.not-reproduced"></a>
+## `studio.not-reproduced`
+
+Board not-reproduced refusal. finding, error; emitted by studio.
+
+```text
+The Studio interface refuses this operation by name and states its fix. Read the board and repair the named scenario, carrier, bound or token before retrying.
+
+Failing input:
+  --- code
+  not-reproduced
+  $ exact studio select broken
+
+Its record:
+  error[studio.not-reproduced] finding: Board not-reproduced refusal
+    `broken` did not reproduce: Press("absent"): no node has test id `absent`
+    lost      Nothing ran.
+    fix       Open its URL and replay its prefix by hand to see where it differs: exact help 'studio select' [a step to complete]
+    doc       diag/REFERENCE.md#studio.not-reproduced
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="studio.edit"></a>
+## `studio.edit`
+
+Board edit refusal. finding, error; emitted by studio.
+
+```text
+The Studio interface refuses this operation by name and states its fix. Read the board and repair the named scenario, carrier, bound or token before retrying.
+
+Failing input:
+  --- code
+  edit
+  $ exact studio edit absent '#B91C1C'
+
+Its record:
+  error[studio.edit] finding: Board edit refusal
+    Design([Diagnostic { id: "forma-edit", message: "no token `absent`", line: 1, col: 1 }])
+    lost      Nothing ran.
+    fix       Name a token the design declares, with a value of its kind: exact help 'studio edit' [a step to complete]
+    doc       diag/REFERENCE.md#studio.edit
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```

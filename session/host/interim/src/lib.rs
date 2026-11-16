@@ -58,6 +58,7 @@ impl Interim {
         let (host, platform, refuses) = (ENGINE.into(), None, vec![]);
         let (launched, at) = (client.checkpoint(), Revisions::default());
         let about = About {
+            design: exact_session_host::revision(&copy)?,
             host,
             platform,
             refuses,
@@ -195,7 +196,11 @@ impl Interim {
             }
             Record::SetToken { name, value } => {
                 match self.call(Op::Sync(Question::SetToken { name, value }))? {
-                    Said::Answered(_) => Answered::TokenSet(Applied::Kept),
+                    Said::Answered(_) => {
+                        self.about.design = exact_session_host::revision(&self.copy)
+                            .map_err(|e| explained(ids::CLI_INTERNAL, e))?;
+                        Answered::TokenSet(Applied::Kept)
+                    }
                     Said::Verdict(v) => {
                         let message = format!("the token edit: the engine answered {v:?}");
                         return Err(explained(ids::SESSION_REFUSED, message));
@@ -236,6 +241,8 @@ impl Interim {
     fn relaunch(&mut self) -> Done<()> {
         self.call(Op::Reopen(self.launched.clone()))?;
         (self.at, self.scene) = (Revisions::default(), Snapshot::default());
+        self.about.design = exact_session_host::revision(&self.copy)
+            .map_err(|e| explained(ids::CLI_INTERNAL, e))?;
         Ok(())
     }
 
@@ -268,6 +275,8 @@ impl Interim {
         }
         // The replay's cancellations were answered before the edit; the edit cancels none.
         self.call(Op::TakeCancelled)?;
+        self.about.design = exact_session_host::revision(&self.copy)
+            .map_err(|e| explained(ids::CLI_INTERNAL, e))?;
         Ok(Answered::StyleSet(Applied::Replayed))
     }
 

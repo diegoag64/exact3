@@ -16,7 +16,7 @@
 //! more: `Exact-Ticks` stays put.
 #![forbid(unsafe_code)]
 use exact_studio::api::{Bounds, Op, Said, Scenario, Studio};
-use exact_studio::{Board, Copy, Launcher};
+use exact_studio::{Board, Hosts};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -26,31 +26,6 @@ use std::sync::{Arc, Condvar, Mutex};
 
 const USAGE: &str = "usage: exact-studio-server --app DIR --scenarios FILE.json --site DIR \
 --scratch DIR [--port 4740] [--live N] [--refreshes N]";
-
-/// The hosts the session carries, counted as they launch.
-#[derive(Default)]
-struct Hosts {
-    launches: AtomicUsize,
-}
-
-impl Launcher for Hosts {
-    fn carries(&self, host: &str) -> bool {
-        matches!(host, "engine" | "web")
-    }
-
-    fn launch(&self, host: &str, app: &Path, dir: &Path) -> Result<Copy, String> {
-        self.launches.fetch_add(1, Ordering::SeqCst);
-        if host == "engine" {
-            return Ok(Box::new(exact_session_host_interim::Interim::launch(
-                app, dir,
-            )?));
-        }
-        let scratch = dir.parent().ok_or("a launch directory has a parent")?;
-        let id = dir.file_name().ok_or("a launch directory has a name")?;
-        let web = exact_session_web::Web::launch(app, scratch, &id.to_string_lossy())?;
-        Ok(Box::new(web))
-    }
-}
 
 struct State {
     board: Board,
@@ -62,7 +37,7 @@ struct State {
 struct Server {
     state: Mutex<State>,
     wake: Condvar,
-    hosts: Arc<Hosts>,
+    hosts: Arc<AtomicUsize>,
     site: PathBuf,
 }
 
@@ -109,8 +84,25 @@ fn run(args: Vec<String>) -> Result<(), String> {
             site.display()
         ));
     }
-    let hosts = Arc::new(Hosts::default());
-    let mut board = Board::new(&app, &scratch, hosts.clone(), bounds);
+    let hosts = Arc::new(AtomicUsize::new(0));
+    let mut carriers = Hosts::default();
+    for host in ["engine", "web"] {
+        let launches = hosts.clone();
+        carriers = carriers.carrier(
+            host,
+            Arc::new(move |app, dir| {
+                launches.fetch_add(1, Ordering::SeqCst);
+                if host == "engine" {
+                    return Ok(Box::new(exact_session_host_interim::Interim::launch(
+                        app, dir,
+                    )?));
+                }
+                Ok(Box::new(exact_session_web::Web::launch_at(app, dir)?))
+            }),
+        );
+    }
+    let mut board = Board::new(&app, &scratch, Arc::new(carriers), bounds)
+        .map_err(|r| format!("{}: {}", r.message, r.fix))?;
     board
         .call(Op::Declare(scenarios))
         .map_err(|r| format!("{}: {}", r.message, r.fix))?;
@@ -160,7 +152,7 @@ impl Server {
             Ok((method, path, body)) => self.route(&method, &path, &body),
             Err(e) => (400, "text/plain", e.to_string().into_bytes()),
         };
-        let launches = self.hosts.launches.load(Ordering::SeqCst);
+        let launches = self.hosts.load(Ordering::SeqCst);
         let ticks = self.state.lock().unwrap().ticks;
         let head = format!(
             "HTTP/1.1 {status} {}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\

@@ -9,5 +9,6 @@ publish = false
 [dependencies]
 exact-diag = { path = "../../diag" }
 exact-engine-api = { path = "../../engine/api" }
-exact-session-api = { path = "../api" }
+exact-location = { path = "../../location" }
+contract = { path = "../../contract/cli" }
 serde = { version = "1", features = ["derive"] }

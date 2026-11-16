@@ -20,6 +20,7 @@ exact-diag = { path = "../diag" }
 exact-governs = { path = "governs" }
 exact-op = { path = "op" }
 exact-session = { path = "../session" }
+exact-session-host-interim = { path = "../session/host/interim" }
 exact-session-ios = { path = "../session/ios" }
 exact-session-web = { path = "../session/web" }
 serde = { version = "1", features = ["derive"] }
@@ -27,6 +28,10 @@ serde_json = "1"
 
 # toml and serde_json: the operation table is TOML, with each output schema
 # as JSON, read once at build.
+[dev-dependencies]
+exact-studio-api = { path = "../studio/api" }
+exact-session-host = { path = "../session/host" }
+
 [build-dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

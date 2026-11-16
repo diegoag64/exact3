@@ -899,3 +899,12 @@ paths = ["web", "apps/web-fixture/clock", "engine", "model", "runner", "tools/br
 reason = "A real browser compares one-shot deadlines with the runner and refuses five emitted behavioral seeds through the shared browser launcher."
 measured_ms = 596
 budget_ms = 1200
+
+[[unit]]
+check = "cargo test -p exact-cli --test studio -- --test-threads=1"
+prepare = "cargo build -p exact-cli"
+gate = true
+paths = ["cli/tests/studio.rs", "cli/src", "cli/tables/operations.toml", "session/src", "session/api", "session/host", "studio/src", "studio/api"]
+reason = "The built Studio command walks a private copy of notes on the engine host, including all six refusal fixtures and four refused behavioural seeds. It has no apps/notes selection."
+measured_ms = 676
+budget_ms = 1400

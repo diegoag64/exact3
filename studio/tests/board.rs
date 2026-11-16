@@ -49,17 +49,15 @@ type Launch = fn(&Path, &Path) -> Result<Copy, String>;
 /// A launcher that counts, and keeps a handle on every host it launched so the check reads
 /// each one itself rather than through the board.
 struct Counted {
-    host: &'static str,
     launch: Launch,
     counts: Arc<Mutex<Counts>>,
     copies: Mutex<Vec<Arc<Mutex<Copy>>>>,
 }
 
 impl Counted {
-    fn new(host: &'static str, launch: Launch) -> Arc<Counted> {
+    fn new(_host: &'static str, launch: Launch) -> Arc<Counted> {
         let (counts, copies) = (Default::default(), Default::default());
         Arc::new(Counted {
-            host,
             launch,
             counts,
             copies,
@@ -75,11 +73,7 @@ impl Counted {
     }
 }
 
-impl Launcher for Counted {
-    fn carries(&self, host: &str) -> bool {
-        host == self.host
-    }
-
+impl Counted {
     fn launch(&self, _: &str, app: &Path, dir: &Path) -> Result<Copy, String> {
         {
             let mut c = self.counts.lock().unwrap();
@@ -115,7 +109,9 @@ impl Host for Tap {
     }
 
     fn send(&mut self, record: Record) -> Answered_ {
-        let answer = self.inner.lock().unwrap().send(record);
+        let mut inner = self.inner.lock().unwrap();
+        let answer = inner.send(record);
+        self.about = inner.about().clone();
         if matches!(answer.result, Ok(Answered::Closed)) && !self.closed {
             self.closed = true;
             self.counts.lock().unwrap().open -= 1;
@@ -315,7 +311,7 @@ fn by_hand(launch: Launch, app: &Path, dir: &Path, s: &Scenario, hand: &[Hand]) 
             }
         }
     }
-    let made = preview(&mut **copy.lock().unwrap(), s, String::new()).expect("read by hand");
+    let made = preview(&mut **copy.lock().unwrap(), s).expect("read by hand");
     ask(&copy, Record::Close);
     made.preview
 }
@@ -407,7 +403,7 @@ fn check(
     // The cache, and what launching all five eagerly costs: each scenario launched, opened
     // and replayed by hand, read, and closed, in turn.
     let clock = Instant::now();
-    let old = revision(&app);
+    let old = exact_session_host::revision(&app).unwrap();
     let cache: Vec<Made> = (scenarios.iter())
         .map(|(s, steps)| Made {
             preview: by_hand(s, steps),
@@ -422,7 +418,12 @@ fn check(
 
     // 1. Declaring starts nothing.
     let counted = Counted::new(host, launch);
-    let mut board = Board::new(&app, &scratch.0.join("b"), counted.clone(), bounds);
+    let launches = counted.clone();
+    let hosts = Hosts::default().carrier(
+        host,
+        Arc::new(move |app, dir| launches.launch(host, app, dir)),
+    );
+    let mut board = Board::new(&app, &scratch.0.join("b"), Arc::new(hosts), bounds).unwrap();
     board.fault = fault;
     let clock = Instant::now();
     let steps = std::cell::Cell::new(Duration::ZERO);
@@ -484,9 +485,7 @@ fn check(
         let at = scenarios.iter().position(|s| s.0.name == name).unwrap();
         let (s, mut want) = (&scenarios[at].0, cache[at].preview.clone());
         let copy = counted.copy(n);
-        let mut held = preview(&mut **copy.lock().unwrap(), s, String::new())
-            .unwrap()
-            .preview;
+        let mut held = preview(&mut **copy.lock().unwrap(), s).unwrap().preview;
         if name == "detail" {
             let draft = Seen::Texts {
                 test_id: "title".into(),
@@ -540,7 +539,7 @@ fn check(
     let Ok(Said::Edited { design, copies }) = edited else {
         panic!("the edit: {edited:?}")
     };
-    let new = revision(&app);
+    let new = exact_session_host::revision(&app).unwrap();
     found.holds("3 edit", design == new && new != old, || {
         format!("revision {design} after {old}")
     });

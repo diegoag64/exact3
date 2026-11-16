@@ -12,10 +12,22 @@ pub struct Web {
     output: BufReader<ChildStdout>,
     dir: PathBuf,
     design: exact_static_web::Design,
+    current_design: String,
+    launched_design: String,
     at: Revisions,
     closed: bool,
 }
 impl Web {
+    pub fn launch_at(app: &Path, dir: &Path) -> Result<Self, String> {
+        let parent = dir
+            .parent()
+            .ok_or("the web copy needs a parent directory")?;
+        let id = dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("the web copy needs a name")?;
+        Self::launch(app, parent, id)
+    }
     /// `scratch/session_id` is an exclusive lease containing publication, profile and port.
     /// The browser starts blank; the first Open boots the app, as the engine host does.
     pub fn launch(app: &Path, scratch: &Path, session_id: &str) -> Result<Self, String> {
@@ -28,10 +40,16 @@ impl Web {
     }
     fn start(app: &Path, scratch: &Path, session_id: &str, helper: &Path) -> Result<Self, String> {
         let design = exact_static_web::Design::read(app)?;
+        let current_design = match std::fs::read_to_string(app.join("app.forma")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e.to_string()),
+        };
+        let launched_design = current_design.clone();
         if session_id.is_empty()
             || !session_id
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                .all(|b| b.is_ascii_alphanumeric() || b"-_#".contains(&b))
         {
             return Err("Use a nonempty session id containing letters, digits, - or _".into());
         }
@@ -81,6 +99,7 @@ impl Web {
             BufReader::new(child.stdout.take().unwrap()),
         );
         let about = About {
+            design: exact_session_host::revision(app)?,
             host: "web".into(),
             platform: Some("web".into()),
             refuses: vec!["clock".into()],
@@ -92,6 +111,8 @@ impl Web {
             output,
             dir,
             design,
+            current_design,
+            launched_design,
             at: Revisions::default(),
             closed: false,
         };
@@ -142,6 +163,9 @@ impl Web {
         let answer: Answer =
             serde_json::from_value(reply).map_err(|e| format!("Web answer: {e}"))?;
         if matches!(answer.result, Ok(Answered::TokenSet(_))) {
+            self.current_design = design
+                .clone()
+                .ok_or("the token edit carries no checked design")?;
             self.design.accept(design)?;
         }
         if matches!(answer.result, Ok(Answered::StyleSet(_))) {
@@ -149,7 +173,12 @@ impl Web {
         }
         if matches!(answer.result, Ok(Answered::Relaunched)) {
             self.design.reset();
+            self.current_design = self.launched_design.clone();
         }
+        self.about.design = exact_session_host::revision_of(
+            self.current_design.as_bytes(),
+            self.design.source().as_bytes(),
+        );
         Ok(answer)
     }
     fn refused(&self, id: exact_diag::Id, message: String) -> Answer {

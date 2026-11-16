@@ -77,9 +77,9 @@ refusals = [
 # Raised by the typed edit (LLP 1172.025 A2a, LLP 1172.020 E3): one verb, `set-style`,
 # its page and its line in the list, and `style`'s page naming `row_gap`, to 15,967 bytes.
 [budget]
-verbs = 24
+verbs = 32
 # +1428 buys scroll and clock: two input pages, arguments, named refusals and list entries.
-help_bytes = 17395
+help_bytes = 22841 # +5446: measured board operations, their refusals and checkpoint.
 
 [[flag]]
 name = "json"
@@ -879,6 +879,7 @@ output = '''
   "required": ["checkpoint", "diff"],
   "properties": {
     "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "design": { "type": "string", "description": "The revision the host accepted." },
     "diff": { "type": "array", "items": { "type": "string" } },
     "applied": { "enum": ["kept", "replayed"], "description": "On a host: how its app took the edit." }
   }
@@ -1155,3 +1156,160 @@ output = '''
   }
 }
 '''
+
+[[operation]]
+verb = "studio declare"
+summary = "Declare scenarios from a JSON file without launching them."
+description = "Declare scenarios from a JSON file without launching them."
+handler = "exact_session::cli::studio"
+hosts = []
+side_effects = ["writes-files", "spawns"]
+progress = "none"
+cancellation = "per-file"
+refusals = ["session.no-app", "session.not-running", "session.conflicting-arguments", "studio.unknown", "studio.declared", "studio.no-host", "studio.live-bound", "studio.not-reproduced", "studio.edit"]
+output = '{"type":"object","required":["checkpoint","said"],"properties":{"checkpoint":{"type":"string"},"said":{"type":"object"}},"additionalProperties":false}'
+refused = '{"type":"object","required":["checkpoint"],"properties":{"checkpoint":{"type":"string"}},"additionalProperties":false}'
+target = { name = "scenarios", required = true, help = "Scenarios." }
+[[operation.args]]
+name = "live"
+type = "integer"
+required = false
+positional = false
+help = "Live."
+min = 0
+max = 86400000
+[[operation.args]]
+name = "refreshes"
+type = "integer"
+required = false
+positional = false
+help = "Refreshes."
+min = 0
+max = 86400000
+
+[[operation]]
+verb = "studio select"
+summary = "Make a declared scenario live."
+description = "Make a declared scenario live."
+handler = "exact_session::cli::studio"
+hosts = []
+side_effects = ["writes-files", "spawns"]
+progress = "none"
+cancellation = "per-file"
+refusals = ["session.no-app", "session.not-running", "session.conflicting-arguments", "studio.unknown", "studio.declared", "studio.no-host", "studio.live-bound", "studio.not-reproduced", "studio.edit"]
+output = '{"type":"object","required":["checkpoint","said"],"properties":{"checkpoint":{"type":"string"},"said":{"type":"object"}},"additionalProperties":false}'
+refused = '{"type":"object","required":["checkpoint"],"properties":{"checkpoint":{"type":"string"}},"additionalProperties":false}'
+target = { name = "scenario", required = true, help = "Scenario." }
+
+[[operation]]
+verb = "studio deselect"
+summary = "Close a live scenario and keep its preview."
+description = "Close a live scenario and keep its preview."
+handler = "exact_session::cli::studio"
+hosts = []
+side_effects = ["writes-files", "spawns"]
+progress = "none"
+cancellation = "per-file"
+refusals = ["session.no-app", "session.not-running", "session.conflicting-arguments", "studio.unknown", "studio.declared", "studio.no-host", "studio.live-bound", "studio.not-reproduced", "studio.edit"]
+output = '{"type":"object","required":["checkpoint","said"],"properties":{"checkpoint":{"type":"string"},"said":{"type":"object"}},"additionalProperties":false}'
+refused = '{"type":"object","required":["checkpoint"],"properties":{"checkpoint":{"type":"string"}},"additionalProperties":false}'
+target = { name = "scenario", required = true, help = "Scenario." }
+
+[[operation]]
+verb = "studio input"
+summary = "Send an input to a live scenario, selecting it first."
+description = "Send an input to a live scenario, selecting it first."
+handler = "exact_session::cli::studio"
+hosts = []
+side_effects = ["writes-files", "spawns"]
+progress = "none"
+cancellation = "per-file"
+refusals = ["session.no-app", "session.not-running", "session.conflicting-arguments", "studio.unknown", "studio.declared", "studio.no-host", "studio.live-bound", "studio.not-reproduced", "studio.edit"]
+output = '{"type":"object","required":["checkpoint","said"],"properties":{"checkpoint":{"type":"string"},"said":{"type":"object"}},"additionalProperties":false}'
+refused = '{"type":"object","required":["checkpoint"],"properties":{"checkpoint":{"type":"string"}},"additionalProperties":false}'
+target = { name = "scenario", required = true, help = "Scenario." }
+[[operation.args]]
+name = "input"
+type = "string"
+required = true
+positional = true
+help = "Input."
+[[operation.args]]
+name = "id"
+type = "string"
+required = false
+positional = true
+help = "Id."
+[[operation.args]]
+name = "text"
+type = "string"
+required = false
+positional = false
+help = "Text."
+
+[[operation]]
+verb = "studio edit"
+summary = "Check one token edit and send it to every live copy."
+description = "Check one token edit and send it to every live copy."
+handler = "exact_session::cli::studio"
+hosts = []
+side_effects = ["writes-files", "spawns"]
+progress = "none"
+cancellation = "per-file"
+refusals = ["session.no-app", "session.not-running", "session.conflicting-arguments", "studio.unknown", "studio.declared", "studio.no-host", "studio.live-bound", "studio.not-reproduced", "studio.edit"]
+output = '{"type":"object","required":["checkpoint","said"],"properties":{"checkpoint":{"type":"string"},"said":{"type":"object"}},"additionalProperties":false}'
+refused = '{"type":"object","required":["checkpoint"],"properties":{"checkpoint":{"type":"string"}},"additionalProperties":false}'
+target = { name = "token", required = true, help = "Token." }
+[[operation.args]]
+name = "value"
+type = "string"
+required = true
+positional = true
+help = "Value."
+
+[[operation]]
+verb = "studio tick"
+summary = "Finish and start stale previews within the refresh bound."
+description = "Finish and start stale previews within the refresh bound."
+handler = "exact_session::cli::studio"
+hosts = []
+side_effects = ["writes-files", "spawns"]
+progress = "none"
+cancellation = "per-file"
+refusals = ["session.no-app", "session.not-running", "session.conflicting-arguments", "studio.unknown", "studio.declared", "studio.no-host", "studio.live-bound", "studio.not-reproduced", "studio.edit"]
+output = '{"type":"object","required":["checkpoint","said"],"properties":{"checkpoint":{"type":"string"},"said":{"type":"object"}},"additionalProperties":false}'
+refused = '{"type":"object","required":["checkpoint"],"properties":{"checkpoint":{"type":"string"}},"additionalProperties":false}'
+[[operation.args]]
+name = "wait"
+type = "integer"
+required = false
+positional = false
+help = "Wait."
+min = 0
+max = 86400000
+
+[[operation]]
+verb = "studio show"
+summary = "Read the board as the Studio interface JSON."
+description = "Read the board as the Studio interface JSON."
+handler = "exact_session::cli::studio"
+hosts = []
+side_effects = ["writes-files", "spawns"]
+progress = "none"
+cancellation = "per-file"
+refusals = ["session.no-app", "session.not-running", "session.conflicting-arguments", "studio.unknown", "studio.declared", "studio.no-host", "studio.live-bound", "studio.not-reproduced", "studio.edit"]
+output = '{"type":"object","required":["checkpoint","said"],"properties":{"checkpoint":{"type":"string"},"said":{"type":"object"}},"additionalProperties":false}'
+refused = '{"type":"object","required":["checkpoint"],"properties":{"checkpoint":{"type":"string"}},"additionalProperties":false}'
+
+[[operation]]
+verb = "checkpoint"
+summary = "Read the session checkpoint."
+description = "Read the journal position without moving it."
+handler = "exact_session::cli::checkpoint"
+hosts = []
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running"]
+output = '{"type":"object","required":["checkpoint"],"properties":{"checkpoint":{"type":"string"}},"additionalProperties":false}'
+refused = '{"type":"object","required":["checkpoint"],"properties":{"checkpoint":{"type":"string"}},"additionalProperties":false}'

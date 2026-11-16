@@ -16,13 +16,16 @@ macro_rules! pick {
     };
 }
 
+mod board;
 pub mod cli;
 pub mod client;
 pub mod edit;
 mod hosts;
 mod state;
 
-pub use hosts::{Hosts, Launch};
+pub use hosts::Hosts;
+/// A carrier bound to one app; `Hosts::carrier` uses the shared host launch type.
+pub type Launch = Box<dyn Fn(&Path) -> Result<Box<dyn exact_session_host::Host>, String> + Send>;
 
 pub use exact_session_api as api;
 
@@ -202,9 +205,11 @@ where
         let app = (dir.parent())
             .filter(|p| p.ends_with(".exact"))
             .and_then(Path::parent);
+        let board_config = (dir.join("board"), hosts.clone());
         let hosts = hosts::Running::new(hosts, &dir, app);
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
-        let state = state::State::new(engine, Box::new(make), app, name.unwrap_or_default());
+        let mut state = state::State::new(engine, Box::new(make), app, name.unwrap_or_default());
+        state.board_config = Some(board_config);
         let closing = serve(state, hosts, inbox);
         drop(ending);
         // A close leaves nothing of the session's: its hosts' directories went as each
@@ -442,6 +447,10 @@ fn serve<E: Engine + Resolved + Provenance>(
             let _ = w.tell.send(reply(checkpoint, w.seq, answer));
             false
         });
+    }
+    drop(state.board.take());
+    if let Some((dir, _)) = &state.board_config {
+        let _ = std::fs::remove_dir(dir);
     }
     let ended = hosts.close();
     for w in waiting {

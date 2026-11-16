@@ -39,6 +39,7 @@ pub struct Recorded {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Input {
+    Studio(exact_studio_api::Op),
     Scroll {
         target: String,
         offset: Option<String>,
@@ -148,6 +149,11 @@ fn quoted(text: &str) -> String {
 impl Display for Input {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         match self {
+            Input::Studio(op) => write!(
+                f,
+                "studio {}",
+                serde_json::to_string(op).map_err(|_| fmt::Error)?
+            ),
             Input::Open { url } => write!(f, "open {url}"),
             Input::Press { target } => write!(f, "press {target}"),
             Input::Type { target, text } => write!(f, "type {target} {}", quoted(text)),
@@ -201,7 +207,7 @@ impl Display for Recorded {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         let (engine, presented) = (self.revisions.engine, self.revisions.presented);
         let revisions = format!("revisions engine {engine} applied absent presented {presented}");
-        if let Input::Edit { .. } | Input::Style { .. } = self.input {
+        if let Input::Edit { .. } | Input::Style { .. } | Input::Studio(_) = self.input {
             writeln!(f, "edit at {}\n  input {}", self.checkpoint, self.input)?;
             return writeln!(f, "  url {}\n  {revisions}", self.url);
         }

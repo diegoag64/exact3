@@ -110,7 +110,7 @@ interface = "cli/op/src/lib.rs"
 # does not hold, its help line, input schema and row.
 # +12 registers the browser carrier in the resident command, using the session's app.
 # +11 registers the iOS carrier beside it with the same session app.
-ceiling = 5513
+ceiling = 5542 # +29: table-driven board commands and shared carrier registration; measured below the +220 budget.
 
 [[piece]]
 path = "diag"
@@ -188,7 +188,7 @@ interface = "session/api/src/lib.rs"
 # (cli.rs, +40); `row_gap` read from the scene (lib.rs, +10); the records' carriage
 # (api, +22). Counted after the repository formatter.
 # +138 buys scroll and virtual-clock CLI inputs and their source-mapped record forms.
-ceiling = 2951 # Edits and explicit scroll/clock inputs replay through the journal.
+ceiling = 3198 # +247 (including four formatter lines): one typed board record, journal replay, safe named copies, and command handlers; measured below the +600 budget.
 
 [[piece]]
 path = "session/host"
@@ -207,7 +207,7 @@ interim = "session/host/interim"
 # edit as a relaunch on its edited copy and that journal's replay, and the copy's source
 # restored at a relaunch (+58).
 # +68 buys the scroll/clock host records, positions, virtual time and replayed inputs.
-ceiling = 440
+ceiling = 553 # +113: shared launch registry, Send and host-owned design revisions.
 
 [[piece]]
 path = "engine"
@@ -537,7 +537,7 @@ seeded = "cargo test -p exact-session-ios --lib carrier_lifecycle_control_and_fo
 interface = "session/host/src/lib.rs"
 # +132 buys design-only folding over the launched plan, per-edit revision admission and retained capability seeds.
 # +5 states the iOS host refuses `set-style` and refuses each record it states by name.
-ceiling = 387
+ceiling = 397 # +10: shared launch entry and launched design revision.
 
 [[piece]]
 path = "session/web"
@@ -547,7 +547,7 @@ interface = "session/host/src/lib.rs"
 # 350 -> 382 (+32) buys the typed edit applied in place: the edit refused as the session
 # refuses it, applied to the page's source, its tables sent, and the source accepted.
 # +17 buys DOM scrolling through the carrier and a named real-clock refusal.
-ceiling = 399
+ceiling = 428 # +29: shared launch entry and revisions of the page's held source and design.
 
 [[piece]]
 path = "studio"
@@ -557,7 +557,7 @@ interface = "studio/api/src/lib.rs"
 # Exact Studio's board of named states (LLP 1172.020 E2): the interface (studio/api, 147)
 # and the demand-driven board over the session's hosts (492); the check under tests/ is
 # outside the count. Set at 900 before code; lowered to the first measured size.
-ceiling = 639
+ceiling = 635 # The shared host seam removes the board launcher and file digest; below the +30 budget.
 
 [[piece]]
 path = "studio/server"

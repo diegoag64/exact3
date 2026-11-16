@@ -19,21 +19,7 @@ use exact_session_host::{Answer, Answered, CapabilityInfo, Completion, Host, Rec
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Launches one host for a session, given the directory it keeps its state under (the
-/// session's, so the session id keys it, A7). The host's `About` states the name it is
-/// registered by.
-pub type Launch = Box<dyn Fn(&Path) -> Result<Box<dyn Host>, String> + Send>;
-
-/// The hosts a session can hold, by name, each launched at the first record aimed at it.
-#[derive(Default)]
-pub struct Hosts(BTreeMap<String, Launch>);
-
-impl Hosts {
-    pub fn with(mut self, name: &str, launch: Launch) -> Hosts {
-        self.0.insert(name.into(), launch);
-        self
-    }
-}
+pub use exact_session_host::Hosts;
 
 /// An external event, as a host's journal keeps it.
 #[derive(Clone, Debug)]
@@ -137,12 +123,17 @@ impl Held {
         };
         let no_app = "the session acts for no app directory, so it holds no design to edit";
         let (app, mut answer) = (app.ok_or(Refused::new(Code::Malformed, no_app))?, None);
-        let edit = contract::forma_params::edit_design_token(&app, name, value, |_, _| {
-            let taken = self.event(Sent::Record(record.clone()))?;
-            let refused = taken.result.as_ref().err().map(|d| d.message.clone());
-            answer = Some(taken);
-            refused.map_or(Ok(()), Err)
-        });
+        let edit = exact_session_host::edit_token(
+            app.parent().expect("app directory"),
+            name,
+            value,
+            || {
+                let taken = self.event(Sent::Record(record.clone()))?;
+                let refused = taken.result.as_ref().err().map(|d| d.message.clone());
+                answer = Some(taken);
+                refused.map_or(Ok(()), Err)
+            },
+        );
         let refused = |e| {
             let message = format!("the design refused the edit: {e}");
             let d = Diagnostic::new(ids::SESSION_REFUSED, message).lost("Nothing ran.");
@@ -152,8 +143,9 @@ impl Held {
             }
         };
         match (edit, answer) {
-            (Ok(edit), Some(taken)) => Ok(Said::Edited {
-                diff: edit.changed_lines(),
+            (Ok((diff, design)), Some(taken)) => Ok(Said::Edited {
+                diff,
+                design,
                 host: json(taken)?,
             }),
             (Err(e), answer) => json(answer.unwrap_or_else(|| refused(e))).map(Said::Host),
@@ -210,7 +202,11 @@ impl Held {
         let written = std::fs::write(&edit.path, &edit.after);
         written.map_err(|e| malformed(format!("{}: {e}", edit.path.display())))?;
         let (diff, host) = (edit.diff, json(taken)?);
-        Ok(Said::Edited { diff, host })
+        Ok(Said::Edited {
+            diff,
+            host,
+            design: self.host.about().design.clone(),
+        })
     }
 }
 
@@ -241,14 +237,28 @@ impl Running {
 
     /// The host held by `name`, launched now if it is not yet running.
     pub fn get(&mut self, name: &str) -> Result<&mut Held, Refused> {
+        let mut parts = Path::new(name).components();
+        if !matches!(
+            (parts.next(), parts.next()),
+            (Some(std::path::Component::Normal(_)), None)
+        ) {
+            return Err(Refused::new(
+                Code::NoHost,
+                "a host name must be one directory component; use a name such as web#detail",
+            ));
+        }
         if !self.held.contains_key(name) {
-            let message = format!("the session holds no `{name}`");
-            let launch = (self.hosts.0.get(name)).ok_or(Refused::new(Code::NoHost, message))?;
             let failed = |e| Refused::new(Code::NoHost, format!("`{name}` did not launch: {e}"));
-            let host = launch(&self.dir.join(name)).map_err(failed)?;
-            if host.about().host != name {
-                return Err(failed(format!("it states it is `{}`", host.about().host)));
-            }
+            let carrier = name.split('#').next().unwrap_or(name);
+            let app = self
+                .app
+                .as_deref()
+                .and_then(Path::parent)
+                .unwrap_or(Path::new("."));
+            let host = self
+                .hosts
+                .launch(carrier, app, &self.dir.join(name))
+                .map_err(failed)?;
             let (at, journal, released, reads) = (Revisions::default(), vec![], vec![], vec![]);
             let points = vec![(crate::digest(0, name.as_bytes()), Default::default())];
             let mut held = Held {
@@ -276,7 +286,7 @@ impl Running {
         let record = serde_json::from_value(record).map_err(|e| malformed(e.to_string()))?;
         if record == Record::Close {
             let unheld = Refused::new(Code::NoHost, format!("the session holds no `{name}`"));
-            if !self.hosts.0.contains_key(name) {
+            if !self.hosts.carries(name.split('#').next().unwrap_or(name)) {
                 return Err(unheld);
             }
             self.sent += 1;

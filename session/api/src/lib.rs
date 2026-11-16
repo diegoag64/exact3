@@ -5,10 +5,9 @@
 #![forbid(unsafe_code)]
 mod record;
 use exact_engine_api::{
-    Acknowledgement, Answered, CapabilityInfo, Event, Question, Refusal, Reply as Completion,
-    Revision, Ticket, Turn, Verdict, Viewport, Work,
+    Acknowledgement, Answered, CapabilityInfo, Event, Question, Reply as Completion, Revision,
+    Ticket, Turn, Verdict, Viewport, Work,
 };
-use exact_location::Reason;
 pub use record::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, BufRead};
@@ -23,6 +22,11 @@ pub struct Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
+    Design,
+    Studio {
+        op: exact_studio_api::Op,
+        bounds: Option<exact_studio_api::Bounds>,
+    },
     Post(Event),
     Run,
     Sync(Question),
@@ -113,6 +117,8 @@ pub struct Reply {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
+    Studio(Result<exact_studio_api::Said, exact_studio_api::Refused>),
+    Design(String),
     Verdict(Verdict),
     Answered(Answered),
     Work(Vec<Work<CapabilityInfo>>),
@@ -128,6 +134,7 @@ pub enum Answer {
     /// A token edit a host took: the design file's changed lines, and the host's answer.
     Edited {
         diff: Vec<String>,
+        design: String,
         host: serde_json::Value,
     },
     /// A typed edit the engine took: the source's changed lines; or why it was refused.
@@ -212,41 +219,4 @@ pub fn receive<T: DeserializeOwned>(from: &mut impl BufRead) -> io::Result<Optio
 /// A published scene revision, as its records.
 pub type Published = Revision;
 
-/// A URL no route matched: the router's refusal, its fix as owned text, since the engine
-/// keeps it as static text.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Unrouted {
-    pub reason: Reason,
-    pub detail: String,
-    pub fix: String,
-}
-
-impl From<Refusal> for Unrouted {
-    fn from(
-        Refusal {
-            reason,
-            detail,
-            fix,
-        }: Refusal,
-    ) -> Self {
-        let fix = fix.to_string();
-        Self {
-            reason,
-            detail,
-            fix,
-        }
-    }
-}
-
-impl Unrouted {
-    /// The refusal again. A client keeps its fix for as long as it runs, one per refused
-    /// open it reads.
-    pub fn refusal(self) -> Refusal {
-        let (reason, detail, fix) = (self.reason, self.detail, self.fix.leak());
-        Refusal {
-            reason,
-            detail,
-            fix,
-        }
-    }
-}
+pub use exact_session_host::Unrouted;

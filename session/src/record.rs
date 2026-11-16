@@ -65,6 +65,7 @@ impl<E: Engine + Resolved + Provenance> State<E> {
     /// shows it; none for a presentation call.
     fn edited(&self, n: usize, k: usize, op: &Op, turns: &[Turn]) -> Option<Recorded> {
         let input = match op {
+            Op::Studio { op, .. } => Input::Studio(op.clone()),
             Op::Sync(Question::SetToken { name, .. }) => Input::Edit {
                 token: name.clone(),
             },
@@ -298,7 +299,10 @@ impl<E: Engine + Resolved + Provenance> State<E> {
 }
 
 fn is_edit(r: &Recorded) -> bool {
-    matches!(r.input, Input::Edit { .. } | Input::Style { .. })
+    matches!(
+        r.input,
+        Input::Edit { .. } | Input::Style { .. } | Input::Studio(_)
+    )
 }
 
 /// How request `t` stands, read from the turns after the one that issued it.

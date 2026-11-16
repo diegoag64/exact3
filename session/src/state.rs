@@ -73,20 +73,23 @@ impl<C: Clone> Books<C> {
     }
 }
 pub(crate) struct State<E: Engine> {
-    engine: E,
+    pub(super) board: Option<exact_studio::Board>,
+    pub(super) board_generation: std::cell::Cell<u64>,
+    pub(super) board_config: Option<(PathBuf, exact_session_host::Hosts)>,
+    pub(super) engine: E,
     make: Box<dyn Fn() -> Result<E, String>>,
     journal: Vec<Entry>,
     /// Calls between turns, each after the journal's first `n` entries: presentation, which
     /// restores the snapshot and viewport a Shown input resolved against, and edits.
-    between: Vec<(usize, Op)>,
+    pub(super) between: Vec<(usize, Op)>,
     /// The app's design file, which edits write; `None` when the session acts for no app
     /// directory, and so cannot rebuild an app it edited.
-    design: Option<PathBuf>,
+    pub(super) design: Option<PathBuf>,
     /// The design file's bytes before the session's first edit and after its last.
-    kept: Option<(Vec<u8>, Vec<u8>)>,
+    pub(super) kept: Option<(Vec<u8>, Vec<u8>)>,
     /// The app's directory, whose source typed edits write; and that source's bytes before
     /// the session's first typed edit and after its last.
-    app: Option<PathBuf>,
+    pub(super) app: Option<PathBuf>,
     source: Option<(Vec<u8>, Vec<u8>)>,
     #[cfg(test)]
     ignore_cursor: bool,
@@ -112,6 +115,9 @@ impl<E: Engine + crate::Resolved + crate::Provenance> State<E> {
         let (journal, digests, books) = (vec![], vec![crate::digest(0, b"")], Books::new());
         let (work, cancelled) = (vec![], vec![]);
         Self {
+            board: None,
+            board_generation: std::cell::Cell::new(0),
+            board_config: None,
             engine,
             make,
             journal,
@@ -143,10 +149,17 @@ impl<E: Engine + crate::Resolved + crate::Provenance> State<E> {
             .fold(self.digests[n], |d, op| {
                 crate::digest(d, format!("{op:?}").as_bytes())
             });
-        api::checkpoint(n as u64, digest)
+        let boards = self.between[..cursor]
+            .iter()
+            .filter(|(_, op)| matches!(op, Op::Studio { .. }))
+            .count();
+        api::checkpoint((n + boards) as u64, digest)
     }
     pub fn handle(&mut self, op: Op) -> Result<Answer, Refused> {
         use Op::{Acknowledge, Refuse, Resize, TakeRevision};
+        if let Op::Studio { op, bounds } = op {
+            return self.studio(op, bounds);
+        }
         if let Op::SetStyle { .. } = op {
             return self.set_style(op);
         }
@@ -191,13 +204,24 @@ impl<E: Engine + crate::Resolved + crate::Provenance> State<E> {
             }
             Op::Open(url) => Answer::Opened(self.engine.open(&url).map_err(Into::into)),
             Op::Url => Answer::Url(self.engine.url()),
+            Op::Design => {
+                let app = self
+                    .app
+                    .as_deref()
+                    .ok_or(Refused::new(Code::Malformed, "the session has no app"))?;
+                Answer::Design(
+                    exact_session_host::revision(app)
+                        .map_err(|e| Refused::new(Code::Malformed, e))?,
+                )
+            }
             Op::Turns(from) => Answer::Turns(self.engine.turns(from)),
             Op::Outstanding => Answer::Work(self.books.outstanding()),
             Op::Reopen(id) => return self.reopen(&id),
             Op::Record(range) => return self.record(&range).map(Answer::Record),
             Op::Why(subject) => return Ok(Answer::Why(self.why(&subject).map(Box::new))),
             Op::Style { test_id, property } => return self.style(&test_id, &property),
-            Op::Wait { .. }
+            Op::Studio { .. }
+            | Op::Wait { .. }
             | Op::Close
             | Op::Host { .. }
             | Op::ReopenHost { .. }
@@ -266,7 +290,17 @@ impl<E: Engine + crate::Resolved + crate::Provenance> State<E> {
         // Each file an edit wrote: as opened, as last written, and as the replay starts.
         let mut files = vec![];
         for (typed, path, kept) in kinds {
-            let edits = |op: &Op| matches!(op, Op::Sync(_) | Op::SetStyle { .. });
+            let edits = |op: &Op| {
+                matches!(
+                    op,
+                    Op::Sync(_)
+                        | Op::SetStyle { .. }
+                        | Op::Studio {
+                            op: exact_studio::api::Op::Edit { .. },
+                            ..
+                        }
+                )
+            };
             let kind = |op: &Op| typed == matches!(op, Op::SetStyle { .. });
             if !self.between.iter().any(|(_, op)| edits(op) && kind(op)) {
                 continue;
@@ -364,12 +398,15 @@ impl<E: Engine + crate::Resolved + crate::Provenance> State<E> {
     }
     /// The journal's turns and between-turn calls checkpoint `id` names, if it is on it.
     fn located(&self, id: &str) -> Option<(usize, usize)> {
-        let n = (api::parse_checkpoint(id)?.0 as usize).min(self.digests.len());
-        let cursor = (n < self.digests.len()).then_some(0..=self.between.len());
-        let on = |&p: &usize| {
-            self.between[..p].iter().all(|(at, _)| *at <= n) && self.checkpoint_at(n, p) == id
-        };
-        cursor?.find(on).map(|p| (n, p))
+        api::parse_checkpoint(id)?;
+        (0..self.digests.len()).find_map(|n| {
+            (0..=self.between.len())
+                .find(|&p| {
+                    self.between[..p].iter().all(|(at, _)| *at <= n)
+                        && self.checkpoint_at(n, p) == id
+                })
+                .map(|p| (n, p))
+        })
     }
     /// Replay to turn `n` and between-turn call `cursor`, from the app the engine's maker
     /// reads, and take the result if it reproduces the journal.
@@ -399,6 +436,8 @@ impl<E: Engine + crate::Resolved + crate::Provenance> State<E> {
                 fresh.url()
             )));
         }
+        let board = self.replay_board(cursor)?;
+        self.board = board;
         (self.engine, self.books) = (fresh, books);
         self.journal.truncate(n);
         self.between.truncate(cursor);
@@ -437,7 +476,7 @@ impl<E: Engine + crate::Resolved + crate::Provenance> State<E> {
                             .map_err(|v| format!("an edit replays as {v:?}"))?;
                     }
                     // The source the engine was built from holds every typed edit.
-                    Op::SetStyle { .. } => {}
+                    Op::SetStyle { .. } | Op::Studio { .. } => {}
                     _ => unreachable!("only presentation operations and edits are recorded"),
                 }
                 books.take(&mut engine);

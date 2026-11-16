@@ -39,6 +39,16 @@ fn checked<T, E: ToString>(r: Result<T, E>) -> Result<T, String> {
     r.map_err(|e| e.to_string())
 }
 impl Ios {
+    pub fn launch_at(app: &Path, dir: &Path) -> Result<Self, String> {
+        let parent = dir
+            .parent()
+            .ok_or("the iOS copy needs a session directory")?;
+        let id = parent
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("the session needs a name")?;
+        Self::launch(&id, app, dir)
+    }
     /// Launch the app. Output and the lease live under `root/session`.
     pub fn launch(session: &str, app: &Path, root: &Path) -> Result<Self, String> {
         checked(Product::check(session, app))?;
@@ -82,6 +92,7 @@ impl Ios {
             checked(device.install(&product))?;
             let mut host = Self {
                 about: About {
+                    design: exact_session_host::revision(app)?,
                     host: "ios".into(),
                     platform: Some("ios".into()),
                     refuses: vec!["set-style".into(), "scroll".into(), "clock".into()],

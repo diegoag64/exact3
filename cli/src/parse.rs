@@ -146,6 +146,20 @@ pub fn unknown_verb(grammar: &Grammar, line: &CommandLine, i: usize) -> Diagnost
     d.fix(help_fix(None))
 }
 
+/// Longest declared verb, including table-declared subcommands.
+fn operation(grammar: &Grammar, line: &CommandLine, at: usize) -> Option<&'static OpSpec> {
+    grammar
+        .ops
+        .iter()
+        .filter(|op| {
+            op.verb
+                .split(' ')
+                .enumerate()
+                .all(|(n, w)| line.argv.get(at + n).is_some_and(|a| a == w))
+        })
+        .max_by_key(|op| op.verb.len())
+}
+
 enum Token<'a> {
     Word(usize),
     Flag(usize, &'a str),
@@ -161,7 +175,7 @@ type Args = BTreeMap<&'static str, Option<Arg>>;
 fn tokens<'a>(grammar: &Grammar, line: &'a CommandLine) -> Vec<Token<'a>> {
     let dashed = |a: &str| a.starts_with('-') && a.len() > 1;
     let verb_at = (1..line.argv.len()).find(|&i| !dashed(&line.argv[i]));
-    let op = verb_at.and_then(|v| grammar.ops.iter().find(|o| o.verb == line.argv[v]));
+    let op = verb_at.and_then(|v| operation(grammar, line, v));
     let (mut out, mut i) = (Vec::new(), 1);
     while i < line.argv.len() {
         let a = line.argv[i].as_str();
@@ -286,7 +300,7 @@ pub fn parse(
     cwd: &Path,
 ) -> Result<(&'static OpSpec, Request), Vec<Diagnostic>> {
     let line = CommandLine::new(args);
-    let tokens = tokens(grammar, &line);
+    let mut tokens = tokens(grammar, &line);
     let words: Vec<usize> = tokens
         .iter()
         .filter_map(|t| {
@@ -340,14 +354,14 @@ pub fn parse(
         .fix(help_fix(None));
         return Err(vec![d]);
     };
-    let Some(op) = grammar.ops.iter().find(|o| o.verb == line.argv[verb_at]) else {
+    let Some(op) = operation(grammar, &line, verb_at) else {
         return Err(vec![unknown_verb(grammar, &line, verb_at)]);
     };
     // `--help` is refused for what any run of the verb is refused for (a host
     // it does not take, an extra word, a flag it does not have) but needs no
     // host or target.
     let mut errors = Vec::new();
-    let mut rest = &words[1..];
+    let mut rest = &words[op.verb.split(' ').count()..];
     let mut host = None;
     if let Some(&at) = rest.first() {
         if let Some(&name) = grammar.hosts.iter().find(|&&h| h == line.argv[at]) {
@@ -386,6 +400,12 @@ pub fn parse(
             .actual(format!("`{}`", line.text))
             .fix(help_fix(Some(op.verb)));
             errors.push(d);
+        }
+    }
+    for spec in op.args.iter().filter(|a| a.positional) {
+        if let Some((&at, more)) = rest.split_first() {
+            tokens.push(Token::Value(at, at, spec, Some(line.argv[at].clone())));
+            rest = more;
         }
     }
     if let (Some(&first), Some(&last)) = (rest.first(), rest.last()) {

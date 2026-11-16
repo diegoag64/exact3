@@ -62,7 +62,11 @@ pub fn verb(op: &OpSpec) -> String {
         out.push_str("Arguments:\n");
         for a in op.args {
             let need = if a.required { "required" } else { "optional" };
-            let name = format!("--{} <{}>", a.name, a.kind.word());
+            let name = if a.positional {
+                format!("<{}>", a.name)
+            } else {
+                format!("--{} <{}>", a.name, a.kind.word())
+            };
             out.push_str(&format!("  {name}  {need}. {}\n", a.help));
         }
     }

@@ -21,6 +21,7 @@ pub struct FlagSpec {
 pub struct ArgSpec {
     pub name: &'static str,
     pub kind: ArgKind,
+    pub positional: bool,
     pub required: bool,
     pub help: &'static str,
     /// An integer's inclusive bounds.
@@ -149,7 +150,11 @@ impl OpSpec {
             None => {}
         }
         for arg in self.args {
-            let text = format!("--{} <{}>", arg.name, arg.kind.word());
+            let text = if arg.positional {
+                format!("<{}>", arg.name)
+            } else {
+                format!("--{} <{}>", arg.name, arg.kind.word())
+            };
             match arg.required {
                 true => out.push_str(&format!(" {text}")),
                 false => out.push_str(&format!(" [{text}]")),
