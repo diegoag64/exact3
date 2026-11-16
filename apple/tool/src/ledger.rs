@@ -1,6 +1,6 @@
 //! Every byte of a bundle is attributed to a group (LLP 1172.006 E9): a Rust crate, the Swift
-//! module, the system imports, the linker's own, a resource, or the headers and link edit that
-//! no symbol owns. `apple/ledger.toml` records the groups of hello's and the reference's device
+//! module, a generated source location, the system imports, the linker's own, a resource, or
+//! the headers and link edit that no symbol owns. `apple/ledger.toml` records the device groups
 //! release bundles, and the ratchet test holds a build to them.
 use crate::Result;
 use std::{collections::BTreeMap, fs, path::Path};
@@ -9,6 +9,8 @@ pub type Ledger = BTreeMap<String, u64>;
 
 /// What the link map's symbols do not cover in the stripped executable.
 pub const UNOWNED: &str = "headers-alignment-and-linkedit";
+/// Generated source locations vary with the build root, under the total byte ceiling.
+pub const BUILD_PATHS: &str = "build-source-paths";
 const RESOURCE: &str = "resource:";
 
 /// The executable's groups, from the link map written before stripping, and each other file of
@@ -136,6 +138,13 @@ fn group(name: &str, object: &str) -> String {
         "system-imports".into()
     } else if object.contains("compiler_builtins") {
         "rust:compiler_builtins".into()
+    } else if object.contains(".a(")
+        && name.starts_with("literal string: /")
+        && name.contains("/release/build/")
+        && name.contains("/out/")
+        && name.ends_with(".rs")
+    {
+        BUILD_PATHS.into()
     } else if object.contains(".a(") {
         // Constants and literals in the one optimized Rust object; the map names no crate.
         "rust-unnamed-data".into()
@@ -158,7 +167,7 @@ pub fn executable_bytes(ledger: &Ledger) -> u64 {
         .sum()
 }
 
-/// Named code groups are ceilings; the header residual is attributed under the total ceiling.
+/// Named code groups are ceilings; build paths and headers are attributed under the total ceiling.
 /// Measured groups must still account for every measured byte.
 pub fn check(
     app: &str,
@@ -169,7 +178,7 @@ pub fn check(
 ) -> Vec<String> {
     let mut failures = Vec::new();
     for (name, &now) in measured {
-        if name == UNOWNED || name.starts_with(RESOURCE) {
+        if name == UNOWNED || name == BUILD_PATHS || name.starts_with(RESOURCE) {
             continue;
         }
         match recorded.get(name) {

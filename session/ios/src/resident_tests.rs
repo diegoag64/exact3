@@ -239,3 +239,116 @@ fn resident_missing_design_names_the_operation_token_and_fix() {
         "{error}"
     );
 }
+
+#[test]
+#[ignore = "run through dead_holder_reopens_the_same_session"]
+fn crash_holder_child() {
+    let out =
+        PathBuf::from(std::env::var_os("EXACT_IOS_CRASH_DIR").expect("run the parent crash check"));
+    let id = std::env::var("EXACT_IOS_CRASH_SESSION").unwrap();
+    let mut host = Ios::launch(&id, &exact_apple_tool::root().join("apps/hello"), &out).unwrap();
+    assert!(host.send(Record::Open("/".into())).result.is_ok());
+    let marker = host
+        .device
+        .as_ref()
+        .unwrap()
+        .documents(&host.product)
+        .unwrap()
+        .join("dead-holder-data");
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, "previous holder").unwrap();
+    let identity = exact_session_host::lease::process_identity(host.pid as u32)
+        .unwrap()
+        .unwrap();
+    fs::write(
+        out.join("ready.next"),
+        serde_json::json!({"device":host.device_id(),
+        "socket":host.socket.to_str().unwrap(),"marker":marker,"pid":host.pid,"process":identity})
+        .to_string(),
+    )
+    .unwrap();
+    fs::rename(out.join("ready.next"), out.join("ready.json")).unwrap();
+    loop {
+        std::thread::park();
+    }
+}
+
+#[test]
+#[ignore = "kills its own holder process and reclaims its real simulator"]
+fn dead_holder_reopens_the_same_session() {
+    use std::{
+        os::unix::fs::FileTypeExt,
+        process::{Child, Command, Stdio},
+    };
+    struct ChildGuard {
+        child: Child,
+        socket: Option<PathBuf>,
+    }
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if self.child.try_wait().unwrap().is_none() {
+                let _ = self.child.kill();
+            }
+            let _ = self.child.wait();
+            if let Some(path) = &self.socket {
+                if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+    }
+    let app = exact_apple_tool::root().join("apps/hello");
+    let id = format!("crash-{}", std::process::id());
+    let out = exact_apple_tool::root().join(format!(
+        "target/reclaim-{}-{}",
+        std::process::id(),
+        exact_session_host::lease::now_ms()
+    ));
+    fs::create_dir_all(&out).unwrap();
+    let _keeper = Ios::launch(&format!("keep-{}", std::process::id()), &app, &out).unwrap();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "resident_tests::crash_holder_child"])
+        .env("EXACT_IOS_CRASH_DIR", &out)
+        .env("EXACT_IOS_CRASH_SESSION", &id)
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(out.join("child.log")).unwrap())
+        .spawn()
+        .unwrap();
+    let mut child = ChildGuard {
+        child,
+        socket: None,
+    };
+    let until = Instant::now() + Duration::from_secs(180);
+    let ready: Value = loop {
+        if let Ok(bytes) = fs::read(out.join("ready.json")) {
+            break serde_json::from_slice(&bytes).unwrap();
+        }
+        assert!(
+            Instant::now() < until,
+            "holder did not become ready; inspect child.log"
+        );
+        assert!(
+            child.child.try_wait().unwrap().is_none(),
+            "holder exited; inspect child.log"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let path = PathBuf::from(ready["socket"].as_str().unwrap());
+    assert!(path
+        .to_string_lossy()
+        .starts_with(&format!("/tmp/ex3-ios-{id}")));
+    child.socket = Some(path);
+    child.child.kill().unwrap();
+    child.child.wait().unwrap();
+    let mut next = Ios::launch(&id, &app, &out).unwrap();
+    assert_ne!(&next.socket, child.socket.as_ref().unwrap());
+    assert_eq!(next.device_id(), ready["device"].as_str());
+    assert!(next.send(Record::Open("/".into())).result.is_ok());
+    assert!(!Path::new(ready["marker"].as_str().unwrap()).exists());
+    assert_ne!(
+        exact_session_host::lease::process_identity(ready["pid"].as_u64().unwrap() as u32)
+            .unwrap()
+            .as_deref(),
+        ready["process"].as_str()
+    );
+}

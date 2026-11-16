@@ -73,6 +73,9 @@ fn check_size(
         }
     }
     let table = || {
+        if app == "notes" {
+            return format!("write in apple/ledger.toml:\n{}\nnotes' total ceilings are the sums of this attribution; remove growth before recording it", ledger::table(app, measured));
+        }
         format!(
         "write in apple/ledger.toml:\n{}\nwrite in apple/ratchets.toml:\n[device.{app}]\nexecutable_bytes = {}\nbundle_bytes = {}",
         ledger::table(app, measured), actual.executable_bytes, actual.bundle_bytes
@@ -155,10 +158,24 @@ pub fn check(evidence: &mut Value) -> Result<()> {
         Ok(debt) => evidence["byteDebt"] = debt,
         Err(error) => failures.push(error),
     }
-    for (name, size) in [
+    let mut products = vec![
         ("hello", limits.device.hello),
         ("reference", limits.device.reference),
-    ] {
+    ];
+    if evidence.get("notes").is_some() {
+        let notes = ledgers
+            .get("notes")
+            .ok_or("apple/ledger.toml has no notes attribution; record it")?;
+        products.push((
+            "notes",
+            Size {
+                executable_bytes: ledger::executable_bytes(notes),
+                bundle_bytes: notes.values().sum(),
+                owed: None,
+            },
+        ));
+    }
+    for (name, size) in products {
         let actual: Size = serde_json::from_value(json!({
             "executable_bytes": evidence[name]["executable_bytes"],
             "bundle_bytes": evidence[name]["bundle_bytes"],
@@ -198,7 +215,8 @@ pub fn check(evidence: &mut Value) -> Result<()> {
         ])
         .collect();
     for (name, files, limit) in [
-        ("applier", applier_files, limits.applier_lines), ("Swift", swift_files, limits.swift_lines),
+        ("applier", applier_files, limits.applier_lines),
+        ("Swift", swift_files, limits.swift_lines),
     ] {
         let lines: usize = files
             .iter()

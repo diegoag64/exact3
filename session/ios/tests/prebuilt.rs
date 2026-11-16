@@ -60,6 +60,16 @@ fn open(app: &Path, warm: bool) -> Value {
             "{:?}",
             warm_failures(&stages)
         );
+        assert!(
+            !stages.iter().any(|s| s["name"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("simulator boot"))),
+            "pooled warm open boots: {stages:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "pooled warm open exceeds 3000 ms"
+        );
     }
     json!({"total_ms":started.elapsed().as_millis(),"began_at_ms":began_at_ms,"completed_at_ms":exact_session_host::lease::now_ms(),"stages":stages,"verdict":verdict})
 }
@@ -75,6 +85,13 @@ fn warm_handle_opens_have_no_compile_and_show_the_current_app() {
     let root = exact_apple_tool::root();
     let out = root.join(format!("target/prebuilt-handles-{}", std::process::id()));
     fs::create_dir_all(&out).unwrap();
+    // One live holder keeps the machine pool available between independent sessions.
+    let _keeper = exact_session_ios::Ios::launch(
+        &format!("prebuilt-keeper-{}", std::process::id()),
+        &root.join("apps/hello"),
+        &out.join("keeper"),
+    )
+    .unwrap();
     let mut readings = Vec::new();
     for name in ["hello", "notes", "external"] {
         let app = out.join(name);

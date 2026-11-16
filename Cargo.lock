@@ -1184,6 +1184,7 @@ dependencies = [
  "exact-session",
  "exact-session-host",
  "exact-session-host-conformance",
+ "serde",
  "serde_json",
 ]
 

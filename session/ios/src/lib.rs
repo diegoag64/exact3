@@ -1,11 +1,8 @@
-//! One development app on a simulator created for one session (LLP 1172.025 A2a, A7).
+//! One development app on an exclusively leased simulator (LLP 1172.025 A2a, A7).
 #![forbid(unsafe_code)]
-use exact_apple_tool::{
-    build::{
-        self,
-        resident::{replay, Resident as Product},
-    },
-    simulator::Simulator,
+use exact_apple_tool::build::{
+    self,
+    resident::{replay, Resident as Product},
 };
 use exact_diag::{ids, Applicability, Fix};
 use exact_session_host::{About, Answer, Answered, Diagnostic, Host, Record, Revisions};
@@ -18,15 +15,17 @@ use std::{
     time::{Duration, Instant},
 };
 mod design;
+mod pool;
+#[cfg(test)]
+use exact_apple_tool::simulator::Simulator;
 pub struct Ios {
     about: About,
-    device: Option<Simulator>,
+    device: Option<pool::Device>,
     product: Product,
     pid: i32,
     stream: Option<BufReader<UnixStream>>,
     socket: PathBuf,
     lease: PathBuf,
-    machine_lease: Option<exact_session_host::lease::Claim>,
     at: Revisions,
     seed: String,
     #[cfg(test)]
@@ -77,20 +76,21 @@ impl Ios {
         fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         let lease = out.join("lease.json");
         let holder = exact_session_host::lease::Holder::current(session, app)?;
-        let held = exact_session_host::lease::Registry::machine()?.claim(
-            &format!("simulator:{session}"),
-            holder,
-            None,
-        )?;
         exact_apple_tool::simulator::record_lease(&lease, session, None)?;
         let result = (|| {
             let product = checked(Product::launch_with(session, &out, app, |name| {
                 exact_session_host::stage::advance(root, name).map_err(Into::into)
             }))?;
-            exact_session_host::stage::advance(root, "simulator boot")?;
-            let device = checked(Simulator::named(session))?;
+            exact_session_host::stage::advance(root, "simulator lease")?;
+            let device = pool::Device::lease(holder, &product.identifier, |name| {
+                exact_session_host::stage::advance(root, name)
+            })?;
             exact_apple_tool::simulator::record_lease(&lease, session, Some(&device.id))?;
-            let socket = PathBuf::from(format!("/tmp/ex3-ios-{session}.sock"));
+            let socket = PathBuf::from(format!(
+                "/tmp/ex3-ios-{session}-{}-{}.sock",
+                std::process::id(),
+                exact_session_host::lease::now_ms()
+            ));
             if socket.exists() {
                 let path = socket.display();
                 return Err(format!("socket {path} already exists; inspect its lease"));
@@ -110,7 +110,6 @@ impl Ios {
                 stream: None,
                 socket,
                 lease: lease.clone(),
-                machine_lease: Some(held),
                 at: Revisions::default(),
                 seed: String::new(),
                 #[cfg(test)]
@@ -255,7 +254,6 @@ impl Ios {
         fs::remove_file(&self.lease).map_err(|e| e.to_string())?;
         let _ = fs::remove_file(&self.socket);
         self.device = None;
-        self.machine_lease = None;
         Ok(Answered::Closed)
     }
     pub fn device_id(&self) -> Option<&str> {

@@ -9,11 +9,20 @@ fn device_byte_acceptance_refuses_one_extra_byte() -> Result<()> {
     let ledgers: std::collections::BTreeMap<String, exact_apple_tool::ledger::Ledger> =
         toml::from_str(include_str!("../../ledger.toml")).unwrap();
     let mut evidence = serde_json::json!({});
-    for name in ["hello", "reference"] {
-        let executable = limits["device"][name]["executable_bytes"]
-            .as_integer()
-            .unwrap() as u64;
-        let bundle = limits["device"][name]["bundle_bytes"].as_integer().unwrap() as u64;
+    for name in ["hello", "reference", "notes"] {
+        let (executable, bundle) = if name == "notes" {
+            (
+                exact_apple_tool::ledger::executable_bytes(&ledgers[name]),
+                ledgers[name].values().sum(),
+            )
+        } else {
+            (
+                limits["device"][name]["executable_bytes"]
+                    .as_integer()
+                    .unwrap() as u64,
+                limits["device"][name]["bundle_bytes"].as_integer().unwrap() as u64,
+            )
+        };
         let mut ledger = ledgers[name].clone();
         let residual = exact_apple_tool::ledger::UNOWNED;
         let code = exact_apple_tool::ledger::executable_bytes(&ledger) - ledger[residual];
@@ -27,26 +36,26 @@ fn device_byte_acceptance_refuses_one_extra_byte() -> Result<()> {
         });
     }
     ratchets::check(&mut evidence)?;
-    for field in ["executable_bytes", "bundle_bytes"] {
-        let mut seed = evidence.clone();
-        seed["hello"][field] = (seed["hello"][field].as_u64().unwrap() + 1).into();
-        let resource = seed["hello"]["ledger"]["resource:fixture"]
-            .as_u64()
-            .unwrap();
-        let resource = if field == "executable_bytes" {
-            let residual = &mut seed["hello"]["ledger"][exact_apple_tool::ledger::UNOWNED];
-            *residual = (residual.as_u64().unwrap() + 1).into();
-            resource - 1
-        } else {
-            resource + 1
-        };
-        seed["hello"]["ledger"]["resource:fixture"] = resource.into();
-        let error = ratchets::check(&mut seed).unwrap_err().to_string();
-        assert!(error.contains(&format!("device.hello.{field}")), "{error}");
-        assert!(
-            error.contains("difference +1 bytes exceeds its ceiling"),
-            "{error}"
-        );
+    for app in ["hello", "notes"] {
+        for field in ["executable_bytes", "bundle_bytes"] {
+            let mut seed = evidence.clone();
+            seed[app][field] = (seed[app][field].as_u64().unwrap() + 1).into();
+            let resource = seed[app]["ledger"]["resource:fixture"].as_u64().unwrap();
+            let resource = if field == "executable_bytes" {
+                let residual = &mut seed[app]["ledger"][exact_apple_tool::ledger::UNOWNED];
+                *residual = (residual.as_u64().unwrap() + 1).into();
+                resource - 1
+            } else {
+                resource + 1
+            };
+            seed[app]["ledger"]["resource:fixture"] = resource.into();
+            let error = ratchets::check(&mut seed).unwrap_err().to_string();
+            assert!(error.contains(&format!("device.{app}.{field}")), "{error}");
+            assert!(
+                error.contains("difference +1 bytes exceeds its ceiling"),
+                "{error}"
+            );
+        }
     }
     Ok(())
 }
@@ -72,6 +81,9 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
         "notes",
     )?)
     .unwrap();
+    assert!(["hello", "reference", "notes"]
+        .iter()
+        .all(|name| evidence.get(name).is_some()));
     for app in ["hello", "notes"] {
         let product: build::Product = serde_json::from_value(evidence[app].clone()).unwrap();
         unchanged_image_free_product(app, &product)?;

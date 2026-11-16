@@ -200,8 +200,7 @@ interface = "engine/api/src/lib.rs"
 # +1 refuses the typed edit's record, which the iOS host refuses by name before it is sent.
 # +311 applies the repository formatter to changed hunks; behaviour unchanged.
 # 4849 incoming host lines plus 879 image catalogue and observation lines.
-ceiling = 5732 # Four development-only lines expose native load failures in the product readback.
-
+ceiling = 5759 # Main 5732 + 26 ledger/check lines + 1 resident image-flag refusal line.
 
 
 [[piece]]
@@ -657,13 +656,13 @@ ceiling = 700
 
 [[piece]]
 path = "session/ios"
-check = "cargo test -p exact-session-ios --test notes -- --ignored"
-seeded = "cargo test -p exact-session-ios --lib carrier_lifecycle_control_and_four_seeds -- --ignored"
+check = "cargo test -p exact-session-ios --test pool -- --ignored"
+seeded = "cargo test -p exact-session-ios --lib seeded_"
 interface = "session/host/src/lib.rs"
 # +132 buys design-only folding over the launched plan, per-edit revision admission and retained capability seeds.
 # +5 states the iOS host refuses `set-style` and refuses each record it states by name.
 # +2 buys cache-miss-only compilation and an explicit simulator boot boundary.
-ceiling = 407 # +12 measured: simulator lease authority and compile/install/launch stages.
+ceiling = 790 # +383 measured: isolated handoff, clean completed-boot preference and fresh endpoints after holder death.
 # +10: shared launch entry and launched design revision.
 
 [[piece]]

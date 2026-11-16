@@ -1,18 +1,21 @@
 # Named code groups are ceilings; resources and the header residual are attribution.
 # Atomic refusal restores the tree and kernel and leaves the session usable.
 # Each table sums exactly to its measured device release bundle.
+# Generated source paths vary with the build root. They remain attributed under
+# the executable and bundle ceilings; code and other data keep their group ceilings.
 # SafariServices adds a 96-byte load command inside existing header alignment:
 # hello and notes add zero file bytes, so every device byte ceiling is unchanged.
 # Each device executable keeps its 24-byte LC_UUID, without which dyld refuses to launch it;
 # it too falls inside header alignment, so hello, notes and the reference add zero file bytes.
 
 [hello]
-# Measured with the checked registry and input handling; image roots remain selected by use.
-"headers-alignment-and-linkedit" = 60084
+# Attribution of the integrated platform and engine; total device bytes are unchanged.
+"build-source-paths" = 274
+"headers-alignment-and-linkedit" = 60082
 "linker-synthesized" = 28643
 "resource:Info.plist" = 1312
 "resource:hello.plan" = 442
-"rust-unnamed-data" = 516499
+"rust-unnamed-data" = 516227
 "rust:___rust" = 464
 "rust:addr2line" = 10620
 "rust:alloc" = 278760
@@ -72,13 +75,14 @@
 "system-imports" = 1656
 
 [notes]
-# Measured with the checked registry and input handling; image roots remain selected by use. The incoming presenter contributes 568 bytes; images contribute zero.
-"headers-alignment-and-linkedit" = 75899
+# Attribution of the integrated platform and engine; total device bytes are unchanged.
+"build-source-paths" = 274
+"headers-alignment-and-linkedit" = 75897
 "linker-synthesized" = 39174
 "resource:Info.plist" = 1312
 "resource:fixtures.json" = 2
 "resource:hello.plan" = 4527
-"rust-unnamed-data" = 562850
+"rust-unnamed-data" = 562578
 "rust:___rust" = 464
 "rust:addr2line" = 10620
 "rust:alloc" = 316912
@@ -132,13 +136,14 @@
 "system-imports" = 5648
 
 [images]
-# Measured with the checked registry and input handling; image roots remain selected by use.
-"headers-alignment-and-linkedit" = 86843
+# Three generated source paths are attributed within the unchanged total ceilings.
+"build-source-paths" = 447
+"headers-alignment-and-linkedit" = 86834
 "linker-synthesized" = 38409
 "resource:Info.plist" = 1406
 "resource:assets/sample.png" = 307
 "resource:hello.plan" = 3390
-"rust-unnamed-data" = 581417
+"rust-unnamed-data" = 580979
 "rust:___rust" = 464
 "rust:addr2line" = 10620
 "rust:alloc" = 317200
@@ -195,12 +200,13 @@
 "system-imports" = 6448
 
 [images-control]
-# Measured with the checked registry and input handling; image roots remain selected by use.
-"headers-alignment-and-linkedit" = 75513
+# Integrated image attribution; generated paths remain within total ceilings.
+"build-source-paths" = 274
+"headers-alignment-and-linkedit" = 75511
 "linker-synthesized" = 33935
 "resource:Info.plist" = 1319
 "resource:hello.plan" = 2389
-"rust-unnamed-data" = 552221
+"rust-unnamed-data" = 551949
 "rust:___rust" = 464
 "rust:addr2line" = 10620
 "rust:alloc" = 301556

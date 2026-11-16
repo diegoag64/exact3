@@ -392,7 +392,8 @@ fn app_product_at(
         (app == "notes", "NOTES"),
         (development, "DEVELOPMENT"),
     ] {
-        let resident_feature = resident.is_some() && !matches!(flag, "NOTES" | "TRANSPORT");
+        let resident_feature = resident.is_some()
+            && !matches!(flag, "NOTES" | "TRANSPORT" | "IMAGES" | "IMAGE_ACCEPTANCE");
         if needed || resident_feature {
             args.extend(strings(&["-D", flag]));
         }

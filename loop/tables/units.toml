@@ -972,7 +972,7 @@ budget_ms = 8200
 # Processor readings_ms = [3829, 3822, 4042, 4051, 3864]
 
 [[unit]]
-check = "cargo test -p exact-session-ios --lib -- --ignored"
+check = "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --skip crash_holder_child"
 gate = false
 package = "exact-session-ios"
 paths = ["apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/notes"]
@@ -1117,7 +1117,7 @@ gate = false
 package = "exact-session-ios"
 paths = ["apple", "session/ios", "session/host", "session/src/handles.rs"]
 requires = ["xcrun --find simctl"]
-reason = "Three warm handle opens each of hello, notes and an external app have no compile stage; changed external plans are read from UIKit. Every simulator belongs to the check and is deleted."
+reason = "Three warm handle opens each of hello, notes and an external app reuse a booted lease without compile or boot stages and finish within 3000 ms; changed plans are read from UIKit. The last holder deletes the pool."
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test ratchets -- --ignored"
@@ -1179,6 +1179,23 @@ paths = ["apple", "engine/images", "engine/api/images", "engine/interim", "scene
 requires = ["xcrun --sdk iphoneos --show-sdk-path"]
 reason = "The release image product and the same data-only control record feature bytes by every ledger group, with a one-byte refusal kept in the blocking image harness."
 
+
+[[unit]]
+check = "cargo test -p exact-session-ios --lib pool::tests"
+gate = true
+measured_ms = 462
+budget_ms = 1000
+# Processor readings_ms = [462, 360, 344, 325, 354]
+paths = ["session/ios", "session/host/src/lease.rs"]
+reason = "The fast pool half refuses dirty reuse, duplicate holders, dead-holder leaks, foreign cleanup, capacity growth and idle leaks; platform cleanup and stage readings run hourly."
+
+[[unit]]
+check = "cargo test -p exact-session-ios --test pool -- --ignored --test-threads=1"
+gate = false
+package = "exact-session-ios"
+paths = ["session/ios", "session/host", "apple"]
+requires = ["xcrun --find simctl"]
+reason = "The real platform half installs and launches the host, removes a seeded data container, reuses its booted device under 3000 ms and deletes the pool at its last close."
 [[unit]]
 check = "bun test web/tests/wprops-browser.test.mjs"
 gate = false
