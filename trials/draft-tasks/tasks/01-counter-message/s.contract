@@ -1,0 +1,25 @@
+component App
+  state count = 0
+  state message = ""
+  action plus
+    let next = count + 1
+    count = next
+    message = `Added one, now ${next}`
+  action minus
+    if count == 0
+      message = "Already at zero"
+    else
+      let next = count - 1
+      count = next
+      message = `Removed one, now ${next}`
+  action reset
+    count = 0
+    message = `Reset from ${count}`
+  view
+    column gap=8 padding=16
+      text `${count}` testId="count"
+      text message testId="message"
+      row gap=8
+        button "+" press=plus testId="plus"
+        button "-" press=minus testId="minus"
+        button "Reset" press=reset testId="reset"

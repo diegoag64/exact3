@@ -1,0 +1,18 @@
+component App
+  state level = 50
+  state warning = ""
+  action up
+    let next = min(100, level + 15)
+    level = next
+    warning = next == 100 ? "Maximum volume" : ""
+  action down
+    let next = max(0, level - 15)
+    level = next
+    warning = next == 0 ? "Muted" : ""
+  view
+    column gap=8 padding=16
+      text `${level}` testId="level"
+      text warning testId="warning"
+      row gap=8
+        button "Down" press=down testId="down"
+        button "Up" press=up testId="up"

@@ -1,0 +1,32 @@
+fn summarize(e: bool, p: bool, s: bool): string = e or p or s ? [e ? "Email" : "", p ? "Push" : "", s ? "SMS" : ""].filter((x) => x != "").join(", ") : "None"
+
+component App
+  state email = false
+  state push = false
+  state sms = false
+  state history = [""].slice(1)
+  derive summary = summarize(email, push, sms)
+  action toggle(channel: string)
+    let e = channel == "email" ? not email : email
+    let p = channel == "push" ? not push : push
+    let s = channel == "sms" ? not sms : sms
+    email = e
+    push = p
+    sms = s
+    history = history.concat([summarize(e, p, s)])
+  action clearHistory
+    history = []
+  view
+    column gap=8 padding=16
+      row gap=8
+        button "Email" press=toggle("email") testId="toggle-email"
+        text (email ? "on" : "off") testId="state-email"
+      row gap=8
+        button "Push" press=toggle("push") testId="toggle-push"
+        text (push ? "on" : "off") testId="state-push"
+      row gap=8
+        button "SMS" press=toggle("sms") testId="toggle-sms"
+        text (sms ? "on" : "off") testId="state-sms"
+      text summary testId="summary"
+      text history.join(" | ") testId="history"
+      button "Clear history" press=clearHistory testId="clear-history"

@@ -1,0 +1,27 @@
+fn items(n: number): string = n == 1 ? "1 item" : `${n} items`
+
+component App
+  state list = [""].slice(1)
+  state entry = ""
+  state notice = ""
+  action setEntry(text: string)
+    entry = text
+  action add
+    let item = entry.trim()
+    if item == ""
+      notice = "Type an item first"
+    else
+      list = list.concat([item])
+      entry = ""
+      notice = `Added ${item} (${items(list.length)})`
+  action clear
+    list = []
+    notice = `Cleared ${items(old(list).length)}`
+  view
+    column gap=8 padding=16
+      row gap=8
+        input value=entry change=setEntry placeholder="Item" testId="entry"
+        button "Add" press=add testId="add"
+        button "Clear" press=clear testId="clear"
+      text list.join(", ") testId="list"
+      text notice testId="notice"

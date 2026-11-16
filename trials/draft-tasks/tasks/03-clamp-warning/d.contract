@@ -1,0 +1,23 @@
+component App
+  state level = 50
+  state warning = ""
+  action up
+    level = level + 15
+    if level > 100
+      level = 100
+    warning = level == 100 ? "Maximum volume" : ""
+  action down
+    level = level - 15
+    if level < 0
+      level = 0
+    if level == 0
+      warning = "Muted"
+    else
+      warning = ""
+  view
+    column gap=8 padding=16
+      text `${level}` testId="level"
+      text warning testId="warning"
+      row gap=8
+        button "Down" press=down testId="down"
+        button "Up" press=up testId="up"

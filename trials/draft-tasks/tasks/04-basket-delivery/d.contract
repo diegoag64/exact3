@@ -1,0 +1,41 @@
+fn cost(a: number, b: number, c: number): number = a * 2 + b * 3 + c * 5
+
+component App
+  state apples = 0
+  state bread = 0
+  state cheese = 0
+  state notice = ""
+  derive total = cost(apples, bread, cheese)
+  action change(item: string, delta: number)
+    if item == "apples"
+      apples = max(0, apples + delta)
+    else if item == "bread"
+      bread = max(0, bread + delta)
+    else
+      cheese = max(0, cheese + delta)
+    if old(total) < 20 and total >= 20
+      notice = "You unlocked free delivery!"
+    else if old(total) >= 20 and total < 20
+      notice = "Free delivery lost"
+    else
+      notice = ""
+  view
+    column gap=8 padding=16
+      row gap=8
+        text "Apples $2"
+        button "-" press=change("apples", -1) testId="remove-apples"
+        text `${apples}` testId="qty-apples"
+        button "+" press=change("apples", 1) testId="add-apples"
+      row gap=8
+        text "Bread $3"
+        button "-" press=change("bread", -1) testId="remove-bread"
+        text `${bread}` testId="qty-bread"
+        button "+" press=change("bread", 1) testId="add-bread"
+      row gap=8
+        text "Cheese $5"
+        button "-" press=change("cheese", -1) testId="remove-cheese"
+        text `${cheese}` testId="qty-cheese"
+        button "+" press=change("cheese", 1) testId="add-cheese"
+      text `Total: $${total}` testId="total"
+      text (total >= 20 ? "Free delivery" : `Add $${20 - total} for free delivery`) testId="delivery"
+      text notice testId="notice"
