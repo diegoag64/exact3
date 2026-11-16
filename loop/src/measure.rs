@@ -29,6 +29,11 @@ pub(crate) fn reading(
         }
         output.cpu_ms = cpu;
         output.elapsed_ms = elapsed;
+        if last {
+            if let Some(ceiling) = unit.max_format_files {
+                format_drift(&mut output, ceiling);
+            }
+        }
         if !output.success || last {
             return Ok(output);
         }
@@ -55,7 +60,9 @@ pub fn measure(root: &Path, ids: &[String], check: bool) -> Result<serde_json::V
             continue;
         }
         let mut readings_ms = Vec::new();
+        let mut loads = Vec::new();
         for _ in 0..5 {
+            loads.push(crate::process::capture(root, &["uptime"], &[], None)?.trim().to_string());
             let deadline = Instant::now() + Duration::from_secs(1200);
             let output = reading(unit, |step, _| shell(root, step, deadline))?;
             readings_ms.push(output.cpu_ms);
@@ -89,7 +96,7 @@ pub fn measure(root: &Path, ids: &[String], check: bool) -> Result<serde_json::V
                     *table[key].as_value_mut().unwrap().decor_mut() = decor;
                 }
             }
-            measurements.push(serde_json::json!({"unit": row.id, "readings_ms": readings_ms, "measured_ms": measured_ms, "budget_ms": budget_ms}));
+            measurements.push(serde_json::json!({"unit": row.id, "readings_ms": readings_ms, "load_before": loads, "measured_ms": measured_ms, "budget_ms": budget_ms}));
         }
     }
     if failures.is_empty() && !check {
@@ -100,4 +107,43 @@ pub fn measure(root: &Path, ids: &[String], check: bool) -> Result<serde_json::V
     Ok(
         serde_json::json!({"passed": failures.is_empty(), "check": check, "measurements": measurements, "failures": failures}),
     )
+}
+
+/// Every declared non-control path prefix, using the gate's selection and command deduplication.
+pub fn selections(root: &Path, margin: Option<u64>) -> Result<serde_json::Value, String> {
+    let mut units = Units::load(root, None)?;
+    let margin = margin.unwrap_or(units.selection_margin_ms);
+    if !(1..=30000).contains(&margin) {
+        return Err("margin must be within 1..30000".into());
+    }
+    units.selection_margin_ms = margin;
+    let mut rows: Vec<_> = units.path_selections().into_iter().map(|(s, path)| {
+        serde_json::json!({"path": path, "measured_ms": units.budget_sum(&s.gate),
+            "units": s.gate.iter().map(|&i| serde_json::json!({"id": units.units[i].id,
+                "check": units.units[i].check, "measured_ms": units.units[i].measured_ms})).collect::<Vec<_>>()})
+    }).collect();
+    rows.sort_by_key(|r| {
+        (
+            std::cmp::Reverse(r["measured_ms"].as_u64().unwrap()),
+            r["path"].as_str().unwrap().to_string(),
+        )
+    });
+    let failures = units.budget_report().1;
+    Ok(serde_json::json!({"passed": failures.is_empty(), "margin_ms": margin,
+        "selections": rows, "failures": failures}))
+}
+
+fn format_drift(output: &mut Output, ceiling: usize) {
+    let files: std::collections::BTreeSet<_> = output
+        .log
+        .lines()
+        .filter_map(|l| l.strip_prefix("Diff in "))
+        .filter_map(|l| l.rsplit_once(':')?.0.rsplit_once(':').map(|p| p.0))
+        .collect();
+    let count = files.len();
+    let valid = !output.timed_out
+        && (output.success || output.code == Some(1) && count > 0)
+        && !output.log.lines().any(|l| l.starts_with("error") || l.starts_with("Error"));
+    output.success = valid && count <= ceiling;
+    output.log.push_str(&format!("\nformat-drift: {count} files; ceiling {ceiling}; reduce formatting drift before raising its count"));
 }

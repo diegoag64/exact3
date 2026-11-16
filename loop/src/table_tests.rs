@@ -127,3 +127,38 @@ fn executable_doctests_have_their_own_declared_rows() {
         assert!(rows.iter().filter(|u| !u.check.contains("--doc")).all(|u| u.check.contains("--tests")), "{package}: implicit doctest compilation");
     }
 }
+
+#[test]
+fn ordinary_selections_keep_the_declared_headroom() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let report = crate::measure::selections(root, Some(27000)).unwrap();
+    assert_eq!(report["passed"], true, "{}", report["failures"]);
+}
+
+#[test]
+fn selection_margin_refuses_a_seeded_overlap_and_deduplicates_commands() {
+    let repo = crate::tests::Repo::new();
+    let table = "[[unit]]\ncheck = 'true # own'\ngate = true\npackage = 'leaf'\nmeasured_ms = 16000\nbudget_ms = 32000\n[[unit]]\ncheck = 'true # dependent'\ngate = true\npackage = 'app'\npaths = ['leaf']\nmeasured_ms = 9000\nbudget_ms = 18000\n";
+    repo.write("loop/tables/units.toml", table);
+    let report = crate::measure::selections(repo.directory.path(), Some(24000)).unwrap();
+    assert_eq!(report["passed"], false);
+    let leaf =
+        report["selections"].as_array().unwrap().iter().find(|r| r["path"] == "leaf").unwrap();
+    assert_eq!(leaf["measured_ms"], 25000);
+    assert_eq!(leaf["units"].as_array().unwrap().len(), 2);
+    repo.write(
+        "loop/tables/units.toml",
+        &table.replace("gate = true\npackage = 'app'", "gate = false\npackage = 'app'"),
+    );
+    assert_eq!(
+        crate::measure::selections(repo.directory.path(), Some(24000)).unwrap()["passed"],
+        true
+    );
+    let shared = table
+        .replace("true # dependent", "true # own")
+        .replace("9000", "16000")
+        .replace("18000", "32000");
+    repo.write("loop/tables/units.toml", &shared);
+    let report = crate::measure::selections(repo.directory.path(), Some(24000)).unwrap();
+    assert_eq!(report["passed"], true, "{report}");
+}

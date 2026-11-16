@@ -5,13 +5,34 @@ use exact_loop::{gate, GateOptions};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate check [--range A..B] [--summary] | queue submit BRANCH --message TEXT | hourly";
+const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate selections [--margin-ms N] | gate measure ROW... [--check] | gate check [--range A..B] [--summary] | queue submit BRANCH --message TEXT | hourly";
 
 fn execute() -> Result<serde_json::Value, String> {
     let mut args = std::env::args().skip(1).peekable();
     let mut operation = args.next().ok_or(USAGE)?;
-    if operation == "gate" && args.peek().is_some_and(|a| a == "check" || a == "measure") {
+    if operation == "gate"
+        && args.peek().is_some_and(|a| a == "check" || a == "measure" || a == "selections")
+    {
         operation = args.next().unwrap();
+    }
+    if operation == "selections" {
+        let margin = match args.next().as_deref() {
+            None => None,
+            Some("--margin-ms") => Some(
+                args.next()
+                    .ok_or("--margin-ms needs a value")?
+                    .parse()
+                    .map_err(|_| "--margin-ms needs an integer")?,
+            ),
+            _ => return Err("selections [--margin-ms N]".into()),
+        };
+        if args.next().is_some() {
+            return Err("selections [--margin-ms N]".into());
+        }
+        return exact_loop::measure::selections(
+            &std::env::current_dir().map_err(|e| e.to_string())?,
+            margin,
+        );
     }
     if operation == "measure" {
         let args: Vec<_> = args.collect();

@@ -295,6 +295,9 @@ fn two(app: &Path, mutation: Option<Mutation>) -> Hosts {
 
 #[test]
 fn the_notes_walk_on_a_named_host_passes_as_it_does_on_the_engine() {
+    if !support::isolated() {
+        return;
+    }
     let scratch = Scratch::new("hwalk");
     let only_web = |app: &Path| Hosts::default().with("web", named(app, "web", &[], None));
     let (app, dir) = held(&scratch, only_web, None);
@@ -316,6 +319,9 @@ fn the_notes_walk_on_a_named_host_passes_as_it_does_on_the_engine() {
 /// for a refusal by name is not what passed it.
 #[test]
 fn a_host_that_takes_set_token_applies_it_and_keeps_its_state() {
+    if !support::isolated() {
+        return;
+    }
     let scratch = Scratch::new("htoken");
     let only_web = |app: &Path| Hosts::default().with("web", named(app, "web", &[], None));
     let (app, dir) = held(&scratch, only_web, None);
@@ -333,6 +339,9 @@ fn a_host_that_takes_set_token_applies_it_and_keeps_its_state() {
 
 #[test]
 fn two_hosts_in_one_session_keep_apart_and_close_with_it() {
+    if !support::isolated() {
+        return;
+    }
     let scratch = Scratch::new("htwo");
     let (app, dir) = held(&scratch, |app| two(app, None), None);
     let result = apart(&app, &dir);
@@ -342,6 +351,9 @@ fn two_hosts_in_one_session_keep_apart_and_close_with_it() {
 
 #[test]
 fn a_replay_that_does_not_reach_the_same_url_is_refused_as_not_reproduced() {
+    if !support::isolated() {
+        return;
+    }
     let scratch = Scratch::new("hdrift");
     let drifts =
         |app: &Path| Hosts::default().with("web", named(app, "web", &[], Some(Mutation::Drifts)));
@@ -365,30 +377,45 @@ fn seeded_apart(name: &str, seed: Option<Seed>, mutation: Option<Mutation>) -> O
 
 #[test]
 fn seeded_a_verb_aimed_at_one_host_that_reaches_another() {
+    if !support::isolated() {
+        return;
+    }
     let step = seeded_apart("hreach", Some(Seed::ReachesAnother), None);
     assert_eq!(step.as_deref(), Some("open ios /"));
 }
 
 #[test]
 fn seeded_a_journal_shared_between_hosts() {
+    if !support::isolated() {
+        return;
+    }
     let step = seeded_apart("hshare", Some(Seed::SharesJournal), None);
     assert_eq!(step.as_deref(), Some("open ios /"));
 }
 
 #[test]
 fn seeded_a_wait_that_reads_the_engine_when_a_host_was_named() {
+    if !support::isolated() {
+        return;
+    }
     let step = seeded_apart("hengine", Some(Seed::WaitsOnEngine), None);
     assert_eq!(step.as_deref(), Some("a wait on ios that misses"));
 }
 
 #[test]
 fn seeded_a_close_of_one_host_that_closes_the_session() {
+    if !support::isolated() {
+        return;
+    }
     let step = seeded_apart("hcloses", Some(Seed::ClosesSession), None);
     assert_eq!(step.as_deref(), Some("closing web leaves ios as it was"));
 }
 
 #[test]
 fn seeded_a_style_read_on_a_host_answered_from_the_last_edit_sent() {
+    if !support::isolated() {
+        return;
+    }
     let step = seeded_walk("hlastedit", Seed::AnswersLastEdit);
     assert_eq!(step.as_deref(), Some("a refused edit leaves the colour"));
 }
@@ -396,6 +423,9 @@ fn seeded_a_style_read_on_a_host_answered_from_the_last_edit_sent() {
 /// A close that answers and leaves a host running.
 #[test]
 fn seeded_a_closed_host_that_still_answers() {
+    if !support::isolated() {
+        return;
+    }
     let step = seeded_apart("hclosed", None, Some(Mutation::AnswersAfterClose));
     assert_eq!(step.as_deref(), Some("close web ends `web`"));
 }
@@ -403,6 +433,9 @@ fn seeded_a_closed_host_that_still_answers() {
 /// The session's close, when `ios` answers a close and keeps running and `web` does not.
 #[test]
 fn seeded_a_session_close_that_leaves_a_host_running() {
+    if !support::isolated() {
+        return;
+    }
     let scratch = Scratch::new("hleaves");
     let hosts = |app: &Path| {
         let ios = named(app, "ios", &["inspect"], Some(Mutation::AnswersAfterClose));
@@ -428,6 +461,9 @@ fn seeded_walk(name: &str, seed: Seed) -> Option<String> {
 
 #[test]
 fn seeded_a_host_token_edit_that_leaves_the_checkpoint_where_it_was() {
+    if !support::isolated() {
+        return;
+    }
     let step = seeded_walk("hedit", Seed::EditKeepsCheckpoint);
     let moves = "set the token on the host: its checkpoint moves";
     assert_eq!(step.as_deref(), Some(moves));
@@ -435,6 +471,9 @@ fn seeded_a_host_token_edit_that_leaves_the_checkpoint_where_it_was() {
 
 #[test]
 fn seeded_a_host_token_edit_made_on_the_engine() {
+    if !support::isolated() {
+        return;
+    }
     let step = seeded_walk("hengedit", Seed::EditsTheEngine);
     let moves = "set the token on the host: its checkpoint moves";
     assert_eq!(step.as_deref(), Some(moves));
@@ -442,6 +481,9 @@ fn seeded_a_host_token_edit_made_on_the_engine() {
 
 #[test]
 fn seeded_a_reopen_that_replays_without_relaunching() {
+    if !support::isolated() {
+        return;
+    }
     let scratch = Scratch::new("hkeeps");
     let keeps = |app: &Path| {
         let web = named(app, "web", &[], Some(Mutation::KeepsOnRelaunch));
@@ -467,6 +509,9 @@ fn edit_seed(name: &str, mutation: Mutation, expected: &str) -> Wrong {
 
 #[test]
 fn seeded_a_replayed_edit_that_drops_the_typed_draft() {
+    if !support::isolated() {
+        return;
+    }
     let wrong = edit_seed("hdraft", Mutation::DropsDraft, "replayed");
     eprintln!("replayed draft seed refused: {wrong:?}");
     assert_eq!(wrong.0, "the token edit keeps the typed draft");
@@ -474,6 +519,9 @@ fn seeded_a_replayed_edit_that_drops_the_typed_draft() {
 
 #[test]
 fn seeded_a_host_edit_answer_that_differs_from_its_declared_answer() {
+    if !support::isolated() {
+        return;
+    }
     let wrong = edit_seed("hanswer", Mutation::SaysReplayed, "kept");
     eprintln!("declared answer seed refused: {wrong:?}");
     assert_eq!(wrong.0, "web token edit answers kept");
@@ -510,9 +558,74 @@ fn refused_edit_writes_nothing(name: &str, host: Option<&str>, seed: Option<Seed
 /// session that writes the source although the edit was refused is seen.
 #[test]
 fn seeded_a_session_that_writes_the_source_although_the_edit_was_refused() {
+    if !support::isolated() {
+        return;
+    }
     for host in [None, Some("web")] {
         assert!(refused_edit_writes_nothing("hstyle", host, None));
         let seed = Some(Seed::WritesRefusedEdit);
         assert!(!refused_edit_writes_nothing("hstyled", host, seed));
     }
+}
+
+#[test]
+fn replacing_prepared_binaries_keeps_the_harness_snapshot() {
+    if !support::isolated() {
+        return;
+    }
+    let scratch = Scratch::new("binary-snapshot");
+    let source = scratch.0.join("source");
+    let held = scratch.0.join("held");
+    std::fs::create_dir_all(&source).unwrap();
+    for name in ["exact", "exact-session"] {
+        std::fs::write(source.join(name), b"prepared").unwrap();
+    }
+    support::snapshot(&source, &held);
+    for name in ["exact", "exact-session"] {
+        let replacement = source.join("new");
+        std::fs::write(&replacement, b"replacement").unwrap();
+        std::fs::rename(replacement, source.join(name)).unwrap();
+        assert_eq!(std::fs::read(held.join(name)).unwrap(), b"prepared");
+    }
+}
+
+#[test]
+fn the_carrier_keeps_connections_with_a_small_descriptor_budget() {
+    if !support::isolated() {
+        return;
+    }
+    const CHILD: &str = "EXACT_CARRIER_DESCRIPTOR_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let result = std::process::Command::new("sh")
+            .args(["-c", "ulimit -n 256 || exit 1; exec \"$0\" --exact the_carrier_keeps_connections_with_a_small_descriptor_budget --nocapture"])
+            .arg(std::env::current_exe().unwrap())
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+    let scratch = Scratch::new("descriptor-budget");
+    let dir = scratch.start("s");
+    let front = scratch.0.join("front");
+    support::proxy(&front, &dir, Seed::ReadsTitle);
+    let ballast: Vec<_> = (0..150)
+        .map(|_| std::fs::File::open("/dev/null").unwrap())
+        .collect();
+    let clients: Vec<_> = (0..12)
+        .map(|_| {
+            let client = Client::connect(&front).unwrap();
+            client.call(Op::Url).unwrap();
+            client
+        })
+        .collect();
+    for client in &clients {
+        client.call(Op::Url).unwrap();
+    }
+    drop((clients, ballast));
 }

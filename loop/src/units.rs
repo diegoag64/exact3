@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const UNITS: &str = "loop/tables/units.toml";
-pub(crate) const KEYS: &str = "whole_tables check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms";
+pub(crate) const KEYS: &str = "whole_tables check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms max_format_files";
 
 /// The keys the gate reads; other keys of a copy table are measurements.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -24,6 +24,7 @@ pub struct Unit {
     pub prepare: Option<String>,
     pub budget_ms: Option<u64>,
     pub measured_ms: Option<u64>,
+    pub max_format_files: Option<usize>,
     gate: Option<bool>,
     #[serde(default)]
     pub paths: Vec<String>,
@@ -95,6 +96,7 @@ pub(crate) struct Target {
 pub(crate) struct Units {
     pub(crate) units: Vec<Unit>,
     pub(crate) exception: Option<BudgetException>,
+    pub(crate) selection_margin_ms: u64,
     pub(crate) packages: BTreeMap<String, Package>,
     pub(crate) metadata_seconds: f64,
     /// Cargo's build directory; every compiler a check starts lists its `<profile>/deps`.
@@ -126,6 +128,7 @@ const EVERY_PATH_MS: u64 = 3000;
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
+    selection_margin_ms: Option<u64>,
     loop_exception: Option<BudgetException>,
 }
 
@@ -199,6 +202,10 @@ impl Units {
         let rows: Declarations = toml::from_str(&rows)
             .map_err(|e| format!("{UNITS}: {e}").replace("unknown field", "unknown key"))?;
         let settings = rows.settings;
+        let selection_margin_ms = settings.selection_margin_ms.unwrap_or(30000);
+        if !(1..=30000).contains(&selection_margin_ms) {
+            return Err("selection_margin_ms must be within 1..30000".into());
+        }
         if settings.loop_exception.as_ref().is_some_and(|e| {
             e.name.trim().is_empty()
                 || e.reason.trim().is_empty()
@@ -265,7 +272,16 @@ impl Units {
                 inputs.entry(package.clone()).or_default().extend(unit.paths.iter().cloned());
             }
         }
-        Ok(Self { units, packages, inputs, metadata_seconds, build, copy_rows, exception: settings.loop_exception })
+        Ok(Self {
+            units,
+            packages,
+            inputs,
+            metadata_seconds,
+            build,
+            copy_rows,
+            exception: settings.loop_exception,
+            selection_margin_ms,
+        })
     }
 
     pub(crate) fn budget_sum(&self, selected: &[usize]) -> u64 {
@@ -276,6 +292,25 @@ impl Units {
             .collect::<BTreeMap<_, _>>()
             .values()
             .sum()
+    }
+
+    pub(crate) fn path_selections(&self) -> Vec<(Selection, String)> {
+        let paths: BTreeSet<_> = self
+            .packages
+            .values()
+            .map(|p| p.directory.clone())
+            .chain(self.units.iter().flat_map(|u| u.paths.clone()))
+            .filter(|p| {
+                ![".", "owners.toml", "pieces.toml"].contains(&p.as_str())
+                    && !crate::receipt::partial(p)
+            })
+            .collect();
+        let selections: Vec<_> = paths
+            .into_iter()
+            .map(|p| (self.select(&[p.clone()].into(), |_| false, false, None), p))
+            .filter(|(s, _)| s.widened.is_none())
+            .collect();
+        selections
     }
 
     pub(crate) fn budget_report(&self) -> (BudgetDistribution, Vec<String>) {
@@ -292,14 +327,7 @@ impl Units {
                 ));
             }
         }
-        let paths: BTreeSet<_> = self
-            .packages
-            .values()
-            .map(|p| p.directory.clone())
-            .chain(self.units.iter().flat_map(|u| u.paths.clone()))
-            .filter(|p| ![".", "owners.toml", "pieces.toml"].contains(&p.as_str()) && !crate::receipt::partial(p))
-            .collect();
-        let selections: Vec<_> = paths.into_iter().map(|p| (self.select(&[p.clone()].into(), |_| false, false, None), p)).filter(|(s, _)| s.widened.is_none()).collect();
+        let selections = self.path_selections();
         // The rows every path selects: by `"."`, by a package input or through dependencies.
         let everywhere = selections.iter().map(|(s, _)| s.gate.iter().copied().collect::<BTreeSet<_>>()).reduce(|a, b| &a & &b).unwrap_or_default();
         for (u, ms) in everywhere.iter().map(|&i| &self.units[i]).filter_map(|u| Some(u).zip(u.measured_ms.filter(|&ms| ms > EVERY_PATH_MS))) {
@@ -314,9 +342,9 @@ impl Units {
                 errors.push(format!("loop: its own rows sum to {own_ms} ms; bound {} ms ({} ms + {}%); move a partition hourly, or restate measured_ms with a reason", e.bound_ms(), e.measured_ms, e.headroom_percent));
             }
             let sum = self.budget_sum(&every);
-            if sum > 30000 {
+            if sum > self.selection_margin_ms {
                 let units: Vec<_> = every.iter().map(|&i| &self.units[i].check).collect();
-                errors.push(format!("{path}: blocking measurements sum to {sum} ms; ceiling 30000 ms; units: {units:?}; move dependent checks hourly or split the blocking subset"));
+                errors.push(format!("{path}: blocking measurements sum to {sum} ms; ceiling 30000 ms; margin {} ms; units: {units:?}; move dependent checks hourly or split the blocking subset", self.selection_margin_ms));
             }
             cases.push((path, sum + own_ms));
         }
@@ -334,8 +362,8 @@ impl Units {
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>();
             let sum = self.budget_sum(&selected);
-            if sum > 30000 {
-                errors.push(format!("{}: copied declaration selects {sum} measured ms; ceiling 30000 ms; split its blocking subset", u.id));
+            if sum > self.selection_margin_ms {
+                errors.push(format!("{}: copied declaration selects {sum} measured ms; ceiling 30000 ms; margin {} ms; split its blocking subset", u.id, self.selection_margin_ms));
             }
             cases.push((u.id.clone(), sum));
         }
@@ -465,6 +493,7 @@ fn unit(file: &str, at: &str, table: &toml::Value, measuring: bool) -> Result<Un
         *path = path.trim_end_matches('/').to_string();
     }
     let refusal = match (unit.gate, &unit.package) {
+        _ if unit.max_format_files.is_some() && (unit.gate() || unit.check != "cargo fmt --all -- --check") => Some("max_format_files requires the hourly cargo fmt --all -- --check row"),
         _ if unit.check.trim().is_empty() => Some("check is empty"),
         (Some(true), _) if !measuring && unit.budget_ms.is_none_or(|b| b == 0 || b > 60000 && unit.package.as_deref() != Some("exact-loop")) => Some("a blocking row needs budget_ms within 1..60000, or exact-loop under its named exception"),
         (Some(true), _) if !measuring && unit.measured_ms.is_none() => Some("a blocking row needs measured_ms; run scripts/gate measure <row id>"),

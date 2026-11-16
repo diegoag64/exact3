@@ -152,7 +152,7 @@ pub(crate) fn hourly_with(
                 .into();
                 command.exit_code = output.code;
 
-                if !output.success {
+                if !output.success || unit.is_some_and(|u| u.max_format_files.is_some()) {
                     command.log_tail = Some(tail(&output.log, 8000));
                 }
             }

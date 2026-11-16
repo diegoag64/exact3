@@ -8,6 +8,8 @@ go to stderr; stdout is one JSON verdict. No app links this crate.
 ```sh
 scripts/gate                       # what this change selects, within 30 s
 scripts/gate --all --budget-ms 3600000
+scripts/gate selections             # all declared prefixes, units and processor sums
+scripts/gate selections --margin-ms 24000
 scripts/gate measure 'loop/tables/units.toml#unit[0]' --check
 scripts/gate check --range main..HEAD --summary
 scripts/queue submit lane/loop --message-file target/submission-message.txt
@@ -41,6 +43,8 @@ The gate reads these keys:
 - `budget_ms`: required on blocking rows, twice `measured_ms`, rounded up to
   100 ms, within 1..60000 (or the named loop exception). Identical prepare/check
   commands have identical measurements and budgets.
+- `max_format_files`: hourly `cargo fmt --all -- --check` only; count distinct files
+  with formatting diffs, accept shrinkage and refuse growth or execution errors.
 - `whole_tables`: the table validator reads complete control tables, including all rows.
 - `reason`: prose.
 - `requires`: hourly-only prerequisite commands, each run unchanged with `sh -c`
@@ -70,6 +74,16 @@ they select all of its units. A package with a build script must declare them
 `include_str!` or `include_bytes!` reaches outside its package must have the
 target declared the same way, including includes written across lines. Both are revision-check findings
 (`undeclared-input`).
+
+`[settings].selection_margin_ms` holds ordinary selections below a declared margin,
+within the unchanged 30000 ms ceiling. It is 27000 ms: 3000 ms of headroom.
+`gate selections` prints every declared package and non-control path prefix,
+sorted by decreasing command-deduplicated measured processor time, with its rows.
+An optional `--margin-ms` probes another margin without changing the table. The
+same calculation checks the table, including copied declaration rows. The loop's
+own correctness rows retain their named exception; its every-path rows keep the
+ordinary margin. Workspace controls and undeclared paths still report their wide cost.
+`measure` records `uptime` before each of its five readings as `load_before`.
 
 The loop's core, receipt reuse and refusal, queue correctness and regressions,
 revision checks, operation formatting and queue CLI receipts block. The hourly
@@ -372,7 +386,9 @@ and units run and reused to stderr. Nothing pushes.
 
 `scripts/hourly` runs in place with no budget: `cargo test --workspace
 --no-fail-fast`, `cargo clippy --workspace --all-targets --keep-going -- -D
-warnings`, `cargo fmt --all -- --check`, then every unit of both tiers. The gate's revision checks
+warnings`, `cargo fmt --all -- --check`, then every unit of both tiers. The formatting row records a ceiling of 79 distinct
+files with drift; added lines are still checked by the gate, and old drift may
+shrink. A formatting error or an increased file count fails. The gate's revision checks
 refuse a hunk of the pinned toolchain's rustfmt, run with the crate's edition on each Rust file the
 change touches, that overlaps a line the change adds; the hourly whole-tree check still reports the
 drift on every other line. Each blocking command takes three fresh processor

@@ -265,7 +265,9 @@ interface = "loop/src/lib.rs"
 # Added-line conflict refusal shares the format diff and buys 38 counted lines.
 # An awaited hourly row, listed apart and counted neither passed nor failed, with
 # its fixture and two refused seeds, buys 44.
-ceiling = 3518
+# Complete selection reports, a declared headroom margin, per-reading load and
+# the formatting-file ratchet buy 92 additional counted lines.
+ceiling = 3610
 
 [[piece]]
 path = "scripts"

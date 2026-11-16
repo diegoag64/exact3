@@ -346,3 +346,23 @@ fn nested_copy_changes_bound_ancestors_and_reuse_the_same_projection() {
         assert!(repo.units().budget_report().1.is_empty());
     }
 }
+
+#[test]
+fn hourly_format_drift_refuses_growth_and_errors_but_accepts_shrinkage() {
+    for (count, error, passes) in [
+        (79, false, true),
+        (80, false, false),
+        (78, false, true),
+        (0, false, true),
+        (1, true, false),
+    ] {
+        let repo = Repo::new();
+        repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'cargo fmt --all -- --check'\ngate = false\npaths = ['.']\nmax_format_files = 79\n");
+        let (record, _) = crate::hourly::hourly_with(repo.directory.path(), repo.cache.path(), |_, command, _| {
+            let fmt = command == "cargo fmt --all -- --check";
+            let log = if fmt { (0..count).map(|n| format!("Diff in /tmp/fixture/f{n}.rs:1:\n error => refused,\n-old\n+new\nDiff in /tmp/fixture/f{n}.rs:9:\n-old\n+new\n")).collect::<String>() } else { String::new() };
+            Ok(process::Output { success: !fmt || count == 0, timed_out: false, code: Some(if fmt && count > 0 {1} else {0}), log: format!("{log}{}", if error { "error: rustfmt failed" } else { "" }), elapsed_ms: 1, cpu_ms: 1 })
+        }).unwrap();
+        assert_eq!(record.passed, passes, "{record:?}");
+    }
+}

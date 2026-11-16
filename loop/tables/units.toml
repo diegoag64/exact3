@@ -1,3 +1,5 @@
+[settings]
+
 [settings.loop_exception]
 name = "loop-correctness"
 measured_ms = 169110
@@ -29,15 +31,15 @@ paths = [".", "cli/tables"]
 reason = "The full CLI suite is hourly under the shared-input processor bound; the notes CLI slice and loop operation formatting remain blocking."
 
 [[unit]]
-check = "cargo test -p exact-session"
-prepare = "cargo build -p exact-cli"
+check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --lib --tests -- --skip notes_cli --skip record_cli"
+prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --no-run"
 gate = true
-budget_ms = 6400
-measured_ms = 3169
-# Processor readings_ms = [1765, 1529, 1780, 1563, 1813]
+budget_ms = 11200
+measured_ms = 5553
+# Processor readings_ms = [5420, 5553, 5360, 5431, 5351]
 package = "exact-session"
 paths = ["session", "cli", "engine", "apps/notes"]
-reason = "The notes CLI slice checks session identity, durable replay and URL-named checkpoints through the real CLI."
+reason = "All retained session seeds and the positive named-host notes walk block. The duplicate positive engine CLI notes walk and the two-session whole-record control run hourly; the engine slice, record seeds and host isolation remain blocking. Prepared binaries are immutable per harness; one schema listing serves every envelope check."
 
 [[unit]]
 check = "cargo test -p exact-session-host-conformance -- --skip hourly_ --test-threads=1"
@@ -152,17 +154,21 @@ reason = "The workload session reads these apps."
 check = "cargo test -p exact-scene"
 gate = false
 package = "exact-scene"
-paths = [".", "scene/tables"]
-reason = "The whole suite, with all 4,050 generated receipt shape words, measured 6391 ms of processor on the queue's machine, over the 3000 ms a row every path selects may take; it runs hourly and its subset blocks."
+paths = ["scene/tables", "apps", "engine/host/tests/support/receipt_reference.rs"]
+reason = "The whole suite includes all 4,050 generated receipt shape words and runs hourly; its subset keeps every retained seed and a sample blocking. Its declared inputs are the schema table, app census and receipt reference."
+measured_ms = 4523
+budget_ms = 9100
+# Processor readings_ms = [4523, 3891, 3886, 3881, 3882]
 
 [[unit]]
 check = "cargo test -p exact-scene --lib --tests -- --skip product::generated_receipt_shapes"
 gate = true
 package = "exact-scene"
-paths = [".", "scene/tables"]
-reason = "Every test of the suite but the whole shape product: every retained seed, every named shape, and a sample of the generated words (seed 7086, the first 30 of each named shape's 450 words, 270 in all). The build script reads scene/tables/scene.json; without a proven complete input list, every change selects it."
-measured_ms = 1396
-budget_ms = 2800
+paths = ["scene/tables", "apps", "engine/host/tests/support/receipt_reference.rs"]
+reason = "Every test of the suite but the whole shape product: every retained seed, every named shape, and a sample of the generated words (seed 7086, the first 30 of each named shape's 450 words, 270 in all). The build script reads only tables/scene.json and writes OUT_DIR. The tests read app sources and receipt_reference.rs; these inputs select both tiers. No assertion moves hourly."
+measured_ms = 1075
+budget_ms = 2200
+# Processor readings_ms = [1071, 1075, 1055, 1045, 1037]
 
 [[unit]]
 check = "cargo test -p exact-apple-tool -- --skip schema_operations_cover_records_and_every_ordered_pair"
@@ -211,14 +217,14 @@ paths = ["engine/worker", "engine/api", "engine/slice", "engine/interim", "scene
 reason = "The worker compares applied scene tables and whole/delta flags over all 45 notes steps; 1,000 distinct schedules check ordering, alongside wake races, overload, nonblocking reads, shutdown and revision handover regressions."
 
 [[unit]]
-check = "cargo test -p exact-engine-interim --test host --test presenter --test regressions --test measurement"
+check = "cargo test -p exact-engine-interim --test host --test regressions --test measurement"
 gate = true
-budget_ms = 700
-measured_ms = 333
-# Processor readings_ms = [333, 222, 265, 231, 285]
+budget_ms = 900
+measured_ms = 435
+# Processor readings_ms = [435, 141, 141, 140, 140]
 package = "exact-engine-interim"
 paths = ["engine/api", "engine/interim", "engine/slice", "apps/notes"]
-reason = "The blocking host, presentation, regression and measurement subset measured 5.33 s including build (27 tests); the whole suite measured 10.23 s here and exceeds 30 s under load."
+reason = "The host, regression and measurement suites block; the requirements row already runs presenter on the same package inputs, so that harness runs once. The complete interim suite remains hourly."
 
 [[unit]]
 check = "cargo test -p exact-engine-calls"
@@ -376,14 +382,14 @@ paths = ["engine/shell","engine/host","engine/slice","engine/interim","engine/ap
 reason = "apps/notes selects 42.7 s before dependency relief. The bounded shell oracle remains selected hourly; interim, host and worker slice checks block. Its measured warm median remains 3.381 s."
 
 [[unit]]
-check = "cargo test --locked -p contract --bin contract --test it vocab -- --skip every_function_has_rows_and_every_written_example_holds --skip every_content_part_ends_with_one_working_call --skip every_concepts_code_compiles_and_its_names_are_its_own --skip every_recipe_and_pattern_answers_by_name"
+check = "cargo test --locked -p contract --test it vocab::an_unknown_name_gets_the_compilers_suggestion_and_exit_1"
 gate = true
-budget_ms = 3500
-measured_ms = 1712
-# Processor readings_ms = [1662, 1699, 1609, 1662, 1712]
+budget_ms = 300
+measured_ms = 137
+# Processor readings_ms = [124, 126, 137, 116, 136]
 package = "contract"
 paths = ["contract/reference/docs"]
-reason = "Lookup, refusal and vocabulary tables block; exhaustive function, content-part, concept and recipe compilations run hourly."
+reason = "The named unknown-vocabulary refusal blocks beside the compiler behavior suite and copied vocabulary card tests. The complete lookup, formatting and metadata suite stays hourly with all example compilations."
 
 [[unit]]
 check = "cargo test --manifest-path vendor/ibex/crates/ibex2-sqlite/Cargo.toml --target-dir target/ibex2-sqlite --no-fail-fast -- --skip only_sqlite_s_own_result_marks_a_failure_busy"
@@ -654,14 +660,14 @@ paths = ["web", "location", "route", "engine", "apps/web-fixture/routes"]
 reason = "Chrome cold entries and emitted URL seeds retain full comparison hourly; the blocking unit compares every generated URL row without browser process startup."
 
 [[unit]]
-check = "cargo test -p exact-web-routes-check"
+check = "cargo test -p exact-web-routes-check -- --skip routes_history_blocking --skip routes_product_dimensions_and_engine_entries --skip routes_publication_awaits_named_lowering"
 gate = true
 package = "exact-web-routes-check"
 paths = ["web", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner", "apple/tool/tests/simulator/notes.rs"]
 reason = "Route generators and exact awaited publication refusals block; emitted movement and seed acceptance require publication."
-budget_ms = 17700
-measured_ms = 8804
-# Processor readings_ms = [2087, 1706, 2095, 1826, 2143]
+budget_ms = 10900
+measured_ms = 5443
+# Processor readings_ms = [4966, 5443, 4723, 4527, 4608]
 
 [[unit]]
 check = "cargo test -p exact-web-routes-check routes_emitted_comparison_awaits_url_lowering -- --ignored --nocapture"
@@ -704,18 +710,18 @@ reason = "The URL corpus and printed random seed 300 compare the shell with the 
 check = "cargo test -p exact-plan --doc --no-fail-fast"
 gate = true
 package = "exact-plan"
-budget_ms = 2200
-measured_ms = 1094
-# Processor readings_ms = [588, 584, 587, 585, 592]
+budget_ms = 1600
+measured_ms = 768
+# Processor readings_ms = [760, 768, 750, 766, 766]
 reason = "Executable and compile-fail documentation examples are measured separately from prepared test harnesses."
 
 [[unit]]
 check = "cargo test -p exact-markdown --doc --no-fail-fast"
 gate = true
 package = "exact-markdown"
-budget_ms = 700
-measured_ms = 343
-# Processor readings_ms = [216, 213, 213, 207, 212]
+budget_ms = 500
+measured_ms = 233
+# Processor readings_ms = [233, 226, 227, 220, 223]
 reason = "Executable and compile-fail documentation examples are measured separately from prepared test harnesses."
 
 [[unit]]
@@ -899,6 +905,62 @@ paths = ["web", "apps/web-fixture/clock", "engine", "model", "runner", "tools/br
 reason = "A real browser compares one-shot deadlines with the runner and refuses five emitted behavioral seeds through the shared browser launcher."
 measured_ms = 596
 budget_ms = 1200
+
+[[unit]]
+check = "cargo test -p exact-web-routes-check"
+gate = false
+package = "exact-web-routes-check"
+reason = "The full route suite retains the 32-history sample and the exhaustive URL-entry dimension census hourly. All retained seeds, emitted hostless movements, notes, placeholder and keyboard comparisons remain blocking."
+measured_ms = 10032
+budget_ms = 20100
+# Processor readings_ms = [10032, 9734, 9547, 9590, 9534]
+
+[[unit]]
+check = "cargo fmt --all -- --check"
+gate = false
+paths = ["."]
+reason = "Whole-tree formatting may shrink from the recorded 79 files; added lines remain formatted in the gate. Operational failures and growth still fail."
+measured_ms = 4051
+budget_ms = 8200
+# Processor readings_ms = [3829, 3822, 4042, 4051, 3864]
+
+[[unit]]
+check = "cargo test -p exact-session-ios --lib -- --ignored"
+gate = false
+package = "exact-session-ios"
+paths = ["apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/notes"]
+requires = ["xcrun --find simctl"]
+reason = "Retained token, resident launch and lifecycle seeds create and delete dedicated simulators. The resident development host currently fails to compile without Scroll and Clock match arms; this row keeps that failure visible hourly. Hostless session and carrier seeds remain blocking."
+
+[[unit]]
+check = "bun test web/tests/styles-browser.test.mjs"
+prepare = "bun install --frozen-lockfile"
+gate = false
+paths = ["web", "tools/browser/launch.mjs", "contract", "kernel/tables/schema.json"]
+reason = "The generated style table compares every printed row and retained mutation with Chrome; the recorded style verdicts and hostless lowering remain blocking."
+measured_ms = 100187
+budget_ms = 200400
+# Processor readings_ms = [100187, 889, 847, 843, 841]
+
+[[unit]]
+check = "cargo test --locked -p contract --bin contract --test it vocab -- --skip every_function_has_rows_and_every_written_example_holds --skip every_content_part_ends_with_one_working_call --skip every_concepts_code_compiles_and_its_names_are_its_own --skip every_recipe_and_pattern_answers_by_name"
+gate = false
+package = "contract"
+paths = ["contract/reference/docs"]
+reason = "All vocabulary lookups, output errors, metadata and contextual assertions run hourly; the unknown-name refusal and the copied compiler behavior, docs and card rows remain blocking."
+measured_ms = 1883
+budget_ms = 3800
+# Processor readings_ms = [1883, 1771, 1705, 1778, 1776]
+
+[[unit]]
+check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session"
+prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --no-run"
+gate = false
+package = "exact-session"
+reason = "The whole session suite includes the positive engine notes CLI walk and two-session whole-record byte comparison. All its retained seeds, the positive named-host notes walk and engine slice remain blocking."
+measured_ms = 7286
+budget_ms = 14600
+# Processor readings_ms = [7286, 5742, 5701, 5789, 5659]
 
 [[unit]]
 check = "cargo test -p exact-cli --test studio -- --test-threads=1"

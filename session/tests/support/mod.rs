@@ -223,8 +223,8 @@ fn relay(
     memory_of: &Mutex<Memory>,
     (to, design): (&Path, &Path),
 ) {
-    let (mut out, mut up) = (client.try_clone().unwrap(), upstream.try_clone().unwrap());
-    let (mut client, mut upstream) = (BufReader::new(client), BufReader::new(upstream));
+    let (mut out, mut up) = (&client, &upstream);
+    let (mut client, mut upstream) = (BufReader::new(&client), BufReader::new(&upstream));
     let (mut held, mut opened): (Option<Value>, bool) = (None, false);
     let mut carry = |request: &Value| -> Option<Value> {
         put(&mut up, request)?;
@@ -482,24 +482,52 @@ fn relay(
 mod schema;
 
 /// The built `exact`, with the `exact-session` it starts.
-pub fn exact_binary() -> PathBuf {
-    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    BUILT
-        .get_or_init(|| {
+fn prepared() -> &'static (PathBuf, Value) {
+    static BUILT: std::sync::OnceLock<(PathBuf, Value)> = std::sync::OnceLock::new();
+    BUILT.get_or_init(|| {
+        if std::env::var_os("EXACT_SESSION_TEST_PREBUILT").is_none() {
             let built = std::process::Command::new(env!("CARGO"))
-                .args(["build", "--quiet", "-p", "exact-cli", "--bin", "exact"])
-                .args(["--bin", "exact-session"])
+                .args(["build", "--quiet", "-p", "exact-cli", "--bins"])
                 .current_dir(env!("CARGO_MANIFEST_DIR"))
                 .status()
                 .expect("cargo runs");
-            assert!(built.success(), "`cargo build -p exact-cli` failed");
-            // A test runs from `<target>/<profile>/deps`; `exact` is built into the profile.
-            let deps = std::env::current_exe().expect("the test's own path");
-            let exact = deps.parent().unwrap().with_file_name("exact");
-            assert!(exact.is_file(), "{} is not built", exact.display());
-            exact
-        })
-        .clone()
+            assert!(built.success(), "`cargo build -p exact-cli --bins` failed");
+        }
+        let deps = std::env::current_exe().expect("the test's own path");
+        let profile = deps.parent().unwrap().parent().unwrap();
+        let dir = profile.join(format!("session-cli-{}", std::process::id()));
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        snapshot(profile, &dir);
+        let rows = std::process::Command::new(dir.join("exact"))
+            .args(["ops", "--json"])
+            .output()
+            .expect("the prepared CLI lists operations");
+        assert!(rows.status.success(), "exact ops --json failed");
+        let rows: Value = serde_json::from_slice(&rows.stdout).unwrap();
+        assert!(
+            rows["result"]["operations"].is_array(),
+            "exact ops lists operation schemas"
+        );
+        let exact = dir.join("exact");
+        (exact, rows)
+    })
+}
+
+/// The immutable prepared binary; schemas come from that same executable once.
+pub fn exact_binary() -> PathBuf {
+    prepared().0.clone()
+}
+
+/// Immutable names for this harness: another Cargo link cannot remove a running CLI's path.
+pub fn snapshot(profile: &Path, dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    for name in ["exact", "exact-session"] {
+        std::fs::hard_link(profile.join(name), dir.join(name)).unwrap_or_else(|e| {
+            panic!("snapshot {name}: {e}; prepare cargo build -p exact-cli --bins")
+        });
+    }
 }
 
 /// `exact <words> --json` in `dir`, one process, as a person runs it: its envelope, with
@@ -514,12 +542,14 @@ pub fn exact(dir: &Path, words: &[&str]) -> Result<Value, String> {
     let envelope: Value = serde_json::from_slice(&output.stdout)
         .map_err(|e| format!("`exact {}` printed no envelope: {e}", words.join(" ")))?;
     if let Some(verb) = envelope["verb"].as_str() {
-        let row = std::process::Command::new(exact_binary())
-            .args(["ops", verb, "--json"])
-            .output()
-            .map_err(|e| e.to_string())?;
-        let row: Value = serde_json::from_slice(&row.stdout).map_err(|e| e.to_string())?;
-        let schema = &row["result"]["operations"][0]["output_schema"];
+        let rows = &prepared().1;
+        let row = rows["result"]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["verb"] == verb)
+            .unwrap_or_else(|| panic!("no operation schema for {verb}"));
+        let schema = &row["output_schema"];
         let broken = schema::validate(schema, &envelope);
         if !broken.is_empty() {
             return Err(format!(
@@ -666,4 +696,25 @@ pub fn list() -> Reply {
         headers,
         body,
     }
+}
+
+/// Each host walk owns its process's descriptor table, even when the harness runs in parallel.
+pub fn isolated() -> bool {
+    let thread = std::thread::current();
+    let name = thread.name().expect("a named test");
+    if std::env::var("EXACT_SESSION_CASE").ok().as_deref() == Some(name) {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("EXACT_SESSION_CASE", name)
+        .output()
+        .unwrap();
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
 }
