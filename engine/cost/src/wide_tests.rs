@@ -962,6 +962,7 @@ struct Leaking<E: Engine> {
     hidden: bool,
     ignore_text: bool,
     follow: bool,
+    twice: bool,
 }
 impl<E: Engine> Engine for Leaking<E> {
     type Capability = E::Capability;
@@ -1019,10 +1020,13 @@ impl<E: Engine> Engine for Leaking<E> {
     }
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
         if self.hidden {
-            Ok(None)
-        } else {
-            self.inner.take_revision()
+            return Ok(None);
         }
+        let r = self.inner.take_revision();
+        if self.twice && matches!(r, Ok(None)) {
+            return self.inner.take_revision();
+        }
+        r
     }
     fn take_work(&mut self) -> Vec<Work<Self::Capability>> {
         self.inner.take_work()
@@ -1080,6 +1084,7 @@ fn seeded_hidden_row_write_is_refused_by_following_action() {
         hidden: false,
         ignore_text: false,
         follow: false,
+        twice: false,
     };
     let refusal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         rows_case(seed, 10, 9, "refused")
@@ -1087,6 +1092,50 @@ fn seeded_hidden_row_write_is_refused_by_following_action() {
     assert!(
         refusal.is_err(),
         "the probe must expose the hidden row write"
+    );
+}
+
+#[test]
+fn seeded_doubled_empty_publication_fails_its_flat_law() {
+    // Engine work that doubles in a flat phase at the larger size fails through the replay's
+    // own measurement and law, with the measured process on its resident allocator.
+    let plan = notes();
+    let law = |twice: bool| {
+        let cells: Vec<_> = [10, 100]
+            .into_iter()
+            .map(|n| {
+                let o: Vec<_> = (0..3)
+                    .map(|_| {
+                        let seed = Leaking {
+                            inner: interim(&plan),
+                            row: 0,
+                            hidden: false,
+                            ignore_text: false,
+                            follow: false,
+                            twice: twice && n == 100,
+                        };
+                        notes_case(seed, n, 0, "save", 1)
+                    })
+                    .collect();
+                measurements(&o, n, o[0].sample.body_bytes)
+            })
+            .collect();
+        let laws = wide_laws(&cells, false, decoder_allowance("notes"));
+        let (_, ratio, bound) = laws
+            .into_iter()
+            .find(|l| l.0 == "publication-empty.10-100")
+            .unwrap();
+        (ratio, bound)
+    };
+    let (ratio, bound) = law(false);
+    assert!(
+        ratio <= bound,
+        "the unseeded empty publication fails at {ratio}"
+    );
+    let (ratio, bound) = law(true);
+    assert!(
+        ratio > bound,
+        "a doubled empty publication passes at {ratio}"
     );
 }
 
@@ -1099,6 +1148,7 @@ fn seeded_unchanged_field_is_refused_by_the_text_witness() {
         hidden: false,
         ignore_text: true,
         follow: false,
+        twice: false,
     };
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notes_case(
@@ -1118,6 +1168,7 @@ fn seeded_deferred_publication_is_observed() {
         hidden: false,
         ignore_text: false,
         follow: false,
+        twice: false,
     };
     let mut snapshot = Snapshot::default();
     listed(&mut e, &mut snapshot, &bodies(10, false));

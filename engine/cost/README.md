@@ -19,6 +19,15 @@ The last command must fail. `variation` measures without accepting the awaited
 list. Never run measured commands concurrently: the counter covers this process.
 An unavailable `proc_pid_rusage` v4 instruction counter refuses with its fix.
 
+The counter includes kernel instructions run on the process's behalf. The platform
+allocator hands freed pages back to the kernel, and the next write to such a page
+traps to the kernel with no counted fault or system call, so that work lands in
+whichever bracket first touches the page, by heap layout. The measured tests
+therefore allocate from `resident.rs`: power-of-two classes whose freed blocks stay
+in the process. A bracket counts the engine and that allocator's constant work.
+`seeded_doubled_empty_publication_fails_its_flat_law` keeps a real doubling of
+engine work in a flat phase failing through the replay's own measurement.
+
 The blocking suite retains the 52 original action/publication ceilings at N=10
 and 100. Acknowledgement has separate constant laws. These original limits only fall. It also exercises the widened shapes at N=10,
 compares full scenes and server-visible requests, checks the instrument, and runs the negative fixtures.

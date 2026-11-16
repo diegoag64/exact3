@@ -340,6 +340,8 @@ pub fn summary(v: &[Sample]) -> Value {
         "write_names":first.write_names,"phases":phases,"publication_changed_nodes":first.publications})
 }
 
+#[cfg(test)]
+mod resident;
 mod rows;
 pub use rows::{rows_plan, rows_run};
 pub fn ceiling(count: u64, limit: u64) -> Result<(), String> {

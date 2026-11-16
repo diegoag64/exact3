@@ -103,8 +103,10 @@
 "notes.shell.cancelled.last.1.back-pending.10-10000" = 345.7611871560836
 "notes.shell.cancelled.last.1.publication-per-node.10-1000" = 1.3834861453280165
 "notes.shell.cancelled.last.1.publication-per-node.10-10000" = 2.716887206969243
+"notes.shell.covered.first.1.covered-shown.10-100" = 1.2764534570165031
 "notes.shell.covered.first.1.covered-shown.10-1000" = 3.09009009009009
 "notes.shell.covered.first.1.covered-shown.10-10000" = 21.97778360885157
+"notes.shell.covered.last.1.covered-shown.10-100" = 1.2996347228190803
 "notes.shell.covered.last.1.covered-shown.10-1000" = 3.1170624450307827
 "notes.shell.covered.last.1.covered-shown.10-10000" = 22.069079808111645
 "notes.shell.edit.first.1.publication-per-node.10-1000" = 2.5638431101379124
