@@ -45,7 +45,7 @@ fn compare(row: &Value) -> Vec<&'static str> {
 }
 
 #[test]
-fn text_style_readback_refuses_four_seeded_failures() {
+fn text_style_readback_refuses_five_seeded_failures() {
     let good = json!({"text":TEXT,"expectedText":TEXT,"weight":0.4,"expectedWeight":0.4,
         "alignment":1,"expectedAlignment":1,"kernelWidth":250.,"labelWidth":250.,"expectedWidth":250.});
     assert!(compare(&good).is_empty());
@@ -59,6 +59,7 @@ fn text_style_readback_refuses_four_seeded_failures() {
             "measurement",
         ),
         ("inherited-weight-lost", "weight", json!(0.), "weight"),
+        ("heading-weight-bold", "weight", json!(0.3), "weight"),
     ] {
         let mut row = good.clone();
         row[field] = value;
@@ -100,6 +101,7 @@ fn fixture(remove: bool) -> String {
         source += &format!("      column align-items=\"start\" class=(stage == 0 ? A3{j} : {after})\n        text \"{TEXT}\" font-size=24 testId=\"inherited{j}\"\n");
     }
     source += &format!("      text \"{TEXT}\" font-size=24 testId=\"unsaid\"\n");
+    source += &format!("      h1 \"{TEXT}\" font-size=24 font-weight=600 testId=\"heading600\"\n");
     source
 }
 
@@ -162,6 +164,7 @@ fn connect(path: &Path) -> Result<BufReader<UnixStream>> {
 #[test]
 #[ignore = "creates and deletes its own simulator; reads real UIKit styles and product mutations"]
 fn text_styles_presented() -> Result<()> {
+    fs::create_dir_all(root().join("target/skelios")).map_err(|e| e.to_string())?;
     build::prebuild_resident()?;
     let name = format!("text-styles-{}", std::process::id());
     let out = root().join("target").join(&name);
@@ -175,111 +178,134 @@ fn text_styles_presented() -> Result<()> {
     let result = (|| -> Result<Vec<String>> {
         let mut failures = vec![];
         let mut observations = vec![];
-        for remove in [false, true] {
-            fs::write(&source, fixture(remove)).map_err(|e| e.to_string())?;
-            let product = build::build_resident_from(
-                &name,
-                &out.join(if remove { "remove" } else { "change" }),
-                &source,
-            )?;
-            device.install(&product)?;
-            for seed in [
-                "",
-                "dropped-weight",
-                "dropped-alignment",
-                "weighted-label-measured-regular",
-                "inherited-weight-lost",
-            ] {
-                let before = failures.len();
-                let pid = device.start(
-                    &product,
-                    &[
-                        "--applier-seed",
-                        seed,
-                        "--host-socket",
-                        socket.to_str().unwrap(),
-                        "--host-witness",
-                        out.join("witness").to_str().unwrap(),
-                        "--text-reference",
-                        reference.to_str().unwrap(),
-                    ],
+        for (scheme, category) in [
+            ("light", "large"),
+            ("dark", "large"),
+            ("light", "extra-extra-extra-large"),
+            ("dark", "extra-extra-extra-large"),
+        ] {
+            for (option, value) in [("appearance", scheme), ("content_size", category)] {
+                exact_apple_tool::sdk_tool(
+                    "xcrun",
+                    &exact_apple_tool::strings(&["simctl", "ui", &device.id, option, value]),
                 )?;
-                let mut stream = connect(&socket)?;
-                exchange(&mut stream, Record::Open("/".into()), None)?;
-                for step in 0..2 {
-                    let state = if remove && step == 1 { 2 } else { step };
-                    let mut cases = vec![("unsaid".to_string(), None, 4)];
-                    for i in 0..4 {
+            }
+            for remove in [false, true] {
+                fs::write(&source, fixture(remove)).map_err(|e| e.to_string())?;
+                let product = build::build_resident_from(
+                    &name,
+                    &out.join(if remove { "remove" } else { "change" }),
+                    &source,
+                )?;
+                device.install(&product)?;
+                for seed in [
+                    "",
+                    "dropped-weight",
+                    "dropped-alignment",
+                    "weighted-label-measured-regular",
+                    "inherited-weight-lost",
+                    "heading-weight-bold",
+                ] {
+                    let before = failures.len();
+                    let pid = device.start(
+                        &product,
+                        &[
+                            "--applier-seed",
+                            seed,
+                            "--host-socket",
+                            socket.to_str().unwrap(),
+                            "--host-witness",
+                            out.join("witness").to_str().unwrap(),
+                            "--text-reference",
+                            reference.to_str().unwrap(),
+                        ],
+                    )?;
+                    let mut stream = connect(&socket)?;
+                    exchange(&mut stream, Record::Open("/".into()), None)?;
+                    for step in 0..2 {
+                        let state = if remove && step == 1 { 2 } else { step };
+                        let mut cases = vec![
+                            ("unsaid".to_string(), None, 4),
+                            ("heading600".to_string(), Some(600), 4),
+                        ];
+                        for i in 0..4 {
+                            for j in 0..3 {
+                                let weight = (state != 2).then_some(if state == 0 {
+                                    WEIGHTS[i]
+                                } else {
+                                    WEIGHTS[3 - i]
+                                });
+                                let align = if state == 2 {
+                                    4
+                                } else {
+                                    ALIGNS[(j + state) % 3].1
+                                };
+                                cases.push((format!("w{i}{j}"), weight, align));
+                            }
+                        }
                         for j in 0..3 {
-                            let weight = (state != 2).then_some(if state == 0 {
-                                WEIGHTS[i]
-                            } else {
-                                WEIGHTS[3 - i]
-                            });
-                            let align = if state == 2 {
-                                4
-                            } else {
-                                ALIGNS[(j + state) % 3].1
-                            };
-                            cases.push((format!("w{i}{j}"), weight, align));
+                            cases.push((
+                                format!("inherited{j}"),
+                                (state != 2).then_some(if state == 0 { 700 } else { 400 }),
+                                if state == 2 {
+                                    4
+                                } else {
+                                    ALIGNS[(j + state) % 3].1
+                                },
+                            ));
+                        }
+                        for (id, weight, alignment) in cases {
+                            let answer = exchange(
+                                &mut stream,
+                                Record::Style {
+                                    test_id: id.clone(),
+                                    property: "text_color".into(),
+                                },
+                                Some((
+                                    &reference,
+                                    json!({"text":TEXT,"size":24,"weight":weight,"alignment":alignment}),
+                                )),
+                            )?;
+                            let row = &answer["textStyle"];
+                            let refused = compare(row);
+                            eprintln!("remove={remove} state {state} {id}: {row}; {refused:?}");
+                            failures
+                                .extend(refused.iter().map(|f| format!("state {state} {id}: {f}")));
+                            observations.push(json!({"scheme":scheme,"category":category,"seed":seed,"remove":remove,"state":state,"id":id,"readback":row,"failures":refused}));
+                        }
+                        if step == 0 {
+                            exchange(&mut stream, Record::Press("advance".into()), None)?;
                         }
                     }
-                    for j in 0..3 {
-                        cases.push((
-                            format!("inherited{j}"),
-                            (state != 2).then_some(if state == 0 { 700 } else { 400 }),
-                            if state == 2 {
-                                4
-                            } else {
-                                ALIGNS[(j + state) % 3].1
-                            },
-                        ));
+                    drop(stream);
+                    device.stop(pid)?;
+                    fs::remove_file(&socket).map_err(|e| e.to_string())?;
+                    if !seed.is_empty() {
+                        let refusals = failures.split_off(before);
+                        let required = if seed == "dropped-alignment" {
+                            "alignment"
+                        } else if seed == "weighted-label-measured-regular" {
+                            "measurement"
+                        } else {
+                            "weight"
+                        };
+                        assert!(
+                            refusals.iter().any(|f| f.ends_with(required)),
+                            "native mutation {seed} escaped the acceptance"
+                        );
+                        eprintln!(
+                            "native mutation {seed} refused: {} mismatches",
+                            refusals.len()
+                        );
                     }
-                    for (id, weight, alignment) in cases {
-                        let answer = exchange(
-                            &mut stream,
-                            Record::Style {
-                                test_id: id.clone(),
-                                property: "text_color".into(),
-                            },
-                            Some((
-                                &reference,
-                                json!({"text":TEXT,"size":24,"weight":weight,"alignment":alignment}),
-                            )),
-                        )?;
-                        let row = &answer["textStyle"];
-                        let refused = compare(row);
-                        eprintln!("remove={remove} state {state} {id}: {row}; {refused:?}");
-                        failures.extend(refused.iter().map(|f| format!("state {state} {id}: {f}")));
-                        observations.push(json!({"seed":seed,"remove":remove,"state":state,"id":id,"readback":row,"failures":refused}));
-                    }
-                    if step == 0 {
-                        exchange(&mut stream, Record::Press("advance".into()), None)?;
-                    }
-                }
-                drop(stream);
-                device.stop(pid)?;
-                fs::remove_file(&socket).map_err(|e| e.to_string())?;
-                if !seed.is_empty() {
-                    let refusals = failures.split_off(before);
-                    let required = if seed == "dropped-alignment" {
-                        "alignment"
-                    } else if seed == "weighted-label-measured-regular" {
-                        "measurement"
-                    } else {
-                        "weight"
-                    };
-                    assert!(
-                        refusals.iter().any(|f| f.ends_with(required)),
-                        "native mutation {seed} escaped the acceptance"
-                    );
-                    eprintln!(
-                        "native mutation {seed} refused: {} mismatches",
-                        refusals.len()
-                    );
                 }
             }
         }
+        assert_eq!(
+            observations.len(),
+            1632,
+            "every native case must produce a readback"
+        );
         fs::write(
             out.join("readback.json"),
             serde_json::to_vec_pretty(&observations).unwrap(),
@@ -293,4 +319,59 @@ fn text_styles_presented() -> Result<()> {
     let failures = result?;
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
+}
+
+#[test]
+fn product_text_fixture_tracks_pending_styles() {
+    let source = root().join("apps/apple-text/app.contract");
+    let plan = contract::compile_path(&source).unwrap();
+    let refused = exact_apple_tool::selection::style_refusals(&plan);
+    let mut names: Vec<_> = refused.iter().map(|r| r.1).collect();
+    names.sort();
+    names.dedup();
+    let pending = [
+        "font_style",
+        "font_variant_numeric",
+        "letter_spacing",
+        "line_clamp",
+        "line_height",
+        "opacity",
+        "pointer_events",
+        "scroll_snap_align",
+        "scroll_snap_type",
+        "text_decoration_line",
+        "text_overflow",
+        "white_space",
+    ];
+    assert_eq!(
+        names, pending,
+        "pending styles must fail until their presentation check passes"
+    );
+}
+
+#[test]
+#[ignore = "runs the Apple build admission against the product fixture"]
+fn product_text_build_refuses_each_pending_style() {
+    let source = root().join("apps/apple-text/app.contract");
+    let plan = contract::compile_path(&source).unwrap();
+    let refused = exact_apple_tool::selection::style_refusals(&plan);
+    assert_eq!(refused.len(), 17);
+    let error = build::build_app_from(
+        build::Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "apple-text",
+        &source,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("UIKit cannot present"), "{error}");
+    for (_, name) in refused {
+        assert!(
+            error.contains(name),
+            "{name} absent from build refusal: {error}"
+        );
+    }
 }

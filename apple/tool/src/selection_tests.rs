@@ -80,10 +80,16 @@ fn scroll_maintenance_follows_the_scroll_kind_admission() {
 }
 
 #[test]
-fn text_styles_link_only_when_a_non_heading_authors_them() {
+fn text_styles_link_for_authored_text_styles_and_headings() {
+    for (app, expected) in [("hello", false), ("notes", true)] {
+        let plan = contract::compile_path(&crate::root().join(format!("apps/{app}/app.contract")))
+            .unwrap();
+        assert_eq!(text_styles(&plan), expected, "{app}");
+    }
     for (body, expected) in [
         ("text \"Hello\"", false),
         ("h1 \"Title\"", false),
+        ("h1 \"Title\" font-weight=600", true),
         ("text \"Medium\" font-weight=500", true),
         ("text \"Centered\" text-align=\"center\"", true),
     ] {
@@ -102,4 +108,13 @@ fn unsupported_styles_are_all_refused_by_name() {
     assert!(refused.iter().any(|r| r.1 == "font_family"));
     assert!(refused.iter().any(|r| r.1 == "overflow_wrap"));
     assert!(refused.iter().any(|r| r.1 == "letter_spacing"));
+}
+
+#[test]
+fn a_heading_class_selects_styled_measurement() {
+    let plan = contract::compile(
+        "style Title\n  font-weight=600\ncomponent App\n  view\n    h1 \"Title\" class=Title\n",
+    )
+    .unwrap();
+    assert!(text_styles(&plan));
 }

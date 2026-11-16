@@ -237,7 +237,7 @@ budget_ms = 900
 measured_ms = 414
 # Processor readings_ms = [413, 406, 405, 405, 414]
 package = "exact-apple-tool"
-paths = ["apple", "session", "cli", "apps/notes", "kernel/tables/schema.json", "scene/tables/scene.json", "engine/images", "engine/api/images", "engine/api/src/images.rs", "engine/interim/src/images.rs", "engine/interim/src/image_access.rs", "scene/images"]
+paths = ["apple", "session", "cli", "apps/notes", "apps/apple-text", "kernel/tables/schema.json", "scene/tables/scene.json", "engine/images", "engine/api/images", "engine/api/src/images.rs", "engine/interim/src/images.rs", "engine/interim/src/image_access.rs", "scene/images"]
 reason = "The complete tool suite blocks in two partitions. Cold iOS workspace creation and named filesystem refusals run without the SDK or a simulator, also on session and CLI changes. Link selection and field audits read the scene and kernel tables; the exhaustive row-reader product separately selects the Apple and scene paths it executes."
 
 
@@ -1269,6 +1269,12 @@ budget_ms = 200
 # Processor readings_ms = [62, 61, 63, 61, 61]
 paths = ["toolchain", "tools/browser/app.schema.json"]
 reason = "The app manifest's real validator admits lowercase content pins and refuses retained malformed-pin seeds."
+
+[[unit]]
+check = "cargo test -p exact-apple-tool --test text_styles -- --ignored --nocapture"
+gate = false
+paths = ["apple/swift/Heading.swift", "apple/swift/Applier.swift", "apple/swift/TextStyle.swift", "apple/tool/tests/text_styles.rs", "scene/tables/scene.json", "apps/apple-text"]
+reason = "Independent UIKit labels compare font weights, alignment and intrinsic widths in light and dark at two content sizes, including a semibold heading and five native refusal seeds. The product fixture retains every pending build refusal."
 
 [[unit]]
 check = "bun test web/tests/routes/browser.test.mjs"

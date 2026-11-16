@@ -73,7 +73,7 @@ pub fn text_styles(plan: &exact_plan::Plan) -> bool {
         n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
             b.kind == exact_plan::BindingKind::Style
                 && exact_scene_images::uikit_style(b.id.into())
-                    .is_some_and(|r| r.3 && !(r.2 && has_heading(plan, &n)))
+                    .is_some_and(|r| r.3 && !(r.2 && !b.written && has_heading(plan, &n)))
         })
     })
 }

@@ -1,15 +1,15 @@
 # Device byte totals are ceilings: growth fails; shrinkage passes, with advice past 1%.
 # apple/ledger.toml attributes these bytes by group.
 # Includes the image paths and the settled navigation, clipping and border projections.
-applier_lines = 1043
-swift_lines = 1634 # Four development-only lines identify a failed network image.
+applier_lines = 1050 # +7 shares nearest numeric font weights with headings and retains a refusal seed.
+swift_lines = 1641 # +7 shares nearest numeric font weights with headings and retains a refusal seed.
 
 # While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.
 [device.hello]
 owed = 3781968
-executable_bytes = 4201072 # A refused turn leaves the session usable; no trial qualifies without cost growth.
-bundle_bytes = 4202826 # A refused turn leaves the session usable; resources add 1,754 bytes.
+executable_bytes = 4201008 # The merged role and kind catalogue reduces the executable by 64 bytes.
+bundle_bytes = 4202762 # Executable plus 1,754 resource bytes.
 
 [device.reference]
 executable_bytes = 91880 # Measured stripped device reference; no growth allowance.

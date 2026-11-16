@@ -210,7 +210,7 @@ interface = "engine/api/src/lib.rs"
 # +311 applies the repository formatter to changed hunks; behaviour unchanged.
 # +5 (scene lane): the UIKit session refuses a kind or role the scene table does not mark presented.
 # 4849 incoming host lines plus 879 image catalogue and observation lines.
-ceiling = 5772 # Main 5764 + 8 creates cold iOS workspace parents and names the refused filesystem path and repair.
+ceiling = 5779 # Main 5772 plus 7 lines for numeric heading mapping and its seed.
 
 
 [[piece]]
