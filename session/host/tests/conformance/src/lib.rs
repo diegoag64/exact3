@@ -1,13 +1,35 @@
 //! The check every host passes (LLP 1172.025 A2a). It drives the notes slice on a host
 //! through its records and, as the reference, on the session's own engine through the
-//! session's API, and compares URL, texts, requests, cancellations, verdicts and revisions
-//! after every step. Then it relaunches the host, which must come back as launched, replays
-//! the journal through the same records, which must reach the same state, and closes it.
+//! session's API, and compares URL, texts, requests (every field but the capability, the
+//! body byte for byte), cancellations, verdicts and revisions after every step. Then it
+//! relaunches the host, which must come back as launched, replays the journal through the
+//! same records, which must reach the same state, and closes it.
 //!
 //! The steps are `apps/notes/slice.toml`'s, each taken whose every input is a host record
 //! (an open, a press, a typing, a Back, a reply, an inspection); a step with any other input
 //! (presentation, platform observations, token edits) is the engine's and is skipped. The
 //! check reads a host only through [`Host`], so every carrier runs it as it is.
+//!
+//! - **Revisions.** A host states its engine's revision numbers. The reference presents
+//!   each revision as each record ends, so over a step its numbers advance the most any
+//!   host's can: where it publishes, the host's applied revision advances by at least one
+//!   and no more than the reference's; where it does not, not at all. No answer's applied
+//!   or presented revision goes backwards before a relaunch, nor presented passes applied.
+//! - **Another session's completion.** At the first reply the host is first handed the
+//!   reference's capability for the same request: a session of the same app, so the host
+//!   must refuse it as another session's (`WrongSession`) or unknown.
+//! - **The platform's path.** The check cannot see a platform. Without a witness, an
+//!   answer that says an input went through the platform is unchecked for a host that
+//!   declares one. [`conform_with`] takes a witness, a count of the inputs the platform's own
+//!   pipeline delivered, read by the carrier's test apart from the host's answers; each
+//!   input must move it by one when the answer says the platform's path and by none when it
+//!   says the engine. Every host with a platform supplies one.
+//! - **Refusals.** A verb the host stated it refuses, refused by name, is recorded as
+//!   refused, not as a failure. When it is a verb with an effect (`open`, `press`, `type`,
+//!   `back`, `answer`, or `requests`, which names what replies answer), the steps after it
+//!   are reported once as not reached, with the verb; a refused `show` leaves texts
+//!   uncompared and a refused `reopen` leaves the relaunch and replay unreached. A refusal of
+//!   a verb the host did not state, or an answer to one it did, is a failure.
 #![forbid(unsafe_code)]
 use exact_engine_api::{Acknowledgement, Answered as Asked, Event, FailureKind, Question};
 use exact_session::api::{Answer as Said, Op, Unrouted};
@@ -27,6 +49,32 @@ pub struct Failure {
     pub host: String,
     pub reference: String,
 }
+
+/// A verb the host stated it refuses, refused by name at a step (LLP 1172.025 A4).
+#[derive(Debug, PartialEq)]
+pub struct Refusal {
+    pub step: String,
+    pub verb: &'static str,
+}
+
+/// The steps not taken because they depend on what a refused verb would have done.
+#[derive(Debug, PartialEq)]
+pub struct Unreached {
+    pub verb: &'static str,
+    pub steps: Vec<String>,
+}
+
+/// What the check found: none failed means the host conforms, over the steps reached.
+#[derive(Debug, Default, PartialEq)]
+pub struct Report {
+    pub failures: Vec<Failure>,
+    pub refused: Vec<Refusal>,
+    pub unreached: Vec<Unreached>,
+}
+
+/// The inputs (a press, a typing, a Back) the platform's own pipeline has delivered to the
+/// app since launch, as the carrier's test counts them, apart from the host's answers.
+pub type Witness<'w> = &'w mut dyn FnMut() -> u64;
 
 #[derive(Deserialize)]
 struct Slice {
@@ -85,12 +133,28 @@ enum Act {
 /// A step's acts, each reply with the slice's label for its request.
 type Acts = Vec<(Act, Option<String>)>;
 
-/// What is read after a step, on either side; requests by order, without tickets.
+/// What is read after a step, on either side; requests by order, without capabilities.
+/// `None` is a read the host refuses by name, which compares with anything.
 #[derive(Debug, PartialEq)]
 struct Seen {
     url: String,
-    texts: Vec<Vec<String>>,
-    requests: Vec<(String, String, String, bool)>,
+    texts: Vec<Option<Vec<String>>>,
+    requests: Option<Vec<Work<()>>>,
+}
+
+impl Seen {
+    /// What the host shows otherwise than `want`, by name.
+    fn differs(&self, want: &Seen) -> Vec<&'static str> {
+        let mut texts = self.texts.iter().zip(&want.texts);
+        let texts = texts.any(|(h, w)| h.is_some() && h != w);
+        let requests = self.requests.is_some() && self.requests != want.requests;
+        let what = [
+            (self.url != want.url, "url"),
+            (texts, "texts"),
+            (requests, "requests"),
+        ];
+        what.into_iter().filter(|w| w.0).map(|w| w.1).collect()
+    }
 }
 
 /// The step's acts, or `None` when it has an input no host record carries.
@@ -150,15 +214,24 @@ fn acts(step: &Step, app: &Path) -> Result<Option<Acts>, String> {
     Ok((!acts.is_empty()).then_some(acts))
 }
 
-struct Run<'h, H: Host> {
+struct Run<'h, 'w, H: Host> {
     host: &'h mut H,
     reference: Client,
+    witness: Option<Witness<'w>>,
     failures: Vec<Failure>,
+    refused: Vec<Refusal>,
+    /// The refused verb whose effect the steps after it depend on.
+    stopped: Option<&'static str>,
+    /// Whether the host has been handed another session's completion.
+    crossed: bool,
     step: String,
     ids: Vec<String>,
     /// The host's last answer's revisions, and its applied revision at the last step.
     at: Revisions,
     stepped: u64,
+    /// The reference's last presented revision, and that at the last step.
+    referenced: u64,
+    referenced_stepped: u64,
     /// The slice's labels, each the reference's ticket.
     labels: BTreeMap<String, Ticket>,
     /// Released requests in their order of release: the reference's, and the host's.
@@ -167,7 +240,7 @@ struct Run<'h, H: Host> {
     journal: Vec<Act>,
 }
 
-impl<H: Host> Run<'_, H> {
+impl<H: Host> Run<'_, '_, H> {
     fn fail(&mut self, what: &'static str, host: impl Debug, reference: impl Debug) {
         let (host, reference) = (format!("{host:?}"), format!("{reference:?}"));
         let step = self.step.clone();
@@ -194,7 +267,8 @@ impl<H: Host> Run<'_, H> {
             .filter(|v| about.refuses.iter().any(|r| r == v));
         let relaunch = record == Record::Relaunch;
         let Answer { at, result } = self.host.send(record);
-        if at.presented > at.applied || (at.applied < self.at.applied && !relaunch) {
+        let back = at.applied < self.at.applied || at.presented < self.at.presented;
+        if at.presented > at.applied || (back && !relaunch) {
             self.fail("revisions", at, self.at);
         }
         self.at = at;
@@ -205,7 +279,16 @@ impl<H: Host> Run<'_, H> {
                 && d.message.contains(&format!("`{v}`"))
         };
         match (result, refused) {
-            (Err(d), Some(v)) if by_name(&d, v) => Err(d),
+            (Err(d), Some(verb)) if by_name(&d, verb) => {
+                let refusal = Refusal {
+                    step: self.step.clone(),
+                    verb,
+                };
+                if !self.refused.iter().any(|r| r.verb == verb) {
+                    self.refused.push(refusal);
+                }
+                Err(d)
+            }
             (result, Some(v)) => {
                 self.fail(
                     "refuses",
@@ -234,14 +317,17 @@ impl<H: Host> Run<'_, H> {
             .is_some_and(|v| refuses.iter().any(|r| r == v))
     }
 
-    fn texts(&mut self, id: &str) -> Vec<String> {
+    fn texts(&mut self, id: &str) -> Option<Vec<String>> {
+        let refused = self.refuses(&Record::Texts(id.into()));
         match self.send(Record::Texts(id.into())) {
-            Ok(Answered::Texts(texts)) => texts,
-            other => vec![format!("{other:?}")],
+            Ok(Answered::Texts(texts)) => Some(texts),
+            _ if refused => None,
+            other => Some(vec![format!("{other:?}")]),
         }
     }
 
-    fn requests(&mut self) -> Vec<Work<Cap>> {
+    fn requests(&mut self) -> Option<Vec<Work<Cap>>> {
+        let refused = self.refuses(&Record::Requests);
         match self.send(Record::Requests) {
             Ok(Answered::Requests(work)) => {
                 let fresh: Vec<Cap> = work
@@ -250,11 +336,12 @@ impl<H: Host> Run<'_, H> {
                     .filter(|c| !self.hosted.contains(c))
                     .collect();
                 self.hosted.extend(fresh);
-                work
+                Some(work)
             }
+            _ if refused => None,
             other => {
                 self.fail("requests", other, "requests");
-                vec![]
+                Some(vec![])
             }
         }
     }
@@ -267,7 +354,7 @@ impl<H: Host> Run<'_, H> {
         };
         let ids = self.ids.clone();
         let texts = ids.iter().map(|id| self.texts(id)).collect();
-        let requests = self.requests().iter().map(described).collect();
+        let requests = self.requests().map(|w| w.iter().map(described).collect());
         Seen {
             url,
             texts,
@@ -295,9 +382,9 @@ impl<H: Host> Run<'_, H> {
                     .node(id)
                     .map(|node| self.said(Op::Sync(Question::Text { node })))
                 {
-                    Some(Said::Answered(Asked::Texts(t))) => t,
-                    Some(other) => vec![format!("{other:?}")],
-                    None => vec![],
+                    Some(Said::Answered(Asked::Texts(t))) => Some(t),
+                    Some(other) => Some(vec![format!("{other:?}")]),
+                    None => Some(vec![]),
                 }
             })
             .collect();
@@ -312,13 +399,12 @@ impl<H: Host> Run<'_, H> {
         Seen {
             url,
             texts,
-            requests: work.iter().map(described).collect(),
+            requests: Some(work.iter().map(described).collect()),
         }
     }
 
-    /// Whether the reference published a revision since the last asking; each is presented.
-    fn reference_published(&self) -> bool {
-        let mut published = false;
+    /// Present every revision the reference has published, as a record's end does.
+    fn reference_present(&mut self) {
         while let Said::Revision(Ok(Some(r))) = self.said(Op::TakeRevision) {
             let h = r.header;
             self.said(Op::Acknowledge(Acknowledgement::new(
@@ -326,12 +412,31 @@ impl<H: Host> Run<'_, H> {
                 h.revision,
                 h.generation,
             )));
-            published = true;
+            self.referenced = h.revision;
         }
-        published
     }
 
+    /// One act on both sides, each presenting what it publishes.
     fn act(&mut self, act: Act, label: Option<String>) {
+        match &act {
+            Act::Send(record) if self.refuses(record) => self.refuse(record.clone()),
+            _ => self.act_on_both(act, label),
+        }
+        self.reference_present();
+    }
+
+    /// Send a record the host states it refuses, so that its refusal by name is checked;
+    /// the reference does not act on it. Every verb but `inspect` has an effect that what
+    /// follows depends on.
+    fn refuse(&mut self, record: Record) {
+        let verb = record.verb();
+        let _ = self.send(record);
+        if verb != Some("inspect") {
+            self.stopped = verb;
+        }
+    }
+
+    fn act_on_both(&mut self, act: Act, label: Option<String>) {
         match act.clone() {
             Act::Send(Record::Open(url)) => {
                 let host = match self.send(Record::Open(url.clone())) {
@@ -371,7 +476,7 @@ impl<H: Host> Run<'_, H> {
                         site.tokens,
                     ))
                 });
-                if host != reference && !self.refuses(&Record::Inspect(id)) {
+                if host != reference {
                     self.fail("inspected", host, reference);
                 }
             }
@@ -385,8 +490,11 @@ impl<H: Host> Run<'_, H> {
                     _ => Some(Event::Back),
                 };
                 let platform = self.host.about().platform.is_some();
+                let before = self.witness.as_mut().map(|w| w());
+                let mut took = None;
                 let host = match self.send(record) {
                     Ok(Answered::Input { verdict, through }) => {
+                        took = Some(through.clone());
                         let wrong = match &through {
                             Through::Platform if !platform => {
                                 Some("the engine: this host has no platform")
@@ -403,6 +511,14 @@ impl<H: Host> Run<'_, H> {
                     }
                     _ => None,
                 };
+                if let (Some(before), Some(witness)) = (before, self.witness.as_mut()) {
+                    let delivered = witness().checked_sub(before);
+                    let want = matches!(took, Some(Through::Platform)) as u64;
+                    if delivered != Some(want) {
+                        let host = (took, delivered);
+                        self.fail("witness", host, format!("{want} delivered by the platform"));
+                    }
+                }
                 let reference = event.map(|e| match self.said(Op::Input(e)) {
                     Said::Verdict(v) => v,
                     _ => Verdict::Ended,
@@ -418,8 +534,35 @@ impl<H: Host> Run<'_, H> {
                     at.map(|i| self.order[i].clone()),
                     at.and_then(|i| self.hosted.get(i)).cloned(),
                 ) else {
+                    if self.refuses(&Record::Requests) {
+                        self.stopped = Some("requests");
+                        return;
+                    }
                     return self.fail("reply", label, "a request the host released");
                 };
+                let refused = Record::Reply {
+                    capability: capability.clone(),
+                    reply: completion.clone(),
+                };
+                if self.refuses(&refused) {
+                    return self.refuse(refused);
+                }
+                if !self.crossed {
+                    self.crossed = true;
+                    let crossed = Record::Reply {
+                        capability: reference.clone(),
+                        reply: completion.clone(),
+                    };
+                    let verdict = match self.send(crossed) {
+                        Ok(Answered::Replied(v)) => Some(v),
+                        _ => None,
+                    };
+                    use Verdict::{UnknownCapability, WrongSession};
+                    if !matches!(verdict, Some(WrongSession | UnknownCapability)) {
+                        let want = "refused: WrongSession or UnknownCapability";
+                        self.fail("another session's completion", verdict, want);
+                    }
+                }
                 let reference_ticket = reference.ticket;
                 let host = match self.send(Record::Reply {
                     capability,
@@ -447,19 +590,18 @@ impl<H: Host> Run<'_, H> {
 
     /// Compare what both sides show after a step; label the reference's new requests.
     fn observe(&mut self, labels: &[Label]) {
-        let published = self.reference_published();
+        self.reference_present();
         let Ok(Answered::Revisions) = self.send(Record::Revisions) else {
             return self.fail("revisions", "no answer", "revisions");
         };
         let applied = self.at.applied;
-        if (applied > self.stepped) != published {
-            self.fail(
-                "revisions",
-                (self.stepped, applied),
-                format!("published: {published}"),
-            );
+        let host = applied.saturating_sub(self.stepped);
+        let reference = self.referenced - self.referenced_stepped;
+        if (host == 0) != (reference == 0) || host > reference {
+            let want = format!("advanced 1 to {reference}, or 0 where the reference advanced 0");
+            self.fail("revisions", format!("applied advanced {host}"), want);
         }
-        self.stepped = applied;
+        (self.stepped, self.referenced_stepped) = (applied, self.referenced);
         let Said::Work(released) = self.said(Op::TakeWork) else {
             unreachable!()
         };
@@ -480,11 +622,11 @@ impl<H: Host> Run<'_, H> {
             .zip(&seen.texts)
             .zip(&reference.texts)
         {
-            if host != want {
+            if host.is_some() && host != want {
                 self.fail("texts", (id, host), want);
             }
         }
-        if seen.requests != reference.requests {
+        if seen.requests.is_some() && seen.requests != reference.requests {
             self.fail("requests", &seen.requests, &reference.requests);
         }
         let cancelled = match self.send(Record::Cancelled) {
@@ -506,15 +648,35 @@ impl<H: Host> Run<'_, H> {
     }
 }
 
-fn described(w: &Work<Cap>) -> (String, String, String, bool) {
-    let body = String::from_utf8_lossy(&w.body).into_owned();
-    (w.method.clone(), w.url.clone(), body, w.forced)
+/// Every field of a released request but its capability, which a fresh app mints.
+fn described<C>(w: &Work<C>) -> Work<()> {
+    Work {
+        capability: (),
+        target: w.target.clone(),
+        method: w.method.clone(),
+        url: w.url.clone(),
+        headers: w.headers.clone(),
+        body: w.body.clone(),
+        forced: w.forced,
+    }
 }
 
 /// Run the check on `host`, launched on the app at `app` and not yet sent a record. The
 /// reference session keeps its state under `scratch`, which must be short enough for a
-/// socket's path. Every failure is listed; none means the host conforms.
+/// socket's path. Every failure is listed; none means the host conforms. A host with a
+/// platform runs [`conform_with`] and its witness instead.
 pub fn conform<H: Host>(host: &mut H, app: &Path, scratch: &Path) -> Result<Vec<Failure>, String> {
+    conform_with(host, app, scratch, None).map(|report| report.failures)
+}
+
+/// [`conform`], with the platform's witness of the inputs it delivered when one is given,
+/// and the verbs the host refused by name and the steps that left unreached.
+pub fn conform_with<H: Host>(
+    host: &mut H,
+    app: &Path,
+    scratch: &Path,
+    witness: Option<Witness>,
+) -> Result<Report, String> {
     let text =
         std::fs::read_to_string(app.join("slice.toml")).map_err(|e| format!("slice.toml: {e}"))?;
     let slice: Slice = toml::from_str(&text).map_err(|e| format!("slice.toml: {e}"))?;
@@ -523,9 +685,8 @@ pub fn conform<H: Host>(host: &mut H, app: &Path, scratch: &Path) -> Result<Vec<
         .iter()
         .flat_map(|s| s.shows.keys().cloned())
         .collect();
-    let served = app.to_path_buf();
     let dir = scratch.join("reference");
-    match exact_session::start(&dir, move || exact_session::interim(&served))? {
+    match exact_session::start(&dir, exact_session::interim_for(app, &dir))? {
         exact_session::Started::New(_) => {}
         exact_session::Started::Attached => {
             return Err(format!("a session already answers at {}", dir.display()))
@@ -536,29 +697,57 @@ pub fn conform<H: Host>(host: &mut H, app: &Path, scratch: &Path) -> Result<Vec<
     let mut run = Run {
         host,
         reference,
+        witness,
         failures: vec![],
+        refused: vec![],
+        stopped: None,
+        crossed: false,
         step,
         ids: ids.into_iter().collect(),
         at,
         stepped: 0,
+        referenced: 0,
+        referenced_stepped: 0,
         labels: BTreeMap::new(),
         order: vec![],
         hosted: vec![],
         journal,
     };
     let launched = (run.seen(), run.at);
+    let mut unreached = vec![];
     for step in &slice.step {
         let Some(acts) = acts(step, app)? else {
             continue;
         };
+        if let Some(verb) = run.stopped {
+            match unreached.last_mut() {
+                Some(Unreached { steps, .. }) => steps.push(step.name.clone()),
+                None => unreached.push(Unreached {
+                    verb,
+                    steps: vec![step.name.clone()],
+                }),
+            }
+            continue;
+        }
         run.step = step.name.clone();
         for (act, label) in acts {
-            run.act(act, label);
+            if run.stopped.is_none() {
+                run.act(act, label);
+            }
         }
         run.observe(&step.work);
     }
     let last = run.reference_seen();
     run.step = "relaunch".into();
+    if run.refuses(&Record::Relaunch) {
+        let _ = run.send(Record::Relaunch);
+        let steps = vec!["relaunch".into(), "replay".into()];
+        unreached.push(Unreached {
+            verb: "reopen",
+            steps,
+        });
+        return run.close(unreached);
+    }
     if !matches!(run.send(Record::Relaunch), Ok(Answered::Relaunched)) {
         run.fail("relaunch", "no relaunch", "relaunched");
     }
@@ -586,15 +775,53 @@ pub fn conform<H: Host>(host: &mut H, app: &Path, scratch: &Path) -> Result<Vec<
         run.requests();
     }
     let replayed = run.seen();
-    if replayed != last {
+    if !replayed.differs(&last).is_empty() {
         run.fail("replay", &replayed, &last);
     }
-    run.step = "close".into();
-    let closed = matches!(run.send(Record::Close), Ok(Answered::Closed));
-    let after = run.host.send(Record::Url).result;
-    if !closed || after.is_ok() {
-        run.fail("close", (closed, after.is_ok()), "closed, then refused");
+    run.close(unreached)
+}
+
+impl<H: Host> Run<'_, '_, H> {
+    /// Close the host, which must refuse what follows, and the reference.
+    fn close(mut self, unreached: Vec<Unreached>) -> Result<Report, String> {
+        self.step = "close".into();
+        let closed = matches!(self.send(Record::Close), Ok(Answered::Closed));
+        let after = self.host.send(Record::Url).result;
+        if !closed || after.is_ok() {
+            self.fail("close", (closed, after.is_ok()), "closed, then refused");
+        }
+        let _ = self.reference.call(Op::Close);
+        let (failures, refused) = (self.failures, self.refused);
+        Ok(Report {
+            failures,
+            refused,
+            unreached,
+        })
     }
-    let _ = run.reference.call(Op::Close);
-    Ok(run.failures)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn released(body: &[u8]) -> Work<()> {
+        let capability = ();
+        let (target, method, url) = ("t".into(), "PUT".into(), "https://a.example/b".into());
+        let (headers, body, forced) = (vec![], body.to_vec(), false);
+        Work {
+            capability,
+            target,
+            method,
+            url,
+            headers,
+            body,
+            forced,
+        }
+    }
+
+    /// Seeded: two bodies that differ only in bytes no UTF-8 decoding keeps.
+    #[test]
+    fn seeded_a_request_body_changed_in_bytes_that_are_not_text() {
+        assert_ne!(described(&released(&[0xff])), described(&released(&[0xfe])));
+    }
 }

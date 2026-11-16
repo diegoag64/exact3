@@ -27,6 +27,7 @@ pub use exact_session_api as api;
 
 use api::{send, Code, Op, Refused, Reply, Request};
 use exact_engine_api::Engine;
+use exact_engine_interim::Interim;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::fs::MetadataExt;
@@ -379,8 +380,21 @@ pub fn close(dir: &Path) -> Result<(), Refused> {
     client?.call(Op::Close).map(drop)
 }
 
-/// The engine for an app directory, as `exact`'s session helper builds it.
-pub fn interim(app: &Path) -> Result<exact_engine_interim::Interim, String> {
+/// The engine for an app directory, as the session kept under `dir` builds it, once and at
+/// each reopen. Every capability it mints carries an identity drawn when the session starts
+/// and kept across its reopens, so no other session, of this app or another, accepts its
+/// completions (LLP 1172.025 A7).
+pub fn interim_for(app: &Path, dir: &Path) -> impl Fn() -> Result<Interim, String> + Send {
+    let dir = digest(0, dir.as_os_str().as_encoded_bytes());
+    let now = format!("{:?}", (std::process::id(), SystemTime::now()));
+    let session = (digest(dir, now.as_bytes()) >> 1) | 1;
+    let app = app.join("app.contract");
+    move || Interim::new(&app, session)
+}
+
+/// The engine for an app directory with the app's own identity: two sessions of one app
+/// accept each other's completions, so a session builds [`interim_for`] instead.
+pub fn interim(app: &Path) -> Result<Interim, String> {
     let session = (digest(0, app.as_os_str().as_encoded_bytes()) >> 1) | 1;
-    exact_engine_interim::Interim::new(&app.join("app.contract"), session)
+    Interim::new(&app.join("app.contract"), session)
 }

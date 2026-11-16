@@ -45,7 +45,8 @@ impl Scratch {
 
     /// Start a session for the notes app in `<scratch>/<name>`.
     pub fn start(&self, name: &str) -> PathBuf {
-        self.start_with(name, || exact_session::interim(&app()))
+        let dir = self.0.join(name);
+        self.start_with(name, exact_session::interim_for(&app(), &dir))
     }
 
     /// Start a session in `<scratch>/<name>` whose engine `make` builds.

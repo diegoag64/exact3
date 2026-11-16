@@ -114,8 +114,10 @@ pub enum Through {
 }
 
 /// A host's revisions as it answers: `presented <= applied`, texts are read at `applied`,
-/// and `applied` advances exactly when the app's engine publishes a revision. Both are zero
-/// at launch.
+/// and `applied` advances exactly when the app's engine publishes a revision. Both are the
+/// engine's revision numbers, zero at launch and never going backwards before a relaunch;
+/// over records whose turns publish, `applied` advances by at least one and by no more than
+/// the engine's numbers do when each revision is presented as its record ends.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Revisions {
     pub applied: u64,

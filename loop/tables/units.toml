@@ -45,8 +45,8 @@ gate = true
 package = "exact-session-host-conformance"
 paths = ["session", "engine", "apps/notes"]
 reason = "The host conformance check drives the notes slice on the interim host against the session's engine, with its five seeds."
-measured_ms = 1055
-budget_ms = 2200
+measured_ms = 3603
+budget_ms = 7300
 
 [[unit]]
 check = "cargo test -p exact-session-host"

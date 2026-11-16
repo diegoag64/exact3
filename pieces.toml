@@ -106,7 +106,10 @@ interface = "session/api/src/lib.rs"
 # each host's journal, checkpoint, reopen by relaunch and replay, and waits over its
 # answers (hosts.rs, 223), each verb routed to its host (cli.rs, +121), the loop's routing
 # and close (lib.rs, +44), the records' carriage (api, +12) and state.rs (+2).
-ceiling = 1628 # Edits journaled between turns, and the design file restored before a replay.
+# +8 buys an engine whose capabilities carry the session's own identity, drawn when the
+# session starts and kept across its reopens, so a session of the same app refuses its
+# completions (`interim_for`, LLP 1172.025 A7).
+ceiling = 1636 # Edits journaled between turns, and the design file restored before a replay.
 
 [[piece]]
 path = "session/host"
@@ -114,9 +117,9 @@ check = "cargo test -p exact-session-host-conformance"
 seeded = "cargo test -p exact-session-host-conformance seeded_"
 interface = "session/host/src/lib.rs"
 interim = "session/host/interim"
-# The interface (104 lines) and the interim host over the session's client (156);
+# The interface (104 lines) and the interim host over the session's client (155);
 # the conformance check under tests/ is outside the count.
-ceiling = 260
+ceiling = 259
 
 [[piece]]
 path = "engine"

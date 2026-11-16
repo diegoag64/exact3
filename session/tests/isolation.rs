@@ -119,3 +119,29 @@ fn a_wait_is_woken_by_the_turn_that_satisfies_it_and_a_miss_names_the_last_value
         "{held:?}"
     );
 }
+
+/// Two sessions of one app: a completion one released is not the other's to accept (A7).
+#[test]
+fn a_completion_from_another_session_of_the_same_app_is_refused() {
+    let scratch = Scratch::new("cross");
+    let mut a = Client::connect(&scratch.start("a")).unwrap();
+    let mut b = Client::connect(&scratch.start("b")).unwrap();
+    a.open("/").unwrap();
+    b.open("/").unwrap();
+    let theirs = a.outstanding()[0].capability.clone();
+    let ours = b.outstanding()[0].capability.clone();
+    assert_ne!(theirs, ours, "each session mints its own capabilities");
+    let reply = exact_engine_api::Reply::Response {
+        status: 200,
+        headers: vec![],
+        body: std::fs::read(app().join("data/notes.json")).unwrap(),
+    };
+    let crossed = b.deliver(&theirs, reply.clone());
+    assert_eq!(crossed, exact_engine_api::Verdict::WrongSession);
+    assert_eq!(
+        b.outstanding().len(),
+        1,
+        "the refused completion settled nothing"
+    );
+    assert_eq!(b.deliver(&ours, reply), exact_engine_api::Verdict::Accepted);
+}

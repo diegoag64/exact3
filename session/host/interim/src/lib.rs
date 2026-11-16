@@ -34,8 +34,7 @@ type Done<T> = Result<T, Box<Diagnostic>>;
 impl Interim {
     /// Launch the app at `app` in a new session kept under `dir`.
     pub fn launch(app: &Path, dir: &Path) -> Result<Interim, String> {
-        let served = app.to_path_buf();
-        let started = exact_session::start(dir, move || exact_session::interim(&served))?;
+        let started = exact_session::start(dir, exact_session::interim_for(app, dir))?;
         if !matches!(started, exact_session::Started::New(_)) {
             return Err(format!("a session already runs at {}", dir.display()));
         }
