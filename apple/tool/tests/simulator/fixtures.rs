@@ -120,7 +120,17 @@ fn programs() -> Vec<Value> {
         ],
         ..Tables::default()
     };
-    for id in [100,200] { let n=&mut two.items.iter_mut().find(|i|i.node.node==id).unwrap().node;n.width=180.;n.height=650.;n.x=0.; }
+    for id in [100, 200] {
+        let n = &mut two
+            .items
+            .iter_mut()
+            .find(|i| i.node.node == id)
+            .unwrap()
+            .node;
+        n.width = 180.;
+        n.height = 650.;
+        n.x = 0.;
+    }
     for (visit, node, outlet) in [(1, 10, 100), (2, 0, 100), (3, 20, 200), (4, 0, 200)] {
         two.sides.entries.insert(
             visit,
@@ -169,6 +179,13 @@ fn programs() -> Vec<Value> {
             "/".into(),
         ),
     );
+    // The smallest scene that aborted UIKit: one node that is its own entry's outlet.
+    let mut own_outlet = Tables {
+        roots: vec![100],
+        items: vec![node(100, Kind::Box, vec![])],
+        ..Tables::default()
+    };
+    own_outlet.sides.entries = entry.sides.entries.clone();
     let mut entry_scroll = entry.clone();
     entry_scroll.items[0].node.kind = Kind::Scroll as u32;
     entry_scroll.items[0].node.flags = flag::SCROLLS;
@@ -271,6 +288,7 @@ fn programs() -> Vec<Value> {
             "replaces-under-viewless-siblings",
             vec![nested, nested_replaced],
         ),
+        app("stack-outlet-is-its-own-entry", vec![own_outlet]),
         app("offset-viewless-entry", vec![entry]),
         app("scroller-entry", vec![entry_scroll]),
         app("scroller-removes-last-rows", vec![scroll.clone(), shrunk]),
@@ -311,21 +329,37 @@ fn applier_fixtures() -> Result<()> {
         },
         "notes",
     )?;
-    let all = [
-        programs(),
-        products::comparison_programs(),
-    ]
-    .concat();
+    let all = [programs(), products::comparison_programs()].concat();
     let mut device = Simulator::create()?;
     let mut failures = vec![];
     for (seed, fixture, message) in [
         ("", "", ""),
-        ("drops-disabled-trait", "disabled-platform-trait", "disabled-trait"),
-        ("back-reads-last", "back-reads-before-outside", "bar Back reads after"),
-        ("forces-back-title", "back-follows-previous-title", "default Back"),
+        (
+            "drops-disabled-trait",
+            "disabled-platform-trait",
+            "disabled-trait",
+        ),
+        (
+            "back-reads-last",
+            "back-reads-before-outside",
+            "bar Back reads after",
+        ),
+        (
+            "forces-back-title",
+            "back-follows-previous-title",
+            "default Back",
+        ),
         ("drops-slop", "slop-past-a-view-parent", "authored hit slop"),
-        ("stops-scroll-at-view", "overflowing-label-can-scroll", "overflowing label cannot be scrolled to"),
-        ("moves-scroll-clip", "scroll-clip-stays-in-own-box", "scroller clip moves"),
+        (
+            "stops-scroll-at-view",
+            "overflowing-label-can-scroll",
+            "overflowing label cannot be scrolled to",
+        ),
+        (
+            "moves-scroll-clip",
+            "scroll-clip-stays-in-own-box",
+            "scroller clip moves",
+        ),
         (
             "ignores-removal",
             "deletes-a-visible-row",
@@ -342,12 +376,23 @@ fn applier_fixtures() -> Result<()> {
             "fresh mount differs",
         ),
         ("keeps-outlet", "outlet-disappears", "fresh mount differs"),
+        // The stack placed inside its own entry aborts the app (CALayerInvalid, a cycle in
+        // its layer tree), so the refusal is the record the app never writes.
+        (
+            "stack-in-own-entry",
+            "stack-outlet-is-its-own-entry",
+            "wrote no fixtures-stack-in-own-entry-0.json",
+        ),
         (
             "keeps-tier",
             "pressable-becomes-nothing",
             "fresh mount differs",
         ),
-        ("keeps-raised-tier", "paint-row-requires-uikit-view", "fresh mount differs"),
+        (
+            "keeps-raised-tier",
+            "paint-row-requires-uikit-view",
+            "fresh mount differs",
+        ),
         (
             "keeps-class",
             "pressable-becomes-label",
@@ -408,13 +453,39 @@ fn applier_fixtures() -> Result<()> {
             "changes-one-label",
             "fresh mount differs",
         ),
-        ("skips-fixture-revision", "changes-one-label", "independently applied"),
-        ("drops-fixture-action", "changes-a-control-label", "receipt count"),
+        (
+            "skips-fixture-revision",
+            "changes-one-label",
+            "independently applied",
+        ),
+        (
+            "drops-fixture-action",
+            "changes-a-control-label",
+            "receipt count",
+        ),
         ("ignores-ink-row", "ink-pair-scheme-ink-only", "ink:"),
-        ("accepts-removed-control", "generation-replaced", "removed or replaced"),
-        ("press-without-generation", "changes-a-control-label", "receipt count"),
+        (
+            "accepts-removed-control",
+            "generation-replaced",
+            "removed or replaced",
+        ),
+        (
+            "press-without-generation",
+            "changes-a-control-label",
+            "receipt count",
+        ),
         ("drops-joined-tail", "joined-content-name", "joined names"),
         ("flattens-corners", "authored-rounded-paint", "paint:"),
+        (
+            "overlaps-opposite-border",
+            "wide-box-top-border-colour",
+            "paint:",
+        ),
+        (
+            "hit-ignores-clip",
+            "clip-hidden-control-takes-input",
+            "clip-hit",
+        ),
         ("render-ink", "changes-one-label", "fresh mount differs"),
         (
             "render-background",
@@ -438,9 +509,10 @@ fn applier_fixtures() -> Result<()> {
             .collect();
         let started = Instant::now();
         let mut collected = vec![];
+        let mut aborted = None;
         for (batch_index, batch) in selected.chunks(8).enumerate() {
             products::install_cases(&mut device, &product, batch)?;
-            let (record, pid) = device.launch(
+            let launched = device.launch(
                 &product,
                 &format!("fixtures-{seed}-{batch_index}.json"),
                 &[
@@ -449,7 +521,14 @@ fn applier_fixtures() -> Result<()> {
                     "--applier-seed",
                     seed,
                 ],
-            )?;
+            );
+            let (record, pid) = match launched {
+                Err(error) if !seed.is_empty() => {
+                    aborted = Some(error.to_string());
+                    break;
+                }
+                launched => launched?,
+            };
             pixel_evidence(&device, &product, &format!("fixtures-{seed}-{batch_index}"))?;
             device.stop(pid)?;
             collected.extend(
@@ -469,20 +548,26 @@ fn applier_fixtures() -> Result<()> {
             );
             failures.extend(products::qualify(&selected, rows));
         } else {
-            let caught = rows.iter().any(|r| {
-                r["name"] == fixture
-                    && r["failures"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|e| e["diagnostic"].as_str().unwrap().contains(message))
-            });
+            let caught = aborted.as_deref().is_some_and(|e| e.contains(message))
+                || rows.iter().any(|r| {
+                    r["name"] == fixture
+                        && r["failures"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|e| e["diagnostic"].as_str().unwrap().contains(message))
+                });
             let table: toml::Value = toml::from_str(include_str!("../../../awaited.toml")).unwrap();
             if let Some(blocked) = table["blocked_seeds"]
                 .get(seed)
                 .and_then(toml::Value::as_str)
             {
-                let prerequisite = rows.len() == 1 && rows[0]["failures"].as_array().unwrap().iter().any(|e| e.to_string().contains(blocked));
+                let prerequisite = rows.len() == 1
+                    && rows[0]["failures"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|e| e.to_string().contains(blocked));
                 eprintln!(
                     "seed {seed}: awaited prerequisite {blocked}; its pop check is unqualified"
                 );
@@ -514,7 +599,6 @@ mod schema;
 
 #[path = "reader.rs"]
 mod reader;
-
 
 #[path = "rulings.rs"]
 mod rulings;

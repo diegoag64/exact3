@@ -3,10 +3,3 @@
 [notes]
 
 [blocked_seeds]
-
-[[failure]]
-case = "clip-hidden-control-takes-input"
-step = 1
-observation = "fixture"
-diagnostic = "clip-hit: invisible descendant takes input"
-piece = "shared scene ClipRect reader before native clip input"

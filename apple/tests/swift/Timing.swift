@@ -32,7 +32,9 @@ func timingFixture(_ fixture:[String:Any], in parent:SessionView, completion:@es
     }
     do {
         try apply();acknowledge()
-        let data=try Data(contentsOf:Bundle.main.url(forResource:"fixtures",withExtension:"json")!)
+        // The bundle carries no replies when the plan fetches over URLSession; the case carries its own.
+        guard let replies=fixture["replies"] else {throw NSError(domain:"timing case needs its replies; generate them from fixtures.toml",code:1)}
+        let data=try JSONSerialization.data(withJSONObject:replies)
         if !data.withUnsafeBytes({exact_session_fixtures(session,$0.bindMemory(to:UInt8.self).baseAddress,$0.count)}) {fail("timing fixture carrier refused")}
         try apply()
         view.pressSink={target in

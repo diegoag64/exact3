@@ -170,10 +170,15 @@ final class SessionView: UIView {
             return
         }
         // The acknowledgement is after this turn's layout and before another input turn.
+        // It also waits for UIKit's bar chrome, which can still move after a pop's didShow.
         acknowledgement = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue,
-            false, CFIndex.max - 1) { [weak self] _, _ in
-            guard let self = self, let session = self.session, let snapshot = self.snapshot else { return }
+            true, CFIndex.max - 1) { [weak self] observer, _ in
+            guard let self = self, let session = self.session, let snapshot = self.snapshot else { CFRunLoopObserverInvalidate(observer); return }
             self.layoutIfNeeded()
+#if NAVIGATION
+            if self.barsMoving() && !self.seeded("answers-moving-bar") { return }
+#endif
+            CFRunLoopObserverInvalidate(observer)
             let h = snapshot.header
             var ack = ExactSceneAcknowledgement(session: h.session, revision: h.revision, generation: h.generation)
 #if DEVELOPMENT

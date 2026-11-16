@@ -118,14 +118,17 @@ fn oracle(steps: &[Value], plan: &[u8]) -> Vec<Value> {
         let mut delivery = None;
         if let Some(reply) = step.get("reply") {
             let token = labels.get(reply["to"].as_str().unwrap()).unwrap();
-            delivery = Some(format!("{:?}", engine.deliver(
-                token,
-                Reply::Response {
-                    status: 200,
-                    headers: vec![],
-                    body: reply["bytes"].as_str().unwrap().as_bytes().to_vec(),
-                },
-            )));
+            delivery = Some(format!(
+                "{:?}",
+                engine.deliver(
+                    token,
+                    Reply::Response {
+                        status: 200,
+                        headers: vec![],
+                        body: reply["bytes"].as_str().unwrap().as_bytes().to_vec(),
+                    },
+                )
+            ));
         }
         for (work, expected) in engine
             .take_work()
@@ -137,8 +140,18 @@ fn oracle(steps: &[Value], plan: &[u8]) -> Vec<Value> {
                 work.capability,
             );
         }
-        let mut cancelled: Vec<_> = engine.take_cancelled().into_iter().map(|token|
-            labels.iter().find(|(_,held)| held.info().ticket==token).unwrap().0.clone()).collect();
+        let mut cancelled: Vec<_> = engine
+            .take_cancelled()
+            .into_iter()
+            .map(|token| {
+                labels
+                    .iter()
+                    .find(|(_, held)| held.info().ticket == token)
+                    .unwrap()
+                    .0
+                    .clone()
+            })
+            .collect();
         cancelled.sort();
         if let Some(r) = engine.take_revision().unwrap() {
             held.apply(&r).unwrap();
@@ -260,10 +273,14 @@ fn compare(record: &Value, expected: &[Value]) -> Check {
 }
 #[test]
 #[ignore = "creates and deletes its own simulator"]
-fn notes() -> Result<()> { notes_with(false) }
+fn notes() -> Result<()> {
+    notes_with(false)
+}
 #[test]
 #[ignore = "creates and deletes its own simulator"]
-fn notes_control() -> Result<()> { notes_with(true) }
+fn notes_control() -> Result<()> {
+    notes_with(true)
+}
 fn notes_with(control_only: bool) -> Result<()> {
     let (steps, plan) = prepare()?;
     let expected = oracle(&steps, &plan);
@@ -321,7 +338,11 @@ fn notes_with(control_only: bool) -> Result<()> {
         "back-hidden",
         "back-inaccessible",
         "back-unhittable",
-    ].into_iter().filter(|seed| !control_only || seed.is_empty()) {
+        "answers-moving-bar",
+    ]
+    .into_iter()
+    .filter(|seed| !control_only || seed.is_empty())
+    {
         let name = format!(
             "notes-{}.json",
             if seed.is_empty() { "control" } else { seed }
@@ -356,6 +377,25 @@ fn notes_with(control_only: bool) -> Result<()> {
             "back-hidden" | "back-inaccessible" => Some("accessible Back"),
             "back-unhittable" => Some("not hittable"),
             _ => None,
+        };
+        // From iOS 27 the bar's Back still fades after a pop's didShow (iOS 26.5 settles before the reading).
+        let system = record["system"].as_str().unwrap_or("");
+        let fades = system
+            .split('.')
+            .next()
+            .and_then(|m| m.parse::<u32>().ok())
+            .is_some_and(|m| m >= 27);
+        let fragment = match seed {
+            "answers-moving-bar" if fades => Some("fresh window accessibility differs"),
+            "answers-moving-bar" => {
+                if system.is_empty() {
+                    failures
+                        .push("notes record has no system version; record it with the seed".into());
+                }
+                eprintln!("seed answers-moving-bar: unqualified on iOS {system:?}, whose bar settles before the reading");
+                continue;
+            }
+            _ => fragment,
         };
         if let Some(fragment) = fragment {
             if result.as_ref().err().is_none_or(|e| !e.contains(fragment)) {
@@ -407,28 +447,46 @@ fn engine_refusals_and_presenter_failures_are_checked_independently() {
 include!("press.rs");
 
 fn note_checks(row: &Value) -> Check {
-    let name=format!("notes/{}",row["name"].as_str().ok_or("missing notes name")?);
+    let name = format!(
+        "notes/{}",
+        row["name"].as_str().ok_or("missing notes name")?
+    );
     let errors:Vec<_>=row["checks"].as_array().ok_or("missing notes comparison")?.iter().map(|e| {
         let text=e.as_str().unwrap();let observation=text.split(':').next().unwrap();
         json!({"step":row.get("step").cloned().unwrap_or(json!(0)),"observation":observation,"diagnostic":text})
     }).collect();
-    let failures=super::fixtures::products::qualify(&[json!({"name":name})],&[json!({"name":name,"failures":errors})]);
+    let failures = super::fixtures::products::qualify(
+        &[json!({"name":name})],
+        &[json!({"name":name,"failures":errors})],
+    );
     check(failures.is_empty(), &failures.join("\n"))
 }
-pub(crate) fn case_names()->Vec<String> {
-    let table:toml::Value=toml::from_str(include_str!("../../../../apps/notes/slice.toml")).unwrap();
-    let mut names:Vec<_>=STEPS.iter().map(|&i|table["step"][i]["name"].as_str().unwrap().to_string()).collect();
-    names.push("ordinary quiet after open".into());names
+pub(crate) fn case_names() -> Vec<String> {
+    let table: toml::Value =
+        toml::from_str(include_str!("../../../../apps/notes/slice.toml")).unwrap();
+    let mut names: Vec<_> = STEPS
+        .iter()
+        .map(|&i| table["step"][i]["name"].as_str().unwrap().to_string())
+        .collect();
+    names.push("ordinary quiet after open".into());
+    names
 }
 #[test]
 fn notes_delivery_and_cancellation_mutations_are_refused() {
-    let mut expected=vec![json!({"name":"quiet","texts":{},"url":"/","objects":[],"backs":0,"delivery":"Cancelled","cancelled":["detail"]})];
-    let mut record=json!({"notes":[{"name":"quiet","texts":{},"url":"/","objects":[],"checks":[],"accessibility":[],"expectedAccessibility":[],"turns":[],"refusal":"","presenterFailure":"","delivery":"Cancelled","cancelled":["detail"]}]});
-    assert!(compare(&record,&expected).is_ok());
-    record["notes"][0]["delivery"]=json!("Consumed");assert!(compare(&record,&expected).is_err());
-    record["notes"][0]["delivery"]=json!("Cancelled");record["notes"][0]["cancelled"]=json!([]);assert!(compare(&record,&expected).is_err());
-    record["notes"][0]["cancelled"]=json!(["other"]);assert!(compare(&record,&expected).is_err());
-    expected[0]["cancelled"]=json!(["other"]);assert!(compare(&record,&expected).is_ok());
+    let mut expected = vec![
+        json!({"name":"quiet","texts":{},"url":"/","objects":[],"backs":0,"delivery":"Cancelled","cancelled":["detail"]}),
+    ];
+    let mut record = json!({"notes":[{"name":"quiet","texts":{},"url":"/","objects":[],"checks":[],"accessibility":[],"expectedAccessibility":[],"turns":[],"refusal":"","presenterFailure":"","delivery":"Cancelled","cancelled":["detail"]}]});
+    assert!(compare(&record, &expected).is_ok());
+    record["notes"][0]["delivery"] = json!("Consumed");
+    assert!(compare(&record, &expected).is_err());
+    record["notes"][0]["delivery"] = json!("Cancelled");
+    record["notes"][0]["cancelled"] = json!([]);
+    assert!(compare(&record, &expected).is_err());
+    record["notes"][0]["cancelled"] = json!(["other"]);
+    assert!(compare(&record, &expected).is_err());
+    expected[0]["cancelled"] = json!(["other"]);
+    assert!(compare(&record, &expected).is_ok());
 }
 
 #[path = "wire.rs"]

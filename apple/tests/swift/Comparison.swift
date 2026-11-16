@@ -201,7 +201,7 @@ extension SessionView {
         var geometry = Set<UInt32>(), ordering = Set<UInt32>(), gates = Set<UInt32>()
         var content = Set(revision.nodes.map { $0.node })
         content.formUnion(revision.texts.map { $0.node }); content.formUnion(revision.fonts.map { $0.node })
-        content.formUnion(revision.headings.map { $0.node })
+        content.formUnion(revision.headings.map { $0.node }); content.formUnion(revision.typography.map { $0.node })
         content.formUnion(revision.slops.map { $0.node })
         content.formUnion(revision.labels.map { $0.node }); content.formUnion(revision.roles.map { $0.node })
         content.formUnion(revision.colours.map { $0.node }); content.formUnion(revision.paints.map { $0.node }); content.formUnion(revision.clips.map { $0.node }); content.formUnion(revision.stacking.map { $0.node })

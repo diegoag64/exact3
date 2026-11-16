@@ -19,7 +19,14 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
     guard view.isUserInteractionEnabled, !view.isHidden, view.alpha > 0.01 else { return nil }
     let inside = view.point(inside:point,with:event)
     if !inside && view.clipsToBounds { return nil }
-    for child in view.subviews.reversed() {
+    // A ClipRect bounds descendants only (R16); a view's mask is that clip, in its own box.
+    var mask = view.layer.mask as? CAShapeLayer
+#if DEVELOPMENT
+    var host = view.superview; while let at = host, !(at is SessionView) { host = at.superview }
+    if (host as? SessionView)?.seeded("hit-ignores-clip") == true { mask = nil }
+#endif
+    let clipped = mask.flatMap { m in m.path.map { !$0.contains(view.layer.convert(point, to: m)) } } ?? false
+    for child in clipped ? [] : view.subviews.reversed() {
         let p = child.convert(point,from:view)
         if let hit = child is SceneControl || child is SessionView || (child.tag != 0 && !(child is UIScrollView)) ? sceneHit(child,p,event) : child.hitTest(p,with:event) { return hit }
     }
@@ -90,10 +97,13 @@ extension SessionView {
         let wedges = [l+r == 0 ? rectangle : [CGPoint.zero,CGPoint(x:w,y:0),CGPoint(x:l*w/across,y:t*w/across)], t+b == 0 ? rectangle : [CGPoint(x:w,y:0),CGPoint(x:w,y:h),CGPoint(x:w-r*h/down,y:t*h/down)], l+r == 0 ? rectangle : [CGPoint(x:w,y:h),CGPoint(x:0,y:h),CGPoint(x:l*w/across,y:h-b*w/across)], t+b == 0 ? rectangle : [CGPoint(x:0,y:h),CGPoint.zero,CGPoint(x:l*h/down,y:t*h/down)]]
         let quads = seeded("cuts-curved-border") ? oldQuads : wedges
         let colours = [(p.top_light,p.top_dark),(p.right_light,p.right_dark),(p.bottom_light,p.bottom_dark),(p.left_light,p.left_dark)]
+        // A wedge reaches past the box's middle when it is wider than tall; each side stops at the opposite band.
+        let own = seeded("overlaps-opposite-border") ? Array(repeating: CGRect(origin:.zero,size:size), count: 4) : [CGRect(x:0,y:0,width:w,height:max(0,h-b)), CGRect(x:min(l,w),y:0,width:max(0,w-l),height:h), CGRect(x:0,y:min(t,h),width:w,height:max(0,h-t)), CGRect(x:0,y:0,width:max(0,w-r),height:h)]
         for i in 0..<4 where widths[i] > 0 {
             let edge = CAShapeLayer(), cut = CAShapeLayer(), polygon = CGMutablePath(); polygon.addLines(between:quads[i]); polygon.closeSubpath()
-            edge.frame = layer.bounds; edge.contentsScale = layer.contentsScale; edge.path = ring; edge.fillRule = .evenOdd; edge.fillColor = packedColour(colours[i].0,colours[i].1).cgColor
-            cut.frame = layer.bounds; cut.contentsScale = layer.contentsScale; cut.path = polygon; edge.mask = cut; layer.addSublayer(edge)
+            for part in [edge, cut] { part.frame = own[i]; part.bounds = own[i]; part.contentsScale = layer.contentsScale }
+            edge.masksToBounds = true; edge.path = ring; edge.fillRule = .evenOdd; edge.fillColor = packedColour(colours[i].0,colours[i].1).cgColor
+            cut.path = polygon; edge.mask = cut; layer.addSublayer(edge)
         }
     }
 }

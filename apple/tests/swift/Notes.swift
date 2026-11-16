@@ -109,7 +109,7 @@ final class NotesDrive {
     func write(_ value: [String: Any]) {
         host.afterPresentation = nil
         do {
-            var value = value; value["seed"] = host.seed
+            var value = value; value["seed"] = host.seed; value["system"] = UIDevice.current.systemVersion
             let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
             let path = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(argument("--tree") ?? "notes.json")
             try data.write(to: path, options: .atomic)

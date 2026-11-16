@@ -63,12 +63,15 @@ extension SessionView: UINavigationControllerDelegate {
     }
     func layoutEntries() {
         for (outlet, nav) in navigation {
+            // An outlet that is an entry's own content lies inside the stack's controllers, so the
+            // stack takes the session's place; at the outlet's place it would contain itself.
+            let placed = snapshot?.entries.contains(where: { $0.node == outlet }) == true && !seeded("stack-in-own-entry") ? nil : placement(outlet)
             var frame = bounds
-            if snapshot?.entries.contains(where: { $0.node == outlet }) != true, let (parent, rect) = placement(outlet) {
+            if let (parent, rect) = placed {
                 frame = parent.convert(rect, to: self); frame.size.width = min(frame.width, max(0, bounds.maxX-frame.minX))
                 frame.size.height = min(frame.height + nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom, max(0, bounds.maxY-frame.minY))
             }
-            let target = seeded("lifts-stack-outside-wrapper") ? self : placement(outlet)?.0 ?? self
+            let target = seeded("lifts-stack-outside-wrapper") ? self : placed?.0 ?? self
             if nav.view.superview !== target { target.addSubview(nav.view) }
             nav.view.frame = convert(frame, to:target); nav.view.layoutIfNeeded()
         }
@@ -83,6 +86,16 @@ extension SessionView: UINavigationControllerDelegate {
                 }
             }
         }
+    }
+    // A layer whose presentation differs from its model is animating, keyed or not, unless each of
+    // its animations is standing (infinite, tying it to another layer), which never ends.
+    func barsMoving() -> Bool {
+        func moving(_ l: CALayer) -> Bool {
+            let keys = l.animationKeys() ?? [], standing = !keys.isEmpty && keys.allSatisfy { l.animation(forKey: $0)?.duration == .infinity }
+            if !standing, let p = l.presentation(), p.opacity != l.opacity || p.position != l.position || p.bounds != l.bounds || !CATransform3DEqualToTransform(p.transform, l.transform) { return true }
+            return l.sublayers?.contains(where: moving) ?? false
+        }
+        return navigation.values.contains { moving($0.navigationBar.layer) }
     }
     func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
         guard !installing,
@@ -105,3 +118,4 @@ extension SessionView: UINavigationControllerDelegate {
         runPosted()
     }
 }
+

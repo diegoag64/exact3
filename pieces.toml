@@ -198,7 +198,8 @@ interface = "engine/api/src/lib.rs"
 # check with five real plan/event legs buy 60 code lines over the prior ceiling.
 # The source baseline was 4444 under a 4458 ceiling; both branches consumed its 14-line margin.
 # The merged count is 4518 from main plus this lane's qualified 298 lines.
-ceiling = 4816
+# +29 buys the applier's no-cycle stack placement, ClipRect hits, border bands and settled-bar acknowledgement.
+ceiling = 4845
 
 
 [[piece]]

@@ -69,39 +69,141 @@ pub(super) fn comparison_programs() -> Vec<Value> {
         result.push(fixture);
     }
     let mut same = base.clone();
-    entry(&mut same,1,1,0);entry(&mut same,2,3,1);
-    for (_,url) in same.sides.entries.values_mut() {*url="/same#section".into();}
-    let mut duplicate=app("two-visits-one-url",vec![same]);duplicate["pop"]=json!(100);result.push(duplicate);
-    let mut pending=base.clone();entry(&mut pending,1,1,0);entry(&mut pending,2,0,1);
-    pending.sides.entries.get_mut(&2).unwrap().0.outlet=0;
-    let mut realised=pending.clone();realised.sides.entries.get_mut(&2).unwrap().0.node=3;realised.sides.entries.get_mut(&2).unwrap().0.outlet=100;
-    result.push(app("zero-outlet-realised-later",vec![pending,realised]));
-    let mut generation=base.clone();generation.items[1].node.generation=2;
-    result.push(app("generation-replaced",vec![base.clone(),generation]));
-    let mut deleted=base.clone();deleted.items.retain(|i|![3,4].contains(&i.node.node));deleted.items[0].children=vec![1];deleted.sides.texts.remove(&4);
-    let mut whole=app("whole-drops-nodes",vec![base.clone()]);
-    let mut p=Producer::new(1,1).unwrap();let mut r=p.next(deleted).unwrap().unwrap();r.header.revision=2;r.header.base=1;
-    whole["revisions"].as_array_mut().unwrap().push(serde_json::to_value(r).unwrap());result.push(whole);
-    let mut resized=result.iter().find(|c|c["name"]=="two-visits-one-url").unwrap().clone();resized["name"]=json!("viewport-then-pop");
-    resized["revisions"].as_array_mut().unwrap().push(json!({"environment":{"width":280,"height":500}}));result.push(resized);
-    let mut authored=base.clone();
-    authored.sides.fonts.insert(2,(exact_scene::Font{node:2,size:17.},String::new()));
-    let mut removed=authored.clone();removed.sides.fonts.clear();
-    let mut font=app("authored-font-then-removal",vec![authored,removed]);
-    font["revisions"].as_array_mut().unwrap().insert(1,json!({"environment":{"contentSize":"UICTContentSizeCategoryXXL"}}));result.push(font);
-    let mut ink=base.clone();ink.sides.colours.insert(2,(exact_scene::TextColour{node:2,light:0xff0000ff,dark:0x00ff00ff},String::new()));
-    let mut changed=ink.clone();changed.sides.colours.get_mut(&2).unwrap().0.dark=0x0000ffff;
-    let mut colours=app("ink-pair-scheme-ink-only",vec![ink,changed]);colours["revisions"].as_array_mut().unwrap().insert(1,json!({"environment":{"scheme":"dark"}}));result.push(colours);
+    entry(&mut same, 1, 1, 0);
+    entry(&mut same, 2, 3, 1);
+    for (_, url) in same.sides.entries.values_mut() {
+        *url = "/same#section".into();
+    }
+    let mut duplicate = app("two-visits-one-url", vec![same]);
+    duplicate["pop"] = json!(100);
+    result.push(duplicate);
+    let mut pending = base.clone();
+    entry(&mut pending, 1, 1, 0);
+    entry(&mut pending, 2, 0, 1);
+    pending.sides.entries.get_mut(&2).unwrap().0.outlet = 0;
+    let mut realised = pending.clone();
+    realised.sides.entries.get_mut(&2).unwrap().0.node = 3;
+    realised.sides.entries.get_mut(&2).unwrap().0.outlet = 100;
+    result.push(app("zero-outlet-realised-later", vec![pending, realised]));
+    let mut generation = base.clone();
+    generation.items[1].node.generation = 2;
+    result.push(app("generation-replaced", vec![base.clone(), generation]));
+    let mut deleted = base.clone();
+    deleted.items.retain(|i| ![3, 4].contains(&i.node.node));
+    deleted.items[0].children = vec![1];
+    deleted.sides.texts.remove(&4);
+    let mut whole = app("whole-drops-nodes", vec![base.clone()]);
+    let mut p = Producer::new(1, 1).unwrap();
+    let mut r = p.next(deleted).unwrap().unwrap();
+    r.header.revision = 2;
+    r.header.base = 1;
+    whole["revisions"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::to_value(r).unwrap());
+    result.push(whole);
+    let mut resized = result
+        .iter()
+        .find(|c| c["name"] == "two-visits-one-url")
+        .unwrap()
+        .clone();
+    resized["name"] = json!("viewport-then-pop");
+    resized["revisions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"environment":{"width":280,"height":500}}));
+    result.push(resized);
+    let mut authored = base.clone();
+    authored
+        .sides
+        .fonts
+        .insert(2, (exact_scene::Font { node: 2, size: 17. }, String::new()));
+    let mut removed = authored.clone();
+    removed.sides.fonts.clear();
+    let mut font = app("authored-font-then-removal", vec![authored, removed]);
+    font["revisions"].as_array_mut().unwrap().insert(
+        1,
+        json!({"environment":{"contentSize":"UICTContentSizeCategoryXXL"}}),
+    );
+    result.push(font);
+    let mut ink = base.clone();
+    ink.sides.colours.insert(
+        2,
+        (
+            exact_scene::TextColour {
+                node: 2,
+                light: 0xff0000ff,
+                dark: 0x00ff00ff,
+            },
+            String::new(),
+        ),
+    );
+    let mut changed = ink.clone();
+    changed.sides.colours.get_mut(&2).unwrap().0.dark = 0x0000ffff;
+    let mut colours = app("ink-pair-scheme-ink-only", vec![ink, changed]);
+    colours["revisions"]
+        .as_array_mut()
+        .unwrap()
+        .insert(1, json!({"environment":{"scheme":"dark"}}));
+    result.push(colours);
     // PaintOrder selects the projected sibling order even without a changed child list.
-    let mut rank=base.clone();rank.sides.stacking.insert(1,(exact_scene::PaintOrder{node:1,rank:2,..Default::default()},String::new()));result.push(app("stacking-disagrees-with-children",vec![base.clone(),rank]));
-    result.push(super::schema::named("structure","insert","joined-content-name"));
-    result.push(super::schema::named("Paint.background_dark","set","authored-rounded-paint"));
-    let ops=super::schema::operations();let paint=ops.iter().position(|op|op.field=="Paint.node").unwrap();let clip=ops.iter().position(|op|op.field=="ClipRect.x"&&op.action=="set").unwrap();
-    let mut own=super::schema::case(&ops,&[paint,clip]);own["name"]=json!("authored-scroll-paint");result.push(own);
-    let mut scrolled=super::schema::base();entry(&mut scrolled,1,50,0);scrolled.sides.entries.get_mut(&1).unwrap().1="/list#section".into();
-    let mut pushed=scrolled.clone();entry(&mut pushed,2,60,1);
-    let mut returned=app("entry-scroll-offset-restored",vec![scrolled.clone(),pushed,scrolled]);returned["personScroll"]=json!(true);returned["press"]=json!(1);result.push(returned);
-    result.extend([json!({"name":"ack-held-one-update","timing":1}),json!({"name":"ack-held-two-updates","timing":2})]);
+    let mut rank = base.clone();
+    rank.sides.stacking.insert(
+        1,
+        (
+            exact_scene::PaintOrder {
+                node: 1,
+                rank: 2,
+                ..Default::default()
+            },
+            String::new(),
+        ),
+    );
+    result.push(app(
+        "stacking-disagrees-with-children",
+        vec![base.clone(), rank],
+    ));
+    result.push(super::schema::named(
+        "structure",
+        "insert",
+        "joined-content-name",
+    ));
+    result.push(super::schema::named(
+        "Paint.background_dark",
+        "set",
+        "authored-rounded-paint",
+    ));
+    result.push(super::schema::named(
+        "Paint.top_light",
+        "set",
+        "wide-box-top-border-colour",
+    ));
+    let ops = super::schema::operations();
+    let paint = ops.iter().position(|op| op.field == "Paint.node").unwrap();
+    let clip = ops
+        .iter()
+        .position(|op| op.field == "ClipRect.x" && op.action == "set")
+        .unwrap();
+    let mut own = super::schema::case(&ops, &[paint, clip]);
+    own["name"] = json!("authored-scroll-paint");
+    result.push(own);
+    let mut scrolled = super::schema::base();
+    entry(&mut scrolled, 1, 50, 0);
+    scrolled.sides.entries.get_mut(&1).unwrap().1 = "/list#section".into();
+    let mut pushed = scrolled.clone();
+    entry(&mut pushed, 2, 60, 1);
+    let mut returned = app(
+        "entry-scroll-offset-restored",
+        vec![scrolled.clone(), pushed, scrolled],
+    );
+    returned["personScroll"] = json!(true);
+    returned["press"] = json!(1);
+    result.push(returned);
+    let replies = notes_replies();
+    result.extend([
+        json!({"name":"ack-held-one-update","timing":1,"replies":replies}),
+        json!({"name":"ack-held-two-updates","timing":2,"replies":replies}),
+    ]);
     result.extend(super::rulings::programs());
     result.extend(super::buttons::programs());
     result.extend(super::fields::programs());
@@ -191,10 +293,26 @@ fn assert_future_piece(fixture: Value) {
 #[test]
 fn awaited_list_names_existing_comparisons() {
     let table: toml::Value = toml::from_str(include_str!("../../../awaited.toml")).unwrap();
-    let cases = [programs(), comparison_programs(),super::schema::simulator_cases()].concat();
-    for row in table.get("failure").and_then(toml::Value::as_array).into_iter().flatten() {
-        let name=row["case"].as_str().unwrap();
-        assert!(name == super::schema::CLIP_READER_CASE || cases.iter().any(|case|case["name"]==name) || (name.starts_with("notes/") && super::super::notes::case_names().contains(&name[6..].to_string())),"awaited comparison {name} is absent");
+    let cases = [
+        programs(),
+        comparison_programs(),
+        super::schema::simulator_cases(),
+    ]
+    .concat();
+    for row in table
+        .get("failure")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let name = row["case"].as_str().unwrap();
+        assert!(
+            name == super::schema::CLIP_READER_CASE
+                || cases.iter().any(|case| case["name"] == name)
+                || (name.starts_with("notes/")
+                    && super::super::notes::case_names().contains(&name[6..].to_string())),
+            "awaited comparison {name} is absent"
+        );
     }
 }
 
@@ -220,4 +338,14 @@ fn temporal_and_order_fixtures_publish_only_the_claimed_changes() {
             assert_eq!(last[field], json!([]), "{name}: unexpected {field}");
         }
     }
+}
+/// The scripted notes replies, from the table the in-process carrier reads.
+fn notes_replies() -> Value {
+    let table: toml::Value = toml::from_str(include_str!("../../../fixtures.toml")).unwrap();
+    let mut rows = serde_json::to_value(&table["reply"]).unwrap();
+    for row in rows.as_array_mut().unwrap() {
+        let body = row["body"].as_str().unwrap();
+        row["body"] = json!(fs::read_to_string(root().join("apps/notes").join(body)).unwrap());
+    }
+    rows
 }

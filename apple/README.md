@@ -26,7 +26,9 @@ accessibility. A scroll node makes a `UIScrollView`; its content extent is
 recomputed through every node in its content space, stopping before a nested scroller's content. A field is a read-only
 label in this pass. The platform owns live scroll offsets.
 
-An acknowledgement runs in a one-shot before-waiting observer, after layout.
+An acknowledgement runs in a before-waiting observer, after layout, once no
+layer under a navigation bar differs from its presentation: UIKit's bar chrome
+can still move after a pop's `didShow`, and the answer is the settled window.
 The next revision is taken only after that acknowledgement. Entries supply the
 navigation controllers in visit order. Covered controllers remain alive and
 have input/accessibility disabled. The bar's completed pop posts Back from

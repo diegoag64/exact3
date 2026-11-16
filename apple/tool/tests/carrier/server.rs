@@ -50,20 +50,42 @@ impl Server {
         let mut words = text.lines().next().unwrap().split_whitespace();
         let method = words.next().unwrap();
         let url = words.next().unwrap();
-        let headers: Vec<_> = text.lines().skip(1).filter_map(|line| line.split_once(':')).map(|(n,v)|(n.to_ascii_lowercase(),v.trim().to_string())).collect();
-        let length: usize = headers.iter().find(|(n,_)|n=="content-length").map(|(_,v)|v.parse().unwrap()).unwrap_or(0);
-        let mut body=vec![0;length];socket.read_exact(&mut body).unwrap();
+        let headers: Vec<_> = text
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .map(|(n, v)| (n.to_ascii_lowercase(), v.trim().to_string()))
+            .collect();
+        let length: usize = headers
+            .iter()
+            .find(|(n, _)| n == "content-length")
+            .map(|(_, v)| v.parse().unwrap())
+            .unwrap_or(0);
+        let mut body = vec![0; length];
+        socket.read_exact(&mut body).unwrap();
         self.received.push(json!({"method":method,"url":format!("https://notes.example{url}"),"headers":headers,"body":body}));
         (url.into(), socket)
     }
     pub fn contacted(&self) -> bool {
-        let until=std::time::Instant::now()+Duration::from_millis(300);
-        loop { match self.listener.accept() {
-            Ok((mut socket,_)) => { let _=socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");return true },
-            Err(e) if e.kind()==std::io::ErrorKind::WouldBlock && std::time::Instant::now()<until => std::thread::sleep(Duration::from_millis(5)),
-            Err(e) if e.kind()==std::io::ErrorKind::WouldBlock => return false,
-            Err(e) => panic!("redirect probe: {e}"),
-        }}
+        let until = std::time::Instant::now() + Duration::from_millis(300);
+        loop {
+            match self.listener.accept() {
+                Ok((mut socket, _)) => {
+                    let _ = socket.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    return true;
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < until =>
+                {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return false,
+                Err(e) => panic!("redirect probe: {e}"),
+            }
+        }
     }
     pub fn accept(&mut self, path: &str) -> TcpStream {
         let (url, socket) = self.next();
@@ -93,8 +115,23 @@ impl Server {
     }
     pub fn reset(socket: TcpStream) {
         use std::os::fd::AsRawFd;
-        let linger=libc::linger {l_onoff:1,l_linger:0};
-        assert_eq!(unsafe {libc::setsockopt(socket.as_raw_fd(),libc::SOL_SOCKET,libc::SO_LINGER,(&linger as *const libc::linger).cast(),std::mem::size_of_val(&linger) as libc::socklen_t)},0,"arm a TCP reset");
+        let linger = libc::linger {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        assert_eq!(
+            unsafe {
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_LINGER,
+                    (&linger as *const libc::linger).cast(),
+                    std::mem::size_of_val(&linger) as libc::socklen_t,
+                )
+            },
+            0,
+            "arm a TCP reset"
+        );
         drop(socket);
     }
     pub fn aborted(socket: &mut TcpStream) {

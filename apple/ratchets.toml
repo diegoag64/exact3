@@ -1,7 +1,9 @@
 # Device byte totals are ceilings: growth fails; shrinkage passes, with advice past 1%.
 # apple/ledger.toml attributes these bytes by group.
-applier_lines = 941 # Resident-only input witnesses and the unopened development constructor.
-swift_lines = 1250 # The witness callbacks are selected only by the resident link.
+# +24 each (29 lines from 936 and 1,245): a stack fills the session when its outlet is its own entry,
+# hits stop at a ClipRect, border sides stop at the opposite band, and the answer waits for a settled bar.
+applier_lines = 965 # Resident-only input witnesses and the unopened development constructor.
+swift_lines = 1274 # The witness callbacks are selected only by the resident link.
 
 # While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.
