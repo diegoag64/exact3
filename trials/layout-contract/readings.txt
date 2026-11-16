@@ -1,0 +1,78 @@
+# Readings, 2026-11-16, arm64 macOS, Rust 1.97.0, release (opt-level 3, thin LTO, one codegen unit)
+
+$ layout-contract check
+1545 trees, 49976 fragments compared, 0 differences
+(exit 0)
+
+$ layout-contract seed
+differential 0 at 320: 8: y 164.13562 != published 164.12
+differential 0 at 611.5: 8: y 164.13562 != published 164.12
+differential 0 at 480: 8: y 164.13562 != published 164.12
+differential 1 at 320: 8: y 0.015625 != published 0
+differential 1 at 611.5: 8: y 0.015625 != published 0
+differential 1 at 480: 8: y 0.015625 != published 0
+differential 2 at 320: 8: y 193.69562 != published 193.68
+differential 2 at 611.5: 8: y 193.69562 != published 193.68
+differential 2 at 480: 8: y 193.69562 != published 193.68
+differential 3 at 320: 8: y 0.015625 != published 0
+1545 trees, 49976 fragments compared, 1544 differences
+(exit 1)
+
+$ layout-contract questions
+flex chain of 8, stretch: 9 nodes asked 337 questions (136 computed, 9 layouts); per node max 72 asked, 27 computed, 27 spaces; 1 leaves: asked median 72 max 72, computed median 27 max 27, spaces median 27 max 27
+flex chain of 8, flex-start: 9 nodes asked 717 questions (199 computed, 9 layouts); per node max 151 asked, 32 computed, 32 spaces; 1 leaves: asked median 116 max 116, computed median 32 max 32, spaces median 32 max 32
+grid of 10 by 4: 201 nodes asked 2401 questions (1521 computed, 201 layouts); per node max 26 asked, 14 computed, 14 spaces; 80 leaves: asked median 26 max 26, computed median 14 max 14, spaces median 14 max 14
+notes list of 1,000: 2002 nodes asked 6002 questions (5002 computed, 2002 layouts); per node max 3 asked, 3 computed, 3 spaces; 1000 leaves: asked median 3 max 3, computed median 2 max 2, spaces median 2 max 2
+largest corpus tree (memo list of 40): 319 nodes asked 1314 questions (893 computed, 297 layouts); per node max 25 asked, 11 computed, 7 spaces; 93 leaves: asked median 4 max 25, computed median 3 max 7, spaces median 3 max 7
+(exit 0)
+
+$ layout-contract reuse
+notes list of 1,000: an empty bracket reads 6560 instructions
+notes list of 1,000 Unchanged: asked 1, computed 0, a fragment cache would send 1; 10085 instructions (median of 5)
+notes list of 1,000 Text: asked 3005, computed 7, a fragment cache would send 3005; 2868943 instructions (median of 5)
+notes list of 1,000 Resize: asked 6002, computed 5002, a fragment cache would send 6002; 32503277 instructions (median of 5)
+notes list of 1,000 ResizeBack: asked 4002, computed 2002, a fragment cache would send 1; 15837005 instructions (median of 5)
+notes list of 1,000 Paint: asked 1, computed 0, a fragment cache would send 1; 10036 instructions (median of 5)
+memo list of 40: an empty bracket reads 6560 instructions
+memo list of 40 Unchanged: asked 1, computed 0, a fragment cache would send 1; 9931 instructions (median of 5)
+memo list of 40 Text: asked 58, computed 11, a fragment cache would send 58; 555417 instructions (median of 5)
+memo list of 40 Resize: asked 1142, computed 804, a fragment cache would send 1142; 6708836 instructions (median of 5)
+memo list of 40 ResizeBack: asked 881, computed 577, a fragment cache would send 1; 3317544 instructions (median of 5)
+memo list of 40 Paint: asked 1, computed 0, a fragment cache would send 1; 9882 instructions (median of 5)
+flex chain of 8: an empty bracket reads 6560 instructions
+flex chain of 8 Unchanged: asked 1, computed 0, a fragment cache would send 1; 9877 instructions (median of 5)
+flex chain of 8 Text: asked 591, computed 161, a fragment cache would send 591; 951090 instructions (median of 5)
+flex chain of 8 Resize: asked 115, computed 25, a fragment cache would send 115; 193998 instructions (median of 5)
+flex chain of 8 ResizeBack: asked 103, computed 22, a fragment cache would send 1; 179008 instructions (median of 5)
+flex chain of 8 Paint: asked 1, computed 0, a fragment cache would send 1; 9877 instructions (median of 5)
+grid of 10 by 4: an empty bracket reads 6560 instructions
+grid of 10 by 4 Unchanged: asked 1, computed 0, a fragment cache would send 1; 9895 instructions (median of 5)
+grid of 10 by 4 Text: asked 301, computed 29, a fragment cache would send 301; 816523 instructions (median of 5)
+grid of 10 by 4 Resize: asked 1161, computed 681, a fragment cache would send 1161; 3829967 instructions (median of 5)
+grid of 10 by 4 ResizeBack: asked 681, computed 201, a fragment cache would send 1; 1942804 instructions (median of 5)
+grid of 10 by 4 Paint: asked 1, computed 0, a fragment cache would send 1; 9895 instructions (median of 5)
+(exit 0)
+
+$ layout-contract runs
+list of 2,000 rows of 5: 10001 nodes, 10001 independent formatting contexts, 2000 rows; one reading costs 6573 instructions; the resize unobserved 226307047; its fragments from the publication 12815317
+  root: 1 runs, 233232930 instructions in all; longest 233232930 (run 0); before the first point 233232930, after the last 233232930, longest between points 0
+  formatting contexts: 128003 runs, 1093528935 instructions in all; longest 26807388 (run 128002); before the first point 3331713, after the last 26807388, longest between points 1164540
+  rows: 12001 runs, 327647662 instructions in all; longest 26961986 (run 12000); before the first point 4199335, after the last 26961986, longest between points 1164540
+  every question: 128003 runs, 1077564863 instructions in all; longest 26807085 (run 128002); before the first point 3331433, after the last 26807085, longest between points 1164407
+grid of 100 by 20, cells of 5: 10001 nodes, 10001 independent formatting contexts, 2000 rows; one reading costs 6623 instructions; the resize unobserved 23388821; its fragments from the publication 11782380
+  root: 1 runs, 24771642 instructions in all; longest 24771642 (run 0); before the first point 24771642, after the last 24771642, longest between points 0
+  formatting contexts: 24003 runs, 186599352 instructions in all; longest 6148631 (run 1); before the first point 1499693, after the last 12252, longest between points 6148631
+  rows: 24001 runs, 186589801 instructions in all; longest 7641887 (run 0); before the first point 7641887, after the last 118688, longest between points 1243463
+  every question: 24003 runs, 182733071 instructions in all; longest 6148507 (run 1); before the first point 1499535, after the last 12252, longest between points 6148507
+paragraph of 20,000 words: 2 nodes, 2 independent formatting contexts, 1 rows; one reading costs 6598 instructions; the resize unobserved 21073970; its fragments from the publication 9161
+  root: 1 runs, 21056467 instructions in all; longest 21056467 (run 0); before the first point 21056467, after the last 21056467, longest between points 0
+  formatting contexts: 9 runs, 21103233 instructions in all; longest 21027259 (run 2); before the first point 9664, after the last 15209, longest between points 21027259
+  rows: 7 runs, 21090165 instructions in all; longest 21027259 (run 1); before the first point 12036, after the last 17009, longest between points 21027259
+  every question: 9 runs, 21116518 instructions in all; longest 21041650 (run 2); before the first point 9506, after the last 15209, longest between points 21041650
+(exit 0)
+
+$ layout-contract roundtrip
+child at or after its parent: 0 of 1,000,000 pairs to 1/1000 px do not compose back exactly in f32
+child before its parent: 0 of 1,000,000 pairs to 1/1000 px do not compose back exactly in f32
+child at a negative position: 768335 of 1,000,000 pairs to 1/1000 px do not compose back exactly in f32
+(exit 0)
