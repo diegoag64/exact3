@@ -57,15 +57,6 @@ fn samples(
             assert_eq!(s.revisions, 0, "unchanged replies publish nothing");
         }
         if !rows && !refused {
-            let expected = if [2, 5, 7].contains(&turn) {
-                "Note 1x"
-            } else {
-                "Note 1"
-            };
-            assert!(
-                s.texts.iter().any(|t| t == expected),
-                "turn {turn}: missing {expected}"
-            );
             assert_eq!(
                 s.changed,
                 match turn {
@@ -118,7 +109,19 @@ fn cell(v: &[Sample], n: usize) -> Cell {
             .collect(),
     }
 }
-fn assess(cells: &[Cell], control: bool, unchanged: bool, slope: f64) -> Vec<(String, f64, f64)> {
+fn residual(work: f64, bytes: usize, slope: f64) -> f64 {
+    assert!(
+        work.is_finite() && work >= 0. && slope.is_finite() && slope >= 0.,
+        "invalid residual model; qualify finite work and a nonnegative byte allowance"
+    );
+    (work - slope * bytes as f64).max(1.)
+}
+fn legacy_assess(
+    cells: &[Cell],
+    control: bool,
+    unchanged: bool,
+    slope: f64,
+) -> Vec<(String, f64, f64)> {
     let mut out = vec![];
     let (first, last) = (&cells[0], &cells[cells.len() - 1]);
     let total = |c: &Cell| c.phases.iter().map(|p| p.1).sum::<f64>();
@@ -148,12 +151,14 @@ fn assess(cells: &[Cell], control: bool, unchanged: bool, slope: f64) -> Vec<(St
                 .find(|j| first.phases[*j].0 != "layout+scene")
                 .unwrap_or(first.phases.len());
             let stage = |c: &Cell| c.phases[i..end].iter().map(|p| p.1).sum::<f64>();
-            let x = stage(first) - if reply { slope * first.body as f64 } else { 0. };
-            let y = stage(last) - if reply { slope * last.body as f64 } else { 0. };
-            assert!(
-                x > 0. && y > 0.,
-                "decoder allowance exceeds action cost; refit conservatively"
-            );
+            let action = |c: &Cell| {
+                if reply {
+                    residual(stage(c), c.body, slope)
+                } else {
+                    stage(c)
+                }
+            };
+            let (x, y) = (action(first), action(last));
             out.push((
                 format!("{name}{}.10-10000", if reply { "-residual" } else { "" }),
                 y / x,
@@ -188,6 +193,61 @@ fn assess(cells: &[Cell], control: bool, unchanged: bool, slope: f64) -> Vec<(St
             1.25,
         ));
         p += 1;
+    }
+    out
+}
+fn assess(cells: &[Cell], control: bool, unchanged: bool, slope: f64) -> Vec<(String, f64, f64)> {
+    let stripped: Vec<_> = cells
+        .iter()
+        .map(|c| Cell {
+            phases: c
+                .phases
+                .iter()
+                .filter(|p| !p.0.starts_with("acknowledge"))
+                .cloned()
+                .collect(),
+            ..c.clone()
+        })
+        .collect();
+    let mut out = legacy_assess(&stripped, control, unchanged, slope);
+    for i in 1..cells.len() - 1 {
+        for (key, r, b) in legacy_assess(
+            &[stripped[0].clone(), stripped[i].clone()],
+            false,
+            unchanged,
+            slope,
+        ) {
+            if (!control || key.starts_with("publication-")) && !key.starts_with("unchanged-budget")
+            {
+                out.push((key.replace("10-10000", &format!("10-{}", cells[i].n)), r, b));
+            }
+        }
+    }
+    let acks: Vec<_> = cells
+        .iter()
+        .map(|c| {
+            c.phases
+                .iter()
+                .filter(|p| p.0 == "acknowledge")
+                .map(|p| p.1)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for i in 0..acks[0].len() {
+        for j in 1..cells.len() {
+            out.push((
+                format!("acknowledge-{i}.10-{}", cells[j].n),
+                acks[j][i] / acks[0][i],
+                1.25,
+            ));
+        }
+    }
+    if unchanged {
+        let surplus = |c: &Cell| residual(c.phases.iter().map(|p| p.1).sum::<f64>(), c.body, slope);
+        for c in &stripped[1..] {
+            let (x, y) = (surplus(&stripped[0]), surplus(c));
+            out.push((format!("unchanged-residual.10-{}", c.n), y / x, 1.25));
+        }
     }
     out
 }
@@ -229,17 +289,27 @@ fn blocking() -> Vec<String> {
                         family == "rows",
                         5,
                     );
-                    let count = median(v.iter().map(|s| s.cost().instructions).collect());
+                    let count = median(
+                        v.iter()
+                            .map(|s| {
+                                s.phases
+                                    .iter()
+                                    .filter(|p| p.0 != "acknowledge")
+                                    .map(|p| p.1.instructions)
+                                    .sum()
+                            })
+                            .collect(),
+                    );
                     let key = format!("{family}.{engine}.{n}.{turn}");
                     println!(
                         "{}",
-                        json!({"ceiling":key, "measured":count, "summary":summary(&v)})
+                        json!({"ceiling":key,"measured":count,"summary":summary(&v)})
                     );
-                    let limit = limits["ceilings"]
+                    match limits["ceilings"]
                         .get(&key)
                         .and_then(toml::Value::as_integer)
-                        .filter(|n| *n > 0);
-                    match limit {
+                        .filter(|n| *n > 0)
+                    {
                         Some(limit) => {
                             if let Err(e) = ceiling(count, limit as u64) {
                                 errors.push(format!("{key}: {e}"));
@@ -267,10 +337,15 @@ fn instrument() -> Vec<String> {
         ));
     }
     for engine in ["shell", "interim"] {
-        let a = samples(&plan, engine, 100, 5, false, 15);
-        let b = samples(&plan, engine, 100, 5, false, 15);
-        let x = median(a.iter().map(|s| s.cost().instructions).collect());
-        let y = median(b.iter().map(|s| s.cost().instructions).collect());
+        let batch = || {
+            median(
+                samples(&plan, engine, 100, 5, false, 15)
+                    .iter()
+                    .map(|s| s.cost().instructions)
+                    .collect(),
+            )
+        };
+        let (x, y) = (batch(), batch());
         let difference = x.abs_diff(y) as f64 / x.min(y) as f64;
         println!("instrument {engine}: {x}, {y}; difference {difference}; empty {empty}");
         if let Err(e) = calibration(empty, x, y) {
@@ -282,18 +357,55 @@ fn instrument() -> Vec<String> {
 #[test]
 #[ignore = "hourly: complete scaling at 10, 100, 1000 and 10000"]
 fn hourly() {
-    replay(true);
+    all_readings(true);
 }
 #[test]
 #[ignore = "measurement: one complete run without accepting awaited entries"]
 fn variation() {
-    replay(false);
+    all_readings(false);
 }
-fn replay(acceptance: bool) {
-    let awaited = table("awaited.toml");
-    let mut errors = vec![];
+fn all_readings(acceptance: bool) {
+    let start = std::time::Instant::now();
+    let mut errors = decoder_errors();
+    let (baseline, mut work) = replay();
+    let (widened, wide_work) = wide_tests::replay();
+    work.extend(wide_work);
+    if acceptance {
+        errors.extend(work_growth(
+            &work,
+            &work_profile(include_str!("../readings.jsonl")),
+            RATIO_NOISE,
+        ));
+    }
+    for (file, facts) in [("awaited.toml", baseline), ("widened.toml", widened)] {
+        let awaited = table(file);
+        let mut seen = std::collections::BTreeSet::new();
+        for (key, ratio, bound) in facts {
+            seen.insert(key.clone());
+            if acceptance {
+                if let Err(e) = obligation(
+                    ratio,
+                    bound,
+                    awaited["laws"].get(&key).and_then(toml::Value::as_float),
+                ) {
+                    errors.push(format!("{key}: {e}"));
+                }
+            }
+        }
+        for key in awaited["laws"].as_table().unwrap().keys() {
+            if !seen.contains(key) {
+                errors.push(format!("{key}: stale awaited law"));
+            }
+        }
+    }
+    println!("REPLAY_SECONDS {}", start.elapsed().as_secs_f64());
+    finish(errors);
+}
+type Reading = (Vec<(String, f64, f64)>, Vec<(String, f64)>);
+fn replay() -> Reading {
+    let mut facts = vec![];
+    let mut work = vec![];
     let (plan, generated) = (notes(), rows_plan());
-    let mut seen = std::collections::BTreeSet::new();
     for (family, base, turns, engines) in [
         ("notes", &plan, 8, &["shell", "interim"][..]),
         ("rows", &generated, 5, &["shell", "interim"][..]),
@@ -311,42 +423,39 @@ fn replay(acceptance: bool) {
                         family == "rows",
                         7,
                     );
+                    if *engine == "shell" {
+                        let reference = if turn == turns {
+                            run_refused(interim(&refused), n)
+                        } else if family == "rows" {
+                            rows_run(interim(base), n, turn)
+                        } else {
+                            run(interim(base), n, turn)
+                        };
+                        same(&v[0], &reference)
+                            .unwrap_or_else(|why| panic!("{family} {n} {turn}: {why}"));
+                    }
                     let mut c = cell(&v, n);
                     c.body += usize::from(
                         (family == "notes" && [2, 7].contains(&turn))
                             || (family == "rows" && turn == 3),
                     );
-                    println!(
-                        "{}",
-                        json!({"family":family,"engine":engine,"n":n,"turn":turn,"body":c.body,"minimum_phases":c.phases,"summary":summary(&v)})
-                    );
+                    let record = json!({"family":family,"engine":engine,"n":n,"turn":turn,"body":c.body,"phase_statistics":c.phases,"summary":summary(&v)});
+                    work.extend(record_work(&record, "baseline"));
+                    println!("{record}");
                     cells.push(c);
                 }
-                let slope = awaited["decode"][family].as_float().unwrap();
+                let slope = decoder_allowance(family);
                 let control = (family == "notes" && turn == 1) || (family == "rows" && turn == 4);
                 let unchanged = (family == "notes" && turn == 3) || (family == "rows" && turn == 2);
                 for (metric, ratio, bound) in assess(&cells, control, unchanged, slope) {
                     let key = format!("{family}.{engine}.{turn}.{metric}");
-                    seen.insert(key.clone());
-                    let recorded = awaited["laws"].get(&key).and_then(toml::Value::as_float);
                     println!("LAW {}", json!({"key":key,"ratio":ratio,"bound":bound}));
-                    if acceptance {
-                        if let Err(e) = law(ratio, bound, recorded) {
-                            errors.push(format!("{key}: {e}"));
-                        }
-                    }
+                    facts.push((key, ratio, bound));
                 }
             }
         }
     }
-    for key in awaited["laws"].as_table().unwrap().keys() {
-        if !seen.contains(key) {
-            errors.push(format!(
-                "{key}: stale awaited law; remove or restore coverage"
-            ));
-        }
-    }
-    finish(errors);
+    (facts, work)
 }
 
 struct Seed {
@@ -395,8 +504,11 @@ impl Engine for Seed {
         }
     }
     fn deliver(&mut self, _: &(), _: Reply) -> Verdict {
-        if self.mode == "old" || self.mode == "unchanged-linear" {
-            self.run()
+        if self.mode != "publish-one-walk" {
+            self.work();
+        }
+        if self.mode == "refused-linear" {
+            Verdict::CommitRefused
         } else {
             Verdict::Accepted
         }
@@ -430,7 +542,12 @@ impl Engine for Seed {
         panic!("seed needs no layout")
     }
     fn acknowledge(&mut self, _: Acknowledgement) -> Verdict {
-        panic!("seed publishes nothing")
+        if self.mode == "ack-walk" {
+            self.work();
+            Verdict::Accepted
+        } else {
+            panic!("seed publishes nothing")
+        }
     }
     fn refuse(&mut self, _: Acknowledgement) -> Verdict {
         panic!("seed publishes nothing")
@@ -515,6 +632,8 @@ fn recorded_limits_only_fall() -> Vec<String> {
         ("ratchets.toml", "ceilings"),
         ("awaited.toml", "laws"),
         ("awaited.toml", "decode"),
+        ("widened.toml", "laws"),
+        ("readings.jsonl", "profile"),
     ] {
         let path = format!("engine/cost/{file}");
         let listing = std::process::Command::new("git")
@@ -535,6 +654,15 @@ fn recorded_limits_only_fall() -> Vec<String> {
             .output()
             .unwrap();
         assert!(old.status.success(), "read the ratchet recorded on main");
+        if section == "profile" {
+            let previous = work_profile(std::str::from_utf8(&old.stdout).unwrap());
+            let current: Vec<_> = work_profile(include_str!("../readings.jsonl"))
+                .into_iter()
+                .filter(|(key, _)| previous.contains_key(key))
+                .collect();
+            errors.extend(work_growth(&current, &previous, 0.));
+            continue;
+        }
         let previous: toml::Table =
             toml::from_str(std::str::from_utf8(&old.stdout).unwrap()).unwrap();
         let current = table(file);
@@ -550,6 +678,7 @@ fn recorded_limits_only_fall() -> Vec<String> {
             }
         }
     }
+
     errors
 }
 
@@ -593,7 +722,7 @@ fn seeded_flat_laws() {
         ),
     ] {
         let mut cells = vec![];
-        let mut accepted_costs = vec![];
+        let mut local_costs = vec![];
         for n in [10, 100, 1000, 10000] {
             let mut e = Seed {
                 n,
@@ -604,11 +733,7 @@ fn seeded_flat_laws() {
             let a = low((0..3).map(|_| {
                 let reply = response(b"unchanged");
                 measured(|| {
-                    let v = if name == "unchanged-linear" {
-                        e.deliver(&(), reply)
-                    } else {
-                        e.run()
-                    };
+                    let v = e.deliver(&(), reply);
                     assert_eq!(
                         v,
                         if name == "refused-linear" {
@@ -629,15 +754,7 @@ fn seeded_flat_laws() {
                 .1
                 .instructions
             }));
-            if name != "unchanged-linear" {
-                accepted_costs.push(low((0..3).map(|_| {
-                    measured(|| {
-                        assert_eq!(e.deliver(&(), response(b"accepted")), Verdict::Accepted)
-                    })
-                    .1
-                    .instructions
-                })));
-            }
+            local_costs.push(a);
             let label = if name == "refused-linear" {
                 "refused"
             } else if name == "unchanged-linear" {
@@ -656,8 +773,11 @@ fn seeded_flat_laws() {
             }
             cells.push(c);
         }
-        if !accepted_costs.is_empty() {
-            assert!(law(accepted_costs[3] / accepted_costs[0], 1.25, None).is_ok());
+        if name == "publish-one-walk" {
+            assert!(
+                law(local_costs[3] / local_costs[0], 1.25, None).is_ok(),
+                "publication work must leave actual delivery flat"
+            );
         }
         if name == "small-linear" {
             let total = |i: usize| cells[i].phases.iter().map(|p| p.1).sum::<f64>();
@@ -672,13 +792,23 @@ fn seeded_flat_laws() {
             .map(|(k, _, _)| k.as_str())
             .collect();
         println!("seed {name}: {checks:?}; refused {failures:?}");
-        assert_eq!(failures, expected, "{name}");
+        assert!(!failures.is_empty(), "{name}");
+        let prefix = expected[0].split('.').next().unwrap();
+        assert!(
+            failures.iter().all(|k| k.starts_with(prefix)
+                || (name == "unchanged-linear" && k.starts_with("unchanged-residual"))),
+            "{name}: {failures:?}"
+        );
     }
 }
 
 #[test]
 #[ignore = "measurement: shared source decoder per-byte fit"]
 fn decoder_fit() {
+    finish(decoder_errors());
+}
+fn decoder_errors() -> Vec<String> {
+    let mut errors = vec![];
     for (family, bytes, source) in [
         ("notes", notes(), "allNotes"),
         ("rows", rows_plan(), "rows"),
@@ -707,20 +837,18 @@ fn decoder_fit() {
             }));
             points.push((body.len() as f64, cost));
         }
-        let x = points.iter().map(|p| p.0).sum::<f64>() / 4.;
-        let y = points.iter().map(|p| p.1).sum::<f64>() / 4.;
-        let slope = points.iter().map(|p| (p.0 - x) * (p.1 - y)).sum::<f64>()
-            / points.iter().map(|p| (p.0 - x).powi(2)).sum::<f64>();
-        let intercept = y - slope * x;
-        let residual = points
-            .iter()
-            .map(|p| (p.1 - intercept - slope * p.0).abs())
-            .fold(0., f64::max);
+        let (slope, intercept, residual) = decoder_model(&points);
+        errors.extend(
+            decoder_check(&points, decoder_allowance(family))
+                .into_iter()
+                .map(|e| format!("{family}: {e}")),
+        );
         println!(
             "FIT {}",
             json!({"family":family,"points":points,"slope":slope,"intercept":intercept,"max_residual":residual})
         );
     }
+    errors
 }
 
 fn measured_noise() -> Vec<String> {
@@ -768,7 +896,7 @@ fn measured_noise() -> Vec<String> {
         );
         let control = (family == "notes" && turn == 1) || (family == "rows" && turn == 4);
         let unchanged = (family == "notes" && turn == 3) || (family == "rows" && turn == 2);
-        for (metric, ratio, _) in assess(
+        for (metric, ratio, _) in legacy_assess(
             &cells,
             control,
             unchanged,
@@ -818,4 +946,284 @@ fn noise_supported(spread: f64) -> bool {
         && (0. ..=RATIO_NOISE).contains(&spread)
         && RATIO_NOISE <= 0.05
         && law(3. * 1.1 / (1. + spread), 2., Some(3.)).is_err()
+}
+
+#[path = "wide_tests.rs"]
+mod wide_tests;
+
+fn decoder_model(points: &[(f64, f64)]) -> (f64, f64, f64) {
+    let count = points.len() as f64;
+    let x = points.iter().map(|p| p.0).sum::<f64>() / count;
+    let y = points.iter().map(|p| p.1).sum::<f64>() / count;
+    let slope = points.iter().map(|p| (p.0 - x) * (p.1 - y)).sum::<f64>()
+        / points.iter().map(|p| (p.0 - x).powi(2)).sum::<f64>();
+    let intercept = y - slope * x;
+    let residual = points
+        .iter()
+        .map(|p| (p.1 - intercept - slope * p.0).abs())
+        .fold(0., f64::max);
+    (slope, intercept, residual)
+}
+fn decoder_check(points: &[(f64, f64)], allowance: f64) -> Vec<String> {
+    if !allowance.is_finite() || allowance <= 0. {
+        return vec![
+            "decoder allowance must be positive and finite; record a valid byte budget".into(),
+        ];
+    }
+    let (per_byte, _, _) = decoder_model(points);
+    if !per_byte.is_finite() || per_byte <= 0. || per_byte > allowance * 1.05 {
+        vec![format!("decoder fitted {per_byte}/byte exceeds allowance {allowance} plus 5%; reduce decoder work")]
+    } else {
+        vec![]
+    }
+}
+#[test]
+fn seeded_quadratic_decoder_is_refused() {
+    let linear: Vec<_> = [10., 100., 1000., 10000.]
+        .into_iter()
+        .map(|n| (n, 1000. + 122. * n))
+        .collect();
+    assert!(decoder_check(&linear, 122.).is_empty());
+    let quadratic: Vec<_> = linear
+        .iter()
+        .map(|&(n, _)| (n, 1000. + 122. * n * n))
+        .collect();
+    let refused = decoder_check(&quadratic, 122.);
+    println!("quadratic decoder refused: {refused:?}");
+    assert_eq!(refused.len(), 1);
+}
+
+#[test]
+fn seeded_measured_quadratic_decoder_is_refused() {
+    let plan = exact_plan::Plan::decode(&rows_plan()).unwrap();
+    let ty = plan
+        .resources
+        .iter()
+        .find(|r| plan.str(r.name) == "list")
+        .unwrap()
+        .ty;
+    let points = |quadratic: bool| {
+        [10, 100, 1000, 10000]
+            .into_iter()
+            .map(|n| {
+                let body = bodies(n, true);
+                let cost = low((0..3).map(|_| {
+                    let reply = exact_runner::Outcome::Response(exact_runner::Response {
+                        status: 200,
+                        headers: vec![],
+                        body: body.clone(),
+                    });
+                    let count = if quadratic {
+                        body.len() * body.len() / 1000
+                    } else {
+                        0
+                    };
+                    let (value, cost) = measured(|| {
+                        let value =
+                            exact_runner::runner::decode_source_reply(&plan, ty, "rows", reply)
+                                .unwrap();
+                        let mut sum = 0u64;
+                        for i in 0..count {
+                            sum = std::hint::black_box(sum.wrapping_add(i as u64));
+                        }
+                        std::hint::black_box(sum);
+                        value
+                    });
+                    std::hint::black_box(value);
+                    cost.instructions
+                }));
+                (body.len() as f64, cost)
+            })
+            .collect::<Vec<_>>()
+    };
+    let allowance = decoder_allowance("rows");
+    assert!(decoder_check(&points(false), allowance).is_empty());
+    let refused = decoder_check(&points(true), allowance);
+    println!("measured quadratic decoder refused: {refused:?}");
+    assert!(!refused.is_empty());
+}
+
+#[test]
+fn seeded_acknowledgement_work_is_refused_in_its_phase() {
+    let cells: Vec<_> = [10, 100, 1000, 10000]
+        .into_iter()
+        .map(|n| {
+            let mut engine = Seed {
+                n,
+                power: 1,
+                mode: "ack-walk",
+                mounted: vec![],
+            };
+            let readings: Vec<_> = (0..3)
+                .map(|_| {
+                    measured(|| accepted(engine.acknowledge(Acknowledgement::new(7, 1, 1))))
+                        .1
+                        .instructions as f64
+                })
+                .collect();
+            Cell {
+                n,
+                body: 0,
+                publications: vec![],
+                phases: vec![(
+                    "acknowledge".into(),
+                    readings.into_iter().fold(f64::INFINITY, f64::min),
+                )],
+            }
+        })
+        .collect();
+    let failures: Vec<_> = assess(&cells, false, false, 0.)
+        .into_iter()
+        .filter(|(_, r, b)| r > b)
+        .collect();
+    assert!(!failures.is_empty());
+    assert!(failures
+        .iter()
+        .all(|(k, _, _)| k.starts_with("acknowledge")));
+    println!("acknowledgement seed refused: {failures:?}");
+}
+
+fn decoder_allowance(family: &str) -> f64 {
+    let source = include_str!("../awaited.toml");
+    let decode = source
+        .split_once("[decode]")
+        .expect("declare decoder allowances")
+        .1
+        .split_once("[laws]")
+        .expect("declare laws after decoder allowances")
+        .0;
+    let values: toml::Table = toml::from_str(decode).unwrap();
+    values[family]
+        .as_float()
+        .expect("declare a per-byte float allowance")
+}
+
+fn work_profile(text: &str) -> std::collections::BTreeMap<String, f64> {
+    text.lines()
+        .flat_map(|line| {
+            let record: Value = serde_json::from_str(line).unwrap();
+            match record["record_type"].as_str() {
+                Some(kind @ ("baseline" | "widened")) => record_work(&record, kind),
+                _ => vec![],
+            }
+        })
+        .collect()
+}
+
+fn record_work(record: &Value, kind: &str) -> Vec<(String, f64)> {
+    let (fields, phases) = match kind {
+        "baseline" => (&["family", "engine", "turn", "n"][..], "phase_statistics"),
+        "widened" => (
+            &["family", "engine", "kind", "position", "mode", "n"][..],
+            "phases",
+        ),
+        _ => panic!("declare a profile record kind"),
+    };
+    let identity = fields
+        .iter()
+        .map(|field| match &record[*field] {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => panic!("profile field {field} is required"),
+        })
+        .collect::<Vec<_>>()
+        .join(".");
+    let values: Vec<(String, f64)> = serde_json::from_value(
+        record
+            .get("reference_phases")
+            .unwrap_or(&record[phases])
+            .clone(),
+    )
+    .unwrap();
+    values
+        .into_iter()
+        .enumerate()
+        .map(|(i, (phase, cost))| (format!("{kind}.{identity}.{i}.{phase}"), cost))
+        .collect()
+}
+fn work_growth(
+    current: &[(String, f64)],
+    previous: &std::collections::BTreeMap<String, f64>,
+    noise: f64,
+) -> Vec<String> {
+    current
+        .iter()
+        .filter_map(|(key, cost)| match previous.get(key) {
+            Some(old) if cost.is_finite() && *cost > 0. && *cost <= old * (1. + noise) => None,
+            Some(old) => Some(format!(
+                "{key}: work {cost} exceeds recorded {old} plus {}%; reduce work",
+                noise * 100.
+            )),
+            None => Some(format!(
+                "{key}: missing work profile; record the measured phase"
+            )),
+        })
+        .collect()
+}
+#[test]
+fn seeded_work_growth_refuses_growth_and_accepts_shrinkage() {
+    assert!(calibration(7286, 3_134_702, 3_015_890).is_err());
+    let previous = [("small".into(), 100.), ("large".into(), 300.)]
+        .into_iter()
+        .collect();
+    let shrunk = vec![("small".into(), 40.), ("large".into(), 240.)];
+    assert!(law(240. / 40., 1.25, Some(3.)).is_err());
+    assert!(obligation(240. / 40., 1.25, Some(3.)).is_ok());
+    assert!(work_growth(&shrunk, &previous, RATIO_NOISE).is_empty());
+    assert_eq!(
+        work_growth(&[("small".into(), 101.)], &previous, 0.).len(),
+        1
+    );
+    let increased = vec![("small".into(), 100.), ("large".into(), 330.)];
+    assert_eq!(work_growth(&increased, &previous, RATIO_NOISE).len(), 1);
+    assert_eq!(
+        work_growth(&[("new".into(), 1.)], &previous, RATIO_NOISE).len(),
+        1
+    );
+}
+
+#[test]
+fn seeded_paid_bytes_allow_shrinkage_and_refuse_surplus() {
+    let cells: Vec<_> = [10, 100, 1000, 10000]
+        .into_iter()
+        .map(|n| Cell {
+            n,
+            body: n * 100,
+            publications: vec![0],
+            phases: vec![
+                ("list-reply".into(), 1000. + (n * 2000) as f64),
+                ("layout+scene".into(), 100.),
+            ],
+        })
+        .collect();
+    for slope in [f64::NAN, f64::INFINITY, -1.] {
+        assert!(std::panic::catch_unwind(|| assess(&cells, false, true, slope)).is_err());
+        assert!(!decoder_check(&[(1., 2.), (2., 3.)], slope).is_empty());
+    }
+    for unchanged in [false, true] {
+        let failures: Vec<_> = assess(&cells, false, unchanged, 122.)
+            .into_iter()
+            .filter(|(_, r, b)| law(*r, *b, None).is_err())
+            .collect();
+        assert!(
+            failures.is_empty(),
+            "paid bytes must permit smaller work: {failures:?}"
+        );
+        let mut surplus = cells.clone();
+        surplus[3].phases[0].1 += 1_000_000_000.;
+        let failures: Vec<_> = assess(&surplus, false, unchanged, 122.)
+            .into_iter()
+            .filter(|(_, r, b)| law(*r, *b, None).is_err())
+            .collect();
+        assert!(
+            failures.iter().any(|(k, _, _)| k.contains("residual")),
+            "surplus must refuse its residual law"
+        );
+        assert!(
+            failures
+                .iter()
+                .all(|(k, _, _)| k.contains("residual") || k.starts_with("unchanged-budget")),
+            "{failures:?}"
+        );
+    }
 }

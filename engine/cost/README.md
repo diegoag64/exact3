@@ -1,107 +1,115 @@
 # Engine cost
 
-LLP 1172.005 E18 through `engine/api`, measured on arm64 macOS with retired
-process instructions. This crate is test tooling and adds no dependency to apps.
-The shared notes harness also serves `trials/first-reading`.
+LLP 1172.005 E18 through `engine/api`, on arm64 macOS with retired process
+instructions. This crate is test tooling; apps do not depend on it. The notes
+harness also serves `trials/first-reading`.
 
-Run from the repository root in this worktree's `target/`:
+Run from the repository root, using this worktree's `target/`:
 
 ```sh
-cargo test --release -p exact-engine-cost -- --test-threads=1 --nocapture
+cargo test --release -p exact-engine-cost -- --test-threads=1
 cargo test --release -p exact-engine-cost hourly -- --ignored --exact tests::hourly --test-threads=1 --nocapture
 cargo test --release -p exact-engine-cost variation -- --ignored --exact tests::variation --test-threads=1 --nocapture
 cargo test --release -p exact-engine-cost decoder_fit -- --ignored --exact tests::decoder_fit --test-threads=1 --nocapture
 cargo test --release -p exact-engine-cost seeded_quadratic_acceptance_fails -- --ignored --exact tests::seeded_quadratic_acceptance_fails --test-threads=1
 ```
 
-The last command must fail. `variation` executes every hourly measurement and
-prints the same ratios, without accepting or updating the awaited list. It is
-only a measurement command. Never run measured tests concurrently: the counter
-is process-wide. The ordinary suite has one measured test.
+The last command must fail. `variation` measures without accepting the awaited
+list. Never run measured commands concurrently: the counter covers this process.
+An unavailable `proc_pid_rusage` v4 instruction counter refuses with its fix.
 
-`proc_pid_rusage` v4 supplies `ri_instructions`; an unavailable counter refuses
-with a fix. Two independent 15-sample batches on each engine qualify N=100,
-turn 5 within 2%. One hundred empty brackets must cost at most 25,000 instructions
-and below 5% of that turn. No counter floor is subtracted.
+The blocking suite retains the 52 original action/publication ceilings at N=10
+and 100. Acknowledgement has separate constant laws. These original limits only fall. It also exercises the widened shapes at N=10,
+compares full scenes and server-visible requests, checks the instrument, and runs the negative fixtures.
+Calibration requires two independent 15-sample batches to agree within 2%; 100
+empty brackets must cost at most 25,000 instructions and less than 5% of a turn.
 
-Each hourly phase cell discards two warm-ups and takes the minimum of k=7
-readings, since instruction noise is one-sided. Construction, compilation,
-body generation, node lookup, revision application, acknowledgement, record
-inspection and destruction stay outside the brackets. Every action and every
-publication attempt has a separate bracket. Output preserves the median summary
-for the trial and adds the phase minima the laws actually use.
-
-The blocking tier retains five-reading upper medians and 52 whole-turn ceilings
-at N=10 and 100, including eight write-then-trap ceilings. New ceilings start at
-the measurement plus 5%, rounded up; existing ceilings only fall.
-
-The hourly tier keeps N=10, 100, 1,000 and 10,000. Each action is checked with
-its following publication attempts, through the next action. The same publication
-attempts also have their own laws. Thus the local law covers event to batch,
-and a compound turn is bounded by the sum of its stages. Refused actions write a
-state slot and then trap in a mounted derive; both subjects must return
-`CommitRefused`, retain their displayed state and publish no revision.
+Hourly uses N=10, 100, 1,000 and 10,000. The retained matrix discards two warm-ups
+and takes the minimum of seven readings per phase. The widened matrix takes minima of
+three readings per phase; queued refusals discard two warm-ups and use seven
+readings because their small constant cost is sensitive to allocation reuse.
+The complete replay stays below 300 seconds. Construction,
+compilation, body generation, scene application, comparison and destruction stay
+outside the engine brackets. Input, synchronous lookup, publication attempts and
+acknowledgement have separate brackets. All stages pull and acknowledge every
+revision until an empty take, with a 64-publication refusal instead of silently
+ignoring an unfinished fill. Blocked publication attempts are measured before
+acknowledgement, with a second edit already committed.
 
 | Kind | Law |
 |---|---|
-| One character, open row, detail reply, Back, row press, save send, mutation reply | N=10,000 / N=10 at most 1.25 |
-| Refused action | The same 1.25 bound; publishes nothing |
-| Unchanged reply | Publishes nothing; whole turn at most 100,000 + 64 instructions per body byte at every N |
-| Reply changing one row, including save's refresh | Action plus publication minus the fixed decoder allowance obey the 1.25 endpoint bound |
-| Cold open and every-row change | Whole turn at most 12 per tenfold, across all three tenfolds |
-| Empty publication attempt | N=10,000 / N=10 at most 1.25 |
-| Publication of k changed nodes | Instructions/k at N=10,000 / instructions/k at N=10 at most 1.25 |
+| Host-wrapped press or character, Back, detail, mutation, covered input, cancelled or consumed completion, row refusal, refused queued send | At most 1.25 against N=10, at every larger size |
+| Acknowledgement, lookup, blocked or empty publication | The same constant law, including control turns |
+| One-row or equal-value list reply | Action after the fixed per-byte decoder subtraction obeys the same flat law |
+| Published change | Instructions per changed node obey the flat law |
+| Cold open, every-row reply, swap, append, delete | At most 12 per measured tenfold; publication and acknowledgement also have independent laws |
 
-The flat law's 0.25 permits measurement noise and small logarithmic lookup
-costs across three tenfolds. It does not permit repeated doubling between
-adjacent sizes. Every stage of a compound turn has its own obligation.
+The key-sequence controls enter the reference's rebuild, which sorts keyed
+identities and is linearithmic. They do not claim constant reconciliation.
+The 0.25 flat allowance admits small lookup costs and noise, without admitting a
+linear walk across three tenfolds. No intermediate size is omitted.
 
-The body allowance is 122 instructions per byte for notes and 123 for rows, fixed in
-`awaited.toml`. `decoder_fit` runs the shared source decoder used by both engines,
-without an engine, on the four actual changed-row bodies. It fits least squares
-with an intercept. Measured slopes are 122.818546 for notes and 123.486974 for
-rows; intercepts are 305,683 and 52,998 instructions, with maximum absolute
-residuals 501,385 and 35,566. The subtraction rounds the slope down and subtracts
-no intercept. A nonpositive remaining action cost refuses the allowance.
-The fit includes JSON parsing, shape projection and conformance, and excludes
-body construction and result destruction. A replay cannot fit away engine work.
-Unchanged replies keep their independent fixed 64-instructions/byte budget.
+Both subjects generate first and last targets. The row fixture binds its index,
+keeps counters across replies (1, 1, 2), distinguishes duplicate occurrences with
+different states, and writes a row cell before trapping. A following accepted
+press exposes any retained write. Equal replies reverse object-field order,
+retain decoded values and record the actual body byte count. Notes exercise
+`Shown` and `Observed` character input, a retained covered-row event, Back with a
+request pending, delivery after cancellation and consumption, save bodies, and
+two edits while a publication is outstanding. Every applied scene and URL is
+compared with the copied runner, including intermediate frames, at every size.
+Revision bytes and changed-node counts also match the reference, preventing a
+whole scene from posing as a small change. Requests compare target, method,
+complete URL, headers, body and forced status;
+cancellations and unexpected terminal work are checked too.
 
-`awaited.toml` lists each failing (engine, subject, turn, law) and its measured
-ratio. Unlisted failures, stale entries and passing listed laws fail acceptance.
-A listed ratio may rise by at most 5% from its recorded value. New laws keep
-exact bounds; the allowance applies only to replaying an awaited entry. Five
-complete runs on a busy machine measured max/min minus one for every ratio:
-4.241829% on the shell (rows' refused stage), and 1.536964% on the interim
-(Back). A real 10% rise, even divided by 1.042419 to allow the worst observed
-downward variation, still rises 5.52%, which exceeds 5%. The blocking suite
-recomputes all 420 ratios from retained phase readings through the same replay
-evaluator and checks both this bound and refusal of that 10% seed. The k=3
-study reached 9.109604% spread and is retained as a refused qualification.
+The fixed decoder allowances remain 122 instructions/byte for notes and 123 for
+rows, with no fitted intercept subtracted. `decoder_fit` measures the shared
+source decoder on the actual compact bodies. It fits the per-byte slope with a fixed-call intercept and asserts that the slope
+is positive and within the recorded allowance plus 5%. The intercept is never
+subtracted from engine work. Residuals are bounded below by one instruction,
+so work below the byte allowance passes; invalid measurements and allowances
+refuse. A seeded surplus still fails its residual law.
+Both an arithmetic quadratic fit and a measured quadratic decoder are refused
+through this acceptance check. Equal-value bodies change field order rather
+than adding whitespace: whitespace has a different decoding cost per byte and
+cannot use the compact-body allowance.
 
-The five k=7 runs took 101.41, 76.82, 76.72, 79.12 and 76.50 seconds, with all
-104 cells and 84 laws retained. `variation.jsonl` holds those readings, ratios,
-load averages, decoder fits and the refused k=3 witness. `scaling.jsonl` holds
-the fifth run's complete cell summaries. Of the 84 laws, 70 remain awaited;
-fourteen hold. Listed references only fall, including across engine changes.
+`awaited.toml` retains the original obligations and adds intermediate cells,
+unchanged residuals and acknowledgement. `widened.toml` records the additional
+shapes. A listed law must fail its exact bound; an unlisted failure, stale entry or
+passing listed law fails the replay. Separately, each measured phase at each
+size must stay within 5% of its recorded work in `readings.jsonl`. The initial
+profile retains the largest phase reading from qualification runs in
+`reference_phases`; the ordinary phase fields retain the latest actual readings. The blocking
+suite refuses any increase in a reference already on main. This refuses growth
+without rejecting shrinkage when the small-app denominator falls faster. Both commands share decoder warm-up and
+measurement code; full awaited tables are parsed after all engine calls, so list
+changes cannot perturb measurement allocation. `variation.jsonl` retains the original five-run
+noise qualification; its ratios are recomputed with its original evaluator. It
+establishes the 5% replay allowance still refuses a 10% increase after observed
+noise. The widened law evaluator does not reinterpret that archived study.
 
-The generated subject instantiates one Contract component per reply row; each
-row owns a counter. Its press, equal reply, one-row reply, all-row reply and
-refused action run on both engines. Both subjects must construct; the subjects
-table must be empty. The complete matrix contains 104 cells, including refused
-turns on both subjects and both engines.
+Retained seeds put their work through `deliver`, the measured acceptance phase,
+and isolate local work from publication work. They refuse small linear growth,
+mounted walks, refusal-only growth, publication walks, middle-size humps,
+acknowledgement growth, hidden row writes, an unchanged typed field, corrupted
+intermediate scenes, geometry, URLs, each request field, and cancellations.
 
-The retained seeds use `Engine` and the same law evaluator: small linear work
-that escapes the old adjacent-size rule; one walk over mounted views; accepted
-turns that stay flat while refused turns grow; and a walk over all nodes to
-publish one. Each fails only its named action or publication law. The quadratic,
-empty-publication, ceiling-plus-one and increased-ratio seeds remain, with flat
-controls. A linear unchanged reply with a fixed body is refused by the actual
-fixed-plus-byte budget; it is not tested against an adjacent-size growth rule.
+Awaiting other paths:
 
-Shapes this does not contain:
-- Windowed lists, scrolling and row rebinding.
-- Nested or reordered lists, insertion and deletion.
-- Multiple independently edited rows beyond the all-row control.
-- Device text, pixels, input latency, transport and platform presentation.
-- Other resources, subscriptions, timers, storage and multiple sessions.
+- The shell refuses virtualized lists at construction. The interim constructs the
+  fixture but its first scene publication refuses the generated `listitem` role.
+  The blocking suite requires these precise refusals. In-window and outside-window
+  edits need a flat residual after decoding; a one-row scroll needs flat action,
+  acknowledgement and per-changed-node publication at the fixed window size.
+  Those cost cells await a representable scene, then shell collection support.
+- The shell's clock advance is exercised between mutation and refresh replies,
+  with a mounted clock derive. The engine interface and interim expose no clock
+  advance; the corresponding interim cells await that interface.
+- The shell's explicit queue scheduler is included in the refused-head bracket.
+  The interim drains the refused head during delivery. Both leave the successor
+  pending.
+
+Device text, pixels, transport, input latency and platform presentation are not
+measured here.

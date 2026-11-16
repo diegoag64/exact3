@@ -593,19 +593,19 @@ reason = "The complete package suite blocks changes to its declared inputs."
 [[unit]]
 check = "cargo test --release -p exact-engine-cost -- --test-threads=1"
 gate = true
-budget_ms = 3100
-measured_ms = 1507
-# Processor readings_ms = [760, 811, 768, 884, 1507]
+budget_ms = 2700
+measured_ms = 1344
+# Processor readings_ms = [1100, 1245, 1205, 1344, 1140]
 package = "exact-engine-cost"
 paths = ["engine/cost", "contract", "engine/api", "engine/shell", "engine/interim", "engine/host", "runner", "kernel", "scene", "apps/notes"]
-reason = "Release retired instructions: calibrated process counter, seeded refusals and 36 N=10/100 turn ceilings; one measured test keeps counter brackets single threaded."
+reason = "Release retired instructions: calibrated counter, 52 original action/publication N=10/100 ceilings and independent acknowledgement laws, full scene and publication comparisons, widened shapes and seeded refusals; measured tests run single threaded."
 
 [[unit]]
 check = "cargo test --release -p exact-engine-cost hourly -- --ignored --exact tests::hourly --test-threads=1 --nocapture"
 gate = false
 package = "exact-engine-cost"
 paths = ["engine/cost", "contract", "engine/api", "engine/shell", "engine/interim", "engine/host", "runner", "kernel", "scene", "apps/notes"]
-reason = "Release N=100/1000/10000 scaling, publication and unchanged-body laws; awaited failures must remain failures and ratios cannot exceed their recorded readings."
+reason = "Release N=10/100/1000/10000 action, lookup, publication, acknowledgement and decoder laws on both subjects; awaited failures stay failing; per-size phase-work references refuse growth and accept shrinkage."
 
 [[unit]]
 check = "cargo test -p exact-static-web --test saves saves_hourly_ -- --ignored --nocapture"

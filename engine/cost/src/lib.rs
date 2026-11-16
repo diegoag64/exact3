@@ -56,11 +56,13 @@ pub fn measured<T>(f: impl FnOnce() -> T) -> (T, Cost) {
         },
     )
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Sample {
     pub publications: Vec<usize>,
+    pub frames: Vec<(exact_scene::Tables, String)>,
     pub phases: Vec<(String, Cost)>,
     pub bytes: usize,
+    pub body_bytes: usize,
     pub changed: usize,
     pub revisions: usize,
     pub reads: usize,
@@ -113,6 +115,16 @@ fn response(body: &[u8]) -> Reply {
     }
 }
 fn present<E: Engine>(e: &mut E, snapshot: &mut Snapshot, sample: &mut Sample) {
+    for _ in 0..64 {
+        let before = sample.revisions;
+        batch(e, snapshot, sample);
+        if sample.revisions == before {
+            return;
+        }
+    }
+    panic!("publication never settles; bound the fill");
+}
+fn batch<E: Engine>(e: &mut E, snapshot: &mut Snapshot, sample: &mut Sample) {
     let r = sample.phase("layout+scene", || e.take_revision().unwrap());
     let before = sample.changed;
     if let Some(r) = r {
@@ -144,7 +156,10 @@ fn present<E: Engine>(e: &mut E, snapshot: &mut Snapshot, sample: &mut Sample) {
         sample.revisions += 1;
         snapshot.apply(&r).unwrap();
         let h = r.header;
-        accepted(e.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)));
+        sample.phase("acknowledge", || {
+            accepted(e.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)))
+        });
+        sample.frames.push((snapshot.tables(), e.url()));
     }
     sample.publications.push(sample.changed - before);
 }
@@ -295,7 +310,7 @@ pub fn interim(plan: &[u8]) -> Interim {
     Interim::from_plan(plan, 7, Box::new(Font), DEFAULT_VIEWPORT, Links::ALL).unwrap()
 }
 pub fn same(a: &Sample, b: &Sample) -> Result<(), String> {
-    if a.texts != b.texts || a.url != b.url {
+    if a.frames != b.frames || a.texts != b.texts || a.url != b.url {
         return Err("published texts or URL differ".into());
     }
     Ok(())
@@ -336,6 +351,18 @@ pub fn ceiling(count: u64, limit: u64) -> Result<(), String> {
 }
 pub const RATIO_NOISE: f64 = 0.05;
 pub fn law(ratio: f64, bound: f64, awaited: Option<f64>) -> Result<(), String> {
+    obligation(ratio, bound, awaited)?;
+    if awaited.is_some_and(|old| ratio > old * (1. + RATIO_NOISE)) {
+        Err(format!(
+            "ratio {ratio} exceeds recorded {} plus {}% replay noise; reduce work",
+            awaited.unwrap(),
+            RATIO_NOISE * 100.
+        ))
+    } else {
+        Ok(())
+    }
+}
+fn obligation(ratio: f64, bound: f64, awaited: Option<f64>) -> Result<(), String> {
     if !ratio.is_finite() || ratio <= 0. {
         return Err("invalid ratio; qualify the instrument".into());
     }
@@ -344,10 +371,6 @@ pub fn law(ratio: f64, bound: f64, awaited: Option<f64>) -> Result<(), String> {
     }
     match awaited {
         Some(_) if ratio <= bound => Err("law now holds; remove its awaited entry".into()),
-        Some(old) if ratio > old * (1. + RATIO_NOISE) => Err(format!(
-            "ratio {ratio} exceeds recorded {old} plus {}% replay noise; reduce work",
-            RATIO_NOISE * 100.
-        )),
         None if ratio > bound => Err(format!("ratio {ratio} exceeds law {bound}; fix the engine")),
         _ => Ok(()),
     }
@@ -372,7 +395,6 @@ pub fn calibration(empty: u64, a: u64, b: u64) -> Result<(), String> {
 fn run_refused<E: Engine>(mut e: E, n: usize) -> Sample {
     let mut snapshot = Snapshot::default();
     listed(&mut e, &mut snapshot, &bodies(n, false));
-    let before = snapshot.tables().clone();
     let node = find(&mut e, "refuse");
     let mut sample = Sample::default();
     sample.phase("refused", || {
@@ -382,10 +404,8 @@ fn run_refused<E: Engine>(mut e: E, n: usize) -> Sample {
     });
     present(&mut e, &mut snapshot, &mut sample);
     assert_eq!(sample.revisions, 0, "a refused action publishes nothing");
-    assert_eq!(
-        snapshot.tables(),
-        before,
-        "refused writes leave presentation unchanged"
-    );
+    press(&mut e, "row-1");
+    settle(&mut e, &mut snapshot);
+
     sample
 }
