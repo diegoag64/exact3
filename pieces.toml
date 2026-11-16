@@ -72,7 +72,11 @@ interface = "web/src/lib.rs"
 # arithmetic operators, transactional resource publication, numeric request/key
 # checks and synchronous continuation verdicts. The duplicate shape decoder and
 # manual operand reader are deleted; the source is 3299 before hunk formatting.
-ceiling = 3473
+# 3473 -> 3544 (+71) buys a typed edit kept in place (LLP 1172.025 A2a): the host's
+# launched and accepted source beside its design, the development page rebuilt from an
+# edited source in memory, and the refusal of an edit whose page scripts differ beyond
+# their style and site tables (tokens.rs). Release publications retain their bytes.
+ceiling = 3544
 
 [[piece]]
 path = "cli"
@@ -114,7 +118,8 @@ interface = "engine/api/src/lib.rs"
 # The build-time player remains an oracle for presentation checks.
 # +22 buys delivered-plan receipt handling and an all-node UIKit presentation witness.
 # +21 buys the manifest launch-link choice, its validated source path and the retained iOS link.
-ceiling = 4114
+# +1 refuses the typed edit's record, which the iOS host refuses by name before it is sent.
+ceiling = 4115
 
 [[piece]]
 path = "apple/transport"
@@ -153,7 +158,15 @@ interface = "session/api/src/lib.rs"
 # and a state path (record.rs, 251); revisions per turn and one checkpoint lookup shared
 # with reopen (state.rs, +26); the provenance trait (lib.rs, +18); the `record` and
 # `why` handlers (cli.rs, +30).
-ceiling = 2413 # Edits journaled between turns, and the design file restored before a replay.
+# 2413 -> 2813 (+400) buys the typed edit (LLP 1172.025 A2a, LLP 1172.020 E3): the edit
+# typed, located by its test id and compiled in memory (edit.rs, 98); taken on the engine
+# by writing the source and replaying, the design and source restored through one path
+# before any replay, and the scene laid out at its viewport for a length read (state.rs,
+# +109); each edit between turns as a record entry (record.rs, +69); a host's edit
+# checked first and written once it is taken (hosts.rs, +52); the `set-style` handler
+# (cli.rs, +40); `row_gap` read from the scene (lib.rs, +10); the records' carriage
+# (api, +22). Counted after the repository formatter.
+ceiling = 2813 # Edits journaled between turns, and the design file restored before a replay.
 
 [[piece]]
 path = "session/host"
@@ -167,7 +180,11 @@ interim = "session/host/interim"
 # answers with `Applied` (interface, +17); the interim host running its own copy of the
 # app, applying the edit through its engine and answering a colour from the scene it
 # presents (+31).
-ceiling = 307
+# 307 -> 372 (+65) buys the typed edit as a record (LLP 1172.025 A2a): `SetStyle` and its
+# answer (interface, +7); the interim host's journal of the records it took, a typed
+# edit as a relaunch on its edited copy and that journal's replay, and the copy's source
+# restored at a relaunch (+58).
+ceiling = 372
 
 [[piece]]
 path = "engine"
@@ -478,11 +495,14 @@ check = "cargo test -p exact-session-ios --test notes -- --ignored"
 seeded = "cargo test -p exact-session-ios --lib carrier_lifecycle_control_and_four_seeds -- --ignored"
 interface = "session/host/src/lib.rs"
 # +132 buys design-only folding over the launched plan, per-edit revision admission and retained capability seeds.
-ceiling = 382
+# +5 states the iOS host refuses `set-style` and refuses each record it states by name.
+ceiling = 387
 
 [[piece]]
 path = "session/web"
 check = "cargo test -p exact-session-web"
 seeded = "cargo test -p exact-session-web --lib"
 interface = "session/host/src/lib.rs"
-ceiling = 350
+# 350 -> 382 (+32) buys the typed edit applied in place: the edit refused as the session
+# refuses it, applied to the page's source, its tables sent, and the source accepted.
+ceiling = 382

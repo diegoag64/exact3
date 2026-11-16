@@ -4,7 +4,8 @@
 //! body byte for byte), cancellations, verdicts and revisions after every step. Then it
 //! relaunches the host, which must come back as launched, replays the journal through the
 //! same records, which must reach the same state, and closes it. Before the relaunch it
-//! takes a token edit's round trip ([`round_trip`]), so the replay carries the edit.
+//! takes a token edit's round trip ([`round_trip`]) and a typed edit's ([`typed`]), so the
+//! replay carries both.
 //!
 //! The steps are `apps/notes/slice.toml`'s, each taken whose every input is a host record
 //! (an open, a press, a typing, a Back, a reply, an inspection); a step with any other input
@@ -33,7 +34,7 @@
 //!   are reported once as not reached, with the verb; a refused `show` leaves texts
 //!   uncompared and a refused `reopen` leaves the relaunch and replay unreached. A refusal of
 //!   a verb the host did not state, or an answer to one it did, is a failure. A refused
-//!   `set-token` leaves the round trip unreached.
+//!   `set-token` leaves the round trip unreached, and a refused `set-style` the typed one.
 //! - **The resolved value.** Every observation reads the colour `title-1` presents, on the
 //!   host through its `Style` record and on the reference from the scene its engine
 //!   published, unless the host refuses `set-token`, which that record serves.
@@ -46,6 +47,7 @@
 //!   design, and the app's file is what a host must leave as it was.
 #![forbid(unsafe_code)]
 mod round_trip;
+mod typed;
 use exact_engine_api::{Acknowledgement, Answered as Asked, Event, FailureKind, Question};
 use exact_scene::{Snapshot, TextColour};
 use exact_session::api::{Answer as Said, Op, Unrouted};
@@ -291,7 +293,10 @@ impl<H: Host> Run<'_, '_, H> {
             .verb()
             .filter(|v| about.refuses.iter().any(|r| r == v));
         let Answer { at, result } = self.host.send(record.clone());
-        let replayed = matches!(result, Ok(Answered::TokenSet(Applied::Replayed)));
+        let replayed = matches!(
+            result,
+            Ok(Answered::TokenSet(Applied::Replayed) | Answered::StyleSet(Applied::Replayed))
+        );
         let relaunch = record == Record::Relaunch || replayed;
         let back = at.applied < self.at.applied || at.presented < self.at.presented;
         if at.presented > at.applied || (back && !relaunch) {
@@ -740,8 +745,10 @@ pub fn conform_with<H: Host>(
         .iter()
         .flat_map(|s| s.shows.keys().cloned())
         .collect();
-    let (dir, copy) = (scratch.join("reference"), scratch.join("reference-app"));
+    let copy = scratch.join("reference-app");
     exact_session::copy_app(app, &copy).map_err(|e| format!("copy {}: {e}", app.display()))?;
+    // Under the copy's `.exact`, so the reference acts for the copy, whose source it edits.
+    let dir = exact_session::default_dir(&copy).map_err(|e| e.to_string())?;
     match exact_session::start(&dir, exact_session::interim_for(&copy, &dir))? {
         exact_session::Started::New(_) => {}
         exact_session::Started::Attached => {
@@ -796,6 +803,7 @@ pub fn conform_with<H: Host>(
         run.observe(&step.work);
     }
     run.round_trip(app, &mut unreached)?;
+    run.typed_trip(app, &mut unreached)?;
     let last = run.reference_seen();
     run.step = "relaunch".into();
     if run.refuses(&Record::Relaunch) {
@@ -841,12 +849,14 @@ impl<H: Host> Run<'_, '_, H> {
                     }
                 }
             };
-            let held = matches!(record, Record::SetToken { .. })
+            let held = matches!(record, Record::SetToken { .. } | Record::SetStyle { .. })
                 .then(|| self.requests())
                 .flatten();
             let answer = self.send(record);
             let work = self.requests();
-            if matches!(answer, Ok(Answered::TokenSet(Applied::Replayed))) {
+            let replayed = Applied::Replayed;
+            if matches!(answer, Ok(Answered::TokenSet(a) | Answered::StyleSet(a)) if a == replayed)
+            {
                 for (old, new) in held.iter().flatten().zip(work.iter().flatten()) {
                     if let Some(at) = self.hosted.iter().position(|c| *c == old.capability) {
                         self.hosted[at] = new.capability.clone();

@@ -1001,6 +1001,8 @@ name = "exact-session"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "contract-lower",
+ "contract-syntax",
  "exact-diag",
  "exact-engine-api",
  "exact-engine-interim",

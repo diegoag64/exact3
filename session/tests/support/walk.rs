@@ -77,15 +77,22 @@ pub fn req(ticket: u64, method: &str, url: &str) -> (u64, String, String) {
     (ticket, method.into(), format!("https://notes.example{url}"))
 }
 
+/// The walk on the engine, or on an engine behind the host interface: a token edit is
+/// kept and a typed edit replayed.
 pub fn walk(app: &Path, host: Option<&str>) -> Result<(), Wrong> {
-    expecting(app, host, "kept")
+    edits(app, host, "kept", "replayed")
 }
 
 /// Each carrier declares its edit answer, so a changed host fails by name.
 pub fn expecting(app: &Path, host: Option<&str>, applied: &str) -> Result<(), Wrong> {
+    edits(app, host, applied, applied)
+}
+
+/// [`expecting`], with the answers to a token edit and to a typed edit apart.
+pub fn edits(app: &Path, host: Option<&str>, applied: &str, typed: &str) -> Result<(), Wrong> {
     let commands = Cell::new(0);
     let started = std::time::Instant::now();
-    let result = steps(app, host, applied, &commands);
+    let result = steps(app, host, (applied, typed), &commands);
     eprintln!(
         "{} CLI walk: {} commands, {:.3}s; {result:?}",
         host.unwrap_or("engine"),
@@ -98,7 +105,7 @@ pub fn expecting(app: &Path, host: Option<&str>, applied: &str) -> Result<(), Wr
 fn steps(
     app: &Path,
     host: Option<&str>,
-    applied: &str,
+    (applied, typed_answer): (&str, &str),
     commands: &Cell<usize>,
 ) -> Result<(), Wrong> {
     let at = |name, words: &[&str]| {
@@ -280,6 +287,7 @@ fn steps(
     passes("the not-found page", &e, 7, |r| {
         r["texts"] == json!(["Page not found", "There is no page at /nowhere.", "Home"])
     })?;
+    typed(app, host, typed_answer, commands)?;
     let e = at("Back from not-found", &["back"])?;
     passes("Back from not-found", &e, 8, |r| r["url"] == "/notes/2")?;
     Ok(())
@@ -417,6 +425,165 @@ fn host_tokens(
     })?;
     let name = "reopen the host before the edits: the colour as launched";
     colour(name, &at(name, &STYLE)?, 12, before, INK)
+}
+
+/// A typed edit (LLP 1172.025 A2a) on the not-found page, whose column authors `gap=8`. The
+/// edit is refused before any host is asked for a value of the wrong type, a test id no
+/// element writes and an app that would not compile, and a refusal writes nothing and moves
+/// no checkpoint. An accepted edit prints one diff, the one the source took, and that diff
+/// applied to a clean copy gives the same bytes; `style` reads the gap where it is presented;
+/// `record` shows the edit on the engine. A second edit and its reopen replay both in order;
+/// the inverse restores the source byte for byte; reopens before and between the edits
+/// present each value again. On the engine each edit moves the checkpoint between turns; on
+/// a host it is one journal event, and its replay writes nothing. A host that states it
+/// refuses `set-style` refuses the first edit by name, and the walk goes on.
+fn typed(
+    app: &Path,
+    host: Option<&str>,
+    applied: &str,
+    commands: &Cell<usize>,
+) -> Result<(), Wrong> {
+    let at = |name: &str, words: &[&str]| {
+        commands.set(commands.get() + 1);
+        run(app, name, &aimed(host, words))
+    };
+    let source = || std::fs::read_to_string(app.join("app.contract")).unwrap_or_default();
+    let file = |name: &str, holds: bool| {
+        holds
+            .then_some(())
+            .ok_or((name.into(), "app.contract".into()))
+    };
+    let set = |name, value| {
+        at(
+            name,
+            &[
+                "set-style",
+                "not-found",
+                "--property",
+                "gap",
+                "--value",
+                value,
+            ],
+        )
+    };
+    let gap = |name: &str, turns, checkpoint: &str, want: &str| {
+        let e = at(name, &["style", "not-found", "--property", "row_gap"])?;
+        passes(name, &e, turns, |r| {
+            r["checkpoint"] == checkpoint && r["value"] == want
+        })
+        .map(drop)
+    };
+    let (opened, step) = (source(), u64::from(host.is_some()));
+    let name = "a value of the wrong type is refused before any host is asked";
+    let e = set(name, "red")?;
+    let before = at("the checkpoint before the edits", &["requests"])?["result"]["checkpoint"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if e["findings"][0]["id"] == "cli.host-unsupported" {
+        let name = "a host that refuses set-style by name: nothing written, nothing moved";
+        let host = host.unwrap_or_default();
+        let fine = refused_by_name(&e, host, &before, source() == opened);
+        eprintln!("{host} refuses set-style by name");
+        return fine.then_some(()).ok_or((name.into(), e.to_string()));
+    }
+    refused(name, &e, "session.refused", 7)?;
+    let unmoved = |name: &str, e: &Value| {
+        let fine = e["result"]["checkpoint"] == before.as_str() && source() == opened;
+        fine.then_some(()).ok_or((name.to_string(), e.to_string()))
+    };
+    unmoved(name, &e)?;
+    let name = "a test id no element writes is refused";
+    let e = at(
+        name,
+        &["set-style", "nowhere", "--property", "gap", "--value", "16"],
+    )?;
+    refused(name, &e, "session.no-target", 7)?;
+    unmoved(name, &e)?;
+    let name = "an edit whose app would not compile is refused";
+    let e = set(name, "-4")?;
+    refused(name, &e, "session.refused", 7)?;
+    unmoved(name, &e)?;
+    gap("the gap before the edit", 7, &before, "8px")?;
+
+    let name = "set the gap: one diff, the source's one write";
+    let e = set(name, "16")?;
+    let line = |v: &str| {
+        format!("          column navigationKey=`${{e.id}}` position=\"absolute\" inset=0 gap={v} testId=\"not-found\"")
+    };
+    let diff = |a: &str, b: &str| json!([format!("-{}", line(a)), format!("+{}", line(b))]);
+    let first = passes(name, &e, 7 + step, |r| {
+        r["checkpoint"] != before.as_str()
+            && r["diff"] == diff("8", "16")
+            && r["applied"] == applied
+    })?;
+    let edited = source();
+    let clean = opened.replacen(&line("8"), &line("16"), 1);
+    file(
+        "the diff applied to a clean copy gives the same bytes",
+        edited == clean && edited != opened,
+    )?;
+    gap("the gap presented after the edit", 7 + step, &first, "16px")?;
+    if host.is_none() {
+        let name = "the record shows the edit as an event";
+        let e = at(name, &["record"])?;
+        passes(name, &e, 7, |r| {
+            let text = r["text"].as_str().unwrap_or_default();
+            r["turns"][0]["input"]["style"]["value"] == "16"
+                && text.contains("input edit not-found gap 16")
+        })?;
+    }
+    // On the engine a second edit and its reopen replay both in order; a host's replay of
+    // its journal is the conformance check's.
+    let last = match host {
+        Some(_) => "16",
+        None => {
+            let name = "a second edit";
+            let e = set(name, "12")?;
+            let second = passes(name, &e, 7, |r| r["diff"] == diff("16", "12"))?;
+            let twice = source();
+            let name = "reopen after the second edit replays both in order";
+            let e = at(name, &["reopen", &second])?;
+            passes(name, &e, 7, |r| r["checkpoint"] == second)?;
+            let as_written = "reopen after the second edit: the source as written";
+            file(as_written, source() == twice)?;
+            gap("the gap after both edits replayed", 7, &second, "12px")?;
+            "12"
+        }
+    };
+    let name = "the inverse edit";
+    let e = set(name, "8")?;
+    let back = passes(name, &e, 7 + 2 * step, |r| r["diff"] == diff(last, "8"))?;
+    file(
+        "the inverse restores the source byte for byte",
+        source() == opened,
+    )?;
+    gap("the gap set back", 7 + 2 * step, &back, "8px")?;
+    let name = "reopen after the first edit";
+    let e = at(name, &["reopen", &first])?;
+    passes(name, &e, 7 + step, |r| r["checkpoint"] == first)?;
+    let replayed = match host {
+        None => "reopen on the engine: the source as the first edit left it",
+        Some(_) => "reopen on a host: the replayed edit reaches the host alone",
+    };
+    file(
+        replayed,
+        source()
+            == if host.is_none() {
+                edited.clone()
+            } else {
+                opened.clone()
+            },
+    )?;
+    gap("the first edit presented again", 7 + step, &first, "16px")?;
+    let name = "reopen before the edits";
+    let e = at(name, &["reopen", &before])?;
+    passes(name, &e, 7, |r| r["checkpoint"] == before.as_str())?;
+    file(
+        "reopen before the edits: the source as opened",
+        source() == opened,
+    )?;
+    gap("the gap as opened", 7, &before, "8px")
 }
 
 /// `exact style <test-id> --property text_color` on `title-1`, after the verb's host.

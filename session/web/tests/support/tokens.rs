@@ -117,3 +117,83 @@ fn inspection_copy(from: &Path, to: &Path) {
         }
     }
 }
+
+fn typed(host: &mut Web) -> Answer {
+    let (test_id, property, value) = ("not-found".into(), "gap".into(), "16".into());
+    host.send(Record::SetStyle {
+        test_id,
+        property,
+        value,
+    })
+}
+fn gap(host: &mut Web) -> Value {
+    let (test_id, property) = ("not-found".into(), "row_gap".into());
+    let answer = host.send(Record::Style { test_id, property });
+    serde_json::to_value(answer.result.unwrap()).unwrap()["style"].clone()
+}
+fn title(running: &mut Running) -> Value {
+    running.probe("document.body.sessionHost.texts('title')")
+}
+
+/// A typed edit applied in place presents what a page rebuilt on the edited source does, on
+/// every computed property of every node, and keeps the state and the typed draft. Each seed
+/// is refused: a page that drifts from the rebuilt one, and one that reloads and says kept.
+#[test]
+fn an_in_place_typed_edit_matches_a_rebuilt_publication_and_refuses_each_seed() {
+    let scratch = tempfile::tempdir().unwrap();
+    let app = scratch.path().join("edited");
+    inspection_copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes"),
+        &app,
+    );
+    let source = app.join("app.contract");
+    let text = std::fs::read_to_string(&source).unwrap();
+    let (old, new) = ("gap=8 testId=\"not-found\"", "gap=16 testId=\"not-found\"");
+    assert!(text.contains(old));
+    std::fs::write(&source, text.replace(old, new)).unwrap();
+    let nowhere = |running: &mut Running| {
+        prepare(running);
+        let opened = running.host.send(Record::Open("/nowhere".into()));
+        assert!(opened.result.is_ok());
+    };
+    let mut rebuilt = Running::app("", &app);
+    nowhere(&mut rebuilt);
+    let expected = presented(&mut rebuilt);
+    for seed in ["", "style-drift", "style-reload"] {
+        let mut running = Running::launch(seed);
+        nowhere(&mut running);
+        let before = state(&mut running);
+        assert_eq!(gap(&mut running.host), "8px");
+        let start = std::time::Instant::now();
+        let answer = typed(&mut running.host);
+        assert!(
+            matches!(
+                answer.result,
+                Ok(Answered::StyleSet(exact_session_host::Applied::Kept))
+            ),
+            "{answer:?}"
+        );
+        eprintln!("typed edit to presented gap: {:?}", start.elapsed());
+        let mut failures = vec![];
+        if state(&mut running) != before {
+            failures.push("kept state");
+        }
+        if presented(&mut running) != expected {
+            failures.push("rebuilt presentation");
+        }
+        let shown = gap(&mut running.host);
+        assert!(running.host.send(Record::Back).result.is_ok());
+        if title(&mut running) != serde_json::json!(["Still typing"]) {
+            failures.push("kept draft");
+        }
+        match seed {
+            "" => {
+                assert!(failures.is_empty(), "{failures:?}");
+                assert_eq!(shown, "16px");
+            }
+            "style-drift" => assert_eq!(failures, ["rebuilt presentation"]),
+            _ => assert!(failures.contains(&"kept draft"), "{failures:?}"),
+        }
+        eprintln!("typed edit acceptance {seed:?}: {failures:?}");
+    }
+}

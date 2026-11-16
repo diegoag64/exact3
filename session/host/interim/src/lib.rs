@@ -4,11 +4,12 @@
 //! revision the engine publishes as each record ends, keeping the scene they build, and a
 //! relaunch reopens the session at the checkpoint it launched at, which is a fresh engine
 //! with nothing replayed. It runs a copy of the app taken at launch, so its token edits
-//! change its own running app and design, never the session's file.
+//! change its own running app and design, never the session's file. A typed edit is a
+//! relaunch on its edited copy and a replay of the records it took since launch.
 #![forbid(unsafe_code)]
 use exact_diag::{ids, Applicability, Fix, Id};
 use exact_engine_api::{Acknowledgement, Answered as Asked, Event, Question};
-use exact_scene::{Snapshot, TextColour};
+use exact_scene::Snapshot;
 use exact_session::api::{Answer as Said, Code, Op, Refused};
 use exact_session::client::Client;
 use exact_session_host::{About, Answer, Answered, Diagnostic, Host, Record, Revisions};
@@ -31,6 +32,11 @@ pub struct Interim {
     launched: String,
     at: Revisions,
     scene: Snapshot,
+    /// The copy of the app it runs, and that copy's source as launched.
+    copy: std::path::PathBuf,
+    source: Vec<u8>,
+    /// Each record with an effect it took since launch, which a typed edit replays.
+    journal: Vec<Record>,
 }
 
 type Done<T> = Result<T, Box<Diagnostic>>;
@@ -41,12 +47,13 @@ impl Interim {
         let copy = dir.join("app");
         exact_session::copy_app(app, &copy)
             .map_err(|e| format!("copy {} to {}: {e}", app.display(), dir.display()))?;
-        let dir = &exact_session::default_dir(&copy).map_err(|e| e.to_string())?;
-        let started = exact_session::start(dir, exact_session::interim_for(&copy, dir))?;
+        let source = std::fs::read(copy.join("app.contract")).map_err(|e| e.to_string())?;
+        let session = &exact_session::default_dir(&copy).map_err(|e| e.to_string())?;
+        let started = exact_session::start(session, exact_session::interim_for(&copy, session))?;
         if !matches!(started, exact_session::Started::New(_)) {
-            return Err(format!("a session already runs at {}", dir.display()));
+            return Err(format!("a session already runs at {}", session.display()));
         }
-        let client = Client::connect(dir).map_err(|e| e.to_string())?;
+        let client = Client::connect(session).map_err(|e| e.to_string())?;
         client.call(Op::Url).map_err(|r| r.message)?;
         let (host, platform, refuses) = (ENGINE.into(), None, vec![]);
         let (launched, at) = (client.checkpoint(), Revisions::default());
@@ -55,13 +62,16 @@ impl Interim {
             platform,
             refuses,
         };
-        let scene = Snapshot::default();
+        let (scene, journal) = (Snapshot::default(), vec![]);
         Ok(Interim {
             about,
             client,
             launched,
             at,
             scene,
+            copy,
+            source,
+            journal,
         })
     }
 
@@ -144,20 +154,26 @@ impl Interim {
                     _ => return Err(other()),
                 }
             }
-            Record::Style { test_id, property } if property == "text_color" => {
-                let shown = self
-                    .node(&test_id)?
-                    .and_then(|n| self.scene.row::<TextColour>(n));
-                Answered::Style(shown.map(|(c, _)| format!("#{:08x}", c.light)))
+            Record::Style { test_id, property } => {
+                let node = self.node(&test_id)?;
+                let read = |n| exact_session::resolved(&self.scene.tables(), n, &property);
+                let shown = node.map(read).transpose();
+                Answered::Style(
+                    shown
+                        .map_err(|e| explained(ids::SESSION_NO_TARGET, e))?
+                        .flatten(),
+                )
             }
-            Record::Style { property, .. } => {
-                let message = format!("no property `{property}` is read here; read `text_color`");
-                return Err(explained(ids::SESSION_NO_TARGET, message));
-            }
+            Record::SetStyle {
+                test_id,
+                property,
+                value,
+            } => self.styled(&test_id, &property, &value)?,
             Record::Revisions => Answered::Revisions,
             Record::Relaunch => {
-                self.call(Op::Reopen(self.launched.clone()))?;
-                (self.at, self.scene) = (Revisions::default(), Snapshot::default());
+                self.write(&self.source.clone())?;
+                self.relaunch()?;
+                self.journal.clear();
                 Answered::Relaunched
             }
             Record::Close => {
@@ -165,6 +181,45 @@ impl Interim {
                 Answered::Closed
             }
         })
+    }
+
+    /// The app it launched with, started again on its copy's files as they stand.
+    fn relaunch(&mut self) -> Done<()> {
+        self.call(Op::Reopen(self.launched.clone()))?;
+        (self.at, self.scene) = (Revisions::default(), Snapshot::default());
+        Ok(())
+    }
+
+    fn write(&self, source: &[u8]) -> Done<()> {
+        let path = self.copy.join("app.contract");
+        let failed =
+            |e: std::io::Error| explained(ids::CLI_INTERNAL, format!("{}: {e}", path.display()));
+        std::fs::write(&path, source).map_err(failed)
+    }
+
+    /// A typed edit, checked against its copy: a relaunch on the edited copy, then its
+    /// journal replayed through the same records, each presented as it ends. The copy's
+    /// source holds every typed edit, so the replay sends none again.
+    fn styled(&mut self, test_id: &str, property: &str, value: &str) -> Done<Answered> {
+        let edit = exact_session::edit::check(&self.copy, test_id, property, value);
+        let edit = edit.map_err(|r| {
+            let target = matches!(r, exact_session::edit::Refusal::Target(_));
+            explained(
+                [ids::SESSION_REFUSED, ids::SESSION_NO_TARGET][target as usize],
+                r.message(),
+            )
+        })?;
+        self.write(edit.after.as_bytes())?;
+        self.relaunch()?;
+        for record in self.journal.clone() {
+            if !matches!(record, Record::SetStyle { .. }) {
+                self.act(record)?;
+                self.present()?;
+            }
+        }
+        // The replay's cancellations were answered before the edit; the edit cancels none.
+        self.call(Op::TakeCancelled)?;
+        Ok(Answered::StyleSet(Applied::Replayed))
     }
 
     /// Apply and present every revision the engine has published.
@@ -192,7 +247,21 @@ impl Host for Interim {
 
     fn send(&mut self, record: Record) -> Answer {
         let closing = record == Record::Close;
+        let effect = matches!(
+            record,
+            Record::Open(_)
+                | Record::Press(_)
+                | Record::Type { .. }
+                | Record::Back
+                | Record::Reply { .. }
+                | Record::SetToken { .. }
+                | Record::SetStyle { .. }
+        );
+        let kept = effect.then(|| record.clone());
         let result = self.act(record);
+        if let (Some(record), true) = (kept, result.is_ok()) {
+            self.journal.push(record);
+        }
         let result = match result.is_ok() && !closing {
             true => self.present().and(result),
             false => result,

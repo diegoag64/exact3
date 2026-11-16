@@ -112,11 +112,22 @@ impl Web {
     }
     fn exchange(&mut self, record: &Record) -> Result<Answer, String> {
         let mut wire = serde_json::to_value(record).map_err(|e| e.to_string())?;
-        let mut design = None;
+        let (mut design, mut source) = (None, None);
         if let Record::SetToken { name, value } = record {
             let (text, table) = self.design.prepare(name, value)?;
             wire["set_token"]["publication"] = table;
             design = Some(text);
+        }
+        if let Record::SetStyle {
+            test_id,
+            property,
+            value,
+        } = record
+        {
+            let edit = exact_session::edit::apply(self.design.source(), test_id, property, value);
+            let (text, _) = edit.map_err(|r| r.message().to_string())?;
+            wire["set_style"]["publication"] = self.design.prepare_source(&text)?;
+            source = Some(text);
         }
         let mut line = serde_json::to_vec(&wire).map_err(|e| e.to_string())?;
         line.push(b'\n');
@@ -133,16 +144,18 @@ impl Web {
         if matches!(answer.result, Ok(Answered::TokenSet(_))) {
             self.design.accept(design)?;
         }
+        if matches!(answer.result, Ok(Answered::StyleSet(_))) {
+            self.design.accept_source(source)?;
+        }
         if matches!(answer.result, Ok(Answered::Relaunched)) {
             self.design.reset();
         }
         Ok(answer)
     }
     fn refused(&self, id: exact_diag::Id, message: String) -> Answer {
-        let verb = if id.name == "session.refused" {
-            "set-token"
-        } else {
-            "reopen"
+        let verb = match id.name {
+            "session.refused" | "session.no-target" => "set-token",
+            _ => "reopen",
         };
         let fix = exact_diag::Fix::command(
             "Read this operation",
@@ -167,6 +180,24 @@ impl Host for Web {
                 "The web host is closed; launch a new host".into(),
             );
         }
+        if let Record::SetStyle {
+            test_id,
+            property,
+            value,
+        } = &record
+        {
+            // The edit the session would refuse, refused as it refuses it.
+            if let Err(r) =
+                exact_session::edit::apply(self.design.source(), test_id, property, value)
+            {
+                let target = matches!(r, exact_session::edit::Refusal::Target(_));
+                let id = [
+                    exact_diag::ids::SESSION_REFUSED,
+                    exact_diag::ids::SESSION_NO_TARGET,
+                ];
+                return self.refused(id[target as usize], r.message().into());
+            }
+        }
         match self.exchange(&record) {
             Ok(answer) => {
                 self.at = answer.at;
@@ -188,7 +219,7 @@ impl Host for Web {
                 answer
             }
             Err(error) => self.refused(
-                if matches!(record, Record::SetToken { .. }) {
+                if matches!(record, Record::SetToken { .. } | Record::SetStyle { .. }) {
                     exact_diag::ids::SESSION_REFUSED
                 } else {
                     exact_diag::ids::CLI_INTERNAL

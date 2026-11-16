@@ -61,6 +61,13 @@ pub enum Op {
         test_id: String,
         property: String,
     },
+    /// A typed edit on the session's own engine (LLP 1172.025 A2a): checked, written to the
+    /// app's source, and taken by building the edited app and replaying the journal.
+    SetStyle {
+        test_id: String,
+        property: String,
+        value: String,
+    },
     /// One record for the host the session holds by this name, as `exact-session-host`
     /// writes it. That crate names this one's records, so this one carries its records as
     /// JSON; the session reads them back as that crate's types (LLP 1172.025 A2a). A close
@@ -123,6 +130,8 @@ pub enum Answer {
         diff: Vec<String>,
         host: serde_json::Value,
     },
+    /// A typed edit the engine took: the source's changed lines; or why it was refused.
+    StyleSet(Result<Vec<String>, EditRefused>),
     /// `#rrggbbaa` for a colour, or none where no node has the test id or it sets none; a
     /// property the session does not read is refused with the one it does.
     Style(Result<Option<String>, String>),
@@ -132,6 +141,15 @@ pub enum Answer {
     Record(Vec<Recorded>),
     /// The answer, or why the record cannot give one, naming what `why` answers.
     Why(Result<Box<Why>, String>),
+}
+
+/// A typed edit refused before anything was written: `target` when no element writes the
+/// test id or authors the property, else a value of the wrong type or an app that would not
+/// compile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditRefused {
+    pub target: bool,
+    pub message: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

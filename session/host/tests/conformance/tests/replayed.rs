@@ -160,7 +160,7 @@ fn hourly_a_replayed_host_conforms() {
     assert_eq!(
         check(Seed::None),
         exact_session_host_conformance::Report {
-            edits: vec![Applied::Replayed],
+            edits: vec![Applied::Replayed, Applied::Replayed],
             ..Default::default()
         }
     );

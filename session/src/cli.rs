@@ -120,7 +120,7 @@ fn on(client: &Client, host: &str, record: Record) -> Result<Hosted, Diagnostic>
     hosted(client, host, record).map(|(_, answered)| answered)
 }
 
-/// [`on`], with the design's changed lines when the record was a token edit the host took.
+/// [`on`], with the file's changed lines when the record was an edit the host took.
 fn hosted(
     client: &Client,
     host: &str,
@@ -505,6 +505,50 @@ pub fn set_token(request: &Request) -> Outcome {
         if let Some(applied) = applied {
             result["applied"] = json!(applied);
         }
+        Ok(Outcome::new(result, text))
+    })
+}
+
+/// A typed edit (LLP 1172.025 A2a): checked before any host is asked, then taken by the
+/// engine (by replay) or by the named host, and written to the app's source once; prints
+/// the source's changed lines.
+pub fn set_style(request: &Request) -> Outcome {
+    let (property, value) = (request.string("property"), request.string("value"));
+    let (property, value) = (property.unwrap_or_default(), value.unwrap_or_default());
+    run(request, |r, client| {
+        let (test_id, property, value) = (target(r).into(), property.into(), value.into());
+        let (diff, applied) = match r.host {
+            None => {
+                let op = Op::SetStyle {
+                    test_id,
+                    property,
+                    value,
+                };
+                let edited = ask(client, op, pick!(Answer::StyleSet, e => e))?;
+                let refused = |e: crate::api::EditRefused| {
+                    let id = [ids::SESSION_REFUSED, ids::SESSION_NO_TARGET][e.target as usize];
+                    explained(id, e.message)
+                };
+                (
+                    edited.map_err(refused)?,
+                    exact_session_host::Applied::Replayed,
+                )
+            }
+            Some(host) => match hosted(
+                client,
+                host,
+                Record::SetStyle {
+                    test_id,
+                    property,
+                    value,
+                },
+            )? {
+                (diff, Hosted::StyleSet(applied)) => (diff, applied),
+                (_, answered) => return Err(other(answered)),
+            },
+        };
+        let text = format!("{}\n", diff.join("\n"));
+        let result = json!({ "checkpoint": client.checkpoint(), "diff": diff, "applied": applied });
         Ok(Outcome::new(result, text))
     })
 }

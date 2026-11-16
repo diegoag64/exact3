@@ -478,3 +478,41 @@ fn seeded_a_host_edit_answer_that_differs_from_its_declared_answer() {
     eprintln!("declared answer seed refused: {wrong:?}");
     assert_eq!(wrong.0, "web token edit answers kept");
 }
+
+/// Whether a refused typed edit, on the engine or on a `web` that states it refuses
+/// `set-style`, left the app's source as it was, through `seed`'s carrier.
+fn refused_edit_writes_nothing(name: &str, host: Option<&str>, seed: Option<Seed>) -> bool {
+    let scratch = Scratch::new(name);
+    let refusing = |app: &Path| {
+        let web = named(app, "web", &["set-style"], None);
+        Hosts::default().with("web", web)
+    };
+    let (app, dir) = held(&scratch, refusing, seed);
+    let source = || std::fs::read(app.join("app.contract")).unwrap();
+    let opened = source();
+    let words = [
+        "set-style",
+        "not-found",
+        "--property",
+        "gap",
+        "--value",
+        "red",
+    ];
+    let ran = run(&app, "open", &walk::aimed(host, &["open", "/nowhere"]))
+        .and_then(|_| run(&app, "a refused typed edit", &walk::aimed(host, &words)));
+    let _ = exact_session::close(&dir);
+    let id = ["session.refused", "cli.host-unsupported"][host.is_some() as usize];
+    assert_eq!(ran.unwrap()["findings"][0]["id"], id);
+    source() == opened
+}
+
+/// A typed edit refused, by the session's check or by a host by name, writes nothing: a
+/// session that writes the source although the edit was refused is seen.
+#[test]
+fn seeded_a_session_that_writes_the_source_although_the_edit_was_refused() {
+    for host in [None, Some("web")] {
+        assert!(refused_edit_writes_nothing("hstyle", host, None));
+        let seed = Some(Seed::WritesRefusedEdit);
+        assert!(!refused_edit_writes_nothing("hstyled", host, seed));
+    }
+}

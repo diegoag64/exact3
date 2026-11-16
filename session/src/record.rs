@@ -2,33 +2,103 @@
 //! engine's provenance adds, as `record` prints it; and `why`, answered from those
 //! records and nothing else. Neither runs a turn nor moves a checkpoint.
 use super::{Entry, State};
+use crate::api::Op;
 use crate::api::{Cited, Code, Commit, Handler, How, Input, Issued, Range, Recorded};
 use crate::api::{Refused, Requested, Settled, Stated, Why, Written};
 use crate::{Provenance, Resolved};
-use exact_engine_api::{Cause, Engine, Event, Reply, Turn, Verdict};
+use exact_engine_api::{Cause, Engine, Event, Question, Reply, Turn, Verdict};
 use exact_engine_interim::{Declaration, Detail};
 
 /// What `why` answers today, for a refusal to name.
 const ANSWERS: &str = "`why` answers a request ticket (`<n>`, or `<session>/<n>`) or a state path today; nodes and styles are not answered yet";
 
 impl<E: Engine + Resolved + Provenance> State<E> {
-    /// The record of the turns `range` names.
+    /// The record of the turns `range` names, each edit between turns as an entry of its own.
     pub(super) fn record(&self, range: &Range) -> Result<Vec<Recorded>, Refused> {
         let (turns, unknown) = (self.engine.turns(0), Code::UnknownCheckpoint);
         let at = |id: &str| {
             let message = format!("no checkpoint {id} on this session's journal");
-            self.located(id)
-                .map(|(at, _)| at)
-                .ok_or(Refused::new(unknown, message))
+            self.located(id).ok_or(Refused::new(unknown, message))
         };
-        let n = turns.len();
-        let (from, to) = match range {
-            Range::Last => (n.saturating_sub(1), n),
-            Range::At(id) => at(id).map(|at| (at.saturating_sub(1), at))?,
-            Range::Since(None) => (0, n),
-            Range::Since(Some(id)) => (at(id)?, n),
+        // Each entry with where it ends: its turns and between-turn calls.
+        let mut all: Vec<((usize, usize), Recorded)> = turns
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let cursor = self.between.iter().filter(|(at, _)| *at <= i).count();
+                ((i + 1, cursor), self.recorded(i, t))
+            })
+            .collect();
+        for (k, (n, op)) in self.between.iter().enumerate() {
+            if let Some(edit) = self.edited(*n, k, op, &turns) {
+                all.push(((*n, k + 1), edit));
+            }
+        }
+        all.sort_by_key(|(end, _)| *end);
+        let chosen: Vec<_> = match range {
+            Range::Last => all.split_off(all.len().saturating_sub(1)),
+            Range::At(id) => {
+                let (n, cursor) = at(id)?;
+                let edit = all.iter().rposition(|(end, r)| {
+                    *end == (n, cursor) && r.turn as usize == n && is_edit(r)
+                });
+                let turn = all.iter().rposition(|(end, r)| end.0 == n && !is_edit(r));
+                edit.or(turn)
+                    .map(|i| all.swap_remove(i))
+                    .into_iter()
+                    .collect()
+            }
+            Range::Since(None) => all,
+            Range::Since(Some(id)) => {
+                let (n, cursor) = at(id)?;
+                let after = |end: &(usize, usize), r: &Recorded| match is_edit(r) {
+                    true => *end > (n, cursor),
+                    false => end.0 > n,
+                };
+                all.into_iter().filter(|(end, r)| after(end, r)).collect()
+            }
         };
-        Ok((from..to).map(|i| self.recorded(i, &turns[i])).collect())
+        Ok(chosen.into_iter().map(|(_, r)| r).collect())
+    }
+
+    /// An edit between turns `n - 1` and `n`, the `k`th between-turn call, as the record
+    /// shows it; none for a presentation call.
+    fn edited(&self, n: usize, k: usize, op: &Op, turns: &[Turn]) -> Option<Recorded> {
+        let input = match op {
+            Op::Sync(Question::SetToken { name, .. }) => Input::Edit {
+                token: name.clone(),
+            },
+            Op::SetStyle {
+                test_id,
+                property,
+                value,
+            } => Input::Style {
+                target: test_id.clone(),
+                property: property.clone(),
+                value: value.clone(),
+            },
+            _ => return None,
+        };
+        let (url, revisions) = match n.checked_sub(1) {
+            Some(i) => (
+                turns.get(i).map_or(String::new(), |t| t.url.clone()),
+                self.revisions.get(i).copied().unwrap_or_default(),
+            ),
+            None => (String::new(), Default::default()),
+        };
+        Some(Recorded {
+            turn: n as u64,
+            checkpoint: self.checkpoint_at(n, k + 1),
+            input,
+            handler: Handler::Absent,
+            writes: vec![],
+            issued: vec![],
+            cancelled: vec![],
+            completed: None,
+            commit: Commit::Accepted,
+            url,
+            revisions,
+        })
     }
 
     fn recorded(&self, i: usize, turn: &Turn) -> Recorded {
@@ -202,6 +272,10 @@ impl<E: Engine + Resolved + Provenance> State<E> {
             declared,
         }))
     }
+}
+
+fn is_edit(r: &Recorded) -> bool {
+    matches!(r.input, Input::Edit { .. } | Input::Style { .. })
 }
 
 /// How request `t` stands, read from the turns after the one that issued it.

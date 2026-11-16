@@ -55,8 +55,17 @@ pub enum Record {
         name: String,
         value: String,
     },
+    /// Set the value the app's source writes for `property` on the element whose `testId`
+    /// it writes as this literal: a typed edit, in place or by relaunch and journal replay.
+    /// The source is the session's, which checked the edit before sending it: a host
+    /// changes only its running app.
+    SetStyle {
+        test_id: String,
+        property: String,
+        value: String,
+    },
     /// The value `property` resolves to on the first node with this test id, as presented.
-    /// It serves `set-token`, whose edits it observes.
+    /// It serves `set-token`, whose edits it observes, and so `set-style`'s.
     Style {
         test_id: String,
         property: String,
@@ -83,6 +92,7 @@ impl Record {
             Record::Reply { .. } => "answer",
             Record::Inspect(_) => "inspect",
             Record::SetToken { .. } | Record::Style { .. } => "set-token",
+            Record::SetStyle { .. } => "set-style",
             Record::Relaunch => "reopen",
             Record::Url | Record::Cancelled | Record::Revisions | Record::Close => return None,
         })
@@ -113,14 +123,17 @@ pub enum Answered {
     },
     /// A token edit applied, and how.
     TokenSet(Applied),
-    /// `#rrggbbaa` for a colour; none where no node has the test id or it presents none.
+    /// A typed edit applied, and how.
+    StyleSet(Applied),
+    /// `#rrggbbaa` for a colour, `<n>px` for a length; none where no node has the test id
+    /// or it presents none.
     Style(Option<String>),
     Revisions,
     Relaunched,
     Closed,
 }
 
-/// How a host applied a token edit, since a person watching sees the difference.
+/// How a host applied a token or typed edit, since a person watching sees the difference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Applied {

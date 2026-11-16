@@ -8,7 +8,8 @@
 //!
 //! A token edit aimed at a host is checked against the app's design file, sent to the host,
 //! and written to the file once the host has taken it: the file is the session's, so it
-//! changes once per accepted edit, and a replay sends the edit to the host alone.
+//! changes once per accepted edit, and a replay sends the edit to the host alone. A typed
+//! edit is the same against the app's source.
 //!
 //! A close ends a host and the session forgets it, so the next record aimed at it launches
 //! it fresh. The host's directory, which the session keyed, goes once the host has closed.
@@ -161,6 +162,58 @@ impl Held {
     }
 }
 
+impl Held {
+    /// A typed edit: checked against the app's source before the host is asked, then sent;
+    /// the source is written once the host has taken it, and not at all when either
+    /// refuses. A host that states it refuses the verb is not asked.
+    fn styled(&mut self, app: Option<&Path>, record: Record) -> Result<Said, Refused> {
+        let json =
+            |v| serde_json::to_value(v).map_err(|e| Refused::new(Code::Malformed, e.to_string()));
+        let (
+            Record::SetStyle {
+                test_id,
+                property,
+                value,
+            },
+            None,
+        ) = (&record, self.refuses(&record))
+        else {
+            return json(self.send(record)).map(Said::Host);
+        };
+        let no_app = "the session acts for no app directory, so it holds no source to edit";
+        let dir = app
+            .and_then(Path::parent)
+            .ok_or(Refused::new(Code::Malformed, no_app))?;
+        let edit = match crate::edit::check(dir, test_id, property, value) {
+            Ok(edit) => edit,
+            Err(r) => {
+                let target = matches!(r, crate::edit::Refusal::Target(_));
+                let id = [ids::SESSION_REFUSED, ids::SESSION_NO_TARGET][target as usize];
+                let title = format!("Read the rule for {}", id.name);
+                let fix = Fix::command(title, Applicability::None, ["exact", "explain", id.name]);
+                let d = Diagnostic::new(id, r.message())
+                    .lost("Nothing ran.")
+                    .fix(fix);
+                let at = self.at;
+                return json(Answer {
+                    at,
+                    result: Err(Box::new(d)),
+                })
+                .map(Said::Host);
+            }
+        };
+        let malformed = |e: String| Refused::new(Code::Malformed, e);
+        let taken = self.event(Sent::Record(record)).map_err(malformed)?;
+        if taken.result.is_err() {
+            return json(taken).map(Said::Host);
+        }
+        let written = std::fs::write(&edit.path, &edit.after);
+        written.map_err(|e| malformed(format!("{}: {e}", edit.path.display())))?;
+        let (diff, host) = (edit.diff, json(taken)?);
+        Ok(Said::Edited { diff, host })
+    }
+}
+
 /// The hosts a session holds, under its directory.
 pub(crate) struct Running {
     hosts: Hosts,
@@ -234,6 +287,10 @@ impl Running {
         if let Record::SetToken { .. } = record {
             self.sent += 1;
             return self.get(name)?.edit(app, record);
+        }
+        if let Record::SetStyle { .. } = record {
+            self.sent += 1;
+            return self.get(name)?.styled(app.as_deref(), record);
         }
         let answer = match record {
             Record::Relaunch | Record::Close => Err("the session relaunches hosts".into()),

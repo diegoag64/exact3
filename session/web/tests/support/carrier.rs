@@ -65,6 +65,8 @@ impl Running {
             ),
             "edit-drift" => source = source.replace("return {token_set:'kept'};", "await evaluate(`${surface}.node('title-1').style.color='#000000'`);return {token_set:'kept'};"),
             "reload-kept" => source = source.replace("return {token_set:'kept'};", "await call('Page.reload');await new Promise(resolve=>setTimeout(resolve,100));return {token_set:'kept'};"),
+            "style-drift" => source = source.replace("return {style_set:'kept'};", "await evaluate(`${surface}.node('not-found').style.rowGap='4px'`);return {style_set:'kept'};"),
+            "style-reload" => source = source.replace("return {style_set:'kept'};", "await call('Page.reload');await new Promise(resolve=>setTimeout(resolve,100));return {style_set:'kept'};"),
             "stale-texts" | "table-style" | "" => {}
             _ => panic!("unknown seed"),
         }

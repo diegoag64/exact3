@@ -26,6 +26,7 @@ Verbs:
   wait       Wait until a node shows a text or a request settles.
   inspect    Print where a node was declared and the tokens its style read.
   set-token  Set a design token's value in the app's design.
+  set-style  Set a number the app's source authors on a test id's element.
   reopen     Reopen a checkpoint: a fresh engine replayed to it.
   style      Print the value a style property has on a node.
   close      End the session, or close one of its hosts.
@@ -1704,6 +1705,61 @@ Its result, when it passes:
 }
 ```
 
+## `set-style`
+
+```text
+exact set-style: Set a number the app's source authors on a test id's element.
+
+Usage: exact set-style [host] <test-id> --property <string> --value <string>
+
+Checks the value's type, the element and the edited app's compile before any
+host is asked, then writes the source once; prints its changed lines.
+
+Hosts: web, ios; or none, for the session's engine.
+Target: <test-id>, required. The test id the element writes.
+Arguments:
+  --property <string>  required. An authored numeric property, such as gap.
+  --value <string>  required. A number, such as 16.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.no-target, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "applied": {
+      "description": "How the engine or host took the edit.",
+      "enum": [
+        "kept",
+        "replayed"
+      ]
+    },
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "diff": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "diff",
+    "applied"
+  ],
+  "type": "object"
+}
+```
+
 ## `reopen`
 
 ```text
@@ -1754,13 +1810,13 @@ exact style: Print the value a style property has on a node.
 Usage: exact style [host] <test-id> --property <string>
 
 The property on the first node with the test id, as the host presents it or
-the engine resolves it: `#rrggbbaa` for a colour. A host that refuses
-`set-token` refuses this, naming that verb.
+the engine resolves it: `#rrggbbaa` for text_color, `<n>px` for row_gap. A
+host that refuses `set-token` refuses this, naming that verb.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <test-id>, required. The node's test id.
 Arguments:
-  --property <string>  required. The property, such as text_color.
+  --property <string>  required. text_color or row_gap.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.

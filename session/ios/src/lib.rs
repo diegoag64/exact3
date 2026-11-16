@@ -68,7 +68,7 @@ impl Ios {
                 about: About {
                     host: "ios".into(),
                     platform: Some("ios".into()),
-                    refuses: vec![],
+                    refuses: vec!["set-style".into()],
                 },
                 device: Some(device),
                 product,
@@ -249,8 +249,13 @@ impl Host for Ios {
         &self.about
     }
     fn send(&mut self, record: Record) -> Answer {
+        let stated = record
+            .verb()
+            .filter(|v| self.about.refuses.iter().any(|r| r == v));
         let result = if self.device.is_none() {
             Err(refused("iOS host is closed; launch a new host"))
+        } else if let Some(verb) = stated {
+            Err(Box::new(self.about.refusal(verb)))
         } else {
             match record {
                 Record::Relaunch => checked(self.product.reset())

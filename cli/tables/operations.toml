@@ -74,9 +74,11 @@ refusals = [
 # session's interface, their pages and their lines in the list, to 13,625 bytes.
 # Raised by the record's reader (LLP 1172.025 A3): two verbs, `record` and `why`,
 # their pages and their lines in the list, to 15,073 bytes.
+# Raised by the typed edit (LLP 1172.025 A2a, LLP 1172.020 E3): one verb, `set-style`,
+# its page and its line in the list, and `style`'s page naming `row_gap`, to 15,967 bytes.
 [budget]
-verbs = 21
-help_bytes = 15073
+verbs = 22
+help_bytes = 15967
 
 [[flag]]
 name = "json"
@@ -883,6 +885,35 @@ output = '''
 '''
 
 [[operation]]
+verb = "set-style"
+summary = "Set a number the app's source authors on a test id's element."
+description = """
+Checks the value's type, the element and the edited app's compile before any
+host is asked, then writes the source once; prints its changed lines."""
+handler = "exact_session::cli::set_style"
+hosts = ["web", "ios"]
+engine = true
+target = { name = "test-id", required = true, help = "The test id the element writes." }
+args = [{ name = "property", type = "string", required = true, help = "An authored numeric property, such as gap." }, { name = "value", type = "string", required = true, help = "A number, such as 16." }]
+side_effects = ["writes-files"]
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.no-target", "session.refused"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["checkpoint", "diff", "applied"],
+  "properties": {
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "diff": { "type": "array", "items": { "type": "string" } },
+    "applied": { "enum": ["kept", "replayed"], "description": "How the engine or host took the edit." }
+  }
+}
+'''
+
+[[operation]]
 verb = "reopen"
 summary = "Reopen a checkpoint: a fresh engine replayed to it."
 description = """
@@ -915,13 +946,13 @@ verb = "style"
 summary = "Print the value a style property has on a node."
 description = """
 The property on the first node with the test id, as the host presents it or
-the engine resolves it: `#rrggbbaa` for a colour. A host that refuses
-`set-token` refuses this, naming that verb."""
+the engine resolves it: `#rrggbbaa` for text_color, `<n>px` for row_gap. A
+host that refuses `set-token` refuses this, naming that verb."""
 handler = "exact_session::cli::style"
 hosts = ["web", "ios"]
 engine = true
 target = { name = "test-id", required = true, help = "The node's test id." }
-args = [{ name = "property", type = "string", required = true, help = "The property, such as text_color." }]
+args = [{ name = "property", type = "string", required = true, help = "text_color or row_gap." }]
 side_effects = []
 progress = "none"
 cancellation = "instant"

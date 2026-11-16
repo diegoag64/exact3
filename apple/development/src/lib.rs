@@ -110,6 +110,7 @@ impl Listener {
                 Answered::Style(serde_json::from_value(shown).map_err(|e| e.to_string())?)
             }
             Record::Relaunch => return Err("the carrier relaunches".into()),
+            Record::SetStyle { .. } => return Err("the iOS host refuses `set-style`".into()),
         })
     }
     fn output(&mut self, value: Value, count: *mut usize) -> *const u8 {

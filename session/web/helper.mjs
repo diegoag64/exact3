@@ -71,6 +71,9 @@ async function act(record){
     case 'set_token':
       await evaluate(`${surface}.setTokens(${JSON.stringify(value.publication.styles)},${JSON.stringify(value.publication.sites)})`);
       return {token_set:'kept'};
+    case 'set_style':
+      await evaluate(`${surface}.setTokens(${JSON.stringify(value.publication.styles)},${JSON.stringify(value.publication.sites)})`);
+      return {style_set:'kept'};
     case 'style': return {style:await evaluate(`${surface}.style(${JSON.stringify(value.test_id)},${JSON.stringify(value.property)})`)};
     case 'press': await inputBox(value);break;
     case 'type': {

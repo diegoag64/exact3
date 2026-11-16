@@ -124,6 +124,8 @@ pub enum Seed {
     /// `why <state path>` names the first turn that wrote the value the path holds now,
     /// as an answer read from current state would.
     WhyFromCurrentState,
+    /// A typed edit refused, on the engine or by a host, writes its edit to the source.
+    WritesRefusedEdit,
     /// Not a mutation: after each reply, until one to a request that runs a turn, a
     /// second client reads what `title` shows, and the carrier keeps it.
     ReadsTitle,
@@ -382,6 +384,16 @@ fn relay(
             }
             Seed::ReplaysCurrentFile if asked.is_some() => {
                 std::fs::write(design, &file).unwrap();
+            }
+            Seed::WritesRefusedEdit
+                if reply["result"]["Ok"]["style_set"].get("Err").is_some()
+                    || (record.get("set_style").is_some()
+                        && reply["result"]["Ok"]["host"]["result"].get("Err").is_some()) =>
+            {
+                let source = design.with_file_name("app.contract");
+                let text = std::fs::read_to_string(&source).unwrap();
+                let edited = text.replace("gap=8 testId=", "gap=16 testId=");
+                std::fs::write(source, edited).unwrap();
             }
             Seed::OmitsWrite | Seed::AcceptsRefused if op.get("record").is_some() => {
                 let turns = reply["result"]["Ok"]["record"].as_array_mut();

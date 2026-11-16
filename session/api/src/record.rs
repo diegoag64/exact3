@@ -16,7 +16,8 @@ pub enum Range {
     Since(Option<String>),
 }
 
-/// One turn's record.
+/// One turn's record, or an edit's between turns: its `turn` is the count of turns before
+/// it, and its block is its input, URL and revisions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recorded {
     pub turn: u64,
@@ -56,6 +57,12 @@ pub enum Input {
     },
     Edit {
         token: String,
+    },
+    /// A typed edit of the property the app's source writes on the element at `target`.
+    Style {
+        target: String,
+        property: String,
+        value: String,
     },
     /// An input the record names only by its kind (an observation, a shown input).
     Other {
@@ -140,6 +147,11 @@ impl Display for Input {
             Input::Back => write!(f, "back"),
             Input::Deliver { ticket, reply } => write!(f, "deliver {ticket} {reply}"),
             Input::Edit { token } => write!(f, "edit {token}"),
+            Input::Style {
+                target,
+                property,
+                value,
+            } => write!(f, "edit {target} {property} {value}"),
             Input::Other { kind } => write!(f, "{kind}"),
         }
     }
@@ -174,6 +186,12 @@ impl Display for Commit {
 
 impl Display for Recorded {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let (engine, presented) = (self.revisions.engine, self.revisions.presented);
+        let revisions = format!("revisions engine {engine} applied absent presented {presented}");
+        if let Input::Edit { .. } | Input::Style { .. } = self.input {
+            writeln!(f, "edit at {}\n  input {}", self.checkpoint, self.input)?;
+            return writeln!(f, "  url {}\n  {revisions}", self.url);
+        }
         writeln!(f, "turn {} at {}", self.turn, self.checkpoint)?;
         writeln!(f, "  input {}\n  handler {}", self.input, self.handler)?;
         for w in &self.writes {
@@ -189,12 +207,7 @@ impl Display for Recorded {
         if let Some(t) = self.completed {
             writeln!(f, "  completed {t}")?;
         }
-        let (engine, presented) = (self.revisions.engine, self.revisions.presented);
-        writeln!(f, "  {}\n  url {}", self.commit, self.url)?;
-        writeln!(
-            f,
-            "  revisions engine {engine} applied absent presented {presented}"
-        )
+        writeln!(f, "  {}\n  url {}\n  {revisions}", self.commit, self.url)
     }
 }
 

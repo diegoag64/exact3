@@ -18,6 +18,7 @@ macro_rules! pick {
 
 pub mod cli;
 pub mod client;
+pub mod edit;
 mod hosts;
 mod state;
 
@@ -28,7 +29,7 @@ pub use exact_session_api as api;
 use api::{send, Code, Op, Refused, Reply, Request};
 use exact_engine_api::Engine;
 use exact_engine_interim::Interim;
-use exact_scene::{Side, Sides, Tables, TextColour};
+use exact_scene::{Side, Tables, TextColour};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::fs::MetadataExt;
@@ -114,18 +115,28 @@ impl Provenance for Interim {
     }
 }
 
-/// The value `property` resolves to on `node` in a scene's side tables: `#rrggbbaa` for a
-/// colour, in the light scheme; none where the node sets none. Only `text_color` is read.
-pub fn resolved(sides: &Sides, node: u32, property: &str) -> Result<Option<String>, String> {
-    let row = match property {
-        "text_color" => TextColour::of(sides).get(&u64::from(node)),
-        _ => {
-            return Err(format!(
-                "no property `{property}` is read; read `text_color`"
-            ))
+/// The value `property` resolves to on `node` in a scene's tables: `#rrggbbaa` for
+/// `text_color`, in the light scheme; `<n>px` for `row_gap`, the space the scene leaves
+/// between the node's first two children; none where the node sets or has none.
+pub fn resolved(scene: &Tables, node: u32, property: &str) -> Result<Option<String>, String> {
+    let item = |n: u32| scene.items.iter().find(|i| i.node.node == n);
+    match property {
+        "text_color" => {
+            let row = TextColour::of(&scene.sides).get(&u64::from(node));
+            Ok(row.map(|(c, _)| format!("#{:08x}", c.light)))
         }
-    };
-    Ok(row.map(|(c, _)| format!("#{:08x}", c.light)))
+        "row_gap" => {
+            let children = item(node).map_or(&[][..], |i| &i.children[..]);
+            let mut frames = children.iter().filter_map(|&c| item(c)).map(|i| i.node);
+            Ok(match (frames.next(), frames.next()) {
+                (Some(a), Some(b)) => Some(format!("{}px", b.y - (a.y + a.height))),
+                _ => None,
+            })
+        }
+        _ => Err(format!(
+            "no property `{property}` is read; read `text_color` or `row_gap`"
+        )),
+    }
 }
 
 /// FNV-1a, continued from `from` (zero starts it).

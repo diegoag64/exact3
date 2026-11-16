@@ -7,12 +7,12 @@ publish = false
 
 [dependencies]
 exact-diag = { path = "../../diag" }
+exact-session = { path = ".." }
 exact-session-host = { path = "../host" }
 exact-static-web = { path = "../../web" }
 serde_json = "1"
 
 [dev-dependencies]
 exact-session-host-interim = { path = "../host/interim" }
-exact-session = { path = ".." }
 exact-session-host-conformance = { path = "../host/tests/conformance" }
 tempfile = "3"

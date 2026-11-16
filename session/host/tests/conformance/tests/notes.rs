@@ -103,6 +103,13 @@ enum Seed {
     AcceptsAnUnknownToken,
     /// States it refuses `set-token`, and refuses it by name.
     RefusesSetToken,
+    /// Answers a typed edit as kept without applying it, so it presents the old value.
+    PresentsTheOldGap,
+    /// Takes a typed edit by relaunching and replaying every record but its typings, and
+    /// says it kept its state.
+    LosesTheDraftOnATypedEdit,
+    /// States it refuses `set-style`, and refuses it by name.
+    RefusesSetStyle,
 }
 
 struct Seeded {
@@ -118,6 +125,42 @@ struct Seeded {
     app: PathBuf,
     sent: Option<String>,
     relaunched: bool,
+    /// Each record with an effect it was sent since launch.
+    journal: Vec<Record>,
+}
+
+impl Seeded {
+    /// A typed edit, mutated as the seed says; `None` for the host's own answer.
+    fn typed(&mut self, record: &Record) -> Option<Answer> {
+        let kept = || Ok(Answered::StyleSet(Applied::Kept));
+        // An edit the host would refuse is the host's to refuse.
+        let Record::SetStyle {
+            test_id,
+            property,
+            value,
+        } = record
+        else {
+            return None;
+        };
+        exact_session::edit::check(&self.app, test_id, property, value).ok()?;
+        match self.seed {
+            Seed::PresentsTheOldGap => {
+                let at = self.host.send(Record::Revisions).at;
+                Some(Answer { at, result: kept() })
+            }
+            Seed::LosesTheDraftOnATypedEdit => {
+                self.host.send(Record::Relaunch).result.ok()?;
+                let typed = |r: &&Record| !matches!(r, Record::Type { .. });
+                for r in self.journal.clone().iter().filter(typed) {
+                    self.host.send(r.clone());
+                }
+                let mut answer = self.host.send(record.clone());
+                answer.result = answer.result.and(kept());
+                Some(answer)
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Host for Seeded {
@@ -127,10 +170,37 @@ impl Host for Seeded {
 
     fn send(&mut self, record: Record) -> Answer {
         self.relaunched |= record == Record::Relaunch;
-        if self.seed == Seed::RefusesSetToken && record.verb() == Some("set-token") {
+        let stated = |verb: &str| self.about.refuses.iter().any(|r| r == verb);
+        let refused = match record.verb() {
+            Some("set-token") => self.seed == Seed::RefusesSetToken,
+            Some("set-style") => stated("set-style"),
+            _ => false,
+        };
+        if let (true, Some(verb)) = (refused, record.verb()) {
             let at = self.host.send(Record::Revisions).at;
-            let result = Err(Box::new(self.about.refusal("set-token")));
+            let result = Err(Box::new(self.about.refusal(verb)));
             return Answer { at, result };
+        }
+        if let Record::SetStyle { .. } = &record {
+            if let Some(answer) = self.typed(&record) {
+                self.journal.push(record);
+                return answer;
+            }
+        }
+        let effect = matches!(
+            record,
+            Record::Open(_)
+                | Record::Press(_)
+                | Record::Type { .. }
+                | Record::Back
+                | Record::Reply { .. }
+                | Record::SetToken { .. }
+        );
+        if effect {
+            self.journal.push(record.clone());
+        }
+        if record == Record::Relaunch {
+            self.journal.clear();
         }
         if let Record::SetToken { name, value } = &record {
             self.sent = Some(value.clone());
@@ -241,8 +311,24 @@ fn report(seed: Seed, name: &str, witness: Option<&mut dyn FnMut() -> u64>) -> R
         Seed::AcceptsARefusedVerb => about.refuses.push("inspect".into()),
         Seed::RefusesPress => about.refuses.push("press".into()),
         Seed::RefusesSetToken => about.refuses.push("set-token".into()),
+        Seed::RefusesSetStyle => about.refuses.push("set-style".into()),
         Seed::ClaimsADeclaredPlatform => about.platform = Some("seeded".into()),
         _ => {}
+    }
+    // A seed of another rule class declares it refuses `set-style`, so the typed round trip,
+    // which the host's own run and the typed seeds take, is recorded as not reached.
+    let typed = [
+        Seed::None,
+        Seed::PresentsTheOldGap,
+        Seed::LosesTheDraftOnATypedEdit,
+    ];
+    let listed = [
+        Seed::RefusesSetStyle,
+        Seed::RefusesPress,
+        Seed::RefusesSetToken,
+    ];
+    if !typed.contains(&seed) && !listed.contains(&seed) {
+        about.refuses.push("set-style".into());
     }
     let read = BTreeMap::new();
     let (own, sent, relaunched) = (vec![], None, false);
@@ -255,6 +341,7 @@ fn report(seed: Seed, name: &str, witness: Option<&mut dyn FnMut() -> u64>) -> R
         app: app.clone(),
         sent,
         relaunched,
+        journal: vec![],
     };
     conform_with(&mut seeded, &app, &scratch.0, witness).expect("the check runs")
 }
@@ -347,7 +434,7 @@ fn hourly_the_interim_host_conforms_against_a_witness_of_no_platform_input() {
     assert_eq!(
         checked,
         Report {
-            edits: vec![Applied::Kept],
+            edits: vec![Applied::Kept, Applied::Replayed],
             ..Report::default()
         }
     );
@@ -467,4 +554,41 @@ fn hourly_a_host_that_refuses_set_token_leaves_the_round_trip_unreached() {
             steps
         }]
     );
+}
+
+#[test]
+fn seeded_a_host_that_presents_the_old_value_after_a_typed_edit() {
+    let seed = Seed::PresentsTheOldGap;
+    refused_first_at(seed, "oldgap", "typed round trip: edit", &["gap"]);
+}
+
+#[test]
+fn hourly_seeded_a_host_that_loses_the_draft_on_a_typed_edit_and_says_it_kept_it() {
+    let refused = refusals(Seed::LosesTheDraftOnATypedEdit, "typeddraft");
+    eprintln!("lost draft on a typed edit refused: {refused:?}");
+    let first = refused.first().map(|(step, _)| step.as_str());
+    assert_eq!(first, Some("typed round trip: edit"), "{refused:?}");
+    let back = |r: &&(String, &str)| r.0 == "typed round trip: back to the draft" && r.1 == "texts";
+    assert!(refused.iter().any(|r| back(&r)), "{refused:?}");
+}
+
+/// A host that states it refuses `set-style` is refused there by name, not failed, and the
+/// typed round trip is reported once as not reached.
+#[test]
+fn hourly_a_host_that_refuses_set_style_leaves_the_typed_round_trip_unreached() {
+    let checked = report(Seed::RefusesSetStyle, "refusesstyle", None);
+    assert_eq!(checked.failures, []);
+    let step = "typed round trip".to_string();
+    assert_eq!(
+        checked.refused,
+        [Refusal {
+            step: step.clone(),
+            verb: "set-style"
+        }]
+    );
+    let unreached = Unreached {
+        verb: "set-style",
+        steps: vec![step],
+    };
+    assert_eq!(checked.unreached, [unreached]);
 }

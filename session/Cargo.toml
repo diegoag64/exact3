@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 contract = { path = "../contract/cli" }
+contract-lower = { path = "../contract/lower" }
+contract-syntax = { path = "../contract/syntax" }
 exact-diag = { path = "../diag" }
 exact-engine-api = { path = "../engine/api" }
 exact-engine-interim = { path = "../engine/interim" }
