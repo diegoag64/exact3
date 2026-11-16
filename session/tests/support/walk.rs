@@ -133,6 +133,17 @@ fn steps(
     passes("Back cancels the detail request", &e, 4, |r| {
         r["url"] == "/" && r["cancelled"] == json!([2])
     })?;
+    if host.is_none() {
+        let e = at("why the request Back cancelled", &["why", "2"])?;
+        passes("why the request Back cancelled", &e, 4, |r| {
+            let text = r["text"].as_str().unwrap_or_default();
+            text.contains("cancelled by turn 3") && text.contains("input back")
+        })?;
+        let e = at("the record of Back", &["record"])?;
+        passes("the record of Back", &e, 4, |r| {
+            r["turns"][0]["input"] == "back" && r["turns"][0]["cancelled"] == json!([2])
+        })?;
+    }
     let e = at("nothing outstanding after Back", &["requests"])?;
     passes("nothing outstanding after Back", &e, 4, |r| {
         r["outstanding"] == json!([])

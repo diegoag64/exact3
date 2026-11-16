@@ -72,9 +72,11 @@ refusals = [
 # Raised by ending a session and reading what a node presents (LLP 1172.025 A2,
 # A2a): two verbs, `close` and `style`, which were reachable only through the
 # session's interface, their pages and their lines in the list, to 13,625 bytes.
+# Raised by the record's reader (LLP 1172.025 A3): two verbs, `record` and `why`,
+# their pages and their lines in the list, to 15,073 bytes.
 [budget]
-verbs = 19
-help_bytes = 13625
+verbs = 21
+help_bytes = 15073
 
 [[flag]]
 name = "json"
@@ -962,6 +964,68 @@ output = '''
   "properties": {
     "closed": { "type": "array", "items": { "type": "string" }, "description": "The hosts it closed, each having released what it held; `engine` when the session ended." },
     "session": { "enum": ["closed", "running"], "description": "`closed`: its socket and directory are gone, and a session verb is refused until `exact open`." }
+  }
+}
+'''
+
+[[operation]]
+verb = "record"
+summary = "Print what turns did, from the session's record."
+description = """
+The last turn, the turn a checkpoint ends at, or with `--since` each turn
+after it (or every turn): input, handler, writes, requests, commit, URL and
+revisions. Moves no checkpoint."""
+handler = "exact_session::cli::turns_recorded"
+hosts = []
+engine = true
+target = { name = "checkpoint", required = false, help = "The checkpoint whose turn to print." }
+flags = [{ name = "since", help = "Print every turn after the checkpoint." }]
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.unknown-checkpoint"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["checkpoint", "session", "text", "turns"],
+  "properties": {
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "session": { "type": "string", "description": "The session's name, which qualifies its tickets." },
+    "text": { "type": "string", "description": "The turns as lines, as printed." },
+    "turns": { "type": "array", "items": { "type": "object", "description": "One turn: input, handler, writes, issued, cancelled, completed, commit, url, revisions." } }
+  }
+}
+'''
+
+[[operation]]
+verb = "why"
+summary = "Say why a request or a state path is as it is, from the record."
+description = """
+A request: the turn that issued it and how it settled. A state path: the turn
+and assignment that last wrote it, before and after, and earlier writes by
+checkpoint. Moves no checkpoint."""
+handler = "exact_session::cli::why"
+hosts = []
+engine = true
+target = { name = "subject", required = true, help = "A ticket (`<n>` or `<session>/<n>`) or a state path." }
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.why-unanswered"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["checkpoint", "session", "subject", "text", "why"],
+  "properties": {
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "session": { "type": "string" },
+    "subject": { "type": "string" },
+    "text": { "type": "string", "description": "The answer as lines, as printed." },
+    "why": { "type": "object", "description": "`request` or `state`, with the turns it cites." }
   }
 }
 '''

@@ -19,8 +19,9 @@
 # 20: `exact governs` adds four (LLP 1172.025 B3).
 # 29: arguments that take a value add one; the resident session's verbs add
 # eight (LLP 1172.025 A2).
+# 30: `why` adds one, a subject the record does not answer (LLP 1172.025 A3).
 [budget]
-ids = 29
+ids = 30
 
 [[diagnostic]]
 id = "cli.missing-verb"
@@ -392,4 +393,18 @@ A reopen builds the app again, replays the journal to the checkpoint and
 compares each turn record with the one the journal's turn left. A difference
 means the app or the engine changed since; the session keeps its engine and
 names the first turn that differs.
+"""
+
+[[diagnostic]]
+id = "session.why-unanswered"
+layer = "session"
+class = "finding"
+severity = "error"
+title = "The record does not answer for the subject"
+rule = """
+`why` answers from the session's record for two kinds of subject: a request,
+by its ticket (`<n>`, or `<session>/<n>` naming the session that issued it),
+and a state path. A ticket no turn of this session issued, a ticket another
+session issued, and a name that is no state path are refused, naming what
+`why` answers. Nodes and styles are not answered yet.
 """

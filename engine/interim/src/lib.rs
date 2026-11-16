@@ -1,6 +1,8 @@
 //! Interim [`Engine`] over the copied runner, retired by the shell (README).
 #![forbid(unsafe_code)]
 mod build;
+mod record;
+pub use record::{Declaration, Detail, Place};
 #[cfg(test)]
 mod token_tests;
 pub use build::DEFAULT_VIEWPORT;
@@ -13,11 +15,11 @@ use exact_location::Reason;
 use exact_plan::{Plan, Value};
 use exact_runner::runner::{ControlValue, Event as Raw, RunnerError};
 pub use exact_runner::RunnerLinks as Links;
-pub use host::{Publish, RECEIPTS, WALK};
 use exact_runner::{
     agent, DataError, DataSource, FailureKind as RunnerFailure, Outcome, Response, Runner,
 };
 use exact_scene::{Facts, Tables};
+pub use host::{Publish, RECEIPTS, WALK};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -51,6 +53,7 @@ pub struct Interim {
     runner: Option<Runner<Declared>>,
     at: Ledger,
     scene: host::Host,
+    declarations: record::Declarations,
 }
 #[derive(Default)]
 struct Ledger {
@@ -63,6 +66,10 @@ struct Ledger {
     url: String,
     top: u64,
     visits: Vec<(u64, String)>,
+    /// Beside `turns`, where the development source map is installed.
+    details: Vec<Detail>,
+    /// The runner's cause for the turn in progress, if it refused it.
+    refusal: Option<String>,
 }
 impl Interim {
     /// The optional links selected by a delivered plan, before construction.
@@ -121,6 +128,7 @@ impl Interim {
             runner: None,
             at: Ledger::default(),
             scene: host::Host::publishing(session, publish)?,
+            declarations: Default::default(),
         })
     }
     pub fn walk(&self) -> Result<Option<Tables>, String> {
@@ -148,6 +156,8 @@ impl Interim {
     }
     fn turn(&mut self, cause: Cause, act: impl FnOnce(&mut Self) -> Verdict) -> Verdict {
         let before = self.slots();
+        let (target, handler) = self.aimed(&cause);
+        self.at.refusal = None;
         let verdict = act(self);
         if let Some(runner) = &self.runner {
             self.scene.retain(runner.kernel());
@@ -175,7 +185,21 @@ impl Interim {
                 slot,
                 value,
             })
-            .collect();
+            .collect::<Vec<_>>();
+        if self.map.is_some() {
+            let old = |w: &Write| {
+                before
+                    .iter()
+                    .find(|(s, _)| *s == w.slot)
+                    .map(|b| b.1.clone())
+            };
+            self.at.details.push(Detail {
+                target,
+                handler,
+                old: writes.iter().map(old).collect(),
+                refusal: self.at.refusal.take(),
+            });
+        }
         self.at.turns.push(Turn {
             index: self.at.turns.len() as u64,
             cause,
@@ -273,8 +297,15 @@ fn json(value: &Value) -> String {
     agent::untyped_json(value, &mut out);
     out
 }
-fn committed<T>(result: Result<T, RunnerError>) -> Verdict {
-    result.map_or(Verdict::CommitRefused, |_| Verdict::Accepted)
+/// The verdict for a runner's result, keeping its cause for the turn's detail.
+fn committed<T>(cause: &mut Option<String>, result: Result<T, RunnerError>) -> Verdict {
+    match result {
+        Ok(_) => Verdict::Accepted,
+        Err(e) => {
+            *cause = Some(format!("{e:?}"));
+            Verdict::CommitRefused
+        }
+    }
 }
 impl Engine for Interim {
     type Capability = Capability;
@@ -330,12 +361,14 @@ impl Engine for Interim {
                 return Verdict::Ended;
             };
             match event {
-                Event::Press { node } => committed(runner.dispatch(node, Raw::Press)),
+                Event::Press { node } => {
+                    committed(&mut me.at.refusal, runner.dispatch(node, Raw::Press))
+                }
                 Event::Text { node, text } => {
                     let raw = Raw::Input(ControlValue::Text(text));
-                    committed(runner.dispatch(node, raw))
+                    committed(&mut me.at.refusal, runner.dispatch(node, raw))
                 }
-                Event::Back => committed(runner.host_back(me.at.top)),
+                Event::Back => committed(&mut me.at.refusal, runner.host_back(me.at.top)),
                 Event::Shown { .. } | Event::Observed { .. } => unreachable!(),
             }
         })
@@ -392,10 +425,17 @@ impl Engine for Interim {
                 },
             };
             let runner = me.runner.as_mut().expect("issued work has a runner");
+            // `land_then` advances the runner: it is called once, as before.
             match runner.fulfill(ticket, outcome) {
-                Ok(_) if runner.land_then().error.is_some() => Verdict::CommitRefused,
-                Ok(None) => Verdict::Cancelled,
-                result => committed(result),
+                Ok(landed) => match (runner.land_then().error, landed) {
+                    (Some(e), _) => {
+                        me.at.refusal = Some(format!("{e:?}"));
+                        Verdict::CommitRefused
+                    }
+                    (None, None) => Verdict::Cancelled,
+                    (None, Some(_)) => Verdict::Accepted,
+                },
+                result => committed(&mut me.at.refusal, result),
             }
         })
     }
@@ -452,7 +492,7 @@ impl Engine for Interim {
         };
         let url = canonical.as_str();
         let verdict = self.turn(Cause::Open(url.into()), |me| match me.runner.as_mut() {
-            Some(runner) => committed(runner.host_go(url)),
+            Some(runner) => committed(&mut me.at.refusal, runner.host_go(url)),
             None => {
                 let kernel = Kernel::new((me.measure)());
                 let booted = Runner::boot_with_delivery_linked(

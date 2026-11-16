@@ -1,0 +1,93 @@
+turn 0 at 1.28d22cfba3fbec81
+  input open /
+  handler router
+  write nav absent -> ["notes",[["notes",[[0,"notes","/","notes",[""],""]]]],1] at absent
+  write draft absent -> "" at absent
+  write draftOf absent -> "" at absent
+  write saved absent -> null at absent
+  issued 1 GET https://notes.example/notes for list
+  commit accepted
+  url /
+  revisions engine 0 applied absent presented 0
+turn 1 at 2.16dad2c3c79110a2
+  input deliver 1 response 200
+  handler lands list at app.contract:32:3
+  completed 1
+  commit accepted
+  url /
+  revisions engine 0 applied absent presented 0
+turn 2 at 3.45be7b511c4c71a9
+  input press row-2
+  handler open at app.contract:37:3
+  write nav ["notes",[["notes",[[0,"notes","/","notes",[""],""]]]],1] -> ["notes",[["notes",[[0,"notes","/","notes",[""],""],[1,"note","/notes/2","notes",["2"],""]]]],2] at app.contract:38:5
+  issued 2 GET https://notes.example/notes/2 for detail
+  commit accepted
+  url /notes/2
+  revisions engine 0 applied absent presented 0
+turn 3 at 4.f2e79c6cfaf5d615
+  input back
+  handler router
+  write nav ["notes",[["notes",[[0,"notes","/","notes",[""],""],[1,"note","/notes/2","notes",["2"],""]]]],2] -> ["notes",[["notes",[[0,"notes","/","notes",[""],""]]]],2] at absent
+  cancelled 2
+  commit accepted
+  url /
+  revisions engine 0 applied absent presented 0
+turn 4 at 5.8a39ebdb34352882
+  input press row-2
+  handler open at app.contract:37:3
+  write nav ["notes",[["notes",[[0,"notes","/","notes",[""],""]]]],2] -> ["notes",[["notes",[[0,"notes","/","notes",[""],""],[2,"note","/notes/2","notes",["2"],""]]]],3] at app.contract:38:5
+  issued 3 GET https://notes.example/notes/2 for detail
+  commit accepted
+  url /notes/2
+  revisions engine 0 applied absent presented 0
+turn 5 at 6.f63bc0314f8511ac
+  input deliver 3 response 200
+  handler lands detail at app.contract:33:3
+  completed 3
+  commit accepted
+  url /notes/2
+  revisions engine 0 applied absent presented 0
+turn 6 at 7.ec0654de06f35a3d
+  input type title "Ideas, sorted"
+  handler edit at app.contract:39:3
+  write draft "" -> "Ideas, sorted" at app.contract:40:5
+  write draftOf "" -> "2" at app.contract:41:5
+  commit accepted
+  url /notes/2
+  revisions engine 0 applied absent presented 0
+turn 7 at 8.65e193f481994a58
+  input type title "Draft"
+  handler edit at app.contract:39:3
+  write draft "Ideas, sorted" -> "Draft" at app.contract:40:5
+  commit accepted
+  url /notes/2
+  revisions engine 0 applied absent presented 0
+turn 8 at 9.8c20a37ae7cb9821
+  input type title "Ideas, sorted"
+  handler edit at app.contract:39:3
+  write draft "Draft" -> "Ideas, sorted" at app.contract:40:5
+  commit accepted
+  url /notes/2
+  revisions engine 0 applied absent presented 0
+turn 9 at 10.3195d73d0df676fc
+  input type save "x"
+  handler absent
+  commit refused: InvalidEvent { event: "input" }; nothing changed
+  url /notes/2
+  revisions engine 0 applied absent presented 0
+turn 10 at 11.43af1e5697bcdc66
+  input press save
+  handler save at app.contract:42:3
+  issued 4 PATCH https://notes.example/notes/2 for saved
+  commit accepted
+  url /notes/2
+  revisions engine 0 applied absent presented 0
+turn 11 at 12.78d88f5d2e25a02b
+  input deliver 4 response 200
+  handler lands saved at app.contract:34:3
+  write saved null -> [2,"Ideas, sorted"] at absent
+  issued 5 GET https://notes.example/notes for list
+  completed 4
+  commit accepted
+  url /notes/2
+  revisions engine 0 applied absent presented 0

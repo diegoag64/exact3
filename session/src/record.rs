@@ -1,0 +1,270 @@
+//! The record's reader (LLP 1172.025 A3): each turn the journal holds, with what the
+//! engine's provenance adds, as `record` prints it; and `why`, answered from those
+//! records and nothing else. Neither runs a turn nor moves a checkpoint.
+use super::{Entry, State};
+use crate::api::{Cited, Code, Commit, Handler, How, Input, Issued, Range, Recorded};
+use crate::api::{Refused, Requested, Settled, Stated, Why, Written};
+use crate::{Provenance, Resolved};
+use exact_engine_api::{Cause, Engine, Event, Reply, Turn, Verdict};
+use exact_engine_interim::{Declaration, Detail};
+
+/// What `why` answers today, for a refusal to name.
+const ANSWERS: &str = "`why` answers a request ticket (`<n>`, or `<session>/<n>`) or a state path today; nodes and styles are not answered yet";
+
+impl<E: Engine + Resolved + Provenance> State<E> {
+    /// The record of the turns `range` names.
+    pub(super) fn record(&self, range: &Range) -> Result<Vec<Recorded>, Refused> {
+        let (turns, unknown) = (self.engine.turns(0), Code::UnknownCheckpoint);
+        let at = |id: &str| {
+            let message = format!("no checkpoint {id} on this session's journal");
+            self.located(id)
+                .map(|(at, _)| at)
+                .ok_or(Refused::new(unknown, message))
+        };
+        let n = turns.len();
+        let (from, to) = match range {
+            Range::Last => (n.saturating_sub(1), n),
+            Range::At(id) => at(id).map(|at| (at.saturating_sub(1), at))?,
+            Range::Since(None) => (0, n),
+            Range::Since(Some(id)) => (at(id)?, n),
+        };
+        Ok((from..to).map(|i| self.recorded(i, &turns[i])).collect())
+    }
+
+    fn recorded(&self, i: usize, turn: &Turn) -> Recorded {
+        let detail = self.engine.detail(turn.index).unwrap_or_default();
+        let cursor = self.between.iter().filter(|(at, _)| *at <= i).count();
+        let (input, handler) = self.input(i, &turn.cause, &detail);
+        let write = |(k, w): (usize, &exact_engine_api::Write)| Written {
+            path: w.slot.clone(),
+            old: detail.old.get(k).cloned().flatten(),
+            new: w.value.clone(),
+            at: w.source.and_then(|s| self.engine.place(s)),
+        };
+        let issued = |t: &u64| {
+            let (_, seen) = self.books.held.get(t)?;
+            let (method, url, target) =
+                (seen.method.clone(), seen.url.clone(), seen.target.clone());
+            Some(Issued {
+                ticket: *t,
+                method,
+                url,
+                target,
+            })
+        };
+        let commit = match turn.verdict {
+            Verdict::Accepted => Commit::Accepted,
+            v @ (Verdict::CommitRefused | Verdict::AppRefused) => Commit::Refused {
+                cause: detail.refusal.clone().unwrap_or(v.fix().into()),
+            },
+            v => Commit::Door {
+                verdict: format!("{v:?}"),
+            },
+        };
+        let completed = match (&turn.cause, &commit) {
+            (_, Commit::Door { .. }) => None,
+            (Cause::Deliver(t), _) => Some(*t),
+            _ => None,
+        };
+        Recorded {
+            turn: turn.index,
+            checkpoint: self.checkpoint_at(i + 1, cursor),
+            input,
+            handler,
+            writes: turn.writes.iter().enumerate().map(write).collect(),
+            issued: turn.released.iter().filter_map(issued).collect(),
+            cancelled: turn.cancelled.clone(),
+            completed,
+            commit,
+            url: turn.url.clone(),
+            revisions: self.revisions.get(i).copied().unwrap_or_default(),
+        }
+    }
+
+    /// A turn's input, and what ran it.
+    fn input(&self, i: usize, cause: &Cause, detail: &Detail) -> (Input, Handler) {
+        let other = |kind: &str| (Input::Other { kind: kind.into() }, Handler::Absent);
+        let (target, text) = match cause {
+            Cause::Open(url) => return (Input::Open { url: url.clone() }, Handler::Router),
+            Cause::Event(Event::Back) => return (Input::Back, Handler::Router),
+            Cause::Event(Event::Press { node }) => (*node, None),
+            Cause::Event(Event::Text { node, text }) => (*node, Some(text.clone())),
+            Cause::Event(Event::Shown { .. }) => return other("shown"),
+            Cause::Event(Event::Observed { .. }) => return other("observed"),
+            Cause::Edit(token) => {
+                return (
+                    Input::Edit {
+                        token: token.clone(),
+                    },
+                    Handler::Absent,
+                )
+            }
+            Cause::Deliver(ticket) => {
+                let reply = match self.journal.get(i) {
+                    Some(Entry::Deliver(_, Some(Reply::Response { status, .. }))) => {
+                        format!("response {status}")
+                    }
+                    Some(Entry::Deliver(_, Some(Reply::Failed { kind, message }))) => {
+                        format!("failed {kind:?} {message:?}")
+                    }
+                    _ => "reply absent".into(),
+                };
+                let handler = self
+                    .books
+                    .held
+                    .get(ticket)
+                    .map_or(Handler::Absent, |(_, seen)| {
+                        let at = self.declared_target(&seen.target);
+                        Handler::Lands {
+                            target: seen.target.clone(),
+                            at,
+                        }
+                    });
+                return (
+                    Input::Deliver {
+                        ticket: *ticket,
+                        reply,
+                    },
+                    handler,
+                );
+            }
+        };
+        let target = detail.target.clone().unwrap_or(format!("node {target}"));
+        let input = match text {
+            Some(text) => Input::Type { target, text },
+            None => Input::Press { target },
+        };
+        let handler = detail.handler.clone().map_or(Handler::Absent, |name| {
+            let at = self.engine.declared(Declaration::Action, &name);
+            Handler::Action { name, at }
+        });
+        (input, handler)
+    }
+
+    /// The declaration of the resource or mutation `target`.
+    fn declared_target(&self, target: &str) -> Option<String> {
+        let kinds = [Declaration::Resource, Declaration::Slot];
+        kinds
+            .into_iter()
+            .find_map(|k| self.engine.declared(k, target))
+    }
+
+    /// `why <subject>`, from the whole record.
+    pub(super) fn why(&self, subject: &str) -> Result<Why, String> {
+        let all = self.record(&Range::Since(None)).map_err(|r| r.message)?;
+        let ticket = match subject.split_once('/') {
+            Some((session, n)) if n.parse::<u64>().is_ok() && session != self.name => {
+                let mine = &self.name;
+                let theirs =
+                    format!("request {n} is session {session}'s, not this session's ({mine})");
+                return Err(format!("{theirs}; ask `why` in that session's app"));
+            }
+            Some((_, n)) => n.parse::<u64>().ok(),
+            None => subject.parse::<u64>().ok(),
+        };
+        match ticket {
+            Some(t) => request(&all, t, |target| self.declared_target(target)),
+            None => self.state(&all, subject),
+        }
+    }
+
+    fn state(&self, all: &[Recorded], path: &str) -> Result<Why, String> {
+        let declared = self.engine.declared(Declaration::Slot, path);
+        let mut writes = (all.iter().rev()).flat_map(|t| {
+            t.writes
+                .iter()
+                .filter(|w| w.path == path)
+                .map(move |w| (t, w))
+        });
+        let last = writes.next();
+        if last.is_none() && declared.is_none() {
+            let neither = format!("`{path}` is no request and no state path of this session");
+            return Err(format!("{neither}; {ANSWERS}"));
+        }
+        // A write with no value before it is the value at launch.
+        let (written, launched) = match last {
+            Some((by, w)) if w.old.is_none() => {
+                (None, Some(format!("{} at turn {}", w.new, by.turn)))
+            }
+            Some((by, w)) => (Some((Cited::of(by), w.clone())), None),
+            None => (None, None),
+        };
+        let earlier = writes
+            .filter(|(_, w)| w.old.is_some())
+            .map(|(t, _)| Cited::of(t));
+        let earlier = earlier.filter(|_| written.is_some()).collect();
+        let path = path.into();
+        Ok(Why::State(Stated {
+            path,
+            written,
+            launched,
+            earlier,
+            declared,
+        }))
+    }
+}
+
+/// How request `t` stands, read from the turns after the one that issued it.
+fn request(
+    all: &[Recorded],
+    t: u64,
+    declared: impl Fn(&str) -> Option<String>,
+) -> Result<Why, String> {
+    let issued = |r: &Recorded| {
+        r.issued
+            .iter()
+            .find(|i| i.ticket == t)
+            .map(|i| i.target.clone())
+    };
+    let Some((at, target)) = all
+        .iter()
+        .enumerate()
+        .find_map(|(k, r)| Some((k, issued(r)?)))
+    else {
+        return Err(format!(
+            "no request {t} was issued in this session's record; {ANSWERS}"
+        ));
+    };
+    let mut settled = None;
+    for (k, turn) in all.iter().enumerate().skip(at + 1) {
+        let by = Cited::of(turn);
+        if turn.cancelled.contains(&t) {
+            let superseded = turn.issued.iter().find(|i| i.target == target);
+            let because = match (&turn.commit, superseded) {
+                (Commit::Refused { .. }, _) => "a refused turn".to_string(),
+                (_, Some(next)) => format!("superseded by request {}", next.ticket),
+                _ if all[k - 1].url != turn.url => {
+                    format!("left the route {} for {}", all[k - 1].url, turn.url)
+                }
+                _ => "its owner went".to_string(),
+            };
+            settled = Some(Settled {
+                how: How::Cancelled,
+                by,
+                because,
+            });
+            break;
+        }
+        if !matches!(turn.input, Input::Deliver { ticket, .. } if ticket == t) {
+            continue;
+        }
+        let (how, because) = match &turn.commit {
+            Commit::Door { verdict } => (How::RefusedAtDoor, verdict.clone()),
+            commit => (How::Completed, commit.to_string()),
+        };
+        settled = Some(Settled { how, by, because });
+        // A refusal at the door consumes nothing: a later delivery may still complete it.
+        if how == How::Completed {
+            break;
+        }
+    }
+    let (issued, handler) = (Cited::of(&all[at]), all[at].handler.clone());
+    let from = declared(&target);
+    Ok(Why::Request(Requested {
+        ticket: t,
+        issued,
+        handler,
+        from,
+        settled,
+    }))
+}

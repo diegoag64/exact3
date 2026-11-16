@@ -21,6 +21,8 @@ impl Interim {
             .canonicalize()
             .map_err(|e| e.to_string())?;
         engine.app = directory.clone();
+        let json = map.json(&engine.plan.encode());
+        engine.declarations = record::declarations(&json, &directory);
         let table = map.development_table(&engine.plan.encode(), &directory)?;
         engine.development_sites(&table)?;
         engine.edit = Some(edit);

@@ -1,0 +1,28 @@
+{
+  "actual": null,
+  "class": "finding",
+  "consequences": [],
+  "doc": "diag/REFERENCE.md#session.why-unanswered",
+  "expected": null,
+  "fixes": [
+    {
+      "action": {
+        "argv": [
+          "exact",
+          "explain",
+          "session.why-unanswered"
+        ],
+        "kind": "command"
+      },
+      "applicability": "none",
+      "title": "Read the rule for session.why-unanswered"
+    }
+  ],
+  "host_fact": null,
+  "id": "session.why-unanswered",
+  "lost": "Nothing ran.",
+  "message": "`list` is no request and no state path of this session; `why` answers a request ticket (`<n>`, or `<session>/<n>`) or a state path today; nodes and styles are not answered yet",
+  "range": null,
+  "related": [],
+  "severity": "error"
+}

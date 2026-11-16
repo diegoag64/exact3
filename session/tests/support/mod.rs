@@ -50,7 +50,7 @@ impl Scratch {
     }
 
     /// Start a session in `<scratch>/<name>` whose engine `make` builds.
-    pub fn start_with<E: Engine + exact_session::Resolved + 'static>(
+    pub fn start_with<E: Engine + exact_session::Resolved + exact_session::Provenance + 'static>(
         &self,
         name: &str,
         make: impl Fn() -> Result<E, String> + Send + 'static,
@@ -117,6 +117,13 @@ pub enum Seed {
     ClosesSession,
     /// The carrier answers a close itself, naming no host, and the session runs on.
     AnswersClose,
+    /// Each turn `record` reads leaves out its first write.
+    OmitsWrite,
+    /// Each turn `record` reads reports its commit accepted.
+    AcceptsRefused,
+    /// `why <state path>` names the first turn that wrote the value the path holds now,
+    /// as an answer read from current state would.
+    WhyFromCurrentState,
     /// Not a mutation: after each reply, until one to a request that runs a turn, a
     /// second client reads what `title` shows, and the carrier keeps it.
     ReadsTitle,
@@ -150,6 +157,16 @@ fn title(to: &Path) -> Vec<String> {
     };
     match reader.call(Op::Sync(Question::Text { node })) {
         Ok(Answer::Answered(Answered::Texts(texts))) => texts,
+        _ => vec![],
+    }
+}
+
+/// The record since `checkpoint`, as a second client of the session at `to` reads it.
+fn record_since(to: &Path, checkpoint: &str) -> Vec<exact_session::api::Recorded> {
+    let reader = Client::over(UnixStream::connect(to).unwrap()).unwrap();
+    let op = Op::Record(exact_session::api::Range::Since(Some(checkpoint.into())));
+    match reader.call(op) {
+        Ok(Answer::Record(turns)) => turns,
         _ => vec![],
     }
 }
@@ -366,6 +383,32 @@ fn relay(
             Seed::ReplaysCurrentFile if asked.is_some() => {
                 std::fs::write(design, &file).unwrap();
             }
+            Seed::OmitsWrite | Seed::AcceptsRefused if op.get("record").is_some() => {
+                let turns = reply["result"]["Ok"]["record"].as_array_mut();
+                for turn in turns.into_iter().flatten() {
+                    match seed {
+                        Seed::OmitsWrite => drop(turn["writes"].as_array_mut().map(|w| {
+                            if !w.is_empty() {
+                                w.remove(0);
+                            }
+                        })),
+                        _ => turn["commit"] = json!("accepted"),
+                    }
+                }
+            }
+            Seed::WhyFromCurrentState if op.get("why").is_some() => {
+                let (path, why) = (op["why"].clone(), &mut reply["result"]["Ok"]["why"]["Ok"]);
+                let now = why["state"]["written"][1]["new"].clone();
+                let turns = json!(record_since(to, &memory.checkpoints[0]));
+                let first = turns.as_array().into_iter().flatten().find_map(|t| {
+                    let w = t["writes"].as_array()?.iter().find(|w| w["path"] == path)?;
+                    (w["new"] == now).then(|| (t.clone(), w.clone()))
+                });
+                if let Some((turn, write)) = first {
+                    let cited = json!({"turn": turn["turn"], "checkpoint": turn["checkpoint"], "input": turn["input"]});
+                    why["state"]["written"] = json!([cited, write]);
+                }
+            }
             Seed::WaitsFalsely
                 if op.get("wait").is_some() && reply["result"]["Err"].is_object() =>
             {
@@ -500,6 +543,18 @@ pub fn revision() -> Revision {
 impl exact_session::Resolved for Stub {
     fn resolved(&self) -> Result<Option<exact_scene::Tables>, String> {
         self.0.walk()
+    }
+}
+
+impl exact_session::Provenance for Stub {
+    fn detail(&self, turn: u64) -> Option<exact_engine_interim::Detail> {
+        self.0.detail(turn).cloned()
+    }
+    fn declared(&self, kind: exact_engine_interim::Declaration, name: &str) -> Option<String> {
+        exact_session::Provenance::declared(&self.0, kind, name)
+    }
+    fn place(&self, source: exact_engine_api::Source) -> Option<String> {
+        exact_session::Provenance::place(&self.0, source)
     }
 }
 

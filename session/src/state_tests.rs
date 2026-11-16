@@ -8,7 +8,7 @@ fn make() -> Result<exact_engine_interim::Interim, String> {
     )
 }
 fn captured_presentation(seed: bool) {
-    let mut state = State::new(make().unwrap(), Box::new(make), None);
+    let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
     state.ignore_cursor = seed;
     state.handle(Op::Open("/".into())).unwrap();
     let checkpoint = state.checkpoint();
@@ -58,7 +58,7 @@ fn failure_kinds_survive_record_text_and_checkpoint_replay() {
         FailureKind::Status,
         FailureKind::Decode,
     ] {
-        let mut state = State::new(make().unwrap(), Box::new(make), None);
+        let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
         state.handle(Op::Open("/".into())).unwrap();
         let Answer::Work(work) = state.handle(Op::TakeWork).unwrap() else {
             panic!("work");
@@ -117,6 +117,7 @@ fn reopened_before_an_edit(
         make().unwrap(),
         Box::new(make),
         acts_for_app.then_some(&*app),
+        String::new(),
     );
     state.handle(Op::Open("/".into())).unwrap();
     let before = state.checkpoint();

@@ -1,0 +1,316 @@
+//! The record's text form (LLP 1172.025 A3): one turn is one block of plain lines, and
+//! `why` answers in the same words. `--json` carries these types; the text is their
+//! `Display`, so the two cannot disagree. Nothing here holds an address or a time.
+use serde::{Deserialize, Serialize};
+use std::fmt::{self, Display, Formatter};
+
+/// Which turns `record` reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Range {
+    /// The last turn.
+    Last,
+    /// The turn a checkpoint ends at.
+    At(String),
+    /// Every turn after a checkpoint; every turn, with none.
+    Since(Option<String>),
+}
+
+/// One turn's record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recorded {
+    pub turn: u64,
+    /// The checkpoint the turn ends at.
+    pub checkpoint: String,
+    pub input: Input,
+    pub handler: Handler,
+    pub writes: Vec<Written>,
+    pub issued: Vec<Issued>,
+    pub cancelled: Vec<u64>,
+    /// The request a delivery the door admitted completed.
+    pub completed: Option<u64>,
+    pub commit: Commit,
+    pub url: String,
+    pub revisions: Revisions,
+}
+
+/// What caused a turn. A target is a node's test id, or `node <n>` for a node with none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Input {
+    Open {
+        url: String,
+    },
+    Press {
+        target: String,
+    },
+    Type {
+        target: String,
+        text: String,
+    },
+    Back,
+    /// A completion and the request it answers: `response <status>` or `failed <message>`.
+    Deliver {
+        ticket: u64,
+        reply: String,
+    },
+    Edit {
+        token: String,
+    },
+    /// An input the record names only by its kind (an observation, a shown input).
+    Other {
+        kind: String,
+    },
+}
+
+/// What ran the input: an action the node's handler names, the resource or mutation a
+/// delivery lands in, or the router. Each `at` is `file:line:col`, absent by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Handler {
+    Action {
+        name: String,
+        at: Option<String>,
+    },
+    Lands {
+        target: String,
+        at: Option<String>,
+    },
+    Router,
+    /// The node took this input with no handler of its own.
+    Absent,
+}
+
+/// A state path's value before and after the turn, as the language prints them; `old` is
+/// absent when the path had no value (at launch), `at` when no assignment made it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Written {
+    pub path: String,
+    pub old: Option<String>,
+    pub new: String,
+    pub at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Issued {
+    pub ticket: u64,
+    pub method: String,
+    pub url: String,
+    /// The resource or mutation that asked.
+    pub target: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Commit {
+    Accepted,
+    /// The commit was refused, with the engine's cause; nothing it proposed happened.
+    Refused {
+        cause: String,
+    },
+    /// Refused before any commit, by the engine's verdict; nothing ran.
+    Door {
+        verdict: String,
+    },
+}
+
+/// The revisions when the turn ended: the last the engine published to a client of the
+/// session, and the last that client presented. The session's own engine has no applier
+/// of its own, so its applied revision is absent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revisions {
+    pub engine: u64,
+    pub presented: u64,
+}
+
+fn absent(at: &Option<String>) -> &str {
+    at.as_deref().unwrap_or("absent")
+}
+
+fn quoted(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_default()
+}
+
+impl Display for Input {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        match self {
+            Input::Open { url } => write!(f, "open {url}"),
+            Input::Press { target } => write!(f, "press {target}"),
+            Input::Type { target, text } => write!(f, "type {target} {}", quoted(text)),
+            Input::Back => write!(f, "back"),
+            Input::Deliver { ticket, reply } => write!(f, "deliver {ticket} {reply}"),
+            Input::Edit { token } => write!(f, "edit {token}"),
+            Input::Other { kind } => write!(f, "{kind}"),
+        }
+    }
+}
+
+impl Display for Handler {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        match self {
+            Handler::Action { name, at } => write!(f, "{name} at {}", absent(at)),
+            Handler::Lands { target, at } => write!(f, "lands {target} at {}", absent(at)),
+            Handler::Router => write!(f, "router"),
+            Handler::Absent => write!(f, "absent"),
+        }
+    }
+}
+
+impl Display for Written {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        write!(f, "{} {}", self.path, Change(self))
+    }
+}
+
+impl Display for Commit {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        match self {
+            Commit::Accepted => write!(f, "commit accepted"),
+            Commit::Refused { cause } => write!(f, "commit refused: {cause}; nothing changed"),
+            Commit::Door { verdict } => write!(f, "refused at the door: {verdict}; nothing ran"),
+        }
+    }
+}
+
+impl Display for Recorded {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        writeln!(f, "turn {} at {}", self.turn, self.checkpoint)?;
+        writeln!(f, "  input {}\n  handler {}", self.input, self.handler)?;
+        for w in &self.writes {
+            writeln!(f, "  write {w}")?;
+        }
+        for i in &self.issued {
+            let (t, method, url, target) = (i.ticket, &i.method, &i.url, &i.target);
+            writeln!(f, "  issued {t} {method} {url} for {target}")?;
+        }
+        for t in &self.cancelled {
+            writeln!(f, "  cancelled {t}")?;
+        }
+        if let Some(t) = self.completed {
+            writeln!(f, "  completed {t}")?;
+        }
+        let (engine, presented) = (self.revisions.engine, self.revisions.presented);
+        writeln!(f, "  {}\n  url {}", self.commit, self.url)?;
+        writeln!(
+            f,
+            "  revisions engine {engine} applied absent presented {presented}"
+        )
+    }
+}
+
+/// A turn `why` cites: its index, the checkpoint it ends at, and its input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cited {
+    pub turn: u64,
+    pub checkpoint: String,
+    pub input: Input,
+}
+
+impl Cited {
+    pub fn of(t: &Recorded) -> Self {
+        let (turn, checkpoint, input) = (t.turn, t.checkpoint.clone(), t.input.clone());
+        Self {
+            turn,
+            checkpoint,
+            input,
+        }
+    }
+}
+
+impl Display for Cited {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let (turn, checkpoint, input) = (self.turn, &self.checkpoint, &self.input);
+        write!(f, "turn {turn} at {checkpoint}: input {input}")
+    }
+}
+
+/// How a request settled, by the turn that settled it; none while it is outstanding.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settled {
+    pub how: How,
+    pub by: Cited,
+    /// The commit's verdict, why it was cancelled (left the route, superseded by a
+    /// request, a refused turn), or the door's verdict.
+    pub because: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    Completed,
+    Cancelled,
+    RefusedAtDoor,
+}
+
+/// `why <ticket>`: the turn that issued the request, its handler, the declaration of the
+/// resource or mutation that asked, and how it settled.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Requested {
+    pub ticket: u64,
+    pub issued: Cited,
+    pub handler: Handler,
+    pub from: Option<String>,
+    pub settled: Option<Settled>,
+}
+
+/// `why <path>`: the last write and the turn that made it, or the value at launch when
+/// nothing has written it since; the earlier writes, newest first; its declaration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stated {
+    pub path: String,
+    pub written: Option<(Cited, Written)>,
+    pub launched: Option<String>,
+    pub earlier: Vec<Cited>,
+    pub declared: Option<String>,
+}
+
+/// `why`'s answer, from the record and nothing else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    Request(Requested),
+    State(Stated),
+}
+
+impl Display for Why {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        match self {
+            Why::Request(r) => {
+                writeln!(f, "request {}\n  issued by {}", r.ticket, r.issued)?;
+                writeln!(f, "  handler {}; asked from {}", r.handler, absent(&r.from))?;
+                match &r.settled {
+                    None => writeln!(f, "  outstanding"),
+                    Some(Settled { how, by, because }) => {
+                        let how = match how {
+                            How::Completed => "completed",
+                            How::Cancelled => "cancelled",
+                            How::RefusedAtDoor => "refused at the door",
+                        };
+                        writeln!(f, "  {how} by {by}; {because}")
+                    }
+                }
+            }
+            Why::State(s) => {
+                writeln!(f, "state {}", s.path)?;
+                match &s.written {
+                    Some((by, w)) => writeln!(f, "  written by {by}\n  {}", Change(w))?,
+                    None => writeln!(f, "  not written since launch: {}", absent(&s.launched))?,
+                }
+                for e in &s.earlier {
+                    writeln!(f, "  earlier {e}")?;
+                }
+                writeln!(f, "  declared at {}", absent(&s.declared))
+            }
+        }
+    }
+}
+
+/// A write without its path: `<old> -> <new> at <place>`.
+struct Change<'w>(&'w Written);
+
+impl Display for Change<'_> {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let w = self.0;
+        write!(f, "{} -> {} at {}", absent(&w.old), w.new, absent(&w.at))
+    }
+}

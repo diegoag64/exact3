@@ -29,6 +29,8 @@ Verbs:
   reopen     Reopen a checkpoint: a fresh engine replayed to it.
   style      Print the value a style property has on a node.
   close      End the session, or close one of its hosts.
+  record     Print what turns did, from the session's record.
+  why        Say why a request or a state path is as it is, from the record.
 
 Hosts: web, ios, macos, android, linux, windows, watchos, tvos. Each verb's help names the hosts it runs on.
 
@@ -1840,6 +1842,120 @@ Its result, when it passes:
   "required": [
     "closed",
     "session"
+  ],
+  "type": "object"
+}
+```
+
+## `record`
+
+```text
+exact record: Print what turns did, from the session's record.
+
+Usage: exact record [checkpoint] [--since]
+
+The last turn, the turn a checkpoint ends at, or with `--since` each turn
+after it (or every turn): input, handler, writes, requests, commit, URL and
+revisions. Moves no checkpoint.
+
+Hosts: the session's engine.
+Target: <checkpoint>, optional. The checkpoint whose turn to print.
+Flags:
+  --since  Print every turn after the checkpoint.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.unknown-checkpoint, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "session": {
+      "description": "The session's name, which qualifies its tickets.",
+      "type": "string"
+    },
+    "text": {
+      "description": "The turns as lines, as printed.",
+      "type": "string"
+    },
+    "turns": {
+      "items": {
+        "description": "One turn: input, handler, writes, issued, cancelled, completed, commit, url, revisions.",
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "session",
+    "text",
+    "turns"
+  ],
+  "type": "object"
+}
+```
+
+## `why`
+
+```text
+exact why: Say why a request or a state path is as it is, from the record.
+
+Usage: exact why <subject>
+
+A request: the turn that issued it and how it settled. A state path: the turn
+and assignment that last wrote it, before and after, and earlier writes by
+checkpoint. Moves no checkpoint.
+
+Hosts: the session's engine.
+Target: <subject>, required. A ticket (`<n>` or `<session>/<n>`) or a state path.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.why-unanswered, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "text": {
+      "description": "The answer as lines, as printed.",
+      "type": "string"
+    },
+    "why": {
+      "description": "`request` or `state`, with the turns it cites.",
+      "type": "object"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "session",
+    "subject",
+    "text",
+    "why"
   ],
   "type": "object"
 }

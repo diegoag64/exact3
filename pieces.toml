@@ -145,7 +145,13 @@ interface = "session/api/src/lib.rs"
 # removed once it closed (hosts.rs, +19); the engine's resolved scene read without
 # presenting it, and the close answered with each host's answer (lib.rs, +19); the style
 # read on the engine (state.rs, +14); the records' carriage (api, +5).
-ceiling = 1826 # Edits journaled between turns, and the design file restored before a replay.
+# +587 buys the record's reader (LLP 1172.025 A3): the record's text form and `why`'s
+# answer as types whose `Display` is the text (api/record.rs, 256; api, +6); each turn
+# built from the journal and the engine's provenance, and `why` for a request ticket
+# and a state path (record.rs, 251); revisions per turn and one checkpoint lookup shared
+# with reopen (state.rs, +26); the provenance trait (lib.rs, +18); the `record` and
+# `why` handlers (cli.rs, +30).
+ceiling = 2413 # Edits journaled between turns, and the design file restored before a replay.
 
 [[piece]]
 path = "session/host"
@@ -174,7 +180,11 @@ interface = "engine/api/src/lib.rs"
 # 4,107 -> 4,135 (+28) buys spending a reply whose commit is refused (LLP
 # 1172.005 E12): consumed, its target failed with the cause, then shown; the
 # target settlement it shares with an answered reply is one helper.
-ceiling = 4135
+# 4,135 -> 4,267 (+132) buys the interim's provenance for the record's reader (LLP
+# 1172.025 A3), kept only where the development source map is installed: each turn's
+# input target, handler, values before its writes and refusal cause, and the
+# declarations by name (engine/interim/src/record.rs, 94; lib.rs, +36; build.rs, +2).
+ceiling = 4267
 interim = "engine/interim"
 
 [[piece]]

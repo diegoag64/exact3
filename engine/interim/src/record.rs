@@ -1,0 +1,119 @@
+//! What a turn's record carries beyond [`Turn`], kept only where the development source
+//! map is installed, for the session's reader (LLP 1172.025 A3). Read-only: nothing here
+//! changes what a turn does.
+use super::*;
+use exact_kernel::PropId;
+use exact_plan::EventKind;
+
+/// One turn's detail, beside the turn of the same index.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Detail {
+    /// The test id of the node the input was aimed at.
+    pub target: Option<String>,
+    /// The action the node's handler for the input names.
+    pub handler: Option<String>,
+    /// Each write's value before the turn, in the turn's order; none at launch.
+    pub old: Vec<Option<String>>,
+    /// The runner's cause, for a turn it refused.
+    pub refusal: Option<String>,
+}
+
+/// A declaration's kind, as the source map lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Declaration {
+    Slot,
+    Resource,
+    Action,
+}
+
+/// One-based `file:line:col`, the file relative to the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub file: String,
+    pub line: u32,
+    pub col: u32,
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}:{}:{}", self.file, self.line, self.col)
+    }
+}
+
+pub(super) type Declarations = BTreeMap<(Declaration, String), Place>;
+
+/// The declarations the source map's JSON lists, by kind and name.
+pub(super) fn declarations(json: &str, app: &Path) -> Declarations {
+    let Ok(map) = serde_json::from_str::<Json>(json) else {
+        return Declarations::new();
+    };
+    let kinds = [
+        ("slots", Declaration::Slot),
+        ("resources", Declaration::Resource),
+        ("actions", Declaration::Action),
+    ];
+    let mut out = Declarations::new();
+    for (key, kind) in kinds {
+        for (name, at) in map[key].as_object().into_iter().flatten() {
+            let file = Path::new(at["file"].as_str().unwrap_or_default());
+            let canonical = file.canonicalize().unwrap_or(file.into());
+            let file = canonical
+                .strip_prefix(app)
+                .unwrap_or(file)
+                .display()
+                .to_string();
+            let number = |k: &str| at[k].as_u64().unwrap_or_default() as u32;
+            let (line, col) = (number("line"), number("col"));
+            out.insert((kind, name.clone()), Place { file, line, col });
+        }
+    }
+    out
+}
+
+impl Interim {
+    /// The detail of turn `turn`; none without the development source map.
+    pub fn detail(&self, turn: u64) -> Option<&Detail> {
+        self.at.details.get(turn as usize)
+    }
+
+    /// Where the slot, resource or action `name` was declared.
+    pub fn declared(&self, kind: Declaration, name: &str) -> Option<Place> {
+        self.declarations.get(&(kind, name.to_string())).cloned()
+    }
+
+    /// A source range's start, as a place, read from the file it names.
+    pub fn place(&self, source: Source) -> Option<Place> {
+        let file = self.at.files.get(source.file as usize)?;
+        let text = std::fs::read_to_string(self.app.join(file)).ok()?;
+        let before = text.get(..source.start as usize)?;
+        let line = before.matches('\n').count() as u32 + 1;
+        let col = (before.len() - before.rfind('\n').map_or(0, |i| i + 1)) as u32 + 1;
+        let file = file
+            .strip_prefix(&self.app)
+            .unwrap_or(file)
+            .display()
+            .to_string();
+        Some(Place { file, line, col })
+    }
+
+    /// The target and handler of an input aimed at a node, read before it runs.
+    pub(super) fn aimed(&self, cause: &Cause) -> (Option<String>, Option<String>) {
+        let (node, kind) = match cause {
+            Cause::Event(Event::Press { node }) => (*node, EventKind::Press),
+            Cause::Event(Event::Text { node, .. }) => (*node, EventKind::Input),
+            _ => return (None, None),
+        };
+        let Some(runner) = self.runner.as_ref().filter(|_| self.map.is_some()) else {
+            return (None, None);
+        };
+        let shown = runner.kernel().node(node);
+        let target = shown.and_then(|n| n.props.str(PropId::TestId).map(String::from));
+        let handler = runner.site_of(node).and_then(|(id, _)| {
+            let plan = &self.plan;
+            let mut bound = plan.node(id).handlers.iter().map(|h| plan.handler(h));
+            let h = bound.find(|h| h.event == kind)?;
+            Some(plan.str(plan.action(h.action).name).to_string())
+        });
+        (target, handler)
+    }
+}

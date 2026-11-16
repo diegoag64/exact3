@@ -5,7 +5,7 @@
 //! come the host's presentation calls and the session's edits to the app. A checkpoint is
 //! a prefix of both. Reopening one builds a fresh engine from the app as the session opened
 //! it and replays the prefix; replay must give the same turn records.
-use crate::api::{self, Answer, Code, Op, Refused, Until};
+use crate::api::{self, Answer, Code, Op, Refused, Revisions, Until};
 use exact_engine_api::{
     Answered, CapabilityInfo, Cause, Engine, Event, Question, Reply, Ticket, Verdict, Work,
 };
@@ -91,9 +91,19 @@ pub(crate) struct State<E: Engine> {
     /// Released and cancelled since an engine client's last take.
     work: Vec<Seen>,
     cancelled: Vec<Ticket>,
+    /// The session's name, which qualifies its tickets for `why`.
+    name: String,
+    /// `revisions[n]`: the revisions when the journal's entry `n` was taken; `seen` now.
+    revisions: Vec<Revisions>,
+    seen: Revisions,
 }
-impl<E: Engine + crate::Resolved> State<E> {
-    pub fn new(engine: E, make: Box<dyn Fn() -> Result<E, String>>, app: Option<&Path>) -> Self {
+impl<E: Engine + crate::Resolved + crate::Provenance> State<E> {
+    pub fn new(
+        engine: E,
+        make: Box<dyn Fn() -> Result<E, String>>,
+        app: Option<&Path>,
+        name: String,
+    ) -> Self {
         let (journal, digests, books) = (vec![], vec![crate::digest(0, b"")], Books::new());
         let (work, cancelled) = (vec![], vec![]);
         Self {
@@ -109,6 +119,9 @@ impl<E: Engine + crate::Resolved> State<E> {
             books,
             work,
             cancelled,
+            name,
+            revisions: vec![],
+            seen: Revisions::default(),
         }
     }
     pub fn turns(&self) -> u64 {
@@ -171,11 +184,22 @@ impl<E: Engine + crate::Resolved> State<E> {
             Op::Turns(from) => Answer::Turns(self.engine.turns(from)),
             Op::Outstanding => Answer::Work(self.books.outstanding()),
             Op::Reopen(id) => return self.reopen(&id),
+            Op::Record(range) => return self.record(&range).map(Answer::Record),
+            Op::Why(subject) => return Ok(Answer::Why(self.why(&subject).map(Box::new))),
             Op::Style { test_id, property } => return self.style(&test_id, &property),
             Op::Wait { .. } | Op::Close | Op::Host { .. } | Op::ReopenHost { .. } => {
                 unreachable!("the session's loop answers these")
             }
         };
+        match &answer {
+            Answer::Revision(Ok(Some(r))) => self.seen.engine = r.header.revision,
+            Answer::Verdict(Verdict::Accepted) => {
+                if let Some(Acknowledge(shown)) = &host {
+                    self.seen.presented = shown.revision;
+                }
+            }
+            _ => {}
+        }
         self.absorb(reply);
         let edited = edit && matches!(answer, Answer::Answered(_));
         if let (true, Some(file), Some(path)) = (edited, file, &self.design) {
@@ -200,6 +224,7 @@ impl<E: Engine + crate::Resolved> State<E> {
             self.digests
                 .push(crate::digest(at, format!("{entry:?}").as_bytes()));
             self.journal.push(entry);
+            self.revisions.push(self.seen);
         }
         let (released, cancelled) = self.books.take(&mut self.engine);
         self.work.extend(released);
@@ -208,17 +233,8 @@ impl<E: Engine + crate::Resolved> State<E> {
     /// Replace the engine with a fresh one replayed to checkpoint `id`.
     fn reopen(&mut self, id: &str) -> Result<Answer, Refused> {
         let message = format!("no checkpoint {id} on this session's journal");
-        let unknown = || Refused::new(Code::UnknownCheckpoint, message.clone());
-        let (turns, _) = api::parse_checkpoint(id).ok_or_else(unknown)?;
-        let n = turns as usize;
-        if n >= self.digests.len() {
-            return Err(unknown());
-        }
-        let cursor = (0..=self.between.len())
-            .find(|&p| {
-                self.between[..p].iter().all(|(at, _)| *at <= n) && self.checkpoint_at(n, p) == id
-            })
-            .ok_or_else(unknown)?;
+        let (n, cursor) =
+            (self.located(id)).ok_or(Refused::new(Code::UnknownCheckpoint, message))?;
         let not = |message: String| Refused::new(Code::NotReproduced, message);
         if !self.between.iter().any(|(_, op)| matches!(op, Op::Sync(_))) {
             return self.rebuild(n, cursor);
@@ -239,6 +255,15 @@ impl<E: Engine + crate::Resolved> State<E> {
             Ok(_) => self.kept = Some((opened, std::fs::read(&path).unwrap_or_default())),
         }
         rebuilt
+    }
+    /// The journal's turns and between-turn calls checkpoint `id` names, if it is on it.
+    fn located(&self, id: &str) -> Option<(usize, usize)> {
+        let n = (api::parse_checkpoint(id)?.0 as usize).min(self.digests.len());
+        let cursor = (n < self.digests.len()).then_some(0..=self.between.len());
+        let on = |&p: &usize| {
+            self.between[..p].iter().all(|(at, _)| *at <= n) && self.checkpoint_at(n, p) == id
+        };
+        cursor?.find(on).map(|p| (n, p))
     }
     /// Replay to turn `n` and between-turn call `cursor`, from the app the engine's maker
     /// reads, and take the result if it reproduces the journal.
@@ -272,6 +297,8 @@ impl<E: Engine + crate::Resolved> State<E> {
         self.journal.truncate(n);
         self.between.truncate(cursor);
         self.digests.truncate(n + 1);
+        self.revisions.truncate(n);
+        self.seen = self.revisions.last().copied().unwrap_or_default();
         (self.work, self.cancelled) = (self.books.outstanding(), vec![]);
         Ok(Answer::Url(self.engine.url()))
     }
@@ -385,6 +412,9 @@ impl<E: Engine + crate::Resolved> State<E> {
         Ok(Answer::Style(scene.map_or(Ok(None), read)))
     }
 }
+
+#[path = "record.rs"]
+mod record;
 
 #[cfg(test)]
 #[path = "state_tests.rs"]

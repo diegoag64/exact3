@@ -91,6 +91,29 @@ impl Resolved for Interim {
     }
 }
 
+/// What an engine's development provenance adds to its turn records, for the record's
+/// reader (LLP 1172.025 A3): read only, so reading it moves nothing.
+pub trait Provenance {
+    /// Turn `turn`'s detail; none where the engine keeps none.
+    fn detail(&self, turn: u64) -> Option<exact_engine_interim::Detail>;
+    /// `file:line:col` of the slot, resource or action `name`.
+    fn declared(&self, kind: exact_engine_interim::Declaration, name: &str) -> Option<String>;
+    /// `file:line:col` of a source range's start.
+    fn place(&self, source: exact_engine_api::Source) -> Option<String>;
+}
+
+impl Provenance for Interim {
+    fn detail(&self, turn: u64) -> Option<exact_engine_interim::Detail> {
+        Interim::detail(self, turn).cloned()
+    }
+    fn declared(&self, kind: exact_engine_interim::Declaration, name: &str) -> Option<String> {
+        Interim::declared(self, kind, name).map(|p| p.to_string())
+    }
+    fn place(&self, source: exact_engine_api::Source) -> Option<String> {
+        Interim::place(self, source).map(|p| p.to_string())
+    }
+}
+
 /// The value `property` resolves to on `node` in a scene's side tables: `#rrggbbaa` for a
 /// colour, in the light scheme; none where the node sets none. Only `text_color` is read.
 pub fn resolved(sides: &Sides, node: u32, property: &str) -> Result<Option<String>, String> {
@@ -134,7 +157,7 @@ impl Handle {
 /// a reopen rebuilds the app each checkpoint names.
 pub fn start<E, F>(dir: &Path, make: F) -> Result<Started, String>
 where
-    E: Engine + Resolved + 'static,
+    E: Engine + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
     start_with(dir, make, Hosts::default())
@@ -143,7 +166,7 @@ where
 /// [`start`], holding the hosts `hosts` launches as well as the engine.
 pub fn start_with<E, F>(dir: &Path, make: F, hosts: Hosts) -> Result<Started, String>
 where
-    E: Engine + Resolved + 'static,
+    E: Engine + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
     let path = socket(dir);
@@ -169,7 +192,9 @@ where
             .filter(|p| p.ends_with(".exact"))
             .and_then(Path::parent);
         let hosts = hosts::Running::new(hosts, &dir, app);
-        let closing = serve(state::State::new(engine, Box::new(make), app), hosts, inbox);
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+        let state = state::State::new(engine, Box::new(make), app, name.unwrap_or_default());
+        let closing = serve(state, hosts, inbox);
         drop(ending);
         // A close leaves nothing of the session's: its hosts' directories went as each
         // closed, and the socket with `ending`. Anything else here is not the session's.
@@ -308,7 +333,7 @@ struct Waiting {
 
 /// The session's one thread that touches the engine.
 /// Returns the reply to the request that closed it, to give once the socket is gone.
-fn serve<E: Engine + Resolved>(
+fn serve<E: Engine + Resolved + Provenance>(
     mut state: state::State<E>,
     mut hosts: hosts::Running,
     inbox: mpsc::Receiver<Msg>,

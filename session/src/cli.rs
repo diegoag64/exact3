@@ -4,7 +4,7 @@
 // A refusal is the one record a command returns, built once per process.
 #![allow(clippy::result_large_err)]
 
-use crate::api::{Answer, Code, Op, Refused, Until};
+use crate::api::{Answer, Code, Op, Range, Refused, Until};
 use crate::client::Client;
 use exact_diag::{ids, Applicability, Diagnostic, Fix, Id};
 use exact_engine_api::{Answered, CapabilityInfo, Event, Question, Reply, Verdict, Work};
@@ -585,5 +585,42 @@ pub fn close(request: &Request) -> Outcome {
         result["checkpoint"] = json!(client.checkpoint());
         let refused = Outcome::refused(refused);
         Ok(Outcome { result, ..refused })
+    })
+}
+
+/// The session's name: its directory's, which qualifies its tickets for `why`.
+fn session_name(r: &Request) -> String {
+    let dir = crate::default_dir(&r.cwd).ok();
+    let name = dir.as_deref().and_then(Path::file_name);
+    name.map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The record of the last turn, the turn a checkpoint ends at, or every turn after it, as
+/// lines (LLP 1172.025 A3). It reads; it moves no checkpoint.
+pub fn turns_recorded(request: &Request) -> Outcome {
+    run(request, |r, client| {
+        let range = match (r.target.clone(), r.flag("since")) {
+            (None, false) => Range::Last,
+            (at, true) => Range::Since(at),
+            (Some(at), false) => Range::At(at),
+        };
+        let turns = ask(client, Op::Record(range), pick!(Answer::Record, t => t))?;
+        let text: String = turns.iter().map(|t| t.to_string()).collect();
+        let result = json!({ "checkpoint": client.checkpoint(), "session": session_name(r), "text": text, "turns": turns });
+        Ok(Outcome::new(result, text))
+    })
+}
+
+/// Why a request or a state path is as it is, answered from the record.
+pub fn why(request: &Request) -> Outcome {
+    run(request, |r, client| {
+        let subject = target(r).to_string();
+        let answered = ask(client, Op::Why(subject.clone()), pick!(Answer::Why, w => w))?;
+        let why = answered.map_err(|e| explained(ids::SESSION_WHY_UNANSWERED, e))?;
+        let text = why.to_string();
+        let (checkpoint, session) = (client.checkpoint(), session_name(r));
+        let result = json!({ "checkpoint": checkpoint, "session": session, "subject": subject, "text": text, "why": why });
+        Ok(Outcome::new(result, text))
     })
 }

@@ -43,7 +43,7 @@ Its record:
   error[cli.unknown-verb] usage: The verb is not in the operation table
     `verison` is not a verb
     at        command:1:7 (bytes 6..13)
-    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, requests, answer, wait, inspect, set-token, reopen, style, close
+    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, requests, answer, wait, inspect, set-token, reopen, style, close, record, why
     actual    `verison`
     lost      Nothing ran.
     fix       Did you mean `version`?: exact version [possibly wrong: read it first]
@@ -1171,6 +1171,53 @@ Its record:
     lost      Nothing ran.
     fix       Read the rule for session.not-reproduced: exact explain session.not-reproduced [a step to complete]
     doc       diag/REFERENCE.md#session.not-reproduced
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="session.why-unanswered"></a>
+## `session.why-unanswered`
+
+The record does not answer for the subject. finding, error; emitted by session.
+
+```text
+`why` answers from the session's record for two kinds of subject: a request,
+by its ticket (`<n>`, or `<session>/<n>` naming the session that issued it),
+and a state path. A ticket no turn of this session issued, a ticket another
+session issued, and a name that is no state path are refused, naming what
+`why` answers. Nodes and styles are not answered yet.
+
+Failing input:
+  --- app.contract
+  // A list over one declared source, for the session's diagnostic fixtures.
+  
+  routes nav
+    home "/"
+  
+  shape Item
+    id: number
+    name: string
+  
+  source items() as shape Item[]
+    url "https://fixture.example/items"
+  
+  component Home
+    state greeting = "hi"
+    resource list = items() as shape Item[] else empty()
+    view
+      column testId="list"
+        text greeting testId="greeting"
+        for i in list key=i.id
+          text i.name testId=`item-${i.id}`
+  $ exact open /
+exact why list
+
+Its record:
+  error[session.why-unanswered] finding: The record does not answer for the subject
+    `list` is no request and no state path of this session; `why` answers a request ticket (`<n>`, or `<session>/<n>`) or a state path today; nodes and styles are not answered yet
+    lost      Nothing ran.
+    fix       Read the rule for session.why-unanswered: exact explain session.why-unanswered [a step to complete]
+    doc       diag/REFERENCE.md#session.why-unanswered
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```

@@ -3,11 +3,13 @@
 //! first is a Unix domain socket; a session on another machine is the same records over
 //! another stream. Every reply carries the checkpoint the session stood at after it.
 #![forbid(unsafe_code)]
+mod record;
 use exact_engine_api::{
     Acknowledgement, Answered, CapabilityInfo, Event, Question, Refusal, Reply as Completion,
     Revision, Ticket, Turn, Verdict, Viewport, Work,
 };
 use exact_location::Reason;
+pub use record::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, BufRead};
 /// A request on one connection. `seq` is one more than the connection's last; any other is
@@ -74,6 +76,11 @@ pub enum Op {
     },
     /// End the session: close every host it holds, then remove its socket and directory.
     Close,
+    /// Read the record of these turns (LLP 1172.025 A3); moves no checkpoint.
+    Record(Range),
+    /// Answer for a request ticket (`<n>`, or `<session>/<n>`) or a state path, from the
+    /// record; moves no checkpoint.
+    Why(String),
 }
 /// The longest bound a wait takes: a day.
 pub const LONGEST_WAIT_MS: u64 = 86_400_000;
@@ -122,6 +129,9 @@ pub enum Answer {
     /// Each host a close ended, by name, with its answer to the close as
     /// `exact-session-host` writes it.
     Closed(Vec<(String, serde_json::Value)>),
+    Record(Vec<Recorded>),
+    /// The answer, or why the record cannot give one, naming what `why` answers.
+    Why(Result<Box<Why>, String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
