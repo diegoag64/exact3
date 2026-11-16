@@ -158,6 +158,7 @@ fn integrate(
         deny: options.deny.clone(),
         all: false,
         remeasure: None,
+        build_files: crate::gate::BUILD_FILES,
     };
     let result = run_gate(&gate_options);
     verdict.budget_misses = result.budget_misses.clone();

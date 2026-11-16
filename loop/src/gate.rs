@@ -21,7 +21,13 @@ pub struct GateOptions {
     pub all: bool,
     /// Ignore matching receipts to obtain fresh processor readings.
     pub remeasure: Option<String>,
+    /// A dependency directory with more entries is removed before units run ([`BUILD_FILES`]).
+    pub build_files: usize,
 }
+
+/// Every compiler a check starts lists its whole dependency directory, about 2 µs of
+/// processor per entry; past this, a fresh build's 10,000 grows the doctest rows past budget.
+pub const BUILD_FILES: usize = 40_000;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Verdict {
@@ -54,6 +60,8 @@ pub struct BudgetMiss {
     pub observed_ms: u64,
     pub measured_ms: u64,
     pub budget_ms: u64,
+    #[serde(default)]
+    pub deps_files: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -221,6 +229,9 @@ fn run(
     let start = Instant::now();
     let tools = tools(&root, Some(deadline))?;
     verdict.overhead_seconds.insert("tools".into(), start.elapsed().as_secs_f64());
+    let start = Instant::now();
+    deps_files(&units.build, options.build_files)?;
+    verdict.overhead_seconds.insert("build_directory".into(), start.elapsed().as_secs_f64());
     let mut outcomes = BTreeMap::<String, (String, String)>::new();
     let mut completed = BTreeMap::new();
     let mut stopped: Option<String> = None;
@@ -314,10 +325,12 @@ fn run(
                 observed_ms: unit_ms,
                 measured_ms: unit.measured_ms.unwrap_or(unit.budget_ms.unwrap()),
                 budget_ms: unit.budget_ms.unwrap(),
+                deps_files: deps_files(&units.build, usize::MAX)?,
             });
         }
         let failure = if unit.hard_over(unit_ms, unit_wall_ms) {
-            Some(format!("unit-budget-exceeded: observed {unit_ms} ms processor, {unit_wall_ms} ms wall; hard bound is ten times measured and over 5000 ms processor, or over 120000 ms wall; reduce this unit"))
+            let files = deps_files(&units.build, usize::MAX)?;
+            Some(format!("unit-budget-exceeded: observed {unit_ms} ms processor, {unit_wall_ms} ms wall, beside {files} files in the fullest dependency directory; hard bound is ten times measured and over 5000 ms processor, or over 120000 ms wall; reduce this unit"))
         } else if output.timed_out {
             Some(format!("budget-exceeded: the command exhausted its budget; reduce this step or declare an hourly suite with a blocking subset\n{}", tail(&output.log, 12000)))
         } else if !output.success {
@@ -380,6 +393,25 @@ fn unchanged(
     Ok(false)
 }
 
+/// Entries of the fullest `<build>/<profile>/deps`. Each past `limit` is removed first, under
+/// Cargo's build lock; the next preparation rebuilds what the selected units link.
+const LOCK: &str = ".cargo-build-lock";
+pub(crate) fn deps_files(build: &Path, limit: usize) -> Result<usize, String> {
+    let mut fullest = 0;
+    for profile in std::fs::read_dir(build).into_iter().flatten().flatten().map(|p| p.path()) {
+        let deps = profile.join("deps");
+        let count = std::fs::read_dir(&deps).map_or(0, |d| d.take(limit.saturating_add(1)).count());
+        if count > limit {
+            let error = |e: std::io::Error| format!("{}: {e}; remove it", deps.display());
+            let lock = std::fs::File::options().append(true).create(true).open(profile.join(LOCK));
+            let _held = lock.and_then(|l| l.lock().map(|()| l)).map_err(error)?;
+            std::fs::remove_dir_all(&deps).map_err(error)?;
+        }
+        fullest = fullest.max(count);
+    }
+    Ok(fullest)
+}
+
 /// Cargo preparation preserves each command and omits test harness arguments.
 pub(crate) fn build_command(check: &str) -> Option<String> {
     if check.contains(" && ") {
@@ -400,13 +432,12 @@ pub(crate) fn build_command(check: &str) -> Option<String> {
     }
     let separator = regex::Regex::new(r"\s+--(?:\s|$)").unwrap();
     let cargo = separator.find(check).map_or(check, |m| &check[..m.start()]);
-    if cargo
-        .split_whitespace()
-        .any(|w| matches!(w, "--doc" | "--no-run" | "--help" | "-h" | "--list"))
-    {
+    let words: Vec<_> = cargo.split_whitespace().filter(|w| *w != "--doc").collect();
+    if words.iter().any(|w| matches!(*w, "--no-run" | "--help" | "-h" | "--list")) {
         return None;
     }
-    Some(format!("{} --no-run", cargo.trim()))
+    // A documentation row prepares the library and dev-dependencies its examples link.
+    Some(words.join(" ") + " --no-run")
 }
 
 pub(crate) fn text(unit: &Unit) -> String {

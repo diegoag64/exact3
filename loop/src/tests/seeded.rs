@@ -205,6 +205,7 @@ fn seeded_failure_fails_every_cargo_unit() {
         deny: None,
         all: true,
         remeasure: None,
+        build_files: crate::gate::BUILD_FILES,
     });
     for (id, name) in &expected {
         let failure = verdict.failures.iter().find(|f| &f.unit == id);

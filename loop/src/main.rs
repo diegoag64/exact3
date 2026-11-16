@@ -45,6 +45,7 @@ fn execute() -> Result<serde_json::Value, String> {
         deny: default_deny(),
         all: false,
         remeasure: None,
+        build_files: exact_loop::BUILD_FILES,
     };
     let mut range = None;
     let mut message = None;

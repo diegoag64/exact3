@@ -7,7 +7,7 @@ use crate::process::{capture, shell, tail};
 use crate::{under, validate_path};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const UNITS: &str = "loop/tables/units.toml";
@@ -87,6 +87,8 @@ pub(crate) struct Units {
     pub(crate) exception: Option<BudgetException>,
     pub(crate) packages: BTreeMap<String, Package>,
     pub(crate) metadata_seconds: f64,
+    /// Cargo's build directory; every compiler a check starts lists its `<profile>/deps`.
+    pub(crate) build: PathBuf,
     pub(crate) copy_rows: BTreeMap<String, Vec<(String, toml::Value)>>,
     /// Paths declared by any unit naming a package; they select all its units.
     pub(crate) inputs: BTreeMap<String, BTreeSet<String>>,
@@ -132,6 +134,8 @@ pub(crate) struct Selection {
 
 #[derive(Deserialize)]
 struct Metadata {
+    target_directory: PathBuf,
+    build_directory: Option<PathBuf>,
     packages: Vec<MetadataPackage>,
     workspace_members: Vec<String>,
     resolve: Resolve,
@@ -166,7 +170,7 @@ impl Units {
     ) -> Result<Self, String> {
         let root = &root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
         let start = Instant::now();
-        let packages = packages(root, deadline)?;
+        let (packages, build) = packages(root, deadline)?;
         let metadata_seconds = start.elapsed().as_secs_f64();
         let mut units = Vec::new();
         let rows = read(root, UNITS)?.unwrap_or_default();
@@ -239,7 +243,7 @@ impl Units {
                 inputs.entry(package.clone()).or_default().extend(unit.paths.iter().cloned());
             }
         }
-        Ok(Self { units, packages, inputs, metadata_seconds, copy_rows, exception: settings.loop_exception })
+        Ok(Self { units, packages, inputs, metadata_seconds, build, copy_rows, exception: settings.loop_exception })
     }
 
     pub(crate) fn budget_sum(&self, selected: &[usize]) -> u64 {
@@ -456,9 +460,10 @@ fn unit(file: &str, at: &str, table: &toml::Value, measuring: bool) -> Result<Un
     }
 }
 
-fn packages(root: &Path, deadline: Option<Instant>) -> Result<BTreeMap<String, Package>, String> {
+type Packages = (BTreeMap<String, Package>, PathBuf);
+fn packages(root: &Path, deadline: Option<Instant>) -> Result<Packages, String> {
     if !root.join("Cargo.toml").exists() {
-        return Ok(BTreeMap::new());
+        return Ok((BTreeMap::new(), PathBuf::new()));
     }
     let text =
         capture(root, &["cargo", "metadata", "--format-version", "1", "--offline"], &[], deadline)?;
@@ -493,7 +498,7 @@ fn packages(root: &Path, deadline: Option<Instant>) -> Result<BTreeMap<String, P
             Package { directory, member, targets, dependencies, workspace_keys },
         );
     }
-    Ok(packages)
+    Ok((packages, metadata.build_directory.unwrap_or(metadata.target_directory)))
 }
 
 /// A change to one of these can affect any unit.

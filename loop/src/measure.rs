@@ -40,6 +40,7 @@ pub(crate) fn reading(
 pub fn measure(root: &Path, ids: &[String], check: bool) -> Result<serde_json::Value, String> {
     ids.first().ok_or("measure needs one or more complete row ids")?;
     let units = Units::load_for(root, None, true)?;
+    crate::gate::deps_files(&units.build, crate::BUILD_FILES)?;
     let mut measurements = Vec::new();
     let mut failures = Vec::new();
     let mut files = BTreeMap::new();

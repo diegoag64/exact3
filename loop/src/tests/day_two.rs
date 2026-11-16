@@ -178,9 +178,7 @@ fn build_derivation_refuses_shell_programs_and_inserts_before_harness_arguments(
     use crate::gate::build_command;
     for command in [
         "cargo nextest run",
-        "cargo test -p leaf --doc",
         "cargo test -p leaf --no-run",
-        "cargo test -p leaf --doc -- --nocapture",
         "cargo test -p leaf --help",
         "cargo test -p leaf -h",
         "cargo test -p leaf --list",
@@ -193,10 +191,9 @@ fn build_derivation_refuses_shell_programs_and_inserts_before_harness_arguments(
     ] {
         assert_eq!(build_command(command), None, "{command}");
     }
-    assert_eq!(
-        build_command("cargo test -p leaf -- --nocapture"),
-        Some("cargo test -p leaf --no-run".into())
-    );
+    for command in ["cargo test -p leaf -- --nocapture", "cargo test -p leaf --doc -- --nocapture"] {
+        assert_eq!(build_command(command), Some("cargo test -p leaf --no-run".into()));
+    }
     let repo = Repo::new();
     repo.write(
         "loop/tables/units.toml",

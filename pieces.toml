@@ -109,8 +109,9 @@ path = "loop"
 check = "cargo test -p exact-loop"
 seeded = "cargo test -p exact-loop seeded_failure_fails_every_cargo_unit -- --ignored"
 interface = "loop/src/lib.rs"
-# Row projections and a named loop budget exception buy 240 lines.
-ceiling = 3300
+# Row projections and a named loop budget exception buy 240 lines; keeping the
+# dependency directory's size out of processor readings buys 30.
+ceiling = 3330
 
 [[piece]]
 path = "scripts"

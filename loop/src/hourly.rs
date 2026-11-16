@@ -58,6 +58,7 @@ pub(crate) fn hourly_with(
     let revision = capture(&root, &["git", "rev-parse", "HEAD"], &[], None)?.trim().to_string();
     let (tree, _) = tree_id(&root, None)?;
     let units = Units::load(&root, None)?;
+    crate::gate::deps_files(&units.build, crate::BUILD_FILES)?;
     let mut commands: Vec<Command> = WORKSPACE
         .iter()
         .map(|c| Command { units: Vec::new(), command: c.to_string(), ..Command::default() })

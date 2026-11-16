@@ -103,6 +103,7 @@ impl Repo {
             deny: Some(self.cache.path().join("deny.txt")),
             all: false,
             remeasure: None,
+            build_files: crate::gate::BUILD_FILES,
         }
     }
 
@@ -619,6 +620,7 @@ fn signal_child_gate() {
         budget: Duration::from_secs(60),
         all: false,
         remeasure: None,
+        build_files: crate::gate::BUILD_FILES,
     });
     println!("{}", serde_json::to_string(&verdict).unwrap());
     std::process::exit(if verdict.passed { 0 } else { 1 });
@@ -702,3 +704,5 @@ mod budgets;
 pub(crate) mod receipts;
 
 mod controls;
+
+mod build_directory;

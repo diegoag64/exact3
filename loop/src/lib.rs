@@ -12,7 +12,7 @@ mod receipt;
 mod tree;
 pub mod units;
 
-pub use gate::{gate, Finding, GateOptions, Pass, Verdict};
+pub use gate::{gate, Finding, GateOptions, Pass, Verdict, BUILD_FILES};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;

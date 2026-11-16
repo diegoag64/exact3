@@ -126,7 +126,9 @@ A landing using the loop exception prints its name in `exceptions` and uses its
 declared run allowance. A larger caller allowance remains in effect.
 A processor reading over `budget_ms` is a recorded miss, not a failure. The
 verdict's `budget_misses` carries one row per executed overrun: `unit`,
-`observed_ms`, `measured_ms` and `budget_ms`. A passing unit earns its receipt;
+`observed_ms`, `measured_ms`, `budget_ms` and `deps_files`, the entry count of
+the fullest dependency directory after the reading; a hard-bound refusal names
+the same count. A passing unit earns its receipt;
 nothing is retried and the run changes no budget. A hard bound still fails:
 processor time greater than ten times `measured_ms` and greater than 5 s, or
 execution wall time over 120 s. These bounds catch runaway work. Separately charged
@@ -170,9 +172,10 @@ recognized Cargo commands joined by ` && ` prepares each in order before the
 original check runs. This derives only preparation; declared commands run unchanged.
 Derivation accepts letters, digits, spaces, tabs and `_ - . / : = , +`; quoting,
 substitutions, redirections, other shell operators, newlines and mixed commands
-refuse derivation. Tests with `--doc`, `--no-run`, `--help`, `-h` or `--list`
-refuse derivation because adding `--no-run` is inappropriate.
-`--no-run` does not compile doctests. Executable documentation examples in the
+refuse derivation. Tests with `--no-run`, `--help`, `-h` or `--list` refuse
+derivation because adding `--no-run` is inappropriate. A `--doc` test prepares
+with `--no-run` in place of `--doc`, which builds the library and
+dev-dependencies its examples link. `--no-run` does not compile doctests. Executable documentation examples in the
 plan and Markdown packages have separate `--doc` rows; their other rows use
 `--tests`. Each doctest row measures its compilation and execution together,
 so no test-harness measurement silently includes documentation compilation.
@@ -182,8 +185,28 @@ A cold-target reading at `e9e56b42` used a fresh worktree and receipt cache with
 All 81 rows passed: 78 commands ran and three rows shared an executed command.
 It recorded zero processor-budget misses, with 795.179 s of build preparation,
 196.818 s of charged command wall time and 1071.656 s total. The invocation
-reached niceness 20 from inherited niceness 15. The seventeen overruns were not
-reproduced, so this reading identifies no cause for them.
+reached niceness 20 from inherited niceness 15. The seventeen overruns it did
+not reproduce were read in long-lived worktrees: a reading rises with the
+entries of the dependency directory (next section), and a fresh worktree's
+holds about 10,000.
+
+### The build directory
+
+Every compiler a check starts, such as each documentation example's, lists its
+whole `-L dependency` directory (`<build directory>/<profile>/deps`): about
+2 µs of processor per entry, files it never opens included. The plan's doctest
+row reads 0.62 s beside 400 entries, 1.0 s beside 40,000 and 6.1 s beside
+340,000, past its hard bound. A unit is charged for what its check reads, so
+before units run, the gate (and `measure` and hourly) removes each dependency
+directory holding more than 40,000 entries (`BUILD_FILES`, four times a fresh
+workspace build), holding Cargo's build lock. Preparation rebuilds what the
+selected units link, charged as build; the readings return to a fresh
+directory's. Counting costs at most one listing of 40,000 names, reported in
+`overhead_seconds.build_directory`. A workspace whose fresh build nears the
+limit must raise it. The ignored test
+`unread_dependency_files_leave_a_doctest_verdict_unchanged` fills a fixture's
+directory with 200,000 unread files: without removal a twenty-example doctest
+row rises from about 0.9 s to 8.9 s and is refused; with it, it reads 0.9 s.
 
 A verbose replay of the plan check after `--no-run` invoked `rustdoc` and
 passed seven doctests; preparation listed four ordinary harnesses. In the
