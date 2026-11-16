@@ -1559,3 +1559,34 @@ Its record:
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
+
+<a id="forma.inherit-computed"></a>
+## `forma.inherit-computed`
+
+An inherited dial supplies no value to compute with. finding, error; emitted by forma.
+
+```text
+An inherited dial leaves presentation unsaid. An expression cannot compute with a platform-owned value: author the dial, or use it directly (LLP 1172.020 E3).
+
+Failing input:
+  --- app.forma
+  forma inherited
+  
+  dials
+    accent: color = inherit
+  
+  theme
+    paint = color-mix(in srgb, accent, white)
+
+Its record:
+  error[forma.inherit-computed] finding: An inherited dial supplies no value to compute with
+    `accent` inherits the platform's value, which cannot be computed from: author the dial, or use it directly
+    at        app.forma:7:11 (bytes 66..99)
+    expected  An authored literal dial value or a direct token read.
+    actual    An expression computes from an inherited dial.
+    lost      No plan is emitted.
+    fix       Author the dial, or use it directly: exact explain forma.inherit-computed [a step to complete]
+    doc       diag/REFERENCE.md#forma.inherit-computed
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```

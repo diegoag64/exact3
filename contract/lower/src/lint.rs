@@ -378,12 +378,6 @@ pub(crate) fn unknown_attr(tag: &str, a: &Attr) -> LowerError {
                 .into()
         }
         None if css_hint(&a.name).is_some() => css_hint(&a.name).unwrap_or_default(),
-        // LLP 1048.007 D5: the build chooses.
-        None if tag == "image" && a.name == "loading" => {
-            "; Exact chooses: an image a `for` repeats loads as its row comes into view, and a lone \
-             image loads with the page"
-                .into()
-        }
         None if a.name == "className" => {
             "; `class` names a `style` declared in this file, as in `class=Card`".into()
         }
@@ -628,8 +622,13 @@ fn lint_components(file: &File, checked: impl Fn(usize) -> bool) -> Vec<LowerErr
     // A theme's names are colours (LLP 1095 D4); the lint asks only whether a
     // row's value is one, so each stands for any.
     crate::theme::bind_axes(file);
-    let _theme = crate::theme::lint_scope(file);
-    fn walk(nodes: &[Node], names: &Substituted, errors: &mut Vec<LowerError>) {
+    let (_theme, inherited) = crate::theme::lint_scope(file);
+    fn walk(
+        nodes: &[Node],
+        names: &Substituted,
+        inherited: &[(String, exact_forma::Kind)],
+        errors: &mut Vec<LowerError>,
+    ) {
         for n in nodes {
             match n {
                 Node::Element {
@@ -685,6 +684,10 @@ fn lint_components(file: &File, checked: impl Fn(usize) -> bool) -> Vec<LowerErr
                                 }
                                 None => a,
                             };
+                            if matches!(&a.value, Expr::Str(name, _) if inherited.iter().any(|(n, kind)| n == name && crate::theme::unsaid_kind(*kind, a)))
+                            {
+                                continue;
+                            }
                             let check = |a: &contract_syntax::Attr| match tags::attr_valued(
                                 &a.name, &a.value,
                             ) {
@@ -745,14 +748,14 @@ fn lint_components(file: &File, checked: impl Fn(usize) -> bool) -> Vec<LowerErr
                             }
                         }
                     }
-                    walk(children, names, errors);
+                    walk(children, names, inherited, errors);
                 }
                 node => {
                     for (list, binds) in node.scoped_child_lists() {
                         if binds.is_empty() {
-                            walk(list, names, errors);
+                            walk(list, names, inherited, errors);
                         } else {
-                            walk(list, &names.hiding(binds.iter()), errors);
+                            walk(list, &names.hiding(binds.iter()), inherited, errors);
                         }
                     }
                 }
@@ -791,7 +794,7 @@ fn lint_components(file: &File, checked: impl Fn(usize) -> bool) -> Vec<LowerErr
                 imported: imported.clone(),
             },
         };
-        walk(&c.view, &names, &mut errors);
+        walk(&c.view, &names, &inherited, &mut errors);
     }
     // A component's anatomy, which no type is needed to check (LLP 1139 D2).
     for (_, c) in

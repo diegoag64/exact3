@@ -132,17 +132,11 @@ fn every_recorded_publication_has_a_clean_web_audit() {
 }
 #[test]
 fn compiler_all_diagnostics_reproduces_the_recorded_refusals() {
-    for (name, expected) in [
-        ("web-fixture", json!({"lower-unknown-attr":2})),
-        (
-            "forma-starter",
-            json!({"forma-dial":2,"lower-attr-value":6,"lower-control-image-unnamed":1}),
-        ),
-    ] {
+    for (name, expected) in [("web-fixture", json!({})), ("forma-starter", json!({}))] {
         let errors =
             contract::compile_path_all(&root().join(format!("apps/{name}/app.contract")), true)
                 .err()
-                .unwrap();
+                .unwrap_or_default();
         let mut counts = BTreeMap::<String, usize>::new();
         for e in errors {
             *counts.entry(e.id).or_default() += 1;

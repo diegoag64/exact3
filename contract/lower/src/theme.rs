@@ -12,6 +12,8 @@
 //! design's `exports`.
 
 mod bind;
+mod inherit;
+pub(crate) use inherit::unsaid_kind;
 pub(crate) mod packages;
 use bind::Lowering;
 pub(crate) use bind::{bind, fold, profiles, Refusals, Sink};
@@ -32,6 +34,8 @@ pub(crate) use scan::{literal_leaves, words};
 /// stands for, which names no entry.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ThemeEntry {
+    /// A direct inherited dial read; no value crosses into a host's plan.
+    pub inherited: bool,
     /// The name as written; a synthetic token's is its expression.
     pub name: String,
     /// The role it overrides, as a row writes it (`-exact-secondary-label`,
@@ -719,7 +723,12 @@ pub(crate) fn check_pins(text: &str, axes: &[(String, Vec<String>)]) -> Result<(
 /// the lint checks reads), and the kinds the style checks ask (`MEASURES`):
 /// a length token stands in a length row as the build reads it. A design
 /// that does not fold binds every name as a colour, as before.
-pub(crate) fn lint_scope(file: &File) -> exact_kernel::style::theme::ThemeScope {
+pub(crate) fn lint_scope(
+    file: &File,
+) -> (
+    exact_kernel::style::theme::ThemeScope,
+    Vec<(String, forma::Kind)>,
+) {
     let mut params = crate::params::tokens(file);
     let unkinded = crate::params::declared(&params).1;
     let mut i = 0;
@@ -750,8 +759,11 @@ pub(crate) fn lint_scope(file: &File) -> exact_kernel::style::theme::ThemeScope 
             .flat_map(|t| &t.entries)
             .map(|e| e.name.clone())
             .collect();
-        return exact_kernel::style::theme::declarations(
-            entries.iter().map(|n| (n.as_str(), "transparent", false)),
+        return (
+            exact_kernel::style::theme::declarations(
+                entries.iter().map(|n| (n.as_str(), "transparent", false)),
+            ),
+            Vec::new(),
         );
     };
     crate::scale::declare(folding.tokens.iter().map(|t| t.name.clone()).collect());
@@ -771,10 +783,26 @@ pub(crate) fn lint_scope(file: &File) -> exact_kernel::style::theme::ThemeScope 
             })
             .collect()
     });
+    let inherited = folding
+        .tokens
+        .iter()
+        .filter(|t| {
+            t.values
+                .iter()
+                .all(|v| matches!(v, forma::Value::Inherited(_)))
+        })
+        .map(|t| (t.name.clone(), t.kind))
+        .collect();
     let entries: Vec<(String, String, exact_kernel::style::theme::Kind, bool)> = folding
         .tokens
         .iter()
         .filter_map(|t| {
+            if t.values
+                .iter()
+                .any(|v| matches!(v, forma::Value::Inherited(_)))
+            {
+                return None;
+            }
             let kind = kernel_kind(t.kind)?;
             let first = t.values.first().map(|v| v.css()).unwrap_or_default();
             let value = match kind {
@@ -786,11 +814,14 @@ pub(crate) fn lint_scope(file: &File) -> exact_kernel::style::theme::ThemeScope 
             Some((t.name.clone(), value, kind, varies))
         })
         .collect();
-    exact_kernel::style::theme::bind(&exact_kernel::style::theme::kinded(
-        entries
-            .iter()
-            .map(|(n, v, k, va)| (n.as_str(), v.as_str(), false, *k, *va)),
-    ))
+    (
+        exact_kernel::style::theme::bind(&exact_kernel::style::theme::kinded(
+            entries
+                .iter()
+                .map(|(n, v, k, va)| (n.as_str(), v.as_str(), false, *k, *va)),
+        )),
+        inherited,
+    )
 }
 
 pub(crate) fn theme_decl(file: &File) -> Option<contract_syntax::ThemeDecl> {

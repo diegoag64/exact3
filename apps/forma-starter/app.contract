@@ -15,6 +15,6 @@ component App
           text "Add a note"
         button testId="starter-tertiary" press=increment color="control.accent" border-radius="control.radius"
           text "Make a list"
-      button testId="starter-icon" press=increment
+      button testId="starter-icon" press=increment aria-label="Add an action"
         image "symbol:add" aria-hidden=true
       text `${count} ${count == 1 ? "action" : "actions"}` testId="starter-count" font-variant-numeric="tabular-nums"

@@ -594,6 +594,9 @@ impl Server {
                     exact_forma::Value::Family(f) => {
                         return json!({"modes": modes, "value": v.css(), "kind": "family", "family": f});
                     }
+                    exact_forma::Value::Inherited(_) => {
+                        return json!({"modes": modes, "refused": "Inherited", "message": "This token inherits the platform's value; no authored declaration exists.", "fix": "Author the dial to resolve a literal, or read the design's inheritance."});
+                    }
                     exact_forma::Value::Color(c) => c,
                 };
                 match v {

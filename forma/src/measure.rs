@@ -104,6 +104,8 @@ impl Length {
 /// A folded token value, of any kind built.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
+    /// No authored declaration: a direct read of an inherited dial.
+    Inherited(Kind),
     /// A colour.
     Color(Folded),
     /// A length.
@@ -126,6 +128,7 @@ impl Value {
     /// Its kind.
     pub fn kind(&self) -> Kind {
         match self {
+            Value::Inherited(k) => *k,
             Value::Color(_) => Kind::Color,
             Value::Length(_) => Kind::Length,
             Value::Number(_) => Kind::Number,
@@ -141,6 +144,7 @@ impl Value {
     /// The text the plan carries, which the kernel parses to the form.
     pub fn css(&self) -> String {
         match self {
+            Value::Inherited(_) => "inherit".into(),
             Value::Color(f) => f.css(),
             Value::Length(l) => l.css(),
             Value::Number(n) => num(*n),

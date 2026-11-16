@@ -1,5 +1,5 @@
 {
-  "commit": "df6afda74ba73d8e3d43817dd1c9e9831c3b01ae",
+  "commit": "e828b96cb63505eec88766a5ff592ee2af2e48fc",
   "entries": [
     {
       "now": {
@@ -14,7 +14,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -27,31 +27,17 @@
         "apple-builds": {
           "development": {
             "built": true,
-            "bytes": 4500528
+            "bytes": 4714608
           },
           "release": {
             "built": true,
-            "bytes": 4197472
+            "bytes": 4558688
           }
         },
         "apple-prebuild": {
           "Ok": null
         },
-        "audit": {
-          "session-ios": {
-            "notes-only carrier": {
-              "count": 1,
-              "example": "apple/tool/src/build/resident.rs:28",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apple/tool/src/build/resident.rs:28",
-                  "site": "app"
-                }
-              ]
-            }
-          }
-        },
+        "audit": {},
         "compiler": {
           "bytes": 442,
           "counts": {},
@@ -69,7 +55,7 @@
         "engine": {
           "capabilities": [],
           "first_scene": {
-            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 5, generation: 1, whole: 1, tables: 3, roots: 1 }"
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 3, roots: 1 }"
           },
           "links": [],
           "raw_boot": {
@@ -79,41 +65,37 @@
         },
         "session-assumptions": [
           {
-            "class": "notes-only carrier",
+            "class": "resident validates source entry",
             "location": "apple/tool/src/build/resident.rs:28"
           },
           {
-            "class": "design file required by resident copy",
-            "location": "apple/tool/src/build/resident.rs:38"
+            "class": "resident design is optional",
+            "location": "apple/tool/src/build/resident.rs:37"
           },
           {
-            "class": "resident app identity is notes",
-            "location": "apple/tool/src/build.rs:79"
+            "class": "resident identity comes from manifest",
+            "location": "apple/tool/src/build/resident.rs:82"
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:34"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
             "location": "session/web/helper.mjs:31"
           }
         ],
-        "session-design": {
-          "class": "resident requires app.forma",
-          "location": "apple/tool/src/build/resident.rs:38"
-        },
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:57"
+          "location": "session/web/src/lib.rs:75"
         },
         "web": {
           "exit": 0,
@@ -121,12 +103,31 @@
           "session_surface": false
         }
       },
-      "stored_commit": "1e87a5714218357eb67dd56c3c80b924f2564302"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
         "app": "apps/notes",
-        "audit": {},
+        "audit": {
+          "apple": {
+            "scene.kind:Control:button": {
+              "count": 2,
+              "example": "apps/notes/app.contract:55:13",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/notes/app.contract:55:13",
+                  "site": "node:6"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/notes/app.contract:63:13",
+                  "site": "node:12"
+                }
+              ]
+            }
+          }
+        },
         "compiler": {
           "bytes": 4527,
           "counts": {},
@@ -145,11 +146,11 @@
         "apple-builds": {
           "development": {
             "built": true,
-            "bytes": 5219072
+            "bytes": 5252064
           },
           "release": {
             "built": true,
-            "bytes": 4817712
+            "bytes": 4834192
           }
         },
         "apple-prebuild": {
@@ -179,7 +180,7 @@
             }
           ],
           "first_scene": {
-            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 6, generation: 1, whole: 1, tables: 577, roots: 1 }"
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 577, roots: 1 }"
           },
           "links": [
             "router"
@@ -217,15 +218,15 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
@@ -238,7 +239,7 @@
           "session_surface": true
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
@@ -568,92 +569,34 @@
                 }
               ]
             },
-            "scene.kind:Canvas": {
-              "count": 7,
-              "example": "apps/caltrain/app.contract:255:7",
+            "scene.kind:Control:button": {
+              "count": 5,
+              "example": "apps/caltrain/app.contract:345:21",
               "sites": [
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:255:7",
-                  "site": "node:29"
+                  "location": "apps/caltrain/app.contract:345:21",
+                  "site": "node:226"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:397:11",
-                  "site": "node:95"
+                  "location": "apps/caltrain/app.contract:348:21",
+                  "site": "node:228"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:413:15",
-                  "site": "node:107"
+                  "location": "apps/caltrain/app.contract:350:21",
+                  "site": "node:230"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:413:15",
-                  "site": "node:156"
+                  "location": "apps/caltrain/app.contract:354:21",
+                  "site": "node:232"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:397:11",
-                  "site": "node:268"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:413:15",
-                  "site": "node:280"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:413:15",
-                  "site": "node:329"
-                }
-              ]
-            },
-            "scene.kind:Head": {
-              "count": 1,
-              "example": "apps/caltrain/app.contract:238:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:238:7",
-                  "site": "node:376"
-                }
-              ]
-            },
-            "scene.kind:Image": {
-              "count": 3,
-              "example": "apps/caltrain/app.contract:13:1",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:13:1",
-                  "site": "node:5"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:325:15",
-                  "site": "node:40"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:325:15",
-                  "site": "node:213"
-                }
-              ]
-            },
-            "scene.kind:WebView": {
-              "count": 2,
-              "example": "apps/caltrain/app.contract:228:17",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:228:17",
-                  "site": "node:17"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:228:17",
-                  "site": "node:25"
+                  "location": "apps/caltrain/app.contract:357:21",
+                  "site": "node:234"
                 }
               ]
             },
@@ -813,38 +756,6 @@
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
                   "location": "apps/caltrain/app.contract:439:17",
                   "site": "binding:2246"
-                }
-              ]
-            },
-            "style not carried:object_fit": {
-              "count": 3,
-              "example": "apps/caltrain/app.contract:13:1",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:13:1",
-                  "site": "binding:51"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:325:15",
-                  "site": "binding:267"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:325:15",
-                  "site": "binding:1320"
-                }
-              ]
-            },
-            "style not carried:tint_color": {
-              "count": 1,
-              "example": "apps/caltrain/app.contract:13:1",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:13:1",
-                  "site": "binding:55"
                 }
               ]
             }
@@ -2002,7 +1913,7 @@
         "engine": {},
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:88"
+          "location": "session/web/src/lib.rs:87"
         },
         "watch-compiler": {
           "bytes": 8486,
@@ -2059,11 +1970,11 @@
         "apple-builds": {
           "development": {
             "built": false,
-            "first_refusal": "UIKit cannot present accent_color on plan node 0, object_fit on plan node 5, tint_color on plan node 5, font_style on plan node 6, color_scheme on plan node 11, object_fit on plan node 40, letter_spacing on plan node 41, color_scheme on plan node 80, letter_spacing on plan node 82, letter_spacing on plan node 85, letter_spacing on plan node 89, letter_spacing on plan node 92, letter_spacing on plan node 130, letter_spacing on plan node 137, letter_spacing on plan node 145, letter_spacing on plan node 179, letter_spacing on plan node 186, letter_spacing on plan node 194, object_fit on plan node 213, letter_spacing on plan node 214, color_scheme on plan node 253, letter_spacing on plan node 255, letter_spacing on plan node 258, letter_spacing on plan node 262, letter_spacing on plan node 265, letter_spacing on plan node 303, letter_spacing on plan node 310, letter_spacing on plan node 318, letter_spacing on plan node 352, letter_spacing on plan node 359, letter_spacing on plan node 367; remove those styles or add their scene and applier translation"
+            "first_refusal": "UIKit Image needs image-source access and image lifecycle hooks; add those adapters before selecting the image sources"
           },
           "release": {
             "built": false,
-            "first_refusal": "UIKit cannot present accent_color on plan node 0, object_fit on plan node 5, tint_color on plan node 5, font_style on plan node 6, color_scheme on plan node 11, object_fit on plan node 40, letter_spacing on plan node 41, color_scheme on plan node 80, letter_spacing on plan node 82, letter_spacing on plan node 85, letter_spacing on plan node 89, letter_spacing on plan node 92, letter_spacing on plan node 130, letter_spacing on plan node 137, letter_spacing on plan node 145, letter_spacing on plan node 179, letter_spacing on plan node 186, letter_spacing on plan node 194, object_fit on plan node 213, letter_spacing on plan node 214, color_scheme on plan node 253, letter_spacing on plan node 255, letter_spacing on plan node 258, letter_spacing on plan node 262, letter_spacing on plan node 265, letter_spacing on plan node 303, letter_spacing on plan node 310, letter_spacing on plan node 318, letter_spacing on plan node 352, letter_spacing on plan node 359, letter_spacing on plan node 367; remove those styles or add their scene and applier translation"
+            "first_refusal": "UIKit Image needs image-source access and image lifecycle hooks; add those adapters before selecting the image sources"
           }
         },
         "apple-prebuild": {
@@ -2454,27 +2365,6 @@
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
                   "location": "apps/caltrain/app.contract:238:7",
                   "site": "node:376"
-                }
-              ]
-            },
-            "scene.kind:Image": {
-              "count": 3,
-              "example": "apps/caltrain/app.contract:13:1",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:13:1",
-                  "site": "node:5"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:325:15",
-                  "site": "node:40"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:325:15",
-                  "site": "node:213"
                 }
               ]
             },
@@ -3463,42 +3353,6 @@
                 }
               ]
             },
-            "resource standard function:Back": {
-              "count": 6,
-              "example": "apps/caltrain/app.contract:224:19",
-              "sites": [
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/caltrain/app.contract:224:19",
-                  "site": "handler:1"
-                },
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/caltrain/app.contract:224:19",
-                  "site": "handler:4"
-                },
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/caltrain/app.contract:442:13",
-                  "site": "handler:36"
-                },
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/caltrain/app.contract:442:13",
-                  "site": "handler:50"
-                },
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/caltrain/app.contract:442:13",
-                  "site": "handler:80"
-                },
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/caltrain/app.contract:442:13",
-                  "site": "handler:94"
-                }
-              ]
-            },
             "style tint_color projection": {
               "count": 1,
               "example": "apps/caltrain/app.contract:13:1",
@@ -3640,15 +3494,15 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
@@ -3657,7 +3511,7 @@
         ],
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:49"
+          "location": "session/web/src/lib.rs:67"
         },
         "watch-compiler": {
           "bytes": 8486,
@@ -3709,43 +3563,504 @@
           "session_surface": false
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
         "app": "apps/web-fixture",
-        "compiler": {
-          "counts": {
-            "lower-unknown-attr": 2
-          },
-          "method": "compile_path_all",
-          "sites": [
-            {
-              "class": "lower-unknown-attr",
-              "location": "apps/web-fixture/app.contract:80:94",
-              "message": "`image` has no attribute `fetchpriority`"
+        "audit": {
+          "apple": {
+            "gesture/event not carried:Navigate": {
+              "count": 1,
+              "example": "apps/web-fixture/app.contract:59:5",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:59:5",
+                  "site": "handler:0"
+                }
+              ]
             },
-            {
-              "class": "lower-unknown-attr",
-              "location": "apps/web-fixture/article.contract:26:108",
-              "message": "`image` has no attribute `loading`; Exact chooses: an image a `for` repeats loads as its row comes into view, and a lone image loads with the page"
+            "gesture/event not carried:Submit": {
+              "count": 1,
+              "example": "apps/web-fixture/app.contract:145:11",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:145:11",
+                  "site": "handler:5"
+                }
+              ]
+            },
+            "scene.kind:Control:button": {
+              "count": 5,
+              "example": "apps/web-fixture/app.contract:102:11",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:102:11",
+                  "site": "node:148"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:130:21",
+                  "site": "node:170"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:132:21",
+                  "site": "node:172"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:146:11",
+                  "site": "node:184"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:173:7",
+                  "site": "node:192"
+                }
+              ]
+            },
+            "style not carried:font_variant_numeric": {
+              "count": 4,
+              "example": "apps/web-fixture/app.contract:75:11",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:75:11",
+                  "site": "binding:38"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:101:11",
+                  "site": "binding:342"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:134:21",
+                  "site": "binding:418"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:176:7",
+                  "site": "binding:480"
+                }
+              ]
             }
-          ]
+          },
+          "web": {
+            "Routed state without a record resource needs a general development projection": {
+              "count": 1,
+              "example": "web/src/routes.rs",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "web/src/routes.rs",
+                  "site": "routes"
+                }
+              ]
+            },
+            "a repeating timer": {
+              "count": 1,
+              "example": "apps/web-fixture/app.contract:51:3",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:51:3",
+                  "site": "timer:0"
+                }
+              ]
+            },
+            "event:Navigate": {
+              "count": 1,
+              "example": "apps/web-fixture/app.contract:59:5",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:59:5",
+                  "site": "handler:0"
+                }
+              ]
+            },
+            "event:Submit": {
+              "count": 1,
+              "example": "apps/web-fixture/app.contract:145:11",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:145:11",
+                  "site": "handler:5"
+                }
+              ]
+            },
+            "one handler per node is required": {
+              "count": 1,
+              "example": "apps/web-fixture/app.contract:145:11",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:145:11",
+                  "site": "node:183"
+                }
+              ]
+            },
+            "resource node projection": {
+              "count": 8,
+              "example": "apps/web-fixture/app.contract:78:11",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:78:11",
+                  "site": "node:17:Head"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:86:11",
+                  "site": "node:24:Head"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:99:11",
+                  "site": "node:145:Head"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:106:11",
+                  "site": "node:151:Head"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:136:15",
+                  "site": "node:175:Head"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:142:11",
+                  "site": "node:180:Head"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:155:11",
+                  "site": "node:189:Head"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:160:11",
+                  "site": "node:198:Head"
+                }
+              ]
+            },
+            "resource property headDescription projection": {
+              "count": 1,
+              "example": "apps/web-fixture/app.contract:78:11",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:78:11",
+                  "site": "binding:42"
+                }
+              ]
+            },
+            "resource property headStatus projection": {
+              "count": 2,
+              "example": "apps/web-fixture/app.contract:136:15",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:136:15",
+                  "site": "binding:420"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:160:11",
+                  "site": "binding:486"
+                }
+              ]
+            },
+            "resource property headTitle projection": {
+              "count": 8,
+              "example": "apps/web-fixture/app.contract:78:11",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:78:11",
+                  "site": "binding:41"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:86:11",
+                  "site": "binding:63"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:99:11",
+                  "site": "binding:333"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:106:11",
+                  "site": "binding:352"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:136:15",
+                  "site": "binding:419"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:142:11",
+                  "site": "binding:430"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:155:11",
+                  "site": "binding:457"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:160:11",
+                  "site": "binding:485"
+                }
+              ]
+            },
+            "resource property href projection": {
+              "count": 17,
+              "example": "apps/web-fixture/app.contract:62:11",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:62:11",
+                  "site": "binding:8"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:64:11",
+                  "site": "binding:13"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:66:11",
+                  "site": "binding:18"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:68:11",
+                  "site": "binding:23"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:70:11",
+                  "site": "binding:28"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:72:11",
+                  "site": "binding:33"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:82:11",
+                  "site": "binding:58"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:88:13",
+                  "site": "binding:68"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:90:13",
+                  "site": "binding:73"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:92:13",
+                  "site": "binding:78"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:94:13",
+                  "site": "binding:83"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:110:15",
+                  "site": "binding:363"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:112:15",
+                  "site": "binding:368"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:114:15",
+                  "site": "binding:373"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:118:17",
+                  "site": "binding:381"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:138:13",
+                  "site": "binding:425"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:162:11",
+                  "site": "binding:495"
+                }
+              ]
+            },
+            "resource property markup projection": {
+              "count": 2,
+              "example": "apps/web-fixture/article.contract:15:9",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/article.contract:15:9",
+                  "site": "binding:119"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/article.contract:57:9",
+                  "site": "binding:224"
+                }
+              ]
+            },
+            "resource property scope projection": {
+              "count": 2,
+              "example": "apps/web-fixture/article.contract:73:15",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/article.contract:73:15",
+                  "site": "binding:260"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/article.contract:75:15",
+                  "site": "binding:265"
+                }
+              ]
+            },
+            "resource style needs a constant number or string": {
+              "count": 17,
+              "example": "apps/web-fixture/app.contract:62:11",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:62:11",
+                  "site": "binding:7"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:64:11",
+                  "site": "binding:12"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:66:11",
+                  "site": "binding:17"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:68:11",
+                  "site": "binding:22"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:70:11",
+                  "site": "binding:27"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:72:11",
+                  "site": "binding:32"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:82:11",
+                  "site": "binding:57"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:88:13",
+                  "site": "binding:67"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:90:13",
+                  "site": "binding:72"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:92:13",
+                  "site": "binding:77"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:94:13",
+                  "site": "binding:82"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:110:15",
+                  "site": "binding:362"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:112:15",
+                  "site": "binding:367"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:114:15",
+                  "site": "binding:372"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:118:17",
+                  "site": "binding:380"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:138:13",
+                  "site": "binding:424"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/app.contract:162:11",
+                  "site": "binding:494"
+                }
+              ]
+            }
+          }
+        },
+        "compiler": {
+          "bytes": 49785,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 202
         },
         "engine": {},
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:88"
+          "location": "session/web/src/lib.rs:87"
         },
         "web": {
           "exit": 1,
           "first_findings": [
             {
-              "actual": null,
+              "actual": "a repeating timer",
               "class": "finding",
               "consequences": [],
               "doc": "web/README.md#refusals",
-              "expected": null,
+              "expected": "A route whose complete state settles at build time",
               "fixes": [
                 {
                   "action": {
@@ -3758,23 +4073,17 @@
                     "kind": "command"
                   },
                   "applicability": "none",
-                  "title": "Repair the Contract source at the compiler's range"
+                  "title": "Remove the named requirement, or build this route with an emitter that supports active regions"
                 }
               ],
               "host_fact": {
                 "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
                 "host": "web"
               },
-              "id": "web.input-invalid",
+              "id": "web.static-required",
               "lost": "No site is published.",
-              "message": "`image` has no attribute `fetchpriority`",
-              "range": {
-                "column": 94,
-                "end": 2961,
-                "file": "app.contract",
-                "line": 80,
-                "start": 2948
-              },
+              "message": "Plan needs a repeating timer",
+              "range": null,
               "related": [],
               "severity": "error"
             }
@@ -3839,15 +4148,15 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
@@ -3856,7 +4165,7 @@
         ],
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:49"
+          "location": "session/web/src/lib.rs:67"
         },
         "web": {
           "exit": 1,
@@ -3903,12 +4212,26 @@
           "session_surface": false
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
         "app": "apps/web-fixture/clock",
-        "audit": {},
+        "audit": {
+          "apple": {
+            "scene.kind:Control:button": {
+              "count": 1,
+              "example": "apps/web-fixture/clock/app.contract:30:11",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/clock/app.contract:30:11",
+                  "site": "node:4"
+                }
+              ]
+            }
+          }
+        },
         "compiler": {
           "bytes": 2480,
           "counts": {},
@@ -3918,7 +4241,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -3931,11 +4254,11 @@
         "apple-builds": {
           "development": {
             "built": true,
-            "bytes": 4905536
+            "bytes": 4922112
           },
           "release": {
             "built": true,
-            "bytes": 4779664
+            "bytes": 4796224
           }
         },
         "apple-prebuild": {
@@ -3992,7 +4315,7 @@
             }
           ],
           "first_scene": {
-            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 6, generation: 1, whole: 1, tables: 71, roots: 1 }"
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 71, roots: 1 }"
           },
           "links": [
             "router"
@@ -4024,15 +4347,15 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
@@ -4041,7 +4364,7 @@
         ],
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:57"
+          "location": "session/web/src/lib.rs:75"
         },
         "web": {
           "exit": 0,
@@ -4049,12 +4372,26 @@
           "session_surface": false
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
         "app": "apps/web-fixture/counter",
-        "audit": {},
+        "audit": {
+          "apple": {
+            "scene.kind:Control:button": {
+              "count": 1,
+              "example": "apps/web-fixture/counter/counter.contract:8:7",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/counter/counter.contract:8:7",
+                  "site": "node:5"
+                }
+              ]
+            }
+          }
+        },
         "compiler": {
           "bytes": 1840,
           "counts": {},
@@ -4064,7 +4401,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -4077,11 +4414,11 @@
         "apple-builds": {
           "development": {
             "built": true,
-            "bytes": 4864752
+            "bytes": 4881376
           },
           "release": {
             "built": true,
-            "bytes": 4724544
+            "bytes": 4757440
           }
         },
         "apple-prebuild": {
@@ -4111,7 +4448,7 @@
             }
           ],
           "first_scene": {
-            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 6, generation: 1, whole: 1, tables: 67, roots: 1 }"
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 67, roots: 1 }"
           },
           "links": [
             "router"
@@ -4136,15 +4473,15 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
@@ -4153,7 +4490,7 @@
         ],
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:57"
+          "location": "session/web/src/lib.rs:75"
         },
         "web": {
           "exit": 0,
@@ -4161,12 +4498,31 @@
           "session_surface": false
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
         "app": "apps/web-fixture/draft",
-        "audit": {},
+        "audit": {
+          "apple": {
+            "scene.kind:Control:button": {
+              "count": 2,
+              "example": "apps/web-fixture/draft/app.contract:30:9",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/draft/app.contract:30:9",
+                  "site": "node:9"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/draft/app.contract:32:9",
+                  "site": "node:11"
+                }
+              ]
+            }
+          }
+        },
         "compiler": {
           "bytes": 2363,
           "counts": {},
@@ -4176,7 +4532,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -4189,11 +4545,11 @@
         "apple-builds": {
           "development": {
             "built": true,
-            "bytes": 4698960
+            "bytes": 4731872
           },
           "release": {
             "built": true,
-            "bytes": 4559328
+            "bytes": 4592224
           }
         },
         "apple-prebuild": {
@@ -4217,7 +4573,7 @@
         "engine": {
           "capabilities": [],
           "first_scene": {
-            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 6, generation: 1, whole: 1, tables: 7, roots: 1 }"
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 7, roots: 1 }"
           },
           "links": [],
           "raw_boot": {
@@ -4240,15 +4596,15 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
@@ -4257,7 +4613,7 @@
         ],
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:57"
+          "location": "session/web/src/lib.rs:75"
         },
         "web": {
           "exit": 0,
@@ -4265,7 +4621,7 @@
           "session_surface": false
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
@@ -4370,11 +4726,22 @@
                   "site": "handler:10"
                 }
               ]
+            },
+            "scene.kind:Control:button": {
+              "count": 1,
+              "example": "apps/web-fixture/events/app.contract:45:7",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/events/app.contract:45:7",
+                  "site": "node:1"
+                }
+              ]
             }
           }
         },
         "compiler": {
-          "bytes": 3399,
+          "bytes": 3654,
           "counts": {},
           "method": "compile_path_all",
           "nodes": 16
@@ -4382,7 +4749,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -4406,7 +4773,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -4419,11 +4786,11 @@
         "apple-builds": {
           "development": {
             "built": true,
-            "bytes": 4821472
+            "bytes": 4854464
           },
           "release": {
             "built": true,
-            "bytes": 4696080
+            "bytes": 4728992
           }
         },
         "apple-prebuild": {
@@ -4453,7 +4820,7 @@
             }
           ],
           "first_scene": {
-            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 6, generation: 1, whole: 1, tables: 1, roots: 1 }"
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 1, roots: 1 }"
           },
           "links": [
             "format"
@@ -4485,15 +4852,15 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
@@ -4502,7 +4869,7 @@
         ],
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:57"
+          "location": "session/web/src/lib.rs:75"
         },
         "web": {
           "exit": 0,
@@ -4510,12 +4877,31 @@
           "session_surface": false
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
         "app": "apps/web-fixture/feed",
-        "audit": {},
+        "audit": {
+          "apple": {
+            "scene.kind:Control:button": {
+              "count": 2,
+              "example": "apps/web-fixture/feed/app.contract:18:7",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/feed/app.contract:18:7",
+                  "site": "node:1"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/feed/app.contract:20:7",
+                  "site": "node:3"
+                }
+              ]
+            }
+          }
+        },
         "compiler": {
           "bytes": 2636,
           "counts": {},
@@ -4525,7 +4911,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -4538,11 +4924,11 @@
         "apple-builds": {
           "development": {
             "built": true,
-            "bytes": 4756128
+            "bytes": 4772688
           },
           "release": {
             "built": true,
-            "bytes": 4614576
+            "bytes": 4631072
           }
         },
         "apple-prebuild": {
@@ -4566,7 +4952,7 @@
         "engine": {
           "capabilities": [],
           "first_scene": {
-            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 6, generation: 1, whole: 1, tables: 3, roots: 1 }"
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 3, roots: 1 }"
           },
           "links": [],
           "raw_boot": {
@@ -4602,15 +4988,15 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
@@ -4619,7 +5005,7 @@
         ],
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:57"
+          "location": "session/web/src/lib.rs:75"
         },
         "web": {
           "exit": 0,
@@ -4627,72 +5013,28 @@
           "session_surface": false
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
         "app": "apps/web-fixture/nodes",
         "audit": {
           "apple": {
-            "scene.kind:Image": {
+            "scene.kind:Control:button": {
               "count": 1,
-              "example": "apps/web-fixture/nodes/app.contract:7:7",
+              "example": "apps/web-fixture/nodes/app.contract:9:7",
               "sites": [
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/nodes/app.contract:7:7",
-                  "site": "node:4"
-                }
-              ]
-            },
-            "scene.kind:Svg": {
-              "count": 1,
-              "example": "apps/web-fixture/nodes/app.contract:4:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/nodes/app.contract:4:7",
-                  "site": "node:1"
-                }
-              ]
-            },
-            "scene.kind:SvgCircle": {
-              "count": 1,
-              "example": "apps/web-fixture/nodes/app.contract:6:9",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/nodes/app.contract:6:9",
-                  "site": "node:3"
-                }
-              ]
-            },
-            "scene.kind:SvgPath": {
-              "count": 1,
-              "example": "apps/web-fixture/nodes/app.contract:5:9",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/nodes/app.contract:5:9",
-                  "site": "node:2"
-                }
-              ]
-            },
-            "style not carried:object_fit": {
-              "count": 1,
-              "example": "apps/web-fixture/nodes/app.contract:7:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/nodes/app.contract:7:7",
-                  "site": "binding:14"
+                  "location": "apps/web-fixture/nodes/app.contract:9:7",
+                  "site": "node:6"
                 }
               ]
             }
           }
         },
         "compiler": {
-          "bytes": 1396,
+          "bytes": 1408,
           "counts": {},
           "method": "compile_path_all",
           "nodes": 9
@@ -4700,7 +5042,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -4713,11 +5055,11 @@
         "apple-builds": {
           "development": {
             "built": false,
-            "first_refusal": "UIKit cannot present object_fit on plan node 4; remove those styles or add their scene and applier translation"
+            "first_refusal": "UIKit Image needs image-source access and image lifecycle hooks; add those adapters before selecting the image sources"
           },
           "release": {
             "built": false,
-            "first_refusal": "UIKit cannot present object_fit on plan node 4; remove those styles or add their scene and applier translation"
+            "first_refusal": "UIKit Image needs image-source access and image lifecycle hooks; add those adapters before selecting the image sources"
           }
         },
         "apple-prebuild": {
@@ -4725,17 +5067,6 @@
         },
         "audit": {
           "apple": {
-            "scene.kind:Image": {
-              "count": 1,
-              "example": "apps/web-fixture/nodes/app.contract:7:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/nodes/app.contract:7:7",
-                  "site": "node:4"
-                }
-              ]
-            },
             "scene.kind:Svg": {
               "count": 1,
               "example": "apps/web-fixture/nodes/app.contract:4:7",
@@ -4822,15 +5153,15 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
@@ -4839,7 +5170,7 @@
         ],
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:57"
+          "location": "session/web/src/lib.rs:75"
         },
         "web": {
           "exit": 0,
@@ -4847,12 +5178,31 @@
           "session_surface": false
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
         "app": "apps/web-fixture/pages",
-        "audit": {},
+        "audit": {
+          "apple": {
+            "scene.kind:Control:button": {
+              "count": 2,
+              "example": "apps/web-fixture/pages/app.contract:38:13",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/pages/app.contract:38:13",
+                  "site": "node:6"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/pages/app.contract:44:13",
+                  "site": "node:11"
+                }
+              ]
+            }
+          }
+        },
         "compiler": {
           "bytes": 3865,
           "counts": {},
@@ -4871,53 +5221,17 @@
         "apple-builds": {
           "development": {
             "built": true,
-            "bytes": 4924448
+            "bytes": 4957424
           },
           "release": {
             "built": true,
-            "bytes": 4801136
+            "bytes": 4834048
           }
         },
         "apple-prebuild": {
           "Ok": null
         },
-        "audit": {
-          "web": {
-            "Routed state needs visit-owned history and retirement lowering": {
-              "count": 1,
-              "example": "web/src/routes.rs:139",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "web/src/routes.rs:139",
-                  "site": "routes"
-                }
-              ]
-            },
-            "resource beyond an unseeded list with empty placeholder": {
-              "count": 1,
-              "example": "apps/web-fixture/pages/app.contract:20:3",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/pages/app.contract:20:3",
-                  "site": "resource:1:detail"
-                }
-              ]
-            },
-            "resource standard function:Back": {
-              "count": 1,
-              "example": "apps/web-fixture/pages/app.contract:38:13",
-              "sites": [
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/web-fixture/pages/app.contract:38:13",
-                  "site": "handler:1"
-                }
-              ]
-            }
-          }
-        },
+        "audit": {},
         "compiler": {
           "bytes": 3865,
           "counts": {},
@@ -4941,7 +5255,7 @@
             }
           ],
           "first_scene": {
-            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 6, generation: 1, whole: 1, tables: 577, roots: 1 }"
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 577, roots: 1 }"
           },
           "links": [
             "router"
@@ -4979,65 +5293,28 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
             "location": "session/web/helper.mjs:31"
           }
         ],
-        "session-web": {
-          "class": "development publication refused",
-          "location": "session/web/src/lib.rs:49"
-        },
         "web": {
-          "exit": 1,
-          "first_findings": [
-            {
-              "actual": null,
-              "class": "finding",
-              "consequences": [],
-              "doc": "web/README.md#refusals",
-              "expected": null,
-              "fixes": [
-                {
-                  "action": {
-                    "argv": [
-                      "exact",
-                      "build",
-                      "web",
-                      "<app>"
-                    ],
-                    "kind": "command"
-                  },
-                  "applicability": "none",
-                  "title": "Keep this route awaited until the emitted movement and cancellation comparison passes"
-                }
-              ],
-              "host_fact": {
-                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
-                "host": "web"
-              },
-              "id": "web.static-required",
-              "lost": "No site is published.",
-              "message": "Routed state needs visit-owned history and retirement lowering",
-              "range": null,
-              "related": [],
-              "severity": "error"
-            }
-          ],
-          "session_surface": false
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
@@ -5052,7 +5329,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -5065,11 +5342,11 @@
         "apple-builds": {
           "development": {
             "built": true,
-            "bytes": 4888432
+            "bytes": 4921424
           },
           "release": {
             "built": true,
-            "bytes": 4762720
+            "bytes": 4795536
           }
         },
         "apple-prebuild": {
@@ -5131,15 +5408,15 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
@@ -5148,7 +5425,7 @@
         ],
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:57"
+          "location": "session/web/src/lib.rs:75"
         },
         "web": {
           "exit": 0,
@@ -5156,7 +5433,7 @@
           "session_surface": false
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
@@ -5185,7 +5462,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -5199,7 +5476,21 @@
     {
       "now": {
         "app": "apps/web-fixture/requests",
-        "audit": {},
+        "audit": {
+          "apple": {
+            "scene.kind:Control:button": {
+              "count": 1,
+              "example": "apps/web-fixture/requests/app.contract:44:7",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/requests/app.contract:44:7",
+                  "site": "node:8"
+                }
+              ]
+            }
+          }
+        },
         "compiler": {
           "bytes": 2485,
           "counts": {},
@@ -5209,7 +5500,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -5223,9 +5514,68 @@
     {
       "now": {
         "app": "apps/web-fixture/routes",
-        "audit": {},
+        "audit": {
+          "apple": {
+            "scene.kind:Control:button": {
+              "count": 10,
+              "example": "apps/web-fixture/routes/app.contract:52:7",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/routes/app.contract:52:7",
+                  "site": "node:5"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/routes/app.contract:54:7",
+                  "site": "node:7"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/routes/app.contract:56:7",
+                  "site": "node:9"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/routes/app.contract:58:7",
+                  "site": "node:11"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/routes/app.contract:73:9",
+                  "site": "node:22"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/routes/app.contract:75:9",
+                  "site": "node:24"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/routes/app.contract:77:9",
+                  "site": "node:26"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/routes/app.contract:79:9",
+                  "site": "node:28"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/routes/app.contract:81:7",
+                  "site": "node:30"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/routes/app.contract:83:7",
+                  "site": "node:32"
+                }
+              ]
+            }
+          }
+        },
         "compiler": {
-          "bytes": 5935,
+          "bytes": 5968,
           "counts": {},
           "method": "compile_path_all",
           "nodes": 35
@@ -5233,7 +5583,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -5246,11 +5596,11 @@
         "apple-builds": {
           "development": {
             "built": true,
-            "bytes": 4924560
+            "bytes": 4957552
           },
           "release": {
             "built": true,
-            "bytes": 4801216
+            "bytes": 4834128
           }
         },
         "apple-prebuild": {
@@ -5280,7 +5630,7 @@
             }
           ],
           "first_scene": {
-            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 6, generation: 1, whole: 1, tables: 8259, roots: 1 }"
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 8259, roots: 1 }"
           },
           "links": [
             "router"
@@ -5312,15 +5662,15 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
@@ -5329,7 +5679,7 @@
         ],
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:57"
+          "location": "session/web/src/lib.rs:75"
         },
         "web": {
           "exit": 0,
@@ -5337,12 +5687,41 @@
           "session_surface": false
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
         "app": "apps/web-fixture/routes/gates",
-        "audit": {},
+        "audit": {
+          "apple": {
+            "scene.kind:Control:button": {
+              "count": 4,
+              "example": "apps/web-fixture/routes/gates/app.contract:37:7",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/routes/gates/app.contract:37:7",
+                  "site": "node:5"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/routes/gates/app.contract:39:7",
+                  "site": "node:7"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/routes/gates/app.contract:41:7",
+                  "site": "node:9"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/routes/gates/app.contract:43:7",
+                  "site": "node:11"
+                }
+              ]
+            }
+          }
+        },
         "compiler": {
           "bytes": 3211,
           "counts": {},
@@ -5352,7 +5731,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -5365,11 +5744,11 @@
         "apple-builds": {
           "development": {
             "built": true,
-            "bytes": 4888432
+            "bytes": 4921424
           },
           "release": {
             "built": true,
-            "bytes": 4762720
+            "bytes": 4795536
           }
         },
         "apple-prebuild": {
@@ -5379,11 +5758,11 @@
           "web": {
             "Routed state needs visit-owned history and retirement lowering": {
               "count": 1,
-              "example": "web/src/routes.rs:139",
+              "example": "web/src/routes.rs:170",
               "sites": [
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "web/src/routes.rs:139",
+                  "location": "web/src/routes.rs:170",
                   "site": "routes"
                 }
               ]
@@ -5429,7 +5808,7 @@
             }
           ],
           "first_scene": {
-            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 6, generation: 1, whole: 1, tables: 67, roots: 1 }"
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 67, roots: 1 }"
           },
           "links": [
             "router"
@@ -5467,15 +5846,15 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
@@ -5484,7 +5863,7 @@
         ],
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:49"
+          "location": "session/web/src/lib.rs:67"
         },
         "web": {
           "exit": 1,
@@ -5525,7 +5904,7 @@
           "session_surface": false
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
@@ -5559,7 +5938,7 @@
         "engine": {},
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:88"
+          "location": "session/web/src/lib.rs:87"
         },
         "web": {
           "exit": 1,
@@ -5612,7 +5991,61 @@
     {
       "now": {
         "app": "apps/web-fixture/saves",
-        "audit": {},
+        "audit": {
+          "apple": {
+            "scene.kind:Control:button": {
+              "count": 9,
+              "example": "apps/web-fixture/saves/app.contract:55:7",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/saves/app.contract:55:7",
+                  "site": "node:5"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/saves/app.contract:57:7",
+                  "site": "node:7"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/saves/app.contract:59:7",
+                  "site": "node:9"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/saves/app.contract:61:7",
+                  "site": "node:11"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/saves/app.contract:63:7",
+                  "site": "node:13"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/saves/app.contract:65:7",
+                  "site": "node:15"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/saves/app.contract:67:7",
+                  "site": "node:17"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/saves/app.contract:69:7",
+                  "site": "node:19"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/saves/app.contract:71:7",
+                  "site": "node:21"
+                }
+              ]
+            }
+          }
+        },
         "compiler": {
           "bytes": 6652,
           "counts": {},
@@ -5622,7 +6055,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -5635,11 +6068,11 @@
         "apple-builds": {
           "development": {
             "built": true,
-            "bytes": 4756256
+            "bytes": 4772816
           },
           "release": {
             "built": true,
-            "bytes": 4614672
+            "bytes": 4631168
           }
         },
         "apple-prebuild": {
@@ -5663,7 +6096,7 @@
         "engine": {
           "capabilities": [],
           "first_scene": {
-            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 6, generation: 1, whole: 1, tables: 7, roots: 1 }"
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 7, roots: 1 }"
           },
           "links": [],
           "raw_boot": {
@@ -5693,15 +6126,15 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
@@ -5710,7 +6143,7 @@
         ],
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:57"
+          "location": "session/web/src/lib.rs:75"
         },
         "web": {
           "exit": 0,
@@ -5718,7 +6151,7 @@
           "session_surface": false
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
@@ -5733,7 +6166,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -5741,13 +6174,114 @@
           "session_surface": false
         }
       },
-      "stored": null,
-      "stored_commit": ""
+      "stored": {
+        "app": "apps/web-fixture/sources",
+        "apple-builds": {
+          "development": {
+            "built": true,
+            "bytes": 4771968
+          },
+          "release": {
+            "built": true,
+            "bytes": 4630480
+          }
+        },
+        "apple-prebuild": {
+          "Ok": null
+        },
+        "audit": {},
+        "compiler": {
+          "bytes": 2211,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 11
+        },
+        "coverage": {
+          "apple": "real simulator development/release builds to first refusal; scene kinds and carried fields audited across the plan",
+          "compiler": "compile_path_all, all diagnostics; blocked plans have no downstream table counts",
+          "engine": "open and first scene; named link roster and resource carriers audited across the plan",
+          "session": "launch prerequisites read from host implementations; no session or browser launched",
+          "simulator": "Caltrain development product launches once if built; result and cleanup are recorded under apple-builds",
+          "web": "real development publication, plus admission, opcode and projection tables across the plan; dynamic value guards remain first-per-expression"
+        },
+        "engine": {
+          "capabilities": [],
+          "first_scene": {
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 3, roots: 1 }"
+          },
+          "links": [],
+          "raw_boot": {
+            "Ok": "opened"
+          },
+          "sources": [
+            {
+              "carrier": "declared fetch",
+              "resource": "rows",
+              "seeded_bytes": 0,
+              "source": "load"
+            }
+          ]
+        },
+        "session-assumptions": [
+          {
+            "class": "resident validates source entry",
+            "location": "apple/tool/src/build/resident.rs:28"
+          },
+          {
+            "class": "resident design is optional",
+            "location": "apple/tool/src/build/resident.rs:37"
+          },
+          {
+            "class": "resident identity comes from manifest",
+            "location": "apple/tool/src/build/resident.rs:82"
+          },
+          {
+            "class": "interim data source refuses app queries",
+            "location": "engine/interim/src/lib.rs:38"
+          },
+          {
+            "class": "web needs index.html",
+            "location": "session/web/src/lib.rs:71"
+          },
+          {
+            "class": "web needs sessionHost",
+            "location": "session/web/src/lib.rs:75"
+          },
+          {
+            "class": "web fetches wait for session replies",
+            "location": "session/web/helper.mjs:31"
+          }
+        ],
+        "session-web": {
+          "class": "no session development surface",
+          "location": "session/web/src/lib.rs:75"
+        },
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": false
+        }
+      },
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
         "app": "apps/web-fixture/src3-constructors",
-        "audit": {},
+        "audit": {
+          "apple": {
+            "scene.kind:Control:button": {
+              "count": 1,
+              "example": "apps/web-fixture/src3-constructors/app.contract:16:7",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/src3-constructors/app.contract:16:7",
+                  "site": "node:3"
+                }
+              ]
+            }
+          }
+        },
         "compiler": {
           "bytes": 1405,
           "counts": {},
@@ -5757,7 +6291,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -5771,7 +6305,31 @@
     {
       "now": {
         "app": "apps/web-fixture/src3-items",
-        "audit": {},
+        "audit": {
+          "apple": {
+            "scene.kind:Control:button": {
+              "count": 3,
+              "example": "apps/web-fixture/src3-items/app.contract:21:7",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/src3-items/app.contract:21:7",
+                  "site": "node:6"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/src3-items/app.contract:23:7",
+                  "site": "node:8"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/src3-items/app.contract:25:7",
+                  "site": "node:10"
+                }
+              ]
+            }
+          }
+        },
         "compiler": {
           "bytes": 2103,
           "counts": {},
@@ -5781,7 +6339,7 @@
         "engine": {},
         "session-web": {
           "class": "no session development surface",
-          "location": "session/web/src/lib.rs:96"
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
           "exit": 0,
@@ -5809,27 +6367,147 @@
           "session_surface": true
         }
       },
-      "stored": null,
-      "stored_commit": ""
+      "stored": {
+        "app": "apps/web-fixture/tabs",
+        "apple-builds": {
+          "development": {
+            "built": true,
+            "bytes": 4957200
+          },
+          "release": {
+            "built": true,
+            "bytes": 4817408
+          }
+        },
+        "apple-prebuild": {
+          "Ok": null
+        },
+        "audit": {
+          "web": {
+            "URL shells need one route root": {
+              "count": 1,
+              "example": "web/src/routes.rs:187",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "web/src/routes.rs:187",
+                  "site": "routes"
+                }
+              ]
+            }
+          }
+        },
+        "compiler": {
+          "bytes": 4187,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 20
+        },
+        "coverage": {
+          "apple": "real simulator development/release builds to first refusal; scene kinds and carried fields audited across the plan",
+          "compiler": "compile_path_all, all diagnostics; blocked plans have no downstream table counts",
+          "engine": "open and first scene; named link roster and resource carriers audited across the plan",
+          "session": "launch prerequisites read from host implementations; no session or browser launched",
+          "simulator": "Caltrain development product launches once if built; result and cleanup are recorded under apple-builds",
+          "web": "real development publication, plus admission, opcode and projection tables across the plan; dynamic value guards remain first-per-expression"
+        },
+        "engine": {
+          "capabilities": [
+            {
+              "available": true,
+              "implementation": "copied runner; selected by required_links",
+              "name": "router"
+            }
+          ],
+          "first_scene": {
+            "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 8771, roots: 1 }"
+          },
+          "links": [
+            "router"
+          ],
+          "raw_boot": {
+            "Ok": "opened"
+          },
+          "sources": [
+            {
+              "carrier": "declared fetch",
+              "resource": "product",
+              "seeded_bytes": 0,
+              "source": "read"
+            }
+          ]
+        },
+        "session-assumptions": [
+          {
+            "class": "resident validates source entry",
+            "location": "apple/tool/src/build/resident.rs:28"
+          },
+          {
+            "class": "resident design is optional",
+            "location": "apple/tool/src/build/resident.rs:37"
+          },
+          {
+            "class": "resident identity comes from manifest",
+            "location": "apple/tool/src/build/resident.rs:82"
+          },
+          {
+            "class": "interim data source refuses app queries",
+            "location": "engine/interim/src/lib.rs:38"
+          },
+          {
+            "class": "web needs index.html",
+            "location": "session/web/src/lib.rs:71"
+          },
+          {
+            "class": "web needs sessionHost",
+            "location": "session/web/src/lib.rs:75"
+          },
+          {
+            "class": "web fetches wait for session replies",
+            "location": "session/web/helper.mjs:31"
+          }
+        ],
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
         "app": "apps/web-fixture/wprops",
         "audit": {
           "apple": {
-            "scene.kind:Image": {
-              "count": 2,
-              "example": "apps/web-fixture/wprops/app.contract:22:9",
+            "scene.kind:Control:button": {
+              "count": 5,
+              "example": "apps/web-fixture/wprops/app.contract:18:9",
               "sites": [
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/wprops/app.contract:22:9",
-                  "site": "node:6"
+                  "location": "apps/web-fixture/wprops/app.contract:18:9",
+                  "site": "node:2"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/wprops/app.contract:36:15",
-                  "site": "node:21"
+                  "location": "apps/web-fixture/wprops/app.contract:20:9",
+                  "site": "node:4"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/wprops/app.contract:23:9",
+                  "site": "node:7"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/wprops/app.contract:28:11",
+                  "site": "node:14"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/web-fixture/wprops/app.contract:33:15",
+                  "site": "node:18"
                 }
               ]
             },
@@ -5868,7 +6546,7 @@
         "engine": {},
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:88"
+          "location": "session/web/src/lib.rs:87"
         },
         "web": {
           "exit": 1,
@@ -5921,102 +6599,56 @@
     {
       "now": {
         "app": "apps/forma-starter",
-        "compiler": {
-          "counts": {
-            "forma-dial": 2,
-            "lower-attr-value": 6
-          },
-          "method": "compile_path_all",
-          "sites": [
-            {
-              "class": "forma-dial",
-              "location": "apps/forma-starter/app.forma:5:19",
-              "message": "`inherit`: a dial's value is a literal"
+        "audit": {
+          "apple": {
+            "scene.kind:Control:button": {
+              "count": 3,
+              "example": "apps/forma-starter/app.contract:12:9",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/forma-starter/app.contract:12:9",
+                  "site": "node:3"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/forma-starter/app.contract:14:9",
+                  "site": "node:5"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/forma-starter/app.contract:16:9",
+                  "site": "node:7"
+                }
+              ]
             },
-            {
-              "class": "forma-dial",
-              "location": "apps/forma-starter/app.forma:6:23",
-              "message": "`inherit`: a length dial's value is a length in px"
-            },
-            {
-              "class": "lower-attr-value",
-              "location": "apps/forma-starter/app.contract:12:57",
-              "message": "`color=\"control.accent\"` is not a valid `color`: a color is a CSS colour: hex, `rgb()`, `hsl()`, `hwb()`, a named colour, `transparent`, or one in its own space: `color(display-p3 1 0 0)`, `oklch()`, `oklab()`, `lab()`, `lch()` (LLP 1100) — `light-dark(a, b)` of two, a role (`\"-exact-secondary-label\"`, `\"CanvasText\"`: LLP 1095, LLP 1081), or `-exact-platform-color(ios <name>Color, …, <fallback>)` written whole as a string literal"
-            },
-            {
-              "class": "lower-attr-value",
-              "location": "apps/forma-starter/app.contract:12:80",
-              "message": "`border-radius=\"control.radius\"` is not a valid `border-radius`: expected number, px, rem or em length, viewport length (vw/vh/vmin/vmax/svw/svh/lvw/lvh/dvw/dvh), percent, auto, env(safe-area-inset-*), env(viewport-segment-* x y), a calc() of these (+ and - between lengths, * and / by a number), or min()/max()/clamp() of these"
-            },
-            {
-              "class": "lower-attr-value",
-              "location": "apps/forma-starter/app.contract:14:59",
-              "message": "`color=\"control.accent\"` is not a valid `color`: a color is a CSS colour: hex, `rgb()`, `hsl()`, `hwb()`, a named colour, `transparent`, or one in its own space: `color(display-p3 1 0 0)`, `oklch()`, `oklab()`, `lab()`, `lch()` (LLP 1100) — `light-dark(a, b)` of two, a role (`\"-exact-secondary-label\"`, `\"CanvasText\"`: LLP 1095, LLP 1081), or `-exact-platform-color(ios <name>Color, …, <fallback>)` written whole as a string literal"
-            },
-            {
-              "class": "lower-attr-value",
-              "location": "apps/forma-starter/app.contract:14:82",
-              "message": "`border-radius=\"control.radius\"` is not a valid `border-radius`: expected number, px, rem or em length, viewport length (vw/vh/vmin/vmax/svw/svh/lvw/lvh/dvw/dvh), percent, auto, env(safe-area-inset-*), env(viewport-segment-* x y), a calc() of these (+ and - between lengths, * and / by a number), or min()/max()/clamp() of these"
-            },
-            {
-              "class": "lower-attr-value",
-              "location": "apps/forma-starter/app.contract:16:58",
-              "message": "`color=\"control.accent\"` is not a valid `color`: a color is a CSS colour: hex, `rgb()`, `hsl()`, `hwb()`, a named colour, `transparent`, or one in its own space: `color(display-p3 1 0 0)`, `oklch()`, `oklab()`, `lab()`, `lch()` (LLP 1100) — `light-dark(a, b)` of two, a role (`\"-exact-secondary-label\"`, `\"CanvasText\"`: LLP 1095, LLP 1081), or `-exact-platform-color(ios <name>Color, …, <fallback>)` written whole as a string literal"
-            },
-            {
-              "class": "lower-attr-value",
-              "location": "apps/forma-starter/app.contract:16:81",
-              "message": "`border-radius=\"control.radius\"` is not a valid `border-radius`: expected number, px, rem or em length, viewport length (vw/vh/vmin/vmax/svw/svh/lvw/lvh/dvw/dvh), percent, auto, env(safe-area-inset-*), env(viewport-segment-* x y), a calc() of these (+ and - between lengths, * and / by a number), or min()/max()/clamp() of these"
+            "style not carried:font_variant_numeric": {
+              "count": 1,
+              "example": "apps/forma-starter/app.contract:20:7",
+              "sites": [
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/forma-starter/app.contract:20:7",
+                  "site": "binding:47"
+                }
+              ]
             }
-          ]
+          }
+        },
+        "compiler": {
+          "bytes": 2570,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 12
         },
         "engine": {},
         "session-web": {
-          "class": "development publication refused",
-          "location": "session/web/src/lib.rs:88"
+          "class": "no session development surface",
+          "location": "session/web/src/lib.rs:95"
         },
         "web": {
-          "exit": 1,
-          "first_findings": [
-            {
-              "actual": null,
-              "class": "finding",
-              "consequences": [],
-              "doc": "web/README.md#refusals",
-              "expected": null,
-              "fixes": [
-                {
-                  "action": {
-                    "argv": [
-                      "exact",
-                      "build",
-                      "web",
-                      "<app>"
-                    ],
-                    "kind": "command"
-                  },
-                  "applicability": "none",
-                  "title": "Repair the Contract source at the compiler's range"
-                }
-              ],
-              "host_fact": {
-                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
-                "host": "web"
-              },
-              "id": "web.input-invalid",
-              "lost": "No site is published.",
-              "message": "`inherit`: a dial's value is a literal",
-              "range": {
-                "column": 19,
-                "end": 118,
-                "file": "app.forma",
-                "line": 5,
-                "start": 118
-              },
-              "related": [],
-              "severity": "error"
-            }
-          ],
+          "exit": 0,
+          "first_findings": [],
           "session_surface": false
         }
       },
@@ -6108,15 +6740,15 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
@@ -6125,7 +6757,7 @@
         ],
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:49"
+          "location": "session/web/src/lib.rs:67"
         },
         "web": {
           "exit": 1,
@@ -6172,7 +6804,7 @@
           "session_surface": false
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     },
     {
       "now": {
@@ -6285,69 +6917,314 @@
                 }
               ]
             },
-            "scene.kind:Image": {
-              "count": 12,
-              "example": "apps/duo-lab/app.contract:5:1",
+            "scene.kind:Control:button": {
+              "count": 61,
+              "example": "apps/duo-lab/app.contract:205:23",
               "sites": [
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:5:1",
-                  "site": "node:7"
+                  "location": "apps/duo-lab/app.contract:205:23",
+                  "site": "node:15"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:288:25",
-                  "site": "node:98"
+                  "location": "apps/duo-lab/app.contract:257:25",
+                  "site": "node:69"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:41:13",
-                  "site": "node:255"
+                  "location": "apps/duo-lab/arrangement.contract:52:9",
+                  "site": "node:114"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:43:13",
-                  "site": "node:257"
+                  "location": "apps/duo-lab/arrangement.contract:54:9",
+                  "site": "node:116"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:45:11",
-                  "site": "node:259"
+                  "location": "apps/duo-lab/arrangement.contract:56:9",
+                  "site": "node:118"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:360:11",
-                  "site": "node:428"
+                  "location": "apps/duo-lab/arrangement.contract:58:7",
+                  "site": "node:120"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:363:11",
-                  "site": "node:431"
+                  "location": "apps/duo-lab/arrangement.contract:52:9",
+                  "site": "node:128"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:366:11",
-                  "site": "node:434"
+                  "location": "apps/duo-lab/arrangement.contract:54:9",
+                  "site": "node:130"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:369:11",
-                  "site": "node:437"
+                  "location": "apps/duo-lab/arrangement.contract:56:9",
+                  "site": "node:132"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:372:11",
-                  "site": "node:440"
+                  "location": "apps/duo-lab/arrangement.contract:58:7",
+                  "site": "node:134"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:375:11",
-                  "site": "node:443"
+                  "location": "apps/duo-lab/arrangement.contract:99:11",
+                  "site": "node:142"
                 },
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:378:11",
-                  "site": "node:446"
+                  "location": "apps/duo-lab/arrangement.contract:102:11",
+                  "site": "node:145"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:106:11",
+                  "site": "node:151"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:108:11",
+                  "site": "node:153"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:99:11",
+                  "site": "node:165"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:102:11",
+                  "site": "node:168"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:106:11",
+                  "site": "node:174"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:108:11",
+                  "site": "node:176"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:52:9",
+                  "site": "node:184"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:54:9",
+                  "site": "node:186"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:56:9",
+                  "site": "node:188"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:58:7",
+                  "site": "node:190"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:52:9",
+                  "site": "node:198"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:54:9",
+                  "site": "node:200"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:56:9",
+                  "site": "node:202"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:58:7",
+                  "site": "node:204"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:99:11",
+                  "site": "node:212"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:102:11",
+                  "site": "node:215"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:106:11",
+                  "site": "node:221"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:108:11",
+                  "site": "node:223"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:99:11",
+                  "site": "node:235"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:102:11",
+                  "site": "node:238"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:106:11",
+                  "site": "node:244"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement.contract:108:11",
+                  "site": "node:246"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:40:11",
+                  "site": "node:254"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:42:11",
+                  "site": "node:256"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:44:9",
+                  "site": "node:258"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:261"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:263"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:265"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:267"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:283"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:285"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:287"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:290"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:292"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:294"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:297"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:299"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:301"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:303"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:306"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:308"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
+                  "site": "node:310"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/app.contract:359:9",
+                  "site": "node:427"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/app.contract:362:9",
+                  "site": "node:430"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/app.contract:365:9",
+                  "site": "node:433"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/app.contract:368:9",
+                  "site": "node:436"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/app.contract:371:9",
+                  "site": "node:439"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/app.contract:374:9",
+                  "site": "node:442"
+                },
+                {
+                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+                  "location": "apps/duo-lab/app.contract:377:9",
+                  "site": "node:445"
                 }
               ]
             },
@@ -6647,22 +7524,6 @@
                 }
               ]
             },
-            "style not carried:object_fit": {
-              "count": 2,
-              "example": "apps/duo-lab/app.contract:5:1",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:5:1",
-                  "site": "binding:70"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:288:25",
-                  "site": "binding:988"
-                }
-              ]
-            },
             "style not carried:overflow_wrap": {
               "count": 19,
               "example": "apps/duo-lab/app.contract:214:25",
@@ -6787,17 +7648,6 @@
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
                   "location": "apps/duo-lab/arrangement-view.contract:70:9",
                   "site": "binding:2050"
-                }
-              ]
-            },
-            "style not carried:tint_color": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:5:1",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:5:1",
-                  "site": "binding:74"
                 }
               ]
             },
@@ -8255,7 +9105,7 @@
         "engine": {},
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:88"
+          "location": "session/web/src/lib.rs:87"
         },
         "web": {
           "exit": 1,
@@ -8307,11 +9157,11 @@
         "apple-builds": {
           "development": {
             "built": false,
-            "first_refusal": "UIKit cannot present font_family on plan node 0, object_fit on plan node 7, tint_color on plan node 7, font_style on plan node 8, corner_shape on plan node 22, overflow_wrap on plan node 23, hyphens on plan node 23, corner_shape on plan node 28, overflow_wrap on plan node 29, hyphens on plan node 29, overflow_wrap on plan node 31, hyphens on plan node 31, overflow_wrap on plan node 33, hyphens on plan node 33, overflow_wrap on plan node 35, hyphens on plan node 35, corner_shape on plan node 40, overflow_wrap on plan node 41, overflow_wrap on plan node 43, hyphens on plan node 43, overflow_wrap on plan node 45, hyphens on plan node 45, corner_shape on plan node 50, overflow_wrap on plan node 51, overflow_wrap on plan node 53, overflow_wrap on plan node 55, hyphens on plan node 55, corner_shape on plan node 60, overflow_wrap on plan node 61, hyphens on plan node 61, overflow_wrap on plan node 63, hyphens on plan node 63, corner_shape on plan node 74, overflow_wrap on plan node 75, overflow_wrap on plan node 77, hyphens on plan node 77, corner_shape on plan node 80, overflow_wrap on plan node 81, hyphens on plan node 81, corner_shape on plan node 84, overflow_wrap on plan node 85, overflow_wrap on plan node 87, hyphens on plan node 87, object_fit on plan node 98, line_height on plan node 106, font_variant_numeric on plan node 144, font_variant_numeric on plan node 167, font_variant_numeric on plan node 214, font_variant_numeric on plan node 237, position_area on plan node 282, position_area on plan node 289, position_area on plan node 296, position_area on plan node 305, font_style on plan node 315, font_style on plan node 316, font_style on plan node 319, font_style on plan node 320, font_style on plan node 324, font_family on plan node 327, font_family on plan node 330, font_family on plan node 333, font_family on plan node 336, line_height on plan node 348, font_style on plan node 351, font_family on plan node 354, font_family on plan node 357, font_family on plan node 360, font_family on plan node 363, line_height on plan node 375, font_style on plan node 378, font_family on plan node 381, font_family on plan node 384, font_family on plan node 387, font_family on plan node 390, line_height on plan node 402, font_style on plan node 404, transition on plan node 416, touch_action on plan node 417, white_space on plan node 425, overflow_wrap on plan node 425, line_height on plan node 425; remove those styles or add their scene and applier translation"
+            "first_refusal": "UIKit Image needs image-source access and image lifecycle hooks; add those adapters before selecting the image sources"
           },
           "release": {
             "built": false,
-            "first_refusal": "UIKit cannot present font_family on plan node 0, object_fit on plan node 7, tint_color on plan node 7, font_style on plan node 8, corner_shape on plan node 22, overflow_wrap on plan node 23, hyphens on plan node 23, corner_shape on plan node 28, overflow_wrap on plan node 29, hyphens on plan node 29, overflow_wrap on plan node 31, hyphens on plan node 31, overflow_wrap on plan node 33, hyphens on plan node 33, overflow_wrap on plan node 35, hyphens on plan node 35, corner_shape on plan node 40, overflow_wrap on plan node 41, overflow_wrap on plan node 43, hyphens on plan node 43, overflow_wrap on plan node 45, hyphens on plan node 45, corner_shape on plan node 50, overflow_wrap on plan node 51, overflow_wrap on plan node 53, overflow_wrap on plan node 55, hyphens on plan node 55, corner_shape on plan node 60, overflow_wrap on plan node 61, hyphens on plan node 61, overflow_wrap on plan node 63, hyphens on plan node 63, corner_shape on plan node 74, overflow_wrap on plan node 75, overflow_wrap on plan node 77, hyphens on plan node 77, corner_shape on plan node 80, overflow_wrap on plan node 81, hyphens on plan node 81, corner_shape on plan node 84, overflow_wrap on plan node 85, overflow_wrap on plan node 87, hyphens on plan node 87, object_fit on plan node 98, line_height on plan node 106, font_variant_numeric on plan node 144, font_variant_numeric on plan node 167, font_variant_numeric on plan node 214, font_variant_numeric on plan node 237, position_area on plan node 282, position_area on plan node 289, position_area on plan node 296, position_area on plan node 305, font_style on plan node 315, font_style on plan node 316, font_style on plan node 319, font_style on plan node 320, font_style on plan node 324, font_family on plan node 327, font_family on plan node 330, font_family on plan node 333, font_family on plan node 336, line_height on plan node 348, font_style on plan node 351, font_family on plan node 354, font_family on plan node 357, font_family on plan node 360, font_family on plan node 363, line_height on plan node 375, font_style on plan node 378, font_family on plan node 381, font_family on plan node 384, font_family on plan node 387, font_family on plan node 390, line_height on plan node 402, font_style on plan node 404, transition on plan node 416, touch_action on plan node 417, white_space on plan node 425, overflow_wrap on plan node 425, line_height on plan node 425; remove those styles or add their scene and applier translation"
+            "first_refusal": "UIKit Image needs image-source access and image lifecycle hooks; add those adapters before selecting the image sources"
           }
         },
         "apple-prebuild": {
@@ -8422,72 +9272,6 @@
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
                   "location": "apps/duo-lab/app.contract:109:3",
                   "site": "resource:6:keyboardRows"
-                }
-              ]
-            },
-            "scene.kind:Image": {
-              "count": 12,
-              "example": "apps/duo-lab/app.contract:5:1",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:5:1",
-                  "site": "node:7"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:288:25",
-                  "site": "node:98"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:41:13",
-                  "site": "node:255"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:43:13",
-                  "site": "node:257"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:45:11",
-                  "site": "node:259"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:360:11",
-                  "site": "node:428"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:363:11",
-                  "site": "node:431"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:366:11",
-                  "site": "node:434"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:369:11",
-                  "site": "node:437"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:372:11",
-                  "site": "node:440"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:375:11",
-                  "site": "node:443"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:378:11",
-                  "site": "node:446"
                 }
               ]
             },
@@ -9014,24 +9798,13 @@
             }
           },
           "web": {
-            "Routed state needs visit-owned history and retirement lowering": {
-              "count": 1,
-              "example": "web/src/routes.rs:139",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "web/src/routes.rs:139",
-                  "site": "routes"
-                }
-              ]
-            },
             "URL shells need one route root": {
               "count": 1,
-              "example": "web/src/routes.rs:156",
+              "example": "web/src/routes.rs:187",
               "sites": [
                 {
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "web/src/routes.rs:156",
+                  "location": "web/src/routes.rs:187",
                   "site": "routes"
                 }
               ]
@@ -9206,37 +9979,6 @@
                   "evidence": "existing expr plus opcode refusal table; one site per expression owner",
                   "location": "apps/duo-lab/arrangement-view.contract:74:7",
                   "site": "binding:2090"
-                }
-              ]
-            },
-            "resource beyond an unseeded list with empty placeholder": {
-              "count": 5,
-              "example": "apps/duo-lab/app.contract:103:3",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:103:3",
-                  "site": "resource:0:paneSupport"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:104:3",
-                  "site": "resource:1:viewport"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:107:3",
-                  "site": "resource:4:doc"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:18:3",
-                  "site": "resource:7:viewport@ArrangementScreen"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:20:3",
-                  "site": "resource:8:viewport@ArrangementView"
                 }
               ]
             },
@@ -9748,73 +10490,6 @@
                 }
               ]
             },
-            "resource standard function:Back": {
-              "count": 4,
-              "example": "apps/duo-lab/app.contract:257:25",
-              "sites": [
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/duo-lab/app.contract:257:25",
-                  "site": "handler:13"
-                },
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/duo-lab/arrangement.contract:58:7",
-                  "site": "handler:37"
-                },
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/duo-lab/arrangement.contract:58:7",
-                  "site": "handler:41"
-                },
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/duo-lab/app.contract:344:25",
-                  "site": "handler:72"
-                }
-              ]
-            },
-            "resource standard function:Select": {
-              "count": 7,
-              "example": "apps/duo-lab/app.contract:359:9",
-              "sites": [
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/duo-lab/app.contract:359:9",
-                  "site": "handler:81"
-                },
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/duo-lab/app.contract:362:9",
-                  "site": "handler:82"
-                },
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/duo-lab/app.contract:365:9",
-                  "site": "handler:83"
-                },
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/duo-lab/app.contract:368:9",
-                  "site": "handler:84"
-                },
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/duo-lab/app.contract:371:9",
-                  "site": "handler:85"
-                },
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/duo-lab/app.contract:374:9",
-                  "site": "handler:86"
-                },
-                {
-                  "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-                  "location": "apps/duo-lab/app.contract:377:9",
-                  "site": "handler:87"
-                }
-              ]
-            },
             "style position_area projection": {
               "count": 4,
               "example": "apps/duo-lab/arrangement-view.contract:57:9",
@@ -9974,15 +10649,15 @@
           },
           {
             "class": "interim data source refuses app queries",
-            "location": "engine/interim/src/lib.rs:35"
+            "location": "engine/interim/src/lib.rs:38"
           },
           {
             "class": "web needs index.html",
-            "location": "session/web/src/lib.rs:53"
+            "location": "session/web/src/lib.rs:71"
           },
           {
             "class": "web needs sessionHost",
-            "location": "session/web/src/lib.rs:57"
+            "location": "session/web/src/lib.rs:75"
           },
           {
             "class": "web fetches wait for session replies",
@@ -9991,7 +10666,7 @@
         ],
         "session-web": {
           "class": "development publication refused",
-          "location": "session/web/src/lib.rs:49"
+          "location": "session/web/src/lib.rs:67"
         },
         "web": {
           "exit": 1,
@@ -10038,7 +10713,7 @@
           "session_surface": false
         }
       },
-      "stored_commit": "ac97ba7405ef03e5d304149026e2fa08125fa02d"
+      "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
     }
   ]
 }

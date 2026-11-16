@@ -20,7 +20,7 @@ use exact_plan::BindingsRow;
 /// `host/web-js`'s row tests check the names their Rust writers emit; the
 /// markers the JS glue writes (`agent.js`, `modes.js`, `gpu-refusal.js`)
 /// and the render host's `audio-session` are kept here by hand.
-const HOST_WORDS: [&str; 124] = [
+const HOST_WORDS: [&str; 126] = [
     "accept",
     "accessibilitybusy",
     "accessibilitydisabled",
@@ -65,6 +65,7 @@ const HOST_WORDS: [&str; 124] = [
     "estimateditemheight",
     "estimateditemwidth",
     "exiting",
+    "fetchpriority",
     "flow-fragment",
     "flow-hold",
     "focusable",
@@ -91,6 +92,7 @@ const HOST_WORDS: [&str; 124] = [
     "listitemkey",
     "listrows",
     "liststyle",
+    "loading",
     "module",
     "module-ready",
     "multiple",

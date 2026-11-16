@@ -51,7 +51,7 @@ fn projection(kind: N, property: Option<(P, &str)>, svg: bool) -> (String, Strin
     } else {
         "view"
     };
-    let image = if kind == N::Image && property.is_none() {
+    let image = if kind == N::Image && property.is_none_or(|(p, _)| p.image_hint().is_some()) {
         " lang=\"/image.svg\""
     } else {
         ""
@@ -79,7 +79,10 @@ fn projection(kind: N, property: Option<(P, &str)>, svg: bool) -> (String, Strin
         P::TabIndex
     };
     for binding in plan.bindings.to_mut().iter_mut() {
-        if kind == N::Image && property.is_none() && binding.id == P::Lang as u16 {
+        if kind == N::Image
+            && property.is_none_or(|(p, _)| p.image_hint().is_some())
+            && binding.id == P::Lang as u16
+        {
             binding.id = P::ImageSource as u16;
         }
         if binding.kind == exact_plan::BindingKind::Prop && binding.id == source_prop as u16 {
@@ -95,7 +98,19 @@ fn projection(kind: N, property: Option<(P, &str)>, svg: bool) -> (String, Strin
     (page.html, live)
 }
 
-fn prop_values(printer: props::Printer, id: P) -> Vec<(&'static str, &'static str)> {
+fn prop_values(printer: props::Printer, id: P) -> Vec<(String, String)> {
+    if let Some((values, _)) = id.image_hint() {
+        return values
+            .iter()
+            .map(|v| (serde_json::to_string(v).unwrap(), v.to_string()))
+            .collect();
+    }
+    prop_literal_values(printer, id)
+        .into_iter()
+        .map(|(a, b)| (a.into(), b.into()))
+        .collect()
+}
+fn prop_literal_values(printer: props::Printer, id: P) -> Vec<(&'static str, &'static str)> {
     use props::Printer::*;
     match printer {
         Presence | Boolean => vec![("true", "true"), ("false", "false")],
@@ -193,7 +208,7 @@ fn cases() -> Value {
                 let svg = matches!(target, props::Target::Svg(_) | props::Target::Link);
                 // A dialog's semantic tag is fixed by the element table. Supply it
                 // through the same plan path rather than a browser-created twin.
-                let (generated, live) = projection(kind, Some((id, authored)), svg);
+                let (generated, live) = projection(kind, Some((id, &authored)), svg);
 
                 let attribute = if printer == props::Printer::Presence {
                     if text == "true" {
@@ -202,10 +217,14 @@ fn cases() -> Value {
                         String::new()
                     }
                 } else {
-                    format!(" {name}=\"{}\"", super::escape(text))
+                    format!(" {name}=\"{}\"", super::escape(&text))
                 };
                 let fixed = if id == P::ImageSource {
                     " loading=\"lazy\" decoding=\"async\""
+                } else if id == P::Loading {
+                    " src=\"/image.svg\" decoding=\"async\""
+                } else if id == P::Fetchpriority {
+                    " src=\"/image.svg\" loading=\"lazy\" decoding=\"async\""
                 } else if kind == N::Control {
                     " type=\"button\""
                 } else if tag == "dialog" {

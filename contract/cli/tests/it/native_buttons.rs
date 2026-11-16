@@ -938,6 +938,10 @@ fn bare_reasons_live_only_in_the_development_map_and_migration_uses_merged_rows(
         ),
         ("button color=\"red\" testId=\"b\"\n  text \"Go\"", true),
         ("button padding=4 testId=\"b\"\n  text \"Go\"", true),
+        (
+            "button disabled=true opacity=0.6 testId=\"b\"\n  text \"Go\"",
+            false,
+        ),
         ("button testId=\"b\"\n  text \"Go\" font-weight=600", true),
         (
             "button background-color=\"red\" testId=\"b\"\n  text \"Go\"",

@@ -25,7 +25,7 @@
 # 41: a control with no name, or `press` on no control, does not compile: two
 # reasons a control has no name and one for `press` (LLP 1172.024 V11).
 [budget]
-ids = 41 # Six board refusal codes, each carried unchanged from the Studio interface.
+ids = 42 # Inherited-dial computation adds one diagnostic to the 41 admitted ids.
 
 [[diagnostic]]
 id = "cli.missing-verb"
@@ -546,3 +546,11 @@ class = "finding"
 severity = "error"
 title = "Board edit refusal"
 rule = "The Studio interface refuses this operation by name and states its fix. Read the board and repair the named scenario, carrier, bound or token before retrying."
+
+[[diagnostic]]
+id = "forma.inherit-computed"
+layer = "forma"
+class = "finding"
+severity = "error"
+title = "An inherited dial supplies no value to compute with"
+rule = "An inherited dial leaves presentation unsaid. An expression cannot compute with a platform-owned value: author the dial, or use it directly (LLP 1172.020 E3)."

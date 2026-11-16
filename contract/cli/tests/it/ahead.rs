@@ -152,7 +152,7 @@ fn changed_error_ids_and_counts_are_refused_but_warnings_are_allowed() {
     let app = dir.join("apps/future");
     std::fs::create_dir_all(&app).unwrap();
     let path = app.join("app.contract");
-    let source = "component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column\n      button press=go aria-label=\"Add\"\n        image \"symbol:plus\"\n      image \"symbol:add\" fetchpriority=\"high\" loading=\"lazy\"\n";
+    let source = "component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column\n      button press=go aria-label=\"Add\"\n        image \"symbol:plus\"\n      image \"symbol:add\" missing-priority=\"high\" missing-loading=\"lazy\"\n";
     std::fs::write(&path, source).unwrap();
     let (result, warnings) = contract::compile_path_all_with_warnings(&path, false);
     assert!(result.is_err());
@@ -171,12 +171,12 @@ errors = { lower-unknown-attr = 2 }
     .unwrap();
     let ahead = Ahead::load(&dir).unwrap();
     for changed in [
-        source.replace(" loading=\"lazy\"", ""),
+        source.replace(" missing-loading=\"lazy\"", ""),
         source.replace(
-            "fetchpriority=\"high\"",
-            "fetchpriority=\"high\" decoding=\"async\"",
+            "missing-priority=\"high\"",
+            "missing-priority=\"high\" decoding=\"async\"",
         ),
-        source.replace("fetchpriority=\"high\"", "width=\"invalid\""),
+        source.replace("missing-priority=\"high\"", "width=\"invalid\""),
     ] {
         let error = ahead.check(&path, Some(&changed)).unwrap_err();
         assert!(error.contains("apps/future"), "{error}");

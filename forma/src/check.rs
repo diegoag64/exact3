@@ -4,7 +4,9 @@
 
 #[cfg(test)]
 mod influence_tests;
+mod inherit;
 mod pairs;
+mod scope;
 
 use crate::bound::Walk;
 use crate::fold::{self, FoldError, Folded, Half, Named, Names};
@@ -12,6 +14,7 @@ use crate::measure::{self, Kind, Length, Value};
 use crate::syntax::{role_spelling, At, Design, DialKind, Token};
 use crate::{css, Diagnostic, Vocab};
 use exact_color::Rgba8;
+use scope::Scope;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// A design's tuples are capped (LLP 1121 D5).
@@ -57,12 +60,14 @@ pub struct Checked {
 /// A dial's folded default.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum DialValue {
+    Inherited(DialKind),
     Color(Folded),
     Number(f64),
     Length(f64),
 }
 
 struct Checker<'a> {
+    inherited: bool,
     design: &'a Design,
     errors: Vec<Diagnostic>,
     /// Token index by every name it answers to.
@@ -137,6 +142,7 @@ pub(crate) fn check(design: &Design, vocab: &Vocab) -> CheckResult {
             || unset(w)
     };
     let mut c = Checker {
+        inherited: false,
         traced: crate::trace::on(),
         design,
         errors: Vec::new(),
@@ -474,54 +480,60 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             }
-            let value = match d.kind {
-                DialKind::Color => {
-                    let folded = css::parse(&d.value.value)
-                        .map_err(|m| FoldError {
-                            id: css::refusal_id(&d.value.value, &m),
-                            message: m,
-                        })
-                        .and_then(|items| fold::color(&items, &mut Literal { roles: &self.roles }));
-                    match folded {
-                        Ok(Folded::Host(h)) => {
-                            let what = Folded::Host(h).css();
+            let value = if d.value.value.trim() == "inherit" {
+                DialValue::Inherited(d.kind)
+            } else {
+                match d.kind {
+                    DialKind::Color => {
+                        let folded = css::parse(&d.value.value)
+                            .map_err(|m| FoldError {
+                                id: css::refusal_id(&d.value.value, &m),
+                                message: m,
+                            })
+                            .and_then(|items| {
+                                fold::color(&items, &mut Literal { roles: &self.roles })
+                            });
+                        match folded {
+                            Ok(Folded::Host(h)) => {
+                                let what = Folded::Host(h).css();
+                                self.at(
+                                    &d.value,
+                                    "forma-dial",
+                                    format!(
+                                    "`{what}` is the host's; a dial is a colour the design sets"
+                                ),
+                                );
+                                continue;
+                            }
+                            Ok(f) => DialValue::Color(f),
+                            Err(e) => {
+                                self.at(&d.value, e.id, e.message);
+                                continue;
+                            }
+                        }
+                    }
+                    kind => match number(&d.value.value, kind) {
+                        Some(n) if kind == DialKind::Number => DialValue::Number(n),
+                        Some(n) => DialValue::Length(n),
+                        None => {
+                            let shape = if kind == DialKind::Number {
+                                "a number"
+                            } else {
+                                "a length in px"
+                            };
                             self.at(
                                 &d.value,
                                 "forma-dial",
                                 format!(
-                                    "`{what}` is the host's; a dial is a colour the design sets"
+                                    "`{}`: a {} dial's value is {shape}",
+                                    d.value.value,
+                                    kind.name()
                                 ),
                             );
                             continue;
                         }
-                        Ok(f) => DialValue::Color(f),
-                        Err(e) => {
-                            self.at(&d.value, e.id, e.message);
-                            continue;
-                        }
-                    }
+                    },
                 }
-                kind => match number(&d.value.value, kind) {
-                    Some(n) if kind == DialKind::Number => DialValue::Number(n),
-                    Some(n) => DialValue::Length(n),
-                    None => {
-                        let shape = if kind == DialKind::Number {
-                            "a number"
-                        } else {
-                            "a length in px"
-                        };
-                        self.at(
-                            &d.value,
-                            "forma-dial",
-                            format!(
-                                "`{}`: a {} dial's value is {shape}",
-                                d.value.value,
-                                kind.name()
-                            ),
-                        );
-                        continue;
-                    }
-                },
             };
             match (&d.range, &value) {
                 (Some(_), DialValue::Color(_)) => {
@@ -566,6 +578,7 @@ impl<'a> Checker<'a> {
                 }
                 _ => {}
             }
+            self.inherited |= matches!(value, DialValue::Inherited(_));
             self.refused_names.remove(&d.name.value);
             if self
                 .dials
@@ -824,6 +837,7 @@ impl<'a> Checker<'a> {
             _ => match self.dials.get(name) {
                 Some((_, DialValue::Number(_))) => Kind::Number,
                 Some((_, DialValue::Length(_))) => Kind::Length,
+                Some((_, DialValue::Inherited(k))) => Kind::parse(k.name()).unwrap(),
                 _ => Kind::Color,
             },
         }
@@ -1097,6 +1111,13 @@ impl<'a> Checker<'a> {
                 [0.0, 0.13, 0.29, 0.5, 0.71, 0.87, 1.0].map(|f| lo + (hi - lo) * f)
             };
             let others: Vec<DialValue> = match (&value, range) {
+                (DialValue::Inherited(DialKind::Color), _) => vec![colour(51, 102, 153, 1.0)],
+                (DialValue::Inherited(DialKind::Length), _) => {
+                    vec![DialValue::Length(range.map_or(1.0, |(lo, _)| lo))]
+                }
+                (DialValue::Inherited(DialKind::Number), _) => {
+                    vec![DialValue::Number(range.map_or(1.0, |(lo, _)| lo))]
+                }
                 (DialValue::Color(_), _) => vec![
                     colour(0, 0, 0, 1.0),
                     colour(255, 255, 255, 1.0),
@@ -1156,6 +1177,9 @@ impl<'a> Checker<'a> {
 
     /// A token's value at `tuple`, folded as its kind.
     fn fold_kind(&mut self, tuple: usize, value: &At<String>, kind: Kind) -> Option<Value> {
+        if let Some(inherited) = self.inherited_value(tuple, value, kind) {
+            return inherited;
+        }
         if kind == Kind::Color {
             return self.fold_at(tuple, value).map(Value::Color);
         }
@@ -1389,101 +1413,5 @@ impl Names for Literal<'_> {
             id: "forma-dial",
             message: format!("`{name}`: a dial's value is a literal"),
         })
-    }
-}
-
-/// The names a token's value sees, at one tuple.
-struct Scope<'c, 'a> {
-    checker: &'c mut Checker<'a>,
-    tuple: usize,
-}
-
-impl Names for Scope<'_, '_> {
-    // A read, recorded on the token folding: one a later term cancels
-    // (`space.md - space.md + 3px`) is still read.
-    fn base(&mut self, name: &str) -> bool {
-        let c = &mut *self.checker;
-        let base = c.bases.iter().any(|b| b == name) && !c.names.contains_key(name);
-        if let (true, Some(&i)) = (base, c.stack.last()) {
-            c.note_base(name);
-            if !c.based[i].iter().any(|b| b == name) {
-                c.based[i].push(name.to_string());
-            }
-        }
-        base
-    }
-
-    fn named(&mut self, name: &str) -> Result<Named, FoldError> {
-        // A base name the design leaves unset, read where no length keeps
-        // it (a bare one is a named length, and a length's `calc()` and a
-        // shadow's length ask [`Names::base`] first): its length is each
-        // host's, so nothing folds it. One the design sets is its token.
-        if self.base(name) {
-            return Err(FoldError {
-                id: "forma-base-expression",
-                message: format!("`{name}` is a base length, each platform's own: a length or a shadow's length names it (`card.pad = {name}`, `calc({name} * 2)`, `0 {name} 4px black`), but no other value can, unless the design sets it"),
-            });
-        }
-        let c = &mut *self.checker;
-        let lower = name.to_ascii_lowercase();
-        // Silence: a refused token or dial said so where it is written.
-        let quiet = || FoldError {
-            id: "",
-            message: String::new(),
-        };
-        let token = c.names.get(name).copied().or_else(|| {
-            c.names
-                .get(&c.role_key(name)?.1.to_ascii_lowercase())
-                .copied()
-        });
-        if let Some(j) = token {
-            if let Some(&i) = c.stack.last() {
-                c.refs[i].insert(j);
-                if let Some(&Some(t)) = c.at.last() {
-                    let refs = &mut c.tuple_refs.entry((i, t)).or_default().0;
-                    if !refs.contains(&(j as u32)) {
-                        refs.push(j as u32);
-                    }
-                }
-            }
-            return c
-                .value(j, self.tuple)
-                .map(|v| match v {
-                    Value::Color(f) => Named::Color(f),
-                    Value::Length(l) => Named::Length(l),
-                    Value::Number(n) => Named::Number(n),
-                    // A shadow token: only a whole shadow value names one.
-                    Value::Shadow(s) => Named::Shadow(s),
-                    Value::Duration(ms) => Named::Duration(ms),
-                    Value::Easing(e) => Named::Easing(e),
-                    Value::Type(t) => Named::Type(t),
-                    Value::Family(f) => Named::Family(f),
-                })
-                .ok_or_else(quiet);
-        }
-        if let Some((d, value)) = c.dials.get(name) {
-            if let Some(&i) = c.stack.last() {
-                c.reads[i].insert(*d);
-            }
-            return Ok(match value {
-                DialValue::Color(f) => Named::Color(f.clone()),
-                DialValue::Number(n) => Named::Number(*n),
-                DialValue::Length(n) => Named::Length(Length::Px(*n)),
-            });
-        }
-        if c.refused_names.contains(name) || c.refused_names.contains(&lower) {
-            return Err(quiet());
-        }
-        // An icon (D10) is a row's `symbol:`, no value's.
-        if c.icons.contains(name) {
-            return Err(FoldError {
-                id: "forma-kind",
-                message: format!("`{name}` is an icon: a `symbol:` source names it, not a value"),
-            });
-        }
-        if let Some((_, row)) = c.roles.get(&lower) {
-            return Ok(Named::Role(row.clone()));
-        }
-        Ok(Named::Unknown)
     }
 }

@@ -1038,6 +1038,36 @@
   "reference": "<svg id=\"target\"><filter title=\"sample\"></filter></svg>",
   "same": true
  },
+ "loading=\"lazy\"": {
+  "generated": "<div id=\"target\"><img src=\"/image.svg\" decoding=\"async\" loading=\"lazy\"></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'img',key:'n1'+k,attrs:{loading:\"lazy\",decoding:'async',src:\"/image.svg\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><img loading=\"lazy\" src=\"/image.svg\" decoding=\"async\"></div>",
+  "same": true
+ },
+ "loading=\"eager\"": {
+  "generated": "<div id=\"target\"><img src=\"/image.svg\" decoding=\"async\" loading=\"eager\"></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'img',key:'n1'+k,attrs:{loading:\"eager\",decoding:'async',src:\"/image.svg\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><img loading=\"eager\" src=\"/image.svg\" decoding=\"async\"></div>",
+  "same": true
+ },
+ "fetchpriority=\"high\"": {
+  "generated": "<div id=\"target\"><img src=\"/image.svg\" loading=\"lazy\" decoding=\"async\" fetchpriority=\"high\"></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'img',key:'n1'+k,attrs:{fetchpriority:\"high\",loading:'lazy',decoding:'async',src:\"/image.svg\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><img fetchpriority=\"high\" src=\"/image.svg\" loading=\"lazy\" decoding=\"async\"></div>",
+  "same": true
+ },
+ "fetchpriority=\"low\"": {
+  "generated": "<div id=\"target\"><img src=\"/image.svg\" loading=\"lazy\" decoding=\"async\" fetchpriority=\"low\"></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'img',key:'n1'+k,attrs:{fetchpriority:\"low\",loading:'lazy',decoding:'async',src:\"/image.svg\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><img fetchpriority=\"low\" src=\"/image.svg\" loading=\"lazy\" decoding=\"async\"></div>",
+  "same": true
+ },
+ "fetchpriority=\"auto\"": {
+  "generated": "<div id=\"target\"><img src=\"/image.svg\" loading=\"lazy\" decoding=\"async\" fetchpriority=\"auto\"></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'img',key:'n1'+k,attrs:{fetchpriority:\"auto\",loading:'lazy',decoding:'async',src:\"/image.svg\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><img fetchpriority=\"auto\" src=\"/image.svg\" loading=\"lazy\" decoding=\"async\"></div>",
+  "same": true
+ },
  "imageSource=\"/image.svg\"": {
   "generated": "<div id=\"target\"><img src=\"/image.svg\" loading=\"lazy\" decoding=\"async\"></div>",
   "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'img',key:'n1'+k,attrs:{loading:'lazy',decoding:'async',src:\"/image.svg\"},children:[],press:null}],press:null}]",

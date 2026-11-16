@@ -50,6 +50,8 @@ struct NodeTypeRow {
 }
 #[derive(Deserialize)]
 struct PropRow {
+    #[serde(default)]
+    image_hint: Option<(Vec<String>, String)>,
     id: u16,
     name: String,
     kind: String,
@@ -442,6 +444,29 @@ fn generate(schema: &Schema, digest: u64) -> String {
             .join(", ")
     )
     .unwrap();
+    writeln!(
+        w,
+        "    /// Image loading values and the native hosts' disposition."
+    )
+    .unwrap();
+    writeln!(w, "    pub fn image_hint(self) -> Option<(&'static [&'static str], &'static str)> {{ Some(match self {{").unwrap();
+    for row in &schema.props {
+        if let Some((values, native)) = &row.image_hint {
+            assert!(
+                !values.is_empty() && native.starts_with("inert:"),
+                "image hint needs values and a native disposition"
+            );
+            writeln!(
+                w,
+                "        PropId::{} => (&{:?}, {:?}),",
+                pascal(&row.name),
+                values,
+                native
+            )
+            .unwrap();
+        }
+    }
+    writeln!(w, "        _ => return None, }}) }}").unwrap();
     writeln!(w, "    /// Decode a wire id; unknown ids are `None`.").unwrap();
     writeln!(w, "    pub fn from_wire(value: u16) -> Option<Self> {{").unwrap();
     writeln!(w, "        match value {{").unwrap();

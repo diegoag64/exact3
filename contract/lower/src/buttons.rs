@@ -10,11 +10,12 @@ use crate::tags::rows;
 /// Rows that place, size or show a native button without changing its face.
 /// `display` is here because admission (`check_native_button`) takes only the
 /// button's own `flex` or `none`.
-fn layout(id: StyleId) -> bool {
+fn preserves_face(id: StyleId) -> bool {
     use StyleId::*;
     matches!(
         id,
         Display
+            | Opacity
             | Width
             | Height
             | MinWidth
@@ -138,7 +139,7 @@ impl Lowerer<'_> {
             && self.sites.is_some()
             && (attrs
                 .iter()
-                .any(|a| rows(a).iter().any(|id| !layout(*id) && !tint(*id)))
+                .any(|a| rows(a).iter().any(|id| !preserves_face(*id) && !tint(*id)))
                 || self.styled_button_face(children)?);
         Ok(Some(ButtonSite {
             native,

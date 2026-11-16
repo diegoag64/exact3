@@ -321,4 +321,48 @@ mod tests {
         assert_eq!(PropId::TabIndex.kind(), PropKind::Int);
         assert_eq!(PropId::Volume.kind(), PropKind::Float);
     }
+    fn native_rows_agree(schema: &serde_json::Value) -> bool {
+        PropId::ALL.into_iter().all(|p| {
+            let row = schema["props"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == p as u16);
+            match p.image_hint() {
+                Some((values, native)) => row.is_some_and(|r| {
+                    r["image_hint"][0] == serde_json::json!(values)
+                        && r["image_hint"][1] == native
+                        && native.starts_with("inert:")
+                }),
+                None => true,
+            }
+        })
+    }
+
+    #[test]
+    fn image_hint_schema_comparison_sees_native_inert_rows() {
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../tables/schema.json")).unwrap();
+        assert_eq!(
+            PropId::ALL
+                .into_iter()
+                .filter(|p| p.image_hint().is_some())
+                .count(),
+            2
+        );
+        assert!(native_rows_agree(&schema));
+        for prop in ["loading", "fetchpriority"] {
+            let mut seed = schema.clone();
+            seed["props"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|r| r["name"] == prop)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove("image_hint");
+            assert!(!native_rows_agree(&seed));
+        }
+    }
 }

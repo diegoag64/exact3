@@ -157,7 +157,7 @@ fn family_json(stack: &str) -> Json {
 pub(crate) fn written(v: &Value, dark: bool, vocab: &Vocab) -> Option<Written> {
     let mut exact = Map::new();
     let (ty, value) = match v {
-        Value::Color(_) => return None,
+        Value::Color(_) | Value::Inherited(_) => return None,
         Value::Length(l) => {
             let (value, lost) = length(l, vocab);
             if let Some(source) = lost {

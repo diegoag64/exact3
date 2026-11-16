@@ -94,6 +94,8 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::AccessibilityPosInSet => Attribute("aria-posinset", Printer::Number, Target::Any),
         P::AccessibilitySetSize => Attribute("aria-setsize", Printer::Number, Target::Any),
         P::ImageSource => Attribute("src", Printer::Image, Target::Image),
+        P::Loading => Attribute("loading", Printer::String, Target::Image),
+        P::Fetchpriority => Attribute("fetchpriority", Printer::String, Target::Image),
         P::Placeholder => Attribute("placeholder", Printer::String, Target::Input),
         P::Value => Attribute("value", Printer::String, Target::Value),
         P::Type => Attribute("type", Printer::String, Target::FormControl),
@@ -585,7 +587,12 @@ pub(crate) fn expression_at(
         }
     }
     if id == PropId::ImageSource {
-        out = format!("loading:'lazy',decoding:'async',{out}");
+        let loading = if has_prop(plan, site, PropId::Loading) {
+            ""
+        } else {
+            "loading:'lazy',"
+        };
+        out = format!("{loading}decoding:'async',{out}");
     }
     if id == PropId::AccessibilityLabel && tag == "img" {
         out = out.replacen("'aria-label':", "alt:", 1);
@@ -795,7 +802,10 @@ pub(crate) fn attribute_at(
         }
     }
     if id == PropId::ImageSource {
-        out.push_str(" loading=\"lazy\" decoding=\"async\"");
+        if !has_prop(plan, site, PropId::Loading) {
+            out.push_str(" loading=\"lazy\"");
+        }
+        out.push_str(" decoding=\"async\"");
     }
     if id == PropId::AccessibilityLabel && tag == "img" {
         out = out.replacen(" aria-label=", " alt=", 1);
@@ -835,3 +845,7 @@ pub(crate) fn symbol(source: &str) -> Result<(String, String), String> {
 }
 
 pub(crate) const RASTER_TINT: &str = "style tint_color on browser images needs a template image mask; use a symbol or inline SVG with currentColor";
+
+#[cfg(test)]
+#[path = "image_hint_tests.rs"]
+mod image_hint_tests;

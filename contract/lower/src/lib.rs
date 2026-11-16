@@ -51,6 +51,7 @@ mod headings;
 mod icon_svg;
 pub mod icons;
 mod identity;
+mod images;
 mod intersect;
 mod keyframes;
 mod lint;
@@ -1139,6 +1140,9 @@ impl<'a> Lowerer<'a> {
         };
         // A reset that writes no row (`tags::attr_valued`).
         if matches!(target, tags::AttrTarget::Styles([])) {
+            return Ok(());
+        }
+        if self.inherited_attr(a) {
             return Ok(());
         }
         crate::var_tokens::carried(a)?;

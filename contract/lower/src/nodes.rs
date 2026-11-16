@@ -48,6 +48,8 @@ impl Lowerer<'_> {
         let Some(t) = tags::tag(tag).or_else(|| native::tag(tag)) else {
             return Err(unknown_tag(tag, *span));
         };
+        let omitted = self.without_inherited(attrs);
+        let attrs = omitted.as_ref().unwrap_or(attrs);
         // Two layout refusals the compiler can make without measuring
         // (LLP 1017 P1c; the measured ones are bake's). Conservative:
         // only the case nothing on the path can bound is refused.
@@ -97,6 +99,9 @@ impl Lowerer<'_> {
             .filter(|a| a.written)
             .map(|a| a.span)
             .collect();
+        if let Some(rows) = &mut expanded {
+            rows.retain(|a| !self.inherited_attr(a));
+        }
         let button = self.button_appearance(
             tag,
             expanded.as_deref().unwrap_or(&[]),
@@ -201,6 +206,7 @@ impl Lowerer<'_> {
         shorthands::check_text_box(tag, parent_tag, expanded)?;
         // @ref LLP 1011.002 D3 — the one box `vertical-align` moves.
         let inline_image = tag == "image" && matches!(parent_tag, Some("text"));
+        crate::images::check_tag(tag, expanded)?;
         if inline_image {
             // Its box takes lengths alone, not the sizes it would resolve
             // against a containing block (LLP 1011.002 §"Not built").

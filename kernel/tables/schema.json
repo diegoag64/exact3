@@ -307,6 +307,8 @@
   ],
   "_propKinds": "str | bool | int (i64) | float (f64). `measure: true` marks props whose change invalidates a text leaf's intrinsic size.",
   "props": [
+    {"id": 310, "name": "loading", "kind": "str", "image_hint": [["lazy", "eager"], "inert: native hosts have no image network priority yet"]},
+    {"id": 311, "name": "fetchpriority", "kind": "str", "image_hint": [["high", "low", "auto"], "inert: native hosts have no image network priority yet"]},
     {
       "id": 0,
       "name": "text",

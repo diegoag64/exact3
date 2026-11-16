@@ -917,12 +917,18 @@ fn judged(
     let _kept = Kept::take();
     super::SHOWN.with(|p| *p.borrow_mut() = params.to_vec());
     super::PARAMS.with(|p| *p.borrow_mut() = params.to_vec());
-    let (_, _scope) = bind(&mut Quiet, folding, &names, &profiled, &origin);
+    let (entries, _scope) = bind(&mut Quiet, folding, &names, &profiled, &origin);
     let shapes = contract_types::Shapes::default();
     let scope = contract_types::Scope::default();
     let out = rows
         .iter()
-        .map(|r| judge(r, &scope, &shapes).map_err(|e| super::shown_errors(vec![e]).remove(0)))
+        .map(|r| {
+            if super::inherit::unsaid(&entries, &r.attr) {
+                Ok(true)
+            } else {
+                judge(r, &scope, &shapes).map_err(|e| super::shown_errors(vec![e]).remove(0))
+            }
+        })
         .collect();
     Some(out)
 }

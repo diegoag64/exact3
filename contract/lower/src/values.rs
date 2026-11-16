@@ -1031,6 +1031,7 @@ pub(crate) fn check_prop_value(
     ty: &Ty,
 ) -> Result<(), LowerError> {
     media::check(name, value, span)?;
+    crate::images::check_value(prop, value, span)?;
     if prop == PropId::AccessibilityRole {
         crate::roles::check(value)?;
     }

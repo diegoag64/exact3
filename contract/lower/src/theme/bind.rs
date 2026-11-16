@@ -194,6 +194,20 @@ pub(crate) fn bind(
         let Some(value) = t.values.first() else {
             continue;
         };
+        let inherited = t
+            .values
+            .iter()
+            .any(|v| matches!(v, forma::Value::Inherited(_)));
+        if inherited
+            && !t
+                .values
+                .iter()
+                .all(|v| matches!(v, forma::Value::Inherited(_)))
+        {
+            let at = &folding.design.tokens[i].value;
+            sink.push(LowerError { id: "forma.inherit-computed", message: format!("`{}` mixes inherited and authored values across app modes: author the dial, or use it directly", t.name), span: sink.span(origin, at.line, at.col) });
+            continue;
+        }
         let synthetic = t
             .name
             .strip_prefix('~')
@@ -257,6 +271,7 @@ pub(crate) fn bind(
             ROLES.with(|r| r.borrow_mut().push((role, span)));
         }
         entries.push(ThemeEntry {
+            inherited,
             name,
             role: role.map(|(_, row)| row),
             value,
@@ -269,7 +284,9 @@ pub(crate) fn bind(
     MOTION.with(|m| {
         *m.borrow_mut() = entries
             .iter()
-            .filter(|e| matches!(e.kind, forma::Kind::Duration | forma::Kind::Easing))
+            .filter(|e| {
+                !e.inherited && matches!(e.kind, forma::Kind::Duration | forma::Kind::Easing)
+            })
             .map(|e| (e.name.clone(), e.value.clone()))
             .collect()
     });
@@ -277,7 +294,7 @@ pub(crate) fn bind(
     MEASURES.with(|m| {
         *m.borrow_mut() = entries
             .iter()
-            .filter(|e| e.kind != forma::Kind::Color && kind_code(e.kind).is_some())
+            .filter(|e| !e.inherited && e.kind != forma::Kind::Color && kind_code(e.kind).is_some())
             .map(|e| {
                 let mut values = vec![e.value.clone()];
                 for v in &e.slices {
@@ -307,6 +324,7 @@ pub(crate) fn bind(
         entries
             .iter()
             .zip(&kernel_values)
+            .filter(|(e, _)| !e.inherited)
             .flat_map(|(e, kernel_value)| {
                 let tint = e
                     .role
@@ -408,7 +426,7 @@ impl Sink for Lowering<'_, '_> {
         // bindings, D12) every token, or those its `exports` block lists;
         // and each synthetic token its rows write. The design server's
         // `propose` asks the same `Retention` (LLP 1121 stage 5).
-        for e in entries {
+        for e in entries.iter().filter(|e| !e.inherited) {
             let Some(code) = kind_code(e.kind) else {
                 continue;
             };

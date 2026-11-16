@@ -41,10 +41,12 @@ pub fn entry_plan(entry: &str) -> Plan {
 /// The starter's source without the design's control rows it needs a design for.
 #[allow(dead_code)]
 pub fn starter_source() -> String {
-    read("forma-starter", "app.contract").replace(
-        " color=\"control.accent\" border-radius=\"control.radius\"",
-        "",
-    )
+    read("forma-starter", "app.contract")
+        .replace(" aria-label=\"Add an action\"", "")
+        .replace(
+            " color=\"control.accent\" border-radius=\"control.radius\"",
+            "",
+        )
 }
 
 /// The starter as the accessibility brief leaves it: its icon action has no name before

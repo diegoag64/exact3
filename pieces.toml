@@ -152,7 +152,9 @@ interface = "web/src/lib.rs"
 # +3 (scene lane): a control the web cannot project is refused naming its control kind.
 # The integrated tree counts 6694 accepted property lines plus 178 item-resource
 # and constructor lines; the two accepted changes meet without new growth.
-ceiling = 6875
+# +13 buys authored image hint projection, acceptance wiring and pinned formatting; unsaid pages retain bytes.
+# The merged tree combines main's 6875 lines with these 13 accepted image-hint lines.
+ceiling = 6888
 
 [[piece]]
 path = "cli"
