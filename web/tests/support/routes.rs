@@ -26,8 +26,9 @@ struct Trace {
     title: String,
     history_position: i64,
     history_entries: usize,
-    forward: bool,
-    ahead: Option<String>,
+    browser_urls: Vec<String>,
+    browser_visits: Vec<u64>,
+    traversal: bool,
 }
 impl Trace {
     fn frame(&mut self) {
@@ -37,15 +38,34 @@ impl Trace {
             self.top = c.top;
             let old: Vec<(u64,String)> = serde_json::from_value(self.visits.clone()).unwrap();
             let new = &c.visits;
-            let same = |a: &[(u64,String)], b: &[(u64,String)]| a.iter().map(|e|e.0).eq(b.iter().map(|e|e.0));
-            if old.is_empty() { self.history_position = new.len() as i64 - 1; self.history_entries = new.len(); }
-            else if new.len() < old.len() && same(new,&old[..new.len()]) { self.history_position -= (old.len()-new.len()) as i64; }
-            else if new.len() > old.len() && same(&old,&new[..old.len()]) {
-                self.history_position += (new.len()-old.len()) as i64;
-                // A push to the nearest location ahead takes that entry, as Forward does.
-                let consumed = new.len() == old.len() + 1 && self.ahead.as_deref() == new.last().map(|e| e.1.as_str());
-                if !self.forward && !consumed { self.history_entries = self.history_position as usize + 1; }
+            let same = |a: &[(u64, String)], b: &[(u64, String)]| {
+                a.iter().map(|e| e.0).eq(b.iter().map(|e| e.0))
+            };
+            let top = new.last().unwrap();
+            if !self.traversal {
+                let prefix = same(&old, &new[..old.len().min(new.len())]);
+                if let Some(index) = self
+                    .browser_visits
+                    .iter()
+                    .zip(&self.browser_urls)
+                    .position(|(id, url)| *id == top.0 && url == &top.1)
+                {
+                    self.history_position = index as i64;
+                } else if !old.is_empty() && prefix && new.len() > old.len() {
+                    self.history_position += 1;
+                    if self.browser_urls.get(self.history_position as usize) != Some(&top.1) {
+                        self.browser_urls.truncate(self.history_position as usize);
+                        self.browser_visits.truncate(self.history_position as usize);
+                    }
+                }
             }
+            let index = self.history_position as usize;
+            self.browser_urls
+                .resize((index + 1).max(self.browser_urls.len()), String::new());
+            self.browser_visits.resize(self.browser_urls.len(), 0);
+            self.browser_urls[index] = top.1.clone();
+            self.browser_visits[index] = top.0;
+            self.history_entries = self.browser_urls.len();
             self.visits = json!(c.visits);
             removed = c.removed;
         }
@@ -74,18 +94,45 @@ impl Trace {
                 .find_map(|n| read(self.runner.kernel(), id, prop, n))
                 .unwrap_or_default()
         };
-        let visible=if self.url.starts_with("/items/") {"item"} else if self.url.starts_with("/notes/") {"note"} else if self.url.starts_with("/about") {"about"} else {"home"};
+        let visible = if self.url.starts_with("/items/") {
+            "item"
+        } else if self.url.starts_with("/notes/") {
+            "note"
+        } else if self.url.starts_with("/about") {
+            "about"
+        } else {
+            "home"
+        };
+        let tables = exact_scene::walk(
+            self.runner.kernel(),
+            &exact_scene::Facts {
+                visits: &serde_json::from_value::<Vec<(u64, String)>>(self.visits.clone()).unwrap(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut scene = exact_scene::Snapshot::default();
+        scene
+            .apply(
+                &exact_scene::Producer::new(1, 1)
+                    .unwrap()
+                    .next(tables)
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+        let nodes:Vec<Value>=scene.reading_order().into_iter().map(|id|{let n=self.runner.kernel().node(id).unwrap();
+            json!({"id":n.props.str(PropId::TestId).unwrap_or(""),"text":n.props.str(PropId::Text).unwrap_or(""),"input":scene.item(id).is_some_and(|n|n.node.flags & exact_scene::flag::FOCUSABLE !=0),"press":scene.item(id).is_some_and(|n|n.node.flags & exact_scene::flag::PRESSABLE !=0)})}).collect();
         let notes=self.runner.plan().resources.len()>1 && self.runner.plan().mutations.len()==1;
         self.frames.push(json!({"entry":self.entry,"url":self.url,"visits":self.visits,"visit":self.top,"removed":removed,
-            "heading":read("heading",PropId::Text),"pending":read("pending",PropId::Text),"failed":read("failed",PropId::Text),"title":self.title,"count":read("count",PropId::Text),"value":read("title",PropId::Value),"visible":visible,
+            "painted":nodes.iter().filter_map(|n|n["text"].as_str().filter(|s|!s.is_empty())).collect::<BTreeSet<_>>(),"plain":nodes,"heading":read("heading",PropId::Text),"pending":read("pending",PropId::Text),"failed":read("failed",PropId::Text),"title":self.title,"count":read("count",PropId::Text),"value":read("title",PropId::Value),"visible":visible,
             "historyPosition":self.history_position,"historyEntries":self.history_entries,"requests":self.requests,"cancelled":self.retired,"deliveries":self.deliveries}));
         if notes { let f=self.frames.last_mut().unwrap(); f["list"]=json!([read("title-1",PropId::Text),read("title-2",PropId::Text)]);f["error"]=json!(read("error",PropId::Text));
             f["detail"]=self.runner.resource("detail").map(|v|if let Vm::Record(f)=v{json!([if let Vm::Number(n)=f[0]{n}else{0.},f[1].as_str().unwrap()])}else{json!([0,""])}).unwrap_or(json!([0,""])); }
     }
     fn step(&mut self, step: &Value, notes: bool) -> Result<(), String> {
         let op = step["op"].as_str().unwrap();
-        self.forward = op == "forward";
-        self.ahead = self.runner.location_ahead();
+        self.traversal = false;
         let raw = step["url"].as_str().unwrap_or("");
         match op {
             "reply" => {
@@ -135,12 +182,27 @@ impl Trace {
                 let node=self.runner.kernel().node_by_key(key).unwrap().id;
                 self.runner.dispatch(node,exact_runner::Event::Press).map_err(|e|format!("{e:?}"))?;
             }
-            "back" => {
-                self.runner.host_back(self.top).map_err(|e| format!("{e:?}"))?;
+            "back" | "forward"
+                if (op == "back" && self.history_position > 0)
+                    || (op == "forward"
+                        && (self.history_position as usize) + 1 < self.history_entries) =>
+            {
+                self.traversal = true;
+                self.history_position += if op == "back" { -1 } else { 1 };
+                let index = self.history_position as usize;
+                let target = self.browser_visits[index];
+                let url = &self.browser_urls[index];
+                let visits: Vec<(u64, String)> =
+                    serde_json::from_value(self.visits.clone()).unwrap();
+                if visits.iter().any(|(id, u)| *id == target && u == url) {
+                    self.runner
+                        .host_back_to(self.top, target)
+                        .map_err(|e| format!("{e:?}"))?;
+                } else {
+                    self.runner.host_go(url).map_err(|e| format!("{e:?}"))?;
+                }
             }
-            "forward" => {
-                self.runner.host_forward(self.runner.roots()[0]).map_err(|e| format!("{e:?}"))?;
-            }
+            "back" | "forward" => {}
             "land" => {
                 self.runner.land_then();
             }
@@ -215,7 +277,12 @@ pub fn trace_plan(c: &Case, plan: exact_plan::Plan, title: String) -> Value {
         deliveries: vec![],
         frames: vec![],
         entry,
-        title,history_position:0,history_entries:0,forward:false,ahead:None,
+        title,
+        history_position: 0,
+        history_entries: 0,
+        browser_urls: vec![],
+        browser_visits: vec![],
+        traversal: false,
     };
     t.frame();
     let mut refusal = None;

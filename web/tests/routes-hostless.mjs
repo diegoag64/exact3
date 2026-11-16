@@ -10,13 +10,15 @@ function site(path){if(!sites.has(path)){const table=JSON.parse(readFileSync(joi
 export async function compareRoute(p,path){
   assert.ok(!p.unavailable,'reference unavailable: '+p.unavailable);
   const s=site(path),row=documentFor(s.table,p.scenario.entry),html=s.html(row.document);
-  const document={title:html.match(/<title>(.*?)<\/title>/)?.[1],createElement(tag){return new Node(tag,this)},activeElement:null};
+  const document={head:{insertAdjacentHTML(){}},title:html.match(/<title>(.*?)<\/title>/)?.[1],createElement(tag){return new Node(tag,this)},activeElement:null};
   const root=document.body=new Node('body',document);document.currentScript={parentElement:root};
   const location=new URL('https://routes.invalid'+p.scenario.entry),events=new Map(),entries=[],fetches=[];let at=-1;
-  const move=(value)=>{const url=new URL(value,location);location.href=url.href;};
-  const history={get state(){return entries[at]?.state},replaceState(state,_,url){move(url);entries[at<0?at=0:at]={state,url:location.pathname+location.search};},pushState(state,_,url){move(url);entries.length=++at;entries.push({state,url:location.pathname+location.search});},go(delta){const index=at+delta;if(!entries[index])return;at=index;move(entries[at].url);queueMicrotask(()=>{for(const f of events.get('popstate')||[])f({state:entries[at].state});});}};
+  const move=(value)=>{if(value===undefined)return;const url=new URL(value,location);location.href=url.href;};
+  const navigation={get currentEntry(){return this.entries()[at]},entries(){return entries.map((e,index)=>({index,key:String(index),url:location.origin+e.url,getState:()=>e.nstate}))},updateCurrentEntry({state}){entries[at].nstate=state;},addEventListener(name,f){events.set('navigation:'+name,[f]);},traverseTo(key){history.go(Number(key)-at);return {finished:new Promise(resolve=>queueMicrotask(resolve))};}};
+  const history={get state(){return entries[at]?.state},replaceState(state,_,url){move(url);entries[at<0?at=0:at]={...entries[at],state,url:location.pathname+location.search};},pushState(state,_,url){move(url);entries.length=++at;entries.push({state,url:location.pathname+location.search});},go(delta){const index=at+delta;if(!entries[index])return;at=index;move(entries[at].url);queueMicrotask(()=>{for(const f of events.get('navigation:currententrychange')||[])f({navigationType:'traverse'});});}};
+  entries.push({url:location.pathname+location.search});at=0;
   // A browser rejects an aborted fetch with AbortError; the reply itself is scheduled by the history.
-  const context=vm.createContext({document,location,history,console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,
+  const context=vm.createContext({document,location,history,navigation,console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,
     addEventListener(name,f){if(!events.has(name))events.set(name,[]);events.get(name).push(f)},
     fetch(url,options){fetches.push({url,options});return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError'))));},
   });
@@ -43,7 +45,7 @@ export async function compareRoute(p,path){
     for(const key of ['heading','pending','failed','count'])f[key]=root.querySelector(`[data-testid=${key}]`)?.textContent??'';
     Object.assign(f,{title:document.title,value:root.querySelector('[data-testid=title]')?.value??'',visible:f.url.startsWith('/items/')?'item':f.url.startsWith('/about')?'about':f.url.startsWith('/notes/')?'note':'home',historyPosition:at,historyEntries:entries.length});
     if(p.expected[i].list){f.list=[1,2].map(id=>root.querySelector(`[data-testid=title-${id}]`)?.textContent??'');f.error=root.querySelector('[data-testid=error]')?.textContent??'';}
-    compareFrame(f,p.expected[i],`${p.name} hostless step ${i}`);compareFrame(location.pathname+location.search,p.expected[i].url,`${p.name} address ${i}`,'address');
+    const expected={...p.expected[i]};delete expected.plain;delete expected.painted;compareFrame(f,expected,`${p.name} hostless step ${i}`);compareFrame(location.pathname+location.search,p.expected[i].url,`${p.name} address ${i}`,'address');
     compareFrame(fetches.map(({url,options:o},n)=>({ticket:n+1,url,method:o.method,body:o.body||'',headers:o.headers,forced:o.cache==='reload'})),p.expected[i].requests,`${p.name} fetches ${i}`,'requests sent');
     compareFrame(fetches.flatMap(({options:o},n)=>o.signal.aborted?[n+1]:[]),p.expected[i].cancelled,`${p.name} aborts ${i}`,'requests aborted');frames++;
   }catch(error){throw checkpoint(i,error);}

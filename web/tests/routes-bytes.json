@@ -5,14 +5,15 @@
     "raw": 286
   },
   {
-    "brotli": 7366,
+    "brotli": 7362,
     "file": "about/index.html",
-    "raw": 27142
+    "raw": 26856
   },
   {
-    "brotli": 7330,
+    "brotli": 7363,
     "file": "index.html",
-    "raw": 27136
+    "raw": 26850,
+    "reason": "Browser-owned visits and focus, with inactive paint suppressed where used: +33 measured Brotli bytes; raw bytes shrink."
   },
   {
     "brotli": 117,
@@ -20,14 +21,14 @@
     "raw": 295
   },
   {
-    "brotli": 7418,
+    "brotli": 7448,
     "file": "routes/2.html",
-    "raw": 27938
+    "raw": 27652,
+    "reason": "Browser-owned visits and focus, with inactive paint suppressed where used: +30 measured Brotli bytes; raw bytes shrink."
   },
   {
-    "brotli": 7372,
+    "brotli": 7356,
     "file": "routes/3.html",
-    "raw": 27165,
-    "reason": "Synchronous continuation delivery reports its refusal: +33 Brotli bytes, unchanged raw bytes."
+    "raw": 26879
   }
 ]

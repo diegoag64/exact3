@@ -73,7 +73,7 @@ fn emitted_comparison(label: &str, browser: bool) {
     let (file, out) = (tempfile::NamedTempFile::new().unwrap(), dir.path().join("history.json"));
     std::fs::write(
         file.path(),
-        serde_json::to_vec(&json!({"subject":label,"site":dir.path().join("site"),"pages":pages,"seeds":seeds,"seedCases":seed_cases,"history":history,"historyOut":out})).unwrap(),
+        serde_json::to_vec(&json!({"subject":label,"site":dir.path().join("site"),"pages":pages,"entries":entry_pages(label,subject),"seeds":seeds,"seedCases":seed_cases,"browserSeeds":if label==generate::NOTES{json!({"painted-inactive":"notes-back-request","body-on-back":"notes-back-request"})}else if label==generate::FIXTURE{json!({"painted-inactive":"overlay","body-on-back":"counter-back"})}else{json!({})},"history":history,"historyOut":out})).unwrap(),
     )
     .unwrap();
     carriers(file.path(), browser);
@@ -87,9 +87,43 @@ fn emitted_comparison(label: &str, browser: bool) {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
+fn entry_pages(label: &str, subject: &str) -> Vec<Value> {
+    let (plan, _) = routes::subject(subject);
+    let mut urls = std::collections::BTreeSet::new();
+    for r in &plan.routes {
+        let pattern = plan.str(r.pattern);
+        for value in [if label == generate::NOTES { "1" } else { "a" }, "missing"] {
+            urls.insert(if r.notfound {
+                "/unknown".into()
+            } else {
+                pattern
+                    .split('/')
+                    .map(|s| if s.starts_with(':') { value } else { s })
+                    .collect::<Vec<_>>()
+                    .join("/")
+            });
+        }
+    }
+    urls.insert("/unknown".into());
+    urls.into_iter()
+        .map(|url| {
+            let p = routes::trace(&generate::case("entry", subject, &url, json!([]), &[]));
+            let f = if p["expected"][0]["plain"].is_array() {
+                p["expected"][0].clone()
+            } else {
+                json!({"url":url,"plain":[],"painted":[]})
+            };
+            json!({"url":url,"frame":f})
+        })
+        .collect()
+}
 fn seed_publications(dir: &tempfile::TempDir, subject: &str) -> (Value, Value) {
-    let seeds = emitted_seeds(&dir.path().join("site"),dir.path(),subject);
-    let seed_cases=if subject==generate::NOTES {json!({"notes-late-save":"notes-save-left","notes-drop-refresh":"notes-slice","notes-back-request":"notes-back-request","notes-wrong-id":"notes-slice"})}else{json!({"late-reply-applied":"return-A-old-first","back-does-not-cancel":"back-cancel","raw-url-entry":"plus","refused-address":"refused-live","double-back":"double-back","stateless-script":"stateless"})};
+    let seeds = emitted_seeds(&dir.path().join("site"), dir.path(), subject);
+    let seed_cases = if subject == generate::NOTES {
+        json!({"notes-late-save":"notes-save-left","notes-drop-refresh":"notes-slice","notes-back-request":"notes-back-request","notes-wrong-id":"notes-slice","entry-on-load":"newest-save"})
+    } else {
+        json!({"late-reply-applied":"return-A-old-first","back-does-not-cancel":"back-cancel","raw-url-entry":"plus","refused-address":"refused-live","double-back":"double-back","stateless-script":"stateless","entry-on-load":"counter-back"})
+    };
     (seeds, seed_cases)
 }
 fn carriers(file: &std::path::Path, browser: bool) {
@@ -185,6 +219,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/support/routes.rs",
         "web/tests/routes-browser.mjs",
         "web/tests/routes-publication.mjs",
+        "web/tests/routes-visible.mjs",
         "web/tests/routes-hostless.mjs",
         "apps/web-fixture/routes/app.contract",
         "apps/web-fixture/routes/gates/app.contract",
@@ -199,7 +234,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         })
         .sum();
     ceiling(lines);
-    println!("routes check: {lines}/1700");
+    println!("routes check: {lines}/1903");
 }
 #[test]
 fn seeded_routes_source_rows_cannot_disappear() {
@@ -218,13 +253,12 @@ fn seeded_routes_source_rows_cannot_disappear() {
 #[test]
 fn seeded_routes_ceiling_refuses_growth() {
     ceiling(0);
-    ceiling(1700);
-    assert!(std::panic::catch_unwind(|| ceiling(1701)).is_err());
+    ceiling(1903);
+    assert!(std::panic::catch_unwind(|| ceiling(1904)).is_err());
 }
-// 1,400 -> 1,700 buys the history product's run and judge, the reviewers' nine shapes on one
-// list, and disagreements that name their fields so both carriers read the same rows.
+// 1,700 -> 1,903 buys scene text, native page/history/focus references and formatted Rust hunks.
 fn ceiling(lines: usize) {
-    assert!(lines <= 1700, "routes check: {lines}/1700");
+    assert!(lines <= 1903, "routes check: {lines}/1903");
 }
 #[test]
 fn reference_server_refuses_the_seeded_root_fallback() {
@@ -314,20 +348,44 @@ fn url_lowering_source(plan:&exact_plan::Plan)->String {
     let html=std::fs::read_to_string(out.join("index.html")).unwrap();
     html.split_once("const {routeRows").unwrap().1.split_once("let nav;").map(|(source,_)|format!("const {{routeRows{source}")).unwrap()
 }
-fn emitted_seeds(site: &std::path::Path, root: &std::path::Path,subject:&str) -> Value {
-    let rows = if subject==generate::NOTES { vec![
-        ("notes-late-save", "if(success)mutation.value=answer.value;", "if(success){mutation.value=answer.value;resources[1].value=answer.value;}"),
-        ("notes-drop-refresh", "for(const r of mutation.refresh)forced.add(r);", "for(const r of [])forced.add(r);"),
-        ("notes-back-request", "row.active=null;", "row.active=row.active;"),
-        ("notes-wrong-id", "paramNames.map(n=>params[n]||'')", "paramNames.map(n=>'1')"),
-    ] } else { vec![
+fn emitted_seeds(site: &std::path::Path, root: &std::path::Path, subject: &str) -> Value {
+    let mut rows = if subject == generate::NOTES {
+        vec![
+            (
+                "notes-late-save",
+                "if(success)mutation.value=answer.value;",
+                "if(success){mutation.value=answer.value;resources[1].value=answer.value;}",
+            ),
+            (
+                "notes-drop-refresh",
+                "for(const r of mutation.refresh)forced.add(r);",
+                "for(const r of [])forced.add(r);",
+            ),
+            (
+                "notes-back-request",
+                "row.active=null;",
+                "row.active=row.active;",
+            ),
+            (
+                "notes-wrong-id",
+                "paramNames.map(n=>params[n]||'')",
+                "paramNames.map(n=>'1')",
+            ),
+        ]
+    } else {
+        vec![
         ("stateless-script", "</body>", "<script>0</script></body>"),
         ("late-reply-applied", "if(entry.status!=='Pending')return entry.status;", "if(entry.status==='Consumed')return entry.status;"),
         ("back-does-not-cancel", "row.active=null;", "row.active=row.active;"),
         ("raw-url-entry", "nav=routeMove('open',nav,d.url);", "nav=routeMove('open',nav,d.url);nav.stack.at(-1)[2]=location.pathname+location.search;"),
         ("refused-address", "const d=routeURL(raw),out=", "history.replaceState(history.state,'',raw);const d=routeURL(raw),out="),
-        ("double-back", "nav=back?{...nav,stack:nav.stack.slice(0,index+1)}", "nav=back?{...nav,stack:nav.stack.slice(0,Math.max(1,index))}"),
+        ("double-back", "nav=index>=0?{...nav,stack:nav.stack.slice(0,index+1)}", "nav=index>=0?{...nav,stack:nav.stack.slice(0,Math.max(1,index))}"),
     ] };
+    rows.extend([
+        ("entry-on-load", "function routeCommit(){", "function routeCommit(){if(!published)history.pushState(null,'','/');"),
+        ("body-on-back", "routeFocus(state.focus);", "document.activeElement?.blur();"),
+        if subject==generate::NOTES {("painted-inactive","visibility:hidden","visibility:visible")}else{("painted-inactive","function routeCommit(){","function routeCommit(){r.insertAdjacentHTML('beforeend','<div inert>Inactive route</div>');")},
+    ]);
     let mut seeds=serde_json::Map::new();
     for (name,from,to) in rows {
         let out=root.join(name);std::fs::create_dir(&out).unwrap();

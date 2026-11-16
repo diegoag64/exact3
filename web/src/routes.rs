@@ -112,8 +112,10 @@ pub(crate) fn prelude(plan: &Plan) -> String {
         if spell.iter().zip(&parts).any(|(a,b)|a!=b){row["spell"]=json!(spell);}
         row}).collect::<Vec<_>>();
     let data = json!({"routeRows":rows,"paramNames":names,"queryNames":plan.query_params.iter().map(|q|plan.str(q.name)).collect::<Vec<_>>()});
+    const COVERED: &str = "document.head.insertAdjacentHTML('beforeend','<style>[inert]{visibility:hidden}</style>');";
     format!(
-        "const {{routeRows,paramNames,queryNames}}={};{}",
+        "{}const {{routeRows,paramNames,queryNames}}={};{}",
+        ["", COVERED][joined(plan) as usize],
         data.to_string().replace('<', "\\u003c"),
         include_str!("route-url.js")
     )

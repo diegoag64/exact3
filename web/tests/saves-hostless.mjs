@@ -18,9 +18,10 @@ export class Node {
   insertBefore(n,cursor){n.remove();n.parentElement=this;const i=this.children.indexOf(cursor);if(i<0)this.children.push(n);else this.children.splice(i,0,n);}
   remove(){if(this.parentElement){const a=this.parentElement.children;a.splice(a.indexOf(this),1);this.parentElement=null;}}
   contains(n){return n===this||this.children.some(c=>c.contains(n));}
-  querySelectorAll(selector){const rows=[];const visit=n=>{if(selector.includes('^=')?n.dataset.testid?.startsWith('row-'):n.dataset.testid===selector.match(/=(?:"|')?([^\]"']+)/)?.[1])rows.push(n);n.children.forEach(visit);};this.children.forEach(visit);return rows;}
+  querySelectorAll(selector){const rows=[];const visit=n=>{if(selector==='[data-k]'?n.dataset.k!==undefined:selector.includes('^=')?n.dataset.testid?.startsWith('row-'):n.dataset.testid===selector.match(/=(?:"|')?([^\]"']+)/)?.[1])rows.push(n);n.children.forEach(visit);};this.children.forEach(visit);return rows;}
   querySelector(selector){return this.querySelectorAll(selector)[0]??null;}
   focus(){this.document.activeElement=this;}
+  blur(){if(this.document.activeElement===this)this.document.activeElement=this.document.body;}
   setSelectionRange(a,b,d){this.selectionStart=a;this.selectionEnd=b;this.selectionDirection=a===b&&d!=='none'?'forward':d;}
   addEventListener(type,run){this['on'+type]=run;}
   click(){this.onclick?.({stopPropagation(){}});}

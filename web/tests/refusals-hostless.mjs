@@ -34,6 +34,7 @@ class Element {
   dispatchEvent(e){let stopped=false;const event={...e,target:this,stopPropagation(){stopped=true;}};for(let n=this;n&&!stopped;n=n.parentElement){n['on'+e.type]?.(event);for(const [t,run] of n.listeners??[])if(t===e.type)run(event);if(!e.bubbles)break;}}
   click(){this.dispatchEvent({type:'click',bubbles:true});}
   focus(){this.ownerDocument.activeElement=this;}
+  blur(){if(this.ownerDocument.activeElement===this)this.ownerDocument.activeElement=this.ownerDocument.body;}
   setSelectionRange(){}
 }
 const VOID=new Set(['meta','link','input','br','img','hr']);
@@ -55,12 +56,13 @@ const settle=()=>new Promise(resolve=>setImmediate(resolve));
 
 // Runs one case on one build. `door` is false for a release document.
 export async function run(p,html,door){
-  const document={activeElement:null,createElement(tag){return new Element(tag,this)},createTextNode(data){return new Text(data)}};
+  const document={head:{insertAdjacentHTML(){}},activeElement:null,createElement(tag){return new Element(tag,this)},createTextNode(data){return new Text(data)}};
   const {body,script}=read(html,document);document.body=body;document.currentScript={parentElement:script.parent};
   document.querySelector=s=>body.querySelector(s);document.querySelectorAll=s=>body.querySelectorAll(s);
   const fetches=[],tasks=[],errors=[],listeners=new Map(),location={pathname:'/',search:'',hash:'',origin:'https://page.example',get href(){return this.origin+this.pathname+this.search+this.hash;}};
   const go=url=>{const u=new URL(url,location.href);Object.assign(location,{pathname:u.pathname,search:u.search,hash:u.hash});};
-  const context=vm.createContext({document,console,crypto,AbortController,DOMException,structuredClone,performance,
+  let state;const navigation={currentEntry:{index:0,getState:()=>state},entries:()=>[],updateCurrentEntry:s=>state=s.state,addEventListener(){}};
+  const context=vm.createContext({document,navigation,console,crypto,AbortController,DOMException,structuredClone,performance,
     location,URL,URLSearchParams,history:{state:null,length:1,pushState(state,_,url){this.state=state;this.length++;go(url);},replaceState(state,_,url){this.state=state;go(url);},back(){},forward(){},go(){}},
     addEventListener(name,f){listeners.set(name,f);},
     setTimeout(f){tasks.push(f);return tasks.length;},clearTimeout(id){tasks[id-1]=null;},

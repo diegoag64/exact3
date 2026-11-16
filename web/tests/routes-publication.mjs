@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {reference,observe,painted,lifecycle} from './routes-visible.mjs';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {siteFor} from './routes-browser.mjs';
@@ -24,6 +25,7 @@ export function documentFor(table,raw) {
 export function publication(site,select=documentFor) {
   const table=JSON.parse(readFileSync(join(site,'routes.json'))),received=[],held=new Map(),closed=[],documents=[];
   const handler=(req,res)=>{
+    if(req.url==='/__outside'){res.setHeader('Content-Type','text/html');res.end('<!doctype html><title>Outside</title><body>Outside');return;}
     if(req.url.startsWith('/__work/')) {
       const ticket=Number(req.url.split('/')[2]),chunks=[];
       req.on('data',b=>chunks.push(b));req.on('end',()=>{received.push({ticket,method:req.method,body:Buffer.concat(chunks).toString(),headers:Object.entries(req.headers).filter(([k])=>['accept','content-type'].includes(k))});held.set(ticket,res);});
@@ -56,12 +58,15 @@ async function movement(page,s,server,expected,base) {
   else if(s.op==='press')await mouse(page,`[data-testid=${s.id}]`);
   else if(s.op==='push'&&expected.list)await page.evaluate(`document.querySelector('[data-testid=row-${s.url.split('/').at(-1)}]').click()`);
   else if(s.op==='open'&&expected.list)await page.evaluate(`document.body.routeCheck.open(${JSON.stringify(s.url)})`);
-  else if(s.url){await page.evaluate(`(()=>{const n=document.querySelector('[data-testid=destination]');n.value=${JSON.stringify(s.url)};n.dispatchEvent(new InputEvent('input',{bubbles:true}));document.querySelector('[data-testid=${s.op==='replace'?'replaceTo':s.op}]').click();})()`);}
+  else if(s.url){await page.evaluate(`(()=>{const n=document.querySelector('[data-testid=destination]');n.value=${JSON.stringify(s.url)};n.dispatchEvent(new InputEvent('input',{bubbles:true}));})()`);await mouse(page,`[data-testid=${s.op==='replace'?'replaceTo':s.op}]`);}
   else if(s.op==='land')await page.evaluate('document.body.exact.land()');
   else throw Error('unsupported route movement '+s.op);
   await settle(page);
 }
 export async function comparePublication(payload,site,tab) {
+  return reference(tab,ref=>compareWithReference(payload,site,tab,ref));
+}
+async function compareWithReference(payload,site,tab,ref) {
   assert.ok(!payload.unavailable,`reference unavailable: ${payload.unavailable}`);
   const server=publication(site);
   return siteFor(server.handler,async origin=>{
@@ -71,12 +76,12 @@ export async function comparePublication(payload,site,tab) {
       compareFrame(server.documents.at(-1).status,served(payload.entry),payload.name+' document status','document status');
       if(payload.entry.refusal?.reason==='UnknownRoute'){compareFrame({scripts:await page.evaluate('document.scripts.length')},{scripts:0},payload.name+' stateless document','script');return 1;}
       if(payload.entry.refusal){const actual=await page.evaluate('document.body.routeCheck?.entry');compareFrame(actual,payload.entry,payload.name+' entry refusal','entry');return 1;}
-      const base=(await page.call('Page.getNavigationHistory')).currentIndex-payload.expected[0].historyPosition;let frames=0;
+      const base=(await page.call('Page.getNavigationHistory')).currentIndex-payload.expected[0].historyPosition;let frames=0;const differences=[];let engineError;
       for(let i=0;i<payload.expected.length;i++)try{
         const expected=payload.expected[i];if(i)await movement(page,payload.steps[i-1],server,expected,base);
         const h=await page.call('Page.getNavigationHistory');
-        const actual=await snapshot(page);actual.historyPosition=h.currentIndex-base;actual.historyEntries=h.entries.length-base;const keys=Object.keys(expected);
-        compareFrame(Object.fromEntries(keys.map(k=>[k,actual[k]])),Object.fromEntries(keys.map(k=>[k,expected[k]])),`${payload.name} emitted step ${i}`);
+        const actual=await snapshot(page);actual.painted=await page.evaluate(painted);actual.historyPosition=h.currentIndex-base;actual.historyEntries=h.entries.length-base;const keys=Object.keys(expected).filter(k=>!['plain','painted'].includes(k));
+        try{compareFrame(Object.fromEntries(keys.map(k=>[k,actual[k]])),Object.fromEntries(keys.map(k=>[k,expected[k]])),`${payload.name} emitted step ${i}`);
         compareFrame(actual.address,expected.url,`${payload.name} address ${i}`,'address');
         compareFrame(h.entries[h.currentIndex].url,origin+expected.url,`${payload.name} native URL ${i}`,'address');
         assert.ok(h.currentIndex>=base,`${payload.name} history leaves publication`);
@@ -86,9 +91,11 @@ export async function comparePublication(payload,site,tab) {
         compareFrame(server.received.map(({ticket,method,body})=>({ticket,method,body})),wanted.map(({ticket,method,body})=>({ticket,method,body})),`${payload.name} server received ${i}`,'requests sent');
         compareFrame([...server.closed].sort((a,b)=>a-b),expected.cancelled,`${payload.name} carrier aborts ${i}`,'requests aborted');
         compareFrame(await page.evaluate('routeFetches'),wanted.map(w=>({url:w.url,method:w.method,body:w.body,headers:w.headers,cache:w.method==='GET'?(w.forced?'reload':'default'):undefined,redirect:'error',credentials:'omit'})),`${payload.name} carrier options ${i}`,'requests sent');
-        assert.deepEqual(page.errors(),[],'page exception');frames++;
+        }catch(error){if(!error.comparison)throw error;engineError??=at(i,error);differences.push({step:i,kind:'engine',fields:error.fields,actual:error.actual,expected:error.expected});}
+        assert.deepEqual(page.errors(),[],'page exception');await observe(page,ref,payload,i,differences);frames++;
       }catch(error){throw at(i,error);}
-      return frames;
+      if(differences.length)console.info(JSON.stringify({appearance:payload.name,coordinates:history(payload.scenario.entry,payload.steps),differences}));
+      if(engineError)throw engineError;compareFrame(differences,[],payload.name+' presentation','presentation');return frames;
     }finally{await page.close();}
   });
 }
@@ -102,7 +109,7 @@ export function emittedTests({test,tab}) {
   test('routes emitted seeds change the artifact and fail the same comparison',async()=>{
     const input=await Bun.file(process.env.EXACT_ROUTES_EMITTED).json();
     assert.ok(input.seeds,'build-time emitted seed publications are required');
-    for(const [seed,name]of Object.entries(input.seedCases||seeds)) {
+    for(const [seed,name]of [...Object.entries(input.seedCases||seeds),...Object.entries(input.browserSeeds||{})]) {
       const p=input.pages.find(p=>p.name===name);assert.ok(p,`missing emitted seed witness ${name}`);
       if(listed(input.subject).some(w=>w.check===name)){console.info(`Chrome seed ${seed} waits on its listed witness ${name}`);continue;}
       await comparePublication(p,input.site,tab);
@@ -111,9 +118,14 @@ export function emittedTests({test,tab}) {
       await assert.rejects(()=>comparePublication(p,mutant,tab),error=>error.comparison===true);console.info('Chrome seed refused: '+seed);
     }
   },600000);
+  test('routes emitted load and reload compare with multi-page documents',async()=>{
+    const input=await Bun.file(process.env.EXACT_ROUTES_EMITTED).json(),server=publication(input.site),errors=[];
+    await reference(tab,ref=>siteFor(server.handler,async origin=>{const page=await tab();try{await lifecycle(page,origin,ref,input.entries,errors,input.pages.flatMap(p=>p.expected).find(f=>f.url==='/'&&f.plain?.some(n=>n.id==='push'||n.id==='row-1')),mouse);}finally{await page.close();}}));
+    console.info(JSON.stringify({lifecycle:input.subject,differences:errors}));compareFrame(errors,[],input.subject+' lifecycle','lifecycle');
+  },600000);
   test('routes emitted history sample',async()=>{
     const input=await Bun.file(process.env.EXACT_ROUTES_EMITTED).json(),failures=new Map(),start=performance.now();let frames=0;
-    for(const p of input.history??[])try{frames+=await comparePublication(p,input.site,tab);}catch(error){if(!error.comparison)throw error;
+    for(const p of input.history??[])try{frames+=await comparePublication(p,input.site,tab);}catch(error){if(!error.comparison){error.message=history(p.scenario.entry,p.steps)+': '+error.message;throw error;}
       const k={history:history(p.scenario.entry,p.steps.slice(0,error.checkpoint??0)),reason:error.reason};failures.set(JSON.stringify(k),k);}
     if(input.history?.length)await Bun.write(input.historyOut,JSON.stringify({frames,ms:performance.now()-start,failures:[...failures.values()]}));
   },3600000);
