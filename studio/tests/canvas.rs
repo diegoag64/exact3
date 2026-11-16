@@ -28,9 +28,6 @@ struct Rung {
 /// The emitter's code for a feature it does not build.
 const STATIC: &str = "web.static-required";
 
-/// What a card shows beyond its name and host, as `whole.contract` writes it.
-const CARD_STATE: &str = include_str!("canvas-card-state.txt");
-
 const LADDER: &[Rung] = &[
     Rung {
         claim: "the cards are a grid",
@@ -42,50 +39,7 @@ const LADDER: &[Rung] = &[
             ("          column gap=4 testId", "          column gap=4 width=\"16rem\" testId"),
         ],
     },
-    Rung {
-        claim: "the board itself is the resource each operation refreshes",
-        code: STATIC,
-        term: "mutation refresh",
-        cut: &[
-            ("shape Bounds\n  live: number\n  refreshes: number\n\n", ""),
-            ("  bounds: Bounds\n  cards: Card[]\n", ""),
-            ("source board() as shape Board\n  url \"http://127.0.0.1:4740/board\"",
-             "source cards() as shape Card[]\n  url \"http://127.0.0.1:4740/board/cards\""),
-            ("resource shown = board() as shape Board", "resource shown = cards() as shape Card[] else empty()"),
-            ("shown.cards.filter", "shown.filter"),
-            ("for c in shown.cards key", "for c in shown key"),
-        ],
-    },
-    Rung {
-        claim: "a card shows live, current or stale, its preview and its refusal, and the page reads \
-                the board again while one waits: bool and option fields in a resource row",
-        code: STATIC,
-        term: "resource shape",
-        cut: &[
-            ("shape Texts\n  test_id: string\n  texts: string[]\n\nshape Style\n  test_id: string\n  property: string\n  value: option<string>\n\n", ""),
-            ("// The interface's `Seen`, whose JSON names its one kind.\nshape Seen\n  texts: option<Texts>\n  style: option<Style>\n\nshape Preview\n  url: string\n  seen: Seen[]\n\nshape Made\n  preview: Preview\n  design: string\n\n", ""),
-            ("  live: bool\n  refreshing: bool\n  preview: option<Made>\n  current: bool\n  refused: option<string>\n", ""),
-            ("  state reads = 0\n", ""),
-            ("  // A card waits for a refresh while it is stale, not live and not refused.\n  derive waiting = shown.filter(c => not c.current and not c.live and match c.refused { case some(r) => false, case none => true }).length > 0\n", ""),
-            ("  // The page learns a refresh finished by reading the board again. A one-shot\n  // deadline re-arms when its key changes, and each read advances the key, so\n  // the page reads every 250 ms while a card waits and stops when none does.\n  action reread\n    reads = reads + 1\n    refresh shown\n  task settle when waiting key=reads\n    after(250, reread)\n", ""),
-            (CARD_STATE, ""),
-            ("            if c.live\n              button press=drop(c.name) testId=`deselect-${c.name}`\n                text \"Deselect\"\n            else\n              button press=pick(c.name) testId=`select-${c.name}`\n                text \"Select\"",
-             "            button press=pick(c.name) testId=`select-${c.name}`\n              text \"Select\"\n            button press=drop(c.name) testId=`deselect-${c.name}`\n              text \"Deselect\""),
-        ],
-    },
 ];
-
-/// A feature a rung's cut hides that builds today, added to `app.contract`: `whole.contract`'s
-/// timer, gated here on what a card row can carry today.
-const PROBES: &[Rung] = &[Rung {
-    claim: "the page reads its resource again with a one-shot timer its own action re-keys",
-    code: "",
-    term: "",
-    cut: &[
-        ("  state colour = \"\"\n", "  state colour = \"\"\n  state reads = 0\n  derive waiting = shown.filter(c => c.host != \"web\").length > 0\n"),
-        ("  action apply\n", "  action reread\n    reads = reads + 1\n    refresh shown\n  task settle when waiting key=reads\n    after(250, reread)\n  action apply\n"),
-    ],
-}];
 
 /// A source being cut, and for each of its lines the line of the original it came from.
 #[derive(Clone)]
@@ -274,16 +228,6 @@ fn the_whole_canvas_stops_where_the_emitter_does() {
         ));
     }
     wrong.extend(departs(&floor, &source("app.contract")));
-    for probe in PROBES {
-        match Cut::new(source("app.contract")).cut(probe).map(|(c, _)| build(&c.text)) {
-            Ok(Ok(_)) => {}
-            Ok(Err(r)) => wrong.push(format!(
-                "`{}` is refused `{}: {}`: whole.contract's form of it no longer builds; give it a rung",
-                probe.claim, r.code, r.message
-            )),
-            Err(e) => wrong.push(e),
-        }
-    }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 

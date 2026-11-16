@@ -106,8 +106,10 @@ interface = "web/src/lib.rs"
 # accepted route lines: retained stacks/frames (121), formatting (139), hooks (33).
 # The merged expression and node/property contributions are counted together:
 # 4193 accepted expression/timer lines plus 538 node/property lines = 4731.
-# The merged web tree counts 5024 lines: 4731 from main plus 293 accepted route lines.
-ceiling = 5024
+# This lane adds 210 lines, under the proposed +220, for typed source rows,
+# record refresh, pointers and spent failed turns; 44 apply the formatter.
+# The merge combines main's 5024 accepted lines with those 210 source lines.
+ceiling = 5234
 
 [[piece]]
 path = "cli"

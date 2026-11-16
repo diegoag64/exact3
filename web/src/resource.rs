@@ -3,7 +3,7 @@ pub(crate) use crate::expr::expr;
 use crate::expr::{lower, Scope};
 use crate::{active, census::Census, projection::Page};
 use exact_kernel::{NodeType, PropId};
-use exact_plan::{ArmsId, BindingKind, Code, NodesId, Opcode, Plan, RegionKind, TypeKind, TypesId};
+use exact_plan::{ArmsId, BindingKind, Code, NodesId, Opcode, Plan, RegionKind, TypeKind};
 use exact_runner::vm::instructions;
 use Opcode::{Bool, Number, Return, Str};
 type Checked<T> = Result<T, String>;
@@ -58,37 +58,9 @@ pub(crate) fn guarded(plan: &Plan, root: Option<Code>) -> bool {
             )
         })
 }
-pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str) -> Checked<String> {
-    let row = plan.type_(ty);
-    Ok(match row.kind {
-        TypeKind::String => format!("scalar({value},'string')"),
-        TypeKind::Number => format!("scalar({value},'number')"),
-        TypeKind::List => format!(
-            "array({value}).map(v=>{})",
-            decode(plan, row.elem.ok_or("list element")?, "v")?
-        ),
-        TypeKind::Record => format!(
-            "[{}]",
-            row.fields
-                .iter()
-                .map(|id| {
-                    let f = &plan.fields[id.0 as usize];
-                    if !transactional(plan) {
-                        decode(plan, f.ty, &format!("{value}[{}]", quote(plan.str(f.name))))
-                    } else {
-                        Ok(format!(
-                            "field({value},{},v=>{})",
-                            quote(plan.str(f.name)),
-                            decode(plan, f.ty, "v")?
-                        ))
-                    }
-                })
-                .collect::<Checked<Vec<_>>>()?
-                .join(",")
-        ),
-        _ => return Err("resource shape beyond lists and scalar records".into()),
-    })
-}
+#[path = "sources.rs"]
+pub(crate) mod sources;
+pub(crate) use sources::decode;
 fn key_expr(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
     let value = lower(plan, code, scope)?;
     Ok(if guarded(plan, Some(code)) {
@@ -396,6 +368,9 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         }
         js.push_str(&format!("let s{id}={};", expr(plan, slot.init)?));
     }
+    if sources::extended(plan) {
+        js.push_str(sources::helpers(plan));
+    }
     js.push_str("function scalar(v,t){if(typeof v!==t||(t==='number'&&!Number.isFinite(v)))throw Error('shape');return v}function array(v){if(!Array.isArray(v))throw Error('shape');return v}const resources=[");
     for (id, r) in plan.resources.iter().enumerate() {
         if !r.each.is_empty()
@@ -414,7 +389,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
             .iter()
             .find(|f| plan.str(plan.sources[f.source.0 as usize].name) == plan.str(r.source))
             .ok_or("resource needs a declared source")?;
-        if !fetch.headers.is_empty() || !plan.str(fetch.body).is_empty() || !plan.str(fetch.pointer).is_empty() {
+        if !fetch.headers.is_empty() || !plan.str(fetch.body).is_empty() {
             return Err("resource declared headers, body or pointer".into());
         }
         let mut url = plan.str(fetch.url).to_string();
@@ -446,7 +421,12 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
             .map(|a| expr(plan, plan.arg(a).expr))
             .collect::<Checked<Vec<_>>>()?;
         // An absent gate state is unevaluated; false is the engine's sleeping state.
-        js.push_str(&format!("{{value:[],pending:false,failed:false,failure:null,gate:()=>{},decode:v=>{},request:()=>({{method:{},url:{},body:'',headers:[]}})}},",gate.first().map(String::as_str).unwrap_or("true"),decode(plan,r.ty,"v")?,quote(plan.str(fetch.method)),quote(&url)));
+        let source = if sources::extended(plan) {
+            format!("source:{},", quote(plan.str(r.source)))
+        } else {
+            String::new()
+        };
+        js.push_str(&format!("{{{source}value:[],pending:false,failed:false,failure:null,gate:()=>{},decode:v=>{},request:()=>({{method:{},url:{},body:'',headers:[]}})}},",gate.first().map(String::as_str).unwrap_or("true"),decode(plan,r.ty,&sources::selected(plan,fetch.pointer,"v"))?,quote(plan.str(fetch.method)),quote(&url)));
         let key = format!("resource {id}");
         if !census.drops(&key) {
             census.record(key, "script");
@@ -461,6 +441,17 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     js.push_str(&children(plan, None, None, census)?);
     js.push_str(if guarded { ";" } else { ")} " });
     let mut runtime = include_str!("resource.js").to_owned();
+    if sources::extended(plan) {
+        runtime = runtime
+            .replace(
+                "catch{kind='Shape'}",
+                "catch(error){kind='Shape';reply.message=error.message}",
+            )
+            .replace(
+                "reply.message||'',",
+                "reply.message?resources[entry.resource].source+': '+reply.message:'',",
+            );
+    }
     if guarded {
         let values = (0..slots(plan).len())
             .map(|i| format!("s{i}"))
@@ -511,4 +502,10 @@ fn heading_tag(plan:&Plan,node:&exact_plan::NodesRow)->Checked<Option<String>>{
         props.set(id,value);
     }
     crate::projection::heading_tag(&props)
+}
+
+#[cfg(test)]
+mod sources_tests {
+    use crate as exact_static_web;
+    include!("../tests/sources.rs");
 }

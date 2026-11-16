@@ -80,13 +80,15 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
             .collect::<Vec<_>>()
             .join(",")
     ));
+    if crate::resource::sources::extended(plan) {
+        js.push_str(crate::resource::sources::helpers(plan));
+    }
     js.push_str("function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'){if(m.active.length)ended.add(writes[i]);m.active=[];}}}const sources=[");
     for f in &plan.fetches {
         if !f.headers.is_empty()
-            || !plan.str(f.pointer).is_empty()
             || (!plan.str(f.body).is_empty() && plan.str(f.body) != "json")
         {
-            return Err("mutation source needs plain JSON without headers or pointer".into());
+            return Err("mutation source needs plain JSON without headers".into());
         }
         let params = plan.fetch_parts(f.params).map(|(name, _)| name).collect::<Vec<_>>();
         let signature = &plan.sources[f.source.0 as usize];
@@ -143,11 +145,13 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
             || row.reader
             || row.placeholder.is_some()
             || row.initial.len != 0
-            || (!routed && row.placeholder_value.len != 0
+            || (!routed
+                && plan.type_(row.ty).kind != TypeKind::Record
+                && row.placeholder_value.len != 0
                 && !matches!(exact_plan::Value::from_bytes(plan.bytes(row.placeholder_value)),Ok(exact_plan::Value::List(items)) if items.is_empty()))
-            || (!routed && plan.type_(row.ty).kind != TypeKind::List)
+            || (!routed && !matches!(plan.type_(row.ty).kind, TypeKind::List | TypeKind::Record))
         {
-            return Err("mutation refresh needs an unseeded list resource".into());
+            return Err("mutation refresh needs an unseeded list or record resource".into());
         }
         let source = plan
             .fetches
@@ -168,7 +172,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
             .iter()
             .map(|a| expr(plan, plan.arg(a).expr))
             .collect::<Checked<Vec<_>>>()?;
-        js.push_str(&format!("{{value:{},pending:false,failed:false,failure:null,active:null,gate:()=>{},request:()=>requestFor({source},[{args}]),decode:v=>{},source:{},origin:{}}},",if routed { placeholder(plan,row.placeholder_value)? } else { "[]".into() },gates.first().map_or("true",String::as_str),decode(plan,row.ty,"v")?,quote(plan.str(row.source)),quote(plan.str(plan.fetches[source].origin))));
+        js.push_str(&format!("{{value:{},pending:false,failed:false,failure:null,active:null,gate:()=>{},request:()=>requestFor({source},[{args}]),decode:v=>{},source:{},origin:{}}},",if routed { placeholder(plan,row.placeholder_value)? } else if plan.type_(row.ty).kind == TypeKind::Record { value(&exact_runner::runner::resource_placeholder(plan,row,&[],false).ok_or("record resource needs a placeholder")?)? } else { "[]".into() },gates.first().map_or("true",String::as_str),decode(plan,row.ty,&crate::resource::sources::selected(plan,plan.fetches[source].pointer,"v"))?,quote(plan.str(row.source)),quote(plan.str(plan.fetches[source].origin))));
         let key = format!("resource {i}");
         if !census.drops(&key) {
             census.record(key, "script");
@@ -246,6 +250,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
         runtime
     };
     let runtime = crate::admission::clock::wire(plan, runtime)?;
+    let runtime = crate::resource::sources::wire(plan, runtime)?;
     js.push_str(&runtime);
     let each = include_str!("resource.js")
         .split_once("function each(")
@@ -306,13 +311,25 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
 
 /// The resource's declared placeholder, as the page holds it until the reply.
 fn placeholder(plan: &Plan, bytes: exact_plan::Bytes) -> Checked<String> {
-    fn js(v: &exact_plan::Value) -> Checked<String> {
-        use exact_plan::Value::*;
-        Ok(match v {
-            Number(n) => serde_json::to_string(n).map_err(|e| e.to_string())?, Bool(b) => b.to_string(), Option(None) => "null".into(),
-            List(items) | Record(items) => format!("[{}]", items.iter().map(js).collect::<Checked<Vec<_>>>()?.join(",")),
-            v => quote(v.as_str().ok_or("route placeholder needs scalar records")?),
-        })
-    }
-    js(&exact_plan::Value::from_bytes(plan.bytes(bytes)).map_err(|_| "route resource needs a declared placeholder")?)
+    value(
+        &exact_plan::Value::from_bytes(plan.bytes(bytes))
+            .map_err(|_| "route resource needs a declared placeholder")?,
+    )
+}
+fn value(v: &exact_plan::Value) -> Checked<String> {
+    use exact_plan::Value::*;
+    Ok(match v {
+        Number(n) => serde_json::to_string(n).map_err(|e| e.to_string())?,
+        Bool(b) => b.to_string(),
+        Option(None) => "null".into(),
+        List(items) | Record(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(value)
+                .collect::<Checked<Vec<_>>>()?
+                .join(",")
+        ),
+        v => quote(v.as_str().ok_or("route placeholder needs scalar records")?),
+    })
 }

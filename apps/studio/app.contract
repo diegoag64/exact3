@@ -1,16 +1,45 @@
-// Exact Studio's canvas (LLP 1172.020 E10), as far as the web emitter builds
-// it today: the board's cards from the local Studio server, each card's
-// select and deselect, and the `note.ink` edit. It is `whole.contract`, the
-// canvas as it should be, with each cut `studio/tests/canvas.rs` makes for a
-// refusal; that check holds the two equal, comments aside.
+// Exact Studio's canvas (LLP 1172.020 E10). Cards wrap while grid columns
+// await projection; the ladder holds this source to the whole canvas below that refusal.
 
-// The fields of the board's `Card` the emitter decodes: strings and numbers.
+shape Bounds
+  live: number
+  refreshes: number
+
+shape Texts
+  test_id: string
+  texts: string[]
+
+shape Style
+  test_id: string
+  property: string
+  value: option<string>
+
+// The interface's `Seen`, whose JSON names its one kind.
+shape Seen
+  texts: option<Texts>
+  style: option<Style>
+
+shape Preview
+  url: string
+  seen: Seen[]
+
+shape Made
+  preview: Preview
+  design: string
+
 shape Card
   name: string
   host: string
+  live: bool
+  refreshing: bool
+  preview: option<Made>
+  current: bool
+  refused: option<string>
 
 shape Board
   design: string
+  bounds: Bounds
+  cards: Card[]
 
 shape Said
   board: Board
@@ -21,9 +50,8 @@ shape Edited
 shape EditSaid
   edited: Edited
 
-// A mutation refreshes only a list resource: the cards, by their pointer.
-source cards() as shape Card[]
-  url "http://127.0.0.1:4740/board/cards"
+source board() as shape Board
+  url "http://127.0.0.1:4740/board"
 
 source select(name: string) as shape Said
   url "http://127.0.0.1:4740/select/{name}"
@@ -40,9 +68,12 @@ source edit(token: string, value: string) as shape EditSaid
 
 component Studio
   state colour = ""
-  resource shown = cards() as shape Card[] else empty()
+  state reads = 0
+  resource shown = board() as shape Board
   mutation picked as shape Said refreshes shown
   mutation edited as shape EditSaid refreshes shown
+  // A card waits for a refresh while it is stale, not live and not refused.
+  derive waiting = shown.cards.filter(c => not c.current and not c.live and match c.refused { case some(r) => false, case none => true }).length > 0
   action pick(name: string)
     send picked = select(name)
   action drop(name: string)
@@ -51,6 +82,14 @@ component Studio
     colour = v
   action apply
     send edited = edit("note.ink", colour)
+  // The page learns a refresh finished by reading the board again. A one-shot
+  // deadline re-arms when its key changes, and each read advances the key, so
+  // the page reads every 250 ms while a card waits and stops when none does.
+  action reread
+    reads = reads + 1
+    refresh shown
+  task settle when waiting key=reads
+    after(250, reread)
   view
     main gap=12 padding=16
       h1 "Exact Studio"
@@ -71,11 +110,37 @@ component Studio
         case none
           text "" testId="edit-refused"
       row flex-wrap="wrap" gap=12 testId="cards"
-        for c in shown key=c.name
+        for c in shown.cards key=c.name
           column gap=4 width="16rem" testId=`card-${c.name}`
             h2 c.name testId=`name-${c.name}`
             text c.host testId=`host-${c.name}`
-            button press=pick(c.name) testId=`select-${c.name}`
-              text "Select"
-            button press=drop(c.name) testId=`deselect-${c.name}`
-              text "Deselect"
+            text c.live ? "live" : "not live" testId=`live-${c.name}`
+            match c.preview
+              case some(m)
+                column testId=`preview-${c.name}`
+                  text c.current ? "current" : "stale" testId=`state-${c.name}`
+                  text m.design testId=`made-${c.name}`
+                  text m.preview.url testId=`url-${c.name}`
+                  for s, i in m.preview.seen key=i
+                    match s.texts
+                      case some(t)
+                        text t.texts.join(" · ")
+                      case none
+                        match s.style
+                          case some(y)
+                            text `${y.property} ${match y.value { case some(v) => v, case none => "none" }}`
+                          case none
+                            text ""
+              case none
+                text "no preview" testId=`state-${c.name}`
+            match c.refused
+              case some(why)
+                text why testId=`card-refused-${c.name}`
+              case none
+                text ""
+            if c.live
+              button press=drop(c.name) testId=`deselect-${c.name}`
+                text "Deselect"
+            else
+              button press=pick(c.name) testId=`select-${c.name}`
+                text "Select"

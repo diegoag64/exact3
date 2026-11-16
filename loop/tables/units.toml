@@ -981,3 +981,10 @@ paths = ["cli/tests/studio.rs", "cli/src", "cli/tables/operations.toml", "sessio
 reason = "The built Studio command walks a private copy of notes on the engine host, including all six refusal fixtures and four refused behavioural seeds. It has no apps/notes selection."
 measured_ms = 676
 budget_ms = 1400
+
+[[unit]]
+check = "bun test ./web/tests/sources-browser.test.mjs"
+gate = false
+paths = ["web", "apps/web-fixture/sources", "engine", "runner", "plan"]
+requires = ["command -v bun"]
+reason = "Every source row form compares Chrome with the hostless engine, including shape, body privacy and failed internal turn seeds. Recorded comparisons and seeds run in the existing blocking web library unit."

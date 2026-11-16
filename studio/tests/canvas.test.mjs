@@ -28,9 +28,6 @@ const COLOUR = '#B91C1C', PRESENTED = '#b91c1cff';
 
 // Each awaited claim, and what it waits for.
 const AWAITED = {
-  'live-shown': 'a card shows live: a bool field in a resource row',
-  'current-shown': 'a card shows current or stale and its preview: bool and option fields in a resource row',
-  'refresh-learned': "the page re-reads while a card waits: the timer's gate and the refreshed design read bool and option fields in a resource row, and the page's default clock must run in the browser",
   'refusal-body': "a refusal's message and fix: a failed reply's body as a declared shape",
 };
 
@@ -135,7 +132,22 @@ async function check(siteDir) {
     // 1. Five cards, none live.
     let b = await until(board, settled);
     const names = b.cards.map(c => c.name);
+    // One controlled stale reply exercises currency independently of refresh speed.
+    // The following full board walk uses the real server's replies.
+    let staleCard;
+    await page.route('**/board', async route => {
+      const response = await route.fetch();
+      const snapshot = await response.json();
+      staleCard = snapshot.cards.find(c => c.preview)?.name;
+      if (staleCard) snapshot.cards.find(c => c.name === staleCard).current = false;
+      await route.fulfill({ response, json: snapshot });
+    });
     await page.goto(`${origin}/`);
+    await page.waitForSelector(`[data-testid="state-${names[0]}"]`, { timeout: 5000 });
+    const stale = await shows(`state-${staleCard}`, s => s === 'stale', 100);
+    claim('stale-shown', stale === 'stale', () => `a stale reply shows ${stale}`);
+    await page.unroute('**/board');
+    await page.reload();
     await page.waitForSelector(`[data-testid="name-${names[4]}"]`, { timeout: 5000 }).catch(() => {});
     const shown = await page.locator('[data-testid^="name-"]').allTextContents();
     claim('five-cards', shown.join(',') === names.join(','), () => `the page shows ${shown}, the board ${names}`);
@@ -235,4 +247,10 @@ test('seeded: a canvas that swallows a refusal', async () => {
     '$1            text "" testId="refused-message"$2'));
   const found = await check(seeded);
   expect(found.failed.get('refusal-shown')).toBe('the page shows no refusal');
+}, 120000);
+
+ test('seeded: a stale card shown as current', async () => {
+  const seeded = site(scratch(), s => s.replace('text c.current ? "current" : "stale"', 'text "current"'));
+  const found = await check(seeded);
+  expect(found.failed.has('stale-shown')).toBe(true);
 }, 120000);
