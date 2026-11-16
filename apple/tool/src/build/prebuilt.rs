@@ -151,6 +151,15 @@ impl Drop for Building {
     }
 }
 
+fn workspace(work: &Path) -> Result<()> {
+    let parent = work
+        .parent()
+        .ok_or("host workspace needs a parent directory")?;
+    fs::create_dir_all(parent)
+        .and_then(|()| fs::create_dir(work))
+        .map_err(|e| format!("cannot create host workspace {}: {e}; repair its parent directory or remove an abandoned workspace", work.display()).into())
+}
+
 /// A cache miss announces compilation; a hit never enters the compilation stage.
 pub fn prepare(mut stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
     let key = key()?;
@@ -165,7 +174,7 @@ pub fn prepare(mut stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
     fs::create_dir(&pending).map_err(|e| format!("prebuilt host {key} rebuild unavailable: {e}; wait for its builder or remove an abandoned .building entry"))?;
     let _building = Building(pending.clone());
     let work = root().join(format!("target/skelios/host-{key}-{}", std::process::id()));
-    fs::create_dir(&work).map_err(|e| e.to_string())?;
+    workspace(&work)?;
     let _work = Building(work.clone());
     stage("compile")?;
     prebuild_piece(true, true)?;

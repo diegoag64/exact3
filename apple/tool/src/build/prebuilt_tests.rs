@@ -1,5 +1,59 @@
 use super::*;
 
+fn workspace_failures(name: &str, create: impl Fn(&Path) -> Result<()>) -> Vec<&'static str> {
+    let root =
+        std::env::temp_dir().join(format!("exact-ios-workspace-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir(&root).unwrap();
+    let work = root.join("target/skelios/host-key-pid");
+    let mut failures = Vec::new();
+    if create(&work).is_err() || !work.is_dir() {
+        failures.push("cold workspace creates its parents");
+    } else if create(&work).is_ok() {
+        failures.push("workspace creation stays exclusive");
+    }
+    let blocked = root.join("blocked");
+    fs::write(&blocked, "occupied parent").unwrap();
+    let blocked = blocked.join("host-key-pid");
+    let error = create(&blocked).unwrap_err().to_string();
+    if !error.contains(&blocked.display().to_string()) || !error.contains("repair") {
+        failures.push("workspace refusal names its path and fix");
+    }
+    fs::remove_dir_all(root).unwrap();
+    failures
+}
+
+#[test]
+fn cold_build_workspace_and_named_refusals() {
+    assert_eq!(workspace_failures("cold", workspace), Vec::<&str>::new());
+}
+
+#[test]
+fn seeded_missing_workspace_parent_is_refused() {
+    assert_eq!(
+        workspace_failures("seed", |work| fs::create_dir(work)
+            .map_err(|e| e.to_string().into())),
+        [
+            "cold workspace creates its parents",
+            "workspace refusal names its path and fix"
+        ]
+    );
+}
+
+#[test]
+fn seeded_shared_workspace_is_refused() {
+    assert_eq!(
+        workspace_failures("shared", |work| {
+            if work.is_dir() {
+                Ok(())
+            } else {
+                workspace(work)
+            }
+        }),
+        ["workspace creation stays exclusive"]
+    );
+}
+
 struct Restoring(PathBuf, Vec<u8>);
 impl Drop for Restoring {
     fn drop(&mut self) {

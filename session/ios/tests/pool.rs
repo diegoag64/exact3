@@ -103,6 +103,16 @@ fn booted_devices_are_reused_and_previous_data_is_gone() {
     let id = format!("{prefix}-next");
     let (mut first, first_ms) = launch(&id, &app, &out.join("first"));
     let device = first.device_id().unwrap().to_string();
+    let refused = Ios::launch(&format!("{prefix}-contender"), &app, &out.join("contender"))
+        .err()
+        .expect("both pool devices are leased; a third open must contend");
+    assert!(
+        refused.contains("pool limit 2")
+            && refused.contains(&format!("{prefix}-keeper"))
+            && refused.contains(&id)
+            && refused.contains("until released"),
+        "{refused}"
+    );
     let product: Value = serde_json::from_slice(
         &fs::read(out.join("first").join(&id).join("product.json")).unwrap(),
     )

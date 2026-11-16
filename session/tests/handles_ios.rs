@@ -6,9 +6,7 @@ use exact_session::{
 };
 use serde_json::{json, Value};
 use std::{
-    io::BufRead,
     path::Path,
-    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 fn exact(app: &Path, words: &[&str]) -> Value {
@@ -55,9 +53,16 @@ fn hourly_notes_and_hello_handle_opens() {
         let message = miss["findings"][0]["message"].as_str().unwrap();
         assert!(!message.contains("compile"), "{miss}");
         assert!(
-            ["bundle assembly", "simulator boot", "install", "launch"]
-                .iter()
-                .any(|stage| message.contains(stage)),
+            [
+                "bundle assembly",
+                "simulator lease",
+                "simulator create",
+                "simulator boot",
+                "install",
+                "launch"
+            ]
+            .iter()
+            .any(|stage| message.contains(stage)),
             "{miss}"
         );
         let busy = exact(&app, &["show", "ios", "title"]);
@@ -70,7 +75,6 @@ fn hourly_notes_and_hello_handle_opens() {
         );
         let mut stages = std::collections::BTreeMap::new();
         let mut device = None;
-        let mut contended = false;
         loop {
             let listing = exact(&app, &["handles"]);
             let info = listing["result"]["handles"]
@@ -83,64 +87,6 @@ fn hourly_notes_and_hello_handle_opens() {
                 info["stage"].as_str().unwrap().to_owned(),
                 info["stage_elapsed_ms"].as_u64().unwrap(),
             );
-            let leases = exact(&app, &["leases"]);
-            let holder = leases["result"]["leases"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|l| {
-                    l["resource"]
-                        == format!("simulator:{}", dir.file_name().unwrap().to_str().unwrap())
-                });
-            if let Some(lease) = holder {
-                assert_eq!(
-                    lease["holder"]["app"],
-                    app.canonicalize().unwrap().display().to_string()
-                );
-                if !contended {
-                    let other = scratch.0.join("other").join(dir.file_name().unwrap());
-                    let mut child = Command::new(support::exact_binary())
-                        .arg("--session")
-                        .args([&app, &other])
-                        .stdout(Stdio::piped())
-                        .spawn()
-                        .unwrap();
-                    let mut ready = String::new();
-                    std::io::BufReader::new(child.stdout.take().unwrap())
-                        .read_line(&mut ready)
-                        .unwrap();
-                    assert_eq!(ready.trim(), "ready");
-                    let other_client = Client::connect(&other).unwrap();
-                    let Answer::Handle(other_handle) = other_client
-                        .call(Op::StartOpen {
-                            host: "ios".into(),
-                            url: "/".into(),
-                        })
-                        .unwrap()
-                    else {
-                        panic!("no handle")
-                    };
-                    let refused = other_client
-                        .call(Op::WaitHandle {
-                            handle: other_handle.handle,
-                            within_ms: 30000,
-                        })
-                        .unwrap();
-                    exact_session::close(&other).unwrap();
-                    assert!(child.wait().unwrap().success());
-                    let Answer::OpenDone(refused) = refused else {
-                        panic!("no verdict")
-                    };
-                    assert!(
-                        refused.findings.iter().any(|d| d
-                            .message
-                            .contains(lease["holder"]["session"].as_str().unwrap())
-                            && d.message.contains("held by session")),
-                        "{refused:?}"
-                    );
-                    contended = true;
-                }
-            }
             if let Ok(bytes) = std::fs::read(
                 dir.join("ios")
                     .join(dir.file_name().unwrap())
@@ -159,11 +105,37 @@ fn hourly_notes_and_hello_handle_opens() {
         }
         let done = exact(&app, &["wait", handle, "--within", "1000"]);
         assert_eq!(answer(&done), answer(&blocking), "{done}");
-        assert!(contended);
+        // LLP 1172.025 A7: a booted simulator is leased exclusively across opens.
+        // Claim this device, so the pool's other slot and its neighbours are irrelevant.
+        let device = device.expect("the owned simulator is recorded");
+        let resource = format!("simulator:pool:{device}");
+        let registry = exact_session_host::lease::Registry::machine().unwrap();
+        let leases = exact(&app, &["leases"]);
+        let lease = leases["result"]["leases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["resource"] == resource)
+            .expect("the actual device is listed");
+        let session = dir.file_name().unwrap().to_str().unwrap();
+        assert_eq!(lease["holder"]["session"], session);
+        assert_eq!(
+            lease["holder"]["app"],
+            app.canonicalize().unwrap().display().to_string()
+        );
+        assert_eq!(lease["alive"], true);
+        let contender = exact_session_host::lease::Holder::current("contender", &app).unwrap();
+        let refused = registry.claim(&resource, contender, None).err().unwrap();
+        assert!(
+            refused.contains(session)
+                && refused.contains("held by session")
+                && refused.contains("until released"),
+            "{refused}"
+        );
         assert!(!stages.contains_key("compile"), "{stages:?}");
         for stage in [
             "bundle assembly",
-            "simulator boot",
+            "simulator lease",
             "install",
             "launch",
             "first scene",
@@ -179,14 +151,13 @@ fn hourly_notes_and_hello_handle_opens() {
             stored.len()
         );
         assert_eq!(exact(&app, &["close"])["verdict"], "pass");
-        let devices = Command::new("xcrun")
-            .args(["simctl", "list", "devices", "-j"])
-            .output()
-            .unwrap();
-        let device = device.expect("the owned simulator is recorded");
         assert!(
-            !String::from_utf8_lossy(&devices.stdout).contains(&device),
-            "the owned simulator remains"
+            !registry
+                .list()
+                .unwrap()
+                .iter()
+                .any(|l| l.resource == resource && l.holder.session == session),
+            "close releases this session's device lease"
         );
     }
 }

@@ -51,6 +51,20 @@ impl Ios {
     }
     /// Launch the app. Output and the lease live under `root/session`.
     pub fn launch(session: &str, app: &Path, root: &Path) -> Result<Self, String> {
+        Self::launch_on(session, app, root, || {
+            PathBuf::from(format!(
+                "/tmp/ex3-ios-{session}-{}-{}.sock",
+                std::process::id(),
+                exact_session_host::lease::now_ms()
+            ))
+        })
+    }
+    fn launch_on(
+        session: &str,
+        app: &Path,
+        root: &Path,
+        endpoint: impl FnOnce() -> PathBuf,
+    ) -> Result<Self, String> {
         exact_session_host::stage::advance(root, "bundle assembly")?;
         checked(Product::check(session, app))?;
         let id = contract::Manifest::read(app)?.id;
@@ -86,11 +100,7 @@ impl Ios {
                 exact_session_host::stage::advance(root, name)
             })?;
             exact_apple_tool::simulator::record_lease(&lease, session, Some(&device.id))?;
-            let socket = PathBuf::from(format!(
-                "/tmp/ex3-ios-{session}-{}-{}.sock",
-                std::process::id(),
-                exact_session_host::lease::now_ms()
-            ));
+            let socket = endpoint();
             if socket.exists() {
                 let path = socket.display();
                 return Err(format!("socket {path} already exists; inspect its lease"));

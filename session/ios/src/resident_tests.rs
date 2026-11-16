@@ -1,5 +1,38 @@
 use super::*;
 
+#[test]
+#[ignore = "refuses a seeded endpoint after leasing a real simulator"]
+fn failed_launch_releases_device_and_lease() {
+    let name = format!("failed-{}", std::process::id());
+    let root = std::env::temp_dir().join(format!("ex-ios-{name}"));
+    fs::create_dir_all(&root).unwrap();
+    let socket = root.join("occupied.sock");
+    fs::write(&socket, "occupied endpoint").unwrap();
+    let launched = Ios::launch_on(
+        &name,
+        &exact_apple_tool::root().join("apps/notes"),
+        &root,
+        || socket.clone(),
+    );
+    let error = launched
+        .map(drop)
+        .expect_err("the occupied endpoint refuses after leasing");
+    assert!(
+        error.contains(&socket.display().to_string()) && error.contains("already exists"),
+        "{error}"
+    );
+    assert!(exact_apple_tool::simulator::leases(&root)
+        .unwrap()
+        .is_empty());
+    assert!(!exact_session_host::lease::Registry::machine()
+        .unwrap()
+        .list()
+        .unwrap()
+        .iter()
+        .any(|lease| lease.holder.session == name));
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Seed {
     None,

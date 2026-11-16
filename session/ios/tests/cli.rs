@@ -73,19 +73,16 @@ fn notes_cli_ios() {
     );
     assert_eq!(closed, Ok(()));
     assert!(!exact_session::socket(&dir).exists());
-    let devices = Command::new("xcrun")
-        .args(["simctl", "list", "devices", "-j"])
-        .output()
-        .unwrap();
-    assert!(devices.status.success());
-    let devices: Value = serde_json::from_slice(&devices.stdout).unwrap();
-    let remains = devices["devices"]
-        .as_object()
-        .unwrap()
-        .values()
-        .flat_map(|group| group.as_array().unwrap())
-        .any(|d| d["udid"] == device);
-    assert!(!remains, "close leaves its device {device}");
+    assert!(
+        !exact_session_host::lease::Registry::machine()
+            .unwrap()
+            .list()
+            .unwrap()
+            .iter()
+            .any(|lease| lease.resource == format!("simulator:pool:{device}")
+                && lease.holder.session == dir.file_name().unwrap().to_str().unwrap()),
+        "close leaves its device leased"
+    );
     let host_dir = dir.join("ios");
     let leases = if host_dir.exists() {
         exact_apple_tool::simulator::leases(&host_dir).unwrap()
@@ -94,13 +91,13 @@ fn notes_cli_ios() {
     };
     assert!(leases.is_empty(), "close leaves this session's leases");
     assert!(!dir.exists());
-    eprintln!("iOS close: device {device} absent; 0 leases; host and session directories absent");
+    eprintln!("iOS close: device {device} released; 0 leases; host and session directories absent");
     assert_eq!(result, Ok(()));
 }
 
 #[test]
 #[ignore = "creates and deletes its own iOS simulator"]
-fn failed_launch_releases_device_and_lease() {
+fn stale_transport_does_not_block_a_fresh_launch() {
     let name = format!("failed-{}", std::process::id());
     let root = std::env::temp_dir().join(format!("ex-ios-{name}"));
     let socket = std::path::PathBuf::from(format!("/tmp/ex3-ios-{name}.sock"));
@@ -111,19 +108,18 @@ fn failed_launch_releases_device_and_lease() {
         .unwrap();
     let launched =
         exact_session_ios::Ios::launch(&name, &exact_apple_tool::root().join("apps/notes"), &root);
+    assert!(socket.exists(), "the stale endpoint is still occupied");
     std::fs::remove_file(socket).unwrap();
-    let error = launched
-        .map(drop)
-        .expect_err("the occupied socket refuses after device creation");
-    assert!(error.contains("already exists"), "{error}");
+    drop(launched.expect("a fresh endpoint ignores the stale socket"));
     assert!(exact_apple_tool::simulator::leases(&root)
         .unwrap()
         .is_empty());
-    let devices = Command::new("xcrun")
-        .args(["simctl", "list", "devices", "-j"])
-        .output()
-        .unwrap();
-    assert!(!String::from_utf8_lossy(&devices.stdout).contains(&format!("exact3-{name}")));
+    assert!(!exact_session_host::lease::Registry::machine()
+        .unwrap()
+        .list()
+        .unwrap()
+        .iter()
+        .any(|lease| lease.holder.session == name));
     std::fs::remove_dir_all(root).unwrap();
 }
 
