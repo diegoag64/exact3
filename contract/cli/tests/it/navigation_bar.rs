@@ -196,10 +196,9 @@ fn a_header_of_buttons_alone_is_the_bar_and_one_with_a_text_is_named() {
             && m.contains("a header of buttons alone is the bar"),
         "{m}"
     );
-    // A heading that presses is still the heading, as the kernel's bar
-    // reads it: one is the title, the text after it its subtitle, and two
-    // are two headings.
-    let heading = "  text \"Inbox\" role=\"heading\" press=go\n";
+    // A heading is the heading the kernel's bar reads: one is the title, the
+    // text after it its subtitle, and two are two headings.
+    let heading = "  text \"Inbox\" role=\"heading\"\n";
     let subtitle = format!("{heading}  text \"3 unread\"\n");
     assert_eq!(crate::warnings::warned(&route(&subtitle)), []);
     let (_, warnings) = contract::compile_warned(&route(&heading.repeat(2)));

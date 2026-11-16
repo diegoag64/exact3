@@ -442,7 +442,7 @@ fn it_goes_where_a_button_goes_and_admits_dialog_and_popover_invokers() {
 #[test]
 fn every_button_has_a_face_custom_or_native() {
     let r = boot(&app(
-        "button press=go testId=\"custom\" aria-label=\"Save it\"\n  image \"symbol:send\"\n  text \"Save\"\nbutton press=go testId=\"raster\"\n  image \"https://example.com/a.png\"\nbutton appearance=\"auto\" press=go testId=\"blank\" aria-label=\"Add\"\n  text (busy ? \"Add\" : \"\")\n  image \"symbol:add\"\nbutton press=go testId=\"badged\"\n  text \"Inbox\"\n  box width=4 height=4\nbox testId=\"plain\" width=4 height=4",
+        "button press=go testId=\"custom\" aria-label=\"Save it\"\n  image \"symbol:send\"\n  text \"Save\"\nbutton press=go testId=\"raster\" aria-label=\"Raster\"\n  image \"https://example.com/a.png\"\nbutton appearance=\"auto\" press=go testId=\"blank\" aria-label=\"Add\"\n  text (busy ? \"Add\" : \"\")\n  image \"symbol:add\"\nbutton press=go testId=\"badged\"\n  text \"Inbox\"\n  box width=4 height=4\nbox testId=\"plain\" width=4 height=4",
     ));
     let face = |id: &str| r.kernel().press_face(view_of(&r, id));
     assert_eq!(
@@ -842,11 +842,11 @@ fn default_admission_reuses_every_native_refusal_and_face_arm() {
         );
     }
     for children in ["box width=4 height=4", "text \"A\"\n  text \"B\"\n  text \"C\"",
-        "image \"photo.png\"", "image \"symbol:add\"", "text \"Go\" font-family=\"system-ui\"",
+        "image \"photo.png\"", "text \"Go\" font-family=\"system-ui\"",
         "text \"Go\"\n  if busy\n    box width=4 height=4",
         "match (busy ? some(1) : none)\n    case some(x)\n      text \"Go\"\n    case none\n      box width=4 height=4",
         "for x in [1, 2] key=x\n    text \"Go\""] {
-        let src = app(&format!("button testId=\"b\"\n  {children}"));
+        let src = app(&format!("button testId=\"b\" aria-label=\"B\"\n  {children}"));
         assert_eq!(appearance_of(&src), (NodeType::Pressable, exact_kernel::Appearance::None), "{children}");
     }
     let src = app("button testId=\"b\"\n  if busy\n    text \"Busy\"\n  else\n    text \"Go\"");
@@ -947,7 +947,10 @@ fn bare_reasons_live_only_in_the_development_map_and_migration_uses_merged_rows(
             "button appearance=\"auto\" padding=4 testId=\"b\"\n  text \"Go\"",
             false,
         ),
-        ("button testId=\"b\"\n  box width=4 height=4", false),
+        (
+            "button testId=\"b\" aria-label=\"B\"\n  box width=4 height=4",
+            false,
+        ),
         (
             "button accent-color=\"#34c759\" testId=\"b\"\n  text \"Go\"",
             false,

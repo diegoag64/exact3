@@ -6,7 +6,7 @@ component StateImage
     source = value
   view
     column
-      input value=source input=setSource testId="source-input"
+      input value=source input=setSource testId="source-input" aria-label="Image source"
       image source width=40 height=20 alt="State image" testId="state-image"
       button press=change testId="change"
         text "Change"

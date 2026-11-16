@@ -23,9 +23,9 @@ component App
       tried = true
   view
     column gap=8 padding=16
-      input value=email change=setEmail placeholder="Email" testId="email"
+      input value=email change=setEmail placeholder="Email" testId="email" aria-label="Email"
       text (tried and not emailOk ? "Enter an email address" : "") testId="email-error"
-      input value=age change=setAge placeholder="Age" testId="age"
+      input value=age change=setAge placeholder="Age" testId="age" aria-label="Age"
       text (tried and not ageOk ? "Enter an age from 13 to 120" : "") testId="age-error"
       button "Save" press=save testId="save"
       text result testId="result"

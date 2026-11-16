@@ -142,7 +142,7 @@ fn controls(walk: &Walk, refute: &Refute) -> Claim {
     }
     let Some((state, control)) = unnamed else {
         let n: usize = walk.states.iter().map(|s| s.observed.controls.len()).sum();
-        let detail = format!("{n} controls across {} states each have a role and a non-empty name; the compiler only warns of a button with no name and says nothing of a field with none, and only a state shows a name that is empty at run time", walk.states.len());
+        let detail = format!("{n} controls across {} states each have a role and a non-empty name; the compiler refuses a control with no name it can see (LLP 1172.024 V11), so what the walk adds is each name bound to state, read in the states it reached", walk.states.len());
         return Claim::held(Fact::Controls, Evidence::of(walk.walked.clone()), detail, assumes);
     };
     let detail = format!(

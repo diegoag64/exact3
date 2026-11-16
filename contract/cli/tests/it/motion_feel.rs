@@ -174,7 +174,7 @@ fn the_pressed_paint_is_three_rows_set_only_where_authored() {
         "  action soften\n    firm = not firm\n",
         "  view\n    column testId=\"root\"\n",
         "      button press=soften -exact-press-opacity=(firm ? 1 : 0.5) testId=\"dim\"\n        text \"a\"\n",
-        "      view press=soften testId=\"wash\"\n        :active\n          background-color=\"light-dark(#e5e5ea, #3a3a3c)\"\n          color=\"-exact-secondary-label\"\n        text \"b\"\n",
+        "      view press=soften testId=\"wash\" role=\"button\"\n        :active\n          background-color=\"light-dark(#e5e5ea, #3a3a3c)\"\n          color=\"-exact-secondary-label\"\n        text \"b\"\n",
     ));
     let dim = style(&r, "dim");
     assert!(dim.mask.has(StyleId::PressOpacity));
@@ -199,7 +199,7 @@ fn the_pressed_paint_is_three_rows_set_only_where_authored() {
 
     let refused = |attr: &str| {
         let src = format!(
-            "component A\n  state on = false\n  action go\n    on = not on\n  view\n    view press=go {attr}\n      text \"a\"\n"
+            "component A\n  state on = false\n  action go\n    on = not on\n  view\n    view press=go role=\"button\" {attr}\n      text \"a\"\n"
         );
         format!("{}", contract::compile(&src).expect_err(attr))
     };

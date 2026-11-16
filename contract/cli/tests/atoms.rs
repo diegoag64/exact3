@@ -53,7 +53,7 @@ component App
     selected = s.atom
   view
     column
-      textarea value=draft markup="markdown" atoms="citation mention skill" atomFaces=faces atompress=press select=select testId="editor"
+      textarea value=draft markup="markdown" atoms="citation mention skill" atomFaces=faces atompress=press select=select testId="editor" aria-label="Editor"
       text draft markup="markdown" atoms="citation" atompress=press testId="reader"
       text pressed testId="pressed"
       text selected testId="selected"
@@ -109,7 +109,7 @@ component App
   state name = "systemRedColor"
   derive faces = [AtomFace(source="@a", label="", icon="", title="", color="brandRed", backgroundColor="-exact-platform-color(macos systemBlueColor, #0000ff)", direction="", ariaLabel=""), AtomFace(source="@b", label="", icon="", title="", color=`-exact-platform-color(macos ${name}, #ff0000)`, backgroundColor="light-dark(#d52c36 #ff6762)", direction="", ariaLabel=""), AtomFace(source="@c", label="", icon="", title="", color=`var(--exact-separator, -exact-platform-color(macos ${name}, #ff0000))`, backgroundColor="", direction="", ariaLabel="")]
   view
-    textarea value=draft markup="markdown" atoms="mention" atomFaces=faces testId="editor"
+    textarea value=draft markup="markdown" atoms="mention" atomFaces=faces testId="editor" aria-label="Editor"
 "##,
     );
     let faces = json_prop(&runner, "editor", PropId::AtomFaces);
@@ -169,7 +169,7 @@ fn designed(name: &str, contract: &str) -> Runner<NoData> {
 fn a_faces_token_colour_follows_set_mode_and_set_token() {
     let mut r = designed(
         "modes",
-        "atom mention prefix=\"@\"\ncomponent App\n  state c = \"ink\"\n  derive faces = [AtomFace(source=\"@a\", label=\"\", icon=\"\", title=\"\", color=c, backgroundColor=\"brand\", direction=\"\", ariaLabel=\"\")]\n  action dim\n    setMode(\"dark-style\", \"dim\")\n  view\n    column\n      button press=dim testId=\"dim\"\n        text \"dim\"\n      textarea value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"editor\"\n",
+        "atom mention prefix=\"@\"\ncomponent App\n  state c = \"ink\"\n  derive faces = [AtomFace(source=\"@a\", label=\"\", icon=\"\", title=\"\", color=c, backgroundColor=\"brand\", direction=\"\", ariaLabel=\"\")]\n  action dim\n    setMode(\"dark-style\", \"dim\")\n  view\n    column\n      button press=dim testId=\"dim\"\n        text \"dim\"\n      textarea value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"editor\" aria-label=\"Editor\"\n",
     );
     let paint = |r: &Runner<NoData>, key: &str| {
         json_prop(r, "editor", PropId::AtomFaces)[0][key]
@@ -205,7 +205,7 @@ fn a_faces_token_colour_follows_set_mode_and_set_token() {
 #[test]
 fn a_faces_profile_colour_is_a_standard_spaces_only() {
     let runner = boot(
-        "color-profile --press src=\"assets/press.icc\" rendering-intent=\"perceptual\"\natom mention prefix=\"@\"\ncomponent App\n  state press = \"color(--press 0.1 0.8 0.2)\"\n  derive faces = [AtomFace(source=\"@a\", label=\"\", icon=\"\", title=\"\", color=\"color(--dci-p3 1 0 0)\", backgroundColor=press, direction=\"\", ariaLabel=\"\"), AtomFace(source=\"@b\", label=\"\", icon=\"\", title=\"\", color=\"color(display-p3 1 0 0)\", backgroundColor=\"\", direction=\"\", ariaLabel=\"\")]\n  view\n    column\n      textarea value=\"@a @b \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"editor\"\n      text \"x\" color=press testId=\"bound\"\n",
+        "color-profile --press src=\"assets/press.icc\" rendering-intent=\"perceptual\"\natom mention prefix=\"@\"\ncomponent App\n  state press = \"color(--press 0.1 0.8 0.2)\"\n  derive faces = [AtomFace(source=\"@a\", label=\"\", icon=\"\", title=\"\", color=\"color(--dci-p3 1 0 0)\", backgroundColor=press, direction=\"\", ariaLabel=\"\"), AtomFace(source=\"@b\", label=\"\", icon=\"\", title=\"\", color=\"color(display-p3 1 0 0)\", backgroundColor=\"\", direction=\"\", ariaLabel=\"\")]\n  view\n    column\n      textarea value=\"@a @b \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"editor\" aria-label=\"Editor\"\n      text \"x\" color=press testId=\"bound\"\n",
     );
     let faces = json_prop(&runner, "editor", PropId::AtomFaces);
     assert_eq!(faces[0]["color"], "color(--dci-p3 1 0 0)");
@@ -312,7 +312,7 @@ atom file link="relative" -exact-icon-size="14px" gap="0"
 component App
   state d = ""
   view
-    textarea value=d markup="markdown" atoms="mention skill file" testId="editor"
+    textarea value=d markup="markdown" atoms="mention skill file" testId="editor" aria-label="Editor"
 "##;
     let runner = boot(source);
     assert_eq!(
@@ -364,7 +364,7 @@ component App
 fn the_compiler_refuses_what_an_atom_cannot_be() {
     let field = |decl: &str, attrs: &str| {
         format!(
-            "{decl}\ncomponent App\n  state d = \"\"\n  view\n    textarea value=d markup=\"markdown\" {attrs}\n"
+            "{decl}\ncomponent App\n  state d = \"\"\n  view\n    textarea value=d markup=\"markdown\" {attrs} aria-label=\"D\"\n"
         )
     };
     let cases = [
@@ -396,11 +396,11 @@ fn the_compiler_refuses_what_an_atom_cannot_be() {
         (field("atom a link=\"x:\"\n  :active\n    color=\"red\"", "atoms=\"a\""), "lower-atom-style"),
         (field("atom a link=\"x:\"\n  :hover\n    role=\"link\"", "atoms=\"a\""), "lower-atom-style"),
         (
-            "atom a link=\"x:\"\ncomponent App\n  state d = \"\"\n  view\n    textarea value=d atoms=\"a\"\n".into(),
+            "atom a link=\"x:\"\ncomponent App\n  state d = \"\"\n  view\n    textarea value=d atoms=\"a\" aria-label=\"D\"\n".into(),
             "lower-atom-field",
         ),
         (
-            "atom a link=\"x:\"\ncomponent App\n  view\n    input atoms=\"a\" markup=\"markdown\"\n".into(),
+            "atom a link=\"x:\"\ncomponent App\n  view\n    input atoms=\"a\" markup=\"markdown\" aria-label=\"Field\"\n".into(),
             "lower-atom-field",
         ),
     ];

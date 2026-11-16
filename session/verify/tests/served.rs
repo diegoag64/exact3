@@ -59,7 +59,7 @@ fn walk_leaves_the_session(verifier: Verifier, name: &str) -> Result<String, Str
 #[test]
 fn a_served_walk_leaves_the_session_where_it_stood() {
     let receipt = walk_leaves_the_session(Arc::new(exact_session_verify::served), "real").unwrap();
-    assert!(receipt.starts_with("verify routes: not verified (hostless)"), "{receipt}");
+    assert!(receipt.starts_with("verify routes: verified (hostless)"), "{receipt}");
 }
 
 /// A verifier that presses through the session it serves moves its checkpoint, and is refused.

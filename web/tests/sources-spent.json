@@ -48,34 +48,34 @@
     "before_raw": 21382
   },
   "apps/web-fixture/routes/about/index.html": {
-    "after_brotli": 7358,
-    "after_raw": 26815,
-    "after_script": 25014,
-    "after_script_brotli": 7006,
+    "after_brotli": 7380,
+    "after_raw": 26867,
+    "after_script": 25041,
+    "after_script_brotli": 7023,
     "before_brotli": 7362,
     "before_raw": 26856
   },
   "apps/web-fixture/routes/index.html": {
-    "after_brotli": 7328,
-    "after_raw": 26809,
-    "after_script": 25014,
-    "after_script_brotli": 7006,
+    "after_brotli": 7340,
+    "after_raw": 26861,
+    "after_script": 25041,
+    "after_script_brotli": 7023,
     "before_brotli": 7363,
     "before_raw": 26850
   },
   "apps/web-fixture/routes/routes/2.html": {
-    "after_brotli": 7398,
-    "after_raw": 27611,
-    "after_script": 25014,
-    "after_script_brotli": 7006,
+    "after_brotli": 7453,
+    "after_raw": 27663,
+    "after_script": 25041,
+    "after_script_brotli": 7023,
     "before_brotli": 7448,
     "before_raw": 27652
   },
   "apps/web-fixture/routes/routes/3.html": {
-    "after_brotli": 7330,
-    "after_raw": 26838,
-    "after_script": 25014,
-    "after_script_brotli": 7006,
+    "after_brotli": 7348,
+    "after_raw": 26890,
+    "after_script": 25041,
+    "after_script_brotli": 7023,
     "before_brotli": 7356,
     "before_raw": 26879
   },

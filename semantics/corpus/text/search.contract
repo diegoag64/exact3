@@ -12,8 +12,8 @@ component App
     hay = v
   view
     column
-      input value=needle change=setNeedle testId="needle"
-      input value=hay change=setHay testId="hay"
+      input value=needle change=setNeedle testId="needle" aria-label="Needle"
+      input value=hay change=setHay testId="hay" aria-label="Haystack"
       text `${inc}/${sw}/${ew}` testId="r"
 
 test "suffix"

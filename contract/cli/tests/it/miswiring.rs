@@ -450,9 +450,9 @@ fn a_replace_that_may_not_be_refused_or_reached_at_launch_is_not_named() {
         // A link around the button, which the click follows first.
         ("a link root", first_screen(LEAVE, WELCOME).replace("    main navigationKey", "    link href=\"/?again=1\" navigationKey")),
         ("a link inside", first_screen(LEAVE, WELCOME).replace("              text \"Continue\"\n", "              link href=\"/?again=1\"\n                text \"Continue\"\n")),
-        ("a pressed root", first_screen(LEAVE, WELCOME).replace("    main navigationKey", "    main press=ahead navigationKey").replace("  action begin\n", "  action ahead\n    nav = open(nav, path(\"habits\"))\n  action begin\n")),
+        ("a pressed root", first_screen(LEAVE, WELCOME).replace("    main navigationKey", "    main press=ahead role=\"button\" aria-label=\"Ahead\" navigationKey").replace("  action begin\n", "  action ahead\n    nav = open(nav, path(\"habits\"))\n  action begin\n")),
         ("a link around", first_screen(LEAVE, WELCOME).replace(BUTTON, "            link href=\"/?again=1\"\n              button press=begin\n                text \"Continue\"\n")),
-        ("a native view's press", beside("").replace("      for e in stack(nav)", "      startup-view press=ahead width=1 height=1\n      for e in stack(nav)").replace("  action begin\n", "  action ahead\n    nav = push(nav, \"/?again=1\")\n  action begin\n")),
+        ("a native view's press", beside("").replace("      for e in stack(nav)", "      startup-view press=ahead role=\"button\" aria-label=\"Ahead\" width=1 height=1\n      for e in stack(nav)").replace("  action begin\n", "  action ahead\n    nav = push(nav, \"/?again=1\")\n  action begin\n")),
         ("a mutation's then", first_screen(LEAVE, WELCOME).replace("component App\n", "shape Reply\n  ok: bool\ncomponent App\n  mutation saved as shape Reply then ahead\n").replace("  action begin\n", AHEAD)),
         ("a sequence's ended", first_screen(LEAVE, WELCOME).replace("component App\n", &format!("{TRACKS}component App\n")).replace("  action begin\n", &format!("  sequence s when welcomed\n    play([Track(beats=1, loops=1, offset=0, output=\"synth\", steps=[])], bpm=120, ended=ahead)\n{AHEAD}"))),
         ("a pointerdown", first_screen(LEAVE, WELCOME).replace("button press=begin", "button pointerdown=ahead press=begin").replace("  action begin\n", "  action ahead\n    nav = open(nav, path(\"habits\"))\n  action begin\n")),
@@ -463,10 +463,10 @@ fn a_replace_that_may_not_be_refused_or_reached_at_launch_is_not_named() {
         ("a class", format!("style Off\n  display=\"none\"\n{}", first_screen(LEAVE, WELCOME)).replace("button press=begin", "button class=Off press=begin")),
         ("a class on the root", format!("style Off\n  display=\"none\"\n{}", first_screen(LEAVE, WELCOME)).replace("main navigationKey", "main class=Off navigationKey")),
         ("an opacity", first_screen(LEAVE, WELCOME).replace("button press=begin", "button opacity=0 press=begin")),
-        ("a hidden input", first_screen(LEAVE, WELCOME).replace(BUTTON, "            input type=\"hidden\" press=begin\n")),
+        ("a hidden input", first_screen(LEAVE, WELCOME).replace(BUTTON, "            input type=\"hidden\"\n")),
         ("a pinned root", first_screen(LEAVE, WELCOME).replace("main navigationKey=`${top(nav).id}`", "main navigationKey=(welcomed ? \"0\" : `${top(nav).id}`)")),
         ("a route keyed by a word", first_screen(LEAVE, WELCOME).replace("column navigationKey=`${e.id}`", "column navigationKey=\"welcome\"")),
-        ("an ancestor's press", first_screen(LEAVE, WELCOME).replace(BUTTON, "            column press=ahead\n              button press=begin\n                text \"Continue\"\n").replace("  action begin\n", "  action ahead\n    nav = open(nav, path(\"habits\"))\n  action begin\n")),
+        ("an ancestor's press", first_screen(LEAVE, WELCOME).replace(BUTTON, "            column press=ahead role=\"button\"\n              button press=begin\n                text \"Continue\"\n").replace("  action begin\n", "  action ahead\n    nav = open(nav, path(\"habits\"))\n  action begin\n")),
         // An argument evaluated before the action, which may refuse.
         ("a bound argument", first_screen(LEAVE, WELCOME).replace("action begin\n", "action begin(ignored: string)\n").replace("press=begin", "press=begin(path(\"habit\", `${welcomed}`))")),
         // A function of the app's that takes a name the router or `path()` calls:

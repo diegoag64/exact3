@@ -11,7 +11,7 @@ const DESIGN: &str = "forma t\n\ntheme\n  accent.fill = #0a7aff\n  accent.presse
 
 /// Unformatted on purpose (`=` with spaces, an extra blank line), which
 /// the inverse must give back exactly.
-const VIEW: &str = "style Post\n  background-color = \"accent.fill\"\n\n\ncomponent App\n  state busy = false\n  view\n    column class=Post press=go disabled=busy\n      text \"Post\"\n  action go\n    busy = !busy\n";
+const VIEW: &str = "style Post\n  background-color = \"accent.fill\"\n\n\ncomponent App\n  state busy = false\n  view\n    column class=Post press=go disabled=busy role=\"button\"\n      text \"Post\"\n  action go\n    busy = !busy\n";
 
 #[test]
 fn set_state_writes_a_state_part_and_its_inverse_gives_the_bytes_back() {

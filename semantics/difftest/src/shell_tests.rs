@@ -37,7 +37,7 @@ fn formatting_uses_the_runner_capability() {
 
 #[test]
 fn change_input_uses_the_runner_control_payload() {
-    let source = "component App\n  state n = 0\n  action set(v: number)\n    n = v\n  view\n    input type=\"range\" min=0 max=10 step=2 value=n change=set testId=\"range\"\n";
+    let source = "component App\n  state n = 0\n  action set(v: number)\n    n = v\n  view\n    input type=\"range\" min=0 max=10 step=2 value=n change=set testId=\"range\" aria-label=\"Range\"\n";
     let mut case = crate::explore("control", source, None).case;
     case.events = vec![Event::Type("range".into(), "5".into())];
     let plan = crate::compile(&case).unwrap();
@@ -120,7 +120,7 @@ fn acceptance_compares_every_observation_field() {
 #[cfg(test)]
 #[test]
 fn dispatch_record_names_the_selected_handler_and_payload_refusal() {
-    let source = "component App\n  state value = \"\"\n  action edit(v: string)\n    value = v\n  view\n    input type=\"date\" input=edit testId=\"edit\"\n";
+    let source = "component App\n  state value = \"\"\n  action edit(v: string)\n    value = v\n  view\n    input type=\"date\" input=edit testId=\"edit\" aria-label=\"Edit\"\n";
     let case = crate::explore("dispatch", source, None).case;
     let plan = crate::compile(&case).unwrap();
     let mut shell = Shell::with_sources(plan, 1, Box::new(|_, _| unreachable!())).unwrap();
@@ -150,7 +150,7 @@ fn dispatch_record_names_the_selected_handler_and_payload_refusal() {
 
 #[test]
 fn refusing_payload_does_not_invent_a_handler_run() {
-    let source = "component App\n  state value = \"\"\n  action edit(v: string)\n    value = v\n  view\n    input type=\"date\" input=edit testId=\"edit\"\n";
+    let source = "component App\n  state value = \"\"\n  action edit(v: string)\n    value = v\n  view\n    input type=\"date\" input=edit testId=\"edit\" aria-label=\"Edit\"\n";
     let mut case = crate::explore("dispatch", source, None).case;
     case.events = vec![Event::Type("edit".into(), "bad".into())];
     let plan = crate::compile(&case).unwrap();

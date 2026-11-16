@@ -18,7 +18,7 @@ component Sticky
         text `${taps} ${last}` color="#ffffff" testId="status"
       scroll testId="list" height=300 background-color="#f4f4f4"
         column testId="section-A"
-          column testId="header-A" position="sticky" top=0 z-index=1 height=32 justify-content="center" padding-left=12 background-color="#3366cc" press=tapped("A")
+          column testId="header-A" position="sticky" top=0 z-index=1 height=32 justify-content="center" padding-left=12 background-color="#3366cc" press=tapped("A") role="button"
             text "Section A" color="#ffffff"
           text "A1" testId="row-A-1" height=28 padding-left=12
           text "A2" testId="row-A-2" height=28 padding-left=12
@@ -29,7 +29,7 @@ component Sticky
           text "A7" testId="row-A-7" height=28 padding-left=12
           text "A8" testId="row-A-8" height=28 padding-left=12
         column testId="section-B"
-          column testId="header-B" position="sticky" top=0 z-index=1 height=32 justify-content="center" padding-left=12 background-color="#3366cc" press=tapped("B")
+          column testId="header-B" position="sticky" top=0 z-index=1 height=32 justify-content="center" padding-left=12 background-color="#3366cc" press=tapped("B") role="button"
             text "Section B" color="#ffffff"
           text "B1" testId="row-B-1" height=28 padding-left=12
           text "B2" testId="row-B-2" height=28 padding-left=12
@@ -40,7 +40,7 @@ component Sticky
           text "B7" testId="row-B-7" height=28 padding-left=12
           text "B8" testId="row-B-8" height=28 padding-left=12
         column testId="section-C"
-          column testId="header-C" position="sticky" top=0 z-index=1 height=32 justify-content="center" padding-left=12 background-color="#3366cc" press=tapped("C")
+          column testId="header-C" position="sticky" top=0 z-index=1 height=32 justify-content="center" padding-left=12 background-color="#3366cc" press=tapped("C") role="button"
             text "Section C" color="#ffffff"
           text "C1" testId="row-C-1" height=28 padding-left=12
           text "C2" testId="row-C-2" height=28 padding-left=12
@@ -51,7 +51,7 @@ component Sticky
           text "C7" testId="row-C-7" height=28 padding-left=12
           text "C8" testId="row-C-8" height=28 padding-left=12
         column testId="section-D"
-          column testId="header-D" position="sticky" top=0 z-index=1 height=32 justify-content="center" padding-left=12 background-color="#3366cc" press=tapped("D")
+          column testId="header-D" position="sticky" top=0 z-index=1 height=32 justify-content="center" padding-left=12 background-color="#3366cc" press=tapped("D") role="button"
             text "Section D" color="#ffffff"
           text "D1" testId="row-D-1" height=28 padding-left=12
           text "D2" testId="row-D-2" height=28 padding-left=12

@@ -6,7 +6,7 @@ component App
   action pick(v: string)
     choice = v
   view
-    select value=choice change=pick testId="sel"
+    select value=choice change=pick testId="sel" aria-label="Choice"
       option "Alpha" value="a"
       option "Beta" value="b" disabled=true
 

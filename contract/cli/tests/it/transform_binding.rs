@@ -396,7 +396,11 @@ fn transform_diagnostics_preserve_view_defaults_in_dialogs() {
 
 #[test]
 fn transform_diagnostics_check_dialog_and_control_path_rows() {
-    for parent in ["dialog", "button appearance=\"none\"", "list height=300"] {
+    for parent in [
+        "dialog",
+        "button appearance=\"none\" aria-label=\"Photo\"",
+        "list height=300",
+    ] {
         for (row, repair, warns) in [
             ("display=\"none\"", "show it", true),
             ("rotate=10", "rotate=0", true),
@@ -428,7 +432,7 @@ fn transform_diagnostics_check_dialog_and_control_path_rows() {
 
 #[test]
 fn transform_targets_and_clips_must_be_views() {
-    for tag in ["scroll", "button appearance=\"none\""] {
+    for tag in ["scroll", "button appearance=\"none\" aria-label=\"Photo\""] {
         for (element, label) in [("viewport", "clip `viewport`"), ("photo", "target `photo`")] {
             let src = eligibility_source("overflow=\"hidden\" height=300", FULL).replace(
                 &format!("column id=\"{element}\""),
@@ -557,9 +561,9 @@ fn transform_diagnostics_name_statically_inert_or_disabled_path_elements() {
 #[test]
 fn transform_diagnostics_check_authored_rows_below_controls_and_collections() {
     for parent in [
-        "button appearance=\"none\"",
-        "button",
-        "link",
+        "button appearance=\"none\" aria-label=\"Photo\"",
+        "button aria-label=\"Photo\"",
+        "link aria-label=\"Photo\"",
         "list height=300",
     ] {
         for (target, binds, repair) in [

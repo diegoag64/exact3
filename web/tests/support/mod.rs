@@ -71,7 +71,7 @@ pub fn nested(temp: &Path) -> PathBuf {
         .replace("  view", "  action outer\n    count = count + 100\n  view")
         .replace(
             "    column",
-            "    column press=outer testId=\"outer-press\"",
+            "    column press=outer role=\"button\" testId=\"outer-press\"",
         );
     std::fs::write(path, source).unwrap();
     app

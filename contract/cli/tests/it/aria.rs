@@ -150,7 +150,7 @@ fn aria_modal_lowers_and_follows_state() {
 #[test]
 fn form_states_and_haspopup_lower_by_their_aria_names() {
     let mut r = boot(
-        "component App\n  state bad = false\n  action check\n    bad = true\n  view\n    column\n      input aria-invalid=bad aria-required=true aria-describedby=\"email-error\" testId=\"email\"\n      text \"Enter an email\" id=\"email-error\"\n      button press=check aria-haspopup=\"menu\" aria-expanded=false testId=\"menu\"\n        text \"File\"\n      button press=check aria-haspopup=bad aria-invalid=\"spelling\" testId=\"other\"\n        text \"Other\"\n",
+        "component App\n  state bad = false\n  action check\n    bad = true\n  view\n    column\n      input aria-invalid=bad aria-required=true aria-describedby=\"email-error\" testId=\"email\" aria-label=\"Email\"\n      text \"Enter an email\" id=\"email-error\"\n      button press=check aria-haspopup=\"menu\" aria-expanded=false testId=\"menu\"\n        text \"File\"\n      button press=check aria-haspopup=bad aria-invalid=\"spelling\" testId=\"other\"\n        text \"Other\"\n",
     );
     let required = r
         .kernel()
@@ -342,7 +342,7 @@ fn tabindex_and_labelledby_bind_by_their_html_names() {
 #[test]
 fn aria_range_values_are_carried_as_htmls_numbers() {
     let mut r = boot(
-        "component App\n  state done = 30\n  action more\n    done = done + 12.5\n  view\n    column\n      box role=\"progressbar\" aria-valuenow=done aria-valuemin=0 aria-valuemax=100 aria-valuetext=`${done} of 100` aria-label=\"Download\" testId=\"bar\" width=200 height=8\n      box role=\"slider\" aria-valuenow=\"7\" testId=\"knob\"\n      button press=more testId=\"more\"\n        text \"More\"\n",
+        "component App\n  state done = 30\n  action more\n    done = done + 12.5\n  view\n    column\n      box role=\"progressbar\" aria-valuenow=done aria-valuemin=0 aria-valuemax=100 aria-valuetext=`${done} of 100` aria-label=\"Download\" testId=\"bar\" width=200 height=8\n      box role=\"slider\" aria-valuenow=\"7\" testId=\"knob\" aria-label=\"Knob\"\n      button press=more testId=\"more\"\n        text \"More\"\n",
     );
     let values = |r: &Runner<NoData>, t: &str| {
         [
@@ -462,13 +462,15 @@ fn role_fallbacks_and_computed_roles_compile() {
     assert!(error.contains("did you mean `tabpanel`?"), "{error}");
     boot("component App\n  state on = false\n  view\n    box role=(on ? \"status\" : \"\")\n");
     for role in exact_kernel::ARIA_ROLES {
-        boot(&format!("component App\n  view\n    box role=\"{role}\"\n"));
+        boot(&format!(
+            "component App\n  view\n    box role=\"{role}\" aria-label=\"{role}\"\n"
+        ));
     }
 }
 
 #[test]
 fn an_active_descendant_is_carried_on_any_element_and_follows_state() {
-    let mut r = boot("component App\n  state active = \"option-a\"\n  action clear\n    active = \"\"\n  view\n    column\n      input role=\"combobox\" aria-activedescendant=active testId=\"field\"\n      box aria-activedescendant=\"option-b\" testId=\"box\"\n      button \"Clear\" press=clear testId=\"clear\"\n");
+    let mut r = boot("component App\n  state active = \"option-a\"\n  action clear\n    active = \"\"\n  view\n    column\n      input role=\"combobox\" aria-activedescendant=active testId=\"field\" aria-label=\"Field\"\n      box aria-activedescendant=\"option-b\" testId=\"box\"\n      button \"Clear\" press=clear testId=\"clear\"\n");
     let id = PropId::AccessibilityActiveDescendant;
     assert_eq!(prop(&r, "field", id).as_deref(), Some("option-a"));
     assert_eq!(prop(&r, "box", id).as_deref(), Some("option-b"));

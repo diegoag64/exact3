@@ -16,7 +16,7 @@ component App
     column
       text cursor testId="cursor"
       text `${total}` testId="total"
-      input value=start change=restart testId="start"
+      input value=start change=restart testId="start" aria-label="Start"
 
 test "chain settles"
   type "start" "b"

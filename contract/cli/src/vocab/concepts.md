@@ -1209,8 +1209,8 @@ component App
   state dark = false
   view
     column
-      input placeholder="Search" class=Field
-      textarea placeholder="Notes"
+      input placeholder="Search" aria-label="Search" class=Field
+      textarea placeholder="Notes" aria-label="Notes"
         ::placeholder
           color=(dark ? "#9ca3af" : "#6b7280")
 ```

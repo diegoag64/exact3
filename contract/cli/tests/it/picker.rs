@@ -24,8 +24,8 @@ const COMPOSE: &str = r#"component App
     cancels = cancels + 1
   view
     column
-      input type="file" accept="image/*, Video/MP4" multiple id="attach" testId="attach" display="none" change=attach cancel=dismissed
-      input type="file" accept="image/png" id="one" testId="one" display="none"
+      input type="file" accept="image/*, Video/MP4" multiple id="attach" testId="attach" display="none" change=attach cancel=dismissed aria-label="Attach"
+      input type="file" accept="image/png" id="one" testId="one" display="none" aria-label="One"
       button press=choose testId="choose"
         text "Add"
 "#;
@@ -137,7 +137,9 @@ fn an_unrestricted_file_input_accepts_any_file() {
 #[test]
 fn the_bake_bounds_accept_and_refuses_capture() {
     let refused = |src: &str| contract::compile(src).unwrap_err().id;
-    let view = |attrs: &str| format!("component App\n  view\n    input type=\"file\" {attrs}\n");
+    let view = |attrs: &str| {
+        format!("component App\n  view\n    input type=\"file\" {attrs} aria-label=\"File\"\n")
+    };
     assert_eq!(
         refused(&view("accept=\"application/json\"")),
         "bake-picker-accept"
@@ -146,7 +148,7 @@ fn the_bake_bounds_accept_and_refuses_capture() {
         refused(&view("accept=\"application/octet-stream\"")),
         "bake-picker-accept"
     );
-    let bound = "component App\n  state kinds = \"image/*\"\n  view\n    input type=\"file\" accept=kinds\n";
+    let bound = "component App\n  state kinds = \"image/*\"\n  view\n    input type=\"file\" accept=kinds aria-label=\"File\"\n";
     assert_eq!(refused(bound), "lower-picker-accept");
     assert_eq!(
         refused(&view("accept=\"image/*\" capture=\"user\"")),
@@ -161,7 +163,7 @@ fn the_bake_bounds_accept_and_refuses_capture() {
         "{capture}"
     );
     assert_eq!(
-        refused("component App\n  view\n    input accept=\"image/*\"\n"),
+        refused("component App\n  view\n    input accept=\"image/*\" aria-label=\"Field\"\n"),
         "lower-attr-tag"
     );
     contract::compile(&view("accept=\"image/heic,video/*\"")).unwrap();

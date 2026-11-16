@@ -20,7 +20,7 @@ component App
   view
     column
       text `${n}` testId="n"
-      input value=q change=setQ testId="q"
+      input value=q change=setQ testId="q" aria-label="Query"
       button "poke" press=poke testId="poke"
       button "reload" press=reload testId="reload"
 

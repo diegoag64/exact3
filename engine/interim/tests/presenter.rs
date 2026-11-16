@@ -11,7 +11,7 @@ impl Platform for Fixed {
         }
     }
 }
-const FIELD: &str = "component App\n  state draft = \"start\"\n  action edit(v: string)\n    draft = v\n  view\n    column testId=\"root\"\n      input value=draft input=edit testId=\"field\"\n      text draft\n";
+const FIELD: &str = "component App\n  state draft = \"start\"\n  action edit(v: string)\n    draft = v\n  view\n    column testId=\"root\"\n      input value=draft input=edit testId=\"field\" aria-label=\"Draft\"\n      text draft\n";
 fn engine(source: &str) -> Interim {
     let plan = contract::compile(source).unwrap();
     Interim::from_plan(
@@ -435,7 +435,7 @@ fn delivered_sites_answer_nodes_and_writes_after_sources_are_removed() {
         std::env::temp_dir().join(format!("exact-portable-sites-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("app.contract");
-    let source = "component App\n  state draft = \"before\"\n  action edit(v: string)\n    draft = v\n  view\n    input value=draft input=edit testId=\"field\"\n";
+    let source = "component App\n  state draft = \"before\"\n  action edit(v: string)\n    draft = v\n  view\n    input value=draft input=edit testId=\"field\" aria-label=\"Draft\"\n";
     std::fs::write(&path, source).unwrap();
     let (plan, map) = contract::compile_path_mapped(&path).unwrap();
     let bytes = plan.encode();

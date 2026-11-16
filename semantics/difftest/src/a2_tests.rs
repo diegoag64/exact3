@@ -37,7 +37,7 @@ fn walk_reobserves_controls_replays_and_keeps_prefix_facts() {
       if not opened
         button "Open" testId="open" press=open
       if opened
-        input testId="note" value=note input=edit
+        input testId="note" value=note input=edit aria-label="Note"
         button "Finish" testId="finish" press=finish
 "#;
     let base = make_case(source);

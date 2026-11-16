@@ -92,7 +92,7 @@ const SETTINGS: &str = "list appearance=\"auto\" testId=\"list\" flex=1
   section testId=\"s1\"
     row testId=\"receipts\"
       text \"Read Receipts\"
-      input type=\"checkbox\" switch checked=on input=flip testId=\"toggle\"
+      input type=\"checkbox\" switch checked=on input=flip testId=\"toggle\" aria-label=\"Toggle\"
     button press=go testId=\"dark\"
       text \"Dark\"
       if dark
@@ -178,9 +178,9 @@ fn a_radio_is_its_rows_accessory() {
   section
     row
       text "Free" flex=1
-      input type="radio" name="plan" value="free" checked=(not dark) testId="free"
+      input type="radio" name="plan" value="free" checked=(not dark) testId="free" aria-label="Free"
     row
-      input type="radio" name="plan" value="pro" checked=dark testId="pro"
+      input type="radio" name="plan" value="pro" checked=dark testId="pro" aria-label="Pro"
       text "Pro"
       text "Monthly"
   section
@@ -447,7 +447,7 @@ fn round_three_shapes() {
         .unwrap_or_else(|e| panic!("a class-made native button row compiles: {e}"));
     // A conditional first subtitle line, a text field beside a column,
     // and a hidden leading symbol.
-    let mut r = boot("list appearance=\"auto\" testId=\"list\" flex=1\n  section\n    button press=go testId=\"row\"\n      column\n        if dark\n          text \"New\"\n        text \"Notifications\" testId=\"second\"\n    row testId=\"field\"\n      column testId=\"cols\"\n        text \"A\"\n        text \"B\"\n      input type=\"text\" value=\"x\"\n    button press=go testId=\"plain\"\n      image \"symbol:person\" display=\"none\"\n      text \"Title\"");
+    let mut r = boot("list appearance=\"auto\" testId=\"list\" flex=1\n  section\n    button press=go testId=\"row\"\n      column\n        if dark\n          text \"New\"\n        text \"Notifications\" testId=\"second\"\n    row testId=\"field\"\n      column testId=\"cols\"\n        text \"A\"\n        text \"B\"\n      input type=\"text\" value=\"x\" aria-label=\"Field\"\n    button press=go testId=\"plain\"\n      image \"symbol:person\" display=\"none\"\n      text \"Title\"");
     let size = |r: &Runner<NoData>| r.kernel().node(id(r, "second")).unwrap().frame.height;
     let title = size(&r);
     assert!(
@@ -529,7 +529,7 @@ fn a_row_holding_its_own_stack_keeps_the_cells_margins() {
     // and its buttons the separator, on every host. A hand-built cell keeps
     // its content inside the content view's margins: 15 above and below, as
     // a `column` row has them.
-    let r = boot("list appearance=\"auto\" testId=\"list\" flex=1\n  section\n    row testId=\"card\"\n      column flex=1 min-width=0 gap=8 testId=\"stack\"\n        text \"One task one\" testId=\"title\"\n        text \"One\" testId=\"by\"\n        row gap=8 testId=\"actions\"\n          button press=go\n            text \"To Doing\"\n          button press=go\n            text \"Delete\"\n    row testId=\"item\"\n      input type=\"checkbox\" checked=on input=flip\n      if on\n        column flex=1 min-width=0 testId=\"lines\"\n          text \"Milk\"\n          text \"Added by Guest\"\n          text \"Checked by Pal\"\n      button press=go\n        text \"Delete\"\n    row testId=\"one\"\n      text \"No cards yet.\"\n    row testId=\"field\"\n      input value=\"\" placeholder=\"Card title\" flex=1\n      button press=go\n        text \"Add\"\n    row testId=\"pair\"\n      column\n        text \"Title\"\n        text \"Detail\"\n    row testId=\"cover\"\n      column width=44 height=66\n      text \"Untitled\"\n    button press=go testId=\"profile\"\n      row width=56 height=56 margin-top=10 margin-bottom=10\n      column\n        text \"Test User\"\n        text \"+1 415 555 0134\"");
+    let r = boot("list appearance=\"auto\" testId=\"list\" flex=1\n  section\n    row testId=\"card\"\n      column flex=1 min-width=0 gap=8 testId=\"stack\"\n        text \"One task one\" testId=\"title\"\n        text \"One\" testId=\"by\"\n        row gap=8 testId=\"actions\"\n          button press=go\n            text \"To Doing\"\n          button press=go\n            text \"Delete\"\n    row testId=\"item\"\n      input type=\"checkbox\" checked=on input=flip aria-label=\"On\"\n      if on\n        column flex=1 min-width=0 testId=\"lines\"\n          text \"Milk\"\n          text \"Added by Guest\"\n          text \"Checked by Pal\"\n      button press=go\n        text \"Delete\"\n    row testId=\"one\"\n      text \"No cards yet.\"\n    row testId=\"field\"\n      input value=\"\" placeholder=\"Card title\" flex=1 aria-label=\"Field\"\n      button press=go\n        text \"Add\"\n    row testId=\"pair\"\n      column\n        text \"Title\"\n        text \"Detail\"\n    row testId=\"cover\"\n      column width=44 height=66\n      text \"Untitled\"\n    button press=go testId=\"profile\"\n      row width=56 height=56 margin-top=10 margin-bottom=10\n      column\n        text \"Test User\"\n        text \"+1 415 555 0134\"");
     let k = r.kernel();
     let frame = |t: &str| k.node(id(&r, t)).unwrap().frame;
     let rows = &k.grouped_list(id(&r, "list")).unwrap().sections[0].rows;
@@ -587,7 +587,7 @@ fn a_stack_of_lines_takes_the_subtitle_cells_text_styles() {
     // sizes are text styles (LLP 1115.000 D3.3), read here at the kernel's
     // own root, CSS's 16: the body is 16 and the subheadline 14, where iOS's
     // 17 reads 17 and 15 (`the_sheets_text_follows_the_root_font_size`).
-    let r = boot("list appearance=\"auto\" testId=\"list\" flex=1\n  section\n    button press=go\n      column\n        text \"Privacy\" testId=\"cell-title\"\n        text \"Screen lock\" testId=\"cell-detail\"\n    row\n      input type=\"checkbox\" checked=on input=flip\n      column flex=1 min-width=0\n        text \"Milk\" testId=\"title\"\n        text \"Added by Guest\" testId=\"by\"\n        if on\n          text \"Checked by Pal\" testId=\"checked\"\n      button press=go\n        text \"Delete\" testId=\"delete\"\n    row\n      column flex=1 min-width=0 gap=8\n        text \"Ship it\" testId=\"card\"\n        text \"One\" font=\"-exact-footnote\" color=\"#123456\" testId=\"authored\"\n        text \"Late\" color=\"#ff0000\" testId=\"red\"\n        text \"Big\" font-size=20 testId=\"big\"\n        row gap=8\n          button press=go\n            text \"To Doing\" testId=\"move\"\n    row padding-top=8 padding-bottom=8\n      column color=\"#00ff00\" font-size=13\n        text \"A\" testId=\"own-a\"\n        text \"B\" testId=\"own-b\"\n        text \"C\" testId=\"own-c\"\n    row\n      column color=\"#00ff00\"\n        text \"Title\"\n        text \"Detail\" testId=\"cell-own\"");
+    let r = boot("list appearance=\"auto\" testId=\"list\" flex=1\n  section\n    button press=go\n      column\n        text \"Privacy\" testId=\"cell-title\"\n        text \"Screen lock\" testId=\"cell-detail\"\n    row\n      input type=\"checkbox\" checked=on input=flip aria-label=\"On\"\n      column flex=1 min-width=0\n        text \"Milk\" testId=\"title\"\n        text \"Added by Guest\" testId=\"by\"\n        if on\n          text \"Checked by Pal\" testId=\"checked\"\n      button press=go\n        text \"Delete\" testId=\"delete\"\n    row\n      column flex=1 min-width=0 gap=8\n        text \"Ship it\" testId=\"card\"\n        text \"One\" font=\"-exact-footnote\" color=\"#123456\" testId=\"authored\"\n        text \"Late\" color=\"#ff0000\" testId=\"red\"\n        text \"Big\" font-size=20 testId=\"big\"\n        row gap=8\n          button press=go\n            text \"To Doing\" testId=\"move\"\n    row padding-top=8 padding-bottom=8\n      column color=\"#00ff00\" font-size=13\n        text \"A\" testId=\"own-a\"\n        text \"B\" testId=\"own-b\"\n        text \"C\" testId=\"own-c\"\n    row\n      column color=\"#00ff00\"\n        text \"Title\"\n        text \"Detail\" testId=\"cell-own\"");
     let k = r.kernel();
     let hex = |h: &str| Color::parse_hex(h).unwrap();
     let look = |t: &str| {
@@ -683,7 +683,7 @@ fn the_sheets_text_follows_the_root_font_size() {
 /// A date and a menu (LLP 1116.020 D4) keep their own width, a menu written `flex=1` too.
 #[test]
 fn a_field_goes_under_its_label_when_both_do_not_fit() {
-    let body = "list appearance=\"auto\" testId=\"list\" flex=1\n  section\n    row testId=\"qty-row\"\n      text \"Quantity\" testId=\"qty-label\"\n      input type=\"number\" value=\"25\" min=1 max=99 step=1 testId=\"qty\"\n    row\n      text \"Focus minutes\" flex=1 testId=\"focus-label\"\n      input value=\"25\" testId=\"focus\"\n    row\n      text \"Daily goal\" testId=\"goal-label\"\n      input type=\"number\" value=\"2000\" min=100 step=50 testId=\"goal\" flex=1 min-width=0\n    row\n      text \"Birthday\" testId=\"date-label\"\n      input type=\"date\" value=\"2026-10-16\" testId=\"date\"\n    row testId=\"menu-row\"\n      text \"Category\" testId=\"menu-label\"\n      select value=\"Groceries\" testId=\"menu\"\n        option \"Groceries and household\" value=\"Groceries\"\n    row\n      text \"Aisle\"\n      select value=\"Produce\" testId=\"aisle\" flex=1 min-width=0\n        option \"Produce\" value=\"Produce\"";
+    let body = "list appearance=\"auto\" testId=\"list\" flex=1\n  section\n    row testId=\"qty-row\"\n      text \"Quantity\" testId=\"qty-label\"\n      input type=\"number\" value=\"25\" min=1 max=99 step=1 testId=\"qty\" aria-label=\"Qty\"\n    row\n      text \"Focus minutes\" flex=1 testId=\"focus-label\"\n      input value=\"25\" testId=\"focus\" aria-label=\"Focus\"\n    row\n      text \"Daily goal\" testId=\"goal-label\"\n      input type=\"number\" value=\"2000\" min=100 step=50 testId=\"goal\" flex=1 min-width=0 aria-label=\"Goal\"\n    row\n      text \"Birthday\" testId=\"date-label\"\n      input type=\"date\" value=\"2026-10-16\" testId=\"date\" aria-label=\"Date\"\n    row testId=\"menu-row\"\n      text \"Category\" testId=\"menu-label\"\n      select value=\"Groceries\" testId=\"menu\" aria-label=\"Menu\"\n        option \"Groceries and household\" value=\"Groceries\"\n    row\n      text \"Aisle\"\n      select value=\"Produce\" testId=\"aisle\" flex=1 min-width=0 aria-label=\"Aisle\"\n        option \"Produce\" value=\"Produce\"";
     for (root, wraps) in [(13.0f32, false), (16.0, false), (17.0, false), (53.0, true)] {
         let mut r = boot(body);
         r.set_root_font_size(root.into()).unwrap();

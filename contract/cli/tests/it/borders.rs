@@ -54,7 +54,7 @@ fn fixed(hex: &str) -> ColorValue {
 #[test]
 fn patterned_border_styles_lower_for_sides_shorthand_and_binding() {
     let mut r = boot(
-        "component A\n  state dashed = false\n  action flip\n    dashed = not dashed\n  view\n    column\n      button testId=\"flip\" press=flip width=10 height=10\n      box testId=\"sides\" border-width=\"1px 2px 4px 3px\" border-style=\"dotted dashed solid none\"\n      box testId=\"long\" border-bottom-width=1 border-bottom-style=\"dotted\"\n      box testId=\"short\" border-bottom=\"4px dashed red\"\n      box testId=\"bound\" border-width=2 border-style=(dashed ? \"dashed\" : \"dotted\")\n",
+        "component A\n  state dashed = false\n  action flip\n    dashed = not dashed\n  view\n    column\n      button testId=\"flip\" press=flip width=10 height=10 aria-label=\"Flip\"\n      box testId=\"sides\" border-width=\"1px 2px 4px 3px\" border-style=\"dotted dashed solid none\"\n      box testId=\"long\" border-bottom-width=1 border-bottom-style=\"dotted\"\n      box testId=\"short\" border-bottom=\"4px dashed red\"\n      box testId=\"bound\" border-width=2 border-style=(dashed ? \"dashed\" : \"dotted\")\n",
     );
     let sides = style_of(&r, "sides");
     assert_eq!(
@@ -165,7 +165,7 @@ fn a_later_declaration_wins_whether_shorthand_or_longhand_and_a_class_yields() {
 #[test]
 fn a_computed_border_color_splits_each_arm_and_currentcolor_follows_color() {
     let r = boot(
-        "component A\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n      button testId=\"flip\" press=flip width=10 height=10\n      box testId=\"box\" color=(on ? \"#00ff00\" : \"#ff0000\") border-color=(on ? \"#000000 currentcolor\" : \"currentcolor\") border-bottom-color=\"currentcolor\"\n",
+        "component A\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n      button testId=\"flip\" press=flip width=10 height=10 aria-label=\"Flip\"\n      box testId=\"box\" color=(on ? \"#00ff00\" : \"#ff0000\") border-color=(on ? \"#000000 currentcolor\" : \"currentcolor\") border-bottom-color=\"currentcolor\"\n",
     );
     let red = fixed("#ff0000");
     let green = fixed("#00ff00");
@@ -444,7 +444,7 @@ fn a_computed_shorthand_list_is_refused_naming_the_longhands() {
 #[test]
 fn an_empty_colour_declares_nothing() {
     let mut r = boot(
-        "component A\n  state c = \"#ff0000\"\n  action clear\n    c = \"\"\n  view\n    column\n      button testId=\"clear\" press=clear width=10 height=10\n      box testId=\"bound\" background-color=c border-color=c\n      Dot(dot=\"\")\n      Dot(dot=\"#00ff00\")\n\ncomponent Dot\n  props\n    dot: string\n  view\n    row\n      if dot != \"\"\n        box testId=\"dot\" background-color=dot\n",
+        "component A\n  state c = \"#ff0000\"\n  action clear\n    c = \"\"\n  view\n    column\n      button testId=\"clear\" press=clear width=10 height=10 aria-label=\"Clear\"\n      box testId=\"bound\" background-color=c border-color=c\n      Dot(dot=\"\")\n      Dot(dot=\"#00ff00\")\n\ncomponent Dot\n  props\n    dot: string\n  view\n    row\n      if dot != \"\"\n        box testId=\"dot\" background-color=dot\n",
     );
     assert_eq!(
         style_of(&r, "bound").border_color_top,
@@ -502,7 +502,7 @@ fn a_bound_zero_is_a_length_and_a_bound_list_is_refused_by_every_row() {
 #[test]
 fn an_empty_font_family_keeps_its_written_bit() {
     let mut r = boot(
-        "component A\n  state plain = false\n  action flip\n    plain = not plain\n  view\n    column\n      button testId=\"flip\" press=flip width=10 height=10\n      text \"a\" testId=\"empty\" font-family=\"\"\n      text \"b\" testId=\"choice\" font-family=(plain ? \"\" : \"Georgia\")\n      Fam(f=\"\")\n\ncomponent Fam\n  props\n    f: string\n  view\n    text \"c\" testId=\"prop\" font-family=f\n",
+        "component A\n  state plain = false\n  action flip\n    plain = not plain\n  view\n    column\n      button testId=\"flip\" press=flip width=10 height=10 aria-label=\"Flip\"\n      text \"a\" testId=\"empty\" font-family=\"\"\n      text \"b\" testId=\"choice\" font-family=(plain ? \"\" : \"Georgia\")\n      Fam(f=\"\")\n\ncomponent Fam\n  props\n    f: string\n  view\n    text \"c\" testId=\"prop\" font-family=f\n",
     );
     for id in ["empty", "prop"] {
         let style = style_of(&r, id);

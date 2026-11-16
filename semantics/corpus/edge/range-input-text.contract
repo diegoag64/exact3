@@ -7,7 +7,7 @@ component App
   action setLevel(v: number)
     level = v
   view
-    input type="range" value=level min=0 max=10 change=setLevel testId="range"
+    input type="range" value=level min=0 max=10 change=setLevel testId="range" aria-label="Range"
 
 test "range gets text"
   type "range" "5"

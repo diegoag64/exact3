@@ -136,13 +136,13 @@ fn decorative_chevrons_do_not_write_a_navigation_split_opt_out() {
     // event-rsvp: invitations that select into a panel, a chevron on each, and a Create
     // button elsewhere that does push.
     let decorative = [
-        "column press=pick(\"a\") testId=\"row\"\n  text \"A\"\n  image \"symbol:forward-chevron\"",
+        "column press=pick(\"a\") testId=\"row\" role=\"button\"\n  text \"A\"\n  image \"symbol:forward-chevron\"",
         "button press=pick(\"a\")\n  text \"A\"\n  image \"symbol:forward-chevron\"",
         // Another spelling of the chevron is the same chevron.
         "button press=pick(\"a\")\n  text \"A\"\n  image \"symbol:chevron-right\"",
         "button press=pick(\"a\")\n  text \"A\"\n  image \"symbol:sf/chevron.forward\"",
         // A row nested in a box, under an `if`, beside a button that does push.
-        "button press=open(\"x\")\n  text \"Create\"\ncolumn\n  if true\n    row press=pick(\"a\")\n      text \"A\"\n      image \"symbol:forward-chevron\"",
+        "button press=open(\"x\")\n  text \"Create\"\ncolumn\n  if true\n    row press=pick(\"a\") role=\"button\"\n      text \"A\"\n      image \"symbol:forward-chevron\"",
     ];
     for body in decorative {
         assert_eq!(split_of(&rows("", body)), None, "{body}");

@@ -48,7 +48,7 @@ component App
     draft = "@carol"
   view
     column
-      textarea value=draft decorations=marks testId="editor"
+      textarea value=draft decorations=marks testId="editor" aria-label="Editor"
       button press=replace testId="replace"
         text "Replace"
 "##
@@ -116,14 +116,18 @@ fn a_decoration_takes_only_what_highlight_admits() {
         let error = contract::compile(&source).unwrap_err();
         assert_eq!(error.id, "lower-decoration-field", "{error}");
     }
-    let error = contract::compile("component App\n  view\n    textarea decorations=\"json\"\n")
-        .unwrap_err();
+    let error = contract::compile(
+        "component App\n  view\n    textarea decorations=\"json\" aria-label=\"Text\"\n",
+    )
+    .unwrap_err();
     assert_eq!(error.id, "lower-attr-type", "{error}");
     for removed in [
         "TextDecorations(value=\"\", spans=[], blocks=[], hidden=[], atoms=[])",
         "TextDecorationAtom(name=\"a\", start=0, end=1, label=\"A\")",
     ] {
-        let source = format!("component App\n  view\n    textarea decorations={removed}\n");
+        let source = format!(
+            "component App\n  view\n    textarea decorations={removed} aria-label=\"Text\"\n"
+        );
         assert!(contract::compile(&source).is_err(), "{removed}");
     }
 }
@@ -146,7 +150,7 @@ fn set_range_text_has_no_undo_mode_and_range_geometry_is_action_only() {
             "{tail}"
         );
     }
-    let mut runner = boot("component App\n  state absent = false\n  action read\n    absent = rangeFrame(\"editor\", 0, 1).unavailable\n  view\n    textarea id=\"editor\"\n");
+    let mut runner = boot("component App\n  state absent = false\n  action read\n    absent = rangeFrame(\"editor\", 0, 1).unavailable\n  view\n    textarea id=\"editor\" aria-label=\"Text\"\n");
     runner.act("read", vec![]).unwrap();
     assert_eq!(
         runner.slot("absent"),
@@ -167,7 +171,7 @@ fn imported_aliases_and_private_declarations_stay_in_the_fields_source_scope() {
 decoration private color="#333333"
 component Child
   view
-    textarea decorations=TextDecorations(value="", spans=[]) testId="child"
+    textarea decorations=TextDecorations(value="", spans=[]) testId="child" aria-label="Child"
 "##,
     )
     .unwrap();
@@ -178,7 +182,7 @@ decoration shared color="#222222"
 component App
   view
     column
-      textarea decorations=TextDecorations(value="", spans=[]) testId="root"
+      textarea decorations=TextDecorations(value="", spans=[]) testId="root" aria-label="Root"
       Child()
 "##,
     )

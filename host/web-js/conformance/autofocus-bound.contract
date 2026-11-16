@@ -9,5 +9,5 @@ component AutofocusBound
     log = `${log}+`
   view
     column
-      input value="" autofocus=on focus=focusIn testId="field"
+      input value="" autofocus=on focus=focusIn testId="field" aria-label="Field"
       text log testId="log"

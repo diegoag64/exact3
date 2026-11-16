@@ -29,7 +29,7 @@ component App
   view
     column gap=8 padding=16
       if not done
-        input value=name change=setName placeholder="Name" testId="name"
+        input value=name change=setName placeholder="Name" testId="name" aria-label="Name"
         button "Register" press=register testId="register"
       text status testId="status"
       text `Attempts: ${attempts}` testId="attempts"

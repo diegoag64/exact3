@@ -44,7 +44,7 @@ component App
     due = day
   view
     column
-      input type="date" value=due change=pick
+      input type="date" value=due change=pick aria-label="Due"
       text label(due) testId="due"
       text formatDate(due, 840, "iso") testId="key"
 "#;

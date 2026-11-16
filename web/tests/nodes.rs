@@ -35,7 +35,7 @@ fn props_placeholder_publishes_without_script() {
     .unwrap();
     std::fs::write(
         temp.path().join("app.contract"),
-        "component Props\n  view\n    input placeholder=\"Search\"\n",
+        "component Props\n  view\n    input placeholder=\"Search\" aria-label=\"Search\"\n",
     )
     .unwrap();
     let html = page(temp.path());

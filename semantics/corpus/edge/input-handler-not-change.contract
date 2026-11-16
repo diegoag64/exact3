@@ -8,9 +8,9 @@ component App
     changes = changes + 1
   view
     column
-      input value=q input=onInput testId="only-input"
-      input value=q change=onChange testId="only-change"
-      input value=q input=onInput change=onChange testId="both"
+      input value=q input=onInput testId="only-input" aria-label="Only input"
+      input value=q change=onChange testId="only-change" aria-label="Only change"
+      input value=q input=onInput change=onChange testId="both" aria-label="Both"
 
 test "events"
   type "only-input" "a"

@@ -273,7 +273,7 @@ fn css_quoted_commas_do_not_alias_lists_and_family_matching_ignores_case() {
 
 #[test]
 fn font_variant_ligatures_reaches_text_and_fields_and_refuses_a_pair() {
-    let source = "component App\n  state off = true\n  view\n    column\n      text \"a://b\" testId=\"text\" font-variant-ligatures=(off ? \"none\" : \"normal\")\n      input testId=\"field\" value=\"a://b\" font-variant-ligatures=\"no-contextual\"\n";
+    let source = "component App\n  state off = true\n  view\n    column\n      text \"a://b\" testId=\"text\" font-variant-ligatures=(off ? \"none\" : \"normal\")\n      input testId=\"field\" value=\"a://b\" font-variant-ligatures=\"no-contextual\" aria-label=\"Field\"\n";
     let plan = contract::compile(source).unwrap();
     let r = Runner::boot(
         plan,

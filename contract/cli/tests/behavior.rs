@@ -6,3 +6,6 @@ mod corpus;
 
 #[path = "read_after_write.rs"]
 mod read_after_write;
+
+#[path = "control_names.rs"]
+mod control_names;

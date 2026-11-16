@@ -22,8 +22,10 @@
 # 30: `why` adds one, a subject the record does not answer (LLP 1172.025 A3).
 # 31: the retained compiler read-after-assignment id joins the catalogue.
 # 38: `verify` adds one, a fact the app does not hold (LLP 1172.025 A8).
+# 41: a control with no name, or `press` on no control, does not compile: two
+# reasons a control has no name and one for `press` (LLP 1172.024 V11).
 [budget]
-ids = 38 # Six board refusal codes, each carried unchanged from the Studio interface.
+ids = 41 # Six board refusal codes, each carried unchanged from the Studio interface.
 
 [[diagnostic]]
 id = "cli.missing-verb"
@@ -445,6 +447,56 @@ value, ``let was = count; count = count + 1; label = `n=${was}` ``.
 Intent is ambiguous, so no edit is machine-applicable. Related locations name
 the write and each call; the message names the derive dependency path.
 Snapshot execution, the Lean semantics and proofs retain their meaning.
+"""
+
+[[diagnostic]]
+id = "lower-control-unnamed"
+layer = "lower"
+class = "finding"
+severity = "error"
+title = "A control has no accessible name"
+rule = """
+A control (a button, link, text field, checkbox or switch, radio button,
+slider, date or time picker, file picker, picker and its rows, or any element
+with a written widget role) has a name, or the program does not compile
+(LLP 1172.024 V11). Its name is a non-empty `aria-labelledby` or `aria-label`,
+or, for a button, a link, an option and a role named from its content, a text
+inside it that is not the empty string or an image inside it with `alt`. A
+`placeholder` is no name. A name bound to state is accepted; whether it is
+empty at run time is `exact verify`'s to read. A control hidden by
+`aria-hidden` needs none. The name says what the control does or sets, so
+no edit is machine-applicable.
+"""
+
+[[diagnostic]]
+id = "lower-control-image-unnamed"
+layer = "lower"
+class = "finding"
+severity = "error"
+title = "A control shows only an image with no name"
+rule = """
+A control whose only content is an image with no `alt` (a symbol, an `svg`
+with no text) is drawn and has no name: the web reads it by its role alone
+and VoiceOver by the symbol's own name, not by what it does (LLP 1172.024
+V11). Write `aria-label` on the control, beside its image, saying what it
+does.
+"""
+
+[[diagnostic]]
+id = "lower-press-not-control"
+layer = "lower"
+class = "finding"
+severity = "error"
+title = "`press` on an element that is no control"
+rule = """
+`press` belongs to a control: a `button`, a `link`, a form control, or an
+element with a written widget role (`role="button"`, `"tab"`, `"menuitem"`,
+…). On a box or a text it makes something a person can press that a screen
+reader does not announce as pressable (LLP 1172.024 V11). Make it a `button`
+holding the same content, or write `role="button"` on it; either is then a
+control, and named as one.
+SVG elements and hidden inputs cannot take that widget role: move their
+`press` to a named `button` around the content.
 """
 
 [[diagnostic]]

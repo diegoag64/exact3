@@ -15,7 +15,7 @@ component App
     every(10, poll)
   view
     column
-      select value=mode change=choose testId="mode"
+      select value=mode change=choose testId="mode" aria-label="Mode"
         option "one" value="one"
         option "grid" value="grid"
       text `${data.value}` testId="answer"

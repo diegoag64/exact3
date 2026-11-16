@@ -25,6 +25,7 @@ mod header_bar;
 mod launch;
 pub(crate) mod line_height;
 mod miswiring;
+mod names;
 mod navigation_back;
 mod nested_header;
 mod parts;
@@ -49,6 +50,13 @@ pub(crate) use width::horizontal_flex;
 /// `forma-unreachable` and colours that stay one scheme follow, each site briefly: a repair
 /// of the first twenty would only show the next.
 pub const MAX_WARNINGS: usize = 20;
+
+/// What V11 refuses over the expanded root: a control with no name, and `press` on an
+/// element that is no control (LLP 1172.024 V11). Lowering runs it whether or not it
+/// collects warnings.
+pub(crate) fn refusals(checked: &Checked<'_>) -> Vec<LowerError> {
+    names::refusals(&checked.expanded.root.view)
+}
 
 /// Every warning the checked file earns, in source order of its checks.
 pub fn warnings(checked: &Checked<'_>) -> Vec<LowerError> {
@@ -88,7 +96,7 @@ pub(crate) fn with_text_styles(
                 if let (true, "image", Some(source)) = (fresh, tag.as_str(), positional.first()) {
                     out.extend(crate::symbols::image_source(source, &mut platform));
                 }
-                out.extend(roles::button(tag, attrs, children, span).filter(|_| fresh));
+                out.extend(roles::button(tag, children).filter(|_| fresh));
                 out.extend(roles::dialog_role(tag, attrs, span).filter(|_| fresh));
                 out.extend(roles::level_without_heading(tag, attrs, span).filter(|_| fresh));
                 out.extend(roles::keys(attrs, children, span, &controlled).filter(|_| fresh));

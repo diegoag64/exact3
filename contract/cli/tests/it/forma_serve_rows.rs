@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 const DESIGN: &str = "forma t\n\ntheme\n  accent.fill = #0a7aff\n  accent.pressed = #0050c8\n";
 
-const VIEW: &str = "component App\n  state busy = false\n  view\n    column background-color=\"accent.fill\" border-color=\"#111111\" width=100 press=go testId=\"card\"\n      :active\n        background-color=\"accent.pressed\"\n      text \"Post\"\n  action go\n    busy = !busy\n";
+const VIEW: &str = "component App\n  state busy = false\n  view\n    column background-color=\"accent.fill\" border-color=\"#111111\" width=100 press=go role=\"button\"\n      :active\n        background-color=\"accent.pressed\"\n      text \"Post\"\n  action go\n    busy = !busy\n";
 
 fn transaction(s: &mut Serve, file: &std::path::Path, op: Value) -> Value {
     s.ask(json!({"method": "transaction", "client": "one", "files": {"app.contract": digest(file)}, "ops": [op]})).0
@@ -181,7 +181,7 @@ fn a_class_row_is_edited_in_its_styles_own_file() {
 fn set_row_round_one_edges() {
     let dir = app("set-row-r1", DESIGN);
     let file = dir.join("app.contract");
-    let view = "component App\n  state alpha = 0.5\n  state busy = false\n  view\n    column opacity=0.5 border-color=\"accent.fill\" background-color=(busy\n      ? \"#111111\" : \"#222222\") press=go\n      box opacity=alpha\n  action go\n    busy = !busy\n";
+    let view = "component App\n  state alpha = 0.5\n  state busy = false\n  view\n    column opacity=0.5 border-color=\"accent.fill\" background-color=(busy\n      ? \"#111111\" : \"#222222\") press=go role=\"button\" aria-label=\"Go\"\n      box opacity=alpha\n  action go\n    busy = !busy\n";
     std::fs::write(&file, view).unwrap();
     let mut s = Serve::start(&dir, &[]);
     let sha = digest(&file);

@@ -152,13 +152,13 @@ fn changed_error_ids_and_counts_are_refused_but_warnings_are_allowed() {
     let app = dir.join("apps/future");
     std::fs::create_dir_all(&app).unwrap();
     let path = app.join("app.contract");
-    let source = "component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column\n      button press=go\n        image \"symbol:add\"\n      image \"symbol:add\" fetchpriority=\"high\" loading=\"lazy\"\n";
+    let source = "component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column\n      button press=go aria-label=\"Add\"\n        image \"symbol:plus\"\n      image \"symbol:add\" fetchpriority=\"high\" loading=\"lazy\"\n";
     std::fs::write(&path, source).unwrap();
     let (result, warnings) = contract::compile_path_all_with_warnings(&path, false);
     assert!(result.is_err());
     assert!(warnings
         .iter()
-        .any(|warning| warning.id == "lower-button-unlabelled"));
+        .any(|warning| warning.id == "lower-symbol-alias"));
     std::fs::write(
         dir.join("apps/ahead.toml"),
         r#"

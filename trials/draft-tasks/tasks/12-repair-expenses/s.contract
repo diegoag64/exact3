@@ -20,7 +20,7 @@ component App
     amounts = amounts.slice(0, amounts.length - 1)
   view
     column gap=8 padding=16
-      input value=entry change=setEntry placeholder="Amount" testId="entry"
+      input value=entry change=setEntry placeholder="Amount" testId="entry" aria-label="Amount"
       row gap=8
         button "Add" press=add testId="add"
         button "Remove last" press=removeLast testId="remove-last"

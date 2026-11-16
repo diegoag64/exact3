@@ -204,7 +204,7 @@ fn a_native_face_under_an_if_or_with_a_button_style_keeps_its_tint() {
 fn a_drawn_button_in_a_component_used_twice_with_other_rows_still_warns() {
     // Its two uses' widths differ, so lowering's record of the shared button is merged away: the literal
     // `appearance="none"` still says it draws itself.
-    let src = "component App\n  action go\n  view\n    column\n      Lock(w=40, press=go)\n      Lock(w=80, press=go)\ncomponent Lock\n  props\n    w: number\n    press: action\n  view\n    button appearance=\"none\" width=w press=press\n      image \"symbol:heart\" -exact-tint-color=\"-exact-secondary-label\"\n";
+    let src = "component App\n  action go\n  view\n    column\n      Lock(w=40, press=go)\n      Lock(w=80, press=go)\ncomponent Lock\n  props\n    w: number\n    press: action\n  view\n    button appearance=\"none\" width=w press=press aria-label=\"Press\"\n      image \"symbol:heart\" -exact-tint-color=\"-exact-secondary-label\"\n";
     let tints: Vec<_> = warned(src)
         .into_iter()
         .filter(|(id, _)| id == TINT)

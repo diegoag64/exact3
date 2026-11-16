@@ -46,7 +46,7 @@ component Row
   action toggle
     open = not open
   view
-    column testId=`row-${x.id}` height=64 press=toggle transition="opacity 200ms" opacity=(x.even ? 1 : 0.5)
+    column testId=`row-${x.id}` height=64 press=toggle transition="opacity 200ms" opacity=(x.even ? 1 : 0.5) role="button"
       text x.title animation="fade 400ms"
       if x.even
         text "even" color="#ff0000"
@@ -314,7 +314,7 @@ fn what_a_rebind_cannot_make_fresh_refuses_it() {
             "an editor",
             SOURCE.replace(
                 "      text (open ? \"open\" : \"closed\")",
-                "      input value=x.title",
+                "      input value=x.title aria-label=\"Title\"",
             ),
         ),
         (

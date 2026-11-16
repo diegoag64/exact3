@@ -32,7 +32,7 @@ const SETTINGS: &str = r#"component App
     column
       input type="checkbox" switch checked=muted input=setMuted testId="muted" aria-label="Hide Alerts"
       input type="checkbox" checked=airplane change=refuse testId="airplane" aria-label="Airplane Mode" accent-color="light-dark(#34c759, #30d158)"
-      input value=draft input=write change=commit testId="draft"
+      input value=draft input=write change=commit testId="draft" aria-label="Draft"
       text sent testId="sent"
 "#;
 
@@ -106,7 +106,7 @@ fn view_binders_preserve_positional_words() {
     ] {
         for prefix in ["", "component App\n  view\n    Child()\n"] {
             let source = format!(
-                "{prefix}component Child\n  state {word} = 0\n  view\n    column\n      for {word} in [\"a\"] key={word}\n        {tag} {word} {attrs} testId={word}\n        text {word} testId=\"value\"\n"
+                "{prefix}component Child\n  state {word} = 0\n  view\n    column\n      for {word} in [\"a\"] key={word}\n        {tag} {word} {attrs} testId={word} aria-label=\"{word}\"\n        text {word} testId=\"value\"\n"
             );
             match contract::compile(&source) {
                 Ok(plan) => compiled.push((plan, prop, expected.clone())),
@@ -143,11 +143,11 @@ fn a_checkbox_a_radio_and_a_range_have_no_margin_of_their_own() {
         r#"component App
   view
     row testId="root"
-      input type="checkbox" testId="check"
-      input type="checkbox" switch testId="switch"
-      input type="radio" testId="radio"
-      input type="range" width=90 testId="range"
-      input type="checkbox" margin-left=6 testId="spaced"
+      input type="checkbox" testId="check" aria-label="Check"
+      input type="checkbox" switch testId="switch" aria-label="Switch"
+      input type="radio" testId="radio" aria-label="Radio"
+      input type="range" width=90 testId="range" aria-label="Range"
+      input type="checkbox" margin-left=6 testId="spaced" aria-label="Spaced"
 "#,
     );
     let root = view_of(&r, "root");
@@ -253,7 +253,7 @@ fn the_compiler_names_what_a_control_takes() {
     let e = refused(&app("input value=kind onChangeText=text"));
     assert!(e.contains("`input`"), "{e}");
     assert!(contract::compile(&app(
-        "input type=\"checkbox\" role=\"switch\" checked=on change=set appearance=\"none\""
+        "input type=\"checkbox\" role=\"switch\" checked=on change=set appearance=\"none\" aria-label=\"Field\""
     ))
     .is_ok());
     // Known non-text HTML controls never silently become TextInput nodes.
@@ -261,7 +261,7 @@ fn the_compiler_names_what_a_control_takes() {
     for kind in ["button", "Button", "submit", "reset", "image"] {
         for spelling in [format!("\"{kind}\""), format!("on ? \"text\" : \"{kind}\"")] {
             let e = refused(&format!(
-                "component App\n  state on = false\n  view\n    input type={spelling}\n"
+                "component App\n  state on = false\n  view\n    input type={spelling} aria-label=\"Field\"\n"
             ));
             assert!(
                 e.contains("lower-input-type")
@@ -271,7 +271,10 @@ fn the_compiler_names_what_a_control_takes() {
             );
         }
     }
-    assert!(contract::compile(&app("input type=\"CHECKBOX\" checked=on change=set")).is_ok());
+    assert!(contract::compile(&app(
+        "input type=\"CHECKBOX\" checked=on change=set aria-label=\"Set\""
+    ))
+    .is_ok());
 }
 
 /// A prop read twice in one attribute is evaluated once, under a `let`
@@ -288,7 +291,7 @@ fn a_choice_reading_a_prop_twice_is_classified_as_the_choice() {
         )
     };
     for line in [
-        "input type=(shown && shown ? \"text\" : \"password\")",
+        "input type=(shown && shown ? \"text\" : \"password\") aria-label=\"Field\"",
         "row margin=(shown && shown ? 8 : \"auto\")",
         "Kind(kind=(shown && shown ? \"a\" : \"b\"))",
     ] {
@@ -392,7 +395,7 @@ fn the_compiler_names_what_a_radio_takes() {
         );
     }
     assert!(contract::compile(&app(
-        "input type=\"radio\" name=\"g\" value=\"a\" checked=pick == \"a\" change=choose disabled=on"
+        "input type=\"radio\" name=\"g\" value=\"a\" checked=pick == \"a\" change=choose disabled=on aria-label=\"Field\""
     ))
     .is_ok());
 }
@@ -404,7 +407,7 @@ fn a_text_fields_type_is_a_choice_between_text_fields_types() {
     // parameter is written without a type.
     let field = |kind: &str| {
         format!(
-            "component App\n  state shown = false\n  state secret = \"\"\n  action toggle\n    shown = not shown\n  action keep(value)\n    secret = value\n  view\n    column\n      input value=secret change=keep type={kind} testId=\"secret\"\n      button press=toggle testId=\"toggle\"\n        text \"Show\"\n"
+            "component App\n  state shown = false\n  state secret = \"\"\n  action toggle\n    shown = not shown\n  action keep(value)\n    secret = value\n  view\n    column\n      input value=secret change=keep type={kind} testId=\"secret\" aria-label=\"Secret\"\n      button press=toggle testId=\"toggle\"\n        text \"Show\"\n"
         )
     };
     let mut r = boot(&field("shown ? \"text\" : \"password\""));
@@ -692,7 +695,8 @@ fn a_negative_literal_is_a_number_as_a_positive_one_is() {
     };
     assert_eq!(plan("-8"), plan("8"));
     // A bound number is still written at run time; a text field's `textarea` is no bound.
-    let e = contract::compile("component App\n  view\n    textarea min=-2\n").unwrap_err();
+    let e = contract::compile("component App\n  view\n    textarea min=-2 aria-label=\"Text\"\n")
+        .unwrap_err();
     assert!(format!("{e:?}").contains("lower-attr"), "{e:?}");
 }
 
@@ -882,7 +886,7 @@ fn date_and_time_bounds_compare_values_across_precisions() {
         ),
     ] {
         let mut r = boot(&format!(
-            "component App\n  state chosen = \"\"\n  action set(value: string)\n    chosen = value\n  view\n    input type=\"{kind}\" value=chosen min=\"{min}\" max=\"{max}\" input=set change=set testId=\"control\"\n"
+            "component App\n  state chosen = \"\"\n  action set(value: string)\n    chosen = value\n  view\n    input type=\"{kind}\" value=chosen min=\"{min}\" max=\"{max}\" input=set change=set testId=\"control\" aria-label=\"Control\"\n"
         ));
         let view = view_of(&r, "control");
         for event in [Event::Input, Event::Change] {
@@ -918,7 +922,7 @@ fn date_and_time_bounds_compare_values_across_precisions() {
 #[test]
 fn spellcheck_and_autocorrect_take_a_bool_as_their_words() {
     let mut r = boot(
-        "component App\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n      input spellcheck=false autocorrect=false testId=\"off\"\n      input spellcheck=on autocorrect=on testId=\"bound\"\n      input spellcheck=\"true\" autocorrect=\"on\" testId=\"words\"\n      button press=flip testId=\"flip\"\n        text \"Flip\"\n",
+        "component App\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n      input spellcheck=false autocorrect=false testId=\"off\" aria-label=\"Off\"\n      input spellcheck=on autocorrect=on testId=\"bound\" aria-label=\"Bound\"\n      input spellcheck=\"true\" autocorrect=\"on\" testId=\"words\" aria-label=\"Words\"\n      button press=flip testId=\"flip\"\n        text \"Flip\"\n",
     );
     let words = |r: &Runner<NoData>, id: &str| {
         let node = r.kernel().node(view_of(r, id)).unwrap();
@@ -934,9 +938,10 @@ fn spellcheck_and_autocorrect_take_a_bool_as_their_words() {
     let flip = view_of(&r, "flip");
     r.dispatch(flip, Event::Press).unwrap();
     assert_eq!(words(&r, "bound"), pair("true", "on"));
-    let e = contract::compile("component App\n  view\n    input spellcheck=3\n")
-        .unwrap_err()
-        .to_string();
+    let e =
+        contract::compile("component App\n  view\n    input spellcheck=3 aria-label=\"Field\"\n")
+            .unwrap_err()
+            .to_string();
     assert!(e.contains("`spellcheck` takes a string"), "{e}");
 }
 
@@ -955,10 +960,10 @@ const EDITOR: &str = r#"component App
     setSelectionRange("editor", 2, 4, "backward")
   view
     column
-      textarea id="editor" value=seen input=edited select=moved key=jump testId="editor"
-      input type="checkbox" value="mint" checked=false change=toggled testId="mint"
-      input type="checkbox" checked=false change=toggled testId="plain"
-      input type="radio" name="g" value="b" checked=false change=chose testId="b"
+      textarea id="editor" value=seen input=edited select=moved key=jump testId="editor" aria-label="Editor"
+      input type="checkbox" value="mint" checked=false change=toggled testId="mint" aria-label="Mint"
+      input type="checkbox" checked=false change=toggled testId="plain" aria-label="Plain"
+      input type="radio" name="g" value="b" checked=false change=chose testId="b" aria-label="B"
       text `${seen}|${picked}` testId="out"
 "#;
 
@@ -1007,7 +1012,7 @@ fn range_replacement_input_type_reaches_contract() {
     heard = `${v}|${e.inputType}|${e.selectionStart}-${e.selectionEnd}`
   view
     column
-      textarea testId="editor" input=edited
+      textarea testId="editor" input=edited aria-label="Editor"
       text heard testId="out"
 "#,
     );
@@ -1170,18 +1175,18 @@ fn a_range_and_a_determinate_progress_are_full_width_by_an_implied_row() {
         r#"component App
   view
     column width=300 testId="root"
-      input type="range" testId="range"
+      input type="range" testId="range" aria-label="Range"
       progress value=0.5 testId="bar"
-      input type="range" width=90 testId="narrow"
+      input type="range" width=90 testId="narrow" aria-label="Narrow"
       progress value=0.5 width="50%" testId="half"
       progress testId="spinner"
-      input type="checkbox" testId="check"
+      input type="checkbox" testId="check" aria-label="Check"
       row testId="beside"
         box width=100 height=10 flex-shrink=0
-        input type="range" testId="beside-range"
+        input type="range" testId="beside-range" aria-label="Beside range"
       row
         column testId="fit"
-          input type="range" testId="fit-range"
+          input type="range" testId="fit-range" aria-label="Fit range"
 "#,
     );
     let row = |r: &Runner<NoData>, id: &str| {
@@ -1292,7 +1297,7 @@ fn field_selectionchange_reports_caret_without_changing_the_value() {
     caret = `${{e.value}}:${{e.selectionStart}}-${{e.selectionEnd}}`
   view
     column
-      {tag} value="see @a.ts now" selectionchange=moved testId="field"
+      {tag} value="see @a.ts now" selectionchange=moved testId="field" aria-label="Field"
       text caret testId="caret"
 "#
         ));
@@ -1329,7 +1334,7 @@ fn beforeinput_carries_the_proposed_edit_and_input_carries_the_applied_edit() {
     seen = `${v}:${e.inputType}:${match e.data { case some(data) => data, case none => "null" }}:${e.cancelable}:${e.isComposing}`
   view
     column
-      textarea value="abc" beforeinput=before input=edited testId="field"
+      textarea value="abc" beforeinput=before input=edited testId="field" aria-label="Field"
       text seen testId="seen"
 "#,
     );

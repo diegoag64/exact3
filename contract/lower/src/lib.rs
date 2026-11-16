@@ -398,18 +398,18 @@ pub fn lower_all(
             asset_warnings,
         ));
     }
+    // A control with no name (LLP 1172.024 V11) follows lowering's own refusals.
+    let unnamed = warnings::refusals(checked);
     let result = match result {
-        Ok(built) if asset_errors.is_empty() => Ok(built),
-        Ok(_) => {
-            asset_errors.truncate(MAX_REFUSALS);
-            Err(asset_errors)
-        }
-        Err(errors) => {
-            asset_errors.extend(errors);
-            asset_errors.truncate(MAX_REFUSALS);
-            Err(asset_errors)
-        }
-    };
+        Ok(built) if asset_errors.is_empty() && unnamed.is_empty() => Ok(built),
+        Ok(_) => Err(Vec::new()),
+        Err(errors) => Err(errors),
+    }
+    .map_err(|errors| {
+        asset_errors.extend(errors.into_iter().chain(unnamed));
+        asset_errors.truncate(MAX_REFUSALS);
+        asset_errors
+    });
     result.map_err(theme::shown_errors)
 }
 

@@ -32,7 +32,7 @@ component App
     on = not on
   view
     column
-      box testId="flip" press=flip
+      box testId="flip" press=flip role="button" aria-label="Flip"
       box testId="literal" class=Glass
       box testId="literal-direct" backgroundMaterial="glass"
       row testId="group" class=Group
@@ -194,7 +194,7 @@ fn a_glass_tint_is_a_colour_row_and_interactive_a_prop() {
     dim = not dim
   view
     column
-      box testId="gold" backgroundMaterial="glass" -exact-glass-tint="rgba(232,192,99,0.9)" glassInteractive=false press=go
+      box testId="gold" backgroundMaterial="glass" -exact-glass-tint="rgba(232,192,99,0.9)" glassInteractive=false press=go role="button"
         text "ROLL"
       box testId="panel" backgroundMaterial="glass-clear" -exact-glass-tint=(dim ? "rgba(10,12,16,0.55)" : "transparent")
         box testId="inside" backgroundMaterial="glass"

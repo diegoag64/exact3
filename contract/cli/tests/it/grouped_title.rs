@@ -185,7 +185,7 @@ fn a_column_holding_the_title_is_the_title_and_the_later_text_its_value() {
         ("Tomatoes", 53.0, false),
         ("Extraordinarily long heirloom tomatoes", 53.0, false),
     ] {
-        let body = format!("list appearance=\"auto\" testId=\"list\" flex=1\n  section\n    row press=go testId=\"item\" gap=10 align-items=\"center\"\n      input type=\"checkbox\" checked=false change=flip aria-label=\"Tomatoes\"\n      column flex=1 min-width=0 testId=\"title\"\n        text \"{name}\" testId=\"name\"\n      text \"× 6\" testId=\"qty\"");
+        let body = format!("list appearance=\"auto\" testId=\"list\" flex=1\n  section\n    row press=go testId=\"item\" gap=10 align-items=\"center\" role=\"button\"\n      input type=\"checkbox\" checked=false change=flip aria-label=\"Tomatoes\"\n      column flex=1 min-width=0 testId=\"title\"\n        text \"{name}\" testId=\"name\"\n      text \"× 6\" testId=\"qty\"");
         let mut r = boot(&body);
         r.set_root_font_size(root.into()).unwrap();
         let k = r.kernel_mut();
@@ -252,7 +252,7 @@ fn only_the_standard_cells_texts_hyphenate() {
         text "Subtitle" testId="subtitle"
     row delete=go
       text "Swiped" testId="swiped"
-    row press=go gap=12
+    row press=go gap=12 role="button"
       button press=go aria-label="Open link" width=55 height=55
         image "symbol:sf/safari"
       column flex=1 min-width=0 gap=6
@@ -285,7 +285,7 @@ fn only_the_standard_cells_texts_hyphenate() {
 #[test]
 fn a_swipe_rows_bare_title_and_value_stack_where_they_do_not_fit() {
     for (swipe, under) in [(" delete=go", true), ("", false)] {
-        let body = format!("list appearance=\"auto\" testId=\"list\" flex=1\n  section\n    row press=go{swipe} testId=\"item\"\n      image \"symbol:circle\"\n      text \"Tomatoes\" flex=1 min-width=0 testId=\"name\"\n      text \"× 6\" testId=\"qty\"");
+        let body = format!("list appearance=\"auto\" testId=\"list\" flex=1\n  section\n    row press=go{swipe} role=\"button\" testId=\"item\"\n      image \"symbol:circle\"\n      text \"Tomatoes\" flex=1 min-width=0 testId=\"name\"\n      text \"× 6\" testId=\"qty\"");
         let mut r = boot(&body);
         r.set_root_font_size(53.0).unwrap();
         let k = r.kernel_mut();

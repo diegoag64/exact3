@@ -12,7 +12,7 @@ component App
       Badge(label=name, count=n, tag="a")
       Badge(label=`${name}!`, count=n * 10, tag="b")
       button "inc" press=inc testId="inc"
-      input value=name change=rename testId="name"
+      input value=name change=rename testId="name" aria-label="Name"
 
 component Badge
   props

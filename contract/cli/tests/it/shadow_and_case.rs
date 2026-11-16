@@ -126,7 +126,7 @@ fn text_transform_is_measured_and_shown_as_one_string() {
         "      text text-transform=\"capitalize\" testId=\"para\"\n",
         "        text \"hel\" testId=\"a\"\n",
         "        text \"lo world\" testId=\"b\"\n",
-        "      input value=\"abc\" field-sizing=\"content\" testId=\"field\"\n",
+        "      input value=\"abc\" field-sizing=\"content\" testId=\"field\" aria-label=\"Field\"\n",
     ));
     let ids: Vec<u32> = ["root", "inherited", "none"].map(|t| id(&r, t)).into();
     let k = r.kernel();

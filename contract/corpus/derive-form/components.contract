@@ -166,7 +166,7 @@ component App
     fields = fields.map(f => Field(section=f.section, id=f.id + 1000, label=f.label, on=f.on))
   view
     column
-      input input=editField testId="field"
+      input input=editField testId="field" aria-label="Field"
       button "toggle" press=toggle testId="toggle"
       button "rekey" press=rekey testId="rekey"
       Section(fields=fields, section=0, name="0")
@@ -201,7 +201,7 @@ component Section
     draft = value
   view
     column
-      input value=draft input=edit testId=`edit${name}`
+      input value=draft input=edit testId=`edit${name}` aria-label=`Edit ${name}`
       text `${draft}`
       text `${labels}: ${count}`
       text `${labels}: ${count}`

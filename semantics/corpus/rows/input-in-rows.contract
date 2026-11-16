@@ -25,8 +25,8 @@ component Field
     text = v
   view
     row
-      input value=text change=set testId=`in-${index}`
-      input value=text change=report(index) testId=`report-${index}`
+      input value=text change=set testId=`in-${index}` aria-label=`Text ${index}`
+      input value=text change=report(index) testId=`report-${index}` aria-label=`Report ${index}`
       text text testId=`echo-${index}`
 
 test "row inputs"

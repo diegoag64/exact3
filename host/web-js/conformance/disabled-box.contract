@@ -9,8 +9,8 @@ component DisabledBox
   action enable
     off = false
   view
-    column testId="root" width=520 height=200 padding=24 gap=12 press=note("outer")
+    column testId="root" width=520 height=200 padding=24 gap=12 press=note("outer") role="button"
       text `last press: ${last}` testId="out"
-      column press=note("box") disabled=off testId="box" padding=12
+      column press=note("box") disabled=off testId="box" padding=12 role="button"
         text "A box" testId="inside"
       button "Enable" press=enable testId="enable"

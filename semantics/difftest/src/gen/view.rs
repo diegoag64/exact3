@@ -259,7 +259,7 @@ impl Gen<'_> {
         let change = self.press(&ctx.heads, action, &types[..types.len() - 1]);
         let value = self.expr(&ctx.heads, &Ty::Str, 1, false);
         out.push_str(&format!(
-            "{}input testId={written} value={value} change={change}\n",
+            "{}input testId={written} aria-label=\"Field\" value={value} change={change}\n",
             " ".repeat(indent)
         ));
         self.targets.inputs.extend(ids);

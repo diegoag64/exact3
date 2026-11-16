@@ -11,7 +11,7 @@ component App
     q = v
   view
     column
-      input value=q change=setQ testId="q"
+      input value=q change=setQ testId="q" aria-label="Query"
       text `${n}` testId="n"
       text s testId="s"
       text `${flag}` testId="flag"

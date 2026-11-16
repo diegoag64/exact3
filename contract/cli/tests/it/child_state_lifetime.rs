@@ -108,7 +108,7 @@ component Counter
   action bump
     c = c + 1
   view
-    text `${c}` press=bump testId=id
+    text `${c}` press=bump testId=id role="button"
 "#;
 
 #[test]
@@ -251,7 +251,7 @@ component Counter
   action bump
     c = c + 1
   view
-    text `${c}` press=bump testId=id
+    text `${c}` press=bump testId=id role="button"
 "#;
     let refuse_from = Rc::new(Cell::new(f64::INFINITY));
     let mut r = boot_with(
@@ -319,7 +319,7 @@ component Hide
     open = not open
   view
     column
-      text "flip" press=flip testId="flip"
+      text "flip" press=flip testId="flip" role="button"
       if open
         children
 
@@ -417,8 +417,8 @@ component Meter
     same = odd == odd
   view
     column
-      text "tap" press=tap testId="tap"
-      text "check" press=check testId="check"
+      text "tap" press=tap testId="tap" role="button"
+      text "check" press=check testId="check" role="button"
       text `${taps} ${big} ${same}` testId="meter"
 "#;
     let mut r = boot(src);

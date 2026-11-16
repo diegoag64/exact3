@@ -48,7 +48,7 @@ component App
       text current testId="current"
       text journal.join(" | ") testId="journal"
       row gap=8
-        input value=entry change=setEntry placeholder="Item" testId="entry"
+        input value=entry change=setEntry placeholder="Item" testId="entry" aria-label="Item"
         button "Add" press=add testId="add"
         button "Clear" press=clear testId="clear"
       text list.join(", ") testId="list"

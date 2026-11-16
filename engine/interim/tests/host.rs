@@ -24,7 +24,7 @@ impl Platform for Measured {
     }
 }
 fn engine() -> (Interim, Calls) {
-    let plan = contract::compile("component App\n  state draft = \"start\"\n  action edit(v: string)\n    draft = v\n  view\n    column\n      input value=draft input=edit testId=\"field\"\n      text draft\n").unwrap();
+    let plan = contract::compile("component App\n  state draft = \"start\"\n  action edit(v: string)\n    draft = v\n  view\n    column\n      input value=draft input=edit testId=\"field\" aria-label=\"Draft\"\n      text draft\n").unwrap();
     let calls = Rc::new(RefCell::new(vec![]));
     let host = Box::new(Measured(calls.clone()));
     let engine = Interim::from_plan(
@@ -232,7 +232,7 @@ fn shown_input_keeps_its_cause_and_drops_unresolvable_or_noninput_targets() {
 
 #[test]
 fn text_queries_preserve_password_masking_and_descendant_order() {
-    let plan = contract::compile("component App\n  view\n    column testId=\"root\"\n      text \"Before\"\n      input type=\"password\" value=\"secret\"\n      text \"After\"\n").unwrap();
+    let plan = contract::compile("component App\n  view\n    column testId=\"root\"\n      text \"Before\"\n      input type=\"password\" value=\"secret\" aria-label=\"Password\"\n      text \"After\"\n").unwrap();
     let mut e = Interim::from_plan(
         &plan.encode(),
         7,

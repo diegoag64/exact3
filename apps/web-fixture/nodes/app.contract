@@ -8,4 +8,4 @@ component Nodes
       view id="target" testId="target"
       button aria-controls="target" aria-pressed="mixed" testId="toggle"
         text "Toggle"
-      input placeholder="Search" disabled=false testId="input"
+      input placeholder="Search" disabled=false testId="input" aria-label="Search"

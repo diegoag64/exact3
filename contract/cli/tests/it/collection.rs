@@ -218,7 +218,7 @@ component App
     suffix = suffix + 1
   view
     column
-      input value=draft change=edit testId="echo"
+      input value=draft change=edit testId="echo" aria-label="Echo"
       list virtualized=true height=320 testId="collection"
         for x in rows key=x
           Counter(id=x, suffix=suffix)
@@ -475,7 +475,7 @@ fn a_row_lifted_by_translate_and_z_index_keeps_its_place_in_the_index() {
   view
     list virtualized=true height=300 estimated-item-height=30
       for k in rows key=k
-        row height=30 translate=(k == lifted ? "0px 10px" : "0px 0px") rotate=(k == lifted ? 2 : 0) top=(k == lifted ? 4 : 0) position="relative" z-index=(k == lifted ? 2 : 0) press=drop testId=`row-${k}`
+        row height=30 translate=(k == lifted ? "0px 10px" : "0px 0px") rotate=(k == lifted ? 2 : 0) top=(k == lifted ? 4 : 0) position="relative" z-index=(k == lifted ? 2 : 0) press=drop testId=`row-${k}` role="button"
           text `${k}`
 "#;
     let mut r = Runner::boot(

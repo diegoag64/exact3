@@ -32,7 +32,7 @@ component Card
   parts
     surface: paint
   view
-    column part="surface" class=(tone == "quiet" ? Quiet : Plain) opacity=(compact ? 0.5 : 1) press=press
+    column part="surface" class=(tone == "quiet" ? Quiet : Plain) opacity=(compact ? 0.5 : 1) press=press role="button"
       text label
       children
 
@@ -180,7 +180,7 @@ component Card
   parts
     surface: paint
   view
-    column part="surface" class=(tone == "quiet" ? Quiet : Plain) opacity=(compact ? 0.5 : 1) press=press
+    column part="surface" class=(tone == "quiet" ? Quiet : Plain) opacity=(compact ? 0.5 : 1) press=press role="button"
       text label
       children
 
@@ -1042,7 +1042,7 @@ component Inks
     pressInk: string
     go: action
   view
-    column press=go
+    column press=go role="button" aria-label="Inks"
       :active
         background-color=pressed
         color=pressInk

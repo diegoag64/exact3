@@ -6,7 +6,7 @@ component App
   action setDay(v: string)
     day = v
   view
-    input type="date" value=day min="2026-01-01" max="2026-12-31" change=setDay testId="day"
+    input type="date" value=day min="2026-01-01" max="2026-12-31" change=setDay testId="day" aria-label="Day"
 
 test "valid date"
   type "day" "2026-09-27"

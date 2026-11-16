@@ -39,7 +39,7 @@ component App
     suffix = "b"
   view
     column
-      input value=draft change=edit testId="input"
+      input value=draft change=edit testId="input" aria-label="Input"
       for r in rows key=r.id
         text `${r.label} ${suffix}` testId=`row-${r.id}`
 "#;

@@ -81,17 +81,18 @@ fn a_flex_property_on_a_block_is_named_with_its_repair() {
         assert_eq!(child_x(boxed), 0.0, "{boxed}: CSS ignores it");
     }
     // A button is a block too, as Chrome's is: its children stack.
-    let button = flagged("button appearance=\"none\" flex-direction=\"row\"");
+    let button = flagged("button appearance=\"none\" aria-label=\"Go\" flex-direction=\"row\"");
     assert_eq!(button.len(), 1, "{button:?}");
     assert!(
         button[0].contains("on this `button`: it is `display: block`")
             && button[0].contains("`text-align=\"left\"`"),
         "{button:?}"
     );
-    assert_eq!(flagged("link href=\"/a\" gap=4").len(), 1);
-    assert!(
-        flagged("button appearance=\"none\" display=\"flex\" flex-direction=\"row\"").is_empty()
-    );
+    assert_eq!(flagged("link href=\"/a\" aria-label=\"A\" gap=4").len(), 1);
+    assert!(flagged(
+        "button appearance=\"none\" aria-label=\"Go\" display=\"flex\" flex-direction=\"row\""
+    )
+    .is_empty());
     // A button that may be the platform's own lays out its face as a flex
     // container (LLP 1104): only `appearance="none"` is certain.
     for native in [

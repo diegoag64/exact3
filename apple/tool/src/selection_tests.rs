@@ -64,7 +64,7 @@ fn native_sources_follow_the_control_kinds_the_plan_reaches() {
     for (body, button, field) in [
         ("text \"Hello\"", false, false),
         ("button\n      text \"Action\"", true, false),
-        ("input value=\"Value\"", false, true),
+        ("input value=\"Value\" aria-label=\"Value\"", false, true),
     ] {
         let plan = contract::compile(&format!("component Test\n  view\n    {body}\n")).unwrap();
         assert_eq!((native(&plan, "Button"), native(&plan, "Field")), (button, field));

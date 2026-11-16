@@ -18,7 +18,7 @@ component Resize
   view
     column testId="root" padding=10 gap=8
       box testId="panel" width=(wide ? 300 : 200) height=50 padding-left=4 padding-top=2 border-width=3 border-style="solid" resize=fit background-color="#eeeeff"
-      textarea testId="grab" resize="none" width=120 height=30
+      textarea testId="grab" resize="none" width=120 height=30 aria-label="Grab"
       button press=widen testId="widen"
         text "widen"
       button press=other testId="other"

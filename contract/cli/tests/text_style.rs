@@ -48,7 +48,7 @@ const SOURCE: &str = r#"component App
       column testId="barehead" font-size="-exact-headline"
         text testId="small" font-size=12 "Small"
       text testId="cleared" font-size="-exact-headline" font-weight="inherit" "Cleared"
-      input testId="field" font="-exact-headline" value="x"
+      input testId="field" font="-exact-headline" value="x" aria-label="Field"
       column testId="flipper" font=(big ? "-exact-headline" : "-exact-body")
         text testId="inner" font-size=12 "Inner"
       button testId="flip" press=flip "Flip"

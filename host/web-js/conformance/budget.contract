@@ -266,4 +266,4 @@ component Row
       text `${x.label} ${a} ${b} ${got}`
       button press=both(big.map(y => y).length, big.map(y => y).length) testId=`both-${x.n}`
         text "both"
-      input value=got input=take testId=`in-${x.n}` width=120 height=20
+      input value=got input=take testId=`in-${x.n}` width=120 height=20 aria-label=`Value ${x.n}`

@@ -48,7 +48,7 @@ component Routes
       text entry.url testId="url"
       text query testId="query"
       text order testId="sort"
-      input value=destination input=choose testId="destination"
+      input value=destination input=choose testId="destination" aria-label="Destination"
       button press=pushTo(destination) testId="push"
         text "Push"
       button press=replaceTo(destination) testId="replaceTo"

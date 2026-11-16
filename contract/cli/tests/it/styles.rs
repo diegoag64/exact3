@@ -433,7 +433,7 @@ fn direction_is_css_direction() {
 /// computed value, a `light-dark()` arm and a border side.
 #[test]
 fn transparent_is_a_colour() {
-    let src = "component A\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n      button testId=\"flip\" press=flip width=10 height=10\n      box testId=\"box\" background-color=\"transparent\" color=(on ? \"#ff0000\" : \"TRANSPARENT\") border-color=\"transparent currentcolor\"\n      text \"a\" testId=\"text\" background-color=\"light-dark(transparent, #000000)\"\n";
+    let src = "component A\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n      button testId=\"flip\" press=flip width=10 height=10 aria-label=\"Flip\"\n      box testId=\"box\" background-color=\"transparent\" color=(on ? \"#ff0000\" : \"TRANSPARENT\") border-color=\"transparent currentcolor\"\n      text \"a\" testId=\"text\" background-color=\"light-dark(transparent, #000000)\"\n";
     let plan = contract::compile(src).unwrap_or_else(|e| panic!("{e}"));
     let plan = contract::bake(plan, NoData).unwrap();
     let mut r = Runner::boot(
@@ -1139,7 +1139,7 @@ component Corners
   action flip
     round = not round
   view
-    button press=flip testId="box" width=160 height=80 border-radius=(round ? "50%" : "4px")
+    button press=flip testId="box" width=160 height=80 border-radius=(round ? "50%" : "4px") aria-label="Box"
       view testId="static" border-radius="25%"
 "#,
     )
@@ -1414,7 +1414,7 @@ fn css_native_interaction_gaps_are_named_precisely() {
         assert!(error.contains(reason), "{error}");
         assert!(!error.contains("unknown attribute"), "{error}");
     }
-    contract::compile("component App\n  view\n    textarea rows=3 maxlength=5 resize=\"none\" user-select=\"none\"\n").unwrap();
+    contract::compile("component App\n  view\n    textarea rows=3 maxlength=5 resize=\"none\" user-select=\"none\" aria-label=\"Text\"\n").unwrap();
     contract::compile("component App\n  view\n    text \"x\" user-select=\"all\"\n").unwrap();
 }
 

@@ -663,7 +663,7 @@ component Row
     n = n + 1
     set(on)
   view
-    input type="checkbox" change=change testId=`box-${label}`
+    input type="checkbox" change=change testId=`box-${label}` aria-label="Checkbox"
 "#
     );
     let mut r = boot(src);

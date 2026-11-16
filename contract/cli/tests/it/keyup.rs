@@ -164,7 +164,7 @@ const COMPOSER: &str = r#"component App
     if k == "Enter" and not e.isComposing
       sent = sent + 1
   view
-    input key=compose testId="field"
+    input key=compose testId="field" aria-label="Field"
 "#;
 
 #[test]

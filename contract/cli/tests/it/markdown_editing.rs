@@ -28,7 +28,7 @@ const SOURCE: &str = r#"component App
     format("editor", "link", "https://example.com")
   view
     column
-      textarea id="editor" testId="editor" value="hello" markup="markdown" select=selected
+      textarea id="editor" testId="editor" value="hello" markup="markdown" select=selected aria-label="Editor"
       button testId="bold" press=bold
         text "Bold"
       button testId="link" press=setLink
@@ -114,7 +114,7 @@ fn markup_is_markdown_or_none_on_a_text_or_a_textarea() {
     // A plain textarea's `select` is HTML's, carrying its `InputEvent`
     // the editor's carries its formats.
     contract::compile(
-        "component App\n  state at = 0\n  action moved(e: InputEvent)\n    at = e.selectionStart\n  view\n    textarea value=\"hello\" markup=\"none\" select=moved\n",
+        "component App\n  state at = 0\n  action moved(e: InputEvent)\n    at = e.selectionStart\n  view\n    textarea value=\"hello\" markup=\"none\" select=moved aria-label=\"Text\"\n",
     )
     .unwrap();
     let error = contract::compile(
@@ -160,7 +160,7 @@ fn the_editors_text_events_carry_the_source_selection() {
     setSelectionRange("editor", 2, 4, "backward")
   view
     column
-      textarea id="editor" testId="editor" value="**b**" markup="markdown" input=edited selectionchange=moved beforeinput=before select=selected
+      textarea id="editor" testId="editor" value="**b**" markup="markdown" input=edited selectionchange=moved beforeinput=before select=selected aria-label="Editor"
       button testId="complete" press=complete
         text "Complete"
 "#;
@@ -226,8 +226,8 @@ fn paragraph_dirs_reach_the_editor_and_are_refused_elsewhere() {
     dirs = "rtl"
   view
     column
-      textarea testId="editor" value="" markup="markdown" paragraphDirs=dirs
-      textarea testId="fixed" value="" markup="markdown" paragraphDirs="auto"
+      textarea testId="editor" value="" markup="markdown" paragraphDirs=dirs aria-label="Editor"
+      textarea testId="fixed" value="" markup="markdown" paragraphDirs="auto" aria-label="Fixed"
       button testId="flip" press=flip
         text "Flip"
 "#;
@@ -302,7 +302,7 @@ fn paragraph_dirs_reach_the_editor_and_are_refused_elsewhere() {
         assert_eq!(error.id, code, "{source}\n{error}");
     }
     // Through a component's prop, the error is at the caller's literal.
-    let source = "component App\n  view\n    Composer(dirs=\"ltr rtl\")\ncomponent Composer\n  props\n    dirs: string\n  view\n    textarea value=\"\" markup=\"markdown\" paragraphDirs=dirs\n";
+    let source = "component App\n  view\n    Composer(dirs=\"ltr rtl\")\ncomponent Composer\n  props\n    dirs: string\n  view\n    textarea value=\"\" markup=\"markdown\" paragraphDirs=dirs aria-label=\"Text\"\n";
     let error = contract::compile(source).unwrap_err();
     assert_eq!(
         (error.id.as_str(), error.span.line, error.span.col),

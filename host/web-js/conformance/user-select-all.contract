@@ -37,7 +37,7 @@ component SelectAll
         text "First line" testId="first" selectionchange=heardFirst
         text "Second line" testId="second" selectionchange=heardSecond
       text "/workspace/bound/path.ts" user-select=(whole ? "all" : "text") testId="bound" selectionchange=heardBound
-      text "ABCD-1234" user-select="all" press=pressed testId="code"
+      text "ABCD-1234" user-select="all" press=pressed testId="code" role="button"
       button "Flip" press=flip testId="flip"
       text `path ${path}` testId="out-path"
       text `folder ${folder}` testId="out-folder"

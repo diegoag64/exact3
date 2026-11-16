@@ -136,7 +136,7 @@ fn compiler_all_diagnostics_reproduces_the_recorded_refusals() {
         ("web-fixture", json!({"lower-unknown-attr":2})),
         (
             "forma-starter",
-            json!({"forma-dial":2,"lower-attr-value":6}),
+            json!({"forma-dial":2,"lower-attr-value":6,"lower-control-image-unnamed":1}),
         ),
     ] {
         let errors =

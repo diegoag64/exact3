@@ -1,9 +1,10 @@
 //! What a button or a role promises a person and VoiceOver, and the
-//! element does not keep (LLP 1116.004 D4): a button with nothing to say,
-//! a button in a button, and a dialog's role on a box; and a heading's
-//! level with no heading (LLP 1115.000 D12.5), and a bar with only one tab.
+//! element does not keep (LLP 1116.004 D4): a button in a button, and a
+//! dialog's role on a box; and a heading's level with no heading (LLP
+//! 1115.000 D12.5), and a bar with only one tab. A control with no name is
+//! refused (`names.rs`).
 
-use super::{computed, has, literal, BOXES};
+use super::{computed, has, literal};
 use crate::LowerError;
 use contract_syntax::{Attr, Expr, Node, Span, VisitSpans};
 use std::collections::BTreeSet;
@@ -95,7 +96,7 @@ fn unplaced(value: &Expr) -> Expr {
 /// The role that applies to a written `role` (WAI-ARIA 1.3 §5.4: the first
 /// token that names a role, matched ASCII case-insensitively, as the web
 /// host's `role_is` reads one), in ARIA's own spelling.
-fn applied(written: &str) -> Option<&'static str> {
+pub(super) fn applied(written: &str) -> Option<&'static str> {
     written.split_ascii_whitespace().find_map(|token| {
         exact_kernel::ARIA_ROLES
             .iter()
@@ -196,125 +197,9 @@ pub(super) fn keys(
     })
 }
 
-/// Whether an element names itself: a written `aria-label` or
-/// `aria-labelledby` that is not the empty string.
-fn named(attrs: &[Attr]) -> bool {
-    ["aria-label", "aria-labelledby"].iter().any(|name| {
-        attrs
-            .iter()
-            .rev()
-            .find(|a| a.name == *name)
-            .is_some_and(|a| !matches!(&a.value, Expr::Str(v, _) if v.trim().is_empty()))
-    })
-}
-
-/// What a button's content gives it to say.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Says {
-    /// Nothing drawn and nothing read.
-    Nothing,
-    /// An image or `svg` with no name: drawn, and read as nothing.
-    Unnamed,
-    /// Words, a name, or what the compiler cannot see through.
-    Words,
-}
-
-/// The most any of `nodes` says. An `if`, `for` or `match` says what its
-/// most telling arm does; a use or a slot, and an element this walk does
-/// not know, are given the benefit of the doubt.
-fn says(nodes: &[Node], in_svg: bool) -> Says {
-    nodes
-        .iter()
-        .map(|node| match node {
-            Node::Element {
-                tag,
-                positional,
-                attrs,
-                children,
-                ..
-            } => {
-                if named(attrs) {
-                    return Says::Words;
-                }
-                match tag.as_str() {
-                    "text" | "tspan" => match positional.first() {
-                        Some(Expr::Str(v, _)) if v.trim().is_empty() => says(children, in_svg),
-                        Some(_) => Says::Words,
-                        None => says(children, in_svg),
-                    },
-                    "image" => match attrs.iter().rev().find(|a| a.name == "alt") {
-                        Some(a) if !matches!(&a.value, Expr::Str(v, _) if v.trim().is_empty()) => {
-                            Says::Words
-                        }
-                        _ => Says::Unnamed,
-                    },
-                    // An `svg`'s shapes are drawn and read as nothing; its
-                    // `text` is words.
-                    "svg" => says(children, true).max(Says::Unnamed),
-                    t if BOXES.contains(&t) => says(children, in_svg),
-                    _ if in_svg => says(children, in_svg),
-                    _ => Says::Words,
-                }
-            }
-            Node::Use { .. } | Node::Children { .. } => Says::Words,
-            node => node
-                .child_lists()
-                .into_iter()
-                .map(|list| says(list, in_svg))
-                .max()
-                .unwrap_or(Says::Nothing),
-        })
-        .max()
-        .unwrap_or(Says::Nothing)
-}
-
-/// What a `tag` element says of itself as a button: unlabelled, or holding
-/// another.
-pub(super) fn button(
-    tag: &str,
-    attrs: &[Attr],
-    children: &[Node],
-    span: Span,
-) -> impl Iterator<Item = LowerError> {
-    let button = tag == "button";
-    let unlabelled = button.then(|| unlabelled_button(attrs, children, span));
-    let nested = button.then(|| nested_button(children));
-    unlabelled.flatten().into_iter().chain(nested.flatten())
-}
-
-/// `lower-button-unlabelled`: a `button` with no text anywhere in it, no
-/// `aria-label` or `aria-labelledby`, and no image with an `alt` (LLP
-/// 1116.004 D4). A `button press=drink(500)` with no child draws an
-/// empty button, and VoiceOver reads one as
-/// "button". A text of any expression, a symbol image with a name, and a
-/// button hidden from assistive technology are not named.
-fn unlabelled_button(attrs: &[Attr], children: &[Node], span: Span) -> Option<LowerError> {
-    let hidden = attrs
-        .iter()
-        .rev()
-        .find(|a| a.name == "aria-hidden")
-        .is_some_and(|a| match &a.value {
-            Expr::Bool(b, _) => *b,
-            Expr::Str(v, _) => v != "false",
-            _ => true,
-        });
-    if named(attrs) || hidden {
-        return None;
-    }
-    let message = match says(children, false) {
-        Says::Words => return None,
-        Says::Unnamed => {
-            "this `button` shows only an image with no name: a screen reader on the web reads it as just \"button\", and VoiceOver on iOS by the symbol's generic name (\"add\", \"love\"). Name it: `aria-label=\"Add\"` on the button, beside its `image \"symbol:…\"` (docs/recipes/symbols.md)"
-        }
-        Says::Nothing => {
-            "this `button` holds no text and no `aria-label`, so it is blank: an empty button to a person, just \"button\" to VoiceOver. Put its words in it (a `text \"Add 500 ml\"` child), or name a symbol-only button with `aria-label` beside its `image \"symbol:…\"` (docs/recipes/symbols.md)"
-        }
-    };
-    Some(LowerError {
-        id: "lower-button-unlabelled",
-        message: message.into(),
-        span,
-    })
+/// What a `tag` element says of itself as a button: holding another.
+pub(super) fn button(tag: &str, children: &[Node]) -> Option<LowerError> {
+    (tag == "button").then(|| nested_button(children)).flatten()
 }
 
 /// The first `button` among `nodes` or under them, through `if`, `for`

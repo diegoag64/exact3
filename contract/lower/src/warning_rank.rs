@@ -1,6 +1,6 @@
 //! Where a warning stands among a build's (LLP 1116 D6), source order kept within a rank:
 //! first what changes what the app shows, or how a person reaches it, on its native targets
-//! (a header item the bar leaves out, a button VoiceOver cannot name, a scroller that
+//! (a header item the bar leaves out, a button in a button, a scroller that
 //! grows, a flex property on a block); then the rest; then naming advice that changes
 //! nothing shown; last a symbol blank on the web alone. Lowering keeps its first
 //! [`crate::MAX_WARNINGS`] by this order, and `contract` orders a build's warnings by it,
@@ -21,7 +21,6 @@ pub fn rank(id: &str, message: &str) -> u8 {
         | "lower-navigation-key"
         | "lower-navigation-back-id"
         | "lower-screen-by-state"
-        | "lower-button-unlabelled"
         | "lower-nested-button"
         | "lower-round-button-label"
         | "lower-dialog-role"

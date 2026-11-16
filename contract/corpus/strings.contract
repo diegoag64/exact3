@@ -15,7 +15,7 @@ component Strings
     expr = expr.replaceAll("+", "-")
   view
     column testId="root"
-      input value=end change=setEnd testId="end"
+      input value=end change=setEnd testId="end" aria-label="End"
       text (end > start ? "ok" : "end before start") testId="valid"
       text expr testId="expr"
       text expr.slice(1) testId="tail"

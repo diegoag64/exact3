@@ -286,8 +286,8 @@ fn typing_uses_the_inputs_handler_before_falling_back_to_change() {
     note = value
   view
     column
-      input testId="input" value=note input=edit
-      input testId="change" value=note change=edit
+      input testId="input" value=note input=edit aria-label="Note"
+      input testId="change" value=note change=edit aria-label="Note"
 test "type in both fields"
   type "input" "first"
   expect state note == "first"

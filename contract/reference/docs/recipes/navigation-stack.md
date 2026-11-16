@@ -112,7 +112,7 @@ column navigationKey=`${e.id}` navigationPresentation="modal" navigationScroll="
   list id="add-form" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
     section
       row
-        input value=draft input=edit submit=save placeholder="Title" flex=1 min-width=0 testId="add-title"
+        input value=draft input=edit submit=save placeholder="Title" aria-label="Title" flex=1 min-width=0 testId="add-title"
 ```
 
 ```contract-test

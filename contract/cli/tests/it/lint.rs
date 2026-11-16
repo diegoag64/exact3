@@ -433,7 +433,7 @@ fn a_horizontal_scroll_can_grow_vertically_with_its_contents() {
 #[test]
 fn bake_refuses_a_pressable_with_zero_area() {
     for attrs in ["width=0 height=0", "flex-grow=0", "flex-basis=0"] {
-        let src = format!("component A\n  state n = 0\n  action go\n    n = 1\n  view\n    row height=44\n      button press=go {attrs} testId=\"go\"\n");
+        let src = format!("component A\n  state n = 0\n  action go\n    n = 1\n  view\n    row height=44\n      button press=go {attrs} testId=\"go\" aria-label=\"Go\"\n");
         let plan = contract::compile(&src).unwrap();
         let e = contract::bake(plan, NoData).unwrap_err();
         match e {
@@ -498,7 +498,7 @@ fn an_inset_sized_button_has_area() {
         "position=\"absolute\" top=0 bottom=0 left=0 right=0",
         "position=(open ? \"absolute\" : \"sticky\") inset=0",
     ] {
-        let src = format!("component A\n  state open = true\n  action close\n    open = false\n  view\n    column position=\"relative\" width=200 height=200\n      button press=close {attrs} background-color=\"rgba(0,0,0,0.4)\" testId=\"backdrop\"\n");
+        let src = format!("component A\n  state open = true\n  action close\n    open = false\n  view\n    column position=\"relative\" width=200 height=200\n      button press=close {attrs} background-color=\"rgba(0,0,0,0.4)\" testId=\"backdrop\" aria-label=\"Close\"\n");
         let plan = contract::compile(&src).unwrap_or_else(|e| panic!("{attrs}: {e}"));
         contract::check(&plan).unwrap_or_else(|e| panic!("{attrs}: {e:?}"));
     }
@@ -1245,7 +1245,7 @@ component App
     count = count + 1
   view
     main padding=16 gap=8 className="x"
-      input value=drat
+      input value=drat aria-label="Drat"
       buton press=add
         text "Add" color="bleu"
       for t in todos key=t.id

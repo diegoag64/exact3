@@ -44,7 +44,7 @@ component Menus
         input type="checkbox" aria-label="Other" testId="other"
       column id="pop" popover="auto" testId="pop" padding=8
         text "Popover"
-      textarea testId="area" value="" height=40
+      textarea testId="area" value="" height=40 aria-label="Area"
       box testId="pad" disabled=true wheel=spun width=120 height=40 background-color="#bbb"
       button "Off" testId="off" disabled=true wheel=pressed
       text toggles testId="toggles"

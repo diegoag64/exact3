@@ -138,15 +138,18 @@ fn a_list_whose_edge_action_removes_it_is_walked_without_a_panic() {
     );
 }
 
-/// The routes fixture's destination field has no accessible name; and one of its presses
-/// pushes a URL the location table refuses, a turn the engine refuses by name: no input the
-/// walk tries panics the engine.
+/// The routes fixture names each control, as the compiler requires of a name it can see,
+/// so the walk holds the fact; and one of its presses pushes a URL the location table
+/// refuses, a turn the engine refuses by name: no input the walk tries panics the engine.
 fn routed(options: &Options) -> Receipt {
     let r = receipt(&tree().join("apps/web-fixture/routes"), options);
     states_every_fact(&r).unwrap();
-    false_and_replayed(&r, Fact::Controls, &["open /"]).unwrap();
     let controls = r.claim(Fact::Controls).to_string();
-    assert!(controls.contains("(textbox) at / has the name \"\""), "{controls}");
+    assert_eq!(r.claim(Fact::Controls).verdict(), "held", "{controls}");
+    assert!(
+        controls.contains("the compiler refuses a control with no name it can see"),
+        "{controls}"
+    );
     let line = r.claim(Fact::NoRuntimeError).to_string();
     let held = [
         "held, tested",
@@ -160,7 +163,7 @@ fn routed(options: &Options) -> Receipt {
 }
 
 #[test]
-fn the_routed_fixture_has_a_field_with_no_name() {
+fn the_routed_fixture_names_each_control() {
     routed(&Options { depth: 2, ..Options::default() });
 }
 

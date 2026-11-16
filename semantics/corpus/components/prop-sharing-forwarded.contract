@@ -50,7 +50,7 @@ component Field
     kind: string
   view
     column
-      input type=kind
+      input type=kind aria-label=kind
       row margin=(kind == "text" && kind == "text" ? 8 : "auto")
         text kind testId="kind"
 

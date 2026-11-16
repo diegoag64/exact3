@@ -81,7 +81,7 @@ fn a_key_action_prevents_its_default_by_a_command_without_arguments() {
 /// event is typed: Enter sends while Shift+Enter inserts a newline.
 #[test]
 fn a_key_action_may_take_the_keyboard_event_with_its_modifiers() {
-    let src = "component A\n  state seen = \"\"\n  state sent = 0\n  action k(name: string, e: KeyboardEvent)\n    if name == \"Enter\" && !e.shiftKey\n      sent = sent + 1\n      preventDefault()\n    seen = `${e.key} ${e.shiftKey} ${e.ctrlKey} ${e.altKey} ${e.metaKey}`\n  action bare(name: string)\n    seen = name\n  view\n    column key=k testId=\"grid\"\n      textarea key=bare testId=\"area\"\n";
+    let src = "component A\n  state seen = \"\"\n  state sent = 0\n  action k(name: string, e: KeyboardEvent)\n    if name == \"Enter\" && !e.shiftKey\n      sent = sent + 1\n      preventDefault()\n    seen = `${e.key} ${e.shiftKey} ${e.ctrlKey} ${e.altKey} ${e.metaKey}`\n  action bare(name: string)\n    seen = name\n  view\n    column key=k testId=\"grid\"\n      textarea key=bare testId=\"area\" aria-label=\"Area\"\n";
     let plan = contract::compile(src).unwrap();
     let mut r = Runner::boot(
         plan,
@@ -121,7 +121,7 @@ fn a_key_action_may_take_the_keyboard_event_with_its_modifiers() {
 
 #[test]
 fn a_branch_may_nest_and_an_omitted_else_is_fine() {
-    let src = "component A\n  state n = 0\n  state s = \"\"\n  action go(k)\n    if k == \"a\"\n      if n > 0\n        s = \"again\"\n      else\n        s = \"first\"\n      n = n + 1\n  view\n    column testId=\"root\"\n      input value=s change=go testId=\"i\"\n";
+    let src = "component A\n  state n = 0\n  state s = \"\"\n  action go(k)\n    if k == \"a\"\n      if n > 0\n        s = \"again\"\n      else\n        s = \"first\"\n      n = n + 1\n  view\n    column testId=\"root\"\n      input value=s change=go testId=\"i\" aria-label=\"I\"\n";
     let plan = contract::compile(src).unwrap();
     let mut r = Runner::boot(
         plan,

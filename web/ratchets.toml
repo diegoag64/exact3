@@ -1,4 +1,15 @@
 # Brotli quality 11, window 22. The delivered closure is the one document.
+# Control names are content (LLP 1172.024 V11); the publication baseline holds
+# these named pages. Raw/Brotli before -> after, with no runtime change:
+# routes/index.html: 26809/7328 -> 26861/7340; Destination labels the field.
+# routes/about/index.html: 26815/7358 -> 26867/7380; the same field.
+# routes/routes/2.html: 27611/7398 -> 27663/7453; the same field.
+# routes/routes/3.html: 26838/7330 -> 26890/7348; the same field.
+# nodes/index.html: 917/356 -> 937/363; Search labels the field.
+# Fixture publications also carry their control names:
+# nodes/live.contract: 7673/2378 -> 7752/2408; Blocked and each Row label.
+# events/paging.contract: 17434/5171 -> 17818/5268; nine event field labels.
+# wprops/state.contract: 1725/626 -> 1751/631; Image source labels the editor.
 [hello]
 script = 0
 raw = 286
@@ -147,8 +158,9 @@ raw = 458
 brotli = 228
 
 [events]
-raw = 10320
-brotli = 2972
+# +384 raw, +92 Brotli: each of the fixture's nine fields is named (LLP 1172.024 V11).
+raw = 10704
+brotli = 3064
 
 # Marginal complete-document cost against the same row with a constant image.
 # The URL guard is linked only by a bound source.

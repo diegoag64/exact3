@@ -15,7 +15,17 @@ impl DataSource for NoData {
 fn app(styles: &str, body: &str) -> String {
     let body = body
         .lines()
-        .map(|l| format!("      {l}\n"))
+        .map(|l| {
+            // Each field is named (LLP 1172.024 V11); what these tests read is its look.
+            let field = ["input", "textarea", "select"]
+                .contains(&l.split_whitespace().next().unwrap_or(""));
+            let named = if field && !l.contains("aria-label") {
+                " aria-label=\"Field\""
+            } else {
+                ""
+            };
+            format!("      {l}{named}\n")
+        })
         .collect::<String>();
     format!("{styles}component App\n  state on = true\n  action flip\n    on = not on\n  view\n    column\n{body}")
 }
@@ -178,7 +188,7 @@ fn shorthands_are_checked_as_expanded_longhands() {
 
 #[test]
 fn classes_resolve_before_appearance_and_own_attributes_win() {
-    let r = boot("style Native\n  appearance=\"auto\"\nstyle Bare\n  appearance=\"none\"\n", "input class=Native testId=\"native\"\ninput class=Native appearance=\"none\" background-color=\"red\" testId=\"bare\"\ninput class=Bare appearance=\"auto\" testId=\"own\"");
+    let r = boot("style Native\n  appearance=\"auto\"\nstyle Bare\n  appearance=\"none\"\n", "input class=Native testId=\"native\" aria-label=\"Native\"\ninput class=Native appearance=\"none\" background-color=\"red\" testId=\"bare\" aria-label=\"Bare\"\ninput class=Bare appearance=\"auto\" testId=\"own\" aria-label=\"Own\"");
     for (name, expected) in [
         ("native", Appearance::Auto),
         ("bare", Appearance::None),
@@ -245,7 +255,7 @@ fn rows_on_any_arm_make_the_field_bare_even_when_cleared() {
 
 #[test]
 fn a_conditional_class_clears_to_the_kernel_without_sheet_fallbacks() {
-    let mut r = boot("style Roomy\n  padding=12\n  border-top-width=2\nstyle Plain\n  font-weight=600\n", "input class=(on ? Roomy : Plain) testId=\"field\"\nbutton press=flip testId=\"flip\"\n  text \"Flip\"");
+    let mut r = boot("style Roomy\n  padding=12\n  border-top-width=2\nstyle Plain\n  font-weight=600\n", "input class=(on ? Roomy : Plain) testId=\"field\" aria-label=\"Field\"\nbutton press=flip testId=\"flip\"\n  text \"Flip\"");
     assert_eq!(
         r.kernel().node(id(&r, "field")).unwrap().style.padding_top,
         exact_kernel::Dimension::Points(12.0)
@@ -414,7 +424,7 @@ fn buttons_default_to_the_platform_control() {
 
 #[test]
 fn disabled_fields_have_no_compiled_dimming() {
-    let mut r = boot("style Faint\n  opacity=0.8\n", "input disabled=true testId=\"off\"\ntextarea disabled=on testId=\"bound\"\ninput disabled=on opacity=0.7 testId=\"own\"\ninput disabled=on class=Faint testId=\"classed\"\nbutton press=flip testId=\"flip\"\n  text \"Flip\"");
+    let mut r = boot("style Faint\n  opacity=0.8\n", "input disabled=true testId=\"off\" aria-label=\"Off\"\ntextarea disabled=on testId=\"bound\" aria-label=\"Bound\"\ninput disabled=on opacity=0.7 testId=\"own\" aria-label=\"Own\"\ninput disabled=on class=Faint testId=\"classed\" aria-label=\"Classed\"\nbutton press=flip testId=\"flip\"\n  text \"Flip\"");
     for _ in 0..2 {
         for (name, expected) in [("off", 1.0), ("bound", 1.0), ("own", 0.7), ("classed", 0.8)] {
             assert_eq!(
@@ -443,7 +453,7 @@ fn background_remains_a_refused_spelling_of_background_color() {
 fn outline_none_takes_any_elements_ring_off() {
     let mut r = boot(
         "style Quiet\n  outline=\"none\"\n",
-        "input outline=\"none\" testId=\"input\"\ntextarea outline-style=\"none\" appearance=\"none\" testId=\"textarea\"\ntextarea markup=\"markdown\" outline=\"none\" testId=\"markdown\"\ninput class=Quiet background-color=\"red\" testId=\"class\"\ninput outline=(on ? \"none\" : none) testId=\"arm\"\ninput testId=\"plain\"\nbutton press=flip outline=\"none\" testId=\"button\"\n  text \"Go\"\nbutton \"Native\" appearance=\"auto\" press=flip outline=\"none\" testId=\"native\"\ninput type=\"checkbox\" outline=\"none\" testId=\"checkbox\"\nlink href=\"/a\" outline=\"none\" testId=\"link\"\n  text \"A\"\ncolumn tabindex=0 class=Quiet testId=\"box\"\nbutton press=flip testId=\"flip\"\n  text \"Flip\"",
+        "input outline=\"none\" testId=\"input\" aria-label=\"Input\"\ntextarea outline-style=\"none\" appearance=\"none\" testId=\"textarea\" aria-label=\"Textarea\"\ntextarea markup=\"markdown\" outline=\"none\" testId=\"markdown\" aria-label=\"Markdown\"\ninput class=Quiet background-color=\"red\" testId=\"class\" aria-label=\"Class\"\ninput outline=(on ? \"none\" : none) testId=\"arm\" aria-label=\"Arm\"\ninput testId=\"plain\" aria-label=\"Plain\"\nbutton press=flip outline=\"none\" testId=\"button\"\n  text \"Go\"\nbutton \"Native\" appearance=\"auto\" press=flip outline=\"none\" testId=\"native\"\ninput type=\"checkbox\" outline=\"none\" testId=\"checkbox\" aria-label=\"Checkbox\"\nlink href=\"/a\" outline=\"none\" testId=\"link\"\n  text \"A\"\ncolumn tabindex=0 class=Quiet testId=\"box\"\nbutton press=flip testId=\"flip\"\n  text \"Flip\"",
     );
     let has = |r: &Runner<NoData>, name: &str| {
         let node = r.kernel().node(id(r, name)).unwrap();
@@ -522,7 +532,7 @@ fn a_placeholder_part_colours_a_text_field_and_nothing_else() {
     use exact_kernel::{Color, ColorValue};
     let mut r = boot(
         "style Themed\n  padding=4\n  ::placeholder\n    color=\"#6b7280\"\n",
-        "input placeholder=\"Search\" class=Themed testId=\"class\"\ninput placeholder=\"Name\" class=Themed testId=\"own\"\n  ::placeholder\n    color=\"red\"\ntextarea placeholder=\"Notes\" testId=\"arm\"\n  ::placeholder\n    color=(on ? \"#00800080\" : none)\ninput placeholder=\"Plain\" testId=\"plain\"\nbutton press=flip testId=\"flip\"\n  text \"Flip\"",
+        "input placeholder=\"Search\" class=Themed testId=\"class\" aria-label=\"Class\"\ninput placeholder=\"Name\" class=Themed testId=\"own\" aria-label=\"Own\"\n  ::placeholder\n    color=\"red\"\ntextarea placeholder=\"Notes\" testId=\"arm\" aria-label=\"Arm\"\n  ::placeholder\n    color=(on ? \"#00800080\" : none)\ninput placeholder=\"Plain\" testId=\"plain\" aria-label=\"Plain\"\nbutton press=flip testId=\"flip\"\n  text \"Flip\"",
     );
     let colour = |r: &Runner<NoData>, name: &str| {
         let node = r.kernel().node(id(r, name)).unwrap();

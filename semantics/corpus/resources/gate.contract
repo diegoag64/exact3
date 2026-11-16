@@ -33,7 +33,7 @@ component App
       text `${top.title} ${top.score} ${topFresh}` testId="top"
       text `${count} ${current(count)}` testId="count"
       text `${moreFresh}` testId="more"
-      input value=q change=setQ testId="q"
+      input value=q change=setQ testId="q" aria-label="Query"
       button "show" press=show testId="show"
       button "hide" press=hide testId="hide"
       button "again" press=again testId="again"

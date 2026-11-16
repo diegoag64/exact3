@@ -177,7 +177,7 @@ fn wide_plan(virtualized: bool) -> Vec<u8> {
     contract::compile(&if virtualized { src.replace("      column\n        for", "      list testId=\"window\" virtualized=true height=96 estimated-item-height=32 scrollTop=offset\n        for") } else { src.to_string() }).unwrap().encode()
 }
 fn row_refusal_plan() -> Vec<u8> {
-    let source=include_str!("../fixtures/rows.contract").replace("    button press=increment testId=`row-${position}` height=32\n      text `${item.title} ${count} 1 ${position}`", "    input press=increment input=refuse value=`${item.title} ${count} 1 ${position}` testId=`row-${position}` height=32");
+    let source=include_str!("../fixtures/rows.contract").replace("    button press=increment testId=`row-${position}` height=32\n      text `${item.title} ${count} 1 ${position}`", "    input press=increment input=refuse value=`${item.title} ${count} 1 ${position}` testId=`row-${position}` aria-label=`Row ${position}` height=32");
     contract::compile(&source).unwrap().encode()
 }
 fn clock_plan() -> Vec<u8> {

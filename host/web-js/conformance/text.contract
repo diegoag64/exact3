@@ -37,8 +37,8 @@ component Text
     grown = grown.replaceAll("", "$`$'").replaceAll("", "$`$'").replaceAll("", "$`$'")
   view
     column testId="root" gap=4 padding=8
-      input value=typed input=edit testId="typed" padding=4
-      input value=end input=setEnd testId="end" padding=4
+      input value=typed input=edit testId="typed" padding=4 aria-label="Typed"
+      input value=end input=setEnd testId="end" padding=4 aria-label="End"
       text typed.toLowerCase() testId="lower"
       text (typed.toLowerCase().includes("paris") ? "has paris" : "no paris") testId="has"
       text (end > start ? "after" : "not after") testId="order"

@@ -36,7 +36,7 @@ component App
     after(10, early)
   view
     column height="100%" width="100%"
-      input value=draft input=edit testId="search"
+      input value=draft input=edit testId="search" aria-label="Search"
       text ordered testId="order"
       button "Early" press=early testId="early"
       button "Late" press=late testId="late"

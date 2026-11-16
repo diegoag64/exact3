@@ -64,20 +64,20 @@ component App
         column font="-exact-headline" font-weight=(weighted ? "" : none) line-height=(weighted ? "  " : none)
           text testId="blank-child" font-size="-exact-body" "Blank clears the shorthand"
       row line-height="48px" gap=4
-        select testId="select-said" value="Static" font-size="-exact-body"
+        select testId="select-said" value="Static" font-size="-exact-body" aria-label="Static"
           option "Static"
-        select testId="select-bound-said" multiple=false value="Bound" font-size=(weighted ? "-exact-caption1" : "-exact-body")
+        select testId="select-bound-said" multiple=false value="Bound" font-size=(weighted ? "-exact-caption1" : "-exact-body") aria-label="Bound"
           option "Bound"
-        input type="date" testId="date-said" font-size="-exact-body"
-        input type="time" testId="time-bound-said" font-size=(weighted ? "-exact-caption1" : "-exact-body")
+        input type="date" testId="date-said" font-size="-exact-body" aria-label="Date"
+        input type="time" testId="time-bound-said" font-size=(weighted ? "-exact-caption1" : "-exact-body") aria-label="Time"
       row line-height="48px" gap=4
-        select testId="select-removed" multiple=false value="Removed" font-size=(weighted ? none : "-exact-body") line-height=(weighted ? none : 1.5)
+        select testId="select-removed" multiple=false value="Removed" font-size=(weighted ? none : "-exact-body") line-height=(weighted ? none : 1.5) aria-label="Removed"
           option "Removed"
-        input type="datetime-local" testId="datetime-removed" font-size=(weighted ? none : "-exact-body") line-height=(weighted ? none : 1.5)
+        input type="datetime-local" testId="datetime-removed" font-size=(weighted ? none : "-exact-body") line-height=(weighted ? none : 1.5) aria-label="Date and time"
       row gap=4
-        select testId="select-unsaid" value="Static" font-size="-exact-body"
+        select testId="select-unsaid" value="Static" font-size="-exact-body" aria-label="Static"
           option "Static"
-        select testId="select-bound-unsaid" value="Bound" font-size=(weighted ? "-exact-caption1" : "-exact-body")
+        select testId="select-bound-unsaid" value="Bound" font-size=(weighted ? "-exact-caption1" : "-exact-body") aria-label="Bound"
           option "Bound"
-        input type="date" testId="date-unsaid" font-size="-exact-body"
-        input type="time" testId="time-bound-unsaid" font-size=(weighted ? "-exact-caption1" : "-exact-body")
+        input type="date" testId="date-unsaid" font-size="-exact-body" aria-label="Date"
+        input type="time" testId="time-bound-unsaid" font-size=(weighted ? "-exact-caption1" : "-exact-body") aria-label="Time"

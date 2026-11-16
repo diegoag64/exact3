@@ -310,7 +310,7 @@ fn the_platform_is_built_measured_and_dropped_on_the_engine_thread() {
     assert!(mailbox.take_revision().unwrap().is_some());
 }
 
-const TWO_FIELDS: &str = "component App\n  state a = \"a\"\n  state b = \"b\"\n  action editA(v: string)\n    a = v\n  action editB(v: string)\n    b = v\n  view\n    column\n      input value=a input=editA testId=\"a\"\n      input value=b input=editB testId=\"b\"\n";
+const TWO_FIELDS: &str = "component App\n  state a = \"a\"\n  state b = \"b\"\n  action editA(v: string)\n    a = v\n  action editB(v: string)\n    b = v\n  view\n    column\n      input value=a input=editA testId=\"a\" aria-label=\"A\"\n      input value=b input=editB testId=\"b\" aria-label=\"B\"\n";
 fn tiny() -> Interim {
     let plan = contract::compile(TWO_FIELDS).unwrap().encode();
     struct Fixed;

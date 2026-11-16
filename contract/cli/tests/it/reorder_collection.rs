@@ -33,7 +33,7 @@ component App
     count = count + 1
   view
     column
-      input value=draft change=edit
+      input value=draft change=edit aria-label="Draft"
       list id="arrange" testId="list" virtualized=true height=100 reorderdrop=receive
         for x in rows key=x
           column reorderFor="arrange" disabled=disabled testId=`grip-${x}` height=20

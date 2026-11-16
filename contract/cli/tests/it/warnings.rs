@@ -55,7 +55,7 @@ fn a_header_node_the_ios_bar_drops_is_named_with_its_repair() {
     // field or tablist neither.
     assert_eq!(
         warned(&route(
-            "  text \"Hi\"\n  text \"List\" role=\"heading\" aria-level=1\n  input type=\"search\" value=q\n  input type=\"search\" value=q"
+            "  text \"Hi\"\n  text \"List\" role=\"heading\" aria-level=1\n  input type=\"search\" value=q aria-label=\"Q\"\n  input type=\"search\" value=q aria-label=\"Q\""
         )),
         [(UNPLACED.to_string(), 12), (UNPLACED.to_string(), 15)]
     );
@@ -73,7 +73,7 @@ fn what_the_bar_places_or_the_compiler_cannot_see_is_not_warned() {
     for header in [
         // The heading, its subtitle, a search field, a tablist, a button
         // that presses and one that opens a popover, a spacer between.
-        "  text \"List\" role=\"heading\" aria-level=1\n  text \"3 left\"\n  view flex=1\n  input type=\"search\" value=q\n  row role=\"tablist\"\n    button role=\"tab\" aria-selected=true press=go\n      text \"A\"\n  button press=go testId=\"add\"\n    text \"Add\"\n  button popovertarget=\"menu\"\n    text \"More\"",
+        "  text \"List\" role=\"heading\" aria-level=1\n  text \"3 left\"\n  view flex=1\n  input type=\"search\" value=q aria-label=\"Q\"\n  row role=\"tablist\"\n    button role=\"tab\" aria-selected=true press=go\n      text \"A\"\n  button press=go testId=\"add\"\n    text \"Add\"\n  button popovertarget=\"menu\"\n    text \"More\"",
         // A heading's group: an avatar before it, a line of glyphs after.
         "  row\n    box background-color=\"-exact-system-blue\"\n      text \"AL\"\n    text \"One\" role=\"heading\" aria-level=1\n    row\n      image \"symbol:sf/bell.slash\"\n      text \"Muted\"",
         // A pressable group around the heading is the title, tapped.
@@ -557,8 +557,6 @@ fn exclusive_arms_and_a_queue_send_beside_an_assignment_are_not_named() {
     assert_eq!(warned(queued), []);
 }
 
-const UNLABELLED: &str = "lower-button-unlabelled";
-
 /// One screen of buttons, its view's lines at 6 on, with a `Pill`
 /// component whose button is filled through its slot.
 fn buttons(view: &str) -> String {
@@ -566,52 +564,6 @@ fn buttons(view: &str) -> String {
     format!(
         "component App\n  state label = \"Add\"\n  action go\n    label = \"x\"\n  view\n    column\n{view}component Pill\n  slot\n  view\n    button width=44 height=44\n      children\n"
     )
-}
-
-#[test]
-fn a_button_with_nothing_to_say_is_named_with_its_repair() {
-    // water-tracker's +500 ml button: no child, blank on every host.
-    let blank = buttons("button press=go testId=\"add-500\" flex=1");
-    assert_eq!(warned(&blank), [(UNLABELLED.to_string(), 7)]);
-    let (_, warnings) = contract::compile_warned(&blank);
-    assert!(
-        warnings[0]
-            .message
-            .contains("holds no text and no `aria-label`")
-            && warnings[0].message.contains("Put its words in it")
-            && warnings[0].message.contains("docs/recipes/symbols.md"),
-        "{warnings:?}"
-    );
-    // A symbol with no name is drawn and read as nothing; a swatch, an
-    // empty text and an `svg` of shapes say nothing either.
-    let symbol = buttons("button press=go appearance=\"none\"\n  image \"symbol:add\"");
-    assert_eq!(warned(&symbol), [(UNLABELLED.to_string(), 7)]);
-    let (_, warnings) = contract::compile_warned(&symbol);
-    assert!(
-        warnings[0]
-            .message
-            .contains("shows only an image with no name")
-            && warnings[0]
-                .message
-                .contains("`aria-label=\"Add\"` on the button"),
-        "{warnings:?}"
-    );
-    for view in [
-        "button press=go\n  row\n    view width=10 height=10 background-color=\"-exact-system-red\"",
-        "button press=go aria-label=\"\"\n  text \"\"",
-        "button press=go\n  svg viewBox=\"0 0 10 10\" width=10 height=10\n    circle cx=5 cy=5 r=4",
-        "button press=go\n  if label == \"\"\n    image \"symbol:add\"",
-    ] {
-        assert_eq!(
-            warned(&buttons(view)),
-            [(UNLABELLED.to_string(), 7)],
-            "{view}"
-        );
-    }
-    // A component used twice is one line, at its button; an empty slot
-    // fill leaves it blank.
-    let pills = buttons("Pill()\nPill()");
-    assert_eq!(warned(&pills), [(UNLABELLED.to_string(), 12)]);
 }
 
 #[test]
@@ -1176,7 +1128,10 @@ fn what_fits_or_the_compiler_cannot_see_is_not_named_for_width_and_padding() {
             "hidden",
             "column padding=24 width=\"100%\" display=\"none\"\n  text \"a\"",
         ),
-        ("a field", "input width=\"100%\" padding=12 value=label"),
+        (
+            "a field",
+            "input width=\"100%\" padding=12 value=label aria-label=\"Label\"",
+        ),
         // A row's items shrink to fit; a grid's resolve against a cell.
         (
             "in a row",

@@ -26,7 +26,7 @@ component App
       text t("unicode", who=name) testId="unicode"
       text first testId="first"
       text log testId="log"
-      input value=name change=rename testId="name"
+      input value=name change=rename testId="name" aria-label="Name"
       button "more" press=more testId="more"
 
 test "texts"

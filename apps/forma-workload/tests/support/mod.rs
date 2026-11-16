@@ -38,11 +38,22 @@ pub fn entry_plan(entry: &str) -> Plan {
     contract::compile_path(&path).unwrap_or_else(|e| panic!("{e}"))
 }
 
+/// The starter's source without the design's control rows it needs a design for.
 #[allow(dead_code)]
-pub fn starter_plan() -> Plan {
-    let source = read("forma-starter", "app.contract").replace(
+pub fn starter_source() -> String {
+    read("forma-starter", "app.contract").replace(
         " color=\"control.accent\" border-radius=\"control.radius\"",
         "",
+    )
+}
+
+/// The starter as the accessibility brief leaves it: its icon action has no name before
+/// that brief, and a control with no name does not compile (LLP 1172.024 V11).
+#[allow(dead_code)]
+pub fn starter_plan() -> Plan {
+    let source = starter_source().replace(
+        "testId=\"starter-icon\"",
+        "testId=\"starter-icon\" aria-label=\"Add an action\"",
     );
     contract::compile(&source).unwrap_or_else(|error| panic!("{error}"))
 }

@@ -35,4 +35,4 @@ component StopBubble
       scroll testId="scroller" height=80 wheel=stopWheel scroll=scrolledTo
         box height=400
       box testId="focuser" height=30 pointerdown=focusField
-      input id="field" testId="field" focus=stopFocus
+      input id="field" testId="field" focus=stopFocus aria-label="Field"

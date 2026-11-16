@@ -101,26 +101,21 @@ fn the_unnamed_icon_brief_introduces_a_new_compiled_name_and_keeps_activation() 
         .find(|b| b["id"].as_str() == Some("accessibility-fix"))
         .unwrap();
     let target = brief["node"].as_str().unwrap();
-    let r = boot(starter_plan(), "/");
-    let node = r.kernel().node(view(&r, target)).unwrap();
-    assert!(node
-        .props
-        .str(PropId::AccessibilityLabel)
-        .unwrap_or("")
-        .is_empty());
+    // Before the brief the action has no name, and the compiler refuses it there.
+    let refused = contract::compile(&starter_source()).unwrap_err();
+    assert_eq!(refused.id, "lower-control-image-unnamed", "{refused}");
+    let line = starter_source()
+        .lines()
+        .position(|l| l.contains(&format!("testId=\"{target}\"")));
+    assert_eq!(Some(refused.span.line as usize - 1), line, "{refused}");
     let after = brief["name_after"]
         .as_str()
         .expect("brief must require a new name");
     assert!(!after.is_empty());
-    let source = read("forma-starter", "app.contract")
-        .replace(
-            " color=\"control.accent\" border-radius=\"control.radius\"",
-            "",
-        )
-        .replace(
-            &format!("testId=\"{target}\""),
-            &format!("testId=\"{target}\" aria-label=\"{after}\""),
-        );
+    let source = starter_source().replace(
+        &format!("testId=\"{target}\""),
+        &format!("testId=\"{target}\" aria-label=\"{after}\""),
+    );
     let (plan, warnings) = contract::compile_warned(&source);
     assert!(warnings.is_empty(), "{warnings:?}");
     let mut r = boot(plan.unwrap(), "/");

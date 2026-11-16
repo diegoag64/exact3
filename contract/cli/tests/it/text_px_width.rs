@@ -128,12 +128,27 @@ fn text_width_uses_visible_paragraph_runs() {
 #[test]
 fn text_width_counts_text_fields() {
     cases(&[
-        ("input value=\"Monday\" width=48 font=\"-exact-body\"", true),
-        ("input value=\"Monday\" width=48", true),
-        ("textarea value=\"Monday\" width=48", true),
-        ("input value=\"Monday\" width=48 font-size=16", false),
-        ("textarea value=\"Monday\" width=48 font-size=16", false),
-        ("input type=\"checkbox\" checked=true width=48", false),
+        (
+            "input value=\"Monday\" width=48 font=\"-exact-body\" aria-label=\"Field\"",
+            true,
+        ),
+        ("input value=\"Monday\" width=48 aria-label=\"Field\"", true),
+        (
+            "textarea value=\"Monday\" width=48 aria-label=\"Text\"",
+            true,
+        ),
+        (
+            "input value=\"Monday\" width=48 font-size=16 aria-label=\"Field\"",
+            false,
+        ),
+        (
+            "textarea value=\"Monday\" width=48 font-size=16 aria-label=\"Text\"",
+            false,
+        ),
+        (
+            "input type=\"checkbox\" checked=true width=48 aria-label=\"Field\"",
+            false,
+        ),
     ]);
 }
 
@@ -149,11 +164,11 @@ fn text_width_restarts_inheritance_at_native_controls() {
             true,
         ),
         (
-            "column font-size=16\n  input value=\"Low\" width=96 font-size=\"1em\"",
+            "column font-size=16\n  input value=\"Low\" width=96 font-size=\"1em\" aria-label=\"Field\"",
             true,
         ),
         (
-            "column font-size=16\n  textarea value=\"Low\" width=96",
+            "column font-size=16\n  textarea value=\"Low\" width=96 aria-label=\"Text\"",
             true,
         ),
         (
@@ -169,7 +184,7 @@ fn text_width_restarts_inheritance_at_native_controls() {
             false,
         ),
         (
-            "column font-size=16\n  input value=\"Low\" width=96 appearance=\"none\"",
+            "column font-size=16\n  input value=\"Low\" width=96 appearance=\"none\" aria-label=\"Field\"",
             false,
         ),
     ]);
@@ -208,11 +223,11 @@ fn text_width_inherits_cleared_font_rows() {
         cases(&[
             (&format!("column font-size=\"-exact-body\"\n  text \"Mon\" font-size=\"{word}\" width=48"), true),
             (&format!("column font-size=16\n  text \"Mon\" font-size=\"{word}\" width=48"), false),
-            (&format!("column font-size=16\n  input value=\"Mon\" font-size=\"{word}\" width=48"), false),
-            (&format!("column font-size=16\n  textarea value=\"Mon\" font-size=\"{word}\" width=48"), false),
+            (&format!("column font-size=16\n  input value=\"Mon\" font-size=\"{word}\" width=48 aria-label=\"Field\""), false),
+            (&format!("column font-size=16\n  textarea value=\"Mon\" font-size=\"{word}\" width=48 aria-label=\"Text\""), false),
             (&format!("column font-size=16\n  button width=96 font-size=\"{word}\"\n    text \"Mon\""), false),
             (&format!("column font-size=16\n  button font-size=\"{word}\"\n    text \"Mon\" font-size=\"1em\" width=48"), false),
-            (&format!("column font-size=\"1rem\"\n  input value=\"Mon\" font-size=\"{word}\" width=48"), true),
+            (&format!("column font-size=\"1rem\"\n  input value=\"Mon\" font-size=\"{word}\" width=48 aria-label=\"Field\""), true),
             (&format!("column font-size=\"1rem\"\n  button width=96 font-size=\"{word}\"\n    text \"Mon\""), true),
         ]);
     }
@@ -252,15 +267,15 @@ fn text_width_uses_lowered_control_appearance() {
         ("column font-size=16\n  button \"Monday\" width=48", true),
         ("column font-size=16\n  button \"Monday\" width=48 font-size=16", false),
         ("column font-size=16\n  button \"Monday\" width=48 font-size=\"inherit\"", false),
-        ("column font-size=16\n  input value=\"Mon\" width=48 background-color=\"transparent\"", false),
-        ("column font-size=16\n  textarea value=\"Mon\" width=48 border-radius=4", false),
+        ("column font-size=16\n  input value=\"Mon\" width=48 background-color=\"transparent\" aria-label=\"Field\"", false),
+        ("column font-size=16\n  textarea value=\"Mon\" width=48 border-radius=4 aria-label=\"Text\"", false),
         ("column font-size=16\n  button width=48 background-color=\"transparent\"\n    text \"Mon\"", false),
         ("column font-size=16\n  button width=48\n    column\n      text \"Mon\"", false),
         ("column font-size=16\n  button width=48\n    text \"Mon\" width=48", false),
         ("column font-size=16\n  canvas width=100 height=100\n    button width=48\n      text \"Mon\"", false),
-        ("column font-size=16\n  input value=\"Mon\" width=48", true),
+        ("column font-size=16\n  input value=\"Mon\" width=48 aria-label=\"Field\"", true),
         ("column font-size=16\n  button width=48\n    text \"Mon\"", true),
-        ("column font-size=16\n  input value=\"Mon\" width=48 background-color=\"transparent\" font-size=\"1rem\"", true),
+        ("column font-size=16\n  input value=\"Mon\" width=48 background-color=\"transparent\" font-size=\"1rem\" aria-label=\"Field\"", true),
         ("column font-size=16\n  button width=48 background-color=\"transparent\"\n    text \"Mon\" font-size=\"1rem\"", true),
         ("button class=(on ? On : Off) width=48\n  text \"Mon\" font-size=\"1em\"", false),
         ("button class=(on ? On : Off) width=48\n  text \"Mon\" font-size=\"1rem\"", false),
@@ -311,9 +326,9 @@ fn text_width_walks_html_inside_svg_foreign_objects() {
         ("svg width=48\n  text \"Monday\" font-size=\"-exact-body\"", false),
         ("svg\n  foreignObject width=200 height=80\n    svg width=48\n      text \"Monday\" font-size=\"-exact-body\"", false),
         ("svg\n  defs\n    symbol id=\"label\"\n      foreignObject width=200 height=80\n        text \"Monday\" width=48", false),
-        ("column font-size=16\n  svg\n    foreignObject width=200 height=80\n      input value=\"Monday\" width=48", false),
+        ("column font-size=16\n  svg\n    foreignObject width=200 height=80\n      input value=\"Monday\" width=48 aria-label=\"Field\"", false),
         ("column font-size=16\n  svg\n    foreignObject width=200 height=80\n      button width=48\n        text \"Monday\"", false),
-        ("column font-size=16\n  svg\n    foreignObject width=200 height=80\n      input value=\"Monday\" font-size=\"1rem\" width=48", true),
+        ("column font-size=16\n  svg\n    foreignObject width=200 height=80\n      input value=\"Monday\" font-size=\"1rem\" width=48 aria-label=\"Field\"", true),
     ]);
 }
 

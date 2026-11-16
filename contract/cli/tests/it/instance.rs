@@ -377,7 +377,7 @@ fn a_row_initializer_must_conform_before_the_row_is_published() {
 
 #[test]
 fn an_action_parameter_shadows_a_same_named_child_prop() {
-    let src = "component App\n  view\n    Capture(value=\"prop\")\ncomponent Capture\n  props\n    value: string\n  state seen = \"\"\n  action capture(value: string)\n    seen = value\n  view\n    column\n      input value=seen change=capture testId=\"capture-input\"\n      text seen testId=\"capture-result\"\n";
+    let src = "component App\n  view\n    Capture(value=\"prop\")\ncomponent Capture\n  props\n    value: string\n  state seen = \"\"\n  action capture(value: string)\n    seen = value\n  view\n    column\n      input value=seen change=capture testId=\"capture-input\" aria-label=\"Capture input\"\n      text seen testId=\"capture-result\"\n";
     let plan = contract::compile(src).unwrap();
     let mut r = Runner::boot(
         plan,

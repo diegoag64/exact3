@@ -9,4 +9,4 @@ errors = { lower-unknown-attr = 2 }
 [[app]]
 directory = "apps/forma-starter"
 llp = "LLP 1177.007 §4"
-errors = { forma-dial = 2, lower-attr-value = 6 }
+errors = { forma-dial = 2, lower-attr-value = 6, lower-control-image-unnamed = 1 }

@@ -44,7 +44,7 @@ fn token(plan: &Plan) -> &str {
 #[test]
 fn a_token_edit_and_inverse_replace_the_running_plan_and_keep_session_state() {
     let app = App::new();
-    app.write("app.contract", "component App\n  state draft = \"before\"\n  action edit(v: string)\n    draft = v\n  view\n    column\n      input value=draft input=edit testId=\"draft\"\n      text draft color=\"ink\" testId=\"label\"\n");
+    app.write("app.contract", "component App\n  state draft = \"before\"\n  action edit(v: string)\n    draft = v\n  view\n    column\n      input value=draft input=edit testId=\"draft\" aria-label=\"Draft\"\n      text draft color=\"ink\" testId=\"label\"\n");
     app.write(
         "app.forma",
         "forma t\n\ntheme\n  ink = #1d4ed8  scheme=fixed\n",

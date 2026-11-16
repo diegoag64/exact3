@@ -237,7 +237,7 @@ fn resize_given_an_action_is_the_element_resize_event_and_a_string_is_css() {
     column
       column id="outer" width=(wide ? 300 : 200) padding=5 resize=fit
         column id="inner" height=20 resize=fit
-      textarea resize="none"
+      textarea resize="none" aria-label="Text"
       button press=widen testId="widen"
         text "w"
 "#,
@@ -288,7 +288,8 @@ fn resize_given_an_action_is_the_element_resize_event_and_a_string_is_css() {
     assert_eq!(due[0].1.width, 300.0);
     // A string is CSS's property: the person's grip on a textarea.
     for value in ["none", "both", "horizontal", "vertical", "block", "inline"] {
-        let source = format!("component App\n  view\n    textarea resize=\"{value}\"\n");
+        let source =
+            format!("component App\n  view\n    textarea resize=\"{value}\" aria-label=\"Text\"\n");
         contract::compile(&source).unwrap_or_else(|e| panic!("resize={value}: {e:?}"));
     }
     // An action whose last parameter is not the record leaves it unbound.

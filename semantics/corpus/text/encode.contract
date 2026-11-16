@@ -7,7 +7,7 @@ component App
     s = v
   view
     column
-      input value=s change=set testId="in"
+      input value=s change=set testId="in" aria-label="Text"
       text e testId="e"
 
 test "reserved characters"

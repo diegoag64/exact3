@@ -412,7 +412,7 @@ fn imported_routes_cannot_claim_a_root_and_root_routes_survive_component_lifting
             "analyze-routes-not-root"
         );
     }
-    let child = "component Screen\n  props\n    entry: Entry\n  state draft = entry.url\n  action edit(value: string)\n    draft = value\n  view\n    input value=draft change=edit testId=`draft-${entry.id}`\n";
+    let child = "component Screen\n  props\n    entry: Entry\n  state draft = entry.url\n  action edit(value: string)\n    draft = value\n  view\n    input value=draft change=edit testId=`draft-${entry.id}` aria-label=\"Draft\"\n";
     std::fs::write(dir.join("shared.contract"), child).unwrap();
     let source = SOURCE.replace(
         "          button appearance=\"none\" id=\"back\" press=back",

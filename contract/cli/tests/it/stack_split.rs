@@ -175,8 +175,8 @@ fn a_decorative_chevron_cannot_opt_out_another_rows_route_link() {
 fn the_outer_press_owns_a_row_even_when_it_or_its_child_links_to_a_route() {
     for rows in [
         "              link href=\"/item/a\" press=pick(\"a\")\n                text \"A\"",
-        "              column press=pick(\"a\")\n                link href=\"/item/a\"\n                  text \"A\"",
-        "              column press=pick(\"a\")\n                button press=open(\"a\")\n                  text \"A\"",
+        "              column press=pick(\"a\") role=\"button\"\n                link href=\"/item/a\"\n                  text \"A\"",
+        "              column press=pick(\"a\") role=\"button\"\n                button press=open(\"a\")\n                  text \"A\"",
     ] {
         let r = boot(&app("", "", rows));
         assert_eq!(split(&r), None, "{rows}");

@@ -17,7 +17,7 @@ component App
     a = v
   view
     column
-      input value=a change=setA testId="a"
+      input value=a change=setA testId="a" aria-label="A"
       text (a < b ? "before" : "not before") testId="order"
 
 test "initial"

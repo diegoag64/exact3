@@ -18,15 +18,15 @@ component FocusBubble
       showA = false
   view
     column testId="root" gap=8 padding=8
-      input id="before" testId="before"
+      input id="before" testId="before" aria-label="Before"
       column id="wrapper" focusin=entered focusout=left testId="wrapper"
         if showA
-          input id="a" key=removeA testId="a"
-        input id="b" testId="b"
-      input id="after" testId="after"
+          input id="a" key=removeA testId="a" aria-label="A"
+        input id="b" testId="b" aria-label="B"
+      input id="after" testId="after" aria-label="After"
       button "Focus B" press=toB testId="programmatic"
       text log testId="log"
       column focusin=entered focusout=left
         column focusin=stopped focusout=stopped
-          input id="stopA" testId="stopA"
-          input id="stopB" testId="stopB"
+          input id="stopA" testId="stopA" aria-label="Stop A"
+          input id="stopB" testId="stopB" aria-label="Stop B"

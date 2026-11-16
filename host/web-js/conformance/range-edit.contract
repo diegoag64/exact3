@@ -37,7 +37,7 @@ component RangeEdit
     setRangeText("editor", "bad", 9, 4)
   view
     column testId="root" padding=16 gap=8
-      textarea id="editor" testId="editor" value=body input=edited select=selected selectionchange=moving beforeinput=editing rows=3
+      textarea id="editor" testId="editor" value=body input=edited select=selected selectionchange=moving beforeinput=editing rows=3 aria-label="Editor"
       button press=pick testId="pick"
         text "Select reference"
       button press=replace testId="replace"

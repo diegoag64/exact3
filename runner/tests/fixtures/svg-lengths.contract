@@ -7,8 +7,8 @@ component App
     unit = next
   view
     column
-      input testId="value" value=value input=set
-      input testId="unit" value=unit input=assemble
+      input testId="value" value=value input=set aria-label="Value"
+      input testId="unit" value=unit input=assemble aria-label="Unit"
       svg width=200 height=100
         line testId="invalid-literal-line" x1="" y1="10px 20px" x2="1e9999"
         text "Empty" testId="invalid-literal-text" x=""

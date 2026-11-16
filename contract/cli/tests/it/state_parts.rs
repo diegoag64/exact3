@@ -168,7 +168,7 @@ fn a_disabled_part_marks_the_disabled_look() {
 #[test]
 fn a_state_part_is_refused_where_it_cannot_be() {
     let node = |part: &str| {
-        format!("component App\n  state on = false\n  view\n    column\n      column press=go testId=\"b\"\n        {part}\n        text \"b\"\n  action go\n    on = !on\n")
+        format!("component App\n  state on = false\n  view\n    column\n      column press=go testId=\"b\" role=\"button\"\n        {part}\n        text \"b\"\n  action go\n    on = !on\n")
     };
     assert_eq!(
         refused(&node(":disabled\n          width = \"10px\"")),
@@ -214,11 +214,11 @@ fn a_state_part_is_refused_where_it_cannot_be() {
     );
     assert_eq!(refused("component App\n  view\n    column\n      text \"a\"\n      :hover\n        opacity = 0.5\n"), "syntax-state");
     assert_eq!(
-        refused("component App\n  state on = false\n  view\n    input type=\"checkbox\" checked=on\n      :checked\n        background-color = \"#00ff00\"\n"),
+        refused("component App\n  state on = false\n  view\n    input type=\"checkbox\" checked=on aria-label=\"On\"\n      :checked\n        background-color = \"#00ff00\"\n"),
         "lower-state-target"
     );
     assert_eq!(
-        refused("component App\n  state rows = [\"a\"]\n  view\n    list flex=1\n      for row in rows key=row\n        column press=go\n          :hover\n            opacity = 0.5\n          text row\n  action go\n    rows = rows\n"),
+        refused("component App\n  state rows = [\"a\"]\n  view\n    list flex=1\n      for row in rows key=row\n        column press=go role=\"button\"\n          :hover\n            opacity = 0.5\n          text row\n  action go\n    rows = rows\n"),
         "lower-state-target"
     );
     // A host state's literal rows compile (recorded for the hosts).
@@ -238,7 +238,7 @@ fn fmt_keeps_a_state_part() {
 /// look (LLP 1121 D8).
 #[test]
 fn a_host_states_look_is_recorded_one_a_state() {
-    let src = "style Card\n  background-color = \"#ffffff\"\n  :active\n    background-color = \"#eeeeee\"\n    opacity = 0.9\n  :hover\n    border-color = \"#cccccc\"\n\ncomponent App\n  state on = false\n  action go\n    on = !on\n  view\n    column class=Card press=go testId=\"card\"\n      :active\n        background-color = \"#dddddd\"\n        color = \"#ff0000\"\n      text \"c\"\n";
+    let src = "style Card\n  background-color = \"#ffffff\"\n  :active\n    background-color = \"#eeeeee\"\n    opacity = 0.9\n  :hover\n    border-color = \"#cccccc\"\n\ncomponent App\n  state on = false\n  action go\n    on = !on\n  view\n    column class=Card press=go testId=\"card\" role=\"button\"\n      :active\n        background-color = \"#dddddd\"\n        color = \"#ff0000\"\n      text \"c\"\n";
     let plan = contract::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
     let node = plan.looks.first().expect("a node with looks").node;
     let looks: Vec<_> = plan.looks.iter().filter(|l| l.node == node).collect();
@@ -283,7 +283,7 @@ fn a_host_states_look_is_recorded_one_a_state() {
 #[test]
 fn active_and_the_press_paint_are_one_spelling() {
     let node = |rows: &str, part: &str| {
-        format!("style Card\n  {rows}\n\ncomponent App\n  state on = false\n  action go\n    on = !on\n  view\n    column class=Card press=go\n      :active\n        {part}\n      text \"b\"\n")
+        format!("style Card\n  {rows}\n\ncomponent App\n  state on = false\n  action go\n    on = !on\n  view\n    column class=Card press=go role=\"button\"\n      :active\n        {part}\n      text \"b\"\n")
     };
     for (rows, part) in [
         ("-exact-press-opacity = 0.5", "opacity = 0.9"),
@@ -317,7 +317,7 @@ fn active_and_the_press_paint_are_one_spelling() {
 /// states in; a plan out of that order is refused (hosts binary-search).
 #[test]
 fn looks_are_by_node_then_state() {
-    let src = "component App\n  state on = false\n  action go\n    on = !on\n  view\n    column\n      column press=go testId=\"a\"\n        :focus-visible\n          opacity = 0.8\n        :hover\n          opacity = 0.5\n        text \"a\"\n      column press=go testId=\"b\"\n        :focus-visible\n          opacity = 0.7\n        :hover\n          opacity = 0.6\n        text \"b\"\n";
+    let src = "component App\n  state on = false\n  action go\n    on = !on\n  view\n    column\n      column press=go testId=\"a\" role=\"button\"\n        :focus-visible\n          opacity = 0.8\n        :hover\n          opacity = 0.5\n        text \"a\"\n      column press=go testId=\"b\" role=\"button\"\n        :focus-visible\n          opacity = 0.7\n        :hover\n          opacity = 0.6\n        text \"b\"\n";
     let mut plan = contract::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
     let keys: Vec<_> = plan.looks.iter().map(|l| (l.node.0, l.state)).collect();
     assert_eq!(keys.len(), 4, "{keys:?}");
@@ -345,7 +345,7 @@ fn looks_are_by_node_then_state() {
 /// lint, never a refusal; a class's part on such a node is not judged.
 #[test]
 fn a_state_its_node_never_meets_is_linted() {
-    let src = "style Toggle\n  :disabled\n    opacity = 0.5\n\ncomponent App\n  state on = false\n  action go\n    on = !on\n  view\n    column\n      column press=go testId=\"own\"\n        :disabled\n          opacity = 0.5\n        text \"own\"\n      column class=Toggle press=go testId=\"class\"\n        text \"class\"\n      column press=go disabled=on testId=\"met\"\n        :disabled\n          opacity = 0.5\n        text \"met\"\n";
+    let src = "style Toggle\n  :disabled\n    opacity = 0.5\n\ncomponent App\n  state on = false\n  action go\n    on = !on\n  view\n    column\n      column press=go testId=\"own\" role=\"button\"\n        :disabled\n          opacity = 0.5\n        text \"own\"\n      column class=Toggle press=go testId=\"class\" role=\"button\"\n        text \"class\"\n      column press=go disabled=on testId=\"met\" role=\"button\"\n        :disabled\n          opacity = 0.5\n        text \"met\"\n";
     let (plan, warnings) = contract::compile_warned(src);
     assert!(plan.is_ok(), "{plan:?}");
     let dead: Vec<_> = warnings
@@ -361,7 +361,7 @@ fn a_state_its_node_never_meets_is_linted() {
 /// on a link (LLP 1121 D8), and is not linted; a `text` link is.
 #[test]
 fn an_active_part_without_a_press_is_linted() {
-    let src = "component App\n  state n = 0\n  state url = \"https://example.com\"\n  action go\n    n = n + 1\n  view\n    column\n      column testId=\"dead\"\n        :active\n          opacity = 0.5\n        text \"d\"\n      column press=go testId=\"live\"\n        :active\n          opacity = 0.5\n        text \"l\"\n      text \"link\" href=\"https://example.com\"\n        :active\n          opacity = 0.5\n      link href=\"https://example.com\"\n        :active\n          opacity = 0.5\n        text \"l\"\n      link href=url\n        :active\n          opacity = 0.5\n        text \"b\"\n";
+    let src = "component App\n  state n = 0\n  state url = \"https://example.com\"\n  action go\n    n = n + 1\n  view\n    column\n      column testId=\"dead\"\n        :active\n          opacity = 0.5\n        text \"d\"\n      column press=go testId=\"live\" role=\"button\"\n        :active\n          opacity = 0.5\n        text \"l\"\n      text \"link\" href=\"https://example.com\"\n        :active\n          opacity = 0.5\n      link href=\"https://example.com\"\n        :active\n          opacity = 0.5\n        text \"l\"\n      link href=url\n        :active\n          opacity = 0.5\n        text \"b\"\n";
     let (plan, warnings) = contract::compile_warned(src);
     assert!(plan.is_ok(), "{plan:?}");
     let dead: Vec<_> = warnings
@@ -380,7 +380,7 @@ fn an_active_part_without_a_press_is_linted() {
 /// an `hr` its separator, unless the state holds; a `:checked` row is no disabled look.
 #[test]
 fn a_state_keeps_the_base_it_does_not_write() {
-    let src = "style A\n  background-color = \"#111111\"\n  :disabled\n    background-color = \"#0000ff\"\n\nstyle B\n  background-color = \"#222222\"\n\ncomponent App\n  state pick = true\n  state busy = false\n  action swap\n    pick = !pick\n  action hold\n    busy = !busy\n  view\n    column\n      column press=swap testId=\"swap\"\n        text \"swap\"\n      column press=hold testId=\"hold\"\n        text \"hold\"\n      column class=(pick ? A : B) disabled=busy testId=\"c\"\n        text \"c\"\n      text testId=\"p\"\n        text \"link\" href=\"https://example.com\" disabled=busy testId=\"link\"\n          :disabled\n            color = \"#808080\"\n";
+    let src = "style A\n  background-color = \"#111111\"\n  :disabled\n    background-color = \"#0000ff\"\n\nstyle B\n  background-color = \"#222222\"\n\ncomponent App\n  state pick = true\n  state busy = false\n  action swap\n    pick = !pick\n  action hold\n    busy = !busy\n  view\n    column\n      column press=swap testId=\"swap\" role=\"button\"\n        text \"swap\"\n      column press=hold testId=\"hold\" role=\"button\"\n        text \"hold\"\n      column class=(pick ? A : B) disabled=busy testId=\"c\"\n        text \"c\"\n      text testId=\"p\"\n        text \"link\" href=\"https://example.com\" disabled=busy testId=\"link\"\n          :disabled\n            color = \"#808080\"\n";
     let mut r = booted(src);
     press(&mut r, "hold");
     assert_eq!(colour(&r, "c", StyleId::BackgroundColor), "#0000ff");
@@ -401,7 +401,7 @@ fn a_state_keeps_the_base_it_does_not_write() {
         "the link's own colour while enabled"
     );
     // `:checked` opacity alone: no disabled look.
-    let checked = contract::compile("component App\n  state on = false\n  action go\n    on = !on\n  view\n    column press=go disabled=on aria-pressed=on\n      :checked\n        opacity = 0.5\n      text \"c\"\n").unwrap();
+    let checked = contract::compile("component App\n  state on = false\n  action go\n    on = !on\n  view\n    column press=go disabled=on aria-pressed=on role=\"button\"\n      :checked\n        opacity = 0.5\n      text \"c\"\n").unwrap();
     let styled = checked.nodes.iter().any(|n| {
         n.bindings.iter().any(|b| {
             let b = checked.binding(b);
@@ -420,7 +420,7 @@ fn round_one_refusals_and_typing() {
         "lower-state-target"
     );
     // A component's element as a list's row and elsewhere: refused only as the row.
-    let card = "component Card\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column press=go\n      :hover\n        background-color = \"#0000ff\"\n      text \"x\"\n";
+    let card = "component Card\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column press=go role=\"button\"\n      :hover\n        background-color = \"#0000ff\"\n      text \"x\"\n";
     assert_eq!(
         refused(&format!(
             "component App\n  view\n    column\n      Card()\n\n{card}"
@@ -442,7 +442,7 @@ fn round_one_refusals_and_typing() {
         "syntax-state"
     );
     // fmt keeps a continuation after a state block on its own line.
-    let src = "component App\n  state busy = false\n  view\n    column press=go disabled=busy background-color=\"#ff0000\" padding-top=10 padding-bottom=10 padding-left=12 padding-right=12\n      :disabled\n        opacity=0.5\n      testId=\"b\"\n      text \"b\"\n  action go\n    busy = !busy\n";
+    let src = "component App\n  state busy = false\n  view\n    column press=go disabled=busy background-color=\"#ff0000\" padding-top=10 padding-bottom=10 padding-left=12 padding-right=12 role=\"button\"\n      :disabled\n        opacity=0.5\n      testId=\"b\"\n      text \"b\"\n  action go\n    busy = !busy\n";
     let once = contract_syntax::fmt::format(src).unwrap();
     assert_eq!(contract_syntax::fmt::format(&once).unwrap(), once);
 }
@@ -492,7 +492,7 @@ fn round_two_edges() {
         "compiled"
     );
     // A refused look in a mapped build: the compile says why, and panics not.
-    let src = "component App\n  view\n    column\n      column press=go\n        :hover\n          opacity=true\n        text \"a\"\n      column\n        text \"b\"\n  state n = 0\n  action go\n    n = n + 1\n";
+    let src = "component App\n  view\n    column\n      column press=go role=\"button\"\n        :hover\n          opacity=true\n        text \"a\"\n      column\n        text \"b\"\n  state n = 0\n  action go\n    n = n + 1\n";
     let dir = std::env::temp_dir().join(format!("exact3-state-mapped-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -507,14 +507,14 @@ fn round_two_edges() {
 #[test]
 fn export_handles_reference_edges() {
     assert_eq!(
-        refused("component App\n  state rows = [\"a\"]\n  view\n    list flex=1\n      for row in rows key=row\n        column press=go delete=go aria-pressed=true\n          :checked\n            background-color = \"#00ff00\"\n          text row\n  action go\n    rows = rows\n"),
+        refused("component App\n  state rows = [\"a\"]\n  view\n    list flex=1\n      for row in rows key=row\n        column press=go delete=go aria-pressed=true role=\"button\"\n          :checked\n            background-color = \"#00ff00\"\n          text row\n  action go\n    rows = rows\n"),
         "lower-state-target"
     );
     assert_eq!(
         refused("component App\n  state busy = false\n  view\n    list appearance=\"auto\"\n      section\n        header\n          text \"H\" disabled=busy\n            :disabled\n              opacity = 0.5\n        text \"r\"\n"),
         "compiled"
     );
-    let src = "component App\n  state x = 0.7\n  state busy = false\n  state opt: option<number> = some(0.2)\n  action hold\n    busy = !busy\n  view\n    column\n      column press=hold testId=\"hold\"\n        text \"hold\"\n      column opacity=x disabled=busy testId=\"m\"\n        :disabled\n          opacity=match opt { case some(x) => none, case none => 0.5 }\n        text \"m\"\n";
+    let src = "component App\n  state x = 0.7\n  state busy = false\n  state opt: option<number> = some(0.2)\n  action hold\n    busy = !busy\n  view\n    column\n      column press=hold testId=\"hold\" role=\"button\"\n        text \"hold\"\n      column opacity=x disabled=busy testId=\"m\"\n        :disabled\n          opacity=match opt { case some(x) => none, case none => 0.5 }\n        text \"m\"\n";
     let mut r = booted(src);
     press(&mut r, "hold");
     let key = r.kernel().find_by_test_id("m")[0];
@@ -547,7 +547,7 @@ fn a_param_read_only_by_a_state_part_is_reached() {
     .unwrap();
     std::fs::write(
         dir.join("app.contract"),
-        "component App\n  view\n    PostButton()\n\ncomponent PostButton\n  state busy = false\n  action post\n    busy = !busy\n  params\n    fill: color = \"accent.fill\"  control=\"color\"\n    pressed: color = \"color-mix(in oklab, param.fill 88%, ink)\"  control=\"none\"\n    faded: number = \"0.4\"\n  view\n    column press=post disabled=busy background-color=\"param.fill\" testId=\"post\"\n      :active\n        background-color = \"param.pressed\"\n      :disabled\n        opacity = \"param.faded\"\n      text \"Post\"\n",
+        "component App\n  view\n    PostButton()\n\ncomponent PostButton\n  state busy = false\n  action post\n    busy = !busy\n  params\n    fill: color = \"accent.fill\"  control=\"color\"\n    pressed: color = \"color-mix(in oklab, param.fill 88%, ink)\"  control=\"none\"\n    faded: number = \"0.4\"\n  view\n    column press=post disabled=busy background-color=\"param.fill\" testId=\"post\" role=\"button\"\n      :active\n        background-color = \"param.pressed\"\n      :disabled\n        opacity = \"param.faded\"\n      text \"Post\"\n",
     )
     .unwrap();
     let plan =
@@ -650,7 +650,7 @@ fn active_targets_follow_regular_commits_and_clear() {
   action flip
     on = !on
   view
-    column press=flip testId="paint"
+    column press=flip testId="paint" role="button"
       :active
         background-color = (on ? "#ff0000" : none)
         color = (on ? "#00ff00" : "#0000ff")
@@ -698,7 +698,7 @@ component App
   action flip
     on = !on
   view
-    column class=(on ? Hot : Cold) press=flip testId="paint"
+    column class=(on ? Hot : Cold) press=flip testId="paint" role="button"
       :active
         color = "#abcdef"
       text "Paint"
@@ -728,7 +728,7 @@ fn active_targets_can_belong_to_list_rows() {
   view
     list virtualized=true estimated-item-height=40 height=120
       for row in rows key=row
-        column press=flip testId="paint" height=40
+        column press=flip testId="paint" height=40 role="button"
           :active
             background-color = (on ? none : "#ff0000")
             color = (row == "a" ? "#111111" : "#222222")

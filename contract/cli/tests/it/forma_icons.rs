@@ -843,7 +843,7 @@ fn an_icon_alias_builds_beside_params() {
 /// which `--json` lists each of.
 #[test]
 fn warnings_that_change_the_native_app_come_first_and_web_only_symbols_are_one_line() {
-    let view = "component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column\n      image \"symbol:sf/flag.one\"\n      image \"symbol:gearshape\"\n      image \"symbol:sf/flag.two\"\n      button press=go\n        image \"symbol:add\"\n";
+    let view = "component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column\n      image \"symbol:sf/flag.one\"\n      image \"symbol:gearshape\"\n      image \"symbol:sf/flag.two\"\n      button press=go\n        text \"Go\"\n        button press=go\n          text \"In\"\n";
     let path = app("ranked", "\"ios\": {}, \"web\": {}", "", view);
     let (plan, warnings) = contract::compile_path_all_warned(&path, false);
     plan.unwrap_or_else(|e| panic!("{e:?}"));
@@ -851,7 +851,7 @@ fn warnings_that_change_the_native_app_come_first_and_web_only_symbols_are_one_l
     assert_eq!(
         ids,
         [
-            "lower-button-unlabelled",
+            "lower-nested-button",
             "lower-symbol-alias",
             "lower-symbol-platform",
             "lower-symbol-platform"
@@ -880,7 +880,7 @@ fn warnings_that_change_the_native_app_come_first_and_web_only_symbols_are_one_l
     let text = String::from_utf8(run(false).stderr).unwrap();
     let said: Vec<&str> = text.lines().filter(|l| l.contains(" warning [")).collect();
     assert_eq!(said.len(), 3, "{text}");
-    assert!(said[0].contains("[lower-button-unlabelled]"), "{text}");
+    assert!(said[0].contains("[lower-nested-button]"), "{text}");
     assert!(
         said[2].ends_with("warning [lower-symbol-platform] 2 SF Symbol uses draw blank on the web, here first: an icon token or a role draws on every host (`contract build --json` says each, and how)"),
         "{text}"

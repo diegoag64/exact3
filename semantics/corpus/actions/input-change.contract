@@ -15,8 +15,8 @@ component App
     edits = edits + 1
   view
     column
-      input value=first change=setFirst testId="first"
-      input value=last change=setNamed("last") testId="last"
+      input value=first change=setFirst testId="first" aria-label="First"
+      input value=last change=setNamed("last") testId="last" aria-label="Last"
       text full testId="full"
       text `${field} ${edits}` testId="meta"
 

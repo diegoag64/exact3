@@ -10,7 +10,7 @@ component App
     column
       button "Ready" testId="ready" press=chooseMode("ready")
       if n > 1000
-        input testId="input" input=forward
+        input testId="input" input=forward aria-label="Input"
 
 test "the observed button does not bound the input"
   tap "ready"

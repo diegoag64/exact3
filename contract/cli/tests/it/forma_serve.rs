@@ -987,7 +987,7 @@ fn uses_follows_stores_and_skips_comparisons_and_ids() {
     let dir = app("uses-flow", "forma app\n\ntheme\n  brand = #0a7aff\n");
     std::fs::write(
         dir.join("app.contract"),
-        "component App\n  state label = \"x\"\n  state ink = \"#000000\"\n  state pick = \"brand\"\n  state copy = \"#000000\"\n  state p = \"br\"\n  action set\n    label = \"brand\"\n    ink = \"#ffffff\"\n  action take\n    copy = pick\n  view\n    column\n      text \"a\" color=ink press=set\n      text \"b\" color=copy press=take\n      text \"c\" color=(\"brand\" == p + \"and\" ? \"#111111\" : \"#222222\")\n      text \"d\" fill=\"url(#brand)\"\n",
+        "component App\n  state label = \"x\"\n  state ink = \"#000000\"\n  state pick = \"brand\"\n  state copy = \"#000000\"\n  state p = \"br\"\n  action set\n    label = \"brand\"\n    ink = \"#ffffff\"\n  action take\n    copy = pick\n  view\n    column\n      text \"a\" color=ink press=set role=\"button\"\n      text \"b\" color=copy press=take role=\"button\"\n      text \"c\" color=(\"brand\" == p + \"and\" ? \"#111111\" : \"#222222\")\n      text \"d\" fill=\"url(#brand)\"\n",
     )
     .unwrap();
     let mut s = Serve::start(&dir, &[]);
@@ -1011,7 +1011,7 @@ fn uses_follows_locals_and_role_spellings() {
     );
     std::fs::write(
         dir.join("app.contract"),
-        "component App\n  state ink = \"#000000\"\n  action set\n    let chosen = \"brand\"\n    ink = chosen\n  view\n    column\n      text \"a\" color=ink press=set\n      text \"b\" color=\"secondary-label\"\n",
+        "component App\n  state ink = \"#000000\"\n  action set\n    let chosen = \"brand\"\n    ink = chosen\n  view\n    column\n      text \"a\" color=ink press=set role=\"button\"\n      text \"b\" color=\"secondary-label\"\n",
     )
     .unwrap();
     let mut s = Serve::start(&dir, &[]);

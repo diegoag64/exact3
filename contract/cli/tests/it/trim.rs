@@ -18,7 +18,7 @@ const SRC: &str = r#"component App
     draft = value
   view
     column
-      input value=draft change=edit testId="draft"
+      input value=draft change=edit testId="draft" aria-label="Draft"
       button "Send" disabled=(draft.trim() == "") testId="send"
 "#;
 

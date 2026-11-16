@@ -396,7 +396,7 @@ fn a_button_is_chromes_button_whose_rows_an_author_overrides() {
 
 #[test]
 fn every_handler_kind_types_and_untyped_payloads_are_inferred() {
-    let src = "component App\n  state textValue = \"\"\n  state boolValue = false\n  action noPayload\n  action stringPayload(value)\n    textValue = value\n  action boolPayload(value)\n    boolValue = value\n  view\n    column\n      button \"press\" press=noPayload\n      input change=stringPayload key=stringPayload hover=boolPayload focus=noPayload blur=noPayload submit=noPayload\n      iframe \"/guest\" load=noPayload message=stringPayload\n";
+    let src = "component App\n  state textValue = \"\"\n  state boolValue = false\n  action noPayload\n  action stringPayload(value)\n    textValue = value\n  action boolPayload(value)\n    boolValue = value\n  view\n    column\n      button \"press\" press=noPayload\n      input change=stringPayload key=stringPayload hover=boolPayload focus=noPayload blur=noPayload submit=noPayload aria-label=\"Field\"\n      iframe \"/guest\" load=noPayload message=stringPayload\n";
     contract::compile(src).unwrap();
 }
 
@@ -890,8 +890,8 @@ fn content_sized_composer_grows_wraps_and_stops_at_its_maximum() {
     draft = value
   view
     column width=200 height=400 testId="root"
-      textarea value=draft field-sizing="fixed" width=70 testId="fixed-composer"
-      textarea value=draft input=write field-sizing="content" font-size=16 line-height="20px" width=160 min-height=28 max-height=88 testId="composer"
+      textarea value=draft field-sizing="fixed" width=70 testId="fixed-composer" aria-label="Fixed composer"
+      textarea value=draft input=write field-sizing="content" font-size=16 line-height="20px" width=160 min-height=28 max-height=88 testId="composer" aria-label="Composer"
 "#;
     let mut r = Runner::boot(
         contract::compile(source).unwrap(),

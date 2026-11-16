@@ -17,10 +17,10 @@ component App
     stamp = v
   view
     column
-      input type="time" value=at min="11:00" max="12:00" change=setAt testId="at"
-      input type="time" value=late min="23:00" max="02:00" change=setLate testId="late"
-      input type="date" value=day max="9999-12-31" change=setDay testId="day"
-      input type="datetime-local" value=stamp min="2026-01-01T00:00" change=setStamp testId="stamp"
+      input type="time" value=at min="11:00" max="12:00" change=setAt testId="at" aria-label="At"
+      input type="time" value=late min="23:00" max="02:00" change=setLate testId="late" aria-label="Late"
+      input type="date" value=day max="9999-12-31" change=setDay testId="day" aria-label="Day"
+      input type="datetime-local" value=stamp min="2026-01-01T00:00" change=setStamp testId="stamp" aria-label="Stamp"
 
 test "seconds at the maximum"
   type "at" "12:00:00"

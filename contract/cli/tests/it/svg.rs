@@ -742,16 +742,18 @@ fn stage_five_text() {
     assert_eq!(s.props.str(PropId::TextDx), Some("2"));
 }
 
-// LLP 1055.000 stage 6: an element that renders takes events, and
-// `pointer-events` decides what of it is hit.
+// A named control owns activation; `pointer-events` still decides what is hit.
 #[test]
 fn stage_six_events() {
-    let r = boot(
-        "component A\n  state n = 0\n  action go\n    n = 1\n  view\n    svg width=10 height=10\n      g press=go\n        circle r=3 testId=\"c\" press=go pointer-events=\"stroke\"\n",
+    let mut r = boot(
+        "component A\n  state n = 0\n  action go\n    n = 1\n  view\n    button press=go aria-label=\"Draw\" testId=\"draw\"\n      svg width=10 height=10\n        g\n          circle r=3 testId=\"c\" pointer-events=\"stroke\"\n",
     );
     let k = r.kernel();
     let c = k.node_by_key(k.find_by_test_id("c")[0]).unwrap();
     assert_eq!(c.style.pointer_events, exact_kernel::PointerEvents::Stroke);
+    let button = k.node_by_key(k.find_by_test_id("draw")[0]).unwrap().id;
+    r.dispatch(button, exact_runner::Event::Press).unwrap();
+    assert_eq!(r.slot("n"), Some(&Value::Number(1.0)));
 }
 
 // LLP 1055.000 stage 7: `marker`, its attributes, and the marker rows.

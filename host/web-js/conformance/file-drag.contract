@@ -23,7 +23,7 @@ component FileDrag
       preventDefault()
   view
     column testId="column" width=400 height=300 padding=16 gap=8 dragenter=entered dragleave=left drop=dropped
-      textarea testId="composer" paste=pastedIn
+      textarea testId="composer" paste=pastedIn aria-label="Composer"
       text `${enters} ${leaves} ${over}` testId="counts"
       text got testId="got"
       text pasted testId="pasted"

@@ -40,7 +40,7 @@ fn booted(plan: Plan) -> Runner<NoData> {
 const DESIGN: &str =
     "forma t\n\ntheme\n  accent.soft = #eeeeee\n  ink = #111111\n  page = #ffffff\n";
 
-const VIEW: &str = "component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column testId=\"card\" press=go background-color=\"page\"\n      :active\n        background-color = \"accent.soft\"\n        opacity = 0.9\n      :hover\n        border-color = \"ink\"\n      text \"c\"\n";
+const VIEW: &str = "component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column testId=\"card\" press=go background-color=\"page\" role=\"button\"\n      :active\n        background-color = \"accent.soft\"\n        opacity = 0.9\n      :hover\n        border-color = \"ink\"\n      text \"c\"\n";
 
 fn looks(r: &Runner<NoData>) -> String {
     let k = r.kernel();
@@ -106,7 +106,7 @@ fn a_nodes_looks_reach_the_kernel_resolved_and_follow_a_live_token() {
 #[test]
 fn an_active_look_and_the_pressed_paint_say_one_paint_once() {
     let refused = |rows: &str, part: &str| {
-        let src = format!("style Card\n  {rows}\n\ncomponent App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column class=Card press=go\n      {part}\n      text \"c\"\n");
+        let src = format!("style Card\n  {rows}\n\ncomponent App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column class=Card press=go role=\"button\"\n      {part}\n      text \"c\"\n");
         contract::compile(&src)
             .err()
             .map(|e| (e.id.to_string(), e.message.clone()))
@@ -143,7 +143,7 @@ fn an_active_look_and_the_pressed_paint_say_one_paint_once() {
 /// written, with no value.
 #[test]
 fn a_looks_unset_crosses_written_with_no_value() {
-    let src = "component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column testId=\"card\" press=go opacity=0.5\n      :hover\n        opacity = \"unset\"\n      text \"c\"\n";
+    let src = "component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column testId=\"card\" press=go opacity=0.5 role=\"button\"\n      :hover\n        opacity = \"unset\"\n      text \"c\"\n";
     let r = booted(contract::compile(src).unwrap_or_else(|e| panic!("{e:?}")));
     let k = r.kernel();
     let node = k.node_by_key(k.find_by_test_id("card")[0]).unwrap();
@@ -251,7 +251,7 @@ fn a_nodes_layout_says_its_looks_rows_and_their_tokens() {
 /// its node, still as `:active`'s.
 #[test]
 fn uses_keeps_a_conditional_active_parts_state_at_its_node() {
-    let view = "style A\n  :active\n    background-color = \"accent.soft\"\n\nstyle B\n  :active\n    background-color = \"accent.soft\"\n\ncomponent App\n  state n = 0\n  state flag = true\n  action go\n    n = n + 1\n  view\n    column class=(flag ? A : B) press=go testId=\"card\"\n      text \"c\"\n";
+    let view = "style A\n  :active\n    background-color = \"accent.soft\"\n\nstyle B\n  :active\n    background-color = \"accent.soft\"\n\ncomponent App\n  state n = 0\n  state flag = true\n  action go\n    n = n + 1\n  view\n    column class=(flag ? A : B) press=go testId=\"card\" role=\"button\"\n      text \"c\"\n";
     let path = app(
         "uses-either",
         &[("app.forma", DESIGN), ("app.contract", view)],

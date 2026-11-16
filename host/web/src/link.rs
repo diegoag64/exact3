@@ -400,7 +400,7 @@ mod tests {
     #[test]
     fn decoration_shadows_are_refused_when_unlinked_and_emitted_when_linked() {
         let plan = contract::compile(
-            "decoration glow text-shadow=\"0 0 1px #000\"\ncomponent A\n  view\n    textarea decorations=TextDecorations(value=\"a\", spans=[TextDecorationSpan(name=\"glow\", start=0, end=1)])\n",
+            "decoration glow text-shadow=\"0 0 1px #000\"\ncomponent A\n  view\n    textarea aria-label=\"Text\" decorations=TextDecorations(value=\"a\", spans=[TextDecorationSpan(name=\"glow\", start=0, end=1)])\n",
         )
         .unwrap();
         crate::link(crate::Linked::CORE);

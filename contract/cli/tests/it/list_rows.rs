@@ -62,7 +62,7 @@ fn id(r: &Runner<NoData>, test_id: &str) -> u32 {
 #[test]
 fn a_row_has_the_platforms_separator_under_it_unless_its_author_wrote_that_edge() {
     let r = boot(
-        "list testId=\"it\"\n  text \"One\" testId=\"one\"\n  row press=go testId=\"two\"\n    text \"Two\" testId=\"inside\"\n  text \"Its own line\" border-bottom=\"2px solid red\" testId=\"own\"\n  text \"Before a row with a top edge\" testId=\"before\"\n  text \"No line above\" border-top=\"none\" testId=\"top\"\n  text \"Last\" testId=\"last\"\nlist appearance=\"none\" testId=\"opted-out\"\n  text \"The author's\" testId=\"none-1\"\n  text \"rows\"",
+        "list testId=\"it\"\n  text \"One\" testId=\"one\"\n  row press=go testId=\"two\" role=\"button\"\n    text \"Two\" testId=\"inside\"\n  text \"Its own line\" border-bottom=\"2px solid red\" testId=\"own\"\n  text \"Before a row with a top edge\" testId=\"before\"\n  text \"No line above\" border-top=\"none\" testId=\"top\"\n  text \"Last\" testId=\"last\"\nlist appearance=\"none\" testId=\"opted-out\"\n  text \"The author's\" testId=\"none-1\"\n  text \"rows\"",
     );
     let k = r.kernel();
     let list = id(&r, "it");

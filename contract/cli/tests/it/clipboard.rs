@@ -88,7 +88,7 @@ fn a_paste_hears_its_files() {
     if e.files.length > 0
       preventDefault()
   view
-    textarea testId="field" paste=pasted
+    textarea testId="field" paste=pasted aria-label="Field"
 "#;
     let plan = contract::compile(COMPOSER).unwrap_or_else(|e| panic!("{e}"));
     let mut r = Runner::boot(

@@ -38,7 +38,7 @@
   },
   "apps/web-fixture/nodes": {
     "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
-    "index.html": "184642a19a4dd2c88295f3e1ad336bcac1df8360b2a6162f4b3f5397d88bfe84"
+    "index.html": "d030b89ed420a377c39b6cd08082293f3740d82d0c315ba4ff14cee38547f5de"
   },
   "apps/web-fixture/products": {
     "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
@@ -51,11 +51,11 @@
   },
   "apps/web-fixture/routes": {
     "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
-    "about/index.html": "b29c22c8e5e1ed911e8dbefd6607da8a40d15d752dfa3d7d17de60948c19a6e5",
-    "index.html": "fb51e562c822cb6d124b3093c6e53bfbbed2827a9daef4a73696d4ca0ac4d3cd",
+    "about/index.html": "dd5f8edfd31b689e6cb66b94d141391942dae2571086f96d178215d806f5af13",
+    "index.html": "87a28e925424c17acf9479644964d7e2d277b4aa806da2c35e361d3c4b8b60c6",
     "routes.json": "9d68374dcd343ec9e500c5158797cc832c9cdaf87246f729ff20d045bb173420",
-    "routes/2.html": "a4c0edf0a4ffd6d9c0e5b989beb0224485b219deb715a1ce88eb38d2f1dd953d",
-    "routes/3.html": "93101c53596fea8bcf96ea70b07a753fa82f268f212d2af554abf14e106de7a3"
+    "routes/2.html": "83248b610d540f0966c729aaddcac14b6e67200ecc6b4de52dd64f518879c68b",
+    "routes/3.html": "c56e209427fff26be1773c08d2e06795353e24fd6eab6558ce2e6e0bf0f94de0"
   },
   "apps/web-fixture/saves": {
     "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",

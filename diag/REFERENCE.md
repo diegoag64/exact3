@@ -1307,6 +1307,121 @@ Its record:
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
+<a id="lower-control-unnamed"></a>
+## `lower-control-unnamed`
+
+A control has no accessible name. finding, error; emitted by lower.
+
+```text
+A control (a button, link, text field, checkbox or switch, radio button,
+slider, date or time picker, file picker, picker and its rows, or any element
+with a written widget role) has a name, or the program does not compile
+(LLP 1172.024 V11). Its name is a non-empty `aria-labelledby` or `aria-label`,
+or, for a button, a link, an option and a role named from its content, a text
+inside it that is not the empty string or an image inside it with `alt`. A
+`placeholder` is no name. A name bound to state is accepted; whether it is
+empty at run time is `exact verify`'s to read. A control hidden by
+`aria-hidden` needs none. The name says what the control does or sets, so
+no edit is machine-applicable.
+
+Failing input:
+  --- app.contract
+  component App
+    state email = ""
+    view
+      column
+        text "Email"
+        input value=email
+
+Its record:
+  error[lower-control-unnamed] finding: A control has no accessible name
+    this text field has no name: nothing labels it, so VoiceOver reads just "text field" and a person on a screen reader cannot tell what it sets. Give it `aria-label="…"` saying what it sets (`aria-label="Email"`), or `aria-labelledby` with the `id` of the `text` that labels it
+    at        app.contract:6:7 (bytes 76..81)
+    expected  A non-empty name: text inside a button, link or option, or `aria-label` or `aria-labelledby` on any control.
+    actual    The control has no text, `aria-label` or `aria-labelledby`.
+    lost      No plan is emitted.
+    fix       Name it by what it does: aria-label="…" on the control, or text inside a button.: exact explain lower-control-unnamed [a step to complete]
+    doc       diag/REFERENCE.md#lower-control-unnamed
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="lower-control-image-unnamed"></a>
+## `lower-control-image-unnamed`
+
+A control shows only an image with no name. finding, error; emitted by lower.
+
+```text
+A control whose only content is an image with no `alt` (a symbol, an `svg`
+with no text) is drawn and has no name: the web reads it by its role alone
+and VoiceOver by the symbol's own name, not by what it does (LLP 1172.024
+V11). Write `aria-label` on the control, beside its image, saying what it
+does.
+
+Failing input:
+  --- app.contract
+  component App
+    state count = 0
+    action add
+      count = count + 1
+    view
+      row
+        text `${count}`
+        button press=add
+          image "symbol:add"
+
+Its record:
+  error[lower-control-image-unnamed] finding: A control shows only an image with no name
+    this button shows only an image with no name: the web reads it as just "button", and VoiceOver by the symbol's own name, not what it does. Name it: `aria-label="Add"` on it, beside its `image`
+    at        app.contract:8:7 (bytes 110..116)
+    expected  A non-empty `aria-label` on the control, or `alt` on its image.
+    actual    The control shows an image with no `alt` and has no other name.
+    lost      No plan is emitted.
+    fix       Name it by what it does: aria-label="…" on the control, beside its image.: exact explain lower-control-image-unnamed [a step to complete]
+    doc       diag/REFERENCE.md#lower-control-image-unnamed
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="lower-press-not-control"></a>
+## `lower-press-not-control`
+
+`press` on an element that is no control. finding, error; emitted by lower.
+
+```text
+`press` belongs to a control: a `button`, a `link`, a form control, or an
+element with a written widget role (`role="button"`, `"tab"`, `"menuitem"`,
+…). On a box or a text it makes something a person can press that a screen
+reader does not announce as pressable (LLP 1172.024 V11). Make it a `button`
+holding the same content, or write `role="button"` on it; either is then a
+control, and named as one.
+SVG elements and hidden inputs cannot take that widget role: move their
+`press` to a named `button` around the content.
+
+Failing input:
+  --- app.contract
+  component App
+    state count = 0
+    action add
+      count = count + 1
+    view
+      column press=add
+        text "Add one"
+        text `${count}`
+
+Its record:
+  error[lower-press-not-control] finding: `press` on an element that is no control
+    `press` on a `column`, which is no control: a screen reader is not told it can be pressed. Make it a `button` holding this content, with text inside it or an `aria-label` for its name
+    at        app.contract:6:5 (bytes 78..84)
+    expected  `press` on a control: a `button`, or an element with a widget role such as `role="button"`.
+    actual    The element writes `press` and is no control.
+    lost      No plan is emitted.
+    fix       Make it a button holding the same content.: exact explain lower-press-not-control [a step to complete]
+    doc       diag/REFERENCE.md#lower-press-not-control
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
 <a id="studio.unknown"></a>
 ## `studio.unknown`
 

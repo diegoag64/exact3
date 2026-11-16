@@ -27,7 +27,7 @@ component App
   view
     column
       button "one" press=one testId="one"
-      input change=change testId="entry"
+      input change=change testId="entry" aria-label="Entry"
 
 test "the mutation clock lands the remaining then and timer"
   clock +1

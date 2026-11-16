@@ -16,7 +16,7 @@ component Search
   derive named = sessions.filter(s => s.name.includes(typed))
   view
     column testId="root"
-      input value=typed change=edit testId="typed"
+      input value=typed change=edit testId="typed" aria-label="Typed"
       text `${named.length} named` testId="named"
       for s in sessions key=s.code
         row testId=`row-${s.code}` background-color=((typed != "" and s.code.startsWith(typed)) ? "#ffe08a" : "#ffffff")

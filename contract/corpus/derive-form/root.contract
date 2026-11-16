@@ -280,11 +280,11 @@ component App
     fields = fields.map(f => Field(section=f.section, id=f.id + 1000, label=f.label, on=f.on))
   view
     column
-      input input=editField testId="field"
+      input input=editField testId="field" aria-label="Field"
       button "toggle" press=toggle testId="toggle"
       button "rekey" press=rekey testId="rekey"
       column
-        input value=draft0 input=edit0 testId="edit0"
+        input value=draft0 input=edit0 testId="edit0" aria-label="Edit 0"
         text `${draft0}`
         text `${labels0}: ${count0}`
         text `${labels0}: ${count0}`
@@ -301,7 +301,7 @@ component App
         for field in picked0 key=field.id
           text `${field.label} ${labels0}`
       column
-        input value=draft1 input=edit1 testId="edit1"
+        input value=draft1 input=edit1 testId="edit1" aria-label="Edit 1"
         text `${draft1}`
         text `${labels1}: ${count1}`
         text `${labels1}: ${count1}`
@@ -318,7 +318,7 @@ component App
         for field in picked1 key=field.id
           text `${field.label} ${labels1}`
       column
-        input value=draft2 input=edit2 testId="edit2"
+        input value=draft2 input=edit2 testId="edit2" aria-label="Edit 2"
         text `${draft2}`
         text `${labels2}: ${count2}`
         text `${labels2}: ${count2}`
@@ -335,7 +335,7 @@ component App
         for field in picked2 key=field.id
           text `${field.label} ${labels2}`
       column
-        input value=draft3 input=edit3 testId="edit3"
+        input value=draft3 input=edit3 testId="edit3" aria-label="Edit 3"
         text `${draft3}`
         text `${labels3}: ${count3}`
         text `${labels3}: ${count3}`
@@ -352,7 +352,7 @@ component App
         for field in picked3 key=field.id
           text `${field.label} ${labels3}`
       column
-        input value=draft4 input=edit4 testId="edit4"
+        input value=draft4 input=edit4 testId="edit4" aria-label="Edit 4"
         text `${draft4}`
         text `${labels4}: ${count4}`
         text `${labels4}: ${count4}`
@@ -369,7 +369,7 @@ component App
         for field in picked4 key=field.id
           text `${field.label} ${labels4}`
       column
-        input value=draft5 input=edit5 testId="edit5"
+        input value=draft5 input=edit5 testId="edit5" aria-label="Edit 5"
         text `${draft5}`
         text `${labels5}: ${count5}`
         text `${labels5}: ${count5}`
@@ -386,7 +386,7 @@ component App
         for field in picked5 key=field.id
           text `${field.label} ${labels5}`
       column
-        input value=draft6 input=edit6 testId="edit6"
+        input value=draft6 input=edit6 testId="edit6" aria-label="Edit 6"
         text `${draft6}`
         text `${labels6}: ${count6}`
         text `${labels6}: ${count6}`
@@ -403,7 +403,7 @@ component App
         for field in picked6 key=field.id
           text `${field.label} ${labels6}`
       column
-        input value=draft7 input=edit7 testId="edit7"
+        input value=draft7 input=edit7 testId="edit7" aria-label="Edit 7"
         text `${draft7}`
         text `${labels7}: ${count7}`
         text `${labels7}: ${count7}`
@@ -420,7 +420,7 @@ component App
         for field in picked7 key=field.id
           text `${field.label} ${labels7}`
       column
-        input value=draft8 input=edit8 testId="edit8"
+        input value=draft8 input=edit8 testId="edit8" aria-label="Edit 8"
         text `${draft8}`
         text `${labels8}: ${count8}`
         text `${labels8}: ${count8}`
@@ -437,7 +437,7 @@ component App
         for field in picked8 key=field.id
           text `${field.label} ${labels8}`
       column
-        input value=draft9 input=edit9 testId="edit9"
+        input value=draft9 input=edit9 testId="edit9" aria-label="Edit 9"
         text `${draft9}`
         text `${labels9}: ${count9}`
         text `${labels9}: ${count9}`
@@ -454,7 +454,7 @@ component App
         for field in picked9 key=field.id
           text `${field.label} ${labels9}`
       column
-        input value=draft10 input=edit10 testId="edit10"
+        input value=draft10 input=edit10 testId="edit10" aria-label="Edit 10"
         text `${draft10}`
         text `${labels10}: ${count10}`
         text `${labels10}: ${count10}`
@@ -471,7 +471,7 @@ component App
         for field in picked10 key=field.id
           text `${field.label} ${labels10}`
       column
-        input value=draft11 input=edit11 testId="edit11"
+        input value=draft11 input=edit11 testId="edit11" aria-label="Edit 11"
         text `${draft11}`
         text `${labels11}: ${count11}`
         text `${labels11}: ${count11}`
@@ -488,7 +488,7 @@ component App
         for field in picked11 key=field.id
           text `${field.label} ${labels11}`
       column
-        input value=draft12 input=edit12 testId="edit12"
+        input value=draft12 input=edit12 testId="edit12" aria-label="Edit 12"
         text `${draft12}`
         text `${labels12}: ${count12}`
         text `${labels12}: ${count12}`
@@ -505,7 +505,7 @@ component App
         for field in picked12 key=field.id
           text `${field.label} ${labels12}`
       column
-        input value=draft13 input=edit13 testId="edit13"
+        input value=draft13 input=edit13 testId="edit13" aria-label="Edit 13"
         text `${draft13}`
         text `${labels13}: ${count13}`
         text `${labels13}: ${count13}`
@@ -522,7 +522,7 @@ component App
         for field in picked13 key=field.id
           text `${field.label} ${labels13}`
       column
-        input value=draft14 input=edit14 testId="edit14"
+        input value=draft14 input=edit14 testId="edit14" aria-label="Edit 14"
         text `${draft14}`
         text `${labels14}: ${count14}`
         text `${labels14}: ${count14}`
@@ -539,7 +539,7 @@ component App
         for field in picked14 key=field.id
           text `${field.label} ${labels14}`
       column
-        input value=draft15 input=edit15 testId="edit15"
+        input value=draft15 input=edit15 testId="edit15" aria-label="Edit 15"
         text `${draft15}`
         text `${labels15}: ${count15}`
         text `${labels15}: ${count15}`
@@ -556,7 +556,7 @@ component App
         for field in picked15 key=field.id
           text `${field.label} ${labels15}`
       column
-        input value=draft16 input=edit16 testId="edit16"
+        input value=draft16 input=edit16 testId="edit16" aria-label="Edit 16"
         text `${draft16}`
         text `${labels16}: ${count16}`
         text `${labels16}: ${count16}`
@@ -573,7 +573,7 @@ component App
         for field in picked16 key=field.id
           text `${field.label} ${labels16}`
       column
-        input value=draft17 input=edit17 testId="edit17"
+        input value=draft17 input=edit17 testId="edit17" aria-label="Edit 17"
         text `${draft17}`
         text `${labels17}: ${count17}`
         text `${labels17}: ${count17}`
@@ -590,7 +590,7 @@ component App
         for field in picked17 key=field.id
           text `${field.label} ${labels17}`
       column
-        input value=draft18 input=edit18 testId="edit18"
+        input value=draft18 input=edit18 testId="edit18" aria-label="Edit 18"
         text `${draft18}`
         text `${labels18}: ${count18}`
         text `${labels18}: ${count18}`

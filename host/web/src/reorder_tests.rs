@@ -19,7 +19,7 @@ const SOURCE: &str = r#"component App
   view
     column
       text `${count}` testId="count"
-      button testId="block" press=block width=60 height=20
+      button testId="block" press=block width=60 height=20 aria-label="Block"
       column testId="other-motion" width=20 height=20 scale=1 transition="scale -exact-spring(300,30,1)"
       list id="arrange" testId="list" virtualized=true height=100 reorderdrop=receive
         for x in rows key=x

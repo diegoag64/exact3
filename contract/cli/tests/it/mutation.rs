@@ -179,8 +179,8 @@ component App
 
   view
     column testId="app"
-      input value=who change=setWho testId="who"
-      input value=password change=setPassword testId="password"
+      input value=who change=setWho testId="who" aria-label="Who"
+      input value=password change=setPassword testId="password" aria-label="Password"
       button press=submit aria-label="Log in" testId="login"
         text "Log in"
       button press=logout aria-label="Log out" testId="logout"
@@ -628,7 +628,7 @@ fn the_language_refuses_what_it_should() {
 /// (LLP 1018 §4's `current`): the fixpoint waits for `?` to fill.
 #[test]
 fn a_derive_over_a_matched_record_types_in_any_order() {
-    let src = "shape Session\n  ok: bool\n  username: string\n\ncomponent App\n  derive signedIn = current.ok\n  derive who = current.username\n  resource remembered = remember() as shape Session\n  mutation session as shape Session\n  derive current = match session { case some(s) => s, case none => remembered }\n  action go\n    send session = login()\n  view\n    text `${who} ${signedIn}` press=go\n";
+    let src = "shape Session\n  ok: bool\n  username: string\n\ncomponent App\n  derive signedIn = current.ok\n  derive who = current.username\n  resource remembered = remember() as shape Session\n  mutation session as shape Session\n  derive current = match session { case some(s) => s, case none => remembered }\n  action go\n    send session = login()\n  view\n    text `${who} ${signedIn}` press=go role=\"button\"\n";
     let plan = contract::compile(src).unwrap();
     assert_eq!(plan.derives.len(), 3);
     // And a field that never types is still refused, by name.

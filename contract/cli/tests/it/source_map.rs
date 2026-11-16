@@ -499,7 +499,7 @@ component App
   action go
     n = n + 1
   view
-    column class=Card press=go testId="card"
+    column class=Card press=go testId="card" role="button"
       :active
         background-color = "#0000ff"
         opacity = 0.5
@@ -739,7 +739,7 @@ component App
       button "Go" border-color="#111111" disabled=flag testId="btn"
         :disabled
           border-color = "#999999"
-      box background-color="#ffffff" aria-checked=flag role="checkbox" testId="chk"
+      box background-color="#ffffff" aria-checked=flag role="checkbox" testId="chk" aria-label="Check"
         :checked
           background-color = "#00ff00"
 "##,
@@ -819,7 +819,7 @@ component App
       list appearance="auto" class=(flag ? A : B) testId="list"
         section
           input value=words change=write flex=1 aria-label="W" testId="field"
-      box class=Pulse color="#111111" press=go testId="pulse"
+      box class=Pulse color="#111111" press=go testId="pulse" role="button" aria-label="Pulse"
         :active
           color = "#222222"
 "##,
@@ -952,17 +952,17 @@ fn a_folded_row_says_its_base_and_its_parts() {
   view
     column
       Pill(off=flag)
-      box background-color="#ffffff" aria-checked=flag disabled=flag role="checkbox" testId="both"
+      box background-color="#ffffff" aria-checked=flag disabled=flag role="checkbox" testId="both" aria-label="Both"
         :checked
           background-color = "#00ff00"
         :disabled
           background-color = "#999999"
-      box class=Card aria-checked=flag role="checkbox" testId="card"
+      box class=Card aria-checked=flag role="checkbox" testId="card" aria-label="Card"
       link href="/x" disabled=flag testId="lnk"
         :disabled
           color = "#999999"
         text "x"
-      box class=(flag ? A : B) aria-checked=flag role="checkbox" testId="cond"
+      box class=(flag ? A : B) aria-checked=flag role="checkbox" testId="cond" aria-label="Cond"
         :checked
           background-color = "#00ff00"
 

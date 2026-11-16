@@ -252,7 +252,7 @@ pub(crate) fn lower(cases: &[Case]) -> (Vec<Outcome>, String) {
                 }
             } else {
                 let tag = match case.style {
-                    StyleId::FieldSizing | StyleId::CaretColor => "input",
+                    StyleId::FieldSizing | StyleId::CaretColor => "input aria-label=\"Field\"",
                     StyleId::Zoom => "iframe",
                     StyleId::VerticalAlign | StyleId::BaselineShift => "image \"/image.svg\"",
                     StyleId::BorderSpacing => "table",

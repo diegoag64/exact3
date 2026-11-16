@@ -120,7 +120,7 @@ fn the_innermost_active_head_wins_field_by_field() {
     ));
     // Any other element's `title` is HTML's global attribute, its tooltip, never the
     // document's.
-    let tip = contract::compile("component A\n  view\n    column\n      button title=\"Zoom In\" testId=\"z\" width=20 height=20\n").unwrap();
+    let tip = contract::compile("component A\n  view\n    column\n      button title=\"Zoom In\" testId=\"z\" width=20 height=20 aria-label=\"Z\"\n").unwrap();
     let r = Runner::boot(
         tip,
         Posts,

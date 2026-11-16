@@ -15,10 +15,10 @@ component App
     d = v
   view
     column
-      input value=a change=setA testId="max"
-      input value=b readonly=true change=setB testId="ro"
-      input value=c disabled=true change=setC testId="dis"
-      input type="number" value=d change=setD testId="num"
+      input value=a change=setA testId="max" aria-label="Max"
+      input value=b readonly=true change=setB testId="ro" aria-label="Read only"
+      input value=c disabled=true change=setC testId="dis" aria-label="Disabled"
+      input type="number" value=d change=setD testId="num" aria-label="Number"
 
 test "plain"
   type "max" "abcdef"

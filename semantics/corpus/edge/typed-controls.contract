@@ -13,9 +13,9 @@ component App
     words = v
   view
     column
-      input type="checkbox" checked=on change=setOn testId="cb"
-      input type="range" value=level min=0 max=10 change=setLevel testId="range"
-      textarea value=words change=setWords testId="ta"
+      input type="checkbox" checked=on change=setOn testId="cb" aria-label="On"
+      input type="range" value=level min=0 max=10 change=setLevel testId="range" aria-label="Range"
+      textarea value=words change=setWords testId="ta" aria-label="Words"
 
 test "checkbox gets text"
   type "cb" "true"

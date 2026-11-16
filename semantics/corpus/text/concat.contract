@@ -17,7 +17,7 @@ component App
     flag = not flag
   view
     column
-      input value=a change=setA testId="a"
+      input value=a change=setA testId="a" aria-label="A"
       text cat testId="cat"
       text tpl testId="tpl"
       text nested testId="nested"

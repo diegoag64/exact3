@@ -24,9 +24,9 @@ component App
     cancels = cancels + 1
   view
     column padding=16 gap=8
-      input id="opened" display="none" change=gotFile cancel=cancelled
-      input id="folder" display="none" change=gotFolder cancel=cancelled
-      input id="saved" display="none" change=gotSave cancel=cancelled
+      input id="opened" display="none" change=gotFile cancel=cancelled aria-label="Open file"
+      input id="folder" display="none" change=gotFolder cancel=cancelled aria-label="Open folder"
+      input id="saved" display="none" change=gotSave cancel=cancelled aria-label="Save file"
       button press=open testId="open"
         text "Open…"
       button press=openMany testId="open-many"

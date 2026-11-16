@@ -450,7 +450,7 @@ fn an_expression_continued_on_an_indented_line_is_told_to_wrap_it() {
 
 #[test]
 fn a_ternary_broken_before_its_colon_is_told_to_wrap_it() {
-    let src = "component App\n  state done = false\n  state label = \"\"\n  action go\n    let next = done ? \"Done\"\n      : \"Open\"\n    label = next\n  view\n    text label press=go\n";
+    let src = "component App\n  state done = false\n  state label = \"\"\n  action go\n    let next = done ? \"Done\"\n      : \"Open\"\n    label = next\n  view\n    text label press=go role=\"button\"\n";
     let error = contract::compile(src).unwrap_err();
     assert_eq!(error.id, "syntax-expected");
     assert!(
@@ -460,10 +460,10 @@ fn a_ternary_broken_before_its_colon_is_told_to_wrap_it() {
         "{error}"
     );
     // A missing `:` is not told it is on the next line.
-    let missing = "component App\n  state done = false\n  state label = \"\"\n  action go\n    let next = done ? \"Done\"\n    label = next\n  view\n    text label press=go\n";
+    let missing = "component App\n  state done = false\n  state label = \"\"\n  action go\n    let next = done ? \"Done\"\n    label = next\n  view\n    text label press=go role=\"button\"\n";
     let error = contract::compile(missing).unwrap_err();
     assert!(!error.message.contains("next line"), "{error}");
-    contract::compile("component App\n  state done = false\n  state label = \"\"\n  action go\n    let next = (done\n      ? \"Done\"\n      : \"Open\")\n    label = next\n  view\n    text label press=go\n").unwrap();
+    contract::compile("component App\n  state done = false\n  state label = \"\"\n  action go\n    let next = (done\n      ? \"Done\"\n      : \"Open\")\n    label = next\n  view\n    text label press=go role=\"button\"\n").unwrap();
 }
 
 #[test]
