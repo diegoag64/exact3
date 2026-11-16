@@ -65,6 +65,14 @@
     "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
     "index.html": "93e42f2f23d171b015b8fd1f50fd5de398e5a1b07be9f8044a8ce35a368777d3"
   },
+  "apps/web-fixture/src3-constructors": {
+    "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
+    "index.html": "0b7f175231087ec5e4fe288b96dc76b00efb74885cdd56614578fbef18d4e78c"
+  },
+  "apps/web-fixture/src3-items": {
+    "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
+    "index.html": "ace7d71e598914de29788edb6b434f66a3510f3acfdca828fd1bdabe1879be4b"
+  },
   "apps/web-fixture/tabs": {
     "404.html": "7012fc4e15b789bc82d5b13d07530131ca34600607fa07f4b5ae40031e08396d",
     "cart/index.html": "17d1bd7985cc43737a7b48e99d6c8ed0dba9d94571fdf0df75eba62e483d91b6",

@@ -1042,9 +1042,9 @@ paths = ["web", "apps/web-fixture/events", "engine", "runner", "plan", "tools/br
 reason = "Chrome's own listeners and frames compare eleven accepted event kinds with the copied runner, count a real source request, and refuse wrong payloads, duplicate frame work and beforeinput cancellation. Paging, routed links and native forms retain named dependencies."
 
 [[unit]]
-check = "bun test ./web/tests/sources-browser.test.mjs ./web/tests/sources-requests.test.mjs"
+check = "bun test ./web/tests/sources-browser.test.mjs ./web/tests/sources-requests.test.mjs ./web/tests/src3-browser.test.mjs"
 gate = false
-paths = ["web", "apps/web-fixture/sources", "apps/web-fixture/requests", "engine", "runner", "plan"]
+paths = ["web", "apps/web-fixture/sources", "apps/web-fixture/requests", "apps/web-fixture/src3-items", "apps/web-fixture/src3-constructors", "engine", "runner", "plan"]
 requires = ["command -v bun"]
 reason = "Every source row form compares Chrome with the hostless engine, including shape, body privacy and failed internal turn seeds. Recorded comparisons and seeds run in the existing blocking web library unit."
 

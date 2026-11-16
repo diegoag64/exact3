@@ -20,6 +20,7 @@ pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
 /// refreshes): mutations, deadlines and list edges select that turn.
 pub(crate) fn transactional(plan: &Plan) -> bool {
     !plan.mutations.is_empty()
+        || sources::keyed(plan)
         || crate::admission::clock::enabled(plan)
         || plan
             .handlers
@@ -574,4 +575,10 @@ mod requests_tests {
 mod status_tests {
     use crate as exact_static_web;
     include!("../tests/sources-status.rs");
+}
+
+#[cfg(test)]
+mod item_tests {
+    use crate as exact_static_web;
+    include!("../tests/src3.rs");
 }

@@ -316,7 +316,6 @@ fn requests_resource_features_are_refused_by_name() {
     .unwrap();
     assert!(resource(&plan, &plan.resources[0]).is_ok());
     for (feature, why) in [
-        (0, "resource each"),
         (1, "resource placeholder source"),
         (2, "resource reader"),
         (3, "resource keep"),
@@ -324,7 +323,6 @@ fn requests_resource_features_are_refused_by_name() {
     ] {
         let mut row = plan.resources[0].clone();
         match feature {
-            0 => row.each = exact_plan::ArgsRange { start: 0, len: 1 },
             1 => row.placeholder = Some(exact_plan::ResourcesId(0)),
             2 => row.reader = true,
             3 => row.keep = true,
@@ -384,4 +382,58 @@ fn seeded_requests_clock_release_hook_is_required_once() {
     for replacement in ["".to_string(), format!("{hook}{hook}")] {
         assert!(wire(&plan, runtime.replace(hook, &replacement)).is_err());
     }
+}
+
+#[test]
+fn seeded_src3_initializers_refuse_state_and_source_reads_by_name() {
+    let original = include_str!("../../../apps/web-fixture/src3-constructors/app.contract");
+    let source = original
+        .replace(
+            "  state draft =",
+            "  state other = Draft(title=\"other\", tags=[])\n  state draft =",
+        )
+        .replace(
+            "Draft(Draft(title=\"seed\", tags=[\"one\"]), title=\"record\")",
+            "Draft(other, title=\"record\")",
+        );
+    let plan = contract::compile(&source).unwrap();
+    let slot = plan
+        .slots
+        .iter()
+        .find(|s| plan.str(s.name) == "draft")
+        .unwrap();
+    let refusal = state(&plan, &slot).unwrap_err();
+    assert!(
+        refusal.contains("initializer `draft`") && refusal.contains("reads state `other`"),
+        "{refusal}"
+    );
+    let source=original.replace("component App", "source read() as shape Draft\n  url \"https://constructors.example/read\"\n\ncomponent App\n  resource answer = read() as shape Draft");
+    let error = contract::compile(&source.replace(
+        "Draft(Draft(title=\"seed\", tags=[\"one\"]), title=\"record\")",
+        "Draft(answer, title=\"record\")",
+    ))
+    .unwrap_err();
+    assert_eq!(error.id, "type-initializer-scope");
+    assert!(error.message.contains("`answer` is a resource"));
+    // Check the emitter's boundary even when an authored source cannot reach it.
+    let mut plan = contract::compile(&source).unwrap();
+    let mut body = exact_plan::asm::Asm::new();
+    body.load_resource(exact_plan::ResourcesId(0));
+    let bytes = body.finish();
+    let mut slot = plan
+        .slots
+        .iter()
+        .find(|s| plan.str(s.name) == "draft")
+        .unwrap()
+        .clone();
+    slot.init = exact_plan::Code {
+        offset: plan.code.len() as u32,
+        len: bytes.len() as u32,
+    };
+    plan.code.to_mut().extend(bytes);
+    let refusal = state(&plan, &slot).unwrap_err();
+    assert!(
+        refusal.contains("initializer `draft`") && refusal.contains("reads source `read`"),
+        "{refusal}"
+    );
 }

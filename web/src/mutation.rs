@@ -107,6 +107,12 @@ pub(crate) fn script(
     }
     js.push_str("],resources=[");
     for (i, row) in plan.resources.iter().enumerate() {
+        if crate::resource::sources::keyed(plan) {
+            js.push_str(&crate::resource::sources::keyed_row(plan, row)?);
+            js.push(',');
+            census.record(format!("resource {i}"), "script");
+            continue;
+        }
         let initial = crate::resource::sources::resource(plan, row)?;
         let source = plan
             .fetches

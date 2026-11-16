@@ -165,8 +165,19 @@ fn events_unchanged_pages_keep_all_main_artifacts() {
         .map(String::from)
         .chain(
             [
-                "products", "feed", "counter", "draft", "saves", "routes", "tabs", "clock", "expr",
-                "nodes", "sources",
+                "products",
+                "feed",
+                "counter",
+                "draft",
+                "saves",
+                "routes",
+                "tabs",
+                "clock",
+                "expr",
+                "nodes",
+                "sources",
+                "src3-items",
+                "src3-constructors",
             ]
             .map(|name| format!("apps/web-fixture/{name}")),
         )
