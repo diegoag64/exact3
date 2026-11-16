@@ -195,7 +195,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
             .iter()
             .map(|a| expr(plan, plan.arg(a).expr))
             .collect::<Checked<Vec<_>>>()?;
-        js.push_str(&format!("{{value:{},pending:false,failed:false,failure:null,active:null,gate:()=>{},request:()=>requestFor({source},[{args}]),decode:v=>{},source:{},origin:{}}},",if routed { empty(plan,row.ty)? } else { "[]".into() },gates.first().map_or("true",String::as_str),decode(plan,row.ty,"v")?,quote(plan.str(row.source)),quote(plan.str(plan.fetches[source].origin))));
+        js.push_str(&format!("{{value:{},pending:false,failed:false,failure:null,active:null,gate:()=>{},request:()=>requestFor({source},[{args}]),decode:v=>{},source:{},origin:{}}},",if routed { placeholder(plan,row.placeholder_value)? } else { "[]".into() },gates.first().map_or("true",String::as_str),decode(plan,row.ty,"v")?,quote(plan.str(row.source)),quote(plan.str(plan.fetches[source].origin))));
         let key = format!("resource {i}");
         if !census.drops(&key) {
             census.record(key, "script");
@@ -238,7 +238,6 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
     };
     let runtime = if routed { runtime
         .replace("sync();gates();", "sync();routeGates();")
-        .replace(".catch(error=>complete(capability,", ".catch(error=>error.name==='AbortError'?undefined:complete(capability,")
         .replace("return {slots:read(),", "return {navigation:nav,slots:read(),")
         .replace("restore(saved.slots);", "restore(saved.slots);nav=saved.navigation;")
         .replace("function commitView(){patch(r,prepared);}", "function commitView(){patch(r,prepared);routeCommit();}")
@@ -268,12 +267,15 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
     Ok(())
 }
 
-fn empty(plan: &Plan, ty: TypesId) -> Checked<String> {
-    let row = plan.type_(ty);
-    Ok(match row.kind {
-        TypeKind::String => "''".into(), TypeKind::Number => "0".into(), TypeKind::Bool => "false".into(),
-        TypeKind::List => "[]".into(), TypeKind::Option => "null".into(),
-        TypeKind::Record => format!("[{}]", row.fields.iter().map(|f| empty(plan,plan.fields[f.0 as usize].ty)).collect::<Checked<Vec<_>>>()?.join(",")),
-        _ => return Err("route placeholder needs scalar records".into()),
-    })
+/// The resource's declared placeholder, as the page holds it until the reply.
+fn placeholder(plan: &Plan, bytes: exact_plan::Bytes) -> Checked<String> {
+    fn js(v: &exact_plan::Value) -> Checked<String> {
+        use exact_plan::Value::*;
+        Ok(match v {
+            Number(n) => serde_json::to_string(n).map_err(|e| e.to_string())?, Bool(b) => b.to_string(), Option(None) => "null".into(),
+            List(items) | Record(items) => format!("[{}]", items.iter().map(js).collect::<Checked<Vec<_>>>()?.join(",")),
+            v => quote(v.as_str().ok_or("route placeholder needs scalar records")?),
+        })
+    }
+    js(&exact_plan::Value::from_bytes(plan.bytes(bytes)).map_err(|_| "route resource needs a declared placeholder")?)
 }

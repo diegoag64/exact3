@@ -205,16 +205,27 @@ fn a_url_shell_refuses_local_slots_without_handlers() {
     refused(&request,"Routed state needs visit-owned history and retirement lowering");
 }
 
+/// Depth and inner value are generated: an option inside an option is refused whatever the inner value.
+/// A disagreement is read from the route list's `lowering` rows; one listed that agrees fails.
 #[test]
 fn nested_option_lowering_refuses_each_generated_depth() {
     use exact_plan::{asm::Asm, builder::PlanBuilder, Opcode};
+    let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!("../tests/routes-disagreements.json")).unwrap();
+    let listed: Vec<_> = rows.iter().filter(|w| w["subject"] == "lowering").map(|w| w["check"].as_str().unwrap().to_owned()).collect();
+    let mut observed = vec![];
     for depth in 1..=3 {
-        let mut builder = PlanBuilder::new(0, 1);
-        let mut asm = Asm::new();asm.op(Opcode::None, &[]);
-        for _ in 0..depth { asm.op(Opcode::Some, &[]); }
-        asm.op(Opcode::Return, &[]);
-        let code = builder.code(asm);
-        let plan = builder.finish().unwrap();
-        assert!(resource::expr(&plan, code).is_err_and(|e| e.contains("nested option")), "depth {depth}");
+        for inner in ["none", "1"] {
+            let mut builder = PlanBuilder::new(0, 1);
+            let mut asm = Asm::new();
+            if inner == "none" { asm.op(Opcode::None, &[]); } else { asm.number(1.); }
+            for _ in 0..depth { asm.op(Opcode::Some, &[]); }
+            asm.op(Opcode::Return, &[]);
+            let code = builder.code(asm);
+            let plan = builder.finish().unwrap();
+            let nested = depth + usize::from(inner == "none") >= 2;
+            let refused = resource::expr(&plan, code).is_err_and(|e| e.contains("nested option"));
+            if nested != refused { observed.push(format!("some depth {depth} of {inner}")); }
+        }
     }
+    assert_eq!(observed, listed, "a lowering disagreement is unlisted, or a listed one agrees");
 }

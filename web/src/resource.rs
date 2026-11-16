@@ -19,6 +19,8 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
     let mut joins = std::collections::BTreeMap::new();
     let mut code = instructions(plan.code(code));
     let reached = slots(plan);
+    // Whether the value last pushed is an option, so `some` of it would nest options.
+    let mut optional = false;
     while let Some(instruction) = code.next() {
         let i = instruction.map_err(|e| format!("{e:?}"))?;
         if let Some((condition, yes)) = joins.remove(&i.pc) {
@@ -80,7 +82,7 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
             Opcode::None => "null".into(),
             Opcode::Some => {
                 let value = pop(&mut stack)?;
-                if value == "null" { return Err("nested option needs a record around its inner option".into()); }
+                if optional { return Err("nested option needs a record around its inner option".into()); }
                 value
             },
             Opcode::List if !plan.mutations.is_empty() => {
@@ -199,6 +201,8 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
             Opcode::Return => continue,
             _ => return Err(format!("resource {:?} lowering", i.op)),
         };
+        let ty = match i.op { Opcode::LoadSlot => plan.slots.get(id as usize).map(|s| s.ty), Opcode::LoadDerive => plan.derives.get(id as usize).map(|d| d.ty), _ => None };
+        optional = matches!(i.op, Opcode::None | Opcode::Some) || ty.is_some_and(|t| plan.type_(t).kind == TypeKind::Option);
         stack.push(value);
     }
     if statements.is_empty() && stack.len() == 1 {
@@ -281,7 +285,6 @@ pub(crate) fn children(
                     n if crate::routes::joined(plan) && [PropId::SemanticTag as u16,PropId::NavigationKey as u16,PropId::NavigationBack as u16].contains(&n) => {},
                     n if heading.is_some() && [PropId::AccessibilityRole as u16,PropId::AccessibilityHeadingLevel as u16,PropId::FontShorthand as u16].contains(&n) => {},
                     n if n == PropId::Text as u16 => text = Some(value),
-                    n if n == PropId::Href as u16 && crate::routes::enabled(plan) => attrs.push(format!("href:{value}")),
                     n if n == PropId::Value as u16 => attrs.push(format!("value:{value}")),
                     n if n == PropId::AccessibilityLabel as u16 => attrs.push(format!("'aria-label':{value}")),
                     n if n == PropId::TestId as u16 => attrs.push(format!("'data-testid':{value}")),

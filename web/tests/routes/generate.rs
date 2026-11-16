@@ -27,6 +27,49 @@ pub fn case(name: &str, subject: &str, entry: &str, steps: Value, observe: &[&st
 pub const FIXTURE: &str = "apps/web-fixture/routes";
 pub const NOTES: &str = "apps/notes";
 pub const GATES: &str = "apps/web-fixture/routes/gates";
+/// The fixture with a declared resource placeholder: the placeholder dimension of the routed item.
+pub const PLACEHOLDER: &str = "apps/web-fixture/routes+placeholder";
+/// The app a label names: a checked-in subject, or the fixture written with its placeholder dimension.
+pub fn app(label: &str, dir: &Path) -> String {
+    if label != PLACEHOLDER { return label.into(); }
+    let source = std::fs::read_to_string(root().join(FIXTURE).join("app.contract")).unwrap();
+    let declared = source.replace("else empty()", "else empty(title=\"Loading\")");
+    assert_ne!(source, declared, "the fixture's item resource moved: update the placeholder dimension");
+    let app = dir.join("placeholder");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(app.join("app.contract"), declared).unwrap();
+    std::fs::copy(root().join(FIXTURE).join("app.json"), app.join("app.json")).unwrap();
+    app.to_str().unwrap().into()
+}
+/// A route table with one literal route per punctuation character the compiler admits in a
+/// segment, and each route's URL as written. The location table refuses every such table but
+/// one with `-`, while the runner opens each URL, so the runner is these rows' reference.
+pub fn punctuation(dir: &Path) -> (String, Vec<String>) {
+    let shell = |routes: &str| format!("routes nav\n  home \"/\"\n{routes}    item \"/items/:id\"\ncomponent P\n  view\n    column\n      text top(nav).url\n");
+    let admitted: Vec<char> = (b'!'..=b'~').map(char::from)
+        .filter(|c| c.is_ascii_punctuation() && !"\"\\/?#%".contains(*c))
+        .filter(|c| contract::compile(&shell(&format!("    lit \"/a{c}b\"\n"))).is_ok()).collect();
+    let routes: String = admitted.iter().enumerate().map(|(i, c)| format!("    l{i} \"/a{c}b\"\n")).collect();
+    let app = dir.join("punctuation");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(app.join("app.contract"), shell(&routes)).unwrap();
+    std::fs::write(app.join("app.json"), r#"{"name":"P","app":{"id":"dev.exact.punctuation","name":"P"}}"#).unwrap();
+    let urls = admitted.iter().map(|c| format!("/a{c}b")).collect();
+    (app.to_str().unwrap().into(), urls)
+}
+/// Named shapes the reviewers found, each on the list until its fix retires it.
+pub fn shapes(label: &str, subject: &str) -> Vec<Case> {
+    match label {
+        FIXTURE => vec![
+            case("forward-after-replaced-root",subject,"/",json!([{"op":"push","url":"/items/a"},{"op":"reply","ticket":1},{"op":"back"},{"op":"open","url":"/?q=first"},{"op":"forward"}]),&[]),
+            case("fragment-entry",subject,"/items/a#end",json!([]),&[]),
+            case("abort-on-back",subject,"/items/a",json!([{"op":"back"}]),&[]),
+        ],
+        NOTES => vec![case("notes-notfound-entry",subject,"/unknown",json!([{"op":"reply","ticket":1}]),&[])],
+        PLACEHOLDER => vec![case("placeholder-before-reply",subject,"/items/a",json!([{"op":"reply","ticket":1}]),&[])],
+        _ => vec![],
+    }
+}
 // Read string tokens, not lines: a row may span lines or share a line with another.
 // Raw Contract programs are inventoried separately, never treated as URL literals.
 pub fn literals(source: &str) -> Vec<(usize, String)> {

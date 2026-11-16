@@ -27,6 +27,7 @@ struct Trace {
     history_position: i64,
     history_entries: usize,
     forward: bool,
+    ahead: Option<String>,
 }
 impl Trace {
     fn frame(&mut self) {
@@ -41,16 +42,21 @@ impl Trace {
             else if new.len() < old.len() && same(new,&old[..new.len()]) { self.history_position -= (old.len()-new.len()) as i64; }
             else if new.len() > old.len() && same(&old,&new[..old.len()]) {
                 self.history_position += (new.len()-old.len()) as i64;
-                if !self.forward { self.history_entries = self.history_position as usize + 1; }
+                // A push to the nearest location ahead takes that entry, as Forward does.
+                let consumed = new.len() == old.len() + 1 && self.ahead.as_deref() == new.last().map(|e| e.1.as_str());
+                if !self.forward && !consumed { self.history_entries = self.history_position as usize + 1; }
             }
             self.visits = json!(c.visits);
             removed = c.removed;
         }
         self.requests.extend(self.runner.take_requests().into_iter().map(|w|json!({"ticket":w.ticket,"method":w.request.method,"url":w.request.url,"headers":w.request.headers,"body":String::from_utf8(w.request.body).unwrap(),"forced":w.forced})));
-        for w in &self.requests {
-            let ticket = w["ticket"].as_u64().unwrap();
-            if !self.spent.contains(&ticket) && !self.runner.holds(ticket) {
-                self.retired.insert(ticket);
+        // A retired request's abort is a completion: the host delivers it and the door answers Cancelled.
+        let tickets: Vec<u64> = self.requests.iter().map(|w| w["ticket"].as_u64().unwrap()).collect();
+        for ticket in tickets {
+            if !self.spent.contains(&ticket) && !self.runner.holds(ticket) && self.retired.insert(ticket) {
+                let aborted = exact_runner::Outcome::Failed { kind: exact_runner::FailureKind::Refused, message: "aborted".into() };
+                self.runner.fulfill(ticket, aborted).expect("a retired ticket's abort is dropped");
+                self.deliveries.push(json!({"ticket":ticket,"verdict":"Cancelled"}));
             }
         }
         fn read(k: &Kernel, id: &str, prop: PropId, node: u32) -> Option<String> {
@@ -79,6 +85,7 @@ impl Trace {
     fn step(&mut self, step: &Value, notes: bool) -> Result<(), String> {
         let op = step["op"].as_str().unwrap();
         self.forward = op == "forward";
+        self.ahead = self.runner.location_ahead();
         let raw = step["url"].as_str().unwrap_or("");
         match op {
             "reply" => {
@@ -176,17 +183,27 @@ impl Trace {
         Ok(())
     }
 }
+pub fn subject(subject: &str) -> (exact_plan::Plan, String) {
+    let plan = contract::compile_path(&generate::root().join(subject).join("app.contract")).unwrap();
+    let manifest: Value = serde_json::from_slice(&std::fs::read(generate::root().join(subject).join("app.json")).unwrap()).unwrap();
+    (plan, manifest["name"].as_str().expect("fixture title").to_owned())
+}
 pub fn trace(c: &Case) -> Value {
-    let plan = contract::compile_path(&generate::root().join(&c.subject).join("app.contract")).unwrap();
-    let manifest: Value = serde_json::from_slice(&std::fs::read(generate::root().join(&c.subject).join("app.json")).unwrap()).unwrap();
-    let title = manifest["name"].as_str().expect("fixture title").to_owned();
-    let entry = admission(&plan, &c.entry);
+    let (plan, title) = subject(&c.subject);
+    trace_plan(c, plan, title)
+}
+pub fn trace_plan(c: &Case, plan: exact_plan::Plan, title: String) -> Value {
+    let mut entry = admission(&plan, &c.entry);
     if entry.get("refusal").is_some() {
         return json!({"name":c.name,"scenario":c,"entry":entry,"expected":[{"entry":entry,"url":c.entry}],"steps":[],"observe":c.observe});
     }
     let url = entry["url"].as_str().unwrap().to_owned();
     let runner =
         Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), &url).unwrap();
+    // LLP 1172.011 E3: every URL no pattern matches is answered 404, an authored not-found page included.
+    if !runner.route_matches(&url) {
+        entry["status"] = json!(404);
+    }
     let mut t = Trace {
         runner,
         url,
@@ -198,7 +215,7 @@ pub fn trace(c: &Case) -> Value {
         deliveries: vec![],
         frames: vec![],
         entry,
-        title,history_position:0,history_entries:0,forward:false,
+        title,history_position:0,history_entries:0,forward:false,ahead:None,
     };
     t.frame();
     let mut refusal = None;

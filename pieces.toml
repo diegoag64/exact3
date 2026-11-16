@@ -44,7 +44,11 @@ interface = "web/src/lib.rs"
 # and the development record projection (+1). Other apps link no route runtime.
 # The notes join admits list/detail resources, nested visit frames and document CSS.
 # The notes join uses 3070 counted lines; other publications retain their bytes.
-ceiling = 3070
+# +16 buys the engine's Forward rule, literal spelling from the engine's path
+# serializer, per-document script with its census rule, the declared
+# placeholder and option nesting by value; the zero printer, the abort
+# discard and the href arm are deleted.
+ceiling = 3086
 
 [[piece]]
 path = "cli"

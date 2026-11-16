@@ -5,14 +5,14 @@
     "raw": 286
   },
   {
-    "brotli": 7132,
+    "brotli": 7300,
     "file": "about/index.html",
-    "raw": 26336
+    "raw": 26906
   },
   {
-    "brotli": 7124,
+    "brotli": 7268,
     "file": "index.html",
-    "raw": 26330
+    "raw": 26900
   },
   {
     "brotli": 117,
@@ -20,13 +20,13 @@
     "raw": 295
   },
   {
-    "brotli": 7245,
+    "brotli": 7343,
     "file": "routes/2.html",
-    "raw": 27132
+    "raw": 27702
   },
   {
-    "brotli": 7132,
+    "brotli": 7274,
     "file": "routes/3.html",
-    "raw": 26359
+    "raw": 26929
   }
 ]

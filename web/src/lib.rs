@@ -247,6 +247,7 @@ fn prepare_recorded(
             }
         }
     }
+    census.mixed = routed && routes.iter().any(|(url, _)| !routes::varies(&plan, url));
     let mut files = BTreeMap::new();
     let mut elements = BTreeMap::new();
     if let Some(table) = route_table {
@@ -270,7 +271,7 @@ fn prepare_recorded(
                     &app,
                     &routes,
                     census,
-                    resource::live(&plan, snapshot.is_some()),
+                    resource::live(&plan, snapshot.is_some()) && (!routed || routes::varies(&plan, url)),
                 )
             })
             .map_err(|mut d| {

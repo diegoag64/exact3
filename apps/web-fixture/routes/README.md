@@ -19,6 +19,19 @@ URL row, and reads the exact awaited dimensions. The hourly
 in Chrome through the reference host. It observes native history, request
 options and server aborts. Both carriers use the shared record comparison.
 
+The generated route-history product, 23 operations in words up to length four
+(292,561 words), runs against the emitted publication through the same
+comparison. Every one of its 279,841 length-four words runs hostless hourly, which
+checks every shorter word at its checkpoint prefix; blocking runs all 529 words of
+length two and 32 words from seed 1172011; Chrome runs 1,024 words from seed
+1172012 hourly. A disagreement is listed by its shortest history in
+`web/tests/routes-disagreements.json`; a longer history from the same entry that
+ends in the same steps, with the same differing fields, is the same disagreement.
+That list also holds the named shapes, the URL rows' literal punctuation (whose
+reference is the runner, since the location table refuses those tables), build
+shapes and the nested-option lowering. Each consumer reads its subject's rows; a
+listed row that agrees fails, as does an unlisted disagreement.
+
 Six retained mutations change emitted documents: late reply applied, Back
 without cancellation, raw URL entry, address changed before refusal, double
 Back, and script added to the stateless 404 document. Each must fail the same
@@ -29,4 +42,4 @@ command. An awaited disagreement that passes also fails it.
 Link awaits an engine navigation input; the scene currently supplies Press
 without a destination. The notes and gates subjects remain awaited.
 `web/tests/routes-bytes.json` bounds every released artifact in raw and Brotli
-bytes. The comparison stays under its 1,400-line ceiling.
+bytes. The comparison stays under its 1,700-line ceiling.

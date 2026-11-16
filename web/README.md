@@ -494,6 +494,21 @@ remain awaited, as does the separate gates subject.
 
 `web/tests/notes-refusals.json` records the build refusals encountered in order.
 `web/tests/notes-bytes.json` bounds each production document in raw and Brotli
-bytes. Every document has the same 23,859-byte script (6,923 Brotli bytes).
+bytes. Every document has the same 24,431-byte script (7,068 Brotli bytes).
+The authored not-found document answers 404 (LLP 1172.011 E3) and opens the
+runner's state for its location, the not-found visit beneath the root.
 Hello, counter, products, draft, feed, saves and routes retain byte-identical
 production and development publications. This join adds no runtime module.
+
+## Route histories
+
+The route-history product (23 operations, words up to length four) runs against
+the emitted publication through the one comparison, described in
+`apps/web-fixture/routes/README.md`. The routed page keeps the runner's list of
+visits ahead by the runner's rule (`runner/src/runner/history.rs`): Forward goes
+to the nearest, a push to it traverses forward, and Forward with nothing ahead
+changes nothing. A retired request's abort completes through the door as
+Cancelled. A literal route segment is printed in the spelling of the engine's
+path serializer. A stateless routed document ships script only where its URL
+can differ from the one the build settled. A resource holds its declared
+placeholder until its reply. A link in a routed page is refused at its href.

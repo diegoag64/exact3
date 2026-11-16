@@ -35,5 +35,5 @@ function routeURL(raw,external=false){
   if(context!==undefined){const child=routeURL(context);urlRefuse('Placement',child.row.name,'choose a context allowed by the destination');}
   for(const [name,value]of outlets){routeURL(value);urlRefuse('Placement',name.slice(8),'declare this outlet on its owning destination');}
   const suffix=[...values].filter(([n])=>!row.parts.includes(':'+n)).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([n,v])=>urlEncode(n)+'='+urlEncode(v)).join('&');
-  return {row,params,url:(unmatched?new URL('https://exact.invalid/'+segments.map(urlEncode).join('/')).pathname:'/'+row.parts.map(p=>p.startsWith(':')?urlEncode(params[p.slice(1)]):urlEncode(p)).join('/'))+(suffix?'?'+suffix:'')};
+  return {row,params,url:(unmatched?new URL('https://exact.invalid/'+segments.map(urlEncode).join('/')).pathname:'/'+(row.spell||row.parts).map(p=>p.startsWith(':')?urlEncode(params[p.slice(1)]):p).join('/'))+(suffix?'?'+suffix:'')};
 }

@@ -104,7 +104,13 @@ pub(crate) fn prelude(plan: &Plan) -> String {
             }
         }
     }
-    let rows=plan.routes.iter().map(|r|json!({"name":plan.str(r.name),"parts":if r.notfound || plan.str(r.pattern)=="/"{vec![]}else{plan.str(r.pattern).trim_start_matches('/').split('/').collect()},"parent":r.parent.map(|p|p.0),"notfound":r.notfound})).collect::<Vec<_>>();
+    let rows=plan.routes.iter().map(|r|{
+        let parts:Vec<&str>=if r.notfound || plan.str(r.pattern)=="/"{vec![]}else{plan.str(r.pattern).trim_start_matches('/').split('/').collect()};
+        // A literal is printed in the engine's spelling, written only where it differs from the pattern.
+        let spell:Vec<String>=parts.iter().map(|p|if p.starts_with(':'){(*p).into()}else{exact_route::canonical(&format!("/{p}"))[1..].into()}).collect();
+        let mut row=json!({"name":plan.str(r.name),"parts":parts,"parent":r.parent.map(|p|p.0),"notfound":r.notfound});
+        if spell.iter().zip(&parts).any(|(a,b)|a!=b){row["spell"]=json!(spell);}
+        row}).collect::<Vec<_>>();
     let data = json!({"routeRows":rows,"paramNames":names,"queryNames":plan.query_params.iter().map(|q|plan.str(q.name)).collect::<Vec<_>>()});
     format!(
         "const {{routeRows,paramNames,queryNames}}={};{}",
@@ -113,6 +119,11 @@ pub(crate) fn prelude(plan: &Plan) -> String {
     )
 }
 
+/// Whether a document's URL can differ from the one the build settled: a pattern with a parameter,
+/// the not-found page, a declared query or a location read. Any other stateless document ships no script.
+pub(crate) fn varies(plan: &Plan, sample: &str) -> bool {
+    stateful(plan) || sample.contains("__exact_") || !plan.query_params.is_empty() || crate::url_inputs::needed(plan)
+}
 pub(crate) fn stateful(plan: &Plan) -> bool {
     joined(plan) || (!plan.handlers.is_empty() && plan.resources.len() == 1 && plan.mutations.len() == 1
         && plan.type_(plan.resources[0].ty).kind == exact_plan::TypeKind::Record)

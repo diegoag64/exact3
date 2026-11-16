@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default)]
 pub(crate) struct Census {
     pub development: bool,
+    /// Some documents of this publication are static and others live, so an item may be markup in one and script in another.
+    pub mixed: bool,
     expected: BTreeSet<String>,
     pub emitted_handlers: usize,
     pub emitted: BTreeMap<String, BTreeSet<&'static str>>,
@@ -81,7 +83,7 @@ impl Census {
             .filter(|key| {
                 self.emitted
                     .get(*key)
-                    .is_none_or(|classes| classes.len() != 1)
+                    .is_none_or(|c| c.len() != 1 && !(self.mixed && c.iter().eq(["markup", "script"].iter())))
             })
             .cloned()
             .collect();

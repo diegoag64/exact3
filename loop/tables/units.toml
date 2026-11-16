@@ -603,8 +603,8 @@ gate = true
 package = "exact-web-routes-check"
 paths = ["web", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner", "apple/tool/tests/simulator/notes.rs"]
 reason = "Route generators and exact awaited publication refusals block; emitted movement and seed acceptance require publication."
-budget_ms = 4300
-measured_ms = 2143
+budget_ms = 15400
+measured_ms = 7671
 # Processor readings_ms = [2087, 1706, 2095, 1826, 2143]
 
 [[unit]]
@@ -612,7 +612,14 @@ check = "cargo test -p exact-web-routes-check routes_emitted_comparison_awaits_u
 gate = false
 package = "exact-web-routes-check"
 paths = ["web/tests", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner", "apple/tool/tests/simulator/notes.rs"]
-reason = "Routes and notes publications are served through routes.json and compared with the engine at every checkpoint in Chrome, including emitted seeds and a save that overlaps departure and list refresh."
+reason = "Routes, its placeholder dimension and notes are served through routes.json and compared with the engine at every checkpoint in Chrome, including emitted seeds, a save that overlaps departure and list refresh, and 1,024 seeded length-four route histories (0.37% of the product)."
+
+[[unit]]
+check = "cargo test -p exact-web-routes-check routes_history_product_hourly -- --ignored --nocapture"
+gate = false
+package = "exact-web-routes-check"
+paths = ["web", "apps/web-fixture/routes", "location", "route", "engine", "runner"]
+reason = "All 279,841 length-four route histories, which run every one of the 292,561 words up to length four as a checkpoint prefix, compare the emitted hostless page with the runner in eight carriers: about 2.5 minutes and 1,550 processor seconds. Blocking runs every word through length two and 32 seeded words."
 
 [[unit]]
 check = "cargo test -p exact-static-web --test feed feed_hourly_hostless_product -- --ignored --nocapture"

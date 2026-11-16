@@ -1,4 +1,5 @@
 mod generate;
+mod product;
 #[path = "../support/routes.rs"]
 mod routes;
 use serde_json::{json, Value};
@@ -30,8 +31,14 @@ fn routes_emitted_comparison_awaits_url_lowering_notes() {
 fn routes_hostless_emitted_movements() { emitted_comparison(generate::FIXTURE, false); }
 #[test]
 fn routes_notes_hostless_emitted() { emitted_comparison(generate::NOTES,false); }
-fn emitted_comparison(subject: &str, browser: bool) {
+#[test]
+fn routes_placeholder_hostless_emitted() { emitted_comparison(generate::PLACEHOLDER, false); }
+#[test]
+#[ignore = "Chrome placeholder dimension runs hourly"]
+fn routes_emitted_comparison_awaits_url_lowering_placeholder() { emitted_comparison(generate::PLACEHOLDER, true); }
+fn emitted_comparison(label: &str, browser: bool) {
     let dir = tempfile::tempdir().unwrap();
+    let subject = &generate::app(label, dir.path());
     let result = exact_static_web::build(&exact_static_web::Build {
         app: generate::root().join(subject),
         out: dir.path().join("site"),
@@ -41,9 +48,10 @@ fn emitted_comparison(subject: &str, browser: bool) {
     assert_eq!(result.exit_code, 0, "{subject}: {:?}", result.findings);
     let mut cases = generate::programs()
         .into_iter()
-        .filter(|c| c.subject == subject)
+        .filter(|c| c.subject == *subject)
         .collect::<Vec<_>>();
-    if subject == generate::FIXTURE {
+    cases.extend(generate::shapes(label, subject));
+    if label == generate::FIXTURE {
         for (i, op) in generate::alphabet().into_iter().enumerate() {
             for tail in [json!([]),json!([{"op":"back"},{"op":"forward"}])] {
                 let mut steps=vec![op.clone()];steps.extend(tail.as_array().unwrap().clone());
@@ -56,28 +64,38 @@ fn emitted_comparison(subject: &str, browser: bool) {
         cases.push(generate::case("kept",subject,"/items/a",json!([{"op":"reply","ticket":1},{"op":"push","url":"/items/b"},{"op":"back"}]),&[]));
     }
     let pages: Vec<_> = cases.iter().map(routes::trace).collect();
-    let seeds = emitted_seeds(&dir.path().join("site"),dir.path(),subject);
-    let seed_cases=if subject==generate::NOTES {json!({"notes-late-save":"notes-save-left","notes-drop-refresh":"notes-slice","notes-back-request":"notes-back-request","notes-wrong-id":"notes-slice"})}else{json!({"late-reply-applied":"return-A-old-first","back-does-not-cancel":"back-cancel","raw-url-entry":"plus","refused-address":"refused-live","double-back":"double-back","stateless-script":"stateless"})};
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let (seeds, seed_cases) = if label == generate::PLACEHOLDER { (json!({}), json!({})) } else { seed_publications(&dir, label) };
+    // Chrome also runs 1,024 length-four words from seed 1172012, judged as the hostless product is.
+    let words = if browser && label == generate::FIXTURE { product::seeded(1172012, 1024) } else { vec![] };
+    let (plan, title) = routes::subject(subject);
+    let history: Vec<Value> = words.iter().map(|w| product::page(w, &plan, &title)).collect();
+    let (file, out) = (tempfile::NamedTempFile::new().unwrap(), dir.path().join("history.json"));
     std::fs::write(
         file.path(),
-        serde_json::to_vec(&json!({"site":dir.path().join("site"),"pages":pages,"seeds":seeds,"seedCases":seed_cases})).unwrap(),
+        serde_json::to_vec(&json!({"subject":label,"site":dir.path().join("site"),"pages":pages,"seeds":seeds,"seedCases":seed_cases,"history":history,"historyOut":out})).unwrap(),
     )
     .unwrap();
-    let hostless=std::process::Command::new("bun").arg("web/tests/routes-hostless.mjs").arg(file.path()).current_dir(generate::root()).status().unwrap();
+    carriers(file.path(), browser);
+    if !words.is_empty() {
+        let r: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+        let run = product::Run { runs: words.len(), frames: r["frames"].as_u64().unwrap() as usize, ms: r["ms"].as_f64().unwrap(),
+            failures: r["failures"].as_array().unwrap().iter().map(|f| (f["history"].as_str().unwrap().into(), f["reason"].as_str().unwrap().into())).collect() };
+        let rows: Vec<Value> = serde_json::from_str(include_str!("../routes-disagreements.json")).unwrap();
+        let failures = product::judge(&run, &words, &rows);
+        println!("Chrome history sample: {} runs, {} checkpoints agreed, {} listed disagreements, {:.0} ms", run.runs, run.frames, run.failures.len(), run.ms);
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+}
+fn seed_publications(dir: &tempfile::TempDir, subject: &str) -> (Value, Value) {
+    let seeds = emitted_seeds(&dir.path().join("site"),dir.path(),subject);
+    let seed_cases=if subject==generate::NOTES {json!({"notes-late-save":"notes-save-left","notes-drop-refresh":"notes-slice","notes-back-request":"notes-back-request","notes-wrong-id":"notes-slice"})}else{json!({"late-reply-applied":"return-A-old-first","back-does-not-cancel":"back-cancel","raw-url-entry":"plus","refused-address":"refused-live","double-back":"double-back","stateless-script":"stateless"})};
+    (seeds, seed_cases)
+}
+fn carriers(file: &std::path::Path, browser: bool) {
+    let hostless=std::process::Command::new("bun").arg("web/tests/routes-hostless.mjs").arg(file).current_dir(generate::root()).status().unwrap();
     assert!(hostless.success());
-    if browser { assert!(std::process::Command::new("bun")
-        .args([
-            "test",
-            "web/tests/routes/browser.test.mjs",
-            "--test-name-pattern",
-            "routes emitted"
-        ])
-        .env("EXACT_ROUTES_EMITTED", file.path())
-        .current_dir(generate::root())
-        .status()
-        .unwrap()
-        .success()); }
+    if browser { assert!(std::process::Command::new("bun").args(["test", "web/tests/routes/browser.test.mjs", "--test-name-pattern", "routes emitted"])
+        .env("EXACT_ROUTES_EMITTED", file).current_dir(generate::root()).status().unwrap().success()); }
 }
 #[test]
 fn routes_product_dimensions_and_engine_entries() {
@@ -162,6 +180,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/comparison.mjs",
         "web/tests/routes/browser.test.mjs",
         "web/tests/routes/generate.rs",
+        "web/tests/routes/product.rs",
         "web/tests/support/routes.rs",
         "web/tests/routes-browser.mjs",
         "web/tests/routes-publication.mjs",
@@ -179,7 +198,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         })
         .sum();
     ceiling(lines);
-    println!("routes check: {lines}/1400");
+    println!("routes check: {lines}/1700");
 }
 #[test]
 fn seeded_routes_source_rows_cannot_disappear() {
@@ -198,11 +217,13 @@ fn seeded_routes_source_rows_cannot_disappear() {
 #[test]
 fn seeded_routes_ceiling_refuses_growth() {
     ceiling(0);
-    ceiling(1400);
-    assert!(std::panic::catch_unwind(|| ceiling(1401)).is_err());
+    ceiling(1700);
+    assert!(std::panic::catch_unwind(|| ceiling(1701)).is_err());
 }
+// 1,400 -> 1,700 buys the history product's run and judge, the reviewers' nine shapes on one
+// list, and disagreements that name their fields so both carriers read the same rows.
 fn ceiling(lines: usize) {
-    assert!(lines <= 1400, "routes check: {lines}/1400");
+    assert!(lines <= 1700, "routes check: {lines}/1700");
 }
 #[test]
 fn reference_server_refuses_the_seeded_root_fallback() {
@@ -216,26 +237,21 @@ fn reference_server_refuses_the_seeded_root_fallback() {
 #[test]
 fn seeded_url_lowering_compares_every_engine_url_row() {
     use std::{process::{Command,Stdio},io::Write};
-    let urls=generate::entries();let mut all_failures=vec![];let mut comparisons=0;let mut seeds=0;
-    for subject in [generate::FIXTURE,generate::GATES,generate::NOTES] {
-    let plan=contract::compile_path(&generate::root().join(subject).join("app.contract")).unwrap();
+    let mut all_failures=vec![];let mut comparisons=0;let mut seeds=0;
+    let dir=tempfile::tempdir().unwrap();let (punctuation,literals)=generate::punctuation(dir.path());
+    for (subject,urls) in [generate::FIXTURE,generate::GATES,generate::NOTES].map(|s|(s.to_owned(),generate::entries())).into_iter().chain([(punctuation,literals)]) {
+    let plan=contract::compile_path(&generate::root().join(&subject).join("app.contract")).unwrap();
     let source=url_lowering_source(&plan);
     let rows=urls.iter().flat_map(|raw|[false,true].map(|external| {
-        let result=if external {exact_engine_host::web_entry_url(&plan,raw)}else{exact_engine_host::canonical_url(&plan,Some(raw))};
+        let result=if subject.ends_with("/punctuation") {
+            let mut runner=exact_runner::Runner::boot(plan.clone(),(),exact_kernel::Kernel::with_monospace(),Default::default(),raw).unwrap();
+            Ok(runner.take_router_change().unwrap().location())
+        } else if external {exact_engine_host::web_entry_url(&plan,raw)}else{exact_engine_host::canonical_url(&plan,Some(raw))};
         json!({"raw":raw,"external":external,"expected":match result {Ok(url)=>json!({"url":url}),Err(e)=>json!({"refusal":{"reason":format!("{:?}",e.reason),"detail":e.detail,"fix":e.fix}})}})
     })).collect::<Vec<_>>();
     fn compare(source: &str, rows: &[serde_json::Value]) -> Vec<serde_json::Value> {
         let mut child=Command::new("bun").args(["-e", "const {isDeepStrictEqual}=await import('node:util');const p=await Bun.stdin.json();const run=new Function(p.source+`;return p=>{try{return {url:routeURL(p.raw,p.external).url}}catch(refusal){return {refusal}}}`)();const failures=p.rows.filter(r=>!isDeepStrictEqual(run(r),r.expected)).map(r=>({...r,actual:run(r)}));console.log(JSON.stringify(failures));"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(
-                serde_json::to_string(&json!({"source":source,"rows":rows}))
-                    .unwrap()
-                    .as_bytes(),
-            )
-            .unwrap();
+        child.stdin.take().unwrap().write_all(serde_json::to_string(&json!({"source":source,"rows":rows})).unwrap().as_bytes()).unwrap();
         let result = child.wait_with_output().unwrap();
         assert!(result.status.success());
         let failures: Vec<serde_json::Value> = serde_json::from_slice(&result.stdout).unwrap();
@@ -243,10 +259,7 @@ fn seeded_url_lowering_compares_every_engine_url_row() {
     }
     let failures = compare(&source, &rows);
     let refusals=if plan.query_params.is_empty(){vec![]}else{
-    let seeded = source.replace(
-        "urlDecode(pair.slice(equal+1))",
-        "urlDecode(pair.slice(equal+1).replaceAll('+','%20'))",
-    );
+    let seeded = source.replace("urlDecode(pair.slice(equal+1))", "urlDecode(pair.slice(equal+1).replaceAll('+','%20'))");
     assert_ne!(source, seeded);
     let refusals = compare(&seeded, &rows);
     assert!(
@@ -258,7 +271,14 @@ fn seeded_url_lowering_compares_every_engine_url_row() {
     println!("URL plus seed refused at {} applicable rows", refusals.len());
     comparisons+=rows.len();seeds+=refusals.len();all_failures.extend(failures.into_iter().map(|mut f|{f["subject"]=json!(subject);f}));
     }
-    let failures=all_failures;
+    // Literal punctuation is listed by route: the spellings and modes in which the page disagrees.
+    let (listed,failures):(Vec<_>,Vec<_>)=all_failures.into_iter().partition(|f|f["subject"].as_str().unwrap().ends_with("/punctuation"));
+    let mut observed=std::collections::BTreeMap::<String,Vec<String>>::new();
+    for f in &listed {let raw=f["raw"].as_str().unwrap();observed.entry(format!("url {raw}")).or_default().push(format!("{} as {}",if f["external"]==true{"external"}else{"internal"},f["actual"]["url"].as_str().unwrap_or("a refusal")));}
+    std::fs::write(generate::root().join("target/webrt-url-literals.json"),serde_json::to_vec_pretty(&listed).unwrap()).unwrap();
+    let rows:Vec<Value>=serde_json::from_str(include_str!("../routes-disagreements.json")).unwrap();
+    let mismatched=judge_named("url",&observed.into_iter().map(|(k,v)|(k,v.join(", "))).collect::<Vec<_>>(),&rows);
+    assert!(mismatched.is_empty(),"{}",mismatched.join("\n"));
     std::fs::write(
         generate::root().join("target/webrt-url-failures.json"),
         serde_json::to_vec_pretty(&failures).unwrap(),
@@ -317,4 +337,83 @@ fn emitted_seeds(site: &std::path::Path, root: &std::path::Path,subject:&str) ->
         assert!(changed,"{name} changes the emitted router");seeds.insert(name.into(),json!(out));
     }
     Value::Object(seeds)
+}
+/// Every word through length two (all 529 pairs of operations, so every shortest history of two steps),
+/// and 32 length-four words drawn from seed 1172011: 561 histories in about 1.5 processor seconds,
+/// so the route unit stays under its budget.
+#[test]
+fn routes_history_blocking() { history_product(product::blocking(1172011, 32), 1); }
+/// All 279,841 length-four words, which run every one of the 292,561 words as a checkpoint prefix.
+#[test]
+#[ignore = "The whole history product runs hourly"]
+fn routes_history_product_hourly() { history_product(product::length_four(), 8); }
+fn history_product(words: Vec<Vec<Value>>, workers: usize) {
+    let r = product::run(words.clone(), workers);
+    let rows: Vec<Value> = serde_json::from_str(include_str!("../routes-disagreements.json")).unwrap();
+    let failures = product::judge(&r, &words, &rows);
+    std::fs::write(generate::root().join("target/routes-history-failures.json"), serde_json::to_vec_pretty(&r.failures).unwrap()).unwrap();
+    println!("history product: {} runs, {} checkpoints agreed, {} listed disagreements, {:.0} carrier ms", r.runs, r.frames, r.failures.len(), r.ms);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+#[test]
+fn seeded_history_judge_refuses_unlisted_and_passing() {
+    let words = vec![vec![json!({"op":"back"})]];
+    let row = json!([{"subject":"history","check":"/items/a · back","reason":"checkpoint 1: deliveries"}]);
+    let failing = |f: Vec<(&str, &str)>| product::Run { runs: 1, frames: 0, ms: 0., failures: f.into_iter().map(|(h, r)| (h.into(), r.into())).collect() };
+    let longer = failing(vec![("/items/a · forward · back", "checkpoint 2: deliveries")]);
+    assert!(product::judge(&failing(vec![("/items/a · back", "checkpoint 1: deliveries")]), &words, row.as_array().unwrap()).is_empty());
+    assert!(product::judge(&longer, &[], row.as_array().unwrap()).is_empty());
+    assert_eq!(product::judge(&longer, &[], &[]).len(), 1, "unlisted");
+    assert_eq!(product::judge(&failing(vec![]), &words, row.as_array().unwrap()).len(), 1, "listed and passing");
+    assert_eq!(product::judge(&failing(vec![("/items/a · back", "checkpoint 1: url")]), &words, row.as_array().unwrap()).len(), 2, "changed");
+}
+/// Observed (check, reason) pairs against the list's rows for `subject`: an unlisted disagreement,
+/// a changed reason and a listed check that agreed each fail.
+fn judge_named(subject: &str, observed: &[(String, String)], rows: &[Value]) -> Vec<String> {
+    let rows: Vec<_> = rows.iter().filter(|w| w["subject"] == subject).collect();
+    let mut out: Vec<String> = observed.iter().filter(|(c, r)| !rows.iter().any(|w| w["check"] == c.as_str() && w["reason"] == r.as_str()))
+        .map(|(c, r)| format!("{c}: {r}: unlisted or changed disagreement")).collect();
+    out.extend(rows.iter().filter(|w| !observed.iter().any(|(c, _)| w["check"] == c.as_str())).map(|w| format!("{}: listed but agreed", w["check"])));
+    out
+}
+/// Build shapes: script is reachable per document, and a link is refused while links are awaited.
+#[test]
+fn routes_build_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = |name: &str, source: &str| {
+        let app = dir.path().join(name.replace(' ', "-"));
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(app.join("app.contract"), source).unwrap();
+        std::fs::copy(generate::root().join(generate::FIXTURE).join("app.json"), app.join("app.json")).unwrap();
+        let out = dir.path().join(format!("{}-site", name.replace(' ', "-")));
+        (exact_static_web::build(&exact_static_web::Build { app, out: out.clone(), development: false, fragment: None }), out)
+    };
+    let mut observed = vec![];
+    // `/` reads only its own route name, which its document fixes; the item shell renders its URL.
+    let (built, out) = build("documents", "routes nav\n  home \"/\"\n    item \"/items/:id\"\ncomponent S\n  view\n    column\n      if top(nav).name == \"home\"\n        text \"Home\"\n      if top(nav).name == \"item\"\n        text top(nav).params.id\n");
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    for (document, reached) in [("index.html", 0), ("routes/1.html", 1)] {
+        let scripts = std::fs::read_to_string(out.join(document)).unwrap().matches("<script").count();
+        if scripts != reached { observed.push((format!("script {document}"), format!("{scripts} scripts where its view reaches {reached}"))); }
+    }
+    let fixture = std::fs::read_to_string(generate::root().join(generate::FIXTURE).join("app.contract")).unwrap();
+    let link = "      link role=\"link\" href=\"/about\" press=pushTo(\"/about\") testId=\"link\"\n        text \"About\"\n      text \"End\"";
+    let stateful = fixture.replace("      text \"End\"", link);
+    assert_ne!(stateful, fixture, "the fixture's last row moved: update the link shape");
+    for (name, source) in [
+        ("link stateless", "routes nav\n  home \"/\"\n    about \"/about\"\n    item \"/items/:id\"\ncomponent S\n  view\n    column\n      text top(nav).url\n      link role=\"link\" href=\"/about\" testId=\"link\"\n        text \"About\"\n".to_owned()),
+        ("link stateful", stateful),
+    ] {
+        if build(name, &source).0.exit_code == 0 { observed.push((name.into(), "lowered to an anchor while links are awaited".into())); }
+    }
+    let rows: Vec<Value> = serde_json::from_str(include_str!("../routes-disagreements.json")).unwrap();
+    let mismatched = judge_named("build", &observed, &rows);
+    assert!(mismatched.is_empty(), "{}", mismatched.join("\n"));
+}
+#[test]
+fn seeded_named_judge_refuses_unlisted_changed_and_agreed() {
+    let (rows, o) = (json!([{"subject":"build","check":"a","reason":"r"}]), |c: &str, r: &str| (c.to_owned(), r.to_owned()));
+    for (observed, refusals) in [(vec![o("a", "r")], 0), (vec![o("a", "other")], 1), (vec![], 1), (vec![o("a", "r"), o("b", "r")], 1)] {
+        assert_eq!(judge_named("build", &observed, rows.as_array().unwrap()).len(), refusals, "{observed:?}");
+    }
 }

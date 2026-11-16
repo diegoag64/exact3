@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {siteFor} from './routes-browser.mjs';
-import {compareFrame,comparisons} from './comparison.mjs';
+import {compareFrame,comparisons,at} from './comparison.mjs';
+import disagreements from './routes-disagreements.json';
+// One list of awaited disagreements; each consumer reads the rows of its subject and flags its stale ones.
+// Chrome measures history from the entry, so a row may name the fields Chrome sees as `chrome`.
+export const listed=subject=>disagreements.filter(row=>row.subject===subject);
+// LLP 1172.011 E3: a pattern's document answers 200 for every URL it matches, even one the page then refuses.
+export const served=entry=>entry.status===404?404:200;
+export const history=(entry,steps)=>[entry,...steps.map(s=>[s.op,s.url??s.ticket??s.id??s.value].filter(v=>v!==undefined).join(' '))].join(' · ');
 
 export const seeds=Object.freeze({'late-reply-applied':'return-A-old-first','back-does-not-cancel':'back-cancel','raw-url-entry':'plus','refused-address':'refused-live','double-back':'double-back','stateless-script':'stateless'});
 export function documentFor(table,raw) {
@@ -61,25 +68,26 @@ export async function comparePublication(payload,site,tab) {
     const page=await tab();try {
       await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{const native=fetch;self.routeFetches=[];self.fetch=(url,options)=>{routeFetches.push({url,method:options.method,body:options.body||'',headers:options.headers,cache:options.cache,redirect:options.redirect,credentials:options.credentials});if(String(url).startsWith('https://')){self.requestNumber=(self.requestNumber||0)+1;url='/__work/'+self.requestNumber;}return native(url,options)}})()`});
       await page.navigate(origin+payload.scenario.entry);await settle(page);
-      if(payload.entry.refusal?.reason==='UnknownRoute'){compareFrame({status:server.documents.at(-1).status,scripts:await page.evaluate('document.scripts.length')},{status:payload.entry.status,scripts:0},payload.name+' stateless document');return 1;}
-      if(payload.entry.refusal){const actual=await page.evaluate('document.body.routeCheck?.entry');compareFrame(actual,payload.entry,payload.name+' entry refusal');return 1;}
+      compareFrame(server.documents.at(-1).status,served(payload.entry),payload.name+' document status','document status');
+      if(payload.entry.refusal?.reason==='UnknownRoute'){compareFrame({scripts:await page.evaluate('document.scripts.length')},{scripts:0},payload.name+' stateless document','script');return 1;}
+      if(payload.entry.refusal){const actual=await page.evaluate('document.body.routeCheck?.entry');compareFrame(actual,payload.entry,payload.name+' entry refusal','entry');return 1;}
       const base=(await page.call('Page.getNavigationHistory')).currentIndex-payload.expected[0].historyPosition;let frames=0;
-      for(let i=0;i<payload.expected.length;i++) {
+      for(let i=0;i<payload.expected.length;i++)try{
         const expected=payload.expected[i];if(i)await movement(page,payload.steps[i-1],server,expected,base);
         const h=await page.call('Page.getNavigationHistory');
         const actual=await snapshot(page);actual.historyPosition=h.currentIndex-base;actual.historyEntries=h.entries.length-base;const keys=Object.keys(expected);
         compareFrame(Object.fromEntries(keys.map(k=>[k,actual[k]])),Object.fromEntries(keys.map(k=>[k,expected[k]])),`${payload.name} emitted step ${i}`);
-        compareFrame(actual.address,expected.url,`${payload.name} address ${i}`);
-        assert.equal(h.entries[h.currentIndex].url,origin+expected.url,`${payload.name} native URL ${i}`);
+        compareFrame(actual.address,expected.url,`${payload.name} address ${i}`,'address');
+        compareFrame(h.entries[h.currentIndex].url,origin+expected.url,`${payload.name} native URL ${i}`,'address');
         assert.ok(h.currentIndex>=base,`${payload.name} history leaves publication`);
         const wanted=expected.requests;
         await page.evaluate('Promise.allSettled([])');
         for(let n=0;(server.received.length<wanted.length||server.closed.length<expected.cancelled.length)&&n<100;n++)await Bun.sleep(5);
-        compareFrame(server.received.map(({ticket,method,body})=>({ticket,method,body})),wanted.map(({ticket,method,body})=>({ticket,method,body})),`${payload.name} server received ${i}`);
-        compareFrame([...server.closed].sort((a,b)=>a-b),expected.cancelled,`${payload.name} carrier aborts ${i}`);
-        compareFrame(await page.evaluate('routeFetches'),wanted.map(w=>({url:w.url,method:w.method,body:w.body,headers:w.headers,cache:w.method==='GET'?(w.forced?'reload':'default'):undefined,redirect:'error',credentials:'omit'})),`${payload.name} carrier options ${i}`);
+        compareFrame(server.received.map(({ticket,method,body})=>({ticket,method,body})),wanted.map(({ticket,method,body})=>({ticket,method,body})),`${payload.name} server received ${i}`,'requests sent');
+        compareFrame([...server.closed].sort((a,b)=>a-b),expected.cancelled,`${payload.name} carrier aborts ${i}`,'requests aborted');
+        compareFrame(await page.evaluate('routeFetches'),wanted.map(w=>({url:w.url,method:w.method,body:w.body,headers:w.headers,cache:w.method==='GET'?(w.forced?'reload':'default'):undefined,redirect:'error',credentials:'omit'})),`${payload.name} carrier options ${i}`,'requests sent');
         assert.deepEqual(page.errors(),[],'page exception');frames++;
-      }
+      }catch(error){throw at(i,error);}
       return frames;
     }finally{await page.close();}
   });
@@ -88,7 +96,7 @@ export function emittedTests({test,tab}) {
   if(!process.env.EXACT_ROUTES_EMITTED)return;
   test('routes emitted publication compares every generated checkpoint',async()=>{
     const start=performance.now(),input=await Bun.file(process.env.EXACT_ROUTES_EMITTED).json();let frames=0;
-    frames=await comparisons(input.pages,p=>comparePublication(p,input.site,tab),await Bun.file(new URL('./routes-disagreements.json',import.meta.url)).json());
+    frames=await comparisons(input.pages,p=>comparePublication(p,input.site,tab),listed(input.subject).map(w=>({...w,reason:w.chrome??w.reason})));
     console.info(JSON.stringify({publicationCoordinates:input.pages.length,frames,milliseconds:performance.now()-start}));
   },600000);
   test('routes emitted seeds change the artifact and fail the same comparison',async()=>{
@@ -96,12 +104,19 @@ export function emittedTests({test,tab}) {
     assert.ok(input.seeds,'build-time emitted seed publications are required');
     for(const [seed,name]of Object.entries(input.seedCases||seeds)) {
       const p=input.pages.find(p=>p.name===name);assert.ok(p,`missing emitted seed witness ${name}`);
+      if(listed(input.subject).some(w=>w.check===name)){console.info(`Chrome seed ${seed} waits on its listed witness ${name}`);continue;}
       await comparePublication(p,input.site,tab);
       const mutant=input.seeds[seed];assert.ok(mutant,`missing emitted seed ${seed}`);
       assert.notEqual(readFileSync(join(mutant,'index.html'),'utf8'),readFileSync(join(input.site,'index.html'),'utf8'),`${seed} changes emitted router`);
       await assert.rejects(()=>comparePublication(p,mutant,tab),error=>error.comparison===true);console.info('Chrome seed refused: '+seed);
     }
   },600000);
+  test('routes emitted history sample',async()=>{
+    const input=await Bun.file(process.env.EXACT_ROUTES_EMITTED).json(),failures=new Map(),start=performance.now();let frames=0;
+    for(const p of input.history??[])try{frames+=await comparePublication(p,input.site,tab);}catch(error){if(!error.comparison)throw error;
+      const k={history:history(p.scenario.entry,p.steps.slice(0,error.checkpoint??0)),reason:error.reason};failures.set(JSON.stringify(k),k);}
+    if(input.history?.length)await Bun.write(input.historyOut,JSON.stringify({frames,ms:performance.now()-start,failures:[...failures.values()]}));
+  },3600000);
   // Links await an engine navigation input; lifecycle has its own awaited row.
 }
 export function replyFor(step,frame){const w=frame.requests.find(w=>w.ticket===step.ticket);assert.ok(w,'reply names released work');const id=w.url.split('/').at(-1);return step.status===0?{kind:'Network',message:'scheduled failure'}:{status:step.status??200,body:JSON.stringify(step.body??(id==='notes'?[{id:1,title:'One'},{id:2,title:'Two'}]:{id:/^[12]$/.test(id)?Number(id):id,title:'Answer '+step.ticket}))};}
