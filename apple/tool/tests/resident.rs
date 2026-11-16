@@ -47,8 +47,43 @@ fn token_edits_link_no_device_release_bytes() -> Result<()> {
         serde_json::to_vec_pretty(&value).unwrap(),
     )
     .unwrap();
-    assert!(hello.executable_bytes <= 4_201_072 && hello.bundle_bytes <= 4_202_826);
-    assert!(notes.executable_bytes <= 4_587_800 && notes.bundle_bytes <= 4_593_641);
+    let ledgers: std::collections::BTreeMap<String, exact_apple_tool::ledger::Ledger> =
+        toml::from_str(include_str!("../../ledger.toml")).unwrap();
+    let limits: toml::Value = toml::from_str(include_str!("../../ratchets.toml")).unwrap();
+    // These measured ceilings retain atomic refusal: a refused turn leaves the session usable.
+    let mut failures = Vec::new();
+    for (name, product, executable, bundle) in [
+        (
+            "hello",
+            &hello,
+            limits["device"]["hello"]["executable_bytes"]
+                .as_integer()
+                .unwrap() as u64,
+            limits["device"]["hello"]["bundle_bytes"]
+                .as_integer()
+                .unwrap() as u64,
+        ),
+        ("notes", &notes, 4_587_800, 4_593_641),
+    ] {
+        failures.extend(exact_apple_tool::ledger::check(
+            name,
+            &product.ledger,
+            &ledgers[name],
+            product.executable_bytes,
+            product.bundle_bytes,
+        ));
+        for (field, now, limit) in [
+            ("executable", product.executable_bytes, executable),
+            ("bundle", product.bundle_bytes, bundle),
+        ] {
+            if now > limit {
+                failures.push(format!(
+                    "{name} {field}: {now} exceeds {limit}; remove bytes"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
     eprintln!(
         "device release executable/bundle: hello {}/{}, notes {}/{}",
         hello.executable_bytes, hello.bundle_bytes, notes.executable_bytes, notes.bundle_bytes

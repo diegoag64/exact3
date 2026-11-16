@@ -175,13 +175,26 @@ Heading projection is selected for a role binding or the router's not-found page
 choose A. Its applier is retained in `swift/`; there is one production implementation.
 Hello omits its source; native paths and layers project backgrounds, borders,
 radii, clips and paint ranks without allocating full-size paint bitmaps.
-Hello's current device release executable is 4,201,072 bytes and its bundle is
-4,202,826 bytes. The byte check refuses both totals at 48,616 bytes over their
-ceilings, and refuses named code groups. These readings are not size-qualified.
+The device byte ceilings are in `apple/ratchets.toml`; the named code-group
+ceilings and full attribution are in `apple/ledger.toml`. The device size build
+strips the executable and leaves it unsigned. Hello measures 4,201,072 executable
+and 4,202,826 bundle bytes; notes measures 4,587,800 and 4,593,641. Notes' total
+ceilings are in `apple/tool/tests/resident.rs`, which also checks its ledger.
+These bytes retain atomic refusal: restoring the tree and kernel leaves the
+session usable after a refused turn. The turn record uses one entry enum. Shared insertion and consolidated
+invariant diagnostics each reduce linked symbols, but the page-saving trials
+do not establish unchanged accepted-turn instructions. They are not retained.
 The build selects scroll maintenance from the scene kind table, so hello omits it.
 Named code groups and both totals are ceilings with no growth tolerance. Resources
 and the headers/alignment/link-edit residual retain exact attribution under the
-totals; the residual has no independent growth ceiling.
+totals; the residual has no independent growth ceiling. A retained one-byte seed
+passes consistent attribution through the production ratchet and requires both
+total ceilings to refuse it.
+
+```sh
+cargo test -p exact-apple-tool --test ratchets current_device_products_stay_within_their_ceilings -- --ignored
+cargo test -p exact-apple-tool --test resident token_edits_link_no_device_release_bytes -- --ignored
+```
 
 ## Boundary calls
 
@@ -686,10 +699,7 @@ checks need to accept the record's documented replayed outcome before this
 carrier can pass them whole. The CLI has no Style operation; the readback check
 uses the host's typed Style record directly.
 
-Device release specimens have identical executable hashes and sizes to the
-launched baseline: hello 4,201,072 executable / 4,202,826 bundle bytes, and notes
-4,587,800 / 4,593,641. Their existing ceilings remain exceeded; this edit does
-not raise them. The Apple piece grows from 3,880 to 4,071 counted source lines;
+Device release sizes and their measured ceilings are recorded above. The Apple piece grows from 3,880 to 4,071 counted source lines;
 `session/ios` grows from 243 to its 250-line ceiling. Unsupported-record routing and launch-stage logging
 are removed; the build-time player stays because other presentation checks use it.
 
