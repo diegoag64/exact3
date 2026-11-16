@@ -45,11 +45,33 @@ fn source_limits_and_session_ownership_hold() {
 }
 
 #[test]
-fn applier_stays_below_five_hundred_lines() {
-    let source = include_str!("../swift/Applier.swift");
+fn applier_and_swift_stay_within_their_ceilings() {
+    let count = |files: &[&str]| {
+        files
+            .iter()
+            .map(|f| {
+                fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("swift").join(f))
+                    .unwrap()
+                    .lines()
+                    .count()
+            })
+            .sum::<usize>()
+    };
+    let limits:toml::Value=toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let applier=limits["applier_lines"].as_integer().unwrap() as usize;
+    let swift=limits["swift_lines"].as_integer().unwrap() as usize;
+    assert!(applier<=800 && swift<=1100);
+    assert!(count(&["Applier.swift", "Snapshot.swift", "Navigation.swift", "Style.swift", "Heading.swift"]) <= applier);
+    let files: Vec<_> = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("swift"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "swift"))
+        .collect();
     assert!(
-        source.lines().count() < 500,
-        "applier has {} lines",
-        source.lines().count()
+        files
+            .iter()
+            .map(|p| fs::read_to_string(p).unwrap().lines().count())
+            .sum::<usize>()
+            <= swift
     );
 }

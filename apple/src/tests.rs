@@ -1,4 +1,29 @@
 use super::*;
+struct Measured;
+impl Platform for Measured {
+    fn measure(&self, text: &str, size: f32, width: f32) -> Metrics {
+        let count = text.chars().count() as f32;
+        let w = (count * size * 0.5).min(width);
+        Metrics {
+            width: w,
+            height: size * (count * size * 0.5 / width).ceil().max(1.),
+            baseline: size * 0.8,
+        }
+    }
+}
+fn presented(session: &mut Session) -> Revision {
+    let revision = session.take().unwrap();
+    let h = revision.header;
+    assert_eq!(
+        session.engine().unwrap().acknowledge(Acknowledgement::new(
+            h.session,
+            h.revision,
+            h.generation
+        )),
+        Verdict::Accepted
+    );
+    revision
+}
 
 fn hello(id: u64) -> Session {
     hello_at(id, 390., 700., 17.)
@@ -12,7 +37,8 @@ fn hello_at(id: u64, width: f32, height: f32, font: f32) -> Session {
         width,
         height,
         font,
-        Box::new(exact_kernel::MonospaceMeasurer::default()),
+        Box::new(Measured),
+        exact_engine_interim::Links::ALL,
     )
     .unwrap()
 }
@@ -34,16 +60,19 @@ fn follows(held: &Revision, next: &Revision) -> bool {
 #[test]
 fn a_resized_session_publishes_the_kernels_layout_at_the_new_viewport() {
     let mut session = hello(5);
-    let first = session.take().unwrap();
+    let first = presented(&mut session);
     session.resize(60., 500., 17.).unwrap();
-    let second = session.take().unwrap();
+    let second = presented(&mut session);
     assert!(follows(&first, &second));
     let booted = hello_at(6, 60., 500., 17.).take().unwrap();
     assert_eq!(frames(&second), frames(&booted));
     assert_ne!(frames(&second), frames(&first));
     session.resize(60., 500., 23.).unwrap();
-    let third = session.take().unwrap();
-    assert!(follows(&second, &third));
+    let third = presented(&mut session);
+    let mut held = exact_scene::Snapshot::default();
+    held.apply(&first).unwrap();
+    held.apply(&second).unwrap();
+    held.apply(&third).unwrap();
     let booted = hello_at(7, 60., 500., 23.).take().unwrap();
     assert_eq!(frames(&third), frames(&booted));
     assert_ne!(frames(&third), frames(&second));
@@ -52,10 +81,10 @@ fn a_resized_session_publishes_the_kernels_layout_at_the_new_viewport() {
 #[test]
 fn an_untaken_revision_is_replaced_and_still_follows_the_last_taken() {
     let mut session = hello(8);
-    let first = session.take().unwrap();
+    let first = presented(&mut session);
     session.resize(200., 500., 17.).unwrap();
     session.resize(300., 500., 17.).unwrap();
-    let latest = session.take().unwrap();
+    let latest = presented(&mut session);
     assert!(follows(&first, &latest));
     assert_eq!(
         frames(&latest),
@@ -67,7 +96,7 @@ fn an_untaken_revision_is_replaced_and_still_follows_the_last_taken() {
 #[test]
 fn an_invalid_resize_is_refused_and_publishes_nothing() {
     let mut session = hello(10);
-    session.take();
+    presented(&mut session);
     assert!(session.resize(f32::NAN, 500., 17.).is_err());
     assert!(session.resize(300., 500., 0.).is_err());
     assert!(session.take().is_none());
@@ -120,7 +149,8 @@ fn invalid_boot_is_refused_before_a_scene_is_published() {
         390.,
         700.,
         17.,
-        Box::new(exact_kernel::MonospaceMeasurer::default())
+        Box::new(Measured),
+        exact_engine_interim::Links::ALL
     )
     .is_err());
     assert!(Session::boot(
@@ -129,7 +159,8 @@ fn invalid_boot_is_refused_before_a_scene_is_published() {
         f32::NAN,
         700.,
         17.,
-        Box::new(exact_kernel::MonospaceMeasurer::default())
+        Box::new(Measured),
+        exact_engine_interim::Links::ALL
     )
     .is_err());
 }
@@ -161,4 +192,336 @@ fn c_revision_outlives_its_session_until_release() {
         assert!(exact_revision_rows(revision, 99, &mut count).is_null() && count == 0);
         exact_revision_release(revision);
     }
+}
+
+#[test]
+fn notes_fixture_carrier_delivers_without_a_swift_url() {
+    assert!(fixture_case(false));
+    assert!(
+        !fixture_case(true),
+        "the same acceptance refuses an empty list fixture"
+    );
+}
+fn fixture_case(seed: bool) -> bool {
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes");
+    let plan = contract::compile_path_mapped(&app.join("app.contract"))
+        .unwrap()
+        .0;
+    let table: toml::Value = toml::from_str(include_str!("../fixtures.toml")).unwrap();
+    let mut rows = serde_json::to_value(&table["reply"]).unwrap();
+    for row in rows.as_array_mut().unwrap() {
+        row["body"] = serde_json::json!(std::fs::read_to_string(
+            app.join(row["body"].as_str().unwrap())
+        )
+        .unwrap());
+    }
+    if seed {
+        rows[0]["body"] = serde_json::json!("[]");
+    }
+    let mut s = Session::boot(
+        &plan.encode(),
+        42,
+        390.,
+        844.,
+        17.,
+        Box::new(Measured),
+        exact_engine_interim::Links::ALL,
+    )
+    .unwrap();
+    let first = presented(&mut s);
+    let mut held = exact_scene::Snapshot::default();
+    held.apply(&first).unwrap();
+    let bytes = rows.to_string();
+    unsafe {
+        assert!(exact_session_fixtures(
+            (&mut s as *mut Session).cast(),
+            bytes.as_ptr(),
+            bytes.len()
+        ));
+    }
+    let Some(list) = s.take() else { return false };
+    let h = list.header;
+    assert_eq!(
+        s.engine()
+            .unwrap()
+            .acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    held.apply(&list).unwrap();
+    if !held
+        .tables()
+        .sides
+        .texts
+        .values()
+        .any(|(_, t)| t == "Ideas")
+    {
+        return false;
+    }
+    let Answered::Node(Some(node)) = s
+        .engine()
+        .unwrap()
+        .sync(Question::Find {
+            test_id: "row-2".into(),
+        })
+        .unwrap()
+    else {
+        panic!("row is presented")
+    };
+    assert!(s.post(Event::Shown {
+        revision: held.header.revision,
+        generation: held.item(node).unwrap().node.generation,
+        input: Box::new(Event::Press { node })
+    }));
+    unsafe {
+        assert!(exact_session_run((&mut s as *mut Session).cast()));
+    }
+    held.apply(&presented(&mut s)).unwrap();
+    assert_eq!(s.engine().unwrap().url(), "/notes/2");
+    let Answered::Node(Some(title)) = s
+        .engine()
+        .unwrap()
+        .sync(Question::Find {
+            test_id: "title".into(),
+        })
+        .unwrap()
+    else {
+        panic!("detail is presented")
+    };
+    assert_eq!(held.row::<exact_scene::Text>(title).unwrap().1, "Ideas");
+    true
+}
+
+#[test]
+fn parent_only_removal_needs_the_scene_consumer_to_cascade() {
+    use exact_scene::*;
+    let header = Header {
+        session: 1,
+        generation: 1,
+        revision: 1,
+        schema: SCHEMA,
+        whole: 1,
+        roots: 1,
+        tables: 1,
+        ..Header::default()
+    };
+    let mut held = Snapshot::default();
+    held.apply(&Revision {
+        header,
+        nodes: vec![
+            Node {
+                node: 1,
+                generation: 1,
+                children_offset: 1,
+                children_count: 1,
+                ..Node::default()
+            },
+            Node {
+                node: 2,
+                generation: 1,
+                ..Node::default()
+            },
+        ],
+        children: vec![1, 2],
+        ..Revision::default()
+    })
+    .unwrap();
+    let change = Revision {
+        header: Header {
+            revision: 2,
+            base: 1,
+            whole: 0,
+            roots: 0,
+            ..header
+        },
+        removals: vec![Removal {
+            key: 1 | 1 << 32,
+            table: Table::Node as u32,
+        }],
+        ..Revision::default()
+    };
+    let refusal = held.apply(&change).unwrap_err();
+    assert!(
+        refusal.contains("node 2") && refusal.contains("no parent"),
+        "{refusal}"
+    );
+    assert!(held.item(1).is_some() && held.item(2).is_some());
+}
+
+#[test]
+fn refused_change_recovers_whole_and_a_dropped_refusal_stalls() {
+    for drop_refusal in [false, true] {
+        let mut session = hello(81);
+        let first = presented(&mut session);
+        let mut held = exact_scene::Snapshot::default();
+        held.apply(&first).unwrap();
+        session.resize(190., 500., 17.).unwrap();
+        let next = session.take().unwrap();
+        let mut bad = next.clone();
+        bad.header.base += 1;
+        assert!(held.apply(&bad).is_err());
+        assert_eq!(held.header.revision, first.header.revision);
+        if !drop_refusal {
+            let ack = Acknowledgement::new(
+                next.header.session,
+                next.header.revision,
+                next.header.generation,
+            );
+            assert!(unsafe { exact_session_refuse((&mut session as *mut Session).cast(), &ack) });
+        }
+        let recovered = session.take();
+        assert_eq!(
+            recovered.is_some(),
+            !drop_refusal,
+            "dropping refusal must stall this same take path"
+        );
+        if let Some(recovered) = recovered {
+            assert_ne!(recovered.header.whole, 0);
+            held.apply(&recovered).unwrap();
+            assert_eq!(
+                frames(&recovered),
+                frames(&hello_at(82, 190., 500., 17.).take().unwrap())
+            );
+        }
+    }
+}
+
+#[test]
+fn node_zero_parent_is_distinct_from_no_parent() {
+    let mut p = exact_scene::Producer::new(1, 1).unwrap();
+    let r = p
+        .next(exact_scene::Tables {
+            roots: vec![0],
+            items: vec![
+                exact_scene::Item {
+                    node: exact_scene::Node {
+                        node: 0,
+                        generation: 1,
+                        ..Default::default()
+                    },
+                    children: vec![1],
+                },
+                exact_scene::Item {
+                    node: exact_scene::Node {
+                        node: 1,
+                        generation: 1,
+                        ..Default::default()
+                    },
+                    children: vec![],
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+    unsafe {
+        let h = exact_snapshot_create();
+        assert!(exact_snapshot_apply(h, (&r as *const Revision).cast()));
+        assert_eq!(exact_snapshot_parent(h, 1), 0);
+        assert_eq!(exact_snapshot_parent(h, 0), -1);
+        exact_snapshot_free(h);
+    }
+}
+#[test]
+fn refused_drive_open_reports_once_then_quiet_take_has_no_apply_error() {
+    let mut s = hello(90);
+    presented(&mut s);
+    let step = br#"{"open":"/missing"}"#;
+    unsafe {
+        let mut len = 0;
+        let bytes = exact_session_drive(
+            (&mut s as *mut Session).cast(),
+            step.as_ptr(),
+            step.len(),
+            &mut len,
+        );
+        let result: serde_json::Value =
+            serde_json::from_slice(slice::from_raw_parts(bytes, len)).unwrap();
+        assert!(result["refusal"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("unknown location"));
+    }
+    assert!(s.take().is_none());
+    assert!(
+        s.error.is_empty(),
+        "reported open refusal became an apply error: {}",
+        s.error
+    );
+}
+
+#[test]
+fn a_reported_location_refusal_does_not_become_a_later_apply_error() {
+    let mut s = hello(91);
+    presented(&mut s);
+    assert!(!s.open("/missing"));
+    unsafe {
+        let raw = (&mut s as *mut Session).cast();
+        let mut len = 0;
+        let error = exact_session_error(raw, &mut len);
+        assert!(std::str::from_utf8(slice::from_raw_parts(error, len))
+            .unwrap()
+            .contains("unknown location"));
+        assert!(s.take().is_none());
+        exact_session_error(raw, &mut len);
+        assert_eq!(len, 0, "reported refusal survived into the quiet take");
+    }
+}
+
+#[test]
+fn no_parent_is_outside_the_entire_wire_node_space() {
+    let mut p = exact_scene::Producer::new(1, 1).unwrap();
+    let r = p
+        .next(exact_scene::Tables {
+            roots: vec![u32::MAX],
+            items: vec![
+                exact_scene::Item {
+                    node: exact_scene::Node {
+                        node: u32::MAX,
+                        generation: 1,
+                        ..Default::default()
+                    },
+                    children: vec![0],
+                },
+                exact_scene::Item {
+                    node: exact_scene::Node {
+                        node: 0,
+                        generation: 1,
+                        ..Default::default()
+                    },
+                    children: vec![],
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+    unsafe {
+        let raw = exact_snapshot_create();
+        assert!(exact_snapshot_apply(raw, (&r as *const Revision).cast()));
+        assert_eq!(exact_snapshot_parent(raw, 0), i64::from(u32::MAX));
+        assert_eq!(exact_snapshot_parent(raw, u32::MAX), -1);
+        exact_snapshot_free(raw);
+    }
+}
+
+#[test]
+fn withheld_acknowledgement_keeps_the_shown_revision_during_two_updates() {
+    fn accepts(early: bool, updates: usize) -> bool {
+        let plan=contract::compile("component Counter\n  state count = 0\n  action increment\n    count = count + 1\n  view\n    button press=increment\n      text `${count}`\n").unwrap();
+        let mut s=Session::boot(&plan.encode(),91,390.,700.,17.,Box::new(Measured),exact_engine_interim::Links::ALL).unwrap();
+        let shown=s.take().unwrap();let mut held=exact_scene::Snapshot::default();held.apply(&shown).unwrap();
+        let node=shown.nodes.iter().find(|n|n.flags & exact_scene::flag::PRESSABLE!=0).unwrap();
+        let ack=Acknowledgement::new(91,shown.header.revision,1);
+        if early {s.engine().unwrap().acknowledge(ack);}
+        for _ in 0..updates {
+            assert!(s.post(Event::Shown {revision:shown.header.revision,generation:node.generation,input:Box::new(Event::Press{node:node.node})}));
+            assert_eq!(s.engine().unwrap().run(),Verdict::Accepted);
+            if s.take().is_some() {return false;}
+        }
+        assert_eq!(held.header.revision,shown.header.revision);
+        assert_eq!(s.engine().unwrap().acknowledge(ack),Verdict::Accepted);
+        let next=s.take().unwrap();held.apply(&next).unwrap();
+        held.tables().sides.texts.values().any(|(_,text)|text==&updates.to_string())
+    }
+    for updates in [1,2] {assert!(accepts(false,updates));assert!(!accepts(true,updates),"early acknowledgement seed escaped");}
 }

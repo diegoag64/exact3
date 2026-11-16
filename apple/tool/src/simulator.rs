@@ -90,7 +90,7 @@ impl Simulator {
         let model = devices[0]["deviceTypeIdentifier"]
             .as_str()
             .ok_or("simulator model is missing")?;
-        let name = format!("exact3-skelios-{}", std::process::id());
+        let name = format!("exact3-applier-{}", std::process::id());
         let id = sdk_tool(
             "xcrun",
             &strings(&["simctl", "create", &name, model, runtime]),

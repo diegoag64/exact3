@@ -36,7 +36,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let controller = ScreenController()
         controller.location = url ?? argument("--url") ?? "exact3:///"
         let window = UIWindow(windowScene: scene)
-        window.backgroundColor = .systemBackground
         window.rootViewController = controller
         self.window = window
         window.makeKeyAndVisible()
@@ -107,7 +106,13 @@ final class ScreenController: UIViewController {
             session.open(location)
         }
         handled(location)
+#if NOTES && DEVELOPMENT
+        if CommandLine.arguments.contains("--notes-suite"), let first = sessions.first { notes = NotesDrive(first); notes?.start() }
+#endif
     }
+#if NOTES && DEVELOPMENT
+    var notes: NotesDrive?
+#endif
     // A text size change asks for a layout, which resizes the sessions.
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
@@ -139,6 +144,9 @@ final class ScreenController: UIViewController {
                       return ["session": o["session"] ?? 0, "revision": o["revision"] ?? 0,
                               "label": nodes.first?["text"] ?? "", "refusal": o["refusal"] ?? ""]
                   }])
+#if NOTES && DEVELOPMENT
+        if CommandLine.arguments.contains("--notes-suite") { return }
+#endif
         if argument("--tree") != nil {
             observer = FrameObserver(controller: self)
             observer?.start()

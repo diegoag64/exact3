@@ -62,6 +62,10 @@ pub fn prebuild(simulator: bool) -> Result<()> {
 
 /// The archive is prebuilt separately. This operation runs only the compiler and SDK tools.
 pub fn build(options: Options) -> Result<Product> {
+    build_app(options, "hello")
+}
+
+pub fn build_app(options: Options, app: &str) -> Result<Product> {
     let Options {
         simulator,
         development,
@@ -73,7 +77,7 @@ pub fn build(options: Options) -> Result<Product> {
     } else {
         "release"
     };
-    let app = if reference { "reference" } else { "hello" };
+    let app = if reference { "reference" } else { app };
     let out = root().join(format!("target/skelios/{platform}-{app}-{flavor}"));
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let bundle = out.join("Hello.app");
@@ -91,75 +95,86 @@ pub fn build(options: Options) -> Result<Product> {
     };
     let identifier = format!("org.exact.skeleton.{app}.{flavor}");
     let executable = bundle.join("Hello");
+    let mut navigation = false;
+    let mut appearance = false;
+    let mut heading = false;
     let mut sources = vec![root().join("apple/swift/App.swift")];
     if reference {
         sources.push(root().join("apple/swift/Reference.swift"));
     } else {
-        let (plan, map) = contract::compile_path_mapped(&root().join("apps/hello/app.contract"))
-            .map_err(|e| {
-                Failure::finding(
-                    format!("hello compilation refused: {e:?}"),
-                    &[
-                        "cargo",
-                        "run",
-                        "-p",
-                        "exact-apple-tool",
-                        "--",
-                        "build",
-                        "simulator",
-                        "development",
-                    ],
-                )
-            })?;
-        fs::write(bundle.join("hello.plan"), plan.encode()).map_err(|e| e.to_string())?;
+        let (plan, map) =
+            contract::compile_path_mapped(&root().join(format!("apps/{app}/app.contract")))
+                .map_err(|e| {
+                    Failure::finding(
+                        format!("hello compilation refused: {e:?}"),
+                        &[
+                            "cargo",
+                            "run",
+                            "-p",
+                            "exact-apple-tool",
+                            "--",
+                            "build",
+                            "simulator",
+                            "development",
+                        ],
+                    )
+                })?;
+        let bytes = plan.encode();
+        let (header, registry) = crate::selection::swift(&bytes)?;
+        navigation = header.contains("exact_links_router(");
+        appearance = crate::selection::appearance(&plan);
+        heading = navigation || crate::selection::heading(&plan);
+        let registry = if appearance { registry } else { registry + "extension SessionView { func style(_ id: UInt32) {} ; func refreshAppearance() {} ; func mountOrder(_ roots: [UInt32]) -> [UInt32] { snapshot?.subtree(roots) ?? [] } }\n" };
+        if appearance { sources.push(root().join("apple/swift/Style.swift")); }
+        let registry = if heading { registry } else { registry + "extension SessionView { func headingFont(_ id: UInt32) -> UIFont? { nil } }\n" };
+        if heading { sources.push(root().join("apple/swift/Heading.swift")); }
+        fs::write(out.join("Links.h"), header).map_err(|e| e.to_string())?;
+        fs::write(out.join("Links.swift"), registry).map_err(|e| e.to_string())?;
+        sources.push(out.join("Links.swift"));
+        if development {
+            fs::write(
+                bundle.join("hello.sites"),
+                map.development_table(&bytes, &root())?,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        fs::write(bundle.join("hello.plan"), bytes).map_err(|e| e.to_string())?;
+        if app == "notes" {
+            let table: toml::Value =
+                toml::from_str(include_str!("../../fixtures.toml")).map_err(|e| e.to_string())?;
+            let mut rows = serde_json::to_value(&table["reply"]).map_err(|e| e.to_string())?;
+            for row in rows.as_array_mut().ok_or("fixture replies must be rows")? {
+                let body = row["body"].as_str().ok_or("fixture needs a body path")?;
+                row["body"] =
+                    serde_json::json!(fs::read_to_string(root().join("apps/notes").join(body))
+                        .map_err(|e| e.to_string())?);
+            }
+            fs::write(bundle.join("fixtures.json"), rows.to_string()).map_err(|e| e.to_string())?;
+        }
         fs::write(out.join("Scene.h"), exact_scene::C_HEADER).map_err(|e| e.to_string())?;
         fs::write(out.join("Scene.swift"), exact_scene::SWIFT).map_err(|e| e.to_string())?;
         sources.extend([
             out.join("Scene.swift"),
             root().join("apple/swift/Applier.swift"),
+            root().join("apple/swift/Snapshot.swift"),
         ]);
-        if development {
-            let mut origins = String::from("// Generated from the compiler source map.\nimport Foundation\nfunc sourceOrigin(_ encodedSite: UInt32) -> Any {\nswitch encodedSite {\n");
-            for site in 0..plan.nodes.len() {
-                if let Some((file, span)) = map.node(site) {
-                    let public = file
-                        .strip_prefix(root())
-                        .map_err(|_| "source map escapes the app tree")?;
-                    let source = fs::read_to_string(file).map_err(|e| e.to_string())?;
-                    let line_start = source
-                        .split_inclusive('\n')
-                        .take(span.line as usize - 1)
-                        .map(str::len)
-                        .sum::<usize>();
-                    let line = source[line_start..]
-                        .split('\n')
-                        .next()
-                        .ok_or("missing mapped line")?;
-                    let offset = |col: u32| {
-                        line.char_indices()
-                            .nth(col as usize - 1)
-                            .map_or(line.len(), |(i, _)| i)
-                    };
-                    // The compiler maps the tag. M0's single-line declaration ends at the line's end.
-                    // M1 needs complete expression ranges directly from the compiler's source map.
-                    let value = serde_json::json!({"file": public.to_string_lossy(), "line": span.line,
-                        "column": span.col, "tagEndColumn": span.end_col,
-                        "endColumn": line.trim_end().chars().count() + 1,
-                        "start": line_start + offset(span.col), "end": line_start + line.trim_end().len()});
-                    let json = serde_json::to_string(&value).map_err(|e| e.to_string())?;
-                    let literal = serde_json::to_string(&json).map_err(|e| e.to_string())?;
-                    origins.push_str(&format!("case {}: return try! JSONSerialization.jsonObject(with: Data({literal}.utf8))\n", site + 1));
-                }
-            }
-            origins.push_str("default: return NSNull()\n}\n}\n");
-            fs::write(out.join("SourceOrigins.swift"), origins).map_err(|e| e.to_string())?;
-            sources.push(out.join("SourceOrigins.swift"));
+        if navigation {
+            sources.push(root().join("apple/swift/Navigation.swift"));
+        }
+        if development && app == "notes" {
+            sources.push(root().join("apple/tests/swift/Notes.swift"));
+            sources.push(root().join("apple/tests/swift/Comparison.swift"));
+            sources.push(root().join("apple/tests/swift/Fixtures.swift"));
+            sources.push(root().join("apple/tests/swift/Drawing.swift"));
+            sources.push(root().join("apple/tests/swift/SceneChecks.swift"));
+            sources.push(root().join("apple/tests/swift/Timing.swift"));
+            sources.push(root().join("apple/tests/swift/Back.swift"));
         }
     }
     let bridge = if reference {
         "#include \"Clock.h\"\n"
     } else {
-        "#include \"Session.h\"\n#include \"Clock.h\"\n"
+        "#include \"Session.h\"\n#include \"Links.h\"\n#include \"Clock.h\"\n"
     };
     fs::write(out.join("Bridge.h"), bridge).map_err(|e| e.to_string())?;
     let mut args = strings(&[
@@ -191,6 +206,22 @@ pub fn build(options: Options) -> Result<Product> {
             .display()
             .to_string(),
     ]);
+    if !development {
+        args.extend(strings(&[
+            "-Xfrontend",
+            "-disable-reflection-metadata",
+            "-Xlinker",
+            "-no_function_starts",
+        ]));
+    }
+    if heading { args.extend(strings(&["-D", "HEADING"])); }
+    if appearance { args.extend(strings(&["-D", "APPEARANCE"])); }
+    if navigation {
+        args.extend(strings(&["-D", "NAVIGATION"]));
+    }
+    if app == "notes" {
+        args.extend(strings(&["-D", "NOTES"]));
+    }
     if development {
         args.extend(strings(&["-D", "DEVELOPMENT"]));
     }
@@ -269,23 +300,6 @@ pub fn build(options: Options) -> Result<Product> {
     fs::write(out.join("symbols.txt"), &symbols).map_err(|e| e.to_string())?;
     let binary = fs::read(&executable).map_err(|e| e.to_string())?;
     let holds = |text: &str| binary.windows(text.len()).any(|w| w == text.as_bytes());
-    if !development
-        && !reference
-        && (holds("apps/hello/app.contract") || symbols.contains("sourceOrigin"))
-    {
-        return Err(Failure::finding(
-            "release provenance is linked; omit the development source table",
-            &[
-                "cargo",
-                "run",
-                "-p",
-                "exact-apple-tool",
-                "--",
-                "build",
-                "device",
-            ],
-        ));
-    }
     // The self-open is a development instrument and the event log a simulator one. Each marker
     // must be in the build that has the instrument, so that its absence elsewhere is evidence.
     // UIKit's protocol metadata names sceneDidBecomeActive in every build, so the handler is
@@ -294,6 +308,21 @@ pub fn build(options: Options) -> Result<Product> {
     let markers = [
         ("--open-own-url", holds("--open-own-url"), development),
         ("ownURL", holds("ownURL"), development),
+        (
+            "exact_session_development_sites",
+            symbols.contains("exact_session_development_sites"),
+            development && !reference,
+        ),
+        (
+            "accessibility automation entry unavailable",
+            holds("accessibility automation entry unavailable"),
+            development && app == "notes",
+        ),
+        (
+            "revisionWork",
+            !reference && symbols.contains("revisionWork"),
+            development && !reference,
+        ),
         (
             "sceneDidBecomeActive",
             symbols.contains("sceneDidBecomeActive"),

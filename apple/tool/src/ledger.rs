@@ -158,7 +158,7 @@ pub fn executable_bytes(ledger: &Ledger) -> u64 {
         .sum()
 }
 
-/// Checks attribution against group ceilings, allowing growth of 1% or 256 bytes.
+/// Named code groups are ceilings; the header residual is attributed under the total ceiling.
 /// Measured groups must still account for every measured byte.
 pub fn check(
     app: &str,
@@ -169,12 +169,15 @@ pub fn check(
 ) -> Vec<String> {
     let mut failures = Vec::new();
     for (name, &now) in measured {
+        if name == UNOWNED || name.starts_with(RESOURCE) {
+            continue;
+        }
         match recorded.get(name) {
             Some(&was) => {
                 let growth = now.saturating_sub(was);
-                if growth > 256 && u128::from(growth) * 100 > u128::from(was) {
+                if growth > 0 {
                     failures.push(format!(
-                        "{app} {name}: recorded {was}, measured {now}, difference +{growth} bytes exceeds the larger of 1% and 256 bytes"
+                        "{app} {name}: recorded {was}, measured {now}, difference +{growth} bytes exceeds its code ceiling"
                     ));
                 }
             }
@@ -203,94 +206,5 @@ pub fn table(app: &str, measured: &Ledger) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rust_symbols_are_grouped_by_crate_in_either_mangling() {
-        assert_eq!(
-            rust_crate("__RNvNtCs1a2B_12exact_kernel4node3new"),
-            Some("exact_kernel")
-        );
-        assert_eq!(
-            rust_crate("__RINvNtCsddJKuop4qyB_4core3fmt5writeE"),
-            Some("core")
-        );
-        assert_eq!(rust_crate("__RNCNvC5taffy7compute0"), Some("taffy"));
-        assert_eq!(rust_crate("__ZN5alloc3vec3VecE"), Some("alloc"));
-        assert_eq!(rust_crate("_$s10ExactHello5LabelC"), None);
-    }
-
-    #[test]
-    fn every_byte_of_the_map_reaches_a_group() {
-        let map = b"# Object files:\n[  0] linker synthesized\n[  1] /tmp/ExactHello-1.o\n[  2] /t/libexact_apple_session.a(exact_apple_session.o)\n[  3] /sdk/libswiftCore.tbd\n# Symbols:\n# Address\tSize    \tFile  Name\n0x1000\t0x10\t[  2] __RNvCs1_12exact_kernel3new\n0x1010\t0x08\t[  2] literal string: \xff\n0x1018\t0x04\t[  1] _$s10ExactHello3AppC\n0x101C\t0x02\t[  3] _swift_retain\n0x101E\t0x02\t[  0] __mh_execute_header\n# Dead Stripped Symbols:\n#        \tSize    \tFile  Name\n<<dead>> \t0x80\t[  2] dead\n";
-        let groups = of_link_map(map, 64).unwrap();
-        assert_eq!(groups["rust:exact_kernel"], 16);
-        assert_eq!(groups["rust-unnamed-data"], 8);
-        assert_eq!(groups["swift:ExactHello"], 4);
-        assert_eq!(groups["system-imports"], 2);
-        assert_eq!(groups["linker-synthesized"], 2);
-        assert_eq!(groups[UNOWNED], 32);
-        assert_eq!(groups.values().sum::<u64>(), 64);
-    }
-
-    fn groups(rows: &[(&str, u64)]) -> Ledger {
-        rows.iter()
-            .map(|&(name, bytes)| (name.into(), bytes))
-            .collect()
-    }
-
-    fn compare(recorded: &Ledger, measured: &Ledger) -> Vec<String> {
-        check(
-            "hello",
-            measured,
-            recorded,
-            executable_bytes(measured),
-            measured.values().sum(),
-        )
-    }
-
-    #[test]
-    fn group_growth_within_either_tolerance_passes() {
-        let recorded = groups(&[("small", 100), ("large", 30_050)]);
-        // The larger allowance applies, including a fractional 1% boundary.
-        let measured = groups(&[("small", 356), ("large", 30_350)]);
-        assert!(compare(&recorded, &measured).is_empty());
-        let measured = groups(&[("small", 357), ("large", 30_351)]);
-        let failures = compare(&recorded, &measured);
-        assert_eq!(failures.len(), 2);
-        assert!(failures[0].contains("large: recorded 30050, measured 30351, difference +301"));
-        assert!(failures[1].contains("small: recorded 100, measured 357, difference +257"));
-    }
-
-    #[test]
-    fn shrinking_and_disappearing_groups_pass() {
-        let recorded = groups(&[("smaller", 1000), ("gone", 500)]);
-        assert!(compare(&recorded, &groups(&[("smaller", 1)])).is_empty());
-        assert!(compare(&recorded, &Ledger::new()).is_empty());
-    }
-
-    #[test]
-    fn an_unrecorded_group_fails_even_with_zero_bytes() {
-        for bytes in [0, 3] {
-            let measured = groups(&[("rust:never_recorded", bytes)]);
-            let failures = compare(&Ledger::new(), &measured);
-            assert_eq!(failures.len(), 1);
-            assert!(failures[0].contains("rust:never_recorded: unrecorded group"));
-            assert!(
-                table("hello", &measured).contains(&format!("\"rust:never_recorded\" = {bytes}"))
-            );
-        }
-    }
-
-    #[test]
-    fn attribution_must_sum_to_the_measured_totals() {
-        let measured = groups(&[("code", 1000), ("resource:plan", 20)]);
-        assert!(check("hello", &measured, &measured, 1000, 1020).is_empty());
-        for (executable, bundle) in [(999, 1020), (1000, 1021)] {
-            let failures = check("hello", &measured, &measured, executable, bundle);
-            assert_eq!(failures.len(), 1);
-            assert!(failures[0].contains("fix the attribution"));
-        }
-    }
-}
+#[path = "ledger_tests.rs"]
+mod tests;

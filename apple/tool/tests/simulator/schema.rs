@@ -1,0 +1,282 @@
+use super::*;
+use exact_scene::*;
+
+pub struct Operation {
+    pub field: &'static str,
+    pub action: &'static str,
+    pub apply: Box<dyn Fn(&mut Tables)>,
+}
+fn add(ops: &mut Vec<Operation>, field: &'static str, action: &'static str, apply: impl Fn(&mut Tables) + 'static) {
+    ops.push(Operation { field, action, apply: Box::new(apply) });
+}
+macro_rules! initial_row {
+    (Heading,$id:expr) => {Heading {node:$id,level:1,size:24.,weight:400}};
+    (Paint,$id:expr) => {Paint {node:$id,background_light:0x334455ff,background_dark:0x445566ff,
+        top:1.,right:1.,bottom:1.,left:1.,top_light:0xff0000ff,top_dark:0x00ff00ff,right_light:0xff0000ff,right_dark:0x00ff00ff,bottom_light:0xff0000ff,bottom_dark:0x00ff00ff,left_light:0xff0000ff,left_dark:0x00ff00ff,
+        top_left_x:2.,top_left_y:2.,top_right_x:2.,top_right_y:2.,bottom_left_x:2.,bottom_left_y:2.,bottom_right_x:2.,bottom_right_y:2.}};
+    ($ty:ident,$id:expr) => {$ty {node:$id,..Default::default()}};
+}
+// Exhaustive patterns make a new record field a compile error, even before the schema audit.
+macro_rules! rows {
+    ($ops:ident, $ty:ident, $table:ident, $id:expr, {$($field:ident: $value:expr),* $(,)?}, {$($wire:ident: $reason:expr),* $(,)?}) => {{
+        let $ty { node: _, $($field: _,)* $($wire: _,)* } = $ty::default();
+        $(for action in ["set", "change", "remove"] {
+            add(&mut $ops, concat!(stringify!($ty), ".", stringify!($field)), action, move |t| {
+                let key = $id as u64;
+                if action == "remove" { t.sides.$table.remove(&key); }
+                else {
+                    let row = t.sides.$table.entry(key).or_insert((initial_row!($ty,$id), String::new()));
+                    row.0.$field = if action == "set" { $value } else { $value + $value };
+                }
+            });
+        })*
+        $(let _ = (stringify!($wire), $reason);)*
+    }};
+}
+fn item(t: &mut Tables, id: u32) -> &mut Item { t.items.iter_mut().find(|i| i.node.node == id).unwrap() }
+pub fn base() -> Tables {
+    let mut t = list();
+    t.items[0].node.width = 300.; t.items[0].node.height = 600.;
+    t.items[1].node.x = 20.; t.items[1].node.y = 20.;
+    t.items[3].node.x = 60.; t.items[3].node.y = 30.;
+    t.items.extend([node(50, Kind::Scroll, vec![70]),node(60,Kind::Scroll,vec![3]),node(70,Kind::Box,vec![1])]);
+    t.items[0].children=vec![50,60];
+    for id in [50,60] {let n=&mut item(&mut t,id).node;n.flags=flag::SCROLLS;n.height=100.;}
+    item(&mut t,50).node.y=70.;item(&mut t,60).node.y=220.;item(&mut t,60).node.x=100.;
+    item(&mut t,1).node.y=220.;item(&mut t,3).node.y=240.;
+
+    t
+}
+pub fn operations() -> Vec<Operation> {
+    let mut ops = vec![];
+    let Node { node: _, generation: _, kind: _, flags: _, x: _, y: _, width: _, height: _, children_offset: _, children_count: _ } = Node::default();
+    let Sides { texts: _, labels: _, roles: _, fonts: _, slops: _, entries: _, sites: _, paints: _, stacking: _, colours: _, clips: _, headings: _ } = Sides::default();
+    let Item { node: _, children: _ } = Item::default();
+    let Tables { roots: _, items: _, sides: _ } = Tables::default();
+    macro_rules! node_field { ($field:ident,$value:expr) => {
+        for action in ["set","change","remove"] { add(&mut ops,concat!("Node.",stringify!($field)),action,move |t| {
+            item(t,1).node.$field = if action == "remove" { 0. } else if action == "set" { $value } else { $value * 2. };
+        }); }
+    }; }
+    node_field!(x, 24.); node_field!(y, 36.); node_field!(width, 100.); node_field!(height, 55.);
+    add(&mut ops,"Node.generation","replace",|t| item(t,1).node.generation += 1);
+    for (kind, flags, name) in [(Kind::Box,0,"box"),(Kind::Text,0,"text"),(Kind::Pressable,flag::PRESSABLE,"pressable"),(Kind::Button,flag::PRESSABLE,"button"),(Kind::Field,flag::EDITABLE,"field"),(Kind::Scroll,flag::SCROLLS,"scroll")] {
+        add(&mut ops,"Node.kind",name,move |t| {item(t,1).node.kind=kind as u32;item(t,1).node.flags=flags;});
+    }
+    for (name, bit) in [("pressable",flag::PRESSABLE),("editable",flag::EDITABLE),("focusable",flag::FOCUSABLE),("scrolls",flag::SCROLLS),("disabled",flag::DISABLED)] {
+        for action in ["set","change","remove"] {
+            let field = match name { "pressable"=>"Node.flags.pressable","editable"=>"Node.flags.editable","focusable"=>"Node.flags.focusable","scrolls"=>"Node.flags.scrolls",_=>"Node.flags.disabled" };
+            add(&mut ops,field,action,move |t| { let n = &mut item(t,1).node; if action == "remove" { n.flags &= !bit; } else if action == "set" {n.flags |= bit;} else { n.flags ^= bit; } });
+        }
+    }
+    rows!(ops, Font, fonts, 2, {size:17.}, {});
+    rows!(ops, Authored, roles, 1, {role:1}, {});
+    rows!(ops, Site, sites, 2, {site:1}, {});
+    rows!(ops, Slop, slops, 1, {top:12.,right:12.,bottom:12.,left:12.}, {});
+    rows!(ops, TextColour, colours, 2, {light:0x112233ffu32,dark:0x334455ffu32}, {});
+    rows!(ops, ClipRect, clips, 50, {x:5.,y:5.,width:70.,height:30.}, {});
+    rows!(ops, PaintOrder, stacking, 1, {rank:1i64,isolated:1,policy:1}, {});
+    rows!(ops, Paint, paints, 1, {
+        background_light:0x11223344u32,background_dark:0x22334455u32,
+        top:2.,top_light:0x11223344u32,top_dark:0x22334455u32,
+        right:2.,right_light:0x11223344u32,right_dark:0x22334455u32,
+        bottom:2.,bottom_light:0x11223344u32,bottom_dark:0x22334455u32,
+        left:2.,left_light:0x11223344u32,left_dark:0x22334455u32,
+        top_left_x:4.,top_left_y:4.,top_right_x:4.,top_right_y:4.,
+        bottom_right_x:4.,bottom_right_y:4.,bottom_left_x:4.,bottom_left_y:4.
+    }, {});
+    let Text {node:_,text_offset:_,text_count:_} = Text::default();
+    let Label {node:_,label_offset:_,label_count:_} = Label::default();
+    for action in ["set","change","remove"] {
+        add(&mut ops,"Text.text",action,move |t| { if action == "remove" { t.sides.texts.remove(&2); } else { t.sides.texts.insert(2,(Text {node:2,..Default::default()},if action == "set" {"Authored"}else{"Changed"}.into())); } });
+        add(&mut ops,"Label.label",action,move |t| { if action == "remove" { t.sides.labels.remove(&1); } else { t.sides.labels.insert(1,(Label {node:1,..Default::default()},if action == "set" {"Label"}else{"Renamed"}.into())); } });
+    }
+    add(&mut ops,"Paint.node","move",|t| {
+        let mut row=t.sides.paints.remove(&1).unwrap();row.0.node=50;t.sides.paints.insert(50,row);
+    });
+    let Entry {visit:_,node:_,outlet:_,order:_,presentation:_,url_offset:_,url_count:_} = Entry::default();
+    for action in ["push","pop","replace","same-url","pending","realise","inherit","outlet","order"] {
+        add(&mut ops,"Entry",action,move |t| {
+            t.sides.entries.clear();
+            t.sides.entries.insert(1,(Entry {visit:1,node:1,outlet:100,..Default::default()},"/same#section".into()));
+            if action != "pop" {
+                t.sides.entries.insert(2,(Entry {visit:2,node:if ["pending","inherit"].contains(&action) {0}else{3},outlet:if ["pending","inherit"].contains(&action){0}else{100},order:1,..Default::default()},if action=="same-url" {"/same#section"}else{"/next"}.into()));
+            }
+            if action=="outlet" { t.sides.entries.get_mut(&2).unwrap().0.outlet=60; }
+            if action=="order" { t.sides.entries.get_mut(&1).unwrap().0.order=2; }
+            if action=="replace" { t.sides.entries.get_mut(&1).unwrap().1="/replaced".into(); }
+        });
+    }
+    for action in ["insert","remove","reorder","reparent","root","scrollers","whole"] {
+        add(&mut ops,"structure",action,move |t| {
+            match action {
+                "insert"=>{ if !t.items.iter().any(|i|i.node.node==8) {t.items.push(node(8,Kind::Text,vec![]));item(t,1).children.push(8);t.sides.texts.insert(8,(Text{node:8,..Default::default()},"Inserted".into()));} },
+                "remove"=>{for i in &mut t.items {i.children.retain(|id|*id!=8);}t.items.retain(|i|i.node.node!=8);t.sides.texts.remove(&8);},
+                "reorder"=>item(t,100).children.reverse(),
+                _=>{let moved=if action=="root" {1}else{70};let parent=if item(t,50).children.contains(&moved){60}else{50};for i in &mut t.items {i.children.retain(|id|*id!=moved);}t.roots.retain(|id|*id!=moved);if action=="root"{t.roots.push(moved);}else{item(t,parent).children.push(moved);}
+                    if action=="scrollers" {for id in [50,60] {item(t,id).node.kind=Kind::Scroll as u32;item(t,id).node.flags=flag::SCROLLS;}}
+                }
+            }
+        });
+    }
+    for action in ["body","scheme","direction","viewport","offset","shrink"] { add(&mut ops,"environment",action,|_|{}); }
+    rows!(ops, Heading, headings, 2, {level:1,size:24.,weight:400}, {});
+    ops
+}
+
+pub fn case(ops: &[Operation], sequence: &[usize]) -> Value {
+    let mut t = base();
+    if sequence.iter().any(|&i|ops[i].field=="structure" && ops[i].action=="reparent") {for id in [50,60] {item(&mut t,id).node.kind=Kind::Box as u32;item(&mut t,id).node.flags=0;}}
+    let mut p = Producer::new(1,1).unwrap(); let mut revisions=vec![];
+    let publish = |p:&mut Producer,t:&Tables| { let r=p.next(t.clone()).unwrap(); if let Some(r)=&r {p.acknowledge(&Acknowledgement::new(1,r.header.revision,1)).unwrap();} r };
+    revisions.push(serde_json::to_value(publish(&mut p,&t).unwrap()).unwrap());
+    for &index in sequence {
+        let op=&ops[index];
+        if op.field.contains('.') && !op.field.starts_with("Node.") {
+            let prepare = if op.action == "set" { "remove" } else { "set" };
+            if let Some(prep)=ops.iter().find(|candidate|candidate.field==op.field && candidate.action==prepare) {
+                (prep.apply)(&mut t);
+                if let Some(r)=publish(&mut p,&t) {revisions.push(serde_json::to_value(r).unwrap());}
+            }
+        }
+        if op.field=="structure" && op.action=="remove" {
+            (ops.iter().find(|o|o.field=="structure"&&o.action=="insert").unwrap().apply)(&mut t);
+            if let Some(r)=publish(&mut p,&t) {revisions.push(serde_json::to_value(r).unwrap());}
+        }
+        if op.field.starts_with("Node.flags.") && op.action!="change" {
+            let action=if op.action=="set" {"remove"}else{"set"};
+            (ops.iter().find(|o|o.field==op.field && o.action==action).unwrap().apply)(&mut t);
+            if let Some(r)=publish(&mut p,&t) {revisions.push(serde_json::to_value(r).unwrap());}
+        }
+        if op.field=="Paint.node" {
+            t.sides.paints.insert(1,(initial_row!(Paint,1),String::new()));
+            if let Some(r)=publish(&mut p,&t) {revisions.push(serde_json::to_value(r).unwrap());}
+        }
+        if op.field=="Entry" {
+            (ops.iter().find(|o|o.field=="Entry" && o.action==if op.action=="realise" {"pending"}else if op.action=="push" {"pop"}else{"push"}).unwrap().apply)(&mut t);
+            if let Some(r)=publish(&mut p,&t) {revisions.push(serde_json::to_value(r).unwrap());}
+        }
+        (op.apply)(&mut t);
+        if op.field=="environment" && op.action=="shrink" {item(&mut t,1).node.y=10.;item(&mut t,3).node.y=10.;}
+        if op.field=="structure" && op.action=="whole" {p.refused();}
+        if op.field=="environment" && op.action!="shrink" {
+            let step=match op.action {
+                "body"=>json!({"environment":{"contentSize":"UICTContentSizeCategoryXXL"}}),
+                "scheme"=>json!({"environment":{"scheme":"dark"}}),
+                "direction"=>json!({"environment":{"direction":"rtl"}}),
+                "viewport"=>json!({"environment":{"width":280,"height":500}}),
+                _=>json!({"scroll":true})
+            }; let mut step=step;step["operation"]=json!(index);revisions.push(step);
+        } else if let Some(r)=publish(&mut p,&t) { let mut step=serde_json::to_value(r).unwrap();step["operation"]=json!(index);revisions.push(step); }
+    }
+    json!({"name":format!("schema-{}",sequence.iter().map(usize::to_string).collect::<Vec<_>>().join("-")),"revisions":revisions})
+}
+#[test]
+fn schema_operations_cover_records_and_every_ordered_pair() {
+    let ops=operations(); let started=Instant::now(); let mut count=0;let mut failures=vec![];let mut counts=vec![0usize;ops.len()];
+    for first in 0..ops.len() {for second in 0..=ops.len() {
+        let seq=if second==ops.len(){vec![first]}else{vec![first,second]};
+        let c=case(&ops,&seq);let mut held=Snapshot::default();let reader=super::reader::Reader::new();let mut domain=std::collections::BTreeSet::new();
+        for step in c["revisions"].as_array().unwrap() {if let Some(index)=step["operation"].as_u64(){counts[index as usize]+=1;}if step.get("header").is_some(){
+            domain.extend(held.all_reading_order());let revision:Revision=serde_json::from_value(step.clone()).unwrap();held.apply(&revision).unwrap();domain.extend(held.all_reading_order());
+            let accepted=unsafe{exact_apple_session::exact_snapshot_apply(reader.0,(&revision as *const Revision).cast())};
+            if !accepted {failures.push(format!("{:?}: Apple reader refuses a valid revision",seq));}
+            failures.extend(super::reader::compare(reader.0,&held,&domain).into_iter().map(|e|format!("{:?}: {e}",seq)));
+        }}
+        count+=1;
+    }}
+    for (op,count) in ops.iter().zip(counts) {assert!(count>0,"{} {} has no generated revision",op.field,op.action);eprintln!("{}\t{}\t{count} generated revisions",op.field,op.action);}
+    eprintln!("{} operations, {count} hostless Apple-reader sequences in {:?}",ops.len(),started.elapsed());
+    assert!(failures.is_empty(),"{}",failures.join("\n"));
+}
+
+#[test]
+fn every_published_field_has_operations_or_a_named_reason() {
+    let schema:Value=serde_json::from_str(include_str!("../../../../scene/tables/scene.json")).unwrap();
+    let ops=operations();let mut fields=0;let mut reasons=0;
+    for table in schema["tables"].as_array().unwrap() {
+        let name=table["name"].as_str().unwrap();
+        for field in table["fields"].as_array().unwrap() {
+            fields+=1;let field=field[0].as_str().unwrap();let key=format!("{name}.{field}");
+            let selected:Vec<_>=ops.iter().filter(|op|op.field==key || (name=="Node" && field=="flags" && op.field.starts_with("Node.flags.")) || (name=="Node" && ["node","children"].contains(&field) && op.field=="structure") || (name=="Entry" && field!="presentation" && op.field=="Entry")).map(|op|op.action).collect();
+            if selected.is_empty() {
+                let reason=if field=="node" {"side-row key: retained node identity; insertion and replacement exercise its lifetime"} else if name=="Entry" && field=="presentation" {"only Push is admitted; Sheet needs its own platform adapter"} else {panic!("unoperated field {key}")};
+                reasons+=1;eprintln!("{key}\t{reason}\t0 direct revisions");
+            } else {eprintln!("{key}\t{}\t{} sequence occurrences",selected.join(","), selected.len()*(1+2*ops.len()));}
+        }
+    }
+    assert_eq!(schema["kinds"].as_array().unwrap().len(), ops.iter().filter(|op|op.field=="Node.kind").count(), "add operations for the new scene kind");
+    assert_eq!(schema["flags"].as_array().unwrap().len(),5,"add operations for the new scene flag");
+    eprintln!("field table: {fields} fields, {} operations, {reasons} named reasons",ops.len());
+}
+
+pub fn simulator_cases() -> Vec<Value> {
+    let ops=operations();let mut cases:Vec<_>=(0..ops.len()).map(|i|case(&ops,&[i])).collect();
+    let paint=ops.iter().position(|op|op.field=="Paint.node").unwrap();
+    let clip=ops.iter().position(|op|op.field=="ClipRect.x" && op.action=="set").unwrap();
+    cases.push(case(&ops,&[paint,clip]));
+    let mut seed=0x1177010u64;
+    for depth in [2,3] {for _ in 0..12 {
+        let seq:Vec<_>=(0..depth).map(|_|{seed^=seed<<13;seed^=seed>>7;seed^=seed<<17;(seed as usize)%ops.len()}).collect();
+        cases.push(case(&ops,&seq));
+    }}
+    let owned:Vec<_>=cases.iter().cloned().map(|mut c| {c["name"]=json!(format!("{}-owned",c["name"].as_str().unwrap()));c["personScroll"]=json!(true);c}).collect();
+    cases.extend(owned);cases
+}
+#[test]
+#[ignore = "creates and deletes its own simulator; all singles and a fixed pair/triple sample"]
+fn applier_schema_comparison() -> Result<()> {
+    build::prebuild(true)?;
+    let product=build::build_app(Options {reference:false,simulator:true,development:true},"notes")?;
+    let mut device=Simulator::create()?;let started=Instant::now();let cases=[simulator_cases(),super::programs(),super::products::comparison_programs()].concat();let mut rows=vec![];
+    eprintln!("schema simulator: {} cases, seed 0x1177010, full depth-three product {}",cases.len(),operations().len().pow(3));
+    for (index,batch) in cases.chunks(8).enumerate() {
+        super::products::install_cases(&mut device,&product,batch)?;
+        let (record,pid)=device.launch(&product,&format!("schema-{index}.json"),&["--notes-suite","--applier-fixtures"])?;
+        device.stop(pid)?;
+        rows.extend(record["fixtures"].as_array().ok_or("schema comparison returned no cases")?.iter().cloned());
+        eprintln!("schema: {}/{} in {:?}",rows.len(),cases.len(),started.elapsed());
+        if started.elapsed().as_secs()>600 {return Err("schema sample exceeds 600 s; reduce only the seeded higher-depth sample".into());}
+    }
+    let failures=super::products::qualify(&cases,&rows);
+    fs::write(root().join("target/schema-comparison.json"),serde_json::to_vec_pretty(&rows).unwrap()).unwrap();
+    assert!(failures.is_empty(),"{}",failures.join("\n"));Ok(())
+}
+
+#[test]
+#[ignore = "creates and deletes its own simulator for acknowledgement schedules"]
+fn applier_timing_comparison()->Result<()> {
+    build::prebuild(true)?;let product=build::build_app(Options{reference:false,simulator:true,development:true},"notes")?;
+    let mut device=Simulator::create()?;let cases:Vec<_>=super::products::comparison_programs().into_iter().filter(|c|c.get("timing").is_some()).collect();
+    super::products::install_cases(&mut device,&product,&cases)?;
+    let (record,pid)=device.launch(&product,"timing.json",&["--notes-suite","--applier-fixtures"])?;device.stop(pid)?;
+    let failures=super::products::qualify(&cases,record["fixtures"].as_array().ok_or("timing returned no cases")?);
+    assert!(failures.is_empty(),"{}",failures.join("\n"));Ok(())
+}
+
+#[test]
+#[ignore = "creates and deletes its own simulator for the current projection diagnostics"]
+fn applier_projection_probe() -> Result<()> {
+    build::prebuild(true)?;
+    let product=build::build_app(Options{reference:false,simulator:true,development:true},"notes")?;
+    let mut device=Simulator::create()?;
+    let names=["authored-rounded-paint","authored-scroll-paint","entry-scroll-offset-restored","authored-font-then-removal","entry-content-replaced","two-outlets-pop-in-one"];
+    let cases:Vec<_>=[simulator_cases(),super::programs(),super::products::comparison_programs()].concat().into_iter().filter(|c| names.contains(&c["name"].as_str().unwrap())).collect();
+    super::products::install_cases(&mut device,&product,&cases)?;
+    let (record,pid)=device.launch(&product,"projection-probe.json",&["--notes-suite","--applier-fixtures"])?;device.stop(pid)?;
+    let rows=record["fixtures"].as_array().ok_or("projection probe returned no cases")?;
+    for row in rows {eprintln!("{}: {}",row["name"],row["failures"]);}
+    assert_eq!(rows.len(),names.len());assert!(rows.iter().all(|r|r["failures"]==json!([])));Ok(())
+}
+
+pub fn named(field:&str,action:&str,name:&str)->Value {
+    let ops=operations();let index=ops.iter().position(|op|op.field==field && op.action==action).unwrap();
+    let mut value=case(&ops,&[index]);value["name"]=json!(name);value
+}
+#[test]
+#[ignore = "awaits the scene reader: ClipRect must bound descendant hits as well as paint"]
+fn scene_clip_rows_bound_descendant_hits() {
+    let mut t=base();t.sides.clips.insert(50,(ClipRect{node:50,x:5.,y:5.,width:70.,height:30.},String::new()));
+    let revision=Producer::new(1,1).unwrap().next(t).unwrap().unwrap();let mut scene=Snapshot::default();scene.apply(&revision).unwrap();
+    assert_eq!(scene.hit(25.,135.,&|id|if id==50 {(0.,160.)}else{(0.,0.)}),None,"a descendant outside ClipRect must not take input");
+}

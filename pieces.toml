@@ -69,10 +69,11 @@ ceiling = 1756
 
 [[piece]]
 path = "apple"
+# Growth buys the ruled hit, scroll and bar projections; navigation, appearance and Heading are selected at build.
 check = "cargo test -p exact-apple-session -p exact-apple-tool"
-seeded = "cargo test -p exact-apple-session an_invalid_resize_is_refused_and_publishes_nothing"
-interface = "apple/include/Session.h"
-ceiling = 2377
+seeded = "cargo test -p exact-apple-tool --test simulator -- --ignored notes"
+interface = "engine/api/src/lib.rs"
+ceiling = 3380
 
 [[piece]]
 path = "session"

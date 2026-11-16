@@ -1,0 +1,180 @@
+# Only the named native pieces may explain these exact observations.
+# Geometry, scene hit semantics and merged heading projection remain unqualified.
+[notes]
+
+[blocked_seeds]
+
+[[failure]]
+case = "schema-16"
+diagnostic = "native-button: node 1 requires the native button face piece"
+observation = "native-button"
+step = 2
+cause = "native-button-face"
+
+[[failure]]
+case = "schema-17"
+diagnostic = "native-field: node 1 requires the native text field piece"
+observation = "native-field"
+step = 2
+cause = "native-text-field"
+
+[[failure]]
+case = "schema-78-17"
+diagnostic = "native-field: node 1 requires the native text field piece"
+observation = "native-field"
+step = 4
+cause = "native-text-field"
+
+[[failure]]
+case = "schema-107-173-17"
+diagnostic = "native-field: node 1 requires the native text field piece"
+observation = "native-field"
+step = 5
+cause = "native-text-field"
+
+[[failure]]
+case = "schema-16-owned"
+diagnostic = "native-button: node 1 requires the native button face piece"
+observation = "native-button"
+step = 2
+cause = "native-button-face"
+
+[[failure]]
+case = "schema-17-owned"
+diagnostic = "native-field: node 1 requires the native text field piece"
+observation = "native-field"
+step = 2
+cause = "native-text-field"
+
+[[failure]]
+case = "schema-17-owned"
+diagnostic = "hit: 14 scene samples differ: 80,169.75: nil != Optional(1); 159.75,169.75: nil != Optional(1); 20.25,130.25: nil != Optional(1)"
+observation = "hit"
+step = 2
+cause = "native-text-field"
+
+[[failure]]
+case = "schema-78-17-owned"
+diagnostic = "native-field: node 1 requires the native text field piece"
+observation = "native-field"
+step = 4
+cause = "native-text-field"
+
+[[failure]]
+case = "schema-78-17-owned"
+diagnostic = "hit: 14 scene samples differ: 80,169.75: nil != Optional(1); 159.75,169.75: nil != Optional(1); 20.25,130.25: nil != Optional(1)"
+observation = "hit"
+step = 4
+cause = "native-text-field"
+
+[[failure]]
+case = "schema-107-173-17-owned"
+diagnostic = "native-field: node 1 requires the native text field piece"
+observation = "native-field"
+step = 5
+cause = "native-text-field"
+
+[[failure]]
+case = "schema-107-173-17-owned"
+diagnostic = "hit: 14 scene samples differ: 80,169.75: nil != Optional(1); 159.75,169.75: nil != Optional(1); 20.25,130.25: nil != Optional(1)"
+observation = "hit"
+step = 5
+cause = "native-text-field"
+
+[[failure]]
+case = "ack-held-one-update"
+diagnostic = "native-field: node 8 requires the native text field piece"
+observation = "timing"
+step = 2
+cause = "native-text-field"
+
+[[failure]]
+case = "ack-held-one-update"
+diagnostic = "native-button: node 9 requires the native button face piece"
+observation = "timing"
+step = 2
+cause = "native-button-face"
+
+[[failure]]
+case = "ack-held-two-updates"
+diagnostic = "native-field: node 8 requires the native text field piece"
+observation = "timing"
+step = 2
+cause = "native-text-field"
+
+[[failure]]
+case = "ack-held-two-updates"
+diagnostic = "native-button: node 9 requires the native button face piece"
+observation = "timing"
+step = 2
+cause = "native-button-face"
+
+[[failure]]
+case = "notes/press a row"
+step = 3
+observation = "native-field"
+diagnostic = "native-field: node 8 requires the native text field piece"
+cause = "native-text-field"
+
+[[failure]]
+case = "notes/press a row"
+step = 3
+observation = "native-button"
+diagnostic = "native-button: node 9 requires the native button face piece"
+cause = "native-button-face"
+
+[[failure]]
+case = "notes/press the row again"
+step = 6
+observation = "native-field"
+diagnostic = "native-field: node 12 requires the native text field piece"
+cause = "native-text-field"
+
+[[failure]]
+case = "notes/press the row again"
+step = 6
+observation = "native-button"
+diagnostic = "native-button: node 13 requires the native button face piece"
+cause = "native-button-face"
+
+[[failure]]
+case = "notes/reply with the note"
+step = 7
+observation = "native-field"
+diagnostic = "native-field: node 12 requires the native text field piece"
+cause = "native-text-field"
+
+[[failure]]
+case = "notes/reply with the note"
+step = 7
+observation = "native-button"
+diagnostic = "native-button: node 13 requires the native button face piece"
+cause = "native-button-face"
+
+[[failure]]
+case = "notes/reply again"
+step = 8
+observation = "native-field"
+diagnostic = "native-field: node 12 requires the native text field piece"
+cause = "native-text-field"
+
+[[failure]]
+case = "notes/reply again"
+step = 8
+observation = "native-button"
+diagnostic = "native-button: node 13 requires the native button face piece"
+cause = "native-button-face"
+
+[[failure]]
+case = "notes/open a URL no route matches"
+step = 10
+observation = "native-button"
+diagnostic = "native-button: node 18 requires the native button face piece"
+cause = "native-button-face"
+
+[[failure]]
+case = "notes/ordinary quiet after open"
+step = 11
+observation = "native-button"
+diagnostic = "native-button: node 18 requires the native button face piece"
+cause = "native-button-face"

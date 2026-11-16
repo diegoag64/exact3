@@ -1,0 +1,95 @@
+import UIKit
+final class SceneScroll: UIScrollView {
+    weak var host: SessionView?
+    override var bounds: CGRect { didSet { host?.clip(UInt32(tag),self) } }
+    override func layoutSubviews() { super.layoutSubviews(); host?.clip(UInt32(tag), self) }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { sceneHit(self,point,event) }
+}
+final class SceneControl: UIControl {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { sceneHit(self,point,event) }
+    var slop = UIEdgeInsets.zero
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { bounds.inset(by:slop).contains(point) }
+}
+final class SceneBox: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { sceneHit(self,point,event) }
+}
+// UIKit descends only inside a parent's bounds; scene overflow is clipped only where authored or scrolled.
+func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
+    guard view.isUserInteractionEnabled, !view.isHidden, view.alpha > 0.01 else { return nil }
+    let inside = view.point(inside:point,with:event)
+    if !inside && view.clipsToBounds { return nil }
+    for child in view.subviews.reversed() {
+        let p = child.convert(point,from:view)
+        if let hit = child is SceneControl || child is SessionView || (child.tag != 0 && !(child is UIScrollView)) ? sceneHit(child,p,event) : child.hitTest(p,with:event) { return hit }
+    }
+    return inside ? view : nil
+}
+extension SessionView {
+    func packedColour(_ light: UInt32, _ dark: UInt32) -> UIColor {
+        let n = traitCollection.userInterfaceStyle == .dark ? dark : light
+        return UIColor(red: CGFloat(n >> 24 & 255) / 255, green: CGFloat(n >> 16 & 255) / 255, blue: CGFloat(n >> 8 & 255) / 255, alpha: CGFloat(n & 255) / 255)
+    }
+    func clip(_ id: UInt32, _ view: UIView) {
+        let r: ExactSceneClipRect? = snapshot?.row(id, .cliprect)
+
+        guard let r = r else { view.layer.mask = nil; return }
+        let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer(); mask.frame = seeded("moves-scroll-clip") ? CGRect(origin:.zero,size:view.bounds.size) : view.bounds
+        mask.path = CGPath(rect: CGRect(x: CGFloat(r.x), y: CGFloat(r.y), width: CGFloat(r.width), height: CGFloat(r.height)), transform: nil); view.layer.mask = mask
+    }
+    func style(_ id: UInt32) {
+        CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }
+        guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
+        let rank: ExactScenePaintOrder? = snapshot.row(id, .paintorder)
+        if let view = views[id] {
+            view.layer.zPosition = CGFloat(rank?.rank ?? 0); clip(id, view)
+            let slop: ExactSceneSlop? = snapshot.row(id, .slop)
+            (view as? SceneControl)?.slop = seeded("drops-slop") ? .zero : slop.map { UIEdgeInsets(top:-CGFloat($0.top),left:-CGFloat($0.left),bottom:-CGFloat($0.bottom),right:-CGFloat($0.right)) } ?? .zero
+            if let label = view as? UILabel { let c: ExactSceneTextColour? = snapshot.row(id, .textcolour); if !seeded("ignores-ink-row") { label.textColor = c.map { packedColour($0.light,$0.dark) } ?? .label } }
+        }
+        guard let p: ExactScenePaint = snapshot.row(id,.paint) else { layers.removeValue(forKey:id)?.removeFromSuperlayer(); return }
+        let layer = layers[id] ?? CALayer(); layers[id] = layer; layer.frame = views[id]?.frame ?? placement(id)?.1 ?? n.frame; layer.contentsScale = window?.screen.scale ?? UIScreen.main.scale; layer.zPosition = CGFloat(rank?.rank ?? 0)
+        if let view = views[id] { view.layer.superlayer?.insertSublayer(layer,below:view.layer) }
+        paint(p,n.frame.size,on:layer)
+    }
+    func mountOrder(_ roots: [UInt32]) -> [UInt32] {
+        guard let snapshot = snapshot else { return [] }; var seen = Set<UInt32>(), result: [UInt32] = []
+        let scope = Set(roots)
+        var stack = Array(roots.filter { snapshot.parent($0) < 0 || !scope.contains(UInt32(snapshot.parent($0))) }.reversed())
+        while let id = stack.popLast() {
+            guard seen.insert(id).inserted else { continue }; result.append(id)
+            let children = snapshot.children(id).enumerated().sorted { a, b in
+                let x: ExactScenePaintOrder? = snapshot.row(a.element, .paintorder), y: ExactScenePaintOrder? = snapshot.row(b.element, .paintorder)
+                return (x?.rank ?? 0) == (y?.rank ?? 0) ? a.offset < b.offset : (x?.rank ?? 0) < (y?.rank ?? 0)
+            }.map { $0.element }; stack.append(contentsOf: children.reversed())
+        }; return result
+    }
+    func refreshAppearance() { for id in Set(views.keys).union(layers.keys) { style(id) } }
+    func paint(_ p: ExactScenePaint, _ size: CGSize, on layer: CALayer) {
+        let w = size.width, h = size.height
+        let widths = [p.top, p.right, p.bottom, p.left].map { CGFloat(max(0, $0)) }
+        let radii = [(p.top_left_x,p.top_left_y),(p.top_right_x,p.top_right_y),(p.bottom_right_x,p.bottom_right_y),(p.bottom_left_x,p.bottom_left_y)].map { (CGFloat(max(0,$0.0)),CGFloat(max(0,$0.1))) }
+        func path(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: [(CGFloat,CGFloat)]) -> CGPath {
+            if seeded("flattens-corners") { return CGPath(rect:CGRect(x:x,y:y,width:w,height:h),transform:nil) }
+            let s = min(1, w / max(0.001,max(r[0].0+r[1].0,r[3].0+r[2].0)), h / max(0.001,max(r[0].1+r[3].1,r[1].1+r[2].1)))
+            let r = r.map { ($0.0*s,$0.1*s) }, b = UIBezierPath(), k: CGFloat = 0.552284749831
+            b.move(to: CGPoint(x:x+r[0].0,y:y)); b.addLine(to: CGPoint(x:x+w-r[1].0,y:y))
+            b.addCurve(to: CGPoint(x:x+w,y:y+r[1].1), controlPoint1: CGPoint(x:x+w-r[1].0*(1-k),y:y), controlPoint2: CGPoint(x:x+w,y:y+r[1].1*(1-k)))
+            b.addLine(to: CGPoint(x:x+w,y:y+h-r[2].1)); b.addCurve(to: CGPoint(x:x+w-r[2].0,y:y+h), controlPoint1: CGPoint(x:x+w,y:y+h-r[2].1*(1-k)), controlPoint2: CGPoint(x:x+w-r[2].0*(1-k),y:y+h))
+            b.addLine(to: CGPoint(x:x+r[3].0,y:y+h)); b.addCurve(to: CGPoint(x:x,y:y+h-r[3].1), controlPoint1: CGPoint(x:x+r[3].0*(1-k),y:y+h), controlPoint2: CGPoint(x:x,y:y+h-r[3].1*(1-k)))
+            b.addLine(to: CGPoint(x:x,y:y+r[0].1)); b.addCurve(to: CGPoint(x:x+r[0].0,y:y), controlPoint1: CGPoint(x:x,y:y+r[0].1*(1-k)), controlPoint2: CGPoint(x:x+r[0].0*(1-k),y:y)); b.close(); return b.cgPath
+        }
+        let outer = path(0,0,w,h,radii), mask = CAShapeLayer(); mask.frame = layer.bounds; mask.contentsScale = layer.contentsScale; mask.path = outer; layer.mask = mask
+        layer.backgroundColor = packedColour(p.background_light,p.background_dark).cgColor; layer.sublayers?.forEach { $0.removeFromSuperlayer() }
+        let t = widths[0], r = widths[1], b = widths[2], l = widths[3]
+        let innerRadii = [(max(0,radii[0].0-l),max(0,radii[0].1-t)),(max(0,radii[1].0-r),max(0,radii[1].1-t)),(max(0,radii[2].0-r),max(0,radii[2].1-b)),(max(0,radii[3].0-l),max(0,radii[3].1-b))]
+        let ring = CGMutablePath(); ring.addRect(CGRect(origin:.zero,size:size))
+        if w > l+r && h > t+b { ring.addPath(path(l,t,w-l-r,h-t-b,innerRadii)) }
+        let quads = [[CGPoint(x:0,y:0),CGPoint(x:w,y:0),CGPoint(x:w-r,y:t),CGPoint(x:l,y:t)], [CGPoint(x:w,y:0),CGPoint(x:w,y:h),CGPoint(x:w-r,y:h-b),CGPoint(x:w-r,y:t)], [CGPoint(x:w,y:h),CGPoint(x:0,y:h),CGPoint(x:l,y:h-b),CGPoint(x:w-r,y:h-b)], [CGPoint(x:0,y:h),CGPoint(x:0,y:0),CGPoint(x:l,y:t),CGPoint(x:l,y:h-b)]]
+        let colours = [(p.top_light,p.top_dark),(p.right_light,p.right_dark),(p.bottom_light,p.bottom_dark),(p.left_light,p.left_dark)]
+        for i in 0..<4 where widths[i] > 0 {
+            let edge = CAShapeLayer(), cut = CAShapeLayer(), polygon = CGMutablePath(); polygon.addLines(between:quads[i]); polygon.closeSubpath()
+            edge.frame = layer.bounds; edge.contentsScale = layer.contentsScale; edge.path = ring; edge.fillRule = .evenOdd; edge.fillColor = packedColour(colours[i].0,colours[i].1).cgColor
+            cut.frame = layer.bounds; cut.contentsScale = layer.contentsScale; cut.path = polygon; edge.mask = cut; layer.addSublayer(edge)
+        }
+    }
+}

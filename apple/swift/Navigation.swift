@@ -1,0 +1,91 @@
+import UIKit
+extension SessionView: UINavigationControllerDelegate {
+    func entryGroups() -> [UInt32: [ExactSceneEntry]] {
+        var outlet: UInt32 = 0, groups: [UInt32: [ExactSceneEntry]] = [:]
+        for entry in snapshot?.entries ?? [] {
+            if entry.node != 0 { outlet = entry.outlet }
+            groups[outlet, default: []].append(entry)
+        }
+        return groups
+    }
+    func entriesForPop(_ outlet: UInt32) -> [ExactSceneEntry] {
+#if DEVELOPMENT
+        if seed == "mixes-outlets" { return snapshot!.entries.filter { $0.outlet == navigation.keys.min() || $0.node == 0 } }
+#endif
+        return entryGroups()[outlet] ?? []
+    }
+    func entryContent(_ entry: ExactSceneEntry) -> CGRect { navigation[entry.outlet]?.topViewController?.view.safeAreaLayoutGuide.layoutFrame ?? bounds }
+    func presentEntries() throws {
+        guard let snapshot = snapshot else { return }
+        let entries = snapshot.entries
+        installing = true
+        defer { installing = false }
+        var stacks: [UInt32: [UIViewController]] = [:]
+        for (outlet, group) in entryGroups() {
+          for entry in group {
+            let controller = controllers[entry.visit] ?? UIViewController()
+            if controllers[entry.visit] == nil {
+                let content = SceneContent(); content.host = self; content.tag = Int(entry.node); controller.view = content
+                controller.view.backgroundColor = .systemBackground
+                if seeded("forces-back-title") { controller.navigationItem.backButtonTitle = "Back" }
+            }
+            controller.view.tag = Int(entry.node)
+            controllers[entry.visit] = controller
+            stacks[outlet, default: []].append(controller)
+          }
+        }
+        for (outlet, nav) in navigation {
+            let retained = nav.viewControllers.filter { c in stacks[outlet]?.contains(where: { $0 === c }) == true }
+            if retained != nav.viewControllers { nav.setViewControllers(retained, animated: false) }
+        }
+        for outlet in Array(navigation.keys) where stacks[outlet] == nil {
+#if DEVELOPMENT
+            if seed == "keeps-outlet" { continue }
+#endif
+            let nav = navigation.removeValue(forKey: outlet)!
+            nav.willMove(toParent: nil); nav.view.removeFromSuperview(); nav.removeFromParent()
+        }
+        for (outlet, stack) in stacks.sorted(by: { (snapshot.all.firstIndex(of:$0.key) ?? 0) < (snapshot.all.firstIndex(of:$1.key) ?? 0) }) {
+            let nav = navigation[outlet] ?? UINavigationController()
+            if navigation[outlet] == nil {
+                nav.delegate = self; nav.interactivePopGestureRecognizer?.isEnabled = false
+                var responder: UIResponder? = self
+                while responder != nil && !(responder is UIViewController) { responder = responder?.next }
+                if let owner = responder as? UIViewController { owner.addChild(nav) }
+                addSubview(nav.view); nav.view.frame = bounds; nav.didMove(toParent: nav.parent)
+                navigation[outlet] = nav
+            }
+            if nav.viewControllers != stack { nav.setViewControllers(stack, animated: false) }
+            nav.view.layoutIfNeeded()
+        }
+        layoutEntries()
+        for visit in Array(controllers.keys) where !entries.contains(where: { $0.visit == visit }) { controllers.removeValue(forKey: visit) }
+    }
+    func layoutEntries() {
+        for (outlet, nav) in navigation {
+            var frame = bounds
+            if snapshot?.entries.contains(where: { $0.node == outlet }) != true, let (parent, rect) = placement(outlet) {
+                frame = parent.convert(rect, to: self); frame.size.width = min(frame.width, max(0, bounds.maxX-frame.minX))
+                frame.size.height = min(frame.height + nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom, max(0, bounds.maxY-frame.minY))
+            }
+            nav.view.frame = frame; nav.view.layoutIfNeeded()
+        }
+    }
+    func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
+        guard !installing,
+              let outlet = navigation.first(where: { $0.value === navigationController })?.key else { return }
+        let entries = entriesForPop(outlet)
+        // Compare the shown platform destination with the entries; the native array is never the stack.
+        guard let top = entries.last, controllers[top.visit] !== viewController else { return }
+        guard entries.dropLast().last.map({ controllers[$0.visit] === viewController }) == true else {
+            refuse("pop destination differs from the previous scene entry; request a whole snapshot"); return
+        }
+#if DEVELOPMENT
+        if let session = session { navigationTrace.append(["phase": "didShow", "url": stringBytes { exact_session_url(session, $0) }]) }
+        if let sink = backSink { sink(seed == "wrong-pop-outlet" ? outlet &+ 1 : outlet); return }
+#endif
+        guard let session = session else { refuse("pop needs an event sink; attach a session"); return }
+        if !exact_session_back(session) { refuse(sessionError()) }
+        runPosted()
+    }
+}

@@ -4,13 +4,46 @@
 #include "Scene.h"
 
 typedef void (*ExactMeasure)(const uint8_t *, size_t, float, float, ExactSceneMetrics *);
-void *exact_session_create(const uint8_t *, size_t, uint64_t, float, float, float, ExactMeasure);
+void *exact_session_create(const uint8_t *, size_t, uint64_t, float, float, float, ExactMeasure, void *);
 bool exact_session_open(void *, const uint8_t *, size_t);
 bool exact_session_resize(void *, float, float, float);
-const uint8_t *exact_session_error(const void *, size_t *);
+const uint8_t *exact_session_error(void *, size_t *);
 void *exact_session_take(void *);
 void exact_session_free(void *);
 const ExactSceneHeader *exact_revision_header(const void *);
 const void *exact_revision_rows(const void *, uint32_t, size_t *);
 void exact_revision_release(void *);
-uint32_t exact_session_site(const void *, uint32_t);
+bool exact_session_press(void *, const ExactSceneTarget *);
+bool exact_session_back(void *);
+bool exact_session_run(void *);
+bool exact_session_acknowledge(void *, const ExactSceneAcknowledgement *);
+const uint8_t *exact_session_drive(void *, const uint8_t *, size_t, size_t *);
+void *exact_snapshot_create(void);
+bool exact_snapshot_apply(void *, const void *);
+const ExactSceneHeader *exact_snapshot_header(const void *);
+const ExactSceneNode *exact_snapshot_node(const void *, uint32_t);
+int64_t exact_snapshot_parent(const void *, uint32_t);
+const ExactSceneFont *exact_snapshot_font(const void *, uint32_t);
+const uint8_t *exact_snapshot_text(const void *, uint32_t, size_t *);
+const uint8_t *exact_snapshot_name(void *, uint32_t, size_t *);
+uint32_t exact_snapshot_role(const void *, uint32_t);
+bool exact_snapshot_inert(const void *, uint32_t);
+const uint32_t *exact_snapshot_order(const void *, size_t *);
+const ExactSceneEntry *exact_snapshot_entries(const void *, size_t *);
+const uint8_t *exact_snapshot_error(const void *, size_t *);
+void exact_snapshot_free(void *);
+const uint8_t *exact_session_url(void *, size_t *);
+bool exact_snapshot_seed_base(void *, const void *);
+void *exact_revision_wrong_base(const void *);
+bool exact_session_fixtures(void *, const uint8_t *, size_t);
+bool exact_session_refuse(void *, const ExactSceneAcknowledgement *);
+void *exact_snapshot_whole(const void *);
+void *exact_revision_fixture(const uint8_t *, size_t);
+const uint32_t *exact_snapshot_all(const void *, size_t *);
+
+bool exact_session_development_sites(void *, const uint8_t *, size_t);
+const uint32_t *exact_snapshot_children(const void *, uint32_t, size_t *);
+
+size_t exact_snapshot_observe(const void *, const uint8_t *, size_t, uint8_t *, size_t);
+
+const void *exact_snapshot_row(const void *, uint32_t, uint64_t);

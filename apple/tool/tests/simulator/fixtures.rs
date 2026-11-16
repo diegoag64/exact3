@@ -1,0 +1,519 @@
+use super::*;
+use exact_scene::{flag, Acknowledgement, Entry, Item, Kind, Node, Producer, Tables, Text};
+
+fn node(id: u32, kind: Kind, children: Vec<u32>) -> Item {
+    Item {
+        node: Node {
+            node: id,
+            generation: 1,
+            kind: kind as u32,
+            flags: if kind == Kind::Pressable {
+                flag::PRESSABLE | flag::FOCUSABLE
+            } else {
+                0
+            },
+            width: 160.,
+            height: 40.,
+            ..Node::default()
+        },
+        children,
+    }
+}
+fn list() -> Tables {
+    let mut t = Tables {
+        roots: vec![100],
+        items: vec![
+            node(100, Kind::Box, vec![1, 3]),
+            node(1, Kind::Pressable, vec![2]),
+            node(2, Kind::Text, vec![]),
+            node(3, Kind::Pressable, vec![4]),
+            node(4, Kind::Text, vec![]),
+        ],
+        ..Tables::default()
+    };
+    for (id, text) in [(2, "First"), (4, "Second")] {
+        t.sides.texts.insert(
+            id,
+            (
+                Text {
+                    node: id as u32,
+                    ..Text::default()
+                },
+                text.into(),
+            ),
+        );
+    }
+    t
+}
+fn app(name: &str, states: Vec<Tables>) -> Value {
+    let mut p = Producer::new(1, 1).unwrap();
+    let revisions: Vec<_> = states
+        .into_iter()
+        .map(|t| {
+            let r = p.next(t).unwrap().unwrap();
+            p.acknowledge(&Acknowledgement::new(1, r.header.revision, 1))
+                .unwrap();
+            r
+        })
+        .collect();
+    json!({"name": name, "revisions": revisions})
+}
+fn programs() -> Vec<Value> {
+    let base = list();
+    let mut reordered = base.clone();
+    reordered.items[0].children.reverse();
+    let mut deleted = base.clone();
+    deleted.items[0].children = vec![1];
+    deleted
+        .items
+        .retain(|i| i.node.node != 3 && i.node.node != 4);
+    deleted.sides.texts.remove(&4);
+    let mut moved = base.clone();
+    moved.items[0].node.x = 30.;
+    moved.items[0].node.y = 20.;
+    let mut plain = base.clone();
+    plain.items[1].node.kind = Kind::Box as u32;
+    plain.items[1].node.flags = 0;
+    let mut label = base.clone();
+    label.items[1].node.kind = Kind::Text as u32;
+    label.items[1].node.flags = 0;
+    let mut zero = base.clone();
+    zero.roots = vec![0];
+    zero.items[0].node.node = 0;
+    zero.items[0].node.x = 24.;
+    let mut outlet = base.clone();
+    outlet.sides.entries.insert(
+        1,
+        (
+            Entry {
+                visit: 1,
+                node: 1,
+                outlet: 100,
+                ..Entry::default()
+            },
+            "/".into(),
+        ),
+    );
+    let mut covered = outlet.clone();
+    covered.sides.entries.insert(
+        2,
+        (
+            Entry {
+                visit: 2,
+                node: 0,
+                outlet: 100,
+                order: 1,
+                ..Entry::default()
+            },
+            "/next".into(),
+        ),
+    );
+    let mut no_outlet = outlet.clone();
+    no_outlet.sides.entries.clear();
+    let mut two = Tables {
+        roots: vec![100, 200],
+        items: vec![
+            node(100, Kind::Box, vec![10]),
+            node(10, Kind::Box, vec![]),
+            node(200, Kind::Box, vec![20]),
+            node(20, Kind::Box, vec![]),
+        ],
+        ..Tables::default()
+    };
+    for id in [100,200] { let n=&mut two.items.iter_mut().find(|i|i.node.node==id).unwrap().node;n.width=180.;n.height=650.;n.x=0.; }
+    for (visit, node, outlet) in [(1, 10, 100), (2, 0, 100), (3, 20, 200), (4, 0, 200)] {
+        two.sides.entries.insert(
+            visit,
+            (
+                Entry {
+                    visit,
+                    node,
+                    outlet,
+                    order: visit as u32,
+                    ..Entry::default()
+                },
+                format!("/{visit}"),
+            ),
+        );
+    }
+    let mut pop = app("two-outlets-pop-in-one", vec![two]);
+    // The outlets share a frame; the later root paints above, so its Back receives the press.
+    pop["pop"] = json!(200);
+    let mut reading = app("layout-only-reading-order", vec![reordered.clone()]);
+    reading["texts"] = json!(["Second", "First"]);
+    let mut last = base.clone();
+    last.roots = vec![u32::MAX];
+    last.items[0].node.node = u32::MAX;
+    last.items[0].node.x = 24.;
+    let mut visible = base.clone();
+    visible.items[3].node.y = 50.;
+    let mut deletion = app("deletes-a-visible-row", vec![visible, deleted.clone()]);
+    deletion["absent"] = json!("Second");
+    let mut overlapping = app(
+        "reorders-overlapping-siblings",
+        vec![base.clone(), reordered],
+    );
+    overlapping["press"] = json!(1);
+    let mut entry = base.clone();
+    entry.items[0].node.x = 27.;
+    entry.items[0].node.y = 19.;
+    entry.sides.entries.insert(
+        1,
+        (
+            Entry {
+                visit: 1,
+                node: 100,
+                outlet: 100,
+                ..Entry::default()
+            },
+            "/".into(),
+        ),
+    );
+    let mut entry_scroll = entry.clone();
+    entry_scroll.items[0].node.kind = Kind::Scroll as u32;
+    entry_scroll.items[0].node.flags = flag::SCROLLS;
+    let mut scroll = base.clone();
+    scroll.items[0].node.kind = Kind::Scroll as u32;
+    scroll.items[0].node.flags = flag::SCROLLS;
+    scroll.items[3].node.y = 500.;
+    let mut shrunk = deleted.clone();
+    shrunk.items[0].node.kind = Kind::Scroll as u32;
+    shrunk.items[0].node.flags = flag::SCROLLS;
+    let mut up = scroll.clone();
+    up.items[3].node.y = 45.;
+    let mut accessible = base.clone();
+    accessible.sides.roles.insert(
+        100,
+        (
+            exact_scene::Authored {
+                node: 100,
+                role: exact_scene::Role::List as u32,
+            },
+            String::new(),
+        ),
+    );
+    accessible.sides.labels.insert(
+        100,
+        (
+            exact_scene::Label {
+                node: 100,
+                ..Default::default()
+            },
+            "Authored list".into(),
+        ),
+    );
+    let mut text = base.clone();
+    text.sides.texts.get_mut(&2).unwrap().1 = "Changed".into();
+    let mut labels = base.clone();
+    labels.items[0].children = vec![2, 4];
+    labels.items.retain(|i| [100, 2, 4].contains(&i.node.node));
+    let mut changed = labels.clone();
+    changed.sides.texts.get_mut(&2).unwrap().1 = "Changed".into();
+    let mut branch = base.clone();
+    branch.roots.push(200);
+    branch
+        .items
+        .extend([node(200, Kind::Box, vec![6]), node(6, Kind::Text, vec![])]);
+    let mut moved_branch = branch.clone();
+    moved_branch.items[0].node.x = 30.;
+    let mut moved_view = base.clone();
+    moved_view.items[1].node.x = 25.;
+    let mut inserted = base.clone();
+    inserted.items[0].children = vec![1, 5, 3];
+    inserted.items.extend([
+        node(5, Kind::Pressable, vec![6]),
+        node(6, Kind::Text, vec![]),
+    ]);
+    inserted.sides.texts.insert(
+        6,
+        (
+            Text {
+                node: 6,
+                ..Default::default()
+            },
+            "Inserted".into(),
+        ),
+    );
+    let mut nested = base.clone();
+    nested.items[0].children = vec![50, 60];
+    nested.items.extend([
+        node(50, Kind::Box, vec![1, 3]),
+        node(60, Kind::Box, vec![5]),
+        node(5, Kind::Text, vec![]),
+    ]);
+    nested.sides.texts.insert(
+        5,
+        (
+            Text {
+                node: 5,
+                ..Default::default()
+            },
+            "Outside".into(),
+        ),
+    );
+    let mut nested_reordered = nested.clone();
+    nested_reordered
+        .items
+        .iter_mut()
+        .find(|i| i.node.node == 50)
+        .unwrap()
+        .children
+        .reverse();
+    let mut nested_replaced = nested.clone();
+    nested_replaced.items[1].node.kind = Kind::Text as u32;
+    nested_replaced.items[1].node.flags = 0;
+    vec![
+        app(
+            "reorders-under-viewless-siblings",
+            vec![nested.clone(), nested_reordered],
+        ),
+        app(
+            "replaces-under-viewless-siblings",
+            vec![nested, nested_replaced],
+        ),
+        app("offset-viewless-entry", vec![entry]),
+        app("scroller-entry", vec![entry_scroll]),
+        app("scroller-removes-last-rows", vec![scroll.clone(), shrunk]),
+        app("scroller-moves-rows-up", vec![scroll, up]),
+        app("accessible-viewless-box", vec![accessible]),
+        app("changes-one-label", vec![labels, changed]),
+        app("changes-a-control-label", vec![base.clone(), text]),
+        app("moves-one-branch", vec![branch, moved_branch]),
+        app("moves-one-view", vec![base.clone(), moved_view]),
+        app("inserts-middle-sibling", vec![base.clone(), inserted]),
+        pop,
+        reading,
+        overlapping,
+        deletion,
+        app("moves-a-viewless-box", vec![base.clone(), moved]),
+        app("pressable-becomes-nothing", vec![base.clone(), plain]),
+        app("pressable-becomes-label", vec![base.clone(), label]),
+        app("node-zero-is-a-parent", vec![zero]),
+        app("last-wire-node-is-a-parent", vec![last]),
+        app(
+            "entry-inertness-recovers",
+            vec![outlet.clone(), covered, outlet.clone()],
+        ),
+        app("outlet-appears", vec![no_outlet.clone(), outlet.clone()]),
+        app("outlet-disappears", vec![outlet, no_outlet]),
+    ]
+}
+
+#[test]
+#[ignore = "creates and deletes its own simulator"]
+fn applier_fixtures() -> Result<()> {
+    build::prebuild(true)?;
+    let product = build::build_app(
+        Options {
+            reference: false,
+            simulator: true,
+            development: true,
+        },
+        "notes",
+    )?;
+    let all = [
+        programs(),
+        products::comparison_programs(),
+    ]
+    .concat();
+    let mut device = Simulator::create()?;
+    let mut failures = vec![];
+    for (seed, fixture, message) in [
+        ("", "", ""),
+        ("drops-disabled-trait", "disabled-platform-trait", "disabled-trait"),
+        ("back-reads-last", "back-reads-before-outside", "bar Back reads after"),
+        ("forces-back-title", "back-follows-previous-title", "default Back"),
+        ("drops-slop", "slop-past-a-view-parent", "authored hit slop"),
+        ("stops-scroll-at-view", "overflowing-label-can-scroll", "overflowing label cannot be scrolled to"),
+        ("moves-scroll-clip", "scroll-clip-stays-in-own-box", "scroller clip moves"),
+        (
+            "ignores-removal",
+            "deletes-a-visible-row",
+            "fresh mount differs",
+        ),
+        (
+            "skips-order",
+            "reorders-overlapping-siblings",
+            "fresh mount differs",
+        ),
+        (
+            "skips-descendants",
+            "moves-a-viewless-box",
+            "fresh mount differs",
+        ),
+        ("keeps-outlet", "outlet-disappears", "fresh mount differs"),
+        (
+            "keeps-tier",
+            "pressable-becomes-nothing",
+            "fresh mount differs",
+        ),
+        (
+            "keeps-class",
+            "pressable-becomes-label",
+            "fresh mount differs",
+        ),
+        (
+            "mixes-outlets",
+            "two-outlets-pop-in-one",
+            "pop destination differs",
+        ),
+        (
+            "skips-entry-geometry",
+            "offset-viewless-entry",
+            "window frame",
+        ),
+        ("skips-entry-view", "scroller-entry", "fresh mount differs"),
+        (
+            "keeps-scroll-extent",
+            "scroller-removes-last-rows",
+            "fresh mount differs",
+        ),
+        (
+            "drops-viewless-accessibility",
+            "accessible-viewless-box",
+            "window accessibility",
+        ),
+        ("remounts-all", "changes-one-label", "exceeds record scope"),
+        (
+            "misses-entry-gates",
+            "entry-inertness-recovers",
+            "fresh mount differs",
+        ),
+        (
+            "wrong-pop-outlet",
+            "two-outlets-pop-in-one",
+            "exactly one Back",
+        ),
+        (
+            "render-hidden",
+            "layout-only-reading-order",
+            "reading order differs",
+        ),
+        ("back-hidden", "pushed-entry-back", "accessible Back"),
+        ("back-inaccessible", "pushed-entry-back", "accessible Back"),
+        ("back-unhittable", "pushed-entry-back", "not hittable"),
+        (
+            "render-font-name",
+            "changes-one-label",
+            "fresh mount differs",
+        ),
+        (
+            "render-font-size",
+            "changes-one-label",
+            "fresh mount differs",
+        ),
+        (
+            "render-font-weight",
+            "changes-one-label",
+            "fresh mount differs",
+        ),
+        ("skips-fixture-revision", "changes-one-label", "independently applied"),
+        ("drops-fixture-action", "changes-a-control-label", "receipt count"),
+        ("ignores-ink-row", "ink-pair-scheme-ink-only", "ink:"),
+        ("accepts-removed-control", "generation-replaced", "removed or replaced"),
+        ("press-without-generation", "changes-a-control-label", "receipt count"),
+        ("drops-joined-tail", "joined-content-name", "joined names"),
+        ("flattens-corners", "authored-rounded-paint", "paint:"),
+        ("render-ink", "changes-one-label", "fresh mount differs"),
+        (
+            "render-background",
+            "changes-one-label",
+            "fresh mount differs",
+        ),
+        ("render-alpha", "changes-one-label", "fresh mount differs"),
+        ("render-opacity", "changes-one-label", "fresh mount differs"),
+        ("render-hidden", "changes-one-label", "fresh mount differs"),
+        ("render-clips", "changes-one-label", "fresh mount differs"),
+        (
+            "render-pixels",
+            "changes-one-label",
+            "settled content pixels differ",
+        ),
+    ] {
+        let selected: Vec<_> = all
+            .iter()
+            .filter(|r| seed.is_empty() || r["name"] == fixture)
+            .cloned()
+            .collect();
+        let started = Instant::now();
+        let mut collected = vec![];
+        for (batch_index, batch) in selected.chunks(8).enumerate() {
+            products::install_cases(&mut device, &product, batch)?;
+            let (record, pid) = device.launch(
+                &product,
+                &format!("fixtures-{seed}-{batch_index}.json"),
+                &[
+                    "--notes-suite",
+                    "--applier-fixtures",
+                    "--applier-seed",
+                    seed,
+                ],
+            )?;
+            pixel_evidence(&device, &product, &format!("fixtures-{seed}-{batch_index}"))?;
+            device.stop(pid)?;
+            collected.extend(
+                record["fixtures"]
+                    .as_array()
+                    .ok_or_else(|| format!("fixture driver refused: {record}"))?
+                    .iter()
+                    .cloned(),
+            );
+        }
+        let rows = &collected;
+        if seed.is_empty() {
+            eprintln!(
+                "comparison product: {} cases in {:?}",
+                rows.len(),
+                started.elapsed()
+            );
+            failures.extend(products::qualify(&selected, rows));
+        } else {
+            let caught = rows.iter().any(|r| {
+                r["name"] == fixture
+                    && r["failures"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|e| e["diagnostic"].as_str().unwrap().contains(message))
+            });
+            let table: toml::Value = toml::from_str(include_str!("../../../awaited.toml")).unwrap();
+            if let Some(blocked) = table["blocked_seeds"]
+                .get(seed)
+                .and_then(toml::Value::as_str)
+            {
+                let prerequisite = rows.len() == 1 && rows[0]["failures"].as_array().unwrap().iter().any(|e| e.to_string().contains(blocked));
+                eprintln!(
+                    "seed {seed}: awaited prerequisite {blocked}; its pop check is unqualified"
+                );
+                if !prerequisite || !caught {
+                    failures.push(format!(
+                        "seed {seed}: awaiting Back; the pop assertion remains unqualified"
+                    ));
+                }
+                continue;
+            }
+            eprintln!(
+                "seed {seed}: {}",
+                if caught { "refused" } else { "escaped" }
+            );
+            if !caught {
+                failures.push(format!("seed {seed} escaped {message}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[path = "products.rs"]
+pub(crate) mod products;
+
+#[path = "schema.rs"]
+mod schema;
+
+#[path = "reader.rs"]
+mod reader;
+
+
+#[path = "rulings.rs"]
+mod rulings;

@@ -1,0 +1,226 @@
+//! Opaque ownership and calls to the scene's consumer; no host reimplements its rules.
+use super::*;
+use exact_scene::{Entry, Font, Node, Role, Snapshot, Text};
+#[derive(Default)]
+pub struct Held {
+    pub(crate) scene: Snapshot,
+    order: Vec<u32>,
+    all: Vec<u32>,
+    entries: Vec<Entry>,
+    name: String,
+    error: String,
+}
+/// # Safety
+/// Release the returned consumer once.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_create() -> *mut c_void {
+    Box::into_raw(Box::<Held>::default()).cast()
+}
+/// # Safety
+/// Consumer and revision are live and exclusive for this call. Refusal changes nothing.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_apply(raw: *mut c_void, revision: *const c_void) -> bool {
+    let h = &mut *raw.cast::<Held>();
+    match h.scene.apply(&*revision.cast::<Revision>()) {
+        Ok(()) => {
+            h.order = h.scene.reading_order();
+            h.all.clear();
+            let r = &*revision.cast::<Revision>();
+            let mut stack = r.children[..r.header.roots as usize].to_vec();
+            stack.reverse();
+            while let Some(id) = stack.pop() {
+                h.all.push(id);
+                stack.extend(h.scene.item(id).unwrap().children.iter().rev());
+            }
+            h.entries = h.scene.entries().iter().map(|(e, _)| *e).collect();
+            true
+        }
+        Err(e) => {
+            h.error = format!("{e}; request a whole snapshot with Engine::refuse");
+            false
+        }
+    }
+}
+/// # Safety
+/// Consumer is live. The header is borrowed until its next apply.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_header(raw: *const c_void) -> *const Header {
+    &(*raw.cast::<Held>()).scene.header
+}
+/// # Safety
+/// Consumer is live. Null means absent. The record is borrowed until next apply.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_node(raw: *const c_void, node: u32) -> *const Node {
+    (*raw.cast::<Held>())
+        .scene
+        .item(node)
+        .map_or(ptr::null(), |i| &i.node)
+}
+/// # Safety
+/// Consumer is live. -1 means no parent, outside every u32 node id.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_parent(raw: *const c_void, node: u32) -> i64 {
+    let parent = (*raw.cast::<Held>()).scene.parent(node);
+    parent.map_or(-1, i64::from)
+}
+/// # Safety
+/// Consumer is live. The font row is borrowed until next apply; null means platform body.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_font(raw: *const c_void, node: u32) -> *const Font {
+    (*raw.cast::<Held>())
+        .scene
+        .row::<Font>(node)
+        .map_or(ptr::null(), |(r, _)| r)
+}
+/// # Safety
+/// Consumer and len are live; bytes are borrowed until next apply.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_text(
+    raw: *const c_void,
+    node: u32,
+    len: *mut usize,
+) -> *const u8 {
+    let text = (*raw.cast::<Held>())
+        .scene
+        .row::<Text>(node)
+        .map_or("", |(_, s)| s.as_str());
+    *len = text.len();
+    text.as_ptr()
+}
+/// # Safety
+/// Consumer is exclusive and len is writable; bytes are borrowed until next name/apply.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_name(
+    raw: *mut c_void,
+    node: u32,
+    len: *mut usize,
+) -> *const u8 {
+    let h = &mut *raw.cast::<Held>();
+    h.name = h.scene.name(node).unwrap_or_default();
+    *len = h.name.len();
+    h.name.as_ptr()
+}
+/// # Safety
+/// Consumer is live. Returns the generated role discriminant.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_role(raw: *const c_void, node: u32) -> u32 {
+    (*raw.cast::<Held>()).scene.role(node).unwrap_or(Role::None) as u32
+}
+/// # Safety
+/// Consumer is live.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_inert(raw: *const c_void, node: u32) -> bool {
+    (*raw.cast::<Held>()).scene.inert(node)
+}
+/// # Safety
+/// Consumer and count are live; elements are borrowed until next apply.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_order(raw: *const c_void, count: *mut usize) -> *const u32 {
+    let h = &*raw.cast::<Held>();
+    *count = h.order.len();
+    h.order.as_ptr()
+}
+/// # Safety
+/// Consumer and count are live; elements are borrowed until next apply.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_entries(
+    raw: *const c_void,
+    count: *mut usize,
+) -> *const Entry {
+    let h = &*raw.cast::<Held>();
+    *count = h.entries.len();
+    h.entries.as_ptr()
+}
+/// # Safety
+/// Consumer and len are live; bytes are borrowed until next apply.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_error(raw: *const c_void, len: *mut usize) -> *const u8 {
+    let h = &*raw.cast::<Held>();
+    *len = h.error.len();
+    h.error.as_ptr()
+}
+/// # Safety
+/// Consumer is null or unfreed from create.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_free(raw: *mut c_void) {
+    if !raw.is_null() {
+        drop(Box::from_raw(raw.cast::<Held>()));
+    }
+}
+/// # Safety
+/// Consumer and revision are live. Development mutation: accept a mismatched base.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_seed_base(
+    raw: *mut c_void,
+    revision: *const c_void,
+) -> bool {
+    let mut r = (*revision.cast::<Revision>()).clone();
+    r.header.base = (*raw.cast::<Held>()).scene.header.revision;
+    exact_snapshot_apply(raw, (&r as *const Revision).cast())
+}
+/// # Safety
+/// Revision is live; release the returned independent revision once.
+#[no_mangle]
+pub unsafe extern "C" fn exact_revision_wrong_base(raw: *const c_void) -> *mut c_void {
+    let mut r = (*raw.cast::<Revision>()).clone();
+    r.header.base += 1;
+    Box::into_raw(Box::new(r)).cast()
+}
+
+/// # Safety
+/// The held consumer is live. Release the returned whole revision once.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_whole(raw: *const c_void) -> *mut c_void {
+    let h = &*raw.cast::<Held>();
+    let mut p = exact_scene::Producer::new(h.scene.header.session, h.scene.header.generation)
+        .expect("held identity");
+    let mut whole = p.next(h.scene.tables()).expect("held tables").expect("whole");
+    whole.header.revision = h.scene.header.revision;
+    Box::into_raw(Box::new(whole)).cast()
+}
+/// # Safety
+/// Development fixture bytes are readable for len. Null means invalid fixture JSON.
+#[no_mangle]
+pub unsafe extern "C" fn exact_revision_fixture(bytes: *const u8, len: usize) -> *mut c_void {
+    serde_json::from_slice::<Revision>(slice::from_raw_parts(bytes, len))
+        .map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast())
+}
+
+/// # Safety
+/// Consumer and count are live; preorder is borrowed until the next apply, including covered nodes.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_all(raw: *const c_void, count: *mut usize) -> *const u32 {
+    let h = &*raw.cast::<Held>();
+    *count = h.all.len();
+    h.all.as_ptr()
+}
+
+/// # Safety
+/// Consumer and count are live; child ids are borrowed until the next apply.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_children(
+    raw: *const c_void,
+    node: u32,
+    count: *mut usize,
+) -> *const u32 {
+    let children = (*raw.cast::<Held>())
+        .scene
+        .item(node)
+        .map_or(&[][..], |i| i.children.as_slice());
+    *count = children.len();
+    children.as_ptr()
+}
+
+/// # Safety
+/// Consumer is live; the generated side record is borrowed until apply. Null means absent.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_row(raw: *const c_void, table: u32, key: u64) -> *const c_void {
+    struct Row<'a> { scene: &'a Snapshot, table: u32, node: u32, found: *const c_void }
+    impl exact_scene::Visit for Row<'_> {
+        fn side<R: exact_scene::Side>(&mut self) {
+            if R::BY_NODE && R::TABLE as u32 == self.table { self.found = self.scene.row::<R>(self.node).map_or(ptr::null(), |(r,_)| (r as *const R).cast()); }
+        }
+    }
+    let mut row = Row {scene: &(*raw.cast::<Held>()).scene, table, node: key as u32, found: ptr::null()};
+    exact_scene::each_side(&mut row); row.found
+}

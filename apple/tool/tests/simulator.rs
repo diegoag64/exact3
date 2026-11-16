@@ -17,6 +17,27 @@ use std::{fs, io::BufReader, path::Path, time::Instant};
 /// A named check's result: its failure is the message the finding carries.
 pub type Check<T = ()> = std::result::Result<T, String>;
 
+// App launch can still be animating after its display callbacks. Static-frame checks wait
+// for two identical external captures; the content check then accepts or refuses that image.
+fn presented_screenshot(device: &Simulator, name: &str) -> Result<std::path::PathBuf> {
+    let until = Instant::now() + std::time::Duration::from_secs(30);
+    let mut previous = Vec::new();
+    loop {
+        let path = device.screenshot(name)?;
+        let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+        if bytes == previous {
+            return Ok(path);
+        }
+        if Instant::now() >= until {
+            return Err(
+                "static app frame did not settle within 30 seconds; inspect the captures".into(),
+            );
+        }
+        previous = bytes;
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
 fn product(reference: bool, simulator: bool, development: bool) -> Result<Product> {
     build::build(Options {
         reference,
@@ -53,21 +74,29 @@ fn label_matches_scene(tree: &Value) -> Check {
         tree["sessions"][0]["revision"] == 1,
         "first revision is not 1",
     )?;
-    let why = &node["why"];
+    let source = fs::read_to_string(root().join("apps/hello/app.contract")).unwrap();
+    let start = source.find("text \"Hello world\"").unwrap();
     check(
-        why["file"] == "apps/hello/app.contract",
-        "why names no public source path",
-    )?;
-    let source =
-        fs::read_to_string(root().join("apps/hello/app.contract")).map_err(|e| e.to_string())?;
-    let (start, end) = (
-        why["start"].as_u64().ok_or("why start missing")? as usize,
-        why["end"].as_u64().ok_or("why end missing")? as usize,
-    );
-    check(
-        source.get(start..end) == Some("text \"Hello world\""),
-        "why is not the text declaration's exact source range",
+        node["why"]
+            == json!({"file":"app.contract", "start": start, "end":start + "text \"Hello world\"".len()}),
+        "development lookup must return the exact public source range",
     )
+}
+
+#[test]
+fn missing_or_shifted_development_ranges_are_refused() {
+    let mut tree = json!({"sessions": [{"revision": 1, "nodes": [{"class": "UILabel", "text": "Hello world", "sceneFrame": [0,0,1,1], "frame": [0,0,1,1], "why": {"refusal":"AppRefused"}}]}]});
+    assert!(label_matches_scene(&tree).is_err());
+    let source = fs::read_to_string(root().join("apps/hello/app.contract")).unwrap();
+    let start = source.find("text \"Hello world\"").unwrap();
+    tree["sessions"][0]["nodes"][0]["why"] =
+        json!({"file":"app.contract", "start": start, "end":start + "text \"Hello world\"".len()});
+    assert!(label_matches_scene(&tree).is_ok());
+    tree["sessions"][0]["nodes"][0]["why"]["file"] = json!("wrong.contract");
+    assert!(label_matches_scene(&tree).is_err());
+    tree["sessions"][0]["nodes"][0]["why"]["file"] = json!("app.contract");
+    tree["sessions"][0]["nodes"][0]["why"]["start"] = json!(start + 1);
+    assert!(label_matches_scene(&tree).is_err());
 }
 
 fn rect(value: &Value) -> Check<[f64; 4]> {
@@ -274,7 +303,7 @@ fn suite() -> Result<Outcome> {
         label_matches_scene(&tree),
         &mut cases,
     );
-    let screenshot = device.screenshot("hello.png")?;
+    let screenshot = presented_screenshot(&device, "hello.png")?;
     named(
         "presented_pixels_are_only_inside_the_label",
         pixels_inside_label(&screenshot, &tree),
@@ -282,12 +311,11 @@ fn suite() -> Result<Outcome> {
     );
     device.stop(pid)?;
     url::qualifying(&mut device, &hello, &mut cases);
-    let limits = url::outside_opens(&mut device, &hello, &mut cases);
     let (two, pid) = device.launch(&hello, "two.json", &["--two", "--free-first"])?;
-    let two_shot = device.screenshot("two-before-free.png")?;
+    let two_shot = presented_screenshot(&device, "two-before-free.png")?;
     device.free_first(&hello, "two.json")?;
     let after = device.tree(&hello, "after-two.json", pid)?;
-    let after_shot = device.screenshot("two-after-free.png")?;
+    let after_shot = presented_screenshot(&device, "two-after-free.png")?;
     named(
         "two_hellos_present_and_freeing_one_preserves_the_other",
         two_sessions(&two, &two_shot, &after, &after_shot),
@@ -296,7 +324,7 @@ fn suite() -> Result<Outcome> {
     device.stop(pid)?;
     device.install(&reference)?;
     let (reference_tree, pid) = device.launch(&reference, "reference.json", &[])?;
-    let reference_screenshot = device.screenshot("reference.png")?;
+    let reference_screenshot = presented_screenshot(&device, "reference.png")?;
     named(
         "platform_reference_has_the_same_label_geometry",
         check(
@@ -322,6 +350,9 @@ fn suite() -> Result<Outcome> {
         }
         Ok(ms)
     })?;
+    // The URL-confirmation cases reboot this device; bootstatus can finish under the boot curtain.
+    // Capture presented app frames before those destructive platform-limit cases.
+    let limits = url::outside_opens(&mut device, &hello, &mut cases);
     let mut evidence = json!({"cases": cases, "hello": release, "reference": empty,
         "platformLimits": limits,
         "unqualified": unqualified(),
@@ -366,4 +397,33 @@ fn walking_skeleton_simulator_suite() {
     fs::write(path, bytes).unwrap();
     println!("{}", serde_json::to_string(&receipt).unwrap());
     assert_eq!(receipt.exit_code, 0, "simulator qualification refused");
+}
+
+#[path = "simulator/notes.rs"]
+mod notes;
+
+#[path = "simulator/fixtures.rs"]
+mod fixtures;
+
+#[test]
+#[ignore = "The next piece checks the bar's accessibility as an outside process reads it through a UI test's accessibility snapshot."]
+fn navigation_chrome_is_read_by_an_assistive_client() {
+    panic!("pin navigation chrome accessibility on the platform before calling navigation done");
+}
+
+fn pixel_evidence(device: &Simulator, product: &Product, prefix: &str) -> Result<()> {
+    for entry in fs::read_dir(device.documents(product)?).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let name = path.file_name().unwrap().to_string_lossy();
+        if name.starts_with("comparison-") && name.ends_with(".png") {
+            fs::copy(
+                &path,
+                root()
+                    .join("target/skelios/evidence")
+                    .join(format!("{prefix}-{name}")),
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }

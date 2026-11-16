@@ -134,14 +134,14 @@ paths = [".", "scene/tables"]
 reason = "The build script reads scene/tables/scene.json; without a proven complete input list, conservatively select every change."
 
 [[unit]]
-check = "cargo test -p exact-apple-tool"
+check = "cargo test -p exact-apple-tool -- --skip schema_operations_cover_records_and_every_ordered_pair"
 gate = true
-budget_ms = 500
-measured_ms = 231
-# Processor readings_ms = [217, 157, 231, 166, 197]
+budget_ms = 900
+measured_ms = 414
+# Processor readings_ms = [413, 406, 405, 405, 414]
 package = "exact-apple-tool"
-paths = ["apple/swift/Applier.swift", "apple/ratchets.toml", "apple/ledger.toml"]
-reason = "Its ratchet checks include the applier source and the two Apple tables."
+paths = ["apple", "apps/notes", "kernel/tables/schema.json", "scene/tables/scene.json"]
+reason = "The complete tool suite blocks in two partitions. Link selection and field audits read the scene and kernel tables; the exhaustive row-reader product separately selects the Apple and scene paths it executes."
 
 
 [[unit]]
@@ -654,3 +654,33 @@ budget_ms = 500
 measured_ms = 216
 # Processor readings_ms = [216, 213, 213, 207, 212]
 reason = "Executable and compile-fail documentation examples are measured separately from prepared test harnesses."
+
+[[unit]]
+check = "cargo test -p exact-apple-tool --test simulator -- --ignored notes"
+gate = false
+package = "exact-apple-tool"
+paths = ["apple", "engine", "scene", "loader", "apps/notes"]
+reason = "UIKit input and the engine slice agree on a simulator owned by this check, including development faults."
+
+[[unit]]
+check = "cargo test -p exact-apple-tool --test simulator -- --ignored applier_fixtures"
+gate = false
+package = "exact-apple-tool"
+paths = ["apple", "scene", "engine"]
+reason = "Boundary fixture apps compare incremental UIKit application with a fresh mount and scene frames."
+
+[[unit]]
+check = "cargo test -p exact-apple-tool --test simulator -- --ignored applier_schema_comparison"
+gate = false
+package = "exact-apple-tool"
+paths = ["apple", "scene", "engine"]
+reason = "Every schema operation and seeded pairs and triples compare UIKit with the scene reader and a fresh mount; all singles and ordered pairs validate hostlessly in the blocking Apple tool suite."
+
+[[unit]]
+check = "cargo test -p exact-apple-tool --test simulator schema_operations_cover_records_and_every_ordered_pair"
+gate = true
+budget_ms = 26900
+measured_ms = 13439
+# Processor readings_ms = [13439, 12563, 12363, 12006, 12390]
+paths = ["apple", "scene"]
+reason = "Every single operation and ordered pair compares the Apple C reader with the scene Snapshot. This hostless product executes table revisions without compiling apps, evaluating kernel layout or running the engine."

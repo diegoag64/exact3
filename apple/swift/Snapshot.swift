@@ -1,0 +1,40 @@
+import UIKit
+final class Revision: SceneRevision {
+    let raw: UnsafeMutableRawPointer
+    var header: ExactSceneHeader { exact_revision_header(raw).pointee }
+    init(_ raw: UnsafeMutableRawPointer) { self.raw = raw }
+    deinit { exact_revision_release(raw) }
+    func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer? { exact_revision_rows(raw, array.rawValue, &count) }
+}
+func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> String {
+    var count = 0
+    return String(decoding: UnsafeBufferPointer(start: read(&count), count: count), as: UTF8.self)
+}
+final class Snapshot {
+    let raw = exact_snapshot_create()!
+    var header: ExactSceneHeader { exact_snapshot_header(raw).pointee }
+    var order: [UInt32] { var n = 0; let p = exact_snapshot_order(raw, &n); return Array(UnsafeBufferPointer(start: p, count: n)) }
+    var all: [UInt32] { var n = 0; let p = exact_snapshot_all(raw, &n); return Array(UnsafeBufferPointer(start: p, count: n)) }
+    var nodes: [ExactSceneNode] { all.compactMap { node($0) } }
+    var entries: [ExactSceneEntry] { var n = 0; let p = exact_snapshot_entries(raw, &n); return Array(UnsafeBufferPointer(start: p, count: n)) }
+    func node<T: BinaryInteger>(_ id: T) -> ExactSceneNode? { guard let id = UInt32(exactly: id) else { return nil }; return exact_snapshot_node(raw, id)?.pointee }
+    func parent<T: BinaryInteger>(_ id: T) -> Int64 { exact_snapshot_parent(raw, UInt32(id)) }
+    func children(_ id: UInt32) -> [UInt32] { var n = 0; let p = exact_snapshot_children(raw, id, &n); return Array(UnsafeBufferPointer(start: p, count: n)) }
+    func subtree(_ roots: [UInt32]) -> [UInt32] {
+        var stack = Array(roots.reversed()), seen = Set<UInt32>(), result: [UInt32] = []
+        while let id = stack.popLast() { if node(id) != nil && seen.insert(id).inserted { result.append(id); stack.append(contentsOf: children(id).reversed()) } }
+        return result
+    }
+    func text(_ id: UInt32) -> String { stringBytes { exact_snapshot_text(raw, id, $0) } }
+    func name(_ id: UInt32) -> String { stringBytes { exact_snapshot_name(raw, id, $0) } }
+    func role(_ id: UInt32) -> SceneRole { SceneRole(rawValue: exact_snapshot_role(raw, id))! }
+    func inert(_ id: UInt32) -> Bool { exact_snapshot_inert(raw, id) }
+    func font(_ id: UInt32) -> Float? { exact_snapshot_font(raw, id)?.pointee.size }
+    func row<T>(_ id: UInt32, _ table: SceneTable) -> T? { exact_snapshot_row(raw, table.rawValue, UInt64(id))?.assumingMemoryBound(to: T.self).pointee }
+    func apply(_ revision: Revision) throws {
+        guard exact_snapshot_apply(raw, revision.raw) else {
+            throw NSError(domain: stringBytes { exact_snapshot_error(raw, $0) }, code: 1)
+        }
+    }
+    deinit { exact_snapshot_free(raw) }
+}

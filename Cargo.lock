@@ -503,11 +503,12 @@ name = "exact-apple-session"
 version = "0.1.0"
 dependencies = [
  "contract",
- "exact-kernel",
- "exact-plan",
- "exact-runner",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-loader",
  "exact-scene",
  "serde_json",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -515,8 +516,14 @@ name = "exact-apple-tool"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "exact-apple-session",
  "exact-diag",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-engine-slice",
+ "exact-loader",
  "exact-op",
+ "exact-plan",
  "exact-scene",
  "png",
  "serde",

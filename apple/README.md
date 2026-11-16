@@ -1,135 +1,230 @@
-# M0 iOS skeleton
+# Apple presenter
 
-This slice renders `apps/hello/app.contract` through the copied compiler, the
-runner, kernel layout, a Rust scene snapshot and a UIKit label. The
-qualification result lists under `unqualified` what no check here reaches,
-each with its reason: the presented first frame, an open of the URL scheme
-from outside the app (below), and a cold launch by URL through
-`connectionOptions.urlContexts`.
+The optional notes fixture carrier loads GET replies from `fixtures.toml` without
+any URL in Swift. Scripted checks supply replies individually to control their order.
 
-## Build
+The build reads `Interim::required_links` and generates the Swift registry and C
+declarations from `link_table.rs`. Hello selects core; notes adds router. The host
+uses the typed link record and does not repeat the engine's plan or bytecode scan.
 
-Run from the workspace root. Build output stays under `target/skelios/`.
+The session boots delivered plan bytes with `Interim::from_plan`, a UIKit text
+measurer and the window's viewport/body font. It drives `Engine`, through
+`Loaded<Interim>` for in-process fixture delivery. Swift posts presses with the
+snapshot's revision and node generation. The engine resolves them. Swift runs
+the queued turn separately from the control action. This pass keeps the direct interim driver: that separate turn still runs on main.
+The worker is available but is not adopted here, so P2 remains unestablished.
+
+The held snapshot is `exact_scene::Snapshot`, owned by Swift through an opaque
+handle. Its consumer validates a complete revision before any platform object
+changes. Generated readers enumerate the changes. Node records set frames and
+tiers; side rows update text/font/name, including a button whose content changed.
+Removed views/layers leave the object map. Snapshot accessors supply parent,
+name, role, reading order and inertness; Swift does not duplicate those rules.
+An unfocusable box without paint makes no view. An authored accessible box synthesizes a
+`UIAccessibilityElement` when a client asks. UIKit retains its navigation bar
+accessibility. A scroll node makes a `UIScrollView`; its content extent is
+recomputed through every node in its content space, stopping before a nested scroller's content. A field is a read-only
+label in this pass. The platform owns live scroll offsets.
+
+An acknowledgement runs in a one-shot before-waiting observer, after layout.
+The next revision is taken only after that acknowledgement. Entries supply the
+navigation controllers in visit order. Covered controllers remain alive and
+have input/accessibility disabled. The bar's completed pop posts Back from
+`didShow`, grouped by the same outlet rule as presentation; the interactive
+recognizer is disabled in this pass. Entry content uses its outlet's visible safe
+area. UIKit's pushed controllers extend beneath the bar by default; the applier
+places content in their safe area and resizes the engine to that content rectangle.
+
+## Build and checks
 
 ```sh
 cargo run -p exact-apple-tool -- prebuild simulator
 cargo run -p exact-apple-tool -- build simulator development
 cargo run -p exact-apple-tool -- prebuild device
 cargo run -p exact-apple-tool -- build device
-cargo run -p exact-apple-tool -- build device reference
+cargo test -p exact-apple-session -p exact-apple-tool
+cargo test -p exact-apple-tool --test simulator -- --ignored notes
+cargo test -p exact-apple-tool --test simulator -- --ignored walking_skeleton
+cargo test -p exact-apple-tool --test ratchets -- --ignored
 ```
 
-Prebuild makes one optimized Rust archive. The build step runs the Contract
-compiler and SDK tools, links with dead stripping, and assembles the bundle.
-Simulator bundles retain UUIDs and are signed ad hoc. Device size specimens
-have no UUID or signature and are fully stripped. Both reference and Exact
-use the same SDK, deployment target, Swift optimization and strip settings.
+The notes test builds its plan from `apps/notes/app.contract`, selects steps
+from `slice.toml` and embeds their JSON and fixture bodies in a development
+bundle. A press first hit-tests the visible text centre from the window and requires the
+installed control to win, then delivers its action. After every step, frames in
+window coordinates match the scene plus the platform content rectangle. A separate
+window mounts an independently applied fixture snapshot afresh after both platform trees settle and compares actual UIKit sibling
+order, frames, classes, text, enabled/accessibility properties, scroller extents
+and live offsets, unmapped window views, synthesized accessibility elements, font name/size/weight, resolved text and background colours, opacity, hidden state, clipping and settled content pixels. Standard-range eight-bit UIKit rasters allow two channel levels
+of edge noise; authored appearance properties still compare exactly.
+The navigation bar and its descendants are excluded from hierarchy and content
+pixels because UIKit owns their private structure. The window accessibility walk
+includes the bar's public elements; every pushed entry needs accessible, hittable
+Back, and drives press the control hit at that element's centre. For each outlet,
+UIKit's public API supplies the ordered entry IDs, top entry, top item's title,
+back-item presence and hidesBackButton on both mounts. Stack order and top also
+match the scene; a back item exists exactly when the stack is deeper than one.
 
-Each command writes the `exact-op` envelope with artifact bytes and content
-digests. `build_request` and `test_request` are handlers for the CLI lane's
-operation table; this lane does not change that table. A failure keeps its
-class to the envelope: a wrong command is usage (exit 2, the CLI's usage
-ids), a missing SDK, simulator runtime or tool is the environment (exit 3,
-`apple.environment`), a failed check is a finding (exit 1,
-`apple.check-failed`), and anything else is internal (exit 4,
-`cli.internal`). The two `apple.` ids await rows in the diagnostic table.
+Development counters record views created, removed, re-parented, framed, input gates
+revisited and content updates for each revision. Their upper bounds come from the
+revision's changed records, their affected subtrees and sibling lists. A text-only
+label change updates that label once and performs none of the other work. Movement
+frames its subtree. Entry inertness changes revisit only changed input gates and refresh their projected names.
+The counter and simulator accessibility initialization are checked absent from release.
+Engine refusals and presenter failures are independent fields, checked on every step.
+A corrupted-base revision uses ordinary application and recovery; success removes
+the failure overlay.
 
-## Check
+Accessibility starts at the window and walks UIKit's public UIAccessibility
+container enumeration, respecting hidden ancestors and accessibility elements.
+This uses the public client projection in process, as distinct from directly
+reading the session's getter; the hidden-ancestor mutation must fail it. Native
+chrome awaits `navigation_chrome_is_read_by_an_assistive_client`: an outside
+process must read a UI test's accessibility snapshot before navigation is done
+(LLP 1115). The drive presses Back through the bar's public accessibility projection and point hit test. The same selected steps pass `exact-engine-slice` over the
+interim and run hostless to produce every named text and URL for comparison.
+The suite creates a device named `exact3-applier-<pid>` and deletes it on exit.
+It never operates on an existing simulator.
 
-```sh
-cargo test -p exact-scene -p exact-apple-session -p exact-apple-tool
-cargo test -p exact-apple-tool --test simulator -- --ignored --nocapture
-```
+Selected steps, numbered from one in the slice:
 
-The second command creates and deletes its own simulator. It installs hello,
-captures its tree and screenshot, exercises URLs and two sessions, compares
-the UIKit reference, changes the text size under both apps, and measures ten
-process-cold launches of each app. The PNG decoder is a Rust test dependency.
+- 1–8: cold open, list reply, row press, bar Back/cancellation, late reply,
+  another row press, detail reply, duplicate reply.
+- 16: bar Back to the list after detail content was presented.
+- 18: an unknown URL presents the declared not-found route.
 
-Two sessions are judged by their pixels. The app writes its tree with both
-sessions and holds them until the check has taken a screenshot, then frees
-the first. Before, each label's region must hold ink and nothing else may;
-after, the survivor's must and the freed one's must not.
+A final quiet step follows the URL open and must have no apply error.
 
-Geometry follows the platform after the first layout. Every later layout
-resizes each session to its slot of the safe area, with UIKit's body size;
-a text size change asks for a layout. Resize is in the closed synchronous set
-(LLP 1172.005 E4), so the revision it publishes is applied in that layout
-pass. The check changes the content size category with `simctl ui` while each
-app runs and requires hello's label to take the hand-built reference's frame
-and font size. Bounds and safe-area changes take the same path; no check here
-rotates the simulator.
+Steps 9–15 and 17 depend on native text entry and its saved title. Steps 19–24
+also run after that mutation in the complete slice: selecting the detail open
+alone changes its forced-request expectation, so it is not weakened here.
+Steps 25–30 need development source/provenance editing and the complete prior
+sequence. Steps 31–39 exercise text input, withheld presentation and its shown
+generation; their native input portion waits for pass 2. The API's generation
+and acknowledgement behavior also remains covered by host tests.
 
-The URL entry is qualified by the app opening its own URL. In a development
-build, `--open-own-url <url>` makes the app call `UIApplication.open(_:)` once
-its scene is active, and the system routes the URL to
-`scene(_:openURLContexts:)` as it routes an outside open. Four checks wait
-for the app's logged events (subsystem `org.exact.skeleton`, simulator builds
-only): a running app showing a refusal opens the root and shows hello; a
-running app at the root opens an unknown URL and refuses it by name, on
-screen and in the log; and cold launches with the root or an unknown location
-as a launch argument show hello or the refusal. Each self-open check requires
-the entry to be `openURLContexts`, after the app logged sending the URL.
-Release builds contain neither the argument, its handler nor the event log;
-the build checks the device executable for their strings.
+The notes acceptance keeps mutations for accepted wrong bases, omitted refusal,
+omitted acknowledgement, Back before completion, missing input generation,
+touch-taking labels, content under the bar, hidden accessibility ancestry,
+a missing back item, a wrong title, reversed stack order and an extra controller
+after a pop.
+The successful `wrong-base` run uses the ordinary refusal/recovery path.
 
-An outside open is not a qualifying check. On iOS 26.5 and 27.0 simulators,
-`simctl openurl` presents "Open in “Hello”?" and calls the app only after a
-person confirms it. Tapping a system alert belongs to the driver a later
-milestone builds. The four `simctl` cases run as recorded platform limits
-named `<case>_blocked_by_system_open_confirmation`: each keeps the alert line
-and a screenshot under `platformLimits`, and does not fail the suite. A
-delivery without the alert is reported there as a platform change, and its
-handling is then checked. Evidence and the result envelope are under
-`target/skelios/evidence/` and `target/skelios/qualification-envelope.json`.
+`cargo test -p exact-apple-tool --test simulator -- --ignored applier_fixtures`
+runs the named boundary cases and actual renderer, input and Back mutations.
+Both outlet pop mutations reach their completion assertions. Each submitted name
+must produce exactly one result. Every awaited refusal identifies its case, step,
+observation, diagnostic and clearing piece; another refusal never qualifies with it.
 
-To recheck current device links against captured launch evidence:
+`cargo test -p exact-apple-tool --test simulator -- --ignored applier_schema_comparison`
+runs every schema operation, a fixed pair/triple sample (seed `0x1177010`) and the
+named cases. Each applicable sequence also runs after a native scroll to a nonzero
+offset. The product has a 600-second limit. Exhaustive record destructuring rejects
+an unoperated new field at compilation; the field audit prints operations and
+measured revision counts. The blocking hostless product compares all single
+operations and ordered pairs with the actual Apple C reader, including absent
+rows, parents, children, names, fonts, order and entries. A wrong-base mutation
+must fail that same comparison.
 
-```sh
-cargo test -p exact-apple-tool --test ratchets -- --ignored --nocapture
-```
+Each fixture applies its incoming revisions independently before the applier runs.
+The scene reader supplies the accessible sequence and joined names, node facts,
+side rows and point-hit answers. Non-navigation surfaces sample centres, interior
+corners, overlap edges and both sides of clip boundaries. The native bar boundary
+anchors entry geometry; Back is read and pressed through the public accessibility
+surface. Entry point-coordinate queries still need an explicit scene surface
+contract. Press receipts carry node, revision and generation; disabled, covered
+and removed controls must produce none. Real engine fixtures withhold an
+acknowledgement across one or two updates, then check Accepted and Dropped input
+verdicts against the still-shown revision. Scroll ownership compares with the
+pre-revision offset and its new legal range, never a fresh mount's initial zero.
+Every simulator check creates and deletes its own device.
 
-Device executable and bundle sizes must stay at or below `ratchets.toml`'s
-ceilings. `ledger.toml` attributes every measured byte by group; its measured
-groups must sum exactly to the measured executable and bundle. A recorded
-group may grow by the larger of 1% and 256 bytes. New groups fail; smaller or
-missing groups pass. Totals more than 1% below their ceilings produce advice
-and replacement tables in `result.ratchets.advice`, without a finding.
+The Notes control and wrong-base recovery qualify with only the native field and button
+observations in `awaited.toml`. Its native bar boundary uses the bar's bottom, including
+its top inset, so repeated layout preserves the engine's content viewport.
 
-To re-record, run `prebuild device` and both `build device` commands above.
-Copy each build result's `ledger` to its app table in `ledger.toml`, and its
-`executable_bytes` and `bundle_bytes` to `[device.<app>]` in `ratchets.toml`,
-then run the ratchet recheck. Size failures print the groups that grew and the
-tables to write after attribution. The applier is also held below 500 lines.
+The scene's `hit` reader currently clips to a scroller's outer frame rather than
+its published `ClipRect`. The retained, ignored
+`scene_clip_rows_bound_descendant_hits` test reproduces this mismatch; the scene
+reader must be fixed before clip-input parity is qualified. Native field editing,
+the button face and navigation accessibility read outside the process remain named,
+deferred work. The generated UIKit view tier for a Paint row remains unqualified by
+`paint-row-requires-uikit-view`; it is not an awaited native-control observation.
 
-`launchProxy` reads process start to the first post-commit display-link target time.
-Ten interleaved hello/reference pairs report medians, max-minus-min spreads and paired differences.
-Shared simulator load affects this reading; a launch ratchet needs a device, so the presented first frame remains unqualified.
+The URL-confirmation cases reboot that device. Simulator boot completion can
+precede the boot curtain's disappearance; saved boot-screen images established
+that launch race. Those cases run after the app's screenshot checks. Static app
+captures also wait up to 30 seconds for two identical consecutive external images, because the system's launch
+animation can continue beyond the app's own display callbacks. The unchanged
+pixel check still refuses an incorrect settled image.
 
-## Boundary
+The applier, snapshot reader, navigation, appearance and Heading sources share an 800-line ceiling;
+all Swift production sources share 1,100. The Apple piece ceiling is recorded in `pieces.toml` for
+the engine adapter, snapshot calls and navigation. Hello records its M0 executable ceiling as `owed` while the engine uses its interim.
+The measured interim ceiling carries the copied plan boot, adapter and general presenter;
+the M0 ceiling returns when the shell replaces the interim. Every ratchet run prints the debt.
+Release builds retain unwind information and omit unused Swift reflection metadata
+and the function-start debug index. Development builds retain those indices.
+A route-free plan omits the navigation source, entry-work scopes and common hooks at build time.
+The build derives this selection from the same engine admission as the link selection.
+Authored appearance is selected from the plan bindings and kernel style table.
+Heading projection is selected for a role binding or the router's not-found page.
+`applier-measurements.toml` records the common instrument: selection counts 58 and 156
+choose A. Its applier is retained in `swift/`; there is one production implementation.
+Hello omits its source; native paths and layers project backgrounds, borders,
+radii, clips and paint ranks without allocating full-size paint bitmaps.
+Hello's integrated byte check is unqualified: it exceeds both totals by 48,720 bytes.
+The receipt producer's retained link cost must fall under those totals.
+Named code groups and both totals are ceilings with no growth tolerance. Resources
+and the headers/alignment/link-edit residual retain exact attribution under the
+totals; the residual has no independent growth ceiling.
 
-`scene/tables/scene.json` generates the Rust C-layout records, C declarations,
-Swift getters and Rust JSON debug rendering during the Cargo build. Generated
-files are build outputs. Swift retains an immutable Rust-owned revision and
-keeps only platform objects by node id. Releasing a session does not invalidate
-a taken revision; the consumer releases each revision separately.
+## Boundary calls
 
-Boot is synchronous in the closed boot set. M0 requests only `RunnerLinks::CORE`,
-settles the plan, sets the platform body size, lays out the safe-area viewport,
-and walks the settled kernel. Resize sets the runner's viewport and root font
-size, lays out again and walks again; each revision is a whole snapshot that
-follows the last one the host took, so an untaken one is replaced. M1 replaces
-the walk with change receipts and adds deltas, acknowledgement and coalescing. The only admitted node is text;
-the table also declares the three tier predicates the wider reader will use.
+`Session.h` declares ownership and operations, not a second record vocabulary.
+The arguments for press and acknowledgement are the generated `Target` and
+`Acknowledgement`. Other additions are calls because a record cannot perform
+an operation, lend a computed result or transfer an object's lifetime:
 
-UIKit supplies the body font, colour and background. Its label measurement is
-injected into the kernel; Swift applies the resulting frame without Auto
-Layout. The viewport comes from UIKit's safe area. Development provenance is
-generated from the compiler's mapped tag and the end of hello's single source
-line. M1 needs complete compiler expression ranges. Release omits this source
-table; the build checks the executable for its symbol and source filename.
+| Calls | Why a record alone is insufficient |
+|---|---|
+| `exact_session_press`, `back`, `run`, `acknowledge`, `refuse` | Queue an event, run a posted turn, acknowledge a presentation or request a whole revision. |
+| `exact_snapshot_create`, `free`, `apply` | Own the scene consumer and invoke its atomic validation. |
+| `exact_snapshot_header`, `node`, `font`, `row`, `entries` | Borrow generated records from that consumer. |
+| `exact_snapshot_parent`, `text`, `name`, `role`, `inert`, `order`, `all`, `children` | Invoke the scene's existing accessors; a carried copy would duplicate a derived fact. |
+| `exact_snapshot_observe` | Development-only read: write scene facts and sampled hits into caller-owned bytes; it adds no retained state. |
+| `exact_snapshot_error` | Borrow a refusal with its fix. |
+| `exact_links_create`, generated `exact_links_*` | Own the engine's link selection and transfer it to session construction. |
+| `exact_session_development_sites` | Install the compiler-generated development table for the delivered plan. |
+| `exact_session_fixtures` | Install the separately reached in-process carrier from its bundled table. |
+| `exact_session_drive`, `url` | Development driver: deliver fixture bytes through loader exchange tokens and read the engine's URL/test IDs/turn record. |
+| `exact_revision_wrong_base`, `exact_snapshot_seed_base` | Development mutation: corrupt the base and demonstrate acceptance refuses a consumer that overlooks it. |
 
-Owned sources contain no mutable globals. The copied kernel's colour-role
-implementation still has process-wide tables and thread state; moving those
-under the kernel/session is work for its owning lane. The two-session smoke
-test does not establish isolation for those colour operations.
+The parent result is `Int64`; its no-parent sentinel is `-1`, outside every wire
+node ID. Zero and `UInt32.max` remain node IDs. Reading order for
+text queries includes covered entries, while the accessibility order excludes them.
+`exact_session_error` consumes a reported refusal and lends its bytes until the
+next output, so a later quiet take cannot report it as a failed apply.
+
+## Interface gaps and later passes
+
+- Development bundles carry `SourceMap::development_table` beside the delivered
+  plan. Launch installs it through `Interim::development_sites`; the native check
+  requires the exact public source path and byte range, without opening source files.
+  Release bundles omit the table and its installation symbol.
+- `Engine::refuse` now resumes a refused change with a whole snapshot; route-free
+  opening and reopening `/` use the engine directly.
+- Core-only hello still links runner collection/reorder and canvas paths. Their
+  link isolation is outside the Apple adapter's ownership.
+- The loader has no native transport, incremental body admission, clock/wake
+  integration or persistent cache. Fixture replies use its real `deliver`
+  path. Pass 3 needs a separately linked carrier and bounded body streaming.
+- Pass 2 needs a native field adapter for value/selection, composition began,
+  changed/completed/cancelled observations coalesced per platform turn, through
+  the API's posted `Event::Observed` record and value arena.
+  The Back gesture needs begin/cancel/complete observations, a disabled-input
+  interval and the same completed `didShow` authority used by the bar.
+  The interface supplies navigation completion/cancellation observations; the
+  host must preserve each outlet's identity when reporting them.
+- Sheets and scrolling beyond a native container need their platform adapters;
+  unsupported presentations are refused before platform objects change.

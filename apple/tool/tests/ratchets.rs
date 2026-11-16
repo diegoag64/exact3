@@ -53,3 +53,17 @@ fn measured_device_bytes_ledger_and_applier_follow_the_ratchets() -> Result<()> 
     .map_err(|e| e.to_string())?;
     Ok(())
 }
+
+#[test]
+#[ignore = "links the current device products and checks their measured bytes"]
+fn current_device_products_stay_within_their_ceilings() -> Result<()> {
+    build::prebuild(false)?;
+    let mut evidence = serde_json::json!({});
+    for (name, reference) in [("hello", false), ("reference", true)] {
+        let product=build::build(Options {reference,simulator:false,development:false})?;
+        evidence[name]=serde_json::to_value(product).unwrap();
+    }
+    ratchets::check(&mut evidence)?;
+    std::fs::write(root().join("target/lane/device-ratchets.json"),serde_json::to_vec_pretty(&evidence).unwrap()).map_err(|e|e.to_string())?;
+    Ok(())
+}

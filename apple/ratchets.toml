@@ -1,10 +1,14 @@
 # Device byte totals are ceilings: growth fails; shrinkage passes, with advice past 1%.
 # apple/ledger.toml attributes these bytes by group.
-applier_lines = 144
+applier_lines = 800 # The selected applier projects the settled hit, scroll, navigation and Heading rules; optional appearance stays out of hello.
+swift_lines = 1100 # The 800-line applier and the existing 300-line app, observation and reference hosts share this bound.
 
+# While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;
+# the ceiling returns to the M0 figure or below when the shell replaces the interim.
 [device.hello]
-executable_bytes = 3781968
-bundle_bytes = 3783722
+owed = 3781968
+executable_bytes = 4152456 # Measured with the integrated location engine; growth retains URL handling and its driver.
+bundle_bytes = 4154210 # Measured release bundle; the owed M0 figure remains unchanged.
 
 [device.reference]
 executable_bytes = 92128

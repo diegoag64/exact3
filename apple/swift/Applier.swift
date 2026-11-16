@@ -1,144 +1,533 @@
 import UIKit
-
-final class Snapshot: SceneRevision {
-    let raw: UnsafeMutableRawPointer
-    var header: ExactSceneHeader { exact_revision_header(raw).pointee }
-    init(_ raw: UnsafeMutableRawPointer) { self.raw = raw }
-    deinit { exact_revision_release(raw) }
-    func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer? { exact_revision_rows(raw, array.rawValue, &count) }
-}
-
 private func measureText(_ bytes: UnsafePointer<UInt8>?, _ count: Int, _ size: Float,
                          _ width: Float, _ output: UnsafeMutablePointer<ExactSceneMetrics>?) {
     guard let bytes = bytes, let output = output else { return }
-    let text = String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
     let font = UIFont.preferredFont(forTextStyle: .body).withSize(CGFloat(size))
     let label = UILabel()
-    label.font = font
-    label.numberOfLines = 0
-    label.text = text
-    let size = label.sizeThatFits(CGSize(width: CGFloat(width), height: .greatestFiniteMagnitude))
-    output.pointee = ExactSceneMetrics(width: Float(ceil(size.width)),
-                                     height: Float(ceil(size.height)), baseline: Float(font.ascender))
+    label.font = font; label.numberOfLines = 0
+    label.text = String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
+    let measured = label.sizeThatFits(CGSize(width: CGFloat(width), height: .greatestFiniteMagnitude))
+    output.pointee = ExactSceneMetrics(width: Float(ceil(measured.width)), height: Float(ceil(measured.height)), baseline: Float(font.ascender))
 }
-
 final class SessionView: UIView {
     let identity: UInt64
     private(set) var session: UnsafeMutableRawPointer?
-    private(set) var snapshot: Snapshot?
+    private(set) var snapshot: Snapshot? = Snapshot()
     private(set) var views: [UInt32: UIView] = [:]
-    private(set) var layers: [UInt32: CALayer] = [:]
+#if APPEARANCE
+    var layers: [UInt32: CALayer] = [:]
+#endif
     private(set) var failure: UILabel?
-    private var font = Float(UIFont.preferredFont(forTextStyle: .body).pointSize)
-
+#if NAVIGATION
+    var navigation: [UInt32: UINavigationController] = [:]
+    var controllers: [UInt64: UIViewController] = [:]
+    var installing = false
+#endif
+    var acknowledgement: CFRunLoopObserver?
+    var viewport = CGSize.zero
+    var font = Float(UIFont.preferredFont(forTextStyle: .body).pointSize)
+#if DEVELOPMENT
+    var workHistory: [[String: Any]] = [], workFailures: [String] = []
+    var refusedChanges = 0
+    var pressSink: ((ExactSceneTarget) -> Void)?
+    var backSink: ((UInt32) -> Void)?
+    var revisionWork: [String: [UInt32]] = [:]
+    var navigationTrace: [[String: Any]] = []
+    var afterPresentation: (() -> Void)?
+    var seedOverride: String?
+    var seed: String { seedOverride ?? argument("--applier-seed") ?? "" }
+#endif
+    var objectIDs: Set<UInt32> {
+#if APPEARANCE
+        return Set(views.keys).union(layers.keys)
+#else
+        return Set(views.keys)
+#endif
+    }
+#if APPEARANCE
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { sceneHit(self, point, event) }
+#endif
+    func seeded(_ name: String) -> Bool {
+#if DEVELOPMENT
+        return seed == name
+#else
+        return false
+#endif
+    }
     init(frame: CGRect, identity: UInt64) {
         self.identity = identity
         super.init(frame: frame)
-        backgroundColor = .systemBackground
+        backgroundColor = .systemBackground; viewport = frame.size
         do {
             guard let url = Bundle.main.url(forResource: "hello", withExtension: "plan") else {
-                throw NSError(domain: "embed hello.plan; rebuild the bundle", code: 1)
+                throw NSError(domain: "embed a compiled plan; rebuild the bundle", code: 1)
             }
             let bytes = try Data(contentsOf: url)
-            session = bytes.withUnsafeBytes { buffer in
-                exact_session_create(buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count,
-                                     identity, Float(frame.width), Float(frame.height), font, measureText)
+            session = bytes.withUnsafeBytes { b in exact_session_create(b.bindMemory(to: UInt8.self).baseAddress, b.count,
+                identity, Float(frame.width), Float(frame.height), font, measureText, appLinks()) }
+#if DEVELOPMENT
+            guard let table = Bundle.main.url(forResource: "hello", withExtension: "sites") else { throw NSError(domain: "embed the development site table; rebuild the bundle", code: 1) }
+            let sites = try Data(contentsOf: table)
+            if !sites.withUnsafeBytes({ exact_session_development_sites(session!, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }) {
+                throw NSError(domain: sessionError(), code: 1)
             }
-            take(published: session != nil)
+#endif
+#if NOTES
+            if !CommandLine.arguments.contains("--notes-suite") {
+                let fixtures = try Data(contentsOf: Bundle.main.url(forResource: "fixtures", withExtension: "json")!)
+                let ok = fixtures.withUnsafeBytes { b in exact_session_fixtures(session!, b.bindMemory(to: UInt8.self).baseAddress, b.count) }
+                if !ok { throw NSError(domain: sessionError(), code: 1) }
+            }
+#endif
+            take()
         } catch { refuse(String(describing: error)) }
     }
-
-    // A new size, safe area or text size is a resize, in the closed synchronous set (LLP 1172.005
-    // E4): the revision is applied in the platform's layout pass. True when the geometry changed.
+#if NAVIGATION
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        var responder: UIResponder? = next
+        while responder != nil && !(responder is UIViewController) { responder = responder?.next }
+        if let owner = responder as? UIViewController {
+            for nav in navigation.values where nav.parent == nil { owner.addChild(nav); nav.didMove(toParent: owner) }
+        }
+    }
+#endif
+#if DEVELOPMENT
+    init(frame: CGRect, holding: Snapshot) {
+        identity = 1; snapshot = holding; super.init(frame: frame)
+    }
+#endif
+    required init?(coder: NSCoder) { fatalError("create a session with a viewport") }
+    deinit { dispose() }
+    var contentRect: CGRect {
+#if NAVIGATION
+        if let c = navigation.sorted(by: { $0.key < $1.key }).first?.value.topViewController {
+            return c.view.convert(c.view.safeAreaLayoutGuide.layoutFrame, to: self)
+        }
+#endif
+        return bounds
+    }
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        for (id, view) in views { if let label = view as? UILabel { label.font = platformFont(id) } }
+        refreshAppearance(); setNeedsLayout()
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews(); _ = resize(frame)
+    }
     func resize(_ frame: CGRect) -> Bool {
-        let font = Float(UIFont.preferredFont(forTextStyle: .body).pointSize)
-        guard frame != self.frame || font != self.font, let session = session else { return false }
-        self.frame = frame
-        self.font = font
-        take(published: exact_session_resize(session, Float(frame.width), Float(frame.height), font))
+        let changed = frame != self.frame
+        if changed { self.frame = frame }
+#if NAVIGATION
+        layoutEntries()
+#endif
+        let font = Float(UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection).pointSize), size = contentRect.size
+        guard size.width > 0 && size.height > 0, size != viewport || font != self.font, let session = session else { return changed }
+        viewport = size; self.font = font
+        if exact_session_resize(session, Float(size.width), Float(size.height), font) { take() }
+        else { refuse(sessionError()) }
         return true
     }
-
-    private func take(published: Bool) {
-        do {
-            guard published, let session = session, let revision = exact_session_take(session) else {
-                return refuse(sessionError())
-            }
-            try apply(Snapshot(revision))
-        } catch { refuse(String(describing: error)) }
+    func sessionError() -> String {
+        guard let session = session else { return "session closed; recreate it" }
+        return stringBytes { exact_session_error(session, $0) }
     }
-
-    required init?(coder: NSCoder) { fatalError("create a session view with a viewport") }
-    deinit { dispose() }
-
-    private func sessionError() -> String {
-        guard let session = session else { return "session is closed; create a session" }
-        var count = 0
-        let bytes = exact_session_error(session, &count)!
-        return String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
-    }
-
-    private func apply(_ next: Snapshot) throws {
-        let h = next.header
-        let base = snapshot?.header.revision ?? 0
-        guard h.schema == sceneSchema, h.session == identity, h.generation == 1,
-              h.whole == 1, h.revision > base else {
-            throw NSError(domain: "revision identity or order refused; restart this session", code: 1)
+    func take() {
+        guard acknowledgement == nil, let session = session else { return }
+        guard let raw = exact_session_take(session) else {
+            let error = sessionError(); if !error.isEmpty { refuse(error) }
+            return
         }
-        // Hello's rows are few, so a node's text and font are found by scanning their tables.
-        let (texts, fonts) = (next.texts, next.fonts)
-        for node in next.nodes {
-            switch node.tier {
-            case .nothing: break
-            case .layer:
-                let item = layers[node.node] ?? CALayer()
-                item.frame = node.frame
-                layer.addSublayer(item)
-                layers[node.node] = item
-            case .view:
-                let label = (views[node.node] as? UILabel) ?? UILabel()
-                // The session follows Dynamic Type through resize, so the label does not rescale itself;
-                // a size no author wrote is the body size the session was given.
-                let size = fonts.first { $0.node == node.node }?.size ?? font
-                label.font = UIFont.preferredFont(forTextStyle: .body).withSize(CGFloat(size))
-                label.accessibilityTraits = next.roles.first { $0.node == node.node }.flatMap { SceneRole(rawValue: $0.role) }?.traits ?? .staticText
-                label.textColor = .label
-                label.numberOfLines = 0
-                let text = texts.first { $0.node == node.node }
-                label.text = text.map { sceneString(next.utf8, $0.text_offset, $0.text_count) } ?? ""
-                label.frame = node.frame
-                addSubview(label)
-                views[node.node] = label
+        var revision = Revision(raw)
+#if DEVELOPMENT
+        if revision.header.whole == 0 && ["wrong-base", "drops-refusal", "accepts-wrong-base", "keeps-failure"].contains(seed) {
+            revision = Revision(exact_revision_wrong_base(revision.raw)!)
+        }
+#endif
+        do { try apply(revision) } catch {
+            var ack = ExactSceneAcknowledgement(session: revision.header.session, revision: revision.header.revision, generation: revision.header.generation)
+            refuse(String(describing: error))
+#if DEVELOPMENT
+            refusedChanges += 1
+            if seed == "drops-refusal" { return }
+#endif
+            if revision.header.whole == 0 && exact_session_refuse(session, &ack) { take() }
+            return
+        }
+        // The acknowledgement is after this turn's layout and before another input turn.
+        acknowledgement = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue,
+            false, CFIndex.max - 1) { [weak self] _, _ in
+            guard let self = self, let session = self.session, let snapshot = self.snapshot else { return }
+            self.layoutIfNeeded()
+            let h = snapshot.header
+            var ack = ExactSceneAcknowledgement(session: h.session, revision: h.revision, generation: h.generation)
+#if DEVELOPMENT
+            if self.seed == "never-acknowledges" { self.acknowledgement = nil; self.afterPresentation?(); return }
+#endif
+            if !exact_session_acknowledge(session, &ack) { self.refuse(self.sessionError()) }
+            self.acknowledgement = nil
+            DispatchQueue.main.async { [weak self] in
+                self?.take()
+#if DEVELOPMENT
+                if self?.acknowledgement == nil { self?.afterPresentation?() }
+#endif
             }
         }
-        snapshot = next
+        CFRunLoopAddObserver(CFRunLoopGetMain(), acknowledgement, .commonModes)
     }
+    func worked(_ kind: String, _ id: UInt32) {
+#if DEVELOPMENT
+        revisionWork[kind, default: []].append(id)
+#endif
+    }
+    func apply(_ revision: Revision) throws {
+#if APPEARANCE
+        CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }
+#endif
+#if NOTES && DEVELOPMENT
+        let previous = try beginWork()
+        defer { if snapshot?.header.revision == revision.header.revision { endWork(previous, revision) } }
+#endif
+#if DEVELOPMENT
+        revisionWork = [:]
+#endif
+        guard let snapshot = snapshot else { return }
+#if NAVIGATION
+        guard revision.entries.allSatisfy({ $0.presentation == ScenePresentation.push.rawValue }) else {
+            throw NSError(domain: "presentation is not push; add its platform adapter", code: 1)
+        }
+#else
+        guard revision.entries.isEmpty else { throw NSError(domain:"entry rows need the router adapter; select navigation at build",code:1) }
+#endif
+        let whole = revision.header.whole != 0
+        guard revision.nodes.allSatisfy({ SceneKind(rawValue: $0.kind) != nil && Int($0.children_offset) + Int($0.children_count) <= revision.children.count }) else { throw NSError(domain: "invalid node or child range; republish valid scene records", code: 1) }
+        var geometry: [UInt32] = [], replaced: [UInt32] = [], generations: [UInt32] = [], reordered: [UInt32] = []
+        var gates = Set<UInt32>()
+        for n in revision.nodes {
+            let old = snapshot.node(n.node), children = Array(revision.children[Int(n.children_offset)..<Int(n.children_offset) + Int(n.children_count)])
+            let shape = old == nil || old!.tier != n.tier || old!.kind != n.kind || old!.generation != n.generation || ((old!.flags ^ n.flags) & (SceneFlag.pressable | SceneFlag.scrolls)) != 0
+            if shape || old!.frame != n.frame { geometry.append(n.node) }
+            if old == nil || old!.flags != n.flags || old!.kind != n.kind || old!.generation != n.generation { gates.insert(n.node) }
+            if shape { replaced.append(n.node) }
+            if let old = old, old.generation != n.generation { generations.append(n.node) }
+            for child in children where snapshot.parent(child) != Int64(n.node) { geometry.append(child) }
+            if snapshot.children(n.node) != children { reordered += snapshot.children(n.node) + children }
+        }
+        geometry += revision.children.prefix(Int(revision.header.roots)).filter { snapshot.parent($0) >= 0 }
+        let oldRoots = snapshot.all.filter { snapshot.parent($0) < 0 }
+        let rootsChanged = oldRoots != Array(revision.children.prefix(Int(revision.header.roots)))
+#if NAVIGATION
+        let removedEntries = Set(revision.removals.filter { $0.table == SceneTable.entry.rawValue }.map { $0.key })
+        let navChanged = whole || !revision.entries.isEmpty || !removedEntries.isEmpty
+        let oldEntries = navChanged ? snapshot.entries : []
+        let changedVisits = Set(revision.entries.map { $0.visit }).union(removedEntries)
+        let outlets = Set(revision.entries.map { $0.outlet } + oldEntries.filter { changedVisits.contains($0.visit) }.map { $0.outlet })
+        let entryRoots = oldEntries.filter { e in outlets.contains(e.outlet) || removedEntries.contains(e.visit) }.map { $0.node }
+        let entryNodes = Set(oldEntries.map { $0.node } + revision.entries.map { $0.node }), coveredEntries = Set(entryNodes.filter { snapshot.inert($0) })
+        var containers = Set((entryRoots + revision.entries.map { $0.node }).filter { $0 != 0 }.compactMap { placement($0)?.0 }.map { $0 === self ? -1 : Int64($0.tag) })
+#else
+        var containers = Set<Int64>()
+#endif
+        let removed = revision.removals.filter { $0.table == SceneTable.node.rawValue }.map { UInt32(truncatingIfNeeded: $0.key) }
+        if rootsChanged { containers.insert(-1) }
+        var scrolls = Set(snapshot.subtree(geometry + removed).compactMap { (placement($0)?.0 as? UIScrollView).map { UInt32($0.tag) } })
+        if seeded("accepts-wrong-base") && revision.header.whole == 0 {
+            _ = exact_snapshot_seed_base(snapshot.raw, revision.raw)
+        } else { try snapshot.apply(revision) }
+        generations.forEach { remove($0) }
+        if revision.header.whole != 0 {
+            for id in objectIDs where snapshot.node(id) == nil { remove(id) }
+        }
+        if !seeded("ignores-removal") { removed.forEach { remove($0) } }
+#if NAVIGATION
+        if navChanged { try presentEntries() }
+#endif
+        var touched = Set(revision.nodes.map { $0.node })
+        touched.formUnion(revision.texts.map { $0.node }); touched.formUnion(revision.fonts.map { $0.node })
+#if HEADING
+        touched.formUnion(revision.headings.map { $0.node })
+#endif
+#if APPEARANCE
+        touched.formUnion(revision.slops.map { $0.node })
+#endif
+        touched.formUnion(revision.labels.map { $0.node }); touched.formUnion(revision.roles.map { $0.node })
+#if APPEARANCE
+        touched.formUnion(revision.colours.map { $0.node }); touched.formUnion(revision.paints.map { $0.node }); touched.formUnion(revision.clips.map { $0.node }); touched.formUnion(revision.stacking.map { $0.node })
+        reordered += revision.stacking.map { $0.node } + revision.removals.filter { $0.table == SceneTable.paintorder.rawValue }.map { UInt32(truncatingIfNeeded: $0.key) }
+#endif
+        for removal in revision.removals where removal.table != SceneTable.node.rawValue && removal.table != SceneTable.entry.rawValue {
+            touched.insert(UInt32(truncatingIfNeeded: removal.key))
+        }
+        var ancestors = Set<UInt32>()
+        for id in Array(touched) {
+            var at = snapshot.parent(id)
+            while at >= 0 && ancestors.insert(UInt32(at)).inserted { if snapshot.role(UInt32(at)) != .none, let v = views[UInt32(at)], v.accessibilityLabel != snapshot.name(UInt32(at)) { touched.insert(UInt32(at)) }; at = snapshot.parent(at) }
+        }
+        for id in touched { update(id) }
+#if NAVIGATION
+        let entryScope = navChanged ? entryRoots + snapshot.entries.filter { outlets.contains($0.outlet) || whole }.map { $0.node } : []; geometry += entryScope
+#else
+        let entryScope: [UInt32] = []
+#endif
+        let frames = whole || seeded("remounts-all") ? snapshot.all : snapshot.subtree(geometry)
+        containers.formUnion(whole ? [] : Set((replaced + reordered + entryScope).compactMap { placement($0)?.0 }.map { $0 === self ? -1 : Int64($0.tag) }))
+        let siblings = containers.flatMap { $0 >= 0 ? snapshot.children(UInt32($0)) : Array(revision.children.prefix(Int(revision.header.roots))) }
+        let ordered = whole ? frames : snapshot.subtree(siblings)
+        let frameSet = Set(frames), orderSet = Set(ordered)
+        for id in mountOrder(ordered + frames) where frameSet.contains(id) || orderSet.contains(id) {
+            if seeded("skips-descendants") && !touched.contains(id) { continue }
+            if views[id] is UIScrollView { scrolls.insert(id) }
+            var ancestor = snapshot.parent(id)
+            while ancestor >= 0 {
+                if views[UInt32(ancestor)] is UIScrollView { scrolls.insert(UInt32(ancestor)); break }
+                ancestor = snapshot.parent(ancestor)
+            }
+            if let scroll = views[id]?.superview as? UIScrollView { scrolls.insert(UInt32(scroll.tag)) }
+            mount(id, ordering: orderSet.contains(id), framing: frameSet.contains(id))
+            if let scroll = placement(id)?.0 as? UIScrollView { scrolls.insert(UInt32(scroll.tag)) }
+        }
+        for id in scrolls { if let scroll = views[id] as? UIScrollView { refresh(scroll) } }
+#if NAVIGATION
+        if navChanged { gates.formUnion(snapshot.subtree(entryNodes.filter { snapshot.node($0) != nil && coveredEntries.contains($0) != snapshot.inert($0) }).filter { views[$0]?.accessibilityElementsHidden != snapshot.inert($0) }) }
+#endif
+        gates.formUnion(snapshot.subtree(reordered).filter { views[$0]?.accessibilityElementsHidden != snapshot.inert($0) })
+        if whole || seeded("remounts-all") { gates = Set(snapshot.all) }
+#if NAVIGATION
+        if seeded("misses-entry-gates") && navChanged && !whole { gates = [] }
+#endif
+        if !seeded("keeps-failure") { failure?.removeFromSuperview(); failure = nil }
+#if NAVIGATION
+        if !navigation.isEmpty && !seeded("skips-order") && (navChanged || containers.contains(-1)) {
+            for id in mountOrder(snapshot.all) {
+                if let nav = navigation[id] { bringSubviewToFront(nav.view) }
+                if let view = views[id], view.superview === self { bringSubviewToFront(view) }
+            }
+        }
+#endif
+        for id in gates {
+            guard let view = views[id], let n = snapshot.node(id) else { continue }
+            worked("gates", id)
+            let enabled = !snapshot.inert(id) && n.flags & SceneFlag.disabled == 0
+            view.isUserInteractionEnabled = enabled && (!(view is UILabel) || seeded("touching-labels"))
+            (view as? UIControl)?.isEnabled = enabled
+            view.accessibilityElementsHidden = snapshot.inert(id); view.accessibilityLabel = snapshot.name(id)
+            view.accessibilityTraits = snapshot.role(id).traits.union(n.flags & SceneFlag.disabled != 0 && !seeded("drops-disabled-trait") ? .notEnabled : [])
+        }
+    }
+    override var accessibilityElements: [Any]? {
+        get {
+#if NAVIGATION
+            if !navigation.isEmpty, let snapshot = snapshot {
+                let bars = mountOrder(snapshot.all).compactMap { navigation[$0]?.navigationBar }
+                return seeded("back-reads-last") ? accessibleContent(nil) + bars : bars + accessibleContent(nil)
+            }
+#endif
+            return accessibleContent(nil)
+        }
+        set { super.accessibilityElements = newValue }
+    }
+    func accessibleContent(_ root: UInt32?) -> [Any] {
+        guard let snapshot = snapshot else { return [] }
+        return snapshot.order.compactMap { id -> Any? in
+            guard snapshot.role(id) != .none else { return nil }
 
+            if let root = root {
+                var at = Int64(id)
+                while at >= 0 && at != Int64(root) { at = snapshot.parent(at) }
+                if at < 0 { return nil }
+            }
+            if let view = views[id] { return view }
+            guard !seeded("drops-viewless-accessibility"), let (parent, frame) = placement(id) else { return nil }
+            let element = UIAccessibilityElement(accessibilityContainer: parent)
+            element.accessibilityIdentifier = String(id); element.accessibilityLabel = snapshot.name(id)
+            element.accessibilityTraits = snapshot.role(id).traits; element.accessibilityFrameInContainerSpace = frame
+            return element
+        }
+    }
+    func refresh(_ scroll: UIScrollView) {
+        if seeded("keeps-scroll-extent") { return }
+        guard let snapshot = snapshot else { return }
+        func extent(_ ids: [UInt32], _ at: CGPoint) -> CGSize {
+            ids.compactMap { snapshot.node($0) }.reduce(CGSize.zero) { size, n in
+                let frame = n.frame.offsetBy(dx: at.x, dy: at.y)
+                let stop = n.flags & SceneFlag.scrolls != 0 || (seeded("stops-scroll-at-view") && views[n.node] != nil)
+                let inner = stop ? .zero : extent(snapshot.children(n.node), frame.origin)
+                return CGSize(width:max(size.width,frame.maxX,inner.width),height:max(size.height,frame.maxY,inner.height))
+            }
+        }
+        scroll.contentSize = extent(snapshot.children(UInt32(scroll.tag)), .zero)
+    }
+    func remove(_ id: UInt32) {
+        if views[id] != nil { worked("removed", id) }
+        views.removeValue(forKey: id)?.removeFromSuperview()
+#if APPEARANCE
+        layers.removeValue(forKey: id)?.removeFromSuperlayer()
+#endif
+    }
+    func platformFont(_ id: UInt32) -> UIFont {
+        let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+        return headingFont(id) ?? body.withSize(CGFloat(snapshot?.font(id) ?? Float(body.pointSize)))
+    }
+    func update(_ id: UInt32) {
+        guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
+        worked("updated", id)
+        switch n.tier {
+        case .nothing:
+            if seeded("keeps-tier") { return }
+#if APPEARANCE
+            let paint: ExactScenePaint? = snapshot.row(id, .paint)
+            if paint != nil {
+                if views[id] != nil { remove(id) }; let layer = layers[id] ?? CALayer(); layers[id] = layer; layer.frame = n.frame
+            } else { remove(id) }
+#else
+            remove(id)
+#endif
+        case .layer:
+#if APPEARANCE
+            if views[id] != nil { remove(id) }
+            let item = layers[id] ?? CALayer(); layers[id] = item; item.frame = n.frame
+#else
+            preconditionFailure("UIKit layer tier needs its generated platform projection")
+#endif
+        case .view:
+#if APPEARANCE
+            let type: AnyClass = n.flags & SceneFlag.pressable != 0 ? SceneControl.self : n.flags & SceneFlag.scrolls != 0 ? SceneScroll.self : (n.kind == SceneKind.box.rawValue ? SceneBox.self : UILabel.self)
+#else
+            let type: AnyClass = n.flags & SceneFlag.pressable != 0 ? UIControl.self : n.flags & SceneFlag.scrolls != 0 ? UIScrollView.self : (n.kind == SceneKind.box.rawValue ? UIView.self : UILabel.self)
+#endif
+            if let held = views[id], Swift.type(of: held) != type && !seeded("keeps-class") { remove(id) }
+#if APPEARANCE
+            if layers[id] != nil && views[id] == nil { remove(id) }
+#endif
+            let view: UIView
+            if let held = views[id] { view = held }
+            else if n.flags & SceneFlag.pressable != 0 {
+#if APPEARANCE
+                let control = SceneControl()
+#else
+                let control = UIControl()
+#endif
+                control.addTarget(self, action: #selector(press(_:)), for: .touchUpInside); view = control
+            } else if n.flags & SceneFlag.scrolls != 0 {
+#if APPEARANCE
+                let scroll = SceneScroll(); scroll.host = self; view = scroll
+#else
+                view = UIScrollView()
+#endif
+            } else if n.kind == SceneKind.box.rawValue {
+#if APPEARANCE
+                view = SceneBox()
+#else
+                view = UIView()
+#endif
+            } else {
+                let label = UILabel()
+                label.numberOfLines = 0; label.textColor = .label; view = label
+            }
+            if views[id] == nil { worked("created", id) }
+            views[id] = view; view.tag = Int(id)
+            if let label = view as? UILabel {
+                label.font = platformFont(id)
+                label.text = snapshot.text(id)
+            }
+#if APPEARANCE
+            view.isOpaque = false; view.contentMode = .redraw
+#endif
+            view.accessibilityLabel = snapshot.name(id)
+            view.accessibilityTraits = snapshot.role(id).traits.union(n.flags & SceneFlag.disabled != 0 && !seeded("drops-disabled-trait") ? .notEnabled : [])
+            view.isAccessibilityElement = snapshot.role(id) != .none
+        }
+        style(id)
+#if APPEARANCE
+        if let layer = layers[id], views[id] == nil && layer.superlayer == nil { mount(id) }
+#endif
+    }
+    func placement(_ id: UInt32) -> (UIView, CGRect)? {
+        guard let snapshot = snapshot, let n = snapshot.node(id) else { return nil }
+        var at = snapshot.parent(id), frame = n.frame, parent: UIView? = nil
+#if NAVIGATION
+        if let entry = snapshot.entries.first(where: { $0.node == id }), let c = controllers[entry.visit] {
+            parent = c.view; frame.origin.x += entryContent(entry).minX; frame.origin.y += seeded("under-bar") ? 0 : entryContent(entry).minY
+        }
+#endif
+        while parent == nil && at >= 0 {
+            if let view = views[UInt32(at)], !seeded("skips-entry-view") { parent = view }
+            else {
+                if let node = snapshot.node(at), !seeded("skips-entry-geometry") { frame.origin.x += CGFloat(node.x); frame.origin.y += CGFloat(node.y) }
+#if NAVIGATION
+                if let entry = snapshot.entries.first(where: { $0.node == UInt32(at) }), let c = controllers[entry.visit] {
+                    parent = c.view; frame.origin.x += entryContent(entry).minX; frame.origin.y += seeded("under-bar") ? 0 : entryContent(entry).minY
+                }
+#endif
+            }
+            at = snapshot.parent(at)
+        }
+        return (parent ?? self, frame)
+    }
+    func mount(_ id: UInt32, ordering: Bool = true, framing: Bool = true) {
+        guard let (target, frame) = placement(id) else { return }
+        if let object = views[id] {
+            if (ordering && !seeded("skips-order")) || object.superview !== target { worked("parented", id); target.addSubview(object) }
+            if framing { worked("framed", id); object.frame = frame }
+        }
+#if APPEARANCE
+        if let layer = layers[id] { if let view = views[id] { target.layer.insertSublayer(layer, below: view.layer) } else if ordering || layer.superlayer !== target.layer { target.layer.addSublayer(layer) }; layer.frame = frame }
+#endif
+    }
+    @objc func press(_ control: UIControl) {
+        guard let snapshot = snapshot, (seeded("accepts-removed-control") || views[UInt32(clamping: control.tag)] === control), let n = snapshot.node(UInt32(control.tag)), !snapshot.inert(n.node), n.flags & SceneFlag.disabled == 0 else { return }
+        var target = ExactSceneTarget(revision: snapshot.header.revision, node: n.node, generation: n.generation)
+        if seeded("press-without-generation") { target.generation = 0 }
+#if DEVELOPMENT
+        pressSink?(target)
+#endif
+        guard let session = session else { return }
+        if !exact_session_press(session, &target) { refuse(sessionError()) }
+        runPosted()
+    }
+    func runPosted() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let session = self.session else { return }
+            if !exact_session_run(session) { self.refuse(self.sessionError()) }
+            self.take()
+#if DEVELOPMENT
+            if self.acknowledgement == nil { self.afterPresentation?() }
+#endif
+        }
+    }
     func open(_ location: String) {
         guard let session = session else { return }
         let bytes = Array(location.utf8)
-        if !bytes.withUnsafeBufferPointer({ exact_session_open(session, $0.baseAddress, $0.count) }) {
-            refuse(sessionError())
-        } else { failure?.removeFromSuperview(); failure = nil }
+        if bytes.withUnsafeBufferPointer({ exact_session_open(session, $0.baseAddress, $0.count) }) {
+            failure?.removeFromSuperview(); failure = nil; take()
+        } else { refuse(sessionError()) }
     }
-
-    private func refuse(_ message: String) {
+    func refuse(_ message: String) {
         NSLog("Exact refused: %@", message)
-        let label = failure ?? UILabel()
-        label.text = message
-        label.textColor = .label
-        label.font = .preferredFont(forTextStyle: .body)
-        label.numberOfLines = 0
-        label.frame = bounds
-        addSubview(label)
-        failure = label
+        let label = failure ?? UILabel(); label.text = message; label.textColor = .label
+        label.font = .preferredFont(forTextStyle: .body); label.numberOfLines = 0; label.frame = bounds
+        addSubview(label); failure = label
     }
-
     func dispose() {
+        if let acknowledgement = acknowledgement { CFRunLoopObserverInvalidate(acknowledgement) }; acknowledgement = nil
         snapshot = nil
         if let session = session { exact_session_free(session); self.session = nil }
-        views.values.forEach { $0.removeFromSuperview() }
-        layers.values.forEach { $0.removeFromSuperlayer() }
-        views.removeAll(); layers.removeAll()
+        views.values.forEach { $0.removeFromSuperview() }; views.removeAll()
+#if APPEARANCE
+        layers.values.forEach { $0.removeFromSuperlayer() }; layers.removeAll()
+#endif
+#if NAVIGATION
+        navigation.values.forEach { $0.willMove(toParent: nil); $0.view.removeFromSuperview(); $0.removeFromParent() }
+        navigation.removeAll(); controllers.removeAll()
+#endif
     }
 }
+#if NAVIGATION
+final class SceneContent: UIView {
+    weak var host: SessionView?
+    override var accessibilityElements: [Any]? {
+        get { host?.accessibleContent(UInt32(tag)) }
+        set { super.accessibilityElements = newValue }
+    }
+}
+#endif
