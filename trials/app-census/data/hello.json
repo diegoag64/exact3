@@ -1,0 +1,99 @@
+{
+  "app": "apps/hello",
+  "apple-builds": {
+    "development": {
+      "built": true,
+      "bytes": 4500528
+    },
+    "release": {
+      "built": true,
+      "bytes": 4197472
+    }
+  },
+  "apple-prebuild": {
+    "Ok": null
+  },
+  "audit": {
+    "session-ios": {
+      "notes-only carrier": {
+        "count": 1,
+        "example": "apple/tool/src/build/resident.rs:28",
+        "sites": [
+          {
+            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+            "location": "apple/tool/src/build/resident.rs:28",
+            "site": "app"
+          }
+        ]
+      }
+    }
+  },
+  "compiler": {
+    "bytes": 442,
+    "counts": {},
+    "method": "compile_path_all",
+    "nodes": 1
+  },
+  "coverage": {
+    "apple": "real simulator development/release builds to first refusal; scene kinds and carried fields audited across the plan",
+    "compiler": "compile_path_all, all diagnostics; blocked plans have no downstream table counts",
+    "engine": "open and first scene; named link roster and resource carriers audited across the plan",
+    "session": "launch prerequisites read from host implementations; no session or browser launched",
+    "simulator": "Caltrain development product launches once if built; result and cleanup are recorded under apple-builds",
+    "web": "real development publication, plus admission, opcode and projection tables across the plan; dynamic value guards remain first-per-expression"
+  },
+  "engine": {
+    "capabilities": [],
+    "first_scene": {
+      "Ok": "Header { session: 1, revision: 1, base: 0, schema: 5, generation: 1, whole: 1, tables: 3, roots: 1 }"
+    },
+    "links": [],
+    "raw_boot": {
+      "Ok": "opened"
+    },
+    "sources": []
+  },
+  "session-assumptions": [
+    {
+      "class": "notes-only carrier",
+      "location": "apple/tool/src/build/resident.rs:28"
+    },
+    {
+      "class": "design file required by resident copy",
+      "location": "apple/tool/src/build/resident.rs:38"
+    },
+    {
+      "class": "resident app identity is notes",
+      "location": "apple/tool/src/build.rs:79"
+    },
+    {
+      "class": "interim data source refuses app queries",
+      "location": "engine/interim/src/lib.rs:34"
+    },
+    {
+      "class": "web needs index.html",
+      "location": "session/web/src/lib.rs:53"
+    },
+    {
+      "class": "web needs sessionHost",
+      "location": "session/web/src/lib.rs:57"
+    },
+    {
+      "class": "web fetches wait for session replies",
+      "location": "session/web/helper.mjs:31"
+    }
+  ],
+  "session-design": {
+    "class": "resident requires app.forma",
+    "location": "apple/tool/src/build/resident.rs:38"
+  },
+  "session-web": {
+    "class": "no session development surface",
+    "location": "session/web/src/lib.rs:57"
+  },
+  "web": {
+    "exit": 0,
+    "first_findings": [],
+    "session_surface": false
+  }
+}

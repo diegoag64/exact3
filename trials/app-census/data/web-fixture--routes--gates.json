@@ -1,0 +1,182 @@
+{
+  "app": "apps/web-fixture/routes/gates",
+  "apple-builds": {
+    "development": {
+      "built": true,
+      "bytes": 4690928
+    },
+    "release": {
+      "built": true,
+      "bytes": 4549312
+    }
+  },
+  "apple-prebuild": {
+    "Ok": null
+  },
+  "audit": {
+    "session-ios": {
+      "notes-only carrier": {
+        "count": 1,
+        "example": "apple/tool/src/build/resident.rs:28",
+        "sites": [
+          {
+            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+            "location": "apple/tool/src/build/resident.rs:28",
+            "site": "app"
+          }
+        ]
+      }
+    },
+    "web": {
+      "Routed state needs visit-owned history and retirement lowering": {
+        "count": 1,
+        "example": "web/src/routes.rs:132",
+        "sites": [
+          {
+            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+            "location": "web/src/routes.rs:132",
+            "site": "routes"
+          }
+        ]
+      },
+      "resource beyond an unseeded list with empty placeholder": {
+        "count": 2,
+        "example": "apps/web-fixture/routes/gates/app.contract:14:3",
+        "sites": [
+          {
+            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+            "location": "apps/web-fixture/routes/gates/app.contract:14:3",
+            "site": "resource:0:item"
+          },
+          {
+            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+            "location": "apps/web-fixture/routes/gates/app.contract:15:3",
+            "site": "resource:1:dependent"
+          }
+        ]
+      }
+    }
+  },
+  "compiler": {
+    "bytes": 2118,
+    "counts": {},
+    "method": "compile_path_all",
+    "nodes": 4
+  },
+  "coverage": {
+    "apple": "real simulator development/release builds to first refusal; scene kinds and carried fields audited across the plan",
+    "compiler": "compile_path_all, all diagnostics; blocked plans have no downstream table counts",
+    "engine": "open and first scene; named link roster and resource carriers audited across the plan",
+    "session": "launch prerequisites read from host implementations; no session or browser launched",
+    "simulator": "Caltrain development product launches once if built; result and cleanup are recorded under apple-builds",
+    "web": "real development publication, plus admission, opcode and projection tables across the plan; dynamic value guards remain first-per-expression"
+  },
+  "engine": {
+    "capabilities": [
+      {
+        "available": true,
+        "implementation": "copied runner; selected by required_links",
+        "name": "router"
+      }
+    ],
+    "first_scene": {
+      "Ok": "Header { session: 1, revision: 1, base: 0, schema: 5, generation: 1, whole: 1, tables: 67, roots: 1 }"
+    },
+    "links": [
+      "router"
+    ],
+    "raw_boot": {
+      "Ok": "opened"
+    },
+    "sources": [
+      {
+        "carrier": "declared fetch",
+        "resource": "item",
+        "seeded_bytes": 0,
+        "source": "read"
+      },
+      {
+        "carrier": "declared fetch",
+        "resource": "dependent",
+        "seeded_bytes": 0,
+        "source": "read"
+      }
+    ]
+  },
+  "session-assumptions": [
+    {
+      "class": "notes-only carrier",
+      "location": "apple/tool/src/build/resident.rs:28"
+    },
+    {
+      "class": "design file required by resident copy",
+      "location": "apple/tool/src/build/resident.rs:38"
+    },
+    {
+      "class": "resident app identity is notes",
+      "location": "apple/tool/src/build.rs:79"
+    },
+    {
+      "class": "interim data source refuses app queries",
+      "location": "engine/interim/src/lib.rs:34"
+    },
+    {
+      "class": "web needs index.html",
+      "location": "session/web/src/lib.rs:53"
+    },
+    {
+      "class": "web needs sessionHost",
+      "location": "session/web/src/lib.rs:57"
+    },
+    {
+      "class": "web fetches wait for session replies",
+      "location": "session/web/helper.mjs:31"
+    }
+  ],
+  "session-design": {
+    "class": "resident requires app.forma",
+    "location": "apple/tool/src/build/resident.rs:38"
+  },
+  "session-web": {
+    "class": "development publication refused",
+    "location": "session/web/src/lib.rs:49"
+  },
+  "web": {
+    "exit": 1,
+    "first_findings": [
+      {
+        "actual": null,
+        "class": "finding",
+        "consequences": [],
+        "doc": "web/README.md#refusals",
+        "expected": null,
+        "fixes": [
+          {
+            "action": {
+              "argv": [
+                "exact",
+                "build",
+                "web",
+                "<app>"
+              ],
+              "kind": "command"
+            },
+            "applicability": "none",
+            "title": "Keep this route awaited until the emitted movement and cancellation comparison passes"
+          }
+        ],
+        "host_fact": {
+          "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+          "host": "web"
+        },
+        "id": "web.static-required",
+        "lost": "No site is published.",
+        "message": "Routed state needs visit-owned history and retirement lowering",
+        "range": null,
+        "related": [],
+        "severity": "error"
+      }
+    ],
+    "session_surface": false
+  }
+}
