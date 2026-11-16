@@ -246,7 +246,9 @@ interface = "loop/src/lib.rs"
 # as a bound with headroom and the share of a row every path runs buy 11; refusing
 # a rustfmt hunk on a line a change adds, in the crate's edition, buys 95.
 # Added-line conflict refusal shares the format diff and buys 38 counted lines.
-ceiling = 3474
+# An awaited hourly row, listed apart and counted neither passed nor failed, with
+# its fixture and two refused seeds, buys 44.
+ceiling = 3518
 
 [[piece]]
 path = "scripts"

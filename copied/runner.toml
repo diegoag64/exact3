@@ -93,6 +93,7 @@ warm_result = "6 passed; 182 assertions"
 [[copy.verification]]
 name = "chrome"
 check = "bun canvas/tests/cases.mjs --chrome"
+prepare = "bun install --frozen-lockfile"
 gate = false
 warm_wall_seconds = 0.011
 warm_exit_status = 1
@@ -137,6 +138,7 @@ paths = ["semantics/vm-extract", "runner/src/machine.rs"]
 [[copy.verification]]
 name = "difftest"
 check = "cargo run -p contract-difftest -- corpus"
+prepare = "cd semantics && bun install --frozen-lockfile"
 gate = false
 requires = ["command -v lake"]
 qualification_record = "copied/semantics.toml: differential corpus entry (cargo run -p contract-difftest -- corpus)"

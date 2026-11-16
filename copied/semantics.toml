@@ -114,6 +114,7 @@ paths = ["semantics", "runner", "contract", "host/web-js"]
 [[check]]
 name = "difftest-corpus"
 check = "cargo run -p contract-difftest -- corpus"
+prepare = "cd semantics && bun install --frozen-lockfile"
 oracle = "All scripted corpus expectations and runner observations against Lean, including property sidecars."
 input_sets = ["lean", "rust", "corpus"]
 tools = ["cargo", "rustc", "lake", "lean", "Bun for fixed launch facts"]
@@ -135,6 +136,7 @@ paths = ["semantics", "runner", "contract", "host/web-js"]
 [[check]]
 name = "difftest-tests"
 check = "cargo test -p contract-difftest --no-fail-fast"
+prepare = "cd semantics && bun install --frozen-lockfile"
 oracle = "The differential harness's complete default Rust test suite."
 input_sets = ["lean", "rust", "corpus", "gate"]
 tools = ["cargo", "rustc", "Bun for fixed launch facts"]
@@ -155,6 +157,7 @@ paths = ["semantics", "runner", "contract", "host/web-js"]
 [[check]]
 name = "difftest-js"
 check = "cargo run -p contract-difftest -- corpus --js"
+prepare = "cd semantics && bun install --frozen-lockfile"
 oracle = "The full scripted corpus on the runner and Lean, plus the web JS target through the Bun driver."
 input_sets = ["lean", "rust", "corpus", "js"]
 tools = ["cargo", "rustc", "lake", "lean", "Bun and its bundler"]

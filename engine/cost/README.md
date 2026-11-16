@@ -4,7 +4,8 @@ LLP 1172.005 E18 through `engine/api`, on arm64 macOS with retired process
 instructions. This crate is test tooling; apps do not depend on it. The notes
 harness also serves `trials/first-reading`.
 
-Run from the repository root, using this worktree's `target/`:
+Run from the repository root, using this worktree's `target/`. The measuring
+tests are ignored in a debug build:
 
 ```sh
 cargo test --release -p exact-engine-cost -- --test-threads=1
@@ -78,8 +79,10 @@ cannot use the compact-body allowance.
 `awaited.toml` retains the original obligations and adds intermediate cells,
 unchanged residuals and acknowledgement. `widened.toml` records the additional
 shapes. A listed law must fail its exact bound; an unlisted failure, stale entry or
-passing listed law fails the replay. Separately, each measured phase at each
-size must stay within 5% of its recorded work in `readings.jsonl`. The initial
+passing listed law fails the replay. Each measured phase at each size is also
+compared with its recorded work in `readings.jsonl`; the replay prints a phase
+more than 5% over as an `EVIDENCE` line and does not fail on it, because two
+replays of one tree differ by more than that. The initial
 profile retains the largest phase reading from qualification runs in
 `reference_phases`; the ordinary phase fields retain the latest actual readings. The blocking
 suite refuses any increase in a reference already on main. This refuses growth

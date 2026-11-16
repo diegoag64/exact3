@@ -7,7 +7,7 @@ from = "exact2 9d95ed765:host/web-js"
 oracle = "Strict browser conformance and the JS differential executor"
 check = "bun host/web-js/conform.mjs --strict && cargo run -p contract-difftest --bin difftest -- corpus apps/hello/app.contract --js-only"
 gate = false
-requires = ['for plan in /tmp/e3-wasm/*/app.plan; do test ! -f "$plan" || exit 0; done; echo "strict conformance: no reference targets under the default wasm root; supply matching wasm app.plan targets"; exit 1']
+requires = ['for c in apps/*/app.contract; do a=$(basename "$(dirname "$c")"); test -f "/tmp/e3-wasm/$a/app.plan" || { echo "strict conformance: no wasm reference /tmp/e3-wasm/$a/app.plan; supply matching wasm app.plan targets for every app"; exit 1; }; done']
 owed = ["Copy matching wasm reference targets for strict web conformance; the default wasm root currently has none."]
 warm_wall_seconds = 0.208
 warm_check = "bun host/web-js/conform.mjs --strict"

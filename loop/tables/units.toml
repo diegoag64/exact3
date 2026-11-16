@@ -177,6 +177,7 @@ reason = "The complete tool suite blocks in two partitions. Link selection and f
 
 [[unit]]
 check = "cargo test -p exact-static-web -- --test-threads=1"
+prepare = "bun install --frozen-lockfile"
 gate = false
 budget_ms = 72200
 measured_ms = 36097
@@ -187,6 +188,7 @@ reason = "The complete serial web suite uses 36097 measured processor ms and exc
 
 [[unit]]
 check = "cargo run -p contract-difftest -- shell check"
+prepare = "cd semantics && bun install --frozen-lockfile"
 gate = false
 paths = ["engine/shell", "semantics/difftest", "semantics/corpus", "runner"]
 reason = "Complete corpus plus random seed 7/count 500 with Lean takes 34.11 s with warm build artifacts; this full census is declared hourly, leaving the bounded semantic tests in the gate."
@@ -237,12 +239,14 @@ reason = "The complete interim suite measured 10.23 s including build (50 passed
 
 [[unit]]
 check = "bun trials/web-copy-cut/run.mjs"
+prepare = "bun install --frozen-lockfile"
 gate = false
 paths = ["trials/web-copy-cut", "web", "apps/hello", "apps/web-fixture/counter", "apps/web-fixture/products", "host/web-js", "host/web"]
 reason = "Step 2a rebuilds the cut copy and compares the same browser cases over twenty cold loads per document."
 
 [[unit]]
 check = "EXACT_WEB_FEED_HOURLY=1 bun test web/tests/browser.test.mjs --test-name-pattern 'feed hourly'"
+prepare = "bun install --frozen-lockfile"
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/feed", "engine", "model", "runner"]
@@ -296,6 +300,7 @@ reason = "Four bounded runner trace, isolation, retirement and refusal checks bl
 
 [[unit]]
 check = "cargo test -p exact-painted --test browser padding_boxes_match_chromium -- --ignored --nocapture"
+prepare = "bun install --frozen-lockfile"
 gate = false
 package = "exact-painted"
 paths = ["painted", "scene", "kernel", "host/web", "host/web-js", "tools/browser/launch.mjs"]
@@ -383,6 +388,7 @@ reason = "Sixteen bounded provider tests block; busy classification after the pr
 
 [[unit]]
 check = "cargo test -p exact-static-web --test browser_fixture -- --skip seeded_active_browser_steps"
+prepare = "bun install --frozen-lockfile"
 gate = false
 budget_ms = 4600
 package = "exact-static-web"
@@ -626,6 +632,7 @@ reason = "Every distinct saves history compares emitted hostless pages with the 
 
 [[unit]]
 check = "EXACT_WEB_SAVES_PRODUCT=1 bun test web/tests/browser.test.mjs --test-name-pattern 'saves hourly|saves pass6c shapes|saves slow server recorder'"
+prepare = "bun install --frozen-lockfile"
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/saves", "explore-runner/programs/mutation.contract", "engine", "model", "runner"]
@@ -704,11 +711,11 @@ measured_ms = 343
 reason = "Executable and compile-fail documentation examples are measured separately from prepared test harnesses."
 
 [[unit]]
-check = "cargo test -p exact-apple-tool --test simulator -- --ignored notes"
+check = "cargo test -p exact-apple-tool --test simulator -- --ignored notes --test-threads=1"
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "engine", "scene", "loader", "apps/notes"]
-reason = "UIKit input and the engine slice agree on a simulator owned by this check, including development faults."
+reason = "UIKit input and the engine slice agree on a simulator owned by this check, including development faults. Its tests build one device product directory, so they run serially."
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test simulator -- --ignored applier_fixtures"
@@ -770,6 +777,7 @@ budget_ms = 300
 
 [[unit]]
 check = "cargo test -p exact-session-web --lib --test conformance"
+prepare = "bun install --frozen-lockfile"
 gate = false
 package = "exact-session-web"
 paths = ["session/web", "session/host", "web", "tools/browser/launch.mjs", "apps/notes", "session/tests/scroll/app.contract"]
@@ -779,7 +787,7 @@ budget_ms = 17500
 
 [[unit]]
 check = "cargo test -p exact-session-web --test cli"
-prepare = "cargo build -p exact-cli --bins"
+prepare = "bun install --frozen-lockfile && cargo build -p exact-cli --bins"
 gate = false
 package = "exact-session-web"
 paths = ["session/web", "session/tests/support/walk.rs", "cli", "apps/notes", "tools/browser/launch.mjs"]

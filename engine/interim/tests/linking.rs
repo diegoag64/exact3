@@ -35,17 +35,30 @@ const AWAITED: &[&str] = &[
     "exact_runner8instance10collection",
     "exact_runner6runner8canvas2d",
 ];
+/// A module counts as linked by its code. Drop glue names a type the binary drops (an
+/// `Rc<dyn InlineGeometry>` field of a linked value) without linking its module's code.
 fn absent(symbols: &str) -> Result<(), Vec<&'static str>> {
+    let code = |l: &&str| !l.contains("drop_slow") && !l.contains("drop_in_place");
     let found: Vec<_> = ABSENT
         .iter()
         .copied()
-        .filter(|s| symbols.contains(s))
+        .filter(|s| symbols.lines().filter(code).any(|l| l.contains(s)))
         .collect();
     if found.is_empty() {
         Ok(())
     } else {
         Err(found)
     }
+}
+#[test]
+fn drop_glue_is_not_linked_code_and_a_module_function_is() {
+    let glue = "t __RNvMs6_NtCs6_5alloc2rcINtB5_2RcDNtNtCs1_12exact_runner8geometry14InlineGeometryEL_E9drop_slowCs4_8contract";
+    assert_eq!(absent(glue), Ok(()));
+    let code = "t __RNvNtCs1_12exact_runner8geometry7measure";
+    assert_eq!(
+        absent(&format!("{glue}\n{code}")),
+        Err(vec!["exact_runner8geometry"])
+    );
 }
 #[test]
 #[ignore = "builds and measures optimized host binaries"]

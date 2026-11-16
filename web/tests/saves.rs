@@ -394,7 +394,23 @@ fn saves_hourly_distinct_histories() {
     let mut aliases = vec![];
     let mut representatives = vec![];
     for (i, s) in rows.iter().enumerate() {
-        let t = saves::trace(s);
+        // A program the compiler refuses has no history; the product must declare that refusal.
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("app.contract");
+        std::fs::write(&path, saves_product::source(s)).unwrap();
+        let t = match contract::compile_path(&path) {
+            Ok(plan) => saves::trace_with_plan(s, plan),
+            Err(e) => {
+                let declared = saves_product::refusal(s);
+                assert!(
+                    declared.is_some_and(|m| e.message.starts_with(m)),
+                    "{}: {}",
+                    s.name,
+                    e.message
+                );
+                continue;
+            }
+        };
         let bytes = serde_json::to_vec(
             &serde_json::json!({"program":saves_product::source(s),"steps":t["steps"],"expected":t["expected"]}),
         )

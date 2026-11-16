@@ -52,6 +52,9 @@ The gate reads these keys:
   prepare or check returning that code is skipped, with its output as the reason;
   other nonzero exits fail. A timeout always fails. Blocking units refuse both
   keys; their prerequisites must be available everywhere.
+- `awaited`: hourly-only, `{ reason = "...", until = "..." }`, both nonempty:
+  the row is red for the recorded reason until the named event. Blocking rows
+  refuse it.
 
 Other keys of a copy table are measurements the gate does not read. A table
 with `check` and no `gate`, or any unit with neither `paths` nor `package`,
@@ -380,6 +383,10 @@ later reading passes. Hourly-only commands run once. It uses the same process-gr
 `check` run separately, unchanged, and both must exit 0 to pass. It writes one JSON record to the cache's `hourly/<revision>.json`
 and stdout: per command its units, status (`passed`, `failed` or `skipped`),
 exit code, seconds and a log tail on failure or skip, with the revision and tree id.
+A failing `awaited` row has status `awaited`: the record lists it with its reason
+and event in `awaited`, counts it in `awaited_count`, and counts it neither passed
+nor failed, so a record whose only red rows are awaited passes. An awaited row that
+passes fails, naming the event, until its `awaited` is removed.
 An interruption stops scheduling immediately, marks the active command and record
 `interrupted`, and lists every unstarted command in `not_started`; those command
 rows also carry status `not_started`. The record is written before returning.

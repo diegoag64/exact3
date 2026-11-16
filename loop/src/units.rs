@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const UNITS: &str = "loop/tables/units.toml";
-pub(crate) const KEYS: &str = "whole_tables check gate paths package block_on_dependency_change prepare reason requires unavailable_exit budget_ms measured_ms";
+pub(crate) const KEYS: &str = "whole_tables check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms";
 
 /// The keys the gate reads; other keys of a copy table are measurements.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -30,12 +30,21 @@ pub struct Unit {
     #[serde(default)]
     pub requires: Vec<String>,
     pub unavailable_exit: Option<i32>,
+    pub awaited: Option<Awaited>,
     pub package: Option<String>,
     #[serde(default)]
     pub block_on_dependency_change: bool,
     /// The copy table file that declares the unit, if any.
     #[serde(skip)]
     pub(crate) source: Option<String>,
+}
+
+/// An hourly row red for a recorded reason until a named event.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Awaited {
+    pub reason: String,
+    pub until: String,
 }
 
 impl Unit {
@@ -461,6 +470,12 @@ fn unit(file: &str, at: &str, table: &toml::Value, measuring: bool) -> Result<Un
         (Some(true), _) if !measuring && unit.measured_ms.is_none() => Some("a blocking row needs measured_ms; run scripts/gate measure <row id>"),
         (Some(true), _) if table.get("requires").is_some() || unit.unavailable_exit.is_some() => {
             Some("a blocking unit may not declare requires or unavailable_exit; install its tools everywhere or declare it hourly")
+        }
+        (Some(true), _) if unit.awaited.is_some() => {
+            Some("a blocking unit may not be awaited; fix it or declare it hourly")
+        }
+        _ if unit.awaited.as_ref().is_some_and(|a| a.reason.trim().is_empty() || a.until.trim().is_empty()) => {
+            Some("awaited needs a nonempty reason and until: the recorded cause and the event that ends it")
         }
         _ if unit.requires.iter().any(|r| r.trim().is_empty()) => Some("requires must contain nonempty commands"),
         _ if unit.unavailable_exit.is_some_and(|c| !(1..=255).contains(&c)) => Some("unavailable_exit must be a nonzero shell exit code (1..255)"),

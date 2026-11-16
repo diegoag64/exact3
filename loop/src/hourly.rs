@@ -20,7 +20,19 @@ pub struct Record {
     pub passed_count: usize,
     pub failed_count: usize,
     pub skipped_count: usize,
+    /// Red rows awaiting a named event, counted neither passed nor failed.
+    #[serde(default)]
+    pub awaited_count: usize,
+    #[serde(default)]
+    pub awaited: Vec<AwaitedRow>,
     pub commands: Vec<Command>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AwaitedRow {
+    pub command: String,
+    #[serde(flatten)]
+    pub awaited: crate::units::Awaited,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -68,9 +80,16 @@ pub(crate) fn hourly_with(
         let same = |c: &&mut Command| {
             let prior = units.units.iter().find(|u| c.units.contains(&u.id));
             c.command == command
-                && prior.map_or(unit.requires.is_empty() && unit.unavailable_exit.is_none(), |p| {
-                    p.requires == unit.requires && p.unavailable_exit == unit.unavailable_exit
-                })
+                && prior.map_or(
+                    unit.requires.is_empty()
+                        && unit.unavailable_exit.is_none()
+                        && unit.awaited.is_none(),
+                    |p| {
+                        p.requires == unit.requires
+                            && p.unavailable_exit == unit.unavailable_exit
+                            && p.awaited == unit.awaited
+                    },
+                )
         };
         if let Some(existing) = commands.iter_mut().find(same) {
             existing.units.push(unit.id.clone());
@@ -80,6 +99,7 @@ pub(crate) fn hourly_with(
     }
     let unbounded = Instant::now() + Duration::from_secs(365 * 24 * 3600);
     let mut interrupted = false;
+    let mut awaited_rows = Vec::new();
     for command in &mut commands {
         command.status = "not_started".into();
         if interrupted {
@@ -149,6 +169,17 @@ pub(crate) fn hourly_with(
                 command.log_tail = Some(reason);
             }
         }
+        if let Some(awaited) = unit.and_then(|u| u.awaited.as_ref()) {
+            if command.status == "failed" {
+                command.status = "awaited".into();
+                let row = AwaitedRow { command: command.command.clone(), awaited: awaited.clone() };
+                awaited_rows.push(row);
+            } else if command.status == "passed" {
+                command.status = "failed".into();
+                let ended = format!("awaited row passes; remove its `awaited` ({})", awaited.until);
+                command.log_tail = Some(ended);
+            }
+        }
     }
     let record = Record {
         schema: 1,
@@ -158,10 +189,12 @@ pub(crate) fn hourly_with(
             .filter(|c| c.status == "not_started")
             .map(|c| c.command.clone())
             .collect(),
-        passed: commands.iter().all(|c| c.status == "passed"),
+        passed: commands.iter().all(|c| c.status == "passed" || c.status == "awaited"),
         passed_count: commands.iter().filter(|c| c.status == "passed").count(),
         failed_count: commands.iter().filter(|c| c.status == "failed").count(),
         skipped_count: commands.iter().filter(|c| c.status == "skipped").count(),
+        awaited_count: awaited_rows.len(),
+        awaited: awaited_rows,
         revision,
         tree,
         host_os: std::env::consts::OS.into(),

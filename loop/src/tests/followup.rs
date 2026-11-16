@@ -279,3 +279,48 @@ package = "leaf"
         assert_eq!(repo.receipts(), 0);
     }
 }
+
+#[test]
+fn an_awaited_red_row_is_listed_apart_and_an_awaited_pass_fails() {
+    let repo = Repo::new();
+    repo.write("Cargo.toml", "[workspace]\nmembers = [\"leaf\"]\nresolver = \"2\"\n");
+    let formatted =
+        "pub fn value() -> u8 {\n    1\n}\n#[test]\nfn valid() {\n    assert_eq!(value(), 1);\n}\n";
+    repo.write("leaf/src/lib.rs", formatted);
+    let row = |check: &str, awaited: &str| {
+        format!("[[unit]]\ncheck = \"{check}\"\ngate = false\npackage = \"leaf\"\n{awaited}")
+    };
+    let awaited = "awaited = { reason = \"fixture design\", until = \"fixture decision\" }\n";
+    // Seeds: an awaited row with no reason, an empty reason, and a blocking awaited row.
+    for table in [
+        row("exit 3", "awaited = { until = \"fixture decision\" }\n"),
+        row("exit 3", "awaited = { reason = \" \", until = \"fixture decision\" }\n"),
+        row("exit 3", "awaited = { reason = \"fixture design\", until = \"\" }\n"),
+        format!("[[unit]]\ncheck = \"exit 3\"\ngate = true\nbudget_ms = 1000\nmeasured_ms = 1\npackage = \"leaf\"\n{awaited}"),
+    ] {
+        repo.write("loop/tables/units.toml", &table);
+        let refusal = Units::load(repo.directory.path(), None).err().unwrap_or_default();
+        assert!(refusal.contains("awaited"), "{table}: {refusal}");
+    }
+    repo.write("loop/tables/units.toml", &(row("exit 3", awaited) + &row("exit 4", "")));
+    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let red = record.commands.iter().find(|c| c.command == "exit 3").unwrap();
+    // Seed: an awaited row silently counted as passed.
+    assert_eq!(red.status, "awaited", "{record:?}");
+    assert_eq!((record.failed_count, record.awaited_count), (1, 1), "{record:?}");
+    assert_eq!(record.passed_count, record.commands.len() - 2);
+    assert_eq!(record.awaited.len(), 1);
+    assert_eq!(record.awaited[0].command, "exit 3");
+    assert_eq!(record.awaited[0].awaited.until, "fixture decision");
+    repo.write("loop/tables/units.toml", &row("exit 3", awaited).replace("exit 3", "true"));
+    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    assert_eq!(record.awaited_count, 0);
+    assert!(record.awaited.is_empty());
+    assert!(!record.passed, "an awaited row that passes is reported: {record:?}");
+    let ended = record.commands.iter().find(|c| c.command == "true").unwrap();
+    assert_eq!(ended.status, "failed");
+    assert!(ended.log_tail.as_deref().unwrap().contains("remove its `awaited`"));
+    repo.write("loop/tables/units.toml", &row("exit 3", awaited));
+    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    assert!(record.passed, "only awaited rows are red: {record:?}");
+}
