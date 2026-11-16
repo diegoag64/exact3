@@ -6,14 +6,27 @@
 //! a prefix of both. Reopening one builds a fresh engine from the app as the session opened
 //! it and replays the prefix; replay must give the same turn records.
 use crate::api::{self, Answer, Code, Op, Refused, Revisions, Until};
+use crate::Carries;
 use exact_engine_api::{
-    Answered, CapabilityInfo, Cause, Engine, Event, Question, Reply, Ticket, Verdict, Viewport,
-    Work,
+    Answered, CallFailure, CapabilityInfo, Cause, Engine, Event, Question, Reply, Ticket, Verdict,
+    Viewport, Work,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-/// Work as a carrier records it.
+/// Work as a carrier records it. An app call is kept as work whose method is [`CALL`] and
+/// whose URL is its source, its body its arguments, so that it is ticketed, waited on,
+/// recorded and replayed as a request is; it is listed apart, and only the session's carrier
+/// is asked it.
 type Seen = Work<CapabilityInfo>;
+pub(crate) const CALL: &str = "call";
+/// A call to ask the carrier: the engine it came from (see [`State::called`]), its ticket,
+/// source and arguments.
+pub(crate) struct Asked {
+    pub epoch: u64,
+    pub ticket: Ticket,
+    pub source: String,
+    pub args: Vec<u8>,
+}
 #[derive(Clone, Debug)]
 enum Entry {
     Open(String),
@@ -34,8 +47,12 @@ impl<C: Clone> Books<C> {
         let (held, outstanding) = (BTreeMap::new(), BTreeSet::new());
         Self { held, outstanding }
     }
-    /// Take what the engine released and cancelled since the last take.
-    fn take<E: Engine<Capability = C>>(&mut self, engine: &mut E) -> (Vec<Seen>, Vec<Ticket>) {
+    /// Take what the engine released and cancelled since the last take: its HTTP work, its
+    /// cancellations and the tickets of its calls.
+    fn take<E: Carries<Capability = C>>(
+        &mut self,
+        engine: &mut E,
+    ) -> (Vec<Seen>, Vec<Ticket>, Vec<Ticket>) {
         let mut released = vec![];
         for w in engine.take_work() {
             let Work {
@@ -61,15 +78,38 @@ impl<C: Clone> Books<C> {
             self.outstanding.insert(info.ticket);
             released.push(seen);
         }
+        let mut calls = vec![];
+        for call in engine.take_calls() {
+            let info = E::info(&call.capability);
+            let seen = Work {
+                capability: info.clone(),
+                target: call.target,
+                method: CALL.into(),
+                url: call.source,
+                headers: vec![],
+                body: call.args,
+                forced: false,
+            };
+            self.held.insert(info.ticket, (call.capability, seen));
+            self.outstanding.insert(info.ticket);
+            calls.push(info.ticket);
+        }
         let cancelled = engine.take_cancelled();
         for t in &cancelled {
             self.outstanding.remove(t);
         }
-        (released, cancelled)
+        (released, cancelled, calls)
     }
+    fn is_call(&self, t: &Ticket) -> bool {
+        self.held
+            .get(t)
+            .is_some_and(|(_, seen)| seen.method == CALL)
+    }
+    /// HTTP work not yet answered or cancelled; a call is the carrier's to answer.
     fn outstanding(&self) -> Vec<Seen> {
         let seen = |t| self.held[t].1.clone();
-        self.outstanding.iter().map(seen).collect()
+        let work = self.outstanding.iter().filter(|t| !self.is_call(t));
+        work.map(seen).collect()
     }
 }
 pub(crate) struct State<E: Engine> {
@@ -104,8 +144,15 @@ pub(crate) struct State<E: Engine> {
     /// `revisions[n]`: the revisions when the journal's entry `n` was taken; `seen` now.
     revisions: Vec<Revisions>,
     seen: Revisions,
+    /// Calls released and not yet handed to the carrier.
+    asked: Vec<Ticket>,
+    /// Counts the engines built, so that an answer to an engine's call that a reopen replaced
+    /// is not delivered to its successor.
+    epoch: u64,
+    #[cfg(test)]
+    pub(super) seed: Option<crate::calls_tests::Seed>,
 }
-impl<E: Engine + crate::Resolved + crate::Provenance> State<E> {
+impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     pub fn new(
         engine: E,
         make: Box<dyn Fn() -> Result<E, String>>,
@@ -135,6 +182,10 @@ impl<E: Engine + crate::Resolved + crate::Provenance> State<E> {
             name,
             revisions: vec![],
             seen: Revisions::default(),
+            asked: vec![],
+            epoch: 0,
+            #[cfg(test)]
+            seed: None,
         }
     }
     pub fn turns(&self) -> u64 {
@@ -219,6 +270,7 @@ impl<E: Engine + crate::Resolved + crate::Provenance> State<E> {
             Op::Reopen(id) => return self.reopen(&id),
             Op::Record(range) => return self.record(&range).map(Answer::Record),
             Op::Why(subject) => return Ok(Answer::Why(self.why(&subject).map(Box::new))),
+            Op::Calls => Answer::Calls(self.calls()),
             Op::Style { test_id, property } => return self.style(&test_id, &property),
             Op::Studio { .. }
             | Op::Wait { .. }
@@ -267,9 +319,91 @@ impl<E: Engine + crate::Resolved + crate::Provenance> State<E> {
             self.journal.push(entry);
             self.revisions.push(self.seen);
         }
-        let (released, cancelled) = self.books.take(&mut self.engine);
+        let (released, cancelled, calls) = self.books.take(&mut self.engine);
         self.work.extend(released);
         self.cancelled.extend(cancelled);
+        self.asked.extend(calls);
+    }
+    /// The calls released since the last take, for the carrier.
+    pub fn take_asked(&mut self) -> Vec<Asked> {
+        let asked = std::mem::take(&mut self.asked).into_iter();
+        let asked = asked.filter(|t| self.books.outstanding.contains(t));
+        let asked = asked.filter_map(|t| self.books.held.get(&t).map(|(_, s)| (t, s)));
+        let asked = asked.map(|(ticket, seen)| Asked {
+            epoch: self.epoch,
+            ticket,
+            source: seen.url.clone(),
+            args: seen.body.clone(),
+        });
+        asked.collect()
+    }
+    /// Whether a call is released and not answered or cancelled.
+    pub fn calling(&self) -> bool {
+        self.books.outstanding.iter().any(|t| self.books.is_call(t))
+    }
+    /// Deliver the carrier's answer to call `ticket` of engine `epoch` through the door, if
+    /// it is still outstanding on this engine. A call cancelled since, or one a reopen
+    /// replaced, needs no answer, and its late one is neither delivered nor journaled.
+    pub fn called(&mut self, epoch: u64, ticket: Ticket, reply: Reply) -> bool {
+        let live = epoch == self.epoch && self.books.outstanding.contains(&ticket);
+        #[cfg(test)]
+        let live = live || self.seed == Some(crate::calls_tests::Seed::AppliesLate);
+        let held = self.books.held.get(&ticket).filter(|_| live);
+        let Some((capability, _)) = held.filter(|_| self.books.is_call(&ticket)) else {
+            return false;
+        };
+        let capability = capability.clone();
+        self.books.outstanding.remove(&ticket);
+        self.engine.deliver(&capability, reply.clone());
+        self.absorb(Some(reply));
+        true
+    }
+    /// Every call released, by ticket, with how it settled, read from the journal.
+    fn calls(&self) -> Vec<api::Called> {
+        if !self.books.held.keys().any(|t| self.books.is_call(t)) {
+            return vec![];
+        }
+        let turns = self.engine.turns(0);
+        let calls = self
+            .books
+            .held
+            .iter()
+            .filter(|(t, _)| self.books.is_call(t));
+        let called = calls.map(|(t, (_, seen))| {
+            let delivered = self.journal.iter().enumerate().find_map(|(i, e)| match e {
+                Entry::Deliver(d, Some(reply)) if d == t => Some((turns.get(i), reply)),
+                _ => None,
+            });
+            let refused = |turn: &exact_engine_api::Turn| {
+                let detail = self.engine.detail(turn.index).and_then(|d| d.refusal);
+                format!("refused: {}", detail.unwrap_or(turn.verdict.fix().into()))
+            };
+            let settled = match delivered {
+                _ if self.books.outstanding.contains(t) => "outstanding".into(),
+                None => "cancelled".into(),
+                Some((Some(turn), _)) if turn.verdict != Verdict::Accepted => refused(turn),
+                Some((_, Reply::Called(Err(CallFailure { message, .. })))) => {
+                    format!("failed: {message}")
+                }
+                Some(_) => "answered".into(),
+            };
+            api::Called {
+                ticket: *t,
+                target: seen.target.clone(),
+                source: seen.url.clone(),
+                args: exact_engine_carrier::args_json(&seen.body),
+                settled,
+            }
+        });
+        #[cfg(test)]
+        if self.seed == Some(crate::calls_tests::Seed::SharesTicket) {
+            let mut one = BTreeMap::new();
+            for c in called {
+                one.entry((c.source.clone(), c.args.clone())).or_insert(c);
+            }
+            return one.into_values().collect();
+        }
+        called.collect()
     }
     /// Replace the engine with a fresh one replayed to checkpoint `id`.
     fn reopen(&mut self, id: &str) -> Result<Answer, Refused> {
@@ -448,6 +582,18 @@ impl<E: Engine + crate::Resolved + crate::Provenance> State<E> {
         self.revisions.truncate(n);
         self.seen = self.revisions.last().copied().unwrap_or_default();
         (self.work, self.cancelled) = (self.books.outstanding(), vec![]);
+        self.epoch += 1;
+        let calls = self
+            .books
+            .outstanding
+            .iter()
+            .filter(|t| self.books.is_call(t));
+        self.asked = calls.copied().collect();
+        #[cfg(test)]
+        if self.seed == Some(crate::calls_tests::Seed::ReopenAsks) {
+            let calls = self.books.held.keys().filter(|t| self.books.is_call(t));
+            self.asked = calls.copied().collect();
+        }
         Ok(Answer::Url(self.engine.url()))
     }
     fn replay(&self, n: usize, cursor: usize) -> Result<(E, Books<E::Capability>), String> {
@@ -495,6 +641,9 @@ impl<E: Engine + crate::Resolved + crate::Provenance> State<E> {
                     engine.post(event.clone());
                     engine.run();
                 }
+                #[cfg(test)]
+                Entry::Deliver(_, Some(Reply::Called(_)))
+                    if self.seed == Some(crate::calls_tests::Seed::ReopenAsks) => {}
                 Entry::Deliver(ticket, Some(reply)) => {
                     let held = books.held.get(ticket).map(|h| &h.0);
                     let capability = held.ok_or(format!("turn {i} answers work never released"))?;

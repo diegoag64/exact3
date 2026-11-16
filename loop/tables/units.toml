@@ -991,6 +991,39 @@ requires = ["command -v bun"]
 reason = "Every source row form compares Chrome with the hostless engine, including shape, body privacy and failed internal turn seeds. Recorded comparisons and seeds run in the existing blocking web library unit."
 
 [[unit]]
+check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --lib --test calls_cli -- --ignored caltrain_"
+prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --no-run"
+gate = true
+paths = ["session", "cli", "engine/api", "engine/calls", "engine/carrier", "engine/interim", "apps/caltrain"]
+reason = "App calls in the session, on Caltrain (LLP 1172.005 E20): the state's checks and four of their seeds, and Home through the built exact with the test binary as its carrier process. They are ignored tests, so the session's own row, which notes' paths select, does not run them; it keeps the check that hello and notes start no carrier, and its seed."
+measured_ms = 1380
+budget_ms = 2800
+
+[[unit]]
+check = "cargo test -p exact-engine-carrier"
+gate = true
+package = "exact-engine-carrier"
+paths = ["engine/carrier", "engine/api"]
+reason = "The carrier's pipe, with this test binary as a carrier process: calls answered in order, a failure and a panic named by their source, an answer after output the app did not end, a carrier's death heard once, and the seed that writes an answer after that output. The cold build of Caltrain's carrier runs hourly."
+measured_ms = 106
+budget_ms = 300
+
+[[unit]]
+check = "cargo test -p exact-engine-carrier --test built -- --ignored --nocapture"
+gate = false
+package = "exact-engine-carrier"
+paths = ["engine/carrier", "apps/caltrain/data", "runner"]
+reason = "Caltrain's carrier built from its data crate, cold and then from its cache, answering defaultLocation over the pipe. A cold build compiles the runner: about 12 s of wall time on the shared machine."
+
+[[unit]]
+check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test calls_cli hourly_the_built_carrier_reaches_home -- --ignored --nocapture"
+prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --no-run"
+gate = false
+package = "exact-session"
+paths = ["session", "cli", "engine", "apps/caltrain"]
+reason = "Caltrain to Home through the built exact and the exact-session it starts, which builds the carrier from Caltrain's data crate on the first open and takes it from its cache on the second. The same walk with the test binary as the carrier blocks in its own row."
+
+[[unit]]
 check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test handles_web --test leases -- --ignored"
 prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --test handles_web --test leases --no-run"
 gate = false

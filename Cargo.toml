@@ -24,6 +24,7 @@ members = [
     "diag",
     "engine/api",
     "engine/calls",
+    "engine/carrier",
     "engine/cost",
     "engine/host",
     "engine/interim",

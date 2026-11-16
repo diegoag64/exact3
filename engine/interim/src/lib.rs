@@ -126,6 +126,10 @@ impl<S: Answering> Calling<S> {
     fn interim(&mut self) -> &mut Interim<S> {
         &mut self.0
     }
+    /// Construct from an app directory's source, as [`Interim::new`] does.
+    pub fn from_app(app: &Path, session: u64) -> Result<Self, String> {
+        Interim::new(app, session).map(Self)
+    }
     /// The data source, once the app is open.
     pub fn source(&self) -> Option<&S> {
         self.runner.as_ref().map(Runner::data_ref)
@@ -235,14 +239,21 @@ impl Interim<Declared> {
     /// that answers them as calls.
     pub fn app_sources(bytes: &[u8]) -> Result<Vec<String>, String> {
         let plan = Plan::decode(bytes).map_err(|e| e.to_string())?;
-        let names = plan.sources.iter().map(|s| plan.str(s.name));
-        let app = |n: &&str| {
-            plan.fetch_named(n).is_none()
-                && plan.module_named(n).is_none()
-                && !exact_plan::runner_owned_source(n)
-        };
-        Ok(names.filter(app).map(String::from).collect())
+        Ok(app_sources(&plan))
     }
+    /// [`Interim::app_sources`] of the plan this engine runs.
+    pub fn own_app_sources(&self) -> Vec<String> {
+        app_sources(&self.plan)
+    }
+}
+fn app_sources(plan: &Plan) -> Vec<String> {
+    let names = plan.sources.iter().map(|s| plan.str(s.name));
+    let app = |n: &&str| {
+        plan.fetch_named(n).is_none()
+            && plan.module_named(n).is_none()
+            && !exact_plan::runner_owned_source(n)
+    };
+    names.filter(app).map(String::from).collect()
 }
 impl<S: Answering> Interim<S> {
     #[inline(always)]

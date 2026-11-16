@@ -170,8 +170,8 @@ ceiling = 250
 
 [[piece]]
 path = "session"
-check = "cargo test -p exact-session"
-seeded = "cargo test -p exact-session seeded_"
+check = "cargo test -p exact-session -- --include-ignored --skip hourly_"
+seeded = "cargo test -p exact-session seeded_ -- --include-ignored"
 interface = "session/api/src/lib.rs"
 # +402 buys the hosts a session holds by name (LLP 1172.025 A2a): the launcher registry,
 # each host's journal, checkpoint, reopen by relaunch and replay, and waits over its
@@ -207,7 +207,17 @@ interface = "session/api/src/lib.rs"
 # +138 buys scroll and virtual-clock CLI inputs and their source-mapped record forms.
 # +8 from the merged socket naming and missing-design refusals.
 # Source lookup and inspected origins add 155 to the session's accepted lines.
-ceiling = 3897 # +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
+# 3897 -> 4332 (+435) buys app calls in the session (LLP 1172.005 E20): the calling
+# engine built only for a plan with an app source, and the session's start split so one
+# thread serves either engine; replies held while the carrier answers, and calls pumped to
+# it, with `start_for`'s explicit app and the handles' sender carried through (lib.rs,
+# +178); each call ticketed, journaled, replayed, delivered only while
+# outstanding on its engine, listed with how it settled, and the reopen and seed paths
+# (state.rs, +133); the carrier process started, restarted and its unanswered calls failed
+# naming their source (carried.rs, 91); `requests` listing calls and a refused turn naming
+# its cause (cli.rs, +19); the call listing's record (api, +10); a call's delivery in the
+# record's text (record.rs, +4).
+ceiling = 4332 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
 # +247 (including four formatter lines): one typed board record, journal replay, safe named copies, and command handlers; measured below the +600 budget.
 
 [[piece]]
@@ -264,9 +274,19 @@ check = "cargo test -p exact-engine-calls"
 seeded = "cargo test -p exact-engine-calls --test caltrain seeds"
 interface = "engine/api/src/lib.rs"
 # App calls (LLP 1172.005 E20): the interim's source that issues them and checks each
-# answer against its source row's type, and the adapter that answers them from an
-# existing data crate.
-ceiling = 199
+# answer against its source row's type.
+# 199 -> 168 (-31): the adapter moved to the carrier piece (engine/carrier).
+ceiling = 168
+
+[[piece]]
+path = "engine/carrier"
+check = "cargo test -p exact-engine-carrier"
+seeded = "cargo test -p exact-engine-carrier --test carrier seeded_"
+interface = "engine/carrier/src/lib.rs"
+# An app's data crate as a process of its own (LLP 1172.005 E20): the adapter (moved from
+# engine/calls), the serve loop a carrier's main runs, the session's end of the pipe, and
+# the build of a generated main over the app's data crate, cached by its inputs' digest.
+ceiling = 335
 
 [[piece]]
 path = "engine/worker"

@@ -103,6 +103,8 @@ pub enum Op {
     /// Answer for a request ticket (`<n>`, or `<session>/<n>`) or a state path, from the
     /// record; moves no checkpoint.
     Why(String),
+    /// Every app call the engine released (LLP 1172.005 E20), and how each settled.
+    Calls,
 }
 /// The longest bound a wait takes: a day.
 pub const LONGEST_WAIT_MS: u64 = 86_400_000;
@@ -162,6 +164,19 @@ pub enum Answer {
     Record(Vec<Recorded>),
     /// The answer, or why the record cannot give one, naming what `why` answers.
     Why(Result<Box<Why>, String>),
+    Calls(Vec<Called>),
+}
+
+/// An app call the session's carrier was asked: its ticket, the resource or mutation it
+/// answers, its source and arguments (as JSON), and how it settled: `outstanding`,
+/// `answered`, `failed: <message>`, `refused: <cause>` or `cancelled`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Called {
+    pub ticket: Ticket,
+    pub target: String,
+    pub source: String,
+    pub args: String,
+    pub settled: String,
 }
 
 /// A typed edit refused before anything was written: `target` when no element writes the

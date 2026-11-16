@@ -6,13 +6,13 @@ use crate::api::Op;
 use crate::api::{Cited, Code, Commit, Handler, How, Input, Issued, Range, Recorded};
 use crate::api::{Refused, Requested, Settled, Stated, Why, Written};
 use crate::{Provenance, Resolved};
-use exact_engine_api::{Cause, Engine, Event, Question, Reply, Turn, Verdict};
+use exact_engine_api::{Cause, Event, Question, Reply, Turn, Verdict};
 use exact_engine_interim::{Declaration, Detail};
 
 /// What `why` answers today, for a refusal to name.
 const ANSWERS: &str = "`why` answers a request ticket (`<n>`, or `<session>/<n>`) or a state path today; nodes and styles are not answered yet";
 
-impl<E: Engine + Resolved + Provenance> State<E> {
+impl<E: crate::Carries + Resolved + Provenance> State<E> {
     /// The record of the turns `range` names, each edit between turns as an entry of its own.
     pub(super) fn record(&self, range: &Range) -> Result<Vec<Recorded>, Refused> {
         let (turns, unknown) = (self.engine.turns(0), Code::UnknownCheckpoint);
@@ -200,6 +200,10 @@ impl<E: Engine + Resolved + Provenance> State<E> {
                     }
                     Some(Entry::Deliver(_, Some(Reply::Failed { kind, message }))) => {
                         format!("failed {kind:?} {message:?}")
+                    }
+                    Some(Entry::Deliver(_, Some(Reply::Called(Ok(_))))) => "called".into(),
+                    Some(Entry::Deliver(_, Some(Reply::Called(Err(f))))) => {
+                        format!("failed {:?} {:?}", f.kind, f.message)
                     }
                     _ => "reply absent".into(),
                 };

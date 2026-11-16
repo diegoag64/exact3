@@ -50,7 +50,9 @@ impl Scratch {
     }
 
     /// Start a session in `<scratch>/<name>` whose engine `make` builds.
-    pub fn start_with<E: Engine + exact_session::Resolved + exact_session::Provenance + 'static>(
+    pub fn start_with<
+        E: exact_session::Carries + exact_session::Resolved + exact_session::Provenance + 'static,
+    >(
         &self,
         name: &str,
         make: impl Fn() -> Result<E, String> + Send + 'static,
@@ -638,6 +640,12 @@ pub fn revision() -> Revision {
         texts: vec![text],
         utf8: b"hi".to_vec(),
         ..Default::default()
+    }
+}
+
+impl exact_session::Carries for Stub {
+    fn take_calls(&mut self) -> Vec<exact_engine_api::Call<Self::Capability>> {
+        vec![]
     }
 }
 

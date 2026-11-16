@@ -12,6 +12,7 @@ exact-plan = { path = "../../plan" }
 exact-runner = { path = "../../runner" }
 
 [dev-dependencies]
+exact-engine-carrier = { path = "../carrier" }
 caltrain-data = { path = "../../apps/caltrain/data" }
 caltrain = { path = "../../apps/caltrain" }
 contract = { path = "../../contract/cli" }

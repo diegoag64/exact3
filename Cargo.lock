@@ -647,9 +647,20 @@ dependencies = [
  "caltrain-data",
  "contract",
  "exact-engine-api",
+ "exact-engine-carrier",
  "exact-engine-interim",
  "exact-plan",
  "exact-runner",
+]
+
+[[package]]
+name = "exact-engine-carrier"
+version = "0.1.0"
+dependencies = [
+ "exact-engine-api",
+ "exact-runner",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1017,15 +1028,19 @@ dependencies = [
 name = "exact-session"
 version = "0.1.0"
 dependencies = [
+ "caltrain-data",
  "contract",
  "contract-lower",
  "contract-syntax",
  "exact-diag",
  "exact-engine-api",
+ "exact-engine-calls",
+ "exact-engine-carrier",
  "exact-engine-interim",
  "exact-engine-slice",
  "exact-location",
  "exact-op",
+ "exact-runner",
  "exact-scene",
  "exact-session-api",
  "exact-session-host",

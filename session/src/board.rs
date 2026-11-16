@@ -2,7 +2,7 @@
 use super::*;
 use exact_studio::api::{Bounds, Op as BoardOp, Studio};
 
-impl<E: Engine + Resolved + Provenance> state::State<E> {
+impl<E: crate::Carries + Resolved + Provenance> state::State<E> {
     pub fn studio(&mut self, op: BoardOp, bounds: Option<Bounds>) -> Result<api::Answer, Refused> {
         let record = Op::Studio {
             op: op.clone(),

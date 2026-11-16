@@ -4,7 +4,7 @@ pub const DEFAULT_VIEWPORT: Viewport = Viewport {
     height: 844.,
     font: 17.,
 };
-impl Interim {
+impl<S: Answering> Interim<S> {
     pub fn new(app: &Path, session: u64) -> Result<Self, String> {
         let (plan, map) = contract::compile_path_mapped(app).map_err(|e| e.to_string())?;
         let mut engine = Self::planned(
@@ -25,7 +25,7 @@ impl Interim {
         engine.declarations = record::declarations(&json, &directory);
         let table = map.development_table(&engine.plan.encode(), &directory)?;
         engine.development_sites(&table)?;
-        engine.edit = Some(edit);
+        engine.edit = Some(edit::<S>);
         Ok(engine)
     }
     /// Replace only the design publication of the running plan. Node and code sites stay valid.
@@ -63,7 +63,11 @@ impl Interim {
         Ok(())
     }
 }
-fn edit(me: &mut Interim, name: String, value: String) -> Result<Answered, Verdict> {
+fn edit<S: Answering>(
+    me: &mut Interim<S>,
+    name: String,
+    value: String,
+) -> Result<Answered, Verdict> {
     let edit = contract::forma_params::edit_design_token(
         &me.app.join("app.contract"),
         &name,

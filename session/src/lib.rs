@@ -17,6 +17,9 @@ macro_rules! pick {
 }
 
 mod board;
+#[cfg(test)]
+mod calls_tests;
+mod carried;
 pub mod cli;
 pub mod client;
 pub mod edit;
@@ -24,6 +27,7 @@ mod handles;
 mod hosts;
 mod state;
 
+pub use carried::{built as built_carrier, Carrying, Starts};
 pub use hosts::Hosts;
 /// A carrier bound to one app; `Hosts::carrier` uses the shared host launch type.
 pub type Launch = Box<dyn Fn(&Path) -> Result<Box<dyn exact_session_host::Host>, String> + Send>;
@@ -31,8 +35,9 @@ pub type Launch = Box<dyn Fn(&Path) -> Result<Box<dyn exact_session_host::Host>,
 pub use exact_session_api as api;
 
 use api::{send, Code, Op, Refused, Reply, Request};
-use exact_engine_api::Engine;
-use exact_engine_interim::Interim;
+use exact_engine_api::{Call, Calls, Engine};
+use exact_engine_calls::AppSources;
+use exact_engine_interim::{Calling, Interim};
 use exact_scene::{Side, Tables, TextColour};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader};
@@ -96,9 +101,46 @@ pub trait Resolved {
     fn resolved(&self) -> Result<Option<Tables>, String>;
 }
 
+/// An engine's app calls (LLP 1172.005 E20), which the session asks its carrier.
+pub trait Carries: Engine {
+    /// Drain the calls released since the last drain.
+    fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
+}
+
+impl Carries for Interim {
+    /// None: the session builds this engine only for a plan with no app source.
+    fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
+        vec![]
+    }
+}
+
+impl Carries for Calling<AppSources> {
+    fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
+        Calls::take_calls(self)
+    }
+}
+
 impl Resolved for Interim {
     fn resolved(&self) -> Result<Option<Tables>, String> {
         self.walk()
+    }
+}
+
+impl Resolved for Calling<AppSources> {
+    fn resolved(&self) -> Result<Option<Tables>, String> {
+        self.walk()
+    }
+}
+
+impl Provenance for Calling<AppSources> {
+    fn detail(&self, turn: u64) -> Option<exact_engine_interim::Detail> {
+        (**self).detail(turn).cloned()
+    }
+    fn declared(&self, kind: exact_engine_interim::Declaration, name: &str) -> Option<String> {
+        (**self).declared(kind, name).map(|p| p.to_string())
+    }
+    fn place(&self, source: exact_engine_api::Source) -> Option<String> {
+        (**self).place(source).map(|p| p.to_string())
     }
 }
 
@@ -178,7 +220,7 @@ impl Handle {
 /// a reopen rebuilds the app each checkpoint names.
 pub fn start<E, F>(dir: &Path, make: F) -> Result<Started, String>
 where
-    E: Engine + Resolved + Provenance + 'static,
+    E: Carries + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
     start_with(dir, make, Hosts::default())
@@ -187,7 +229,7 @@ where
 /// [`start`], holding the hosts `hosts` launches as well as the engine.
 pub fn start_with<E, F>(dir: &Path, make: F, hosts: Hosts) -> Result<Started, String>
 where
-    E: Engine + Resolved + Provenance + 'static,
+    E: Carries + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
     let app = dir
@@ -205,9 +247,125 @@ pub fn start_for<E, F>(
     hosts: Hosts,
 ) -> Result<Started, String>
 where
-    E: Engine + Resolved + Provenance + 'static,
+    E: Carries + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
+    begin(app, dir, hosts, move |begun, ready| {
+        let engine = match make() {
+            Ok(engine) => engine,
+            Err(e) => return ready.send(Err(e)).unwrap_or(()),
+        };
+        let _ = ready.send(Ok(()));
+        begun.run(engine, Box::new(make), None)
+    })
+}
+
+/// The session for the app directory `app`, keeping its state under `dir`, as
+/// `exact-session` starts it, or the one already there. Its engine issues app calls only
+/// when the app's plan has an app source, and only then is `carrying` asked for the carrier
+/// that answers them (LLP 1172.005 E20), before the session answers: building it is long.
+pub fn start_app(
+    dir: &Path,
+    app: &Path,
+    hosts: Hosts,
+    carrying: Carrying,
+) -> Result<Started, String> {
+    start_chosen(dir, app, hosts, carrying, |plain, _| {
+        !plain.own_app_sources().is_empty()
+    })
+}
+
+/// [`start_app`], building the calling engine where `calls` says.
+fn start_chosen(
+    dir: &Path,
+    app: &Path,
+    hosts: Hosts,
+    carrying: Carrying,
+    calls: fn(&Interim, &Path) -> bool,
+) -> Result<Started, String> {
+    let (app, from) = (app.to_path_buf(), app.to_path_buf());
+    begin(Some(&from.clone()), dir, hosts, move |begun, ready| {
+        let plain = match interim(&app) {
+            Ok(engine) => engine,
+            Err(e) => return ready.send(Err(e)).unwrap_or(()),
+        };
+        if !calls(&plain, &app) {
+            let _ = ready.send(Ok(()));
+            return begun.run(plain, Box::new(move || interim(&app)), None);
+        }
+        drop(plain);
+        let make = move || calling(&app);
+        let engine = match make() {
+            Ok(engine) => engine,
+            Err(e) => return ready.send(Err(e)).unwrap_or(()),
+        };
+        let carried = carried::Carried::new(carrying(&from), begun.tell.clone());
+        let _ = ready.send(Ok(()));
+        begun.run(engine, Box::new(make), Some(carried))
+    })
+}
+
+/// What a session's thread starts with, before it has an engine.
+struct Begun {
+    app: Option<PathBuf>,
+    dir: PathBuf,
+    hosts: Hosts,
+    inbox: mpsc::Receiver<Msg>,
+    tell: mpsc::Sender<Msg>,
+    ending: Ending,
+}
+
+impl Begun {
+    fn run<E: Carries + Resolved + Provenance>(
+        self,
+        engine: E,
+        make: Box<dyn Fn() -> Result<E, String>>,
+        carried: Option<carried::Carried>,
+    ) {
+        let Begun {
+            app,
+            dir,
+            hosts,
+            inbox,
+            ending,
+            tell,
+        } = self;
+        // A plan with no app source issues no call, so this carrier is never started.
+        let worker_calls = tell.clone();
+        let none = || carried::Carried::new(Err("the app has no app source".into()), tell);
+        let app = app.as_deref();
+        let board_config = (dir.join("board"), hosts.clone());
+        let hosts = hosts::Running::new(hosts, &dir, app);
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+        let mut state = state::State::new(engine, make, app, name.unwrap_or_default());
+        state.board_config = Some(board_config);
+        let closing = serve(
+            state,
+            hosts,
+            inbox,
+            worker_calls,
+            carried.unwrap_or_else(none),
+        );
+        drop(ending);
+        // A close leaves nothing of the session's: its hosts' directories went as each
+        // closed, and the socket with `ending`. Anything else here is not the session's.
+        if let Some((tell, reply)) = closing {
+            let _ = std::fs::remove_dir(&dir);
+            let _ = tell.send(reply);
+        }
+    }
+}
+
+type Ready = mpsc::Sender<Result<(), String>>;
+
+/// Claim the socket under `dir` and run `body` on the session's thread; it says when the
+/// session can answer. Attaches instead when a session already answers there.
+fn begin(
+    app: Option<&Path>,
+    dir: &Path,
+    hosts: Hosts,
+    body: impl FnOnce(Begun, Ready) + Send + 'static,
+) -> Result<Started, String> {
     let app = app.map(Path::to_path_buf);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = socket(dir);
@@ -220,30 +378,15 @@ where
     let (calls, inbox) = mpsc::channel::<Msg>();
     let (ready, built) = mpsc::channel();
     let closed = Arc::new(AtomicBool::new(false));
-    let (closed2, at, dir) = (closed.clone(), path.clone(), dir.to_path_buf());
-    let worker_calls = calls.clone();
-    let actor = std::thread::spawn(move || {
-        let ending = Ending(closed2, at);
-        let engine = match make() {
-            Ok(engine) => engine,
-            Err(e) => return ready.send(Err(e)).unwrap_or(()),
-        };
-        let _ = ready.send(Ok(()));
-        let app = app.as_deref();
-        let board_config = (dir.join("board"), hosts.clone());
-        let hosts = hosts::Running::new(hosts, &dir, app);
-        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
-        let mut state = state::State::new(engine, Box::new(make), app, name.unwrap_or_default());
-        state.board_config = Some(board_config);
-        let closing = serve(state, hosts, inbox, worker_calls);
-        drop(ending);
-        // A close leaves nothing of the session's: its hosts' directories went as each
-        // closed, and the socket with `ending`. Anything else here is not the session's.
-        if let Some((tell, reply)) = closing {
-            let _ = std::fs::remove_dir(&dir);
-            let _ = tell.send(reply);
-        }
-    });
+    let begun = Begun {
+        app,
+        dir: dir.to_path_buf(),
+        hosts,
+        inbox,
+        tell: calls.clone(),
+        ending: Ending(closed.clone(), path.clone()),
+    };
+    let actor = std::thread::spawn(move || body(begun, ready));
     built
         .recv()
         .map_err(|_| "the engine panicked".to_string())??;
@@ -293,6 +436,8 @@ enum Msg {
     Call(u64, Result<Op, Refused>, mpsc::Sender<Reply>),
     Attach(usize, UnixStream),
     Detach(usize),
+    /// What the carrier of this generation said.
+    Carried(u64, exact_engine_carrier::Heard),
 }
 
 fn accept(listener: UnixListener, calls: mpsc::Sender<Msg>, closed: Arc<AtomicBool>) {
@@ -373,23 +518,40 @@ struct Waiting {
     tell: mpsc::Sender<Reply>,
 }
 
+/// How long a reply waits for the carrier to answer the calls its request released.
+const HOLD: Duration = Duration::from_secs(30);
+
+/// A reply on the engine held while the carrier answers calls, so that a client reads the
+/// app with its calls settled; given when none is outstanding, or at its bound.
+struct Held {
+    seq: u64,
+    result: Result<api::Answer, Refused>,
+    by: Instant,
+    tell: mpsc::Sender<Reply>,
+}
+
 /// The session's one thread that touches the engine.
 /// Returns the reply to the request that closed it, to give once the socket is gone.
-fn serve<E: Engine + Resolved + Provenance>(
+fn serve<E: Carries + Resolved + Provenance>(
     mut state: state::State<E>,
     mut hosts: hosts::Running,
     inbox: mpsc::Receiver<Msg>,
     calls: mpsc::Sender<Msg>,
+    mut carried: carried::Carried,
 ) -> Option<(mpsc::Sender<Reply>, Reply)> {
     let (mut waiting, mut streams, mut closing) = (Vec::<Waiting>::new(), BTreeMap::new(), None);
     let mut handles = handles::Handles::default();
+    let mut held = Vec::<Held>::new();
     let reply = |checkpoint: String, seq, result| Reply {
         seq,
         checkpoint,
         result,
     };
     loop {
-        let soonest = waiting.iter().map(|w| w.by).chain(handles.deadline()).min();
+        let soonest = (waiting.iter().map(|w| w.by))
+            .chain(held.iter().map(|h| h.by))
+            .chain(handles.deadline())
+            .min();
         let before = (state.turns(), hosts.sent);
         let msg = match soonest {
             Some(by) => inbox.recv_timeout(by.saturating_duration_since(Instant::now())),
@@ -423,6 +585,11 @@ fn serve<E: Engine + Resolved + Provenance>(
                 handles.wait(seq, handle, within_ms, tell, state.checkpoint())
             }
             Ok(Msg::Attach(id, stream)) => drop(streams.insert(id, stream)),
+            Ok(Msg::Carried(generation, heard)) => {
+                for (epoch, ticket, reply) in carried.heard(generation, heard) {
+                    state.called(epoch, ticket, reply);
+                }
+            }
             Ok(Msg::Detach(id)) => drop(streams.remove(&id)),
             Ok(Msg::Call(seq, Ok(Op::Close), tell)) => {
                 closing = Some((tell, seq, state.checkpoint()));
@@ -470,16 +637,33 @@ fn serve<E: Engine + Resolved + Provenance>(
                     }
                     op => (op.and_then(|op| state.handle(op)), None),
                 };
-                let checkpoint =
-                    (host.as_deref()).map_or_else(|| state.checkpoint(), |h| hosts.checkpoint(h));
-                let _ = tell.send(reply(checkpoint, seq, result));
+                ask(&mut state, &mut carried);
+                if host.is_none() && state.calling() {
+                    let by = Instant::now() + HOLD;
+                    held.push(Held {
+                        seq,
+                        result,
+                        by,
+                        tell,
+                    });
+                } else {
+                    let checkpoint = (host.as_deref())
+                        .map_or_else(|| state.checkpoint(), |h| hosts.checkpoint(h));
+                    let _ = tell.send(reply(checkpoint, seq, result));
+                }
             }
             Err(Woke::Timeout) => {}
             Err(Woke::Disconnected) => break,
         }
+        ask(&mut state, &mut carried);
+        let quiet = !state.calling();
+        let now = Instant::now();
+        for h in held.extract_if(.., |h| quiet || h.by <= now) {
+            let _ = h.tell.send(reply(state.checkpoint(), h.seq, h.result));
+        }
         handles.wake(&state.checkpoint());
         // A wait is checked when it arrives, after each turn and when its bound passes.
-        let (now, moved) = (Instant::now(), (state.turns(), hosts.sent) != before);
+        let moved = (state.turns(), hosts.sent) != before;
         waiting.retain_mut(|w| {
             if w.asked && !moved && w.by > now {
                 return true;
@@ -517,12 +701,33 @@ fn serve<E: Engine + Resolved + Provenance>(
     for w in waiting {
         let _ = w.tell.send(refused(w.seq, Code::Closed, CLOSED));
     }
+    for h in held {
+        let _ = h.tell.send(reply(state.checkpoint(), h.seq, h.result));
+    }
+    drop(carried);
     // Each connection reads its end and stops; a reply already given is still written.
     for stream in streams.values() {
         let _ = stream.shutdown(std::net::Shutdown::Read);
     }
     let result = Ok(api::Answer::Closed(ended));
     closing.map(|(tell, seq, checkpoint)| (tell, reply(checkpoint, seq, result)))
+}
+
+/// Hand the calls the engine released to the carrier, and deliver what fails at once, until
+/// nothing more is released.
+fn ask<E: Carries + Resolved + Provenance>(
+    state: &mut state::State<E>,
+    carried: &mut carried::Carried,
+) {
+    loop {
+        let asked = state.take_asked();
+        if asked.is_empty() {
+            return;
+        }
+        for (epoch, ticket, reply) in carried.ask(asked) {
+            state.called(epoch, ticket, reply);
+        }
+    }
 }
 
 /// Ask a session to close, by its directory.
@@ -547,6 +752,14 @@ pub fn interim_for(app: &Path, dir: &Path) -> impl Fn() -> Result<Interim, Strin
 /// The engine for an app directory with the app's own identity: two sessions of one app
 /// accept each other's completions, so a session builds [`interim_for`] instead.
 pub fn interim(app: &Path) -> Result<Interim, String> {
-    let session = (digest(0, app.as_os_str().as_encoded_bytes()) >> 1) | 1;
-    Interim::new(&app.join("app.contract"), session)
+    Interim::new(&app.join("app.contract"), identity(app))
+}
+
+/// [`interim`] for an app whose plan has an app source: the engine that issues its calls.
+pub fn calling(app: &Path) -> Result<Calling<AppSources>, String> {
+    Calling::from_app(&app.join("app.contract"), identity(app))
+}
+
+fn identity(app: &Path) -> u64 {
+    (digest(0, app.as_os_str().as_encoded_bytes()) >> 1) | 1
 }

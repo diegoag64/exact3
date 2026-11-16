@@ -1,0 +1,16 @@
+[package]
+name = "exact-engine-carrier"
+description = "An app's data crate as a process of its own, answering the engine's app calls (LLP 1172.005 E20)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-engine-api = { path = "../api" }
+exact-runner = { path = "../../runner" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+serde_json = "1"

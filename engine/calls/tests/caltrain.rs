@@ -1,7 +1,8 @@
 //! Caltrain's app sources through the door, hostless (LLP 1172.005 E20): each check runs on the
 //! interim and on a seeded engine, which it must refuse.
 use exact_engine_api::*;
-use exact_engine_calls::{Adapter, AppSources};
+use exact_engine_calls::AppSources;
+use exact_engine_carrier::Adapter;
 use exact_engine_interim::{Calling, Capability, Interim, DEFAULT_VIEWPORT};
 use exact_plan::Value;
 use std::cell::RefCell;
@@ -64,7 +65,11 @@ impl Carrier {
         let (reply, inside, worker) = std::thread::scope(|s| {
             s.spawn(move || {
                 let inside = inside.load(SeqCst);
-                (adapter.answer(call), inside, std::thread::current().id())
+                (
+                    adapter.answer(&call.source, &call.args),
+                    inside,
+                    std::thread::current().id(),
+                )
             })
             .join()
             .unwrap()

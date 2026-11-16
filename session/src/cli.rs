@@ -273,7 +273,18 @@ fn verdict(client: &Client, op: Op) -> Result<Verdict, Diagnostic> {
 fn settle(client: &Client, from: u64) -> Done {
     let turns = ask(client, Op::Turns(from), pick!(Answer::Turns, t => t))?;
     if let Some(t) = turns.iter().find(|t| t.verdict != Verdict::Accepted) {
-        return Err(engine_refused(&format!("turn {}", t.index), t.verdict));
+        // The record names the cause: the source of a call whose answer was refused.
+        let all = ask(
+            client,
+            Op::Record(Range::Since(None)),
+            pick!(Answer::Record, r => r),
+        )?;
+        let commit = all.iter().rfind(|r| r.turn == t.index).map(|r| &r.commit);
+        let cause = commit.map_or(String::new(), |c| format!(" ({c})"));
+        return Err(engine_refused(
+            &format!("turn {}{cause}", t.index),
+            t.verdict,
+        ));
     }
     let tickets: Vec<u64> = turns.iter().flat_map(|t| t.released.clone()).collect();
     let mine = |w: &&Work<CapabilityInfo>| tickets.contains(&w.capability.ticket);
@@ -516,9 +527,19 @@ pub fn requests(request: &Request) -> Outcome {
         let work = listed(r, client)?;
         let line =
             |w: &Work<CapabilityInfo>| format!("{} {} {}\n", w.capability.ticket, w.method, w.url);
-        let text: String = work.iter().map(line).collect();
+        let mut text: String = work.iter().map(line).collect();
         let outstanding: Vec<Value> = work.iter().map(released).collect();
-        let result = json!({ "checkpoint": client.checkpoint(), "outstanding": outstanding });
+        // A host's app calls are not carried yet; the engine's are the session's carrier's.
+        let calls = match r.host {
+            Some(_) => vec![],
+            None => ask(client, Op::Calls, pick!(Answer::Calls, c => c))?,
+        };
+        for c in &calls {
+            let (ticket, source, args, settled) = (c.ticket, &c.source, &c.args, &c.settled);
+            text += &format!("{ticket} call {source} {args} {settled}\n");
+        }
+        let calls = serde_json::to_value(calls).map_err(|e| internal(&e.to_string()))?;
+        let result = json!({ "checkpoint": client.checkpoint(), "outstanding": outstanding, "calls": calls });
         Ok(Outcome::new(result, text))
     })
 }

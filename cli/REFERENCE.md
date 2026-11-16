@@ -1393,7 +1393,7 @@ exact requests: List the work the app released that is not yet answered.
 Usage: exact requests [host]
 
 Each request the session holds for an answer, by ticket. Nothing goes to a
-network; `exact answer` gives each its reply.
+network; `exact answer` gives each its reply. Then each app call, settled or not.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: none.
@@ -1409,6 +1409,39 @@ Its result, when it passes:
 ```json
 {
   "$defs": {
+    "app_call": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "description": "The arguments, as JSON.",
+          "type": "string"
+        },
+        "settled": {
+          "description": "`outstanding`, `answered`, `failed: <message>`, `refused: <cause>` or `cancelled`.",
+          "type": "string"
+        },
+        "source": {
+          "description": "The app source's name.",
+          "type": "string"
+        },
+        "target": {
+          "description": "The resource or mutation that asked.",
+          "type": "string"
+        },
+        "ticket": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ticket",
+        "target",
+        "source",
+        "args",
+        "settled"
+      ],
+      "type": "object"
+    },
     "released_request": {
       "additionalProperties": false,
       "properties": {
@@ -1446,6 +1479,12 @@ Its result, when it passes:
   },
   "additionalProperties": false,
   "properties": {
+    "calls": {
+      "items": {
+        "$ref": "#/$defs/app_call"
+      },
+      "type": "array"
+    },
     "checkpoint": {
       "description": "`<turns>.<digest>`: what `exact reopen` takes.",
       "type": "string"
@@ -1459,7 +1498,8 @@ Its result, when it passes:
   },
   "required": [
     "checkpoint",
-    "outstanding"
+    "outstanding",
+    "calls"
   ],
   "type": "object"
 }
