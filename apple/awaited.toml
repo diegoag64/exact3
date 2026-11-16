@@ -5,13 +5,6 @@
 [blocked_seeds]
 
 [[failure]]
-case = "scene-clip-hit-reader"
-step = 1
-observation = "reader"
-diagnostic = "clip-hit: point (25,135) outside ClipRect resolves Some(1)"
-piece = "shared scene hit reader; bound descendants by the owner's ClipRect before UIKit input parity"
-
-[[failure]]
 case = "clip-hidden-control-takes-input"
 step = 1
 observation = "fixture"

@@ -158,7 +158,8 @@ impl Snapshot {
     }
 
     /// The topmost node that takes input whose hit region (its frame and slop) holds the
-    /// point, given each scroller's live offset, which the platform owns while it scrolls.
+    /// point inside every ancestor's clip, given each scroller's live offset, which the
+    /// platform owns while it scrolls.
     pub fn hit(&self, x: f32, y: f32, offset: Offset) -> Option<u32> {
         self.roots.iter().rev().find_map(|&r| self.hit_in(r, (0., 0.), (x, y), offset))
     }
@@ -170,7 +171,9 @@ impl Snapshot {
         let within =
             |x: f32, y: f32, w: f32, h: f32| at.0 >= x && at.0 < x + w && at.1 >= y && at.1 < y + h;
         let scrolls = n.flags & flag::SCROLLS != 0;
-        if !scrolls || within(ox, oy, n.width, n.height) {
+        // A ClipRect bounds descendants only, in the owner's box before its own offset (R16).
+        let open = |(c, _): &(ClipRect, String)| within(ox + c.x, oy + c.y, c.width, c.height);
+        if self.row(id).is_none_or(open) && (!scrolls || within(ox, oy, n.width, n.height)) {
             let (sx, sy) = if scrolls { offset(id) } else { (0., 0.) };
             let mut hits = self
                 .ordered_children(id)
@@ -181,9 +184,8 @@ impl Snapshot {
                 return Some(hit);
             }
         }
-        let takes = takes(n.flags);
         let (w, h) = (n.width + s.left + s.right, n.height + s.top + s.bottom);
-        (takes && within(ox - s.left, oy - s.top, w, h)).then_some(id)
+        (takes(n.flags) && within(ox - s.left, oy - s.top, w, h)).then_some(id)
     }
 
     /// The node an input names, if it is still what was shown: held at the generation the

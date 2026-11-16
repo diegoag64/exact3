@@ -281,6 +281,9 @@ pub fn notes(seed: Seed) -> Check {
     walked.1
 }
 
+#[path = "changes/clip.rs"]
+mod clip;
+
 #[path = "changes/laid_out.rs"]
 mod laid_out;
 
