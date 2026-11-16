@@ -1,0 +1,15 @@
+[package]
+name = "exact-session-ios"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-session-host = { path = "../host" }
+exact-apple-tool = { path = "../../apple/tool" }
+serde_json = "1"
+exact-diag = { path = "../../diag" }
+
+[dev-dependencies]
+exact-session-host-conformance = { path = "../host/tests/conformance" }

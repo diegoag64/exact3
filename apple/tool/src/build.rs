@@ -25,6 +25,12 @@ pub struct Product {
 }
 
 pub fn prebuild(simulator: bool) -> Result<()> {
+    prebuild_piece(simulator, false)
+}
+pub fn prebuild_resident() -> Result<()> {
+    prebuild_piece(true, true)
+}
+fn prebuild_piece(simulator: bool, resident: bool) -> Result<()> {
     let target = if simulator {
         "aarch64-apple-ios-sim"
     } else {
@@ -42,7 +48,12 @@ pub fn prebuild(simulator: bool) -> Result<()> {
             format!("profile.release.package.{package}.opt-level=3"),
         ]);
     }
-    transport::prebuild(args)?;
+    if resident {
+        args[3] = "exact-apple-development".into();
+        run("cargo", &args)?;
+    } else {
+        transport::prebuild(args)?;
+    }
     Ok(())
 }
 
@@ -51,8 +62,32 @@ pub fn build(options: Options) -> Result<Product> {
     build_app(options, "hello")
 }
 
-pub fn build_app(options: Options, app: &str) -> Result<Product> { app_product(options, app, true, false) }
+pub fn build_app(options: Options, app: &str) -> Result<Product> {
+    app_product(options, app, true, false)
+}
+pub fn build_resident(session: &str, out: &Path) -> Result<Product> {
+    app_product_at(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "notes",
+        false,
+        false,
+        Some((session, out)),
+    )
+}
 fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Result<Product> {
+    app_product_at(options, app, transport, unused, None)
+}
+fn app_product_at(
+    options: Options,
+    app: &str,
+    transport: bool,
+    unused: bool,
+    resident: Option<(&str, &Path)>,
+) -> Result<Product> {
     let Options {
         simulator,
         development,
@@ -61,7 +96,9 @@ fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Re
     let platform = if simulator { "simulator" } else { "device" };
     let flavor = if development { "development" } else { "release" };
     let app = if reference { "reference" } else { app };
-    let out = root().join(format!("target/skelios/{platform}-{app}-{flavor}"));
+    let out = resident
+        .map(|(_, out)| out.to_path_buf())
+        .unwrap_or_else(|| root().join(format!("target/skelios/{platform}-{app}-{flavor}")));
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let bundle = out.join("Hello.app");
     fs::create_dir_all(&bundle).map_err(|e| e.to_string())?;
@@ -76,7 +113,10 @@ fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Re
     } else {
         "arm64-apple-ios16.0"
     };
-    let identifier = format!("org.exact.skeleton.{app}.{flavor}");
+    let identifier = format!(
+        "org.exact.skeleton.{app}.{flavor}{}",
+        resident.map(|(id, _)| format!(".{id}")).unwrap_or_default()
+    );
     let executable = bundle.join("Hello");
     let mut navigation = false;
     let mut appearance = false;
@@ -130,7 +170,14 @@ fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Re
         if navigation {
             sources.push(root().join("apple/swift/Navigation.swift"));
         }
-        if development && app == "notes" {
+        if resident.is_some() {
+            sources.extend(
+                ["Input", "Listener"]
+                    .map(|name| root().join(format!("apple/development/{name}.swift"))),
+            );
+        }
+        if development && app == "notes" && resident.is_none() {
+            sources.push(root().join("apple/development/Input.swift"));
             sources.extend(["Notes", "Comparison", "Fixtures", "Drawing", "SceneChecks", "Buttons", "Fields", "Timing", "Back", "WireNotes"].map(|name| root().join(format!("apple/tests/swift/{name}.swift"))));
         }
     }
@@ -138,6 +185,14 @@ fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Re
         "#include \"Clock.h\"\n"
     } else {
         "#include \"Session.h\"\n#include \"Links.h\"\n#include \"Clock.h\"\n"
+    };
+    let bridge = if resident.is_some() {
+        format!(
+            "{bridge}#include \"{}\"\n",
+            root().join("apple/development/Host.h").display()
+        )
+    } else {
+        bridge.into()
     };
     fs::write(out.join("Bridge.h"), bridge).map_err(|e| e.to_string())?;
     let mut args = strings(&[
@@ -153,8 +208,24 @@ fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Re
     if !development {
         args.extend(strings(&["-Xfrontend", "-disable-reflection-metadata", "-Xlinker", "-no_function_starts"]));
     }
-    for (needed, flag) in [(scroll,"SCROLL"), (sources.iter().any(|p| p.ends_with("TransportHost.swift")),"TRANSPORT"), (heading,"HEADING"), (button,"BUTTON"), (field,"FIELD"), (appearance,"APPEARANCE"), (navigation,"NAVIGATION"), (app == "notes","NOTES"), (development,"DEVELOPMENT")] {
-        if needed { args.extend(strings(&["-D", flag])); }
+    for (needed, flag) in [
+        (resident.is_some(), "RESIDENT"),
+        (scroll, "SCROLL"),
+        (
+            sources.iter().any(|p| p.ends_with("TransportHost.swift")),
+            "TRANSPORT",
+        ),
+        (heading, "HEADING"),
+        (button, "BUTTON"),
+        (field, "FIELD"),
+        (appearance, "APPEARANCE"),
+        (navigation, "NAVIGATION"),
+        (app == "notes", "NOTES"),
+        (development, "DEVELOPMENT"),
+    ] {
+        if needed {
+            args.extend(strings(&["-D", flag]));
+        }
     }
     if simulator {
         sources.push(root().join("apple/swift/Observation.swift"));
@@ -178,7 +249,13 @@ fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Re
         } else {
             "aarch64-apple-ios"
         };
-        let piece = if sources.iter().any(|p| p.ends_with("TransportHost.swift")) { "transport" } else { "session" };
+        let piece = if resident.is_some() {
+            "development"
+        } else if sources.iter().any(|p| p.ends_with("TransportHost.swift")) {
+            "transport"
+        } else {
+            "session"
+        };
         let archive = root().join(format!(
             "target/skelios/rust/{target}/release/libexact_apple_{piece}.a"
         ));
@@ -210,12 +287,33 @@ fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Re
     // looked for among the symbols; Swift keeps strings of up to 15 bytes in code, so the
     // markers are longer strings and the property's metadata name.
     let markers = [
+        (
+            "exact_host_create",
+            symbols.contains("exact_host_create"),
+            resident.is_some(),
+        ),
         ("--open-own-url", holds("--open-own-url"), development),
         ("ownURL", holds("ownURL"), development),
-        ("exact_session_development_sites", symbols.contains("exact_session_development_sites"), development && !reference),
-        ("accessibility automation entry unavailable", holds("accessibility automation entry unavailable"), development && app == "notes"),
-        ("revisionWork", !reference && symbols.contains("revisionWork"), development && !reference),
-        ("sceneDidBecomeActive", symbols.contains("sceneDidBecomeActive"), development),
+        (
+            "exact_session_development_sites",
+            symbols.contains("exact_session_development_sites"),
+            development && !reference,
+        ),
+        (
+            "accessibility automation entry unavailable",
+            holds("accessibility automation entry unavailable"),
+            development && app == "notes" && resident.is_none(),
+        ),
+        (
+            "revisionWork",
+            !reference && symbols.contains("revisionWork"),
+            development && !reference,
+        ),
+        (
+            "sceneDidBecomeActive",
+            symbols.contains("sceneDidBecomeActive"),
+            development,
+        ),
         ("org.exact.skeleton", holds("org.exact.skeleton"), simulator),
     ];
     if let Some((marker, found, _)) = markers.iter().find(|(_, found, want)| found != want) {

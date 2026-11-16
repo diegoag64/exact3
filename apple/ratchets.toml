@@ -1,7 +1,7 @@
 # Device byte totals are ceilings: growth fails; shrinkage passes, with advice past 1%.
 # apple/ledger.toml attributes these bytes by group.
-applier_lines = 916 # Outlet ancestry, border splits and input flags share the scroll walk; compile guards omit its maintenance from plans without scrollers.
-swift_lines = 1225 # Main's 1,219 lines plus six transport host selection lines; transport sources have their own ceiling.
+applier_lines = 922 # Six resident-only lines defer the first publication until Open.
+swift_lines = 1241 # The resident listener selection and deferred first Open add 16 guarded lines.
 
 # While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.

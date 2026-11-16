@@ -73,6 +73,9 @@ pub struct Simulator {
 
 impl Simulator {
     pub fn create() -> Result<Self> {
+        Self::named(&format!("applier-{}", std::process::id()))
+    }
+    pub fn named(session: &str) -> Result<Self> {
         let list: Value = serde_json::from_str(&sdk_tool(
             "xcrun",
             &strings(&["simctl", "list", "devices", "available", "-j"]),
@@ -90,7 +93,7 @@ impl Simulator {
         let model = devices[0]["deviceTypeIdentifier"]
             .as_str()
             .ok_or("simulator model is missing")?;
-        let name = format!("exact3-applier-{}", std::process::id());
+        let name = format!("exact3-{session}");
         let id = sdk_tool(
             "xcrun",
             &strings(&["simctl", "create", &name, model, runtime]),
@@ -107,6 +110,14 @@ impl Simulator {
         Ok(simulator)
     }
 
+    pub fn delete(&mut self) -> Result<()> {
+        for pid in std::mem::take(&mut self.pids) {
+            let _ = run("/bin/kill", &strings(&["-TERM", &pid.to_string()]));
+        }
+        sdk_tool("xcrun", &strings(&["simctl", "shutdown", &self.id]))?;
+        sdk_tool("xcrun", &strings(&["simctl", "delete", &self.id]))?;
+        Ok(())
+    }
     pub fn install(&self, product: &Product) -> Result<()> {
         sdk_tool(
             "xcrun",
@@ -301,4 +312,59 @@ impl Drop for Simulator {
         let _ = run("xcrun", &strings(&["simctl", "shutdown", &self.id]));
         let _ = run("xcrun", &strings(&["simctl", "delete", &self.id]));
     }
+}
+
+/// Read leases without touching the devices they name.
+pub fn leases(root: &std::path::Path) -> std::result::Result<Vec<Value>, String> {
+    let mut leases = vec![];
+    for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path().join("lease.json");
+        if path.is_file() {
+            leases.push(
+                serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?,
+            )
+        }
+    }
+    Ok(leases)
+}
+
+pub fn leases_command() {
+    let mut args = std::env::args().skip(1);
+    let result = match (args.next().as_deref(), args.next(), args.next()) {
+        (Some("leases"), Some(root), None) => leases(std::path::Path::new(&root)),
+        _ => Err("use exact-session-ios leases <output-root>".into()),
+    };
+    match result {
+        Ok(leases) => println!("{}", serde_json::to_string(&leases).unwrap()),
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+    }
+}
+
+pub fn record_lease(
+    path: &std::path::Path,
+    holder: &str,
+    device: Option<&str>,
+) -> std::result::Result<(), String> {
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_secs()
+        + 3600;
+    fs::write(path,serde_json::json!({"holder":holder,"pid":std::process::id(),"expires":expires,"device":device}).to_string()).map_err(|e|e.to_string())
+}
+
+pub fn claim_lease(path: &std::path::Path, holder: &str) -> std::result::Result<fs::File, String> {
+    let file=fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e|{
+        let held=fs::read_to_string(path).unwrap_or_else(|_|"unreadable lease".into());
+        format!("lease {}: {e}; holder and expiry: {held}; wait for its expiry or ask its holder to close",path.display())
+    })?;
+    if let Err(error) = record_lease(path, holder, None) {
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(file)
 }

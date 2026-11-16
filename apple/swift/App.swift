@@ -85,6 +85,9 @@ final class ScreenController: UIViewController {
 #if TRANSPORT
     var carriers: [TransportOwner] = []
 #endif
+#if RESIDENT
+    var listener: HostListener?
+#endif
     private var count = 1
 #if OBSERVATION
     var observer: FrameObserver?
@@ -106,17 +109,24 @@ final class ScreenController: UIViewController {
             let session = SessionView(frame: slot(i, of: area), identity: UInt64(i + 1))
             sessions.append(session)
             view.addSubview(session)
+#if !RESIDENT
             session.open(location)
+#endif
 #if TRANSPORT
             if !CommandLine.arguments.contains("--notes-suite") { carriers.append(TransportOwner(session)) }
 #endif
         }
+#if RESIDENT
+        if let first = sessions.first, let path = argument("--host-socket") {
+            do { listener = try HostListener(first, path) } catch { first.refuse(String(describing: error)) }
+        }
+#endif
         handled(location)
-#if NOTES && DEVELOPMENT
+#if NOTES && DEVELOPMENT && !RESIDENT
         if CommandLine.arguments.contains("--notes-suite"), let first = sessions.first { notes = NotesDrive(first); notes?.start() }
 #endif
     }
-#if NOTES && DEVELOPMENT
+#if NOTES && DEVELOPMENT && !RESIDENT
     var notes: NotesDrive?
 #endif
     // A text size change asks for a layout, which resizes the sessions.
@@ -150,7 +160,7 @@ final class ScreenController: UIViewController {
                       return ["session": o["session"] ?? 0, "revision": o["revision"] ?? 0,
                               "label": nodes.first?["text"] ?? "", "refusal": o["refusal"] ?? ""]
                   }])
-#if NOTES && DEVELOPMENT
+#if NOTES && DEVELOPMENT && !RESIDENT
         if CommandLine.arguments.contains("--notes-suite") { return }
 #endif
         if argument("--tree") != nil {

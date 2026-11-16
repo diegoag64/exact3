@@ -1,0 +1,111 @@
+import UIKit
+import Darwin
+
+// One listener and one ordered connection belong to one running app.
+final class HostListener {
+    let host: SessionView
+    let state = exact_host_create()!
+    var server: Int32 = -1, client: Int32 = -1
+    var accepting: DispatchSourceRead?, reading: DispatchSourceRead?
+    var buffer = Data()
+    var base: UInt64 = 0
+    var seed: String { argument("--host-seed") ?? "" }
+    init(_ host: SessionView, _ path: String) throws {
+        self.host = host
+        server = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard server >= 0 else { throw NSError(domain: "create listener socket", code: Int(errno)) }
+        var address = sockaddr_un(); address.sun_family = sa_family_t(AF_UNIX)
+        guard path.utf8.count < MemoryLayout.size(ofValue: address.sun_path) else { throw NSError(domain: "shorten the listener socket path", code: 1) }
+        withUnsafeMutableBytes(of: &address.sun_path) { bytes in bytes.copyBytes(from: Array(path.utf8) + [0]) }
+        let bound = withUnsafePointer(to: &address) { p in p.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(server, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        guard bound == 0, listen(server, 1) == 0 else { throw NSError(domain: "bind listener socket", code: Int(errno)) }
+        accepting = DispatchSource.makeReadSource(fileDescriptor: server, queue: .main)
+        accepting?.setEventHandler { [weak self] in self?.acceptConnection() }; accepting?.resume()
+        settled { [weak self] in self?.base = host.snapshot?.header.revision ?? 0 }
+    }
+    deinit { accepting?.cancel(); reading?.cancel(); if client >= 0 { Darwin.close(client) }; if server >= 0 { Darwin.close(server) }; exact_host_free(state) }
+    func settled(_ done: @escaping () -> Void) {
+        DispatchQueue.main.async { [self] in
+            host.layoutIfNeeded(); host.take()
+            if host.acknowledgement == nil { done() }
+            else { host.afterPresentation = { [self] in host.afterPresentation = nil; done() } }
+        }
+    }
+    func acceptConnection() {
+        guard client < 0 else { return }
+        client = accept(server, nil, nil)
+        guard client >= 0 else { return }
+        var noSignal: Int32 = 1
+        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
+        reading = DispatchSource.makeReadSource(fileDescriptor: client, queue: .main)
+        reading?.setEventHandler { [weak self] in self?.receive() }; reading?.resume()
+    }
+    func receive() {
+        var bytes = [UInt8](repeating: 0, count: 65536)
+        let count = Darwin.read(client, &bytes, bytes.count)
+        guard count > 0 else { reading?.cancel(); return }
+        buffer.append(contentsOf: bytes.prefix(count))
+        guard buffer.count <= 2_097_152 else { reading?.cancel(); return }
+        guard let end = buffer.firstIndex(of: 10) else { return }
+        let record = Data(buffer[..<end]); buffer.removeSubrange(...end)
+        settled { [self] in act(record) }
+    }
+    func act(_ record: Data) {
+        do {
+            let actionText = record.withUnsafeBytes { b in stringBytes { exact_host_begin(state, host.session!, b.bindMemory(to: UInt8.self).baseAddress, b.count, $0) } }
+            let action = try JSONSerialization.jsonObject(with: Data(actionText.utf8)) as! [String: Any]
+            if let error = action["error"] as? String { throw NSError(domain: error, code: 1) }
+            if (try? JSONSerialization.jsonObject(with: record) as? [String: Any])?["open"] != nil { host.hostStarted = true }
+            var texts: [String] = [], tree: [String] = [], platform = false
+            if let node = action["press"] as? NSNumber {
+                guard let control = host.views[node.uint32Value] as? UIControl, let window = host.window else { throw NSError(domain: "press needs a mounted control", code: 1) }
+                if seed == "engine-input" {
+                    let row = host.snapshot!.node(node.uint32Value)!
+                    var target = ExactSceneTarget(revision: host.snapshot!.header.revision, node: node.uint32Value, generation: row.generation)
+                    _ = exact_session_press(host.session!, &target); _ = exact_session_run(host.session!)
+                } else { try pointPress(control, in: window); platform = true }
+            } else if let node = action["type"] as? NSNumber {
+                guard let field = host.views[node.uint32Value] as? UITextField, field.becomeFirstResponder() else { throw NSError(domain: "type needs an editable UITextField", code: 1) }
+                field.text = action["text"] as? String; field.sendActions(for: .editingChanged); platform = true
+            } else if action["back"] as? Bool == true {
+                if let nav = host.navigation.values.first, nav.viewControllers.count > 1 { nav.popViewController(animated: false); platform = true }
+                else { _ = exact_session_back(host.session!); _ = exact_session_run(host.session!) }
+            } else if let node = action["texts"] as? NSNumber, let root = host.views[node.uint32Value] ?? host.snapshot?.entries.first(where: { $0.node == node.uint32Value }).flatMap({ host.controllers[$0.visit]?.view }) {
+                if seed == "scene-texts" {
+                    if let field = root as? UITextField { field.text = "platform text sentinel" }
+                    if let label = root as? UILabel { label.text = "platform text sentinel" }
+                }
+                tree = platformTexts(root, host)
+                if seed == "scene-texts" { texts = host.snapshot!.subtree([node.uint32Value]).map { host.snapshot!.text($0) }.filter { !$0.isEmpty } }
+                else { texts = platformTexts(root, host) }
+            }
+            settled { [self] in
+                let data = try! JSONSerialization.data(withJSONObject: texts)
+                let answer = data.withUnsafeBytes { b in stringBytes { exact_host_end(state, host.session!, b.bindMemory(to: UInt8.self).baseAddress, b.count, platform, 0, 0, $0) } }
+                settled { [self] in
+                    do {
+                        var value = try JSONSerialization.jsonObject(with: Data(answer.utf8)) as! [String: Any]
+                        let revision = (host.snapshot?.header.revision ?? base) - base
+                        value["at"] = ["applied": revision, "presented": revision]
+                        value["platform"] = platform; value["platformTexts"] = tree
+                        if seed == "engine-input", var result = value["result"] as? [String: Any], var ok = result["Ok"] as? [String: Any], var input = ok["input"] as? [String: Any] {
+                            input["through"] = "platform"; ok["input"] = input; result["Ok"] = ok; value["result"] = result
+                        }
+                        send(value)
+                    } catch { send(["error": String(describing: error)]) }
+                }
+            }
+        } catch { send(["error": String(describing: error)]) }
+    }
+    func send(_ value: [String: Any]) {
+        do {
+            var bytes = try JSONSerialization.data(withJSONObject: value); bytes.append(10)
+            try FileHandle(fileDescriptor: client, closeOnDealloc: false).write(contentsOf: bytes)
+        } catch { NSLog("listener answer refused: %@", String(describing: error)) }
+    }
+}
+func platformTexts(_ root: UIView, _ host: SessionView) -> [String] {
+    if let field = root as? UITextField { return [field.text ?? ""] }
+    if let label = root as? UILabel, host.views[UInt32(clamping: root.tag)] === root { return [label.text ?? ""].filter { !$0.isEmpty } }
+    return root.subviews.flatMap { platformTexts($0, host) }
+}

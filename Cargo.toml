@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "apple",
+    "apple/development",
     "apple/tool",
     "apple/transport",
     "apps/caltrain",
@@ -59,6 +60,7 @@ members = [
     "session/host",
     "session/host/interim",
     "session/host/tests/conformance",
+    "session/ios",
     "semantics/difftest",
     "svg-filter",
     "textflow",

@@ -85,8 +85,9 @@ path = "apple"
 check = "cargo test -p exact-apple-session -p exact-apple-tool"
 seeded = "cargo test -p exact-apple-tool --test simulator -- --ignored notes"
 interface = "engine/api/src/lib.rs"
-# The merged transport registration adds 3 source lines beside the native controls.
-ceiling = 3384
+# The resident listener, shared input, request bridge and session-keyed simulator build buy 496 lines.
+# The build-time player remains an oracle for presentation checks.
+ceiling = 3880
 
 [[piece]]
 path = "apple/transport"
@@ -414,3 +415,10 @@ check = "cargo test --release -p exact-engine-cost -- --test-threads=1"
 seeded = "cargo test --release -p exact-engine-cost seeded_ -- --test-threads=1"
 interface = "engine/api/src/lib.rs"
 ceiling = 700
+
+[[piece]]
+path = "session/ios"
+check = "cargo test -p exact-session-ios --test notes -- --ignored"
+seeded = "cargo test -p exact-session-ios --lib carrier_lifecycle_control_and_four_seeds -- --ignored"
+interface = "session/host/src/lib.rs"
+ceiling = 250

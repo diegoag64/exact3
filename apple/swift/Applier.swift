@@ -73,7 +73,7 @@ final class SessionView: UIView {
                 throw NSError(domain: sessionError(), code: 1)
             }
 #endif
-#if NOTES
+#if NOTES && !RESIDENT
             if !CommandLine.arguments.contains("--notes-suite") {
                 let fixtures = try Data(contentsOf: Bundle.main.url(forResource: "fixtures", withExtension: "json")!)
                 let ok = fixtures.withUnsafeBytes { b in exact_session_fixtures(session!, b.bindMemory(to: UInt8.self).baseAddress, b.count) }
@@ -139,7 +139,13 @@ final class SessionView: UIView {
         guard let session = session else { return "session closed; recreate it" }
         return stringBytes { exact_session_error(session, $0) }
     }
+#if RESIDENT
+    var hostStarted = false
+#endif
     func take() {
+#if RESIDENT
+        guard hostStarted else { return }
+#endif
         guard acknowledgement == nil, let session = session else { return }
         guard let raw = exact_session_take(session) else {
             let error = sessionError(); if !error.isEmpty { refuse(error) }
@@ -191,7 +197,7 @@ final class SessionView: UIView {
 #if APPEARANCE
         CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }
 #endif
-#if NOTES && DEVELOPMENT
+#if NOTES && DEVELOPMENT && !RESIDENT
         let previous = try beginWork()
         defer { if snapshot?.header.revision == revision.header.revision { endWork(previous, revision) } }
 #endif

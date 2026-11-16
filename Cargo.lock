@@ -499,6 +499,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-apple-development"
+version = "0.1.0"
+dependencies = [
+ "exact-apple-session",
+ "exact-engine-api",
+ "exact-loader",
+ "exact-session-host",
+ "serde_json",
+]
+
+[[package]]
 name = "exact-apple-session"
 version = "0.1.0"
 dependencies = [
@@ -1039,6 +1050,17 @@ dependencies = [
  "exact-engine-api",
  "exact-session",
  "exact-session-host",
+]
+
+[[package]]
+name = "exact-session-ios"
+version = "0.1.0"
+dependencies = [
+ "exact-apple-tool",
+ "exact-diag",
+ "exact-session-host",
+ "exact-session-host-conformance",
+ "serde_json",
 ]
 
 [[package]]
