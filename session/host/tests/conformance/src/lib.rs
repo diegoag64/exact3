@@ -16,6 +16,8 @@
 //!   host's can: where it publishes, the host's applied revision advances by at least one
 //!   and no more than the reference's; where it does not, not at all. No answer's applied
 //!   or presented revision goes backwards before a relaunch, nor presented passes applied.
+//!   A `Replayed` token edit is a relaunch: its revisions must equal an independent fresh
+//!   launch replaying the same journal on the edited design, rather than an increment.
 //! - **Another session's completion.** At the first reply the host is first handed the
 //!   reference's capability for the same request: a session of the same app, so the host
 //!   must refuse it as another session's (`WrongSession`) or unknown.
@@ -35,6 +37,11 @@
 //! - **The resolved value.** Every observation reads the colour `title-1` presents, on the
 //!   host through its `Style` record and on the reference from the scene its engine
 //!   published, unless the host refuses `set-token`, which that record serves.
+//! - **Token edits.** Either answer is allowed and recorded in [`Report::edits`]. `Kept`
+//!   preserves outstanding capabilities; `Replayed` mints new ones, refuses the old ones by
+//!   name, and accepts a completion with the new authority. Both preserve URL, texts,
+//!   typed drafts and every request field other than replayed capabilities. A refused edit
+//!   preserves state, capabilities and revisions.
 //! - **The reference** runs on its own copy of the app, so its token edit changes its own
 //!   design, and the app's file is what a host must leave as it was.
 #![forbid(unsafe_code)]
@@ -80,6 +87,8 @@ pub struct Report {
     pub failures: Vec<Failure>,
     pub refused: Vec<Refusal>,
     pub unreached: Vec<Unreached>,
+    /// The answer to each round-trip edit, so a caller can require an in-place edit.
+    pub edits: Vec<Applied>,
 }
 
 /// The inputs (a press, a typing, a Back) the platform's own pipeline has delivered to the
@@ -253,6 +262,7 @@ struct Run<'h, 'w, H: Host> {
     order: Vec<Cap>,
     hosted: Vec<Cap>,
     journal: Vec<Act>,
+    edits: Vec<Applied>,
 }
 
 impl<H: Host> Run<'_, '_, H> {
@@ -759,6 +769,7 @@ pub fn conform_with<H: Host>(
         order: vec![],
         hosted: vec![],
         journal,
+        edits: vec![],
     };
     let launched = (run.seen(), run.at);
     let mut unreached = vec![];
@@ -805,23 +816,7 @@ pub fn conform_with<H: Host>(
         run.fail("relaunch", &fresh, &launched);
     }
     run.step = "replay".into();
-    for act in run.journal.clone() {
-        let record = match act {
-            Act::Send(record) => record,
-            Act::Reply(ticket, reply) => {
-                let at = run.order.iter().position(|c| c.ticket == ticket);
-                match at.and_then(|i| run.hosted.get(i)).cloned() {
-                    Some(capability) => Record::Reply { capability, reply },
-                    None => {
-                        run.fail("replay", "no such request", ticket);
-                        continue;
-                    }
-                }
-            }
-        };
-        let _ = run.send(record);
-        run.requests();
-    }
+    run.replay(&run.journal.clone());
     let replayed = run.seen();
     if !replayed.differs(&last).is_empty() {
         run.fail("replay", &replayed, &last);
@@ -830,6 +825,37 @@ pub fn conform_with<H: Host>(
 }
 
 impl<H: Host> Run<'_, '_, H> {
+    /// Replay through the host's records, pairing each newly released capability by order.
+    fn replay(&mut self, journal: &[Act]) {
+        for act in journal.iter().cloned() {
+            let record = match act {
+                Act::Send(record) => record,
+                Act::Reply(ticket, reply) => {
+                    let at = self.order.iter().position(|c| c.ticket == ticket);
+                    match at.and_then(|i| self.hosted.get(i)).cloned() {
+                        Some(capability) => Record::Reply { capability, reply },
+                        None => {
+                            self.fail("replay", "no such request", ticket);
+                            continue;
+                        }
+                    }
+                }
+            };
+            let held = matches!(record, Record::SetToken { .. })
+                .then(|| self.requests())
+                .flatten();
+            let answer = self.send(record);
+            let work = self.requests();
+            if matches!(answer, Ok(Answered::TokenSet(Applied::Replayed))) {
+                for (old, new) in held.iter().flatten().zip(work.iter().flatten()) {
+                    if let Some(at) = self.hosted.iter().position(|c| *c == old.capability) {
+                        self.hosted[at] = new.capability.clone();
+                    }
+                }
+            }
+        }
+    }
+
     /// Close the host, which must refuse what follows, and the reference.
     fn close(mut self, unreached: Vec<Unreached>) -> Result<Report, String> {
         self.step = "close".into();
@@ -844,6 +870,7 @@ impl<H: Host> Run<'_, '_, H> {
             failures,
             refused,
             unreached,
+            edits: self.edits,
         })
     }
 }

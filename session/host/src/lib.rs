@@ -49,8 +49,8 @@ pub enum Record {
     },
     /// Where the first node with this test id came from.
     Inspect(String),
-    /// Apply a design token's new value to the running app, keeping its state. The design
-    /// file is the session's: a host changes only its running app.
+    /// Apply a design token's new value, in place or by relaunch and journal replay.
+    /// The design file is the session's: a host changes only its running app.
     SetToken {
         name: String,
         value: String,
@@ -124,9 +124,12 @@ pub enum Answered {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Applied {
-    /// In place: the URL, texts typed and requests outstanding are the app's own still.
+    /// In place: state and outstanding capabilities stay; applied advances by at least
+    /// one and by no more than the reference presenting every revision as each record ends.
     Kept,
-    /// By relaunching and replaying the journal to where it stood.
+    /// Relaunch on the edited design and replay the journal: revisions restart, URL,
+    /// texts and drafts stay, and requests keep every field but newly minted capabilities.
+    /// Old capabilities are refused; completions using the new capabilities can land.
     Replayed,
 }
 
@@ -144,7 +147,8 @@ pub enum Through {
 /// and `applied` advances exactly when the app's engine publishes a revision. Both are the
 /// engine's revision numbers, zero at launch and never going backwards before a relaunch;
 /// over records whose turns publish, `applied` advances by at least one and by no more than
-/// the engine's numbers do when each revision is presented as its record ends.
+/// the engine's numbers do when each revision is presented as its record ends. A replayed
+/// token edit has a fresh launch's revisions, checked by relaunch and replay on that design.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Revisions {
     pub applied: u64,

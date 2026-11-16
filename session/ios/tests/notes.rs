@@ -33,6 +33,13 @@ fn notes_host_conforms() {
     };
     let report =
         conform_with(&mut host, &app, &scratch, Some(&mut witness)).expect("conformance runs");
-    assert_eq!(report, Default::default());
+    eprintln!("iOS conformance: {report:#?}");
+    assert_eq!(
+        report,
+        exact_session_host_conformance::Report {
+            edits: vec![exact_session_host::Applied::Replayed],
+            ..Default::default()
+        }
+    );
     std::fs::remove_dir_all(scratch).unwrap();
 }

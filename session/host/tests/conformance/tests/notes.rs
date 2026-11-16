@@ -343,7 +343,13 @@ fn a_declared_platform_claim_is_unchecked_without_a_witness() {
 fn the_interim_host_conforms_against_a_witness_of_no_platform_input() {
     let mut witness = nothing_delivered;
     let checked = report(Seed::None, "witnessed", Some(&mut witness));
-    assert_eq!(checked, Report::default());
+    assert_eq!(
+        checked,
+        Report {
+            edits: vec![Applied::Kept],
+            ..Report::default()
+        }
+    );
 }
 
 #[test]

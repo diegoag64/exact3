@@ -4,9 +4,10 @@
 //! The colour `title-1` presents is read on both sides; the host is sent an edit of the
 //! token it resolves through, and the reference takes the same edit. Then the host's colour
 //! is the reference's, which is not the colour before; its URL, texts and requests are the
-//! reference's; its applied revision advanced as an engine's does; a host that says it kept
-//! its state still holds the capabilities it had released; and the app's design file is as
-//! it was, since the file is the session's. An unknown token and a value of the wrong kind
+//! reference's. `Kept` advances revisions and keeps capabilities; `Replayed` restarts
+//! revisions, mints capabilities, refuses the old ones and accepts the new ones. A separate
+//! relaunch and replay on the edited design must reproduce its revisions. The design file
+//! is as it was, since the file is the session's. An unknown token and a value of the wrong kind
 //! are each refused as the engine refuses them (`session.refused`) and change nothing. The
 //! relaunch then comes back without the edit, and the replay reaches it again.
 use super::*;
@@ -66,7 +67,8 @@ impl<H: Host> Run<'_, '_, H> {
         if host.as_ref().is_some_and(|h| *h != before) {
             self.fail("style", host, &before);
         }
-        let held = self.capabilities();
+        let held = self.requests();
+        let journal = self.journal.clone();
 
         self.step = "round trip: edit".into();
         let answered = self.send(edit(TOKEN, VALUE));
@@ -76,12 +78,21 @@ impl<H: Host> Run<'_, '_, H> {
         };
         self.journal.push(Act::Send(edit(TOKEN, VALUE)));
         let applied = match answered {
-            Ok(Answered::TokenSet(applied)) => Some(applied),
+            Ok(Answered::TokenSet(applied)) => {
+                self.edits.push(applied);
+                Some(applied)
+            }
             other => {
                 self.fail("edit", other, "the edit applied, and how");
                 None
             }
         };
+        if applied == Some(Applied::Replayed) {
+            // A fresh launch's revisions are compared below, not subtracted from the old app's.
+            self.reference_present();
+            self.stepped = self.at.applied;
+            self.referenced_stepped = self.referenced;
+        }
         self.observe(&[]);
         if self.reference_style() == before {
             return Err(format!(
@@ -95,13 +106,17 @@ impl<H: Host> Run<'_, '_, H> {
                 "the file as it was",
             );
         }
-        if applied == Some(Applied::Kept) && self.capabilities() != held {
-            let host = format!("{:?}", self.capabilities());
+        if applied == Some(Applied::Kept) && self.requests() != held {
+            let host = self.requests();
             self.fail("kept", host, format!("kept, so still {held:?}"));
+        }
+        if applied == Some(Applied::Replayed) {
+            self.replayed(&journal, held.as_deref());
         }
 
         for (step, name, value) in REFUSED {
             self.step = step.into();
+            let before = (self.seen(), self.at, self.requests());
             let answered = self.send(edit(name, value));
             let (name, value) = (name.into(), value.into());
             let Said::Verdict(_) = self.said(Op::Sync(Question::SetToken { name, value })) else {
@@ -112,6 +127,10 @@ impl<H: Host> Run<'_, '_, H> {
                 other => self.fail("refused", other, "refused as the engine refuses it"),
             }
             self.observe(&[]);
+            let after = (self.seen(), self.at, self.requests());
+            if after != before {
+                self.fail("refused edit changed state", after, before);
+            }
             if design() != file {
                 self.fail(
                     "file",
@@ -123,9 +142,112 @@ impl<H: Host> Run<'_, '_, H> {
         Ok(())
     }
 
-    /// The capabilities of the requests the host holds outstanding, in order.
-    fn capabilities(&mut self) -> Option<Vec<Cap>> {
-        let work = self.requests()?;
-        Some(work.into_iter().map(|w| w.capability).collect())
+    /// A replayed edit must retire old authority, reproduce a fresh replay, and take a
+    /// completion with new authority. The reference still supplies the app's semantics.
+    fn replayed(&mut self, journal: &[Act], held: Option<&[Work<Cap>]>) {
+        let edited = (self.seen(), self.at);
+        let fresh = self.requests();
+        let completion = Completion::Failed {
+            kind: FailureKind::Network,
+            message: "token edit completion".into(),
+        };
+        for old in held.into_iter().flatten() {
+            if fresh
+                .as_ref()
+                .is_some_and(|ws| ws.iter().any(|w| w.capability == old.capability))
+            {
+                self.fail(
+                    "new capability",
+                    &old.capability,
+                    "newly minted after replay",
+                );
+            }
+            let verdict = self.send(Record::Reply {
+                capability: old.capability.clone(),
+                reply: completion.clone(),
+            });
+            if !matches!(
+                verdict,
+                Ok(Answered::Replied(
+                    Verdict::WrongSession | Verdict::StaleGeneration | Verdict::UnknownCapability
+                ))
+            ) {
+                self.fail(
+                    "old capability",
+                    verdict,
+                    "WrongSession, StaleGeneration or UnknownCapability",
+                );
+            }
+        }
+        if (self.seen(), self.at) != edited {
+            let after = (self.seen(), self.at);
+            self.fail("old capability changed state", after, &edited);
+        }
+        self.step = "round trip: new capability".into();
+        let Said::Work(reference) = self.said(Op::Outstanding) else {
+            unreachable!()
+        };
+        let hosted = self.requests().unwrap_or_default();
+        if reference.is_empty() {
+            self.fail(
+                "new capability",
+                "no outstanding request",
+                "a completion to exercise",
+            );
+        }
+        let mut completions = vec![];
+        for (host, reference) in hosted.iter().zip(reference) {
+            let host = self.send(Record::Reply {
+                capability: host.capability.clone(),
+                reply: completion.clone(),
+            });
+            let ticket = reference.capability.ticket;
+            let reference = self.said(Op::Answer {
+                capability: reference.capability,
+                reply: completion.clone(),
+            });
+            if !matches!(host, Ok(Answered::Replied(Verdict::Accepted))) {
+                self.fail("new capability", host, "Accepted");
+            }
+            assert!(matches!(reference, Said::Verdict(Verdict::Accepted)));
+            let act = Act::Reply(ticket, completion.clone());
+            self.journal.push(act.clone());
+            completions.push(act);
+        }
+        self.observe(&[]);
+        let completed = (self.seen(), self.at);
+
+        self.step = "round trip: replayed revisions".into();
+        if self.refuses(&Record::Relaunch) {
+            self.fail(
+                "replayed revisions",
+                "reopen refused",
+                "a relaunch and replay to compare",
+            );
+            return;
+        }
+        let _ = self.send(Record::Relaunch);
+        self.hosted.clear();
+        // Open boots the engine. The edit rebuilds that fresh launch with the new design;
+        // the rest of the journal then runs on it.
+        self.replay(&journal[..1]);
+        let _ = self.send(edit(TOKEN, VALUE));
+        self.hosted.clear();
+        self.requests();
+        self.replay(&journal[1..]);
+        let reproduced = (self.seen(), self.at);
+        if edited.1 != reproduced.1 {
+            self.fail("replayed revisions", edited.1, reproduced.1);
+        }
+        for what in edited.0.differs(&reproduced.0) {
+            self.fail(what, &edited.0, &reproduced.0);
+        }
+        self.replay(&completions);
+        let reproduced = (self.seen(), self.at);
+        if completed != reproduced {
+            self.fail("replayed completion", reproduced, completed);
+        }
+        let _ = self.send(Record::Cancelled);
+        self.stepped = self.at.applied;
     }
 }
