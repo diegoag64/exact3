@@ -80,7 +80,9 @@ impl Handle {
 }
 
 /// Start the session that keeps its state under `dir`, building its engine with `make`
-/// (again for each reopen), or attach to the one already there.
+/// (again for each reopen), or attach to the one already there. A session under
+/// `<app>/.exact` acts for `<app>`: it keeps the design file its edits write as it was, so
+/// a reopen rebuilds the app each checkpoint names.
 pub fn start<E, F>(dir: &Path, make: F) -> Result<Started, String>
 where
     E: Engine + 'static,
@@ -97,7 +99,7 @@ where
     let (calls, inbox) = mpsc::channel::<Msg>();
     let (ready, built) = mpsc::channel();
     let closed = Arc::new(AtomicBool::new(false));
-    let (closed2, at) = (closed.clone(), path.clone());
+    let (closed2, at, dir) = (closed.clone(), path.clone(), dir.to_path_buf());
     let actor = std::thread::spawn(move || {
         let ending = Ending(closed2, at);
         let engine = match make() {
@@ -105,7 +107,10 @@ where
             Err(e) => return ready.send(Err(e)).unwrap_or(()),
         };
         let _ = ready.send(Ok(()));
-        let closing = serve(state::State::new(engine, Box::new(make)), inbox);
+        let app = (dir.parent())
+            .filter(|p| p.ends_with(".exact"))
+            .and_then(Path::parent);
+        let closing = serve(state::State::new(engine, Box::new(make), app), inbox);
         drop(ending);
         if let Some((tell, reply)) = closing {
             let _ = tell.send(reply);

@@ -8,7 +8,7 @@ fn make() -> Result<exact_engine_interim::Interim, String> {
     )
 }
 fn captured_presentation(seed: bool) {
-    let mut state = State::new(make().unwrap(), Box::new(make));
+    let mut state = State::new(make().unwrap(), Box::new(make), None);
     state.ignore_cursor = seed;
     state.handle(Op::Open("/".into())).unwrap();
     let checkpoint = state.checkpoint();
@@ -58,7 +58,7 @@ fn failure_kinds_survive_record_text_and_checkpoint_replay() {
         FailureKind::Status,
         FailureKind::Decode,
     ] {
-        let mut state = State::new(make().unwrap(), Box::new(make));
+        let mut state = State::new(make().unwrap(), Box::new(make), None);
         state.handle(Op::Open("/".into())).unwrap();
         let Answer::Work(work) = state.handle(Op::TakeWork).unwrap() else {
             panic!("work");
@@ -91,4 +91,64 @@ fn failure_kinds_survive_record_text_and_checkpoint_replay() {
             Ok(Answer::Url(_))
         ));
     }
+}
+
+/// A copy of the notes app's sources in `/tmp`, so an edit leaves the tree alone.
+fn copied(name: &str) -> std::path::PathBuf {
+    let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes");
+    let app = std::path::PathBuf::from(format!("/tmp/exs-state-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&app).unwrap();
+    for file in ["app.contract", "app.forma"] {
+        std::fs::copy(from.join(file), app.join(file)).unwrap();
+    }
+    app
+}
+
+/// Open the copy, edit its token, and reopen the checkpoint before the edit.
+fn reopened_before_an_edit(
+    name: &str,
+    acts_for_app: bool,
+    outside: bool,
+) -> Result<Answer, Refused> {
+    let app = copied(name);
+    let made = app.join("app.contract");
+    let make = move || exact_engine_interim::Interim::new(&made, 7);
+    let mut state = State::new(
+        make().unwrap(),
+        Box::new(make),
+        acts_for_app.then_some(&*app),
+    );
+    state.handle(Op::Open("/".into())).unwrap();
+    let before = state.checkpoint();
+    let (name, value) = ("note.ink".to_string(), "#b91c1c".to_string());
+    let edited = state
+        .handle(Op::Sync(Question::SetToken { name, value }))
+        .unwrap();
+    assert!(matches!(edited, Answer::Answered(_)) && state.checkpoint() != before);
+    if outside {
+        std::fs::write(app.join("app.forma"), "forma notes\n").unwrap();
+    }
+    let reopened = state.handle(Op::Reopen(before));
+    let _ = std::fs::remove_dir_all(&app);
+    reopened
+}
+
+#[test]
+fn a_reopen_across_an_edit_is_refused_when_the_session_keeps_no_copy_of_the_app() {
+    let reopened = reopened_before_an_edit("none", false, false);
+    assert!(
+        matches!(reopened, Err(r) if r.code == Code::NotReproduced && r.message.contains("no copy"))
+    );
+}
+
+#[test]
+fn a_reopen_is_refused_when_the_design_file_changed_outside_the_session() {
+    let reopened = reopened_before_an_edit("outside", true, true);
+    assert!(
+        matches!(reopened, Err(r) if r.code == Code::NotReproduced && r.message.contains("outside"))
+    );
+    assert!(matches!(
+        reopened_before_an_edit("kept", true, false),
+        Ok(Answer::Url(_))
+    ));
 }

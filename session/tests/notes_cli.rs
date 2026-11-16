@@ -1,7 +1,9 @@
 //! Acceptance B: the built `exact`, one process per operation as a person runs it, through
-//! the notes slice: the list, a note, a typed edit, a failed save answered by hand, Back,
-//! an inspection, and a reopen of an earlier checkpoint. Each envelope's verdict,
-//! checkpoint and result fields are checked, and each envelope against its verb's schema.
+//! the notes slice: the list, Back cancelling a detail request, the cached list, a note, a
+//! typed edit, a failed save and a successful one answered by hand, Back, an inspection, a
+//! token set and restored across reopens, and a reopen of an earlier checkpoint. Each
+//! envelope's verdict, checkpoint and result fields are checked, and each envelope against
+//! its verb's schema.
 //! The session's seeds run the same walk and are refused at a named step.
 mod support;
 
@@ -78,37 +80,58 @@ fn walk(app: &Path) -> Result<(), Wrong> {
         r["texts"] == json!(["Groceries", "Ideas"])
     })?;
 
+    let e = at("press a row to cancel", &["press", "row-2"])?;
+    passes("press a row to cancel", &e, 3, |r| {
+        asked(&r["released"]) == [req(2, "GET", "/notes/2")]
+    })?;
+    let e = at("Back cancels the detail request", &["back"])?;
+    passes("Back cancels the detail request", &e, 4, |r| {
+        r["url"] == "/" && r["cancelled"] == json!([2])
+    })?;
+    let e = at("nothing outstanding after Back", &["requests"])?;
+    passes("nothing outstanding after Back", &e, 4, |r| {
+        r["outstanding"] == json!([])
+    })?;
+    let e = at("open / : the cached list", &["open", "/"])?;
+    passes("open / : the cached list", &e, 5, |r| {
+        r["url"] == "/" && r["released"] == json!([])
+    })?;
+    let e = at("the cached list shows", &["show", "list"])?;
+    passes("the cached list shows", &e, 5, |r| {
+        r["texts"] == json!(["Groceries", "Ideas"])
+    })?;
+
     let e = at("press a row", &["press", "row-2"])?;
-    let pressed = passes("press a row", &e, 3, |r| {
-        r["url"] == "/notes/2" && asked(&r["released"]) == [req(2, "GET", "/notes/2")]
+    let pressed = passes("press a row", &e, 6, |r| {
+        r["url"] == "/notes/2" && asked(&r["released"]) == [req(3, "GET", "/notes/2")]
     })?;
     let title_then = at("the title then", &["show", "title"])?["result"]["texts"].clone();
     let asked_then = asked(&at("the requests then", &["requests"])?["result"]["outstanding"]);
     let e = at(
         "answer the note",
-        &["answer", "2", "--body", "data/note-2.json"],
+        &["answer", "3", "--body", "data/note-2.json"],
     )?;
-    passes("answer the note", &e, 4, |_| true)?;
+    passes("answer the note", &e, 7, |_| true)?;
     let e = at("show the note", &["show", "title"])?;
-    passes("show the note", &e, 4, |r| r["texts"] == json!(["Ideas"]))?;
+    passes("show the note", &e, 7, |r| r["texts"] == json!(["Ideas"]))?;
 
     let e = at(
         "type a title",
         &["type", "title", "--text", "Ideas, sorted"],
     )?;
-    passes("type a title", &e, 5, |r| r["released"] == json!([]))?;
+    passes("type a title", &e, 8, |r| r["released"] == json!([]))?;
     let e = at("show the typed title", &["show", "title"])?;
-    passes("show the typed title", &e, 5, |r| {
+    passes("show the typed title", &e, 8, |r| {
         r["texts"] == json!(["Ideas, sorted"])
     })?;
+    let body = r#"{"id":"2","title":"Ideas, sorted"}"#;
     let e = at("press save", &["press", "save"])?;
-    let saved = passes("press save", &e, 6, |r| {
-        let body = r["released"][0]["body"] == r#"{"id":"2","title":"Ideas, sorted"}"#;
-        body && asked(&r["released"]) == [req(3, "PATCH", "/notes/2")]
+    let saved = passes("press save", &e, 9, |r| {
+        r["released"][0]["body"] == body && asked(&r["released"]) == [req(4, "PATCH", "/notes/2")]
     })?;
     let e = at("requests after the save", &["requests"])?;
-    passes("requests after the save", &e, 6, |r| {
-        asked(&r["outstanding"]) == [req(3, "PATCH", "/notes/2")]
+    passes("requests after the save", &e, 9, |r| {
+        asked(&r["outstanding"]) == [req(4, "PATCH", "/notes/2")]
     })?;
 
     let error = "The note couldn't be saved.";
@@ -116,7 +139,7 @@ fn walk(app: &Path) -> Result<(), Wrong> {
         "a wait that misses",
         &["wait", "error", "--shows", error, "--within", "50"],
     )?;
-    refused("a wait that misses", &e, "session.wait-missed", 6)?;
+    refused("a wait that misses", &e, "session.wait-missed", 9)?;
     let waiter = {
         let app = app.to_path_buf();
         std::thread::spawn(move || {
@@ -127,41 +150,60 @@ fn walk(app: &Path) -> Result<(), Wrong> {
             )
         })
     };
-    let e = at("the save fails", &["answer", "3", "--failed", "offline"])?;
-    passes("the save fails", &e, 7, |r| {
-        asked(&r["released"]) == [req(4, "GET", "/notes")]
+    let e = at("the save fails", &["answer", "4", "--failed", "offline"])?;
+    passes("the save fails", &e, 10, |r| {
+        asked(&r["released"]) == [req(5, "GET", "/notes")]
     })?;
     let e = waiter.join().expect("the waiter ran")?;
-    passes("a wait the failure satisfies", &e, 7, |r| {
+    passes("a wait the failure satisfies", &e, 10, |r| {
         r["held"] == json!(format!("[{error:?}]"))
     })?;
     let e = at("show the error", &["show", "error"])?;
-    passes("show the error", &e, 7, |r| r["texts"] == json!([error]))?;
+    passes("show the error", &e, 10, |r| r["texts"] == json!([error]))?;
     let e = at("the draft is kept", &["show", "title"])?;
-    passes("the draft is kept", &e, 7, |r| {
+    passes("the draft is kept", &e, 10, |r| {
         r["texts"] == json!(["Ideas, sorted"])
     })?;
 
+    let e = at("save again", &["press", "save"])?;
+    passes("save again", &e, 11, |r| {
+        r["released"][0]["body"] == body && asked(&r["released"]) == [req(6, "PATCH", "/notes/2")]
+    })?;
+    let e = at(
+        "the save lands",
+        &["answer", "6", "--body", "data/note-2-saved.json"],
+    )?;
+    passes("the save lands", &e, 12, |r| {
+        asked(&r["released"]) == [req(7, "GET", "/notes")] && r["cancelled"] == json!([5])
+    })?;
+    let e = at("the error is gone", &["show", "error"])?;
+    refused("the error is gone", &e, "session.no-target", 12)?;
+    let e = at("the list asked again", &["requests"])?;
+    passes("the list asked again", &e, 12, |r| {
+        asked(&r["outstanding"]) == [req(7, "GET", "/notes")]
+    })?;
+
     let e = at("back", &["back"])?;
-    passes("back", &e, 8, |r| {
+    passes("back", &e, 13, |r| {
         r["url"] == "/" && r["cancelled"] == json!([])
     })?;
     let e = at("inspect a title", &["inspect", "title-1"])?;
-    passes("inspect a title", &e, 8, |r| {
+    let before = passes("inspect a title", &e, 13, |r| {
         let tokens = json!([{ "property": "text_color", "token": "note.ink" }]);
         r["file"] == "app.contract"
             && r["text"] == r#"text n.title color="note.ink" testId=`title-${n.id}`"#
             && r["tokens"] == tokens
     })?;
+    tokens(app, &before)?;
 
     let e = at("reopen", &["reopen", &pressed])?;
-    passes("reopen", &e, 3, |r| {
+    passes("reopen", &e, 6, |r| {
         r["checkpoint"] == pressed && r["url"] == "/notes/2"
     })?;
     let e = at("the title as it was", &["show", "title"])?;
-    passes("the title as it was", &e, 3, |r| r["texts"] == title_then)?;
+    passes("the title as it was", &e, 6, |r| r["texts"] == title_then)?;
     let e = at("the requests as they were", &["requests"])?;
-    passes("the requests as they were", &e, 3, |r| {
+    passes("the requests as they were", &e, 6, |r| {
         asked(&r["outstanding"]) == asked_then
     })?;
     let e = at("a later checkpoint is gone", &["reopen", &saved])?;
@@ -169,17 +211,58 @@ fn walk(app: &Path) -> Result<(), Wrong> {
         "a later checkpoint is gone",
         &e,
         "session.unknown-checkpoint",
-        3,
+        6,
     )?;
     let e = at("a URL no route matches", &["open", "/nowhere"])?;
-    passes("a URL no route matches", &e, 4, |r| r["url"] == "/nowhere")?;
+    passes("a URL no route matches", &e, 7, |r| r["url"] == "/nowhere")?;
     let e = at("the not-found page", &["show", "not-found"])?;
-    passes("the not-found page", &e, 4, |r| {
+    passes("the not-found page", &e, 7, |r| {
         r["texts"] == json!(["Page not found", "There is no page at /nowhere.", "Home"])
     })?;
     let e = at("Back from not-found", &["back"])?;
-    passes("Back from not-found", &e, 5, |r| r["url"] == "/notes/2")?;
+    passes("Back from not-found", &e, 8, |r| r["url"] == "/notes/2")?;
     Ok(())
+}
+
+/// A token edit is an event of the checkpoint: it moves it, and a reopen rebuilds the app
+/// each checkpoint names. Two edits, the second the first's inverse, restore the file.
+fn tokens(app: &Path, before: &str) -> Result<(), Wrong> {
+    let at = |name, words: &[&str]| run(app, name, words);
+    let design = || std::fs::read(app.join("app.forma")).unwrap_or_default();
+    let file =
+        |name: &str, holds: bool| holds.then_some(()).ok_or((name.into(), "app.forma".into()));
+    let (opened, line) = (design(), |v| format!("  note.ink = {v}  scheme=fixed"));
+    let (old, new) = (line("#1d4ed8"), line("#b91c1c"));
+    let set = |name, value| at(name, &["set-token", "note.ink", "--value", value]);
+    let e = set("set the token: the checkpoint moves", "#b91c1c")?;
+    let after = passes("set the token: the checkpoint moves", &e, 13, |r| {
+        r["checkpoint"] != before && r["diff"] == json!([format!("-{old}"), format!("+{new}")])
+    })?;
+    let edited = design();
+    file("the edit is in the file", edited != opened)?;
+    let e = at("reopen after the edit", &["reopen", &after])?;
+    passes("reopen after the edit", &e, 13, |r| {
+        r["checkpoint"] == after
+    })?;
+    file("reopen after the edit: the edited app", design() == edited)?;
+    let e = at("reopen before the edit", &["reopen", before])?;
+    passes("reopen before the edit", &e, 13, |r| {
+        r["checkpoint"] == before
+    })?;
+    file(
+        "reopen before the edit: the app as it was",
+        design() == opened,
+    )?;
+    let e = set("set the token again", "#b91c1c")?;
+    passes("set the token again", &e, 13, |r| r["checkpoint"] == after)?;
+    let e = set("set it back", "#1d4ed8")?;
+    passes("set it back", &e, 13, |r| {
+        r["checkpoint"] != after && r["diff"] == json!([format!("-{new}"), format!("+{old}")])
+    })?;
+    file(
+        "set it back: the file restored byte for byte",
+        design() == opened,
+    )
 }
 
 /// A copy of the notes app whose session is closed when the copy is dropped.
@@ -206,7 +289,8 @@ fn notes_cli() {
 fn seeded(name: &str, seed: Seed) -> Option<String> {
     let scratch = Scratch::new(name);
     let app = copied(&scratch);
-    let (real, served) = (scratch.0.join("real"), app.clone());
+    // Under the app's `.exact`, so the session acts for the app, as `exact open`'s does.
+    let (real, served) = (app.join(".exact/real"), app.clone());
     let started = exact_session::start(&real, move || exact_session::interim(&served));
     assert!(matches!(started, Ok(exact_session::Started::New(_))));
     support::proxy(&exact_session::default_dir(&app).unwrap(), &real, seed);
@@ -227,20 +311,47 @@ fn seeded_a_reply_whose_checkpoint_names_the_wrong_turn() {
 fn seeded_a_reopen_that_replays_one_event_short() {
     assert_eq!(
         seeded("short", Seed::ReopensOneShort).as_deref(),
-        Some("reopen")
+        Some("reopen after the edit: the edited app")
     );
 }
 
 #[test]
 fn seeded_an_answered_request_left_outstanding() {
     let step = seeded("kept", Seed::KeepsAnswered);
-    assert_eq!(step.as_deref(), Some("requests after the save"));
+    assert_eq!(step.as_deref(), Some("nothing outstanding after Back"));
 }
 
 #[test]
 fn seeded_a_wait_that_reports_its_condition_held_when_it_did_not() {
     let step = seeded("false", Seed::WaitsFalsely);
     assert_eq!(step.as_deref(), Some("a wait that misses"));
+}
+
+#[test]
+fn seeded_a_back_that_does_not_report_the_cancelled_request() {
+    let step = seeded("drops", Seed::DropsCancelled);
+    assert_eq!(step.as_deref(), Some("Back cancels the detail request"));
+}
+
+#[test]
+fn seeded_an_open_of_the_cached_list_that_releases_a_request() {
+    let step = seeded("cached", Seed::ReleasesOnOpen);
+    assert_eq!(step.as_deref(), Some("open / : the cached list"));
+}
+
+#[test]
+fn seeded_a_token_edit_that_leaves_the_checkpoint_where_it_was() {
+    let step = seeded("edit", Seed::EditKeepsCheckpoint);
+    assert_eq!(step.as_deref(), Some("set the token: the checkpoint moves"));
+}
+
+#[test]
+fn seeded_a_reopen_that_replays_against_the_current_file() {
+    let step = seeded("file", Seed::ReplaysCurrentFile);
+    assert_eq!(
+        step.as_deref(),
+        Some("reopen before the edit: the app as it was")
+    );
 }
 
 /// `exact type` posts its input and runs it in one request: a second client reading after

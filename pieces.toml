@@ -89,7 +89,7 @@ path = "session"
 check = "cargo test -p exact-session"
 seeded = "cargo test -p exact-session seeded_"
 interface = "session/api/src/lib.rs"
-ceiling = 1197
+ceiling = 1226 # Edits journaled between turns, and the design file restored before a replay.
 
 [[piece]]
 path = "engine"

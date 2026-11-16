@@ -91,6 +91,14 @@ pub enum Seed {
     KeepsAnswered,
     /// A wait that missed reports its condition held.
     WaitsFalsely,
+    /// Back's turn reports no cancelled request.
+    DropsCancelled,
+    /// An open, once a request has been listed, reports that request released again.
+    ReleasesOnOpen,
+    /// A token edit's reply names the checkpoint before it.
+    EditKeepsCheckpoint,
+    /// A reopen leaves the design file as it was before the reopen.
+    ReplaysCurrentFile,
     /// Not a mutation: after each reply, until one to a request that runs a turn, a
     /// second client reads what `title` shows, and the carrier keeps it.
     ReadsTitle,
@@ -105,6 +113,8 @@ pub struct Memory {
     /// What the second client read, in order, and whether a turn has run since.
     pub read: Vec<Vec<String>>,
     ran: bool,
+    /// The first request listed as outstanding.
+    first: Option<Value>,
 }
 
 /// What `title` shows, as a second client of the session at `to` reads it.
@@ -131,12 +141,17 @@ pub fn proxy(front: &Path, to: &Path, seed: Seed) -> Arc<Mutex<Memory>> {
         Arc::new(Mutex::new(Memory::default())),
     );
     let kept = memory.clone();
+    let design = front
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("app.forma");
     std::thread::spawn(move || {
         for client in listener.incoming().flatten() {
-            let (to, memory) = (to.clone(), memory.clone());
+            let (to, memory, design) = (to.clone(), memory.clone(), design.clone());
             std::thread::spawn(move || {
                 if let Ok(upstream) = UnixStream::connect(&to) {
-                    relay(client, upstream, seed, &memory, &to);
+                    relay(client, upstream, seed, &memory, (&to, &design));
                 }
             });
         }
@@ -159,11 +174,11 @@ fn relay(
     upstream: UnixStream,
     seed: Seed,
     memory_of: &Mutex<Memory>,
-    to: &Path,
+    (to, design): (&Path, &Path),
 ) {
     let (mut out, mut up) = (client.try_clone().unwrap(), upstream.try_clone().unwrap());
     let (mut client, mut upstream) = (BufReader::new(client), BufReader::new(upstream));
-    let mut held: Option<Value> = None;
+    let (mut held, mut opened): (Option<Value>, bool) = (None, false);
     let mut carry = |request: &Value| -> Option<Value> {
         put(&mut up, request)?;
         line(&mut upstream)
@@ -199,6 +214,8 @@ fn relay(
         if let Some(ticket) = op.get("answer").map(|a| a["capability"]["ticket"].clone()) {
             memory.answered.push(ticket);
         }
+        opened |= op.get("open").is_some();
+        let file = std::fs::read(design).unwrap_or_default();
         // A wait may be in flight here while another connection answers.
         drop(memory);
         let Some(mut reply) = carry(&request) else {
@@ -232,6 +249,40 @@ fn relay(
                 memory.listed.extend(listed.iter().cloned());
                 reply["result"]["Ok"]["work"] = json!(listed);
             }
+            Seed::DropsCancelled if op.get("turns").is_some() => {
+                for turn in reply["result"]["Ok"]["turns"]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                {
+                    turn["cancelled"] = json!([]);
+                }
+            }
+            Seed::ReleasesOnOpen if op == json!("outstanding") => {
+                let listed = reply["result"]["Ok"]["work"].as_array_mut().unwrap();
+                match (&memory.first, opened) {
+                    (None, _) => memory.first = listed.first().cloned(),
+                    (Some(first), true) => listed.push(first.clone()),
+                    _ => {}
+                }
+            }
+            Seed::ReleasesOnOpen if opened && op.get("turns").is_some() => {
+                let first = memory
+                    .first
+                    .as_ref()
+                    .map(|w| w["capability"]["ticket"].clone());
+                let turns = reply["result"]["Ok"]["turns"].as_array_mut().unwrap();
+                if let (Some(ticket), Some(turn)) = (first, turns.last_mut()) {
+                    turn["released"].as_array_mut().unwrap().push(ticket);
+                }
+            }
+            Seed::EditKeepsCheckpoint if op["sync"].get("SetToken").is_some() => {
+                let n = memory.checkpoints.len();
+                reply["checkpoint"] = json!(memory.checkpoints[n.saturating_sub(2)]);
+            }
+            Seed::ReplaysCurrentFile if asked.is_some() => {
+                std::fs::write(design, &file).unwrap();
+            }
             Seed::WaitsFalsely
                 if op.get("wait").is_some() && reply["result"]["Err"].is_object() =>
             {
@@ -262,6 +313,7 @@ pub fn exact_binary() -> PathBuf {
         .get_or_init(|| {
             let built = std::process::Command::new(env!("CARGO"))
                 .args(["build", "--quiet", "-p", "exact-cli", "--bin", "exact"])
+                .args(["--bin", "exact-session"])
                 .current_dir(env!("CARGO_MANIFEST_DIR"))
                 .status()
                 .expect("cargo runs");

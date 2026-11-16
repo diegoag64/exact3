@@ -1,14 +1,16 @@
 //! What a session holds, and how each request changes it.
 //!
 //! The journal has one entry per turn the engine recorded, in order: the external event
-//! that caused it, with what the turn record leaves out (a delivery's reply, an edit's
-//! value). A checkpoint is a prefix of it. Reopening one builds a fresh engine and replays
-//! the prefix, including its presentation cursor; replay must give the same turn records.
+//! that caused it, with what the turn record leaves out (a delivery's reply). Between turns
+//! come the host's presentation calls and the session's edits to the app. A checkpoint is
+//! a prefix of both. Reopening one builds a fresh engine from the app as the session opened
+//! it and replays the prefix; replay must give the same turn records.
 use crate::api::{self, Answer, Code, Op, Refused, Until};
 use exact_engine_api::{
     Answered, CapabilityInfo, Cause, Engine, Event, Question, Reply, Ticket, Verdict, Work,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 /// Work as a carrier records it.
 type Seen = Work<CapabilityInfo>;
 #[derive(Clone, Debug)]
@@ -17,7 +19,8 @@ enum Entry {
     Event(Event),
     /// `None`: the turn was a delivery the session did not make, so it cannot replay it.
     Deliver(Ticket, Option<Reply>),
-    Edit(Option<(String, String)>),
+    /// An edit the engine recorded as a turn; the session replays its own between turns.
+    Edit,
 }
 /// Every capability the engine released, with its work, and the work not yet answered or
 /// cancelled.
@@ -72,8 +75,14 @@ pub(crate) struct State<E: Engine> {
     engine: E,
     make: Box<dyn Fn() -> Result<E, String>>,
     journal: Vec<Entry>,
-    /// Calls between turns restore the snapshot and viewport a Shown input resolved against.
-    presentation: Vec<(usize, Op)>,
+    /// Calls between turns, each after the journal's first `n` entries: presentation, which
+    /// restores the snapshot and viewport a Shown input resolved against, and edits.
+    between: Vec<(usize, Op)>,
+    /// The app's design file, which edits write; `None` when the session acts for no app
+    /// directory, and so cannot rebuild an app it edited.
+    design: Option<PathBuf>,
+    /// The design file's bytes before the session's first edit and after its last.
+    kept: Option<(Vec<u8>, Vec<u8>)>,
     #[cfg(test)]
     ignore_cursor: bool,
     /// `digests[n]` is the digest of the journal's first `n` entries.
@@ -84,14 +93,16 @@ pub(crate) struct State<E: Engine> {
     cancelled: Vec<Ticket>,
 }
 impl<E: Engine> State<E> {
-    pub fn new(engine: E, make: Box<dyn Fn() -> Result<E, String>>) -> Self {
+    pub fn new(engine: E, make: Box<dyn Fn() -> Result<E, String>>, app: Option<&Path>) -> Self {
         let (journal, digests, books) = (vec![], vec![crate::digest(0, b"")], Books::new());
         let (work, cancelled) = (vec![], vec![]);
         Self {
             engine,
             make,
             journal,
-            presentation: vec![],
+            between: vec![],
+            design: app.map(|app| app.join("app.forma")),
+            kept: None,
             #[cfg(test)]
             ignore_cursor: false,
             digests,
@@ -104,10 +115,10 @@ impl<E: Engine> State<E> {
         self.journal.len() as u64
     }
     pub fn checkpoint(&self) -> String {
-        self.checkpoint_at(self.journal.len(), self.presentation.len())
+        self.checkpoint_at(self.journal.len(), self.between.len())
     }
     fn checkpoint_at(&self, n: usize, cursor: usize) -> String {
-        let digest = self.presentation[..cursor]
+        let digest = self.between[..cursor]
             .iter()
             .fold(self.digests[n], |d, op| {
                 crate::digest(d, format!("{op:?}").as_bytes())
@@ -116,9 +127,12 @@ impl<E: Engine> State<E> {
     }
     pub fn handle(&mut self, op: Op) -> Result<Answer, Refused> {
         use Op::{Acknowledge, Refuse, Resize, TakeRevision};
-        let host = matches!(&op, Resize(_) | Acknowledge(_) | Refuse(_) | TakeRevision)
+        let edit = matches!(&op, Op::Sync(Question::SetToken { .. }));
+        let host = (edit || matches!(&op, Resize(_) | Acknowledge(_) | Refuse(_) | TakeRevision))
             .then(|| op.clone());
-        let (mut reply, mut edit) = (None, None);
+        let read = |path: &PathBuf| std::fs::read(path).unwrap_or_default();
+        let file = self.design.as_ref().filter(|_| edit).map(read);
+        let mut reply = None;
         let answer = match op {
             Op::Post(event) => Answer::Verdict(self.engine.post(event)),
             Op::Input(event) => Answer::Verdict(match self.engine.post(event) {
@@ -129,15 +143,10 @@ impl<E: Engine> State<E> {
             Op::Refuse(shown) => Answer::Verdict(self.engine.refuse(shown)),
             Op::Acknowledge(shown) => Answer::Verdict(self.engine.acknowledge(shown)),
             Op::Run => Answer::Verdict(self.engine.run()),
-            Op::Sync(question) => {
-                if let Question::SetToken { name, value } = &question {
-                    edit = Some((name.clone(), value.clone()));
-                }
-                match self.engine.sync(question) {
-                    Ok(answered) => Answer::Answered(answered),
-                    Err(verdict) => Answer::Verdict(verdict),
-                }
-            }
+            Op::Sync(question) => match self.engine.sync(question) {
+                Ok(answered) => Answer::Answered(answered),
+                Err(verdict) => Answer::Verdict(verdict),
+            },
             // The engine judges a capability this session issued; one it did not is refused.
             Op::Answer {
                 capability,
@@ -164,20 +173,25 @@ impl<E: Engine> State<E> {
             Op::Reopen(id) => return self.reopen(&id),
             Op::Wait { .. } | Op::Close => unreachable!("the session's loop answers these"),
         };
-        self.absorb(reply, edit);
-        if let Some(op) = host {
-            self.presentation.push((self.journal.len(), op));
+        self.absorb(reply);
+        let edited = edit && matches!(answer, Answer::Answered(_));
+        if let (true, Some(file), Some(path)) = (edited, file, &self.design) {
+            self.kept = Some((self.kept.take().map_or(file, |k| k.0), read(path)));
+        }
+        // A refused edit wrote nothing, and is not an event of the checkpoint.
+        if let Some(op) = host.filter(|_| edited || !edit) {
+            self.between.push((self.journal.len(), op));
         }
         Ok(answer)
     }
     /// Journal the turns the last request caused, and take the work they released.
-    fn absorb(&mut self, mut reply: Option<Reply>, mut edit: Option<(String, String)>) {
+    fn absorb(&mut self, mut reply: Option<Reply>) {
         for turn in self.engine.turns(self.turns()) {
             let entry = match turn.cause {
                 Cause::Open(url) => Entry::Open(url),
                 Cause::Event(event) => Entry::Event(event),
                 Cause::Deliver(ticket) => Entry::Deliver(ticket, reply.take()),
-                Cause::Edit(_) => Entry::Edit(edit.take()),
+                Cause::Edit(_) => Entry::Edit,
             };
             let at = self.digests[self.journal.len()];
             self.digests
@@ -197,12 +211,35 @@ impl<E: Engine> State<E> {
         if n >= self.digests.len() {
             return Err(unknown());
         }
-        let cursor = (0..=self.presentation.len())
+        let cursor = (0..=self.between.len())
             .find(|&p| {
-                self.presentation[..p].iter().all(|(at, _)| *at <= n)
-                    && self.checkpoint_at(n, p) == id
+                self.between[..p].iter().all(|(at, _)| *at <= n) && self.checkpoint_at(n, p) == id
             })
             .ok_or_else(unknown)?;
+        let not = |message: String| Refused::new(Code::NotReproduced, message);
+        if !self.between.iter().any(|(_, op)| matches!(op, Op::Sync(_))) {
+            return self.rebuild(n, cursor);
+        }
+        let (Some(path), Some((opened, written))) = (self.design.clone(), self.kept.clone()) else {
+            let message = "the session's edits changed its app, and a session outside the app's `.exact` directory keeps no copy of it";
+            return Err(not(message.into()));
+        };
+        let write = |bytes: &[u8]| std::fs::write(&path, bytes).map_err(|e| not(e.to_string()));
+        if std::fs::read(&path).ok().as_ref() != Some(&written) {
+            let changed = "changed outside the session since its last edit";
+            return Err(not(format!("{} {changed}", path.display())));
+        }
+        write(&opened)?;
+        let rebuilt = self.rebuild(n, cursor);
+        match &rebuilt {
+            Err(_) => write(&written)?,
+            Ok(_) => self.kept = Some((opened, std::fs::read(&path).unwrap_or_default())),
+        }
+        rebuilt
+    }
+    /// Replay to turn `n` and between-turn call `cursor`, from the app the engine's maker
+    /// reads, and take the result if it reproduces the journal.
+    fn rebuild(&mut self, n: usize, cursor: usize) -> Result<Answer, Refused> {
         let not = |message: String| Refused::new(Code::NotReproduced, message);
         let (fresh, books) = self.replay(n, cursor).map_err(not)?;
         let (mut was, now) = (self.engine.turns(0), fresh.turns(0));
@@ -230,7 +267,7 @@ impl<E: Engine> State<E> {
         }
         (self.engine, self.books) = (fresh, books);
         self.journal.truncate(n);
-        self.presentation.truncate(cursor);
+        self.between.truncate(cursor);
         self.digests.truncate(n + 1);
         (self.work, self.cancelled) = (self.books.outstanding(), vec![]);
         Ok(Answer::Url(self.engine.url()))
@@ -238,16 +275,13 @@ impl<E: Engine> State<E> {
     fn replay(&self, n: usize, cursor: usize) -> Result<(E, Books<E::Capability>), String> {
         #[cfg(test)]
         let cursor = if self.ignore_cursor {
-            self.presentation.len()
+            self.between.len()
         } else {
             cursor
         };
         let (mut engine, mut books) = ((self.make)()?, Books::new());
         for i in 0..=n {
-            for (_, op) in self.presentation[..cursor]
-                .iter()
-                .filter(|(at, _)| *at == i)
-            {
+            for (_, op) in self.between[..cursor].iter().filter(|(at, _)| *at == i) {
                 match op {
                     Op::TakeRevision => {
                         engine.take_revision()?;
@@ -261,7 +295,12 @@ impl<E: Engine> State<E> {
                     Op::Acknowledge(a) => {
                         engine.acknowledge(*a);
                     }
-                    _ => unreachable!("only presentation operations are recorded"),
+                    Op::Sync(edit) => {
+                        engine
+                            .sync(edit.clone())
+                            .map_err(|v| format!("an edit replays as {v:?}"))?;
+                    }
+                    _ => unreachable!("only presentation operations and edits are recorded"),
                 }
                 books.take(&mut engine);
             }
@@ -282,11 +321,7 @@ impl<E: Engine> State<E> {
                     engine.deliver(capability, reply.clone());
                     books.outstanding.remove(ticket);
                 }
-                Entry::Edit(Some((name, value))) => {
-                    let (name, value) = (name.clone(), value.clone());
-                    let _ = engine.sync(Question::SetToken { name, value });
-                }
-                Entry::Deliver(_, None) | Entry::Edit(None) => {
+                Entry::Deliver(_, None) | Entry::Edit => {
                     return Err(format!("turn {i}'s input was not recorded"))
                 }
             }
@@ -319,7 +354,7 @@ impl<E: Engine> State<E> {
             }
         };
         // A question drains posted input, so it may have run turns.
-        self.absorb(None, None);
+        self.absorb(None);
         let Until::Shows { test_id, text } = until else {
             unreachable!()
         };
