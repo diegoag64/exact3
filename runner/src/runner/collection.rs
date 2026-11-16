@@ -157,9 +157,6 @@ impl<D: DataSource> Runner<D> {
             }
             Err(error) => {
                 self.end_turn(turn, false);
-                // This category is emitted only by pre-mutation geometry
-                // validation. A bad host report must leave the runner usable.
-                if !matches!(error, InstanceError::InvalidCollectionFeedback) {}
                 return Err(error.into());
             }
         };

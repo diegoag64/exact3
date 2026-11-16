@@ -74,8 +74,10 @@ pub const CASES: &[&str] = &[
     "repeat-key",
 ];
 pub fn product() -> Vec<Scenario> {
-    let table: serde_json::Value =
-        serde_json::from_str(include_str!("../../../apps/web-fixture/saves/histories.json")).unwrap();
+    let table: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../apps/web-fixture/saves/histories.json"
+    ))
+    .unwrap();
     let rows = candidates();
     assert_eq!(rows.len(), table["candidates"].as_u64().unwrap() as usize);
     let ranges: Vec<[usize; 2]> = serde_json::from_value(table["ranges"].clone()).unwrap();
@@ -226,11 +228,12 @@ pub fn source(s: &Scenario) -> String {
         &s.mode
     };
     let continuation = s.continuation && mode != "parallel";
-    let count = if ["head-refused", "clock", "send-order", "derive-stall"].contains(&s.case.as_str()) {
-        2
-    } else {
-        s.count
-    };
+    let count =
+        if ["head-refused", "clock", "send-order", "derive-stall"].contains(&s.case.as_str()) {
+            2
+        } else {
+            s.count
+        };
     let declaration = source
         .split_once("  mutation saved0")
         .unwrap()
@@ -272,7 +275,11 @@ pub fn source(s: &Scenario) -> String {
                 )
         })
         .collect();
-    let send_count = if s.case == "parallel-bound" { 65 } else { s.sends };
+    let send_count = if s.case == "parallel-bound" {
+        65
+    } else {
+        s.sends
+    };
     let sends: String = (0..count)
         .flat_map(|i| {
             (0..send_count).map(move |j| {
@@ -285,7 +292,10 @@ pub fn source(s: &Scenario) -> String {
             })
         })
         .collect();
-    let status = source.split_once("      text `${pending(saved0)}`").unwrap().1;
+    let status = source
+        .split_once("      text `${pending(saved0)}`")
+        .unwrap()
+        .1;
     let status = format!("      text `${{pending(saved0)}}`{status}");
     let statuses: String = (0..count)
         .map(|i| status.replace("saved0", &format!("saved{i}")))
@@ -313,7 +323,10 @@ pub fn source(s: &Scenario) -> String {
     }
     if s.case == "head-refused" {
         source = source
-            .replace("  view", "  derive witness = failed(saved0) ? 1 : 1 / divisor\n  view")
+            .replace(
+                "  view",
+                "  derive witness = failed(saved0) ? 1 : 1 / divisor\n  view",
+            )
             .replace(
                 "      text `${landed}`",
                 "      text `${witness}` testId=\"witness\"\n      text `${landed}`",
@@ -326,7 +339,7 @@ pub fn source(s: &Scenario) -> String {
         );
     }
     if s.case == "arguments" {
-        source=source.replace("  action pair\n    send saved0 = rename(currentId, title)\n    send saved0 = rename(currentId, title)\n    writes = writes + 1", "  action pair\n    send saved0 = rename(currentId, title)\n    title = \"say \\\"hi\\\"\"\n    currentId = \"a/b ?\"\n    send saved0 = rename(currentId, title)");
+        source=source.replace("  action pair\n    send saved0 = rename(currentId, title)\n    send saved0 = rename(currentId, title)\n    writes = writes + 1", "  action pair\n    send saved0 = rename(currentId, title)\n    send saved0 = rename(currentId, title)\n    title = \"say \\\"hi\\\"\"\n    currentId = \"a/b ?\"");
     }
     if s.case == "action-status" {
         source = source.replace(
@@ -345,13 +358,24 @@ pub fn source(s: &Scenario) -> String {
     }
     if s.case.starts_with("equal-") {
         let value = match s.case.as_str() {
-            "equal-record" => "Note(id=\"a\", title=\"Assigned\") == Note(id=\"a\", title=\"Assigned\")",
-            "equal-list" => "[Note(id=\"a\", title=\"Assigned\")] == [Note(id=\"a\", title=\"Assigned\")]",
+            "equal-record" => {
+                "Note(id=\"a\", title=\"Assigned\") == Note(id=\"a\", title=\"Assigned\")"
+            }
+            "equal-list" => {
+                "[Note(id=\"a\", title=\"Assigned\")] == [Note(id=\"a\", title=\"Assigned\")]"
+            }
             name if name.starts_with("equal-depth-") => {
                 let depth: usize = name.rsplit('-').next().unwrap().parse().unwrap();
                 let value = (0..depth).fold("none".to_owned(), |v, _| format!("some({v})"));
-                return source.replace("  view", &format!("  derive witness = [{value}] == [none]\n  view"))
-                    .replace("      text `${landed}`", "      text `${witness}` testId=\"witness\"\n      text `${landed}`");
+                return source
+                    .replace(
+                        "  view",
+                        &format!("  derive witness = [{value}] == [none]\n  view"),
+                    )
+                    .replace(
+                        "      text `${landed}`",
+                        "      text `${witness}` testId=\"witness\"\n      text `${landed}`",
+                    );
             }
             _ => "saved0 == some(Note(id=\"a\", title=\"Assigned\"))",
         };
@@ -381,7 +405,9 @@ pub fn source(s: &Scenario) -> String {
 
 #[allow(dead_code)]
 pub fn refusal(s: &Scenario) -> Option<&'static str> {
-    if s.case.starts_with("equal-depth-") && s.case.rsplit('-').next().unwrap().parse::<usize>().unwrap() >= 1 {
+    if s.case.starts_with("equal-depth-")
+        && s.case.rsplit('-').next().unwrap().parse::<usize>().unwrap() >= 1
+    {
         Some("`option<option<?>>` holds")
     } else if ["head-refused", "derive-stall"].contains(&s.case.as_str()) {
         Some("mutation status derives are not generated;")

@@ -53,7 +53,9 @@ fn sample(plan: &Plan, refused: bool, rebuild: bool) -> (u64, u64) {
     r.row_writes.record(&frames, &row, slot);
     let mut turn = crate::instance::Turn::default(); // as a checkpoint opens it
     turn.slot(row.clone(), slot, old);
-    r.turn = Some(turn).filter(|_| std::env::var_os("EXACT_TXN_UNRECORDED").is_none());
+    r.turn = std::env::var_os("EXACT_TXN_UNRECORDED")
+        .is_none()
+        .then_some(turn);
     let mut tree = 0;
     let ops = r.update_ops(true, |tree_, u| {
         let (result, cost) = measured(|| {

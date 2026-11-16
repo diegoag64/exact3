@@ -61,28 +61,31 @@ impl Gen<'_> {
             // The url and depth always, so every view shows where it is.
             if out.len() < 2 || self.rng.chance(1, 2) {
                 decls.push_str(&format!("  derive {name} = {e}\n"));
+                self.note_reads(name, e);
                 out.push((name.to_string(), t.clone()));
             }
         }
         out
     }
 
-    /// `nav = verb(nav, …)`: a verb over the router slot.
+    /// `nav = verb(nav, …)`: a verb over the router slot, or over its
+    /// starting value once this path has assigned it.
     pub(crate) fn nav_stmt(&mut self, env: &Env, pad: &str) -> String {
+        let nav = self.readable("nav");
         let verb = match self.rng.weighted(&[4, 3, 2, 2, 2, 2, 2]) {
             0 => {
                 let arg = self.path_arg(env);
-                format!("push(nav, path(\"item\", {arg}))")
+                format!("push({nav}, path(\"item\", {arg}))")
             }
-            1 => format!("push(nav, {})", self.location(env)),
-            2 => format!("open(nav, {})", self.location(env)),
-            3 => "back(nav)".into(),
-            4 => format!("select(nav, {})", quote(self.rng.pick(TABS))),
-            5 => format!("go(nav, {})", self.location(env)),
+            1 => format!("push({nav}, {})", self.location(env)),
+            2 => format!("open({nav}, {})", self.location(env)),
+            3 => format!("back({nav})"),
+            4 => format!("select({nav}, {})", quote(self.rng.pick(TABS))),
+            5 => format!("go({nav}, {})", self.location(env)),
             _ => {
                 let (a, b) = (self.path_arg(env), self.path_arg(env));
                 let verb = *self.rng.pick(&["replace", "push"]);
-                format!("{verb}(nav, path(\"part\", {a}, {b}))")
+                format!("{verb}({nav}, path(\"part\", {a}, {b}))")
             }
         };
         format!("{pad}nav = {verb}\n")

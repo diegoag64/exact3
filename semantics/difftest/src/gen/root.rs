@@ -117,6 +117,7 @@ impl Gen<'_> {
             let e = self.expr(&derive_env, &t, self.size.depth, false);
             let name = format!("d{k}");
             decls.push_str(&format!("  derive {name} = {e}\n"));
+            self.note_reads(&name, &e);
             env.vars.push((name.clone(), t.clone()));
             derive_env.vars.push((name, t));
         }
@@ -204,11 +205,19 @@ impl Gen<'_> {
             self.sent.clear();
             // A body that only calls needs a callee: a mutation's `then`
             // action may call only actions that send nothing.
-            if k > 0 && first[k].is_empty() && !self.callees().is_empty() && self.rng.chance(1, 3) {
-                out.push_str(&self.dispatch(&env, 4));
+            let body = if k > 0
+                && first[k].is_empty()
+                && !self.callees().is_empty()
+                && self.rng.chance(1, 3)
+            {
+                self.dispatch(&env, 4)
             } else {
-                out.push_str(&self.body(&env, &writes, &first[k], 4));
-            }
+                self.body(&env, &writes, &first[k], 4)
+            };
+            out.push_str(&body);
+            self.note_reads(&a.name, &body);
+            let written = std::mem::take(&mut self.written);
+            self.writes.insert(a.name.clone(), written);
             let sending = std::mem::take(&mut self.sending);
             self.sends.push(sending);
         }

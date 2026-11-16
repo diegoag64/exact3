@@ -708,6 +708,15 @@ paths = ["engine/shell", "engine/host", "location", "semantics/difftest", "seman
 reason = "The URL corpus and printed random seed 300 compare the shell with the copied runner under typed admission, including retained refusal mutations; the two tests take 0.32 s after compilation. Lean remains hourly."
 
 [[unit]]
+check = "cargo test -p contract-difftest --lib gen::tests"
+gate = true
+package = "contract-difftest"
+paths = ["contract", "semantics/difftest/src/gen"]
+reason = "The declared rows' generated programs compile: the first 100 of shell check's random half (seed 7), of random, lowering and types (seed 1) and of expansion's size, with none refused, the floor the shell census records. A language change that refuses what the generator writes fails here instead of starving the random halves; the generator seeded to read after writing is refused."
+measured_ms = 1716
+budget_ms = 3500
+
+[[unit]]
 check = "cargo test -p exact-plan --doc --no-fail-fast"
 gate = true
 package = "exact-plan"

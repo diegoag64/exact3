@@ -185,12 +185,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-engine-host"
+version = "0.1.0"
+dependencies = [
+ "exact-engine-api",
+ "exact-kernel",
+ "exact-location",
+ "exact-plan",
+ "exact-scene",
+]
+
+[[package]]
 name = "exact-engine-interim"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "contract-lower",
  "contract-syntax",
  "exact-engine-api",
+ "exact-engine-host",
+ "exact-forma",
  "exact-kernel",
  "exact-location",
  "exact-model",
@@ -251,6 +265,7 @@ dependencies = [
 name = "exact-location"
 version = "0.1.0"
 dependencies = [
+ "exact-route",
  "serde",
 ]
 

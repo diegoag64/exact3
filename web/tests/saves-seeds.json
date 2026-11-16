@@ -292,6 +292,17 @@
     ]
   },
   {
+    "name": "then-refusal-on-delivery",
+    "fixture": "clock",
+    "automatic": true,
+    "edits": [
+      {
+        "from": "defer?'Accepted':land()",
+        "to": "defer?'Accepted':(land(),'Accepted')"
+      }
+    ]
+  },
+  {
     "name": "automatic-progress",
     "fixture": "then-state",
     "automatic": true,

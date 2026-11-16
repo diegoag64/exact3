@@ -280,7 +280,7 @@ impl Update<'_> {
     }
 
     pub(super) fn record_subject(&mut self, subject: &mut Option<Value>, new: Value) {
-        let old = std::mem::replace(subject, Some(new));
+        let old = subject.replace(new);
         self.record(|| Entry::Subject(old));
     }
 

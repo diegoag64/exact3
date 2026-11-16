@@ -17,12 +17,17 @@
 //!
 //! Expressions are typed by construction ([`expr`]); what the checker
 //! refuses that the generator otherwise would write is avoided at the
-//! source and noted where it is.
+//! source and noted where it is. A read after an assignment in one action
+//! is refused (`analyze-read-after-assign`); such a read is written as a
+//! binding of the snapshot taken at the top of the action ([`reads`]).
 
 mod action;
 mod expr;
 mod nav;
+mod reads;
 mod root;
+#[cfg(test)]
+mod tests;
 mod ty;
 mod view;
 
@@ -46,6 +51,10 @@ pub struct Size {
     /// Whether a mutation may be `queue` and a task gated (LLP 1092): the
     /// component-level semantics has neither (`difftest expansion`).
     pub schedule: bool,
+    /// A seeded fault: reads after writes are written as they were before
+    /// the rule refused them ([`tests`]).
+    #[cfg(test)]
+    pub(crate) stale_reads: bool,
 }
 
 impl Default for Size {
@@ -57,6 +66,8 @@ impl Default for Size {
             depth: 3,
             events: 12,
             schedule: true,
+            #[cfg(test)]
+            stale_reads: false,
         }
     }
 }
@@ -195,6 +206,16 @@ pub(crate) struct Gen<'s> {
     pub(crate) sending: Vec<String>,
     /// The mutations each of `actions` may send, by index, once written.
     pub(crate) sends: Vec<Vec<String>>,
+    /// The slots a path of the body being written has assigned, its calls'
+    /// included ([`reads`]).
+    pub(crate) written: Vec<String>,
+    /// The names the body being written reads through a snapshot binding.
+    pub(crate) snapshots: Vec<String>,
+    /// The names each derive and action reads, by name, through the
+    /// derives and actions it names.
+    pub(crate) reads: std::collections::BTreeMap<String, Vec<String>>,
+    /// The slots each action assigns, by name, its calls' included.
+    pub(crate) writes: std::collections::BTreeMap<String, Vec<String>>,
     next: usize,
     /// Which root states say `persist` (LLP 1116 D5): drawn apart from
     /// `rng`, so a seed's program is the one it was with the word added.
@@ -229,6 +250,10 @@ impl<'s> Gen<'s> {
             sent: Vec::new(),
             sending: Vec::new(),
             sends: Vec::new(),
+            written: Vec::new(),
+            snapshots: Vec::new(),
+            reads: Default::default(),
+            writes: Default::default(),
             next: 0,
             persist: Rng::new(seed ^ 0x7065_7273_6973_7421),
         }

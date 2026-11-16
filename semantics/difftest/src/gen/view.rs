@@ -99,6 +99,7 @@ impl Gen<'_> {
             let t = self.pick_ty(&heads);
             let e = self.expr(&heads, &t, self.size.depth.min(2), false);
             out.push_str(&format!("  derive {d} = {e}\n"));
+            self.note_reads(&d, &e);
             env.vars.push((d.clone(), t.clone()));
             heads.vars.push((d, t));
         }
@@ -131,6 +132,7 @@ impl Gen<'_> {
                 Vec::new()
             };
             out.push_str(&self.body(&aenv, &w, &typing, 4));
+            self.written.clear();
             actions.push((a, params));
         }
 

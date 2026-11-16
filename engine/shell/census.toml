@@ -1,15 +1,28 @@
 # Agreement is a floor; differences and outside cases are ceilings.
 # Declared cases remain distinct from agreement.
 [corpus]
-agree = 548
-differ = 9
-declared = 8
+agree = 549
+# Twelve differ. Three of them follow from the definition's refused turn (LLP 1172.005): it
+# rolls the whole turn back, reports the refusal and continues. The shell refuses the turn's
+# tree update but keeps its writes (`CommitRefused kept-state=false`) and reports the handler
+# as having run. No further behaviour is ported into the shell (LLP 1177 §8 item 14).
+#   corpus/edge/key-infinity.contract: infinite keys
+#   corpus/edge/key-nan.contract: nan keys
+#   corpus/shell/refused-answer.contract: an answer that creates an invalid row key is refused and the app goes on
+differ = 12
+declared = 4
 outside = 82
 
 [random]
 seed = 7
 count = 500
-agree = 129
-differ = 1
+# The generator writes no read after an assignment (`analyze-read-after-assign`); 67 of these
+# seeds call a different action than they did before that rule, since the one they called reads
+# what the caller had assigned. Two differ:
+#   gen-165: the shell refuses the boot's commit (`CommitRefused`) that the runner accepts.
+#   gen-386: a tap on an element without a handler with a mutation's `then` pending; the runner
+#     refuses the input (`NoHandler`), the shell runs the `then`, which is refused and rolled back.
+agree = 126
+differ = 2
 declared = 0
-outside = 370
+outside = 372

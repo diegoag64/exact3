@@ -185,9 +185,7 @@ impl<D: DataSource> Runner<D> {
             Ok(receipt) => {
                 self.publish_surfaces(surfaces);
                 if settled && !self.held_edges.is_empty() {
-                    if let Err(error) = self.release_held_edges() {
-                        return Err(error);
-                    }
+                    self.release_held_edges()?;
                 }
                 Ok(receipt)
             }
@@ -253,16 +251,13 @@ impl<D: DataSource> Runner<D> {
                 (ops, surfaces, work)
             }
             Err(e) => {
-                if settled || e != crate::instance::InstanceError::InvalidCollectionFeedback {}
                 return Err(e.into());
             }
         };
         // Only ordinary settlement wakes deferred collection edges; geometry-only
         // feedback must not replenish this work.
         if settled {
-            if let Err(error) = self.wake_deferred_edges() {
-                return Err(error);
-            }
+            self.wake_deferred_edges()?;
         }
         Ok((ops, surfaces, work))
     }

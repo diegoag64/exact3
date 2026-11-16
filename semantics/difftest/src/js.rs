@@ -468,6 +468,37 @@ pub fn shrink(compiler: &Path, case: &Case, tag: &str) -> Result<Case, String> {
     }
 }
 
+/// The `js-differences.toml` law that names `case` with this first differing
+/// pair (the runner's line, the JS target's), if any.
+fn declared(case: &str, runner: &str, js: &str) -> Result<Option<String>, String> {
+    let table: toml::Value =
+        toml::from_str(include_str!("../js-differences.toml")).map_err(|e| e.to_string())?;
+    let laws = table
+        .get("law")
+        .and_then(toml::Value::as_array)
+        .ok_or("js-differences.toml: expected law rows")?;
+    Ok(laws
+        .iter()
+        .find(|law| {
+            law.get("runner").and_then(toml::Value::as_str) == Some(runner)
+                && law.get("js").and_then(toml::Value::as_str) == Some(js)
+                && law
+                    .get("cases")
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|c| c.iter().any(|v| v.as_str() == Some(case)))
+        })
+        .and_then(|law| law.get("name")?.as_str().map(str::to_owned)))
+}
+
+/// The observation's `at`th line, `#` commentary skipped.
+fn line_at(v: &[String], at: usize) -> String {
+    v.iter()
+        .filter(|l| !l.starts_with('#'))
+        .nth(at)
+        .cloned()
+        .unwrap_or_else(|| "<end>".into())
+}
+
 /// Print every case the JS target did not agree on, keeping a reproduction
 /// (shrunk first when `shrinking`), and the summary; whether the run passed.
 /// `lean` says, by case, whether the semantics agreed with the runner.
@@ -480,6 +511,7 @@ pub fn report(
     verbose_outside: bool,
 ) -> Result<bool, String> {
     let (mut agree, mut diverge, mut outside, mut refused, mut errors) = (0, 0, 0, 0, 0);
+    let mut declarations = 0;
     let dir = crate::work_dir().join("failures");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for (i, (case, v)) in cases.iter().zip(verdicts).enumerate() {
@@ -501,6 +533,11 @@ pub fn report(
                 println!("ERROR-JS {}: {e}", case.name);
             }
             JsVerdict::Diverge { at, rust, js } => {
+                if let Some(law) = declared(&case.name, &line_at(rust, *at), &line_at(js, *at))? {
+                    declarations += 1;
+                    println!("DECLARED-JS {}: {law}", case.name);
+                    continue;
+                }
                 diverge += 1;
                 let (case, rust, js, at) = if shrinking {
                     let c = shrink(compiler, case, &format!("shrink-{i}"))?;
@@ -524,13 +561,6 @@ pub fn report(
                 let _ = std::fs::write(stem.with_extension("events"), events.join("\n"));
                 let _ = std::fs::write(stem.with_extension("rust.txt"), rust.join("\n"));
                 let _ = std::fs::write(stem.with_extension("js.txt"), js.join("\n"));
-                let nth = |v: &[String]| {
-                    v.iter()
-                        .filter(|l| !l.starts_with('#'))
-                        .nth(at)
-                        .cloned()
-                        .unwrap_or_else(|| "<end>".into())
-                };
                 let why: String = js
                     .iter()
                     .filter(|l| l.starts_with('#'))
@@ -545,15 +575,15 @@ pub fn report(
                 println!(
                     "DIVERGE-JS {} at line {at}:\n  rust: {}\n  js:   {}{why}{semantics}\n  kept: {}.{{contract,events,rust.txt,js.txt}}",
                     case.name,
-                    nth(&rust),
-                    nth(&js),
+                    line_at(&rust, at),
+                    line_at(&js, at),
                     stem.display()
                 );
             }
         }
     }
     println!(
-        "difftest js: {} cases: {agree} agree, {diverge} diverge, {outside} outside the JS target, {refused} refused by the compiler, {errors} driver errors",
+        "difftest js: {} cases: {agree} agree, {diverge} diverge, {declarations} declared, {outside} outside the JS target, {refused} refused by the compiler, {errors} driver errors",
         cases.len()
     );
     Ok(diverge == 0 && errors == 0)
@@ -584,6 +614,28 @@ mod tests {
         let report = crate::property::evaluate(&properties, &js);
         assert_eq!(report.failures.len(), 1);
         assert_eq!(report.failures[0].step, 1);
+    }
+
+    /// A named case passes only with its law's first differing pair; another
+    /// pair on it, or the same pair on a case not named, is a divergence.
+    #[test]
+    fn a_declared_divergence_is_its_named_case_and_pair_only() {
+        let case = "corpus/edge/key-nan.contract: nan keys";
+        assert_eq!(
+            declared(case, "outcome refused", "outcome poisoned").unwrap(),
+            Some("a-refused-tree-update-stops-the-js-target".into())
+        );
+        for (case, runner, js) in [
+            (case, "outcome refused", "outcome ok"),
+            (case, "slot k n0000000000000000", "slot k n3ff0000000000000"),
+            (
+                "corpus/edge/key-repeat.contract: repeated keys",
+                "outcome refused",
+                "outcome poisoned",
+            ),
+        ] {
+            assert_eq!(declared(case, runner, js).unwrap(), None, "{case}: {js}");
+        }
     }
 
     /// The driver's key for `sin(4)` answers the runner's bits, which

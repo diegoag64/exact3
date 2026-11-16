@@ -1,0 +1,14 @@
+# Corpus cases where the web JS target differs from the copied runner, each by one named law.
+# A named case passes only while its first differing line is the law's pair; a divergence on a
+# case not named, or any other divergence on a named case, fails the run.
+[[law]]
+name = "a-refused-tree-update-stops-the-js-target"
+rule = "The definition rolls a refused turn back, reports the refusal and continues (LLP 1172.005). The JS target checks a row key and a row slot's initial value while it updates the tree, after its commit's undo point, and stops the session there. Following the definition needs both checks before that point, or an undo of a partly updated tree."
+runner = "outcome refused"
+js = "outcome poisoned"
+cases = [
+  "corpus/edge/key-infinity.contract: infinite keys",
+  "corpus/edge/key-nan.contract: nan keys",
+  "corpus/edge/row-init-nonfinite.contract: growing",
+  "corpus/shell/refused-answer.contract: an answer that creates an invalid row key is refused and the app goes on",
+]

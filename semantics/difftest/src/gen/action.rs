@@ -1,5 +1,6 @@
-//! Action bodies: assignments (the same slot written twice, slots read
-//! after a write, which still sees the starting value), `let`, `if`/`else`,
+//! Action bodies: assignments (the same slot written twice, a slot or a
+//! derive over it read after a write through a binding of its starting
+//! value, [`super::reads`]), `let`, `if`/`else`,
 //! `match` on an option, `send`, the voice table's commands, `sendMIDI`,
 //! and calls of the root's earlier actions
 //! (LLP 1089 D9: action *i* calls actions *j < i*, so no call cycles):
@@ -39,12 +40,17 @@ impl Gen<'_> {
         let pad = " ".repeat(indent);
         self.sent.clear();
         self.sending.clear();
+        self.written.clear();
+        self.snapshots.clear();
         for line in first {
             out.push_str(&format!("{pad}{line}\n"));
+            if let Some((slot, _)) = line.split_once(" = ") {
+                self.wrote(slot);
+            }
         }
         let n = self.rng.range(usize::from(first.is_empty()), 4);
         self.block(env.clone(), w, 2, indent, n, &mut out);
-        out
+        self.snapshot_lets(&pad) + &out
     }
 
     fn block(
@@ -91,26 +97,22 @@ impl Gen<'_> {
                     self.assign(env, &slot, &t, d, &pad, out);
                 }
             }
-            1 => {
-                let t = self.pick_ty(env);
-                let name = self.fresh("l");
-                let e = self.expr(env, &t, d, false);
-                out.push_str(&format!("{pad}let {name} = {e}\n"));
-                env.vars.push((name, t));
-            }
+            1 => self.let_stmt(env, d, &pad, out),
             2 => {
                 let c = self.expr(env, &Ty::Bool, d, false);
                 out.push_str(&format!("{pad}if {c}\n"));
                 let n = self.rng.range(1, 2);
-                let before = self.sent.clone();
+                let (before, written) = (self.sent.clone(), self.written.clone());
                 self.block(env.clone(), w, depth - 1, indent + 2, n, out);
                 let then = std::mem::replace(&mut self.sent, before);
+                let then_written = std::mem::replace(&mut self.written, written);
                 if self.rng.chance(1, 2) {
                     out.push_str(&format!("{pad}else\n"));
                     let n = self.rng.range(1, 2);
                     self.block(env.clone(), w, depth - 1, indent + 2, n, out);
                 }
                 self.join_sent(then);
+                self.join_written(then_written);
             }
             3 => {
                 let inner = self.held(env, true);
@@ -118,16 +120,27 @@ impl Gen<'_> {
                 let v = self.fresh("v");
                 out.push_str(&format!("{pad}match {subject}\n{pad}  case some({v})\n"));
                 let n = self.rng.range(1, 2);
-                let before = self.sent.clone();
+                let (before, written) = (self.sent.clone(), self.written.clone());
                 self.block(env.with(&v, inner), w, depth - 1, indent + 4, n, out);
                 let some = std::mem::replace(&mut self.sent, before);
+                let some_written = std::mem::replace(&mut self.written, written);
                 out.push_str(&format!("{pad}  case none\n"));
                 let n = self.rng.range(1, 2);
                 self.block(env.clone(), w, depth - 1, indent + 4, n, out);
                 self.join_sent(some);
+                self.join_written(some_written);
             }
-            5 => self.call_action(env, &pad, out),
-            6 => out.push_str(&self.nav_stmt(env, &pad)),
+            // A callee that reads what this path assigned is not called;
+            // a `let` stands in its place.
+            5 => {
+                if !self.call_action(env, &pad, out) {
+                    self.let_stmt(env, d, &pad, out);
+                }
+            }
+            6 => {
+                out.push_str(&self.nav_stmt(env, &pad));
+                self.wrote("nav");
+            }
             7 => self.sound(env, d, &pad, out),
             _ => {
                 let unsent = self.unsent();
@@ -192,11 +205,31 @@ impl Gen<'_> {
         }
     }
 
+    /// `let name = …`.
+    fn let_stmt(&mut self, env: &mut Env, d: usize, pad: &str, out: &mut String) {
+        let t = self.pick_ty(env);
+        let name = self.fresh("l");
+        let e = self.expr(env, &t, d, false);
+        out.push_str(&format!("{pad}let {name} = {e}\n"));
+        env.vars.push((name, t));
+    }
+
     /// A call of one of the root's earlier actions, its arguments typed by
-    /// its parameters.
-    fn call_action(&mut self, env: &Env, pad: &str, out: &mut String) {
+    /// its parameters: one that reads nothing this path has assigned, or
+    /// none (false).
+    fn call_action(&mut self, env: &Env, pad: &str, out: &mut String) -> bool {
         let callees = self.callees();
-        let j = callees[self.rng.below(callees.len() as u64) as usize];
+        let mut j = callees[self.rng.below(callees.len() as u64) as usize];
+        if self.stale(&self.actions[j].name) {
+            let fresh: Vec<usize> = callees
+                .into_iter()
+                .filter(|&k| !self.stale(&self.actions[k].name))
+                .collect();
+            if fresh.is_empty() {
+                return false;
+            }
+            j = fresh[self.rng.below(fresh.len() as u64) as usize];
+        }
         let callee = self.actions[j].clone();
         let sends = self.sends[j].clone();
         self.sent.extend(sends.iter().cloned());
@@ -208,6 +241,10 @@ impl Gen<'_> {
             .collect();
         out.push_str(&format!("{pad}{}({})\n", callee.name, args.join(", ")));
         self.called = true;
+        for slot in self.writes.get(&callee.name).cloned().unwrap_or_default() {
+            self.wrote(&slot);
+        }
+        true
     }
 
     /// A body that only calls: `let`s, then one call, or one in each arm of
@@ -218,6 +255,7 @@ impl Gen<'_> {
         let mut out = String::new();
         self.sent.clear();
         self.sending.clear();
+        self.written.clear();
         let pad = " ".repeat(indent);
         let mut env = env.clone();
         for _ in 0..self.rng.range(0, 1) {
@@ -232,11 +270,14 @@ impl Gen<'_> {
         } else {
             let c = self.expr(&env, &Ty::Bool, 1, false);
             out.push_str(&format!("{pad}if {c}\n"));
+            // Nothing is assigned before either call, so each is written.
             let inner = " ".repeat(indent + 2);
             self.call_action(&env, &inner, &mut out);
             self.sent.clear();
+            let then = std::mem::take(&mut self.written);
             out.push_str(&format!("{pad}else\n"));
             self.call_action(&env, &inner, &mut out);
+            self.join_written(then);
         }
         out
     }
@@ -278,6 +319,10 @@ impl Gen<'_> {
         if !self.grows(t) {
             let e = self.expr(env, t, d, true);
             out.push_str(&format!("{pad}{slot} = {e}\n"));
+            // Assigning the starting value to itself changes no read.
+            if e != slot {
+                self.wrote(slot);
+            }
             return;
         }
         let name = self.fresh("l");
@@ -287,5 +332,6 @@ impl Gen<'_> {
         out.push_str(&format!(
             "{pad}let {name} = {e}\n{pad}{slot} = ((({shown}).length > {GROWTH_CAP}) ? {reset} : {name})\n"
         ));
+        self.wrote(slot);
     }
 }

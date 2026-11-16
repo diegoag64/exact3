@@ -256,7 +256,8 @@ impl Gen<'_> {
             .map(|(n, _)| n)
             .collect();
         if !vars.is_empty() && self.rng.chance(3, 5) {
-            return self.rng.pick(&vars).clone();
+            let v = self.rng.pick(&vars).clone();
+            return self.readable(&v);
         }
         match t {
             Ty::Num => {
@@ -280,6 +281,7 @@ impl Gen<'_> {
                     })
                 } else {
                     let (src, src_elem) = self.list_path(env);
+                    let src = self.readable(&src);
                     let (head, inner) = self.arrow_head(env, &src_elem);
                     let body = self.leaf(&inner, elem, false);
                     format!("({src}).map({head} {body})")

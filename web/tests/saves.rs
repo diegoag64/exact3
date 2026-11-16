@@ -20,20 +20,38 @@ fn saves_comparison_reaches_publication() {
 #[test]
 fn saves_product_dimensions_are_closed() {
     let product = saves_product::product();
-    assert_eq!(product.len(), 30133);
+    assert_eq!(product.len(), 30130);
     let rows: Vec<_> = product.iter().filter(|s| !s.case.is_empty()).collect();
     assert_eq!(
         rows.len(),
-        (saves_product::CASES.len() + saves_product::PROGRAMS.len() + saves_product::NEW_CASES.len()) * 2 - 3
+        (saves_product::CASES.len()
+            + saves_product::PROGRAMS.len()
+            + saves_product::NEW_CASES.len())
+            * 2
+            - 6
     );
-    for s in rows.iter().filter(|s| !s.case.starts_with("equal-depth-") || s.case.ends_with("-0")) {
+    for s in rows
+        .iter()
+        .filter(|s| !s.case.starts_with("equal-depth-") || s.case.ends_with("-0"))
+    {
         let t = saves::trace(s);
         assert!(!t["steps"].as_array().unwrap().is_empty());
     }
-    let history = |s: &saves_product::Scenario| serde_json::to_string(&saves::trace(s)["steps"]).unwrap();
-    let a = rows.iter().find(|s| s.case == "then-state" && !s.automatic).unwrap();
-    let b = rows.iter().find(|s| s.case == "then-state" && s.automatic).unwrap();
-    assert_ne!(history(a), history(b), "automatic landing executes a distinct history");
+    let history =
+        |s: &saves_product::Scenario| serde_json::to_string(&saves::trace(s)["steps"]).unwrap();
+    let a = rows
+        .iter()
+        .find(|s| s.case == "then-state" && !s.automatic)
+        .unwrap();
+    let b = rows
+        .iter()
+        .find(|s| s.case == "then-state" && s.automatic)
+        .unwrap();
+    assert_ne!(
+        history(a),
+        history(b),
+        "automatic landing executes a distinct history"
+    );
     let a = product
         .iter()
         .find(|s| {
@@ -84,31 +102,42 @@ fn emitted(hourly: bool, seed: Option<&str>) {
     let mut refused = std::collections::BTreeMap::<String, String>::new();
     let mut failures = vec![];
     let seeds: serde_json::Value = serde_json::from_str(include_str!("saves-seeds.json")).unwrap();
-    let automatic = seed
-        .filter(|n| *n != "all")
-        .is_some_and(|name| seeds.as_array().unwrap().iter().find(|s| s["name"] == name).unwrap()["automatic"] == true);
+    let automatic = seed.filter(|n| *n != "all").is_some_and(|name| {
+        seeds
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name)
+            .unwrap()["automatic"]
+            == true
+    });
     let fixture = seed.filter(|n| *n != "all").map(|name| {
-        seeds.as_array().unwrap().iter().find(|s| s["name"] == name).unwrap()["fixture"]
+        seeds
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name)
+            .unwrap()["fixture"]
             .as_str()
             .unwrap()
     });
-    for s in
-        saves_product::product().into_iter().filter(|s| {
-            if seed.is_none() {
-                if let Ok(name) = std::env::var("EXACT_WEB_SAVES_CASE") {
-                    return s.name.contains(&name);
-                }
+    for s in saves_product::product().into_iter().filter(|s| {
+        if seed.is_none() {
+            if let Ok(name) = std::env::var("EXACT_WEB_SAVES_CASE") {
+                return s.name.contains(&name);
             }
-            if seed == Some("all") {
-                return seeds.as_array().unwrap().iter().any(|r| {
-                    r["browser"] != true && r["fixture"] == s.case && (r["automatic"] == true) == s.automatic
-                });
-            }
-            fixture.map_or(hourly || saves::blocking(s), |name| {
-                s.case == name && s.automatic == automatic
-            })
+        }
+        if seed == Some("all") {
+            return seeds.as_array().unwrap().iter().any(|r| {
+                r["browser"] != true
+                    && r["fixture"] == s.case
+                    && (r["automatic"] == true) == s.automatic
+            });
+        }
+        fixture.map_or(hourly || saves::blocking(s), |name| {
+            s.case == name && s.automatic == automatic
         })
-    {
+    }) {
         let source = saves_product::source(&s);
         if let Some(message) = refused.get(&source) {
             assert_eq!(saves_product::refusal(&s), Some(message.as_str()));
@@ -124,9 +153,12 @@ fn emitted(hourly: bool, seed: Option<&str>) {
             options.development = true;
             let build = exact_static_web::build(&options);
             if build.exit_code != 0 {
-                if saves_product::refusal(&s)
-                    .is_some_and(|message| build.findings.iter().any(|f| f.message.starts_with(message)))
-                {
+                if saves_product::refusal(&s).is_some_and(|message| {
+                    build
+                        .findings
+                        .iter()
+                        .any(|f| f.message.starts_with(message))
+                }) {
                     refused.insert(source.clone(), saves_product::refusal(&s).unwrap().into());
                     continue;
                 }
@@ -147,19 +179,23 @@ fn emitted(hourly: bool, seed: Option<&str>) {
             );
         }
         let (html, plan) = &pages[&source];
-        let mut payload = match std::panic::catch_unwind(|| saves::trace_with_plan(&s, plan.clone())) {
-            Ok(trace) => trace,
-            Err(_) => {
-                failures.push(format!("{}: reference trace refused", s.name));
-                continue;
-            }
-        };
+        let mut payload =
+            match std::panic::catch_unwind(|| saves::trace_with_plan(&s, plan.clone())) {
+                Ok(trace) => trace,
+                Err(_) => {
+                    failures.push(format!("{}: reference trace refused", s.name));
+                    continue;
+                }
+            };
         payload["html"] = html.clone().into();
         payload["name"] = s.name.into();
         payloads.push(payload);
         if hourly && payloads.len() == 64 {
             if !compare_pages(&payloads, seed) {
-                failures.push(format!("batch ending at {}", payloads.last().unwrap()["name"]));
+                failures.push(format!(
+                    "batch ending at {}",
+                    payloads.last().unwrap()["name"]
+                ));
             }
             payloads.clear();
         }
@@ -168,13 +204,20 @@ fn emitted(hourly: bool, seed: Option<&str>) {
         failures.push("final emitted batch".into());
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    println!("hostless with compilation/publication: {:?}", start.elapsed());
+    println!(
+        "hostless with compilation/publication: {:?}",
+        start.elapsed()
+    );
 }
 fn compare_pages(payloads: &[serde_json::Value], seed: Option<&str>) -> bool {
     use std::io::Write;
     let mut child = std::process::Command::new("bun")
         .args(["web/tests/saves-hostless.mjs", seed.unwrap_or("")])
-        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())
+        .current_dir(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap(),
+        )
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -363,18 +406,31 @@ fn refusal_shape(order: bool) {
     let source = std::fs::read_to_string(saves_product::app().join("app.contract")).unwrap();
     let source = if order {
         source
-            .replace("rename(id: string, title: string)", "rename(title: string, id: string)")
+            .replace(
+                "rename(id: string, title: string)",
+                "rename(title: string, id: string)",
+            )
             .replace("rename(currentId, title)", "rename(title, currentId)")
     } else {
         source
             .replace("rename(id: string, title: string)", "rename(note: Note)")
-            .replace("https://feed.example/notes/{id}", "https://feed.example/notes/save")
-            .replace("rename(currentId, title)", "rename(Note(id=currentId, title=title))")
+            .replace(
+                "https://feed.example/notes/{id}",
+                "https://feed.example/notes/save",
+            )
+            .replace(
+                "rename(currentId, title)",
+                "rename(Note(id=currentId, title=title))",
+            )
     };
     std::fs::write(app.join("app.contract"), source).unwrap();
     let build = exact_static_web::build(&support::options(&app, &temp.path().join("site")));
     awaiting(
-        if order { "parameter-order" } else { "record-argument" },
+        if order {
+            "parameter-order"
+        } else {
+            "record-argument"
+        },
         build.exit_code != 0
             && build.findings.iter().any(|f| {
                 f.message.contains(if order {
@@ -394,21 +450,15 @@ fn saves_hourly_distinct_histories() {
     let mut aliases = vec![];
     let mut representatives = vec![];
     for (i, s) in rows.iter().enumerate() {
-        // A program the compiler refuses has no history; the product must declare that refusal.
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("app.contract");
-        std::fs::write(&path, saves_product::source(s)).unwrap();
-        let t = match contract::compile_path(&path) {
+        // A program the compiler refuses is a history of its declared refusal;
+        // a refusal the product does not declare fails the census.
+        let t = match saves::compiled(s) {
             Ok(plan) => saves::trace_with_plan(s, plan),
             Err(e) => {
-                let declared = saves_product::refusal(s);
-                assert!(
-                    declared.is_some_and(|m| e.message.starts_with(m)),
-                    "{}: {}",
-                    s.name,
-                    e.message
-                );
-                continue;
+                let declared = saves_product::refusal(s)
+                    .filter(|d| e.message.starts_with(d))
+                    .unwrap_or_else(|| panic!("{}: an undeclared refusal: {}", s.name, e.message));
+                serde_json::json!({"steps":[],"expected":{"refused":declared}})
             }
         };
         let bytes = serde_json::to_vec(
@@ -423,11 +473,17 @@ fn saves_hourly_distinct_histories() {
             representatives.push(i);
         }
         if (i + 1) % 5000 == 0 {
-            println!("histories: {}/{}; aliases {}", i + 1, rows.len(), aliases.len());
+            println!(
+                "histories: {}/{}; aliases {}",
+                i + 1,
+                rows.len(),
+                aliases.len()
+            );
         }
     }
     std::fs::write(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/webrt-history-aliases.json"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target/webrt-history-aliases.json"),
         serde_json::to_vec(&aliases).unwrap(),
     )
     .unwrap();
@@ -440,11 +496,16 @@ fn saves_hourly_distinct_histories() {
         }
     }
     std::fs::write(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/webrt-history-ranges.json"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target/webrt-history-ranges.json"),
         serde_json::to_vec(&ranges).unwrap(),
     )
     .unwrap();
-    println!("saves histories: {} unique / {} schedules", seen.len(), rows.len());
+    println!(
+        "saves histories: {} unique / {} schedules",
+        seen.len(),
+        rows.len()
+    );
     let table: serde_json::Value =
         serde_json::from_str(include_str!("../../apps/web-fixture/saves/histories.json")).unwrap();
     assert_eq!(

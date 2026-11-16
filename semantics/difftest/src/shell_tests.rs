@@ -468,3 +468,24 @@ fn url_typed_links_compare_declared_refusals_and_every_later_field() {
         }
     }
 }
+
+#[test]
+fn the_corpus_bound_admits_its_named_differences_and_refuses_one_more() {
+    let floor: toml::Value =
+        toml::from_str(include_str!("../../../engine/shell/census.toml")).unwrap();
+    let bound = Census::read(&floor["corpus"]).unwrap();
+    assert_eq!(bound.differ, 12);
+    assert!(bound.failures(&bound).is_empty());
+    let thirteenth = Census {
+        differ: bound.differ + 1,
+        agree: bound.agree - 1,
+        ..bound
+    };
+    assert_eq!(
+        thirteenth.failures(&bound),
+        vec![
+            "agree: 548, recorded bound 549",
+            "differ: 13, recorded bound 12"
+        ]
+    );
+}

@@ -16,7 +16,8 @@ pub fn blocking(s: &Scenario) -> bool {
         && s.refresh == 0
         && s.input == 0)
         || (!s.case.is_empty()
-            && (!s.automatic || ["then-state", "queue-batch", "refresh-recovery"].contains(&s.case.as_str())))
+            && (!s.automatic
+                || ["then-state", "queue-batch", "refresh-recovery"].contains(&s.case.as_str())))
         || (s.case.is_empty()
             && !s.trap
             && !s.reverse
@@ -33,10 +34,13 @@ pub fn blocking(s: &Scenario) -> bool {
 }
 
 pub fn plan(s: &Scenario) -> exact_plan::Plan {
+    compiled(s).unwrap()
+}
+pub fn compiled(s: &Scenario) -> Result<exact_plan::Plan, contract::CompileError> {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("app.contract");
     std::fs::write(&path, saves_product::source(s)).unwrap();
-    contract::compile_path(&path).unwrap()
+    contract::compile_path(&path)
 }
 pub fn reply(outcome: u16, list: bool, ticket: u64) -> Json {
     if [0, 1, 2].contains(&outcome) {
@@ -91,11 +95,9 @@ impl Trace {
             }
         }
         let mut deliveries: Vec<_> = delivery.into_iter().collect();
-        deliveries.extend(
-            cancelled
-                .iter()
-                .map(|t| json!({"ticket":t,"verdict":if self.hidden {"OwnerGone"} else {"Cancelled"}})),
-        );
+        deliveries.extend(cancelled.iter().map(
+            |t| json!({"ticket":t,"verdict":if self.hidden {"OwnerGone"} else {"Cancelled"}}),
+        ));
         let mut texts = BTreeMap::new();
         for id in &self.ids {
             let key = self
@@ -113,7 +115,10 @@ impl Trace {
             }
             texts.insert(
                 id.clone(),
-                text(self.runner.kernel(), self.runner.kernel().node_by_key(key).unwrap().id),
+                text(
+                    self.runner.kernel(),
+                    self.runner.kernel().node_by_key(key).unwrap().id,
+                ),
             );
         }
         // JSON syntax diagnostics compare the portable class until the engine
@@ -125,7 +130,11 @@ impl Trace {
         }
         fn rows(kernel: &Kernel, id: u32, out: &mut BTreeMap<String, String>) {
             let n = kernel.node(id).unwrap();
-            if let Some(id) = n.props.str(PropId::TestId).filter(|id| id.starts_with("row-")) {
+            if let Some(id) = n
+                .props
+                .str(PropId::TestId)
+                .filter(|id| id.starts_with("row-"))
+            {
                 out.insert(id.into(), n.props.str(PropId::Text).unwrap().into());
             }
             for child in n.children() {
@@ -238,13 +247,18 @@ impl Trace {
                     body: body["body"].as_str().unwrap().as_bytes().to_vec(),
                 })
             };
-            if self.runner.fulfill(ticket, outcome).is_ok() {
-                "Accepted"
-            } else {
-                "CommitRefused"
+            // An automatic host advances as the reply lands, as the engine's
+            // `deliver` does: a `then` it refuses is the delivery's verdict.
+            match self.runner.fulfill(ticket, outcome) {
+                Ok(_) if self.automatic && self.runner.land_then().error.is_some() => {
+                    "CommitRefused"
+                }
+                Ok(_) => "Accepted",
+                Err(_) => "CommitRefused",
             }
         };
-        self.steps.push(json!({"action":"reply","ticket":index,"reply":body}));
+        self.steps
+            .push(json!({"action":"reply","ticket":index,"reply":body}));
         self.frame(verdict, Some(json!({"ticket":ticket,"verdict":verdict})));
     }
     fn land(&mut self) {
@@ -264,7 +278,9 @@ impl Trace {
             .iter()
             .enumerate()
             .rev()
-            .find(|(_, w)| w["method"] == method && self.runner.holds(w["ticket"].as_u64().unwrap()))
+            .find(|(_, w)| {
+                w["method"] == method && self.runner.holds(w["ticket"].as_u64().unwrap())
+            })
             .map(|(i, _)| i)
     }
 }
@@ -292,11 +308,13 @@ pub fn trace_with_plan(s: &Scenario, plan: exact_plan::Plan) -> Json {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    for i in 0..if ["head-refused", "clock", "send-order", "derive-stall"].contains(&s.case.as_str()) {
-        2
-    } else {
-        s.count
-    } {
+    for i in
+        0..if ["head-refused", "clock", "send-order", "derive-stall"].contains(&s.case.as_str()) {
+            2
+        } else {
+            s.count
+        }
+    {
         for suffix in ["pending", "failed", "error", "message", "reason", "value"] {
             ids.push(format!("saved{i}-{suffix}"));
         }
@@ -304,7 +322,9 @@ pub fn trace_with_plan(s: &Scenario, plan: exact_plan::Plan) -> Json {
     if s.hide {
         ids.push("leave-label".into());
     }
-    if ["reply-refused", "head-refused", "derive-stall"].contains(&s.case.as_str()) || s.case.starts_with("equal-") {
+    if ["reply-refused", "head-refused", "derive-stall"].contains(&s.case.as_str())
+        || s.case.starts_with("equal-")
+    {
         ids.push("witness".into());
     }
     let mut t = Trace {
@@ -367,7 +387,8 @@ pub fn trace_with_plan(s: &Scenario, plan: exact_plan::Plan) -> Json {
             t.edit("Later ✎ title", [1, 5]);
         }
         for (step, outcome) in s.outcomes.into_iter().enumerate() {
-            let offset = if (s.mode == "queue" && s.count == 1) || (s.gap && s.count * s.sends == 1) {
+            let offset = if (s.mode == "queue" && s.count == 1) || (s.gap && s.count * s.sends == 1)
+            {
                 step
             } else if s.reverse {
                 1 - step
@@ -471,7 +492,8 @@ impl Trace {
 fn cases(t: &mut Trace, s: &Scenario) {
     match s.case.as_str() {
         "unhandled-input" => {
-            t.steps.push(json!({"action":"unhandled","value":"Typed freely"}));
+            t.steps
+                .push(json!({"action":"unhandled","value":"Typed freely"}));
             t.focus = Some("unhandled".into());
             t.frame("Accepted", None);
         }
@@ -506,10 +528,18 @@ fn cases(t: &mut Trace, s: &Scenario) {
         name if name.starts_with("composition") => {
             t.act("save");
             for repeat in 0..2 {
-                for (event, value) in [("compositionstart", ""), ("marked", "に"), ("marked", "日本")] {
+                for (event, value) in [
+                    ("compositionstart", ""),
+                    ("marked", "に"),
+                    ("marked", "日本"),
+                ] {
                     if event == "marked" {
                         t.marked = Some(value.into());
-                        t.selection = json!([value.encode_utf16().count(), value.encode_utf16().count(), "none"]);
+                        t.selection = json!([
+                            value.encode_utf16().count(),
+                            value.encode_utf16().count(),
+                            "none"
+                        ]);
                     }
                     t.focus = Some("title".into());
                     t.steps
@@ -521,7 +551,11 @@ fn cases(t: &mut Trace, s: &Scenario) {
                     t.land();
                 }
                 let cancelled = name == "composition-cancel";
-                let text = if cancelled { t.input.clone() } else { "日本語".into() };
+                let text = if cancelled {
+                    t.input.clone()
+                } else {
+                    "日本語".into()
+                };
                 if !cancelled {
                     t.runner.act("edit", vec![Value::str(&text)]).unwrap();
                 }
@@ -536,7 +570,11 @@ fn cases(t: &mut Trace, s: &Scenario) {
                     .unwrap()
                     .into();
                 t.marked = None;
-                t.selection = json!([t.input.encode_utf16().count(), t.input.encode_utf16().count(), "none"]);
+                t.selection = json!([
+                    t.input.encode_utf16().count(),
+                    t.input.encode_utf16().count(),
+                    "none"
+                ]);
                 t.steps
                     .push(json!({"action":"composition","event":"compositionend","value":text,"cancelled":cancelled}));
                 t.frame("Accepted", None);
@@ -727,7 +765,10 @@ fn retired_callback(s: &Scenario) -> exact_engine_api::Verdict {
         body: serde_json::to_vec(&body).unwrap(),
     };
     assert_eq!(
-        e.deliver(&first.capability, response(json!([{"id":"a","title":"Saved 1"}]))),
+        e.deliver(
+            &first.capability,
+            response(json!([{"id":"a","title":"Saved 1"}]))
+        ),
         Verdict::Accepted
     );
     let Answered::Node(Some(row)) = e
@@ -739,19 +780,43 @@ fn retired_callback(s: &Scenario) -> exact_engine_api::Verdict {
         panic!("missing callback row")
     };
     let shown = e.take_revision().unwrap().unwrap();
-    let generation = shown.nodes.iter().find(|n| n.node == row).unwrap().generation;
-    let Answered::Node(Some(save)) = e.sync(Question::Find { test_id: "save".into() }).unwrap() else {
+    let generation = shown
+        .nodes
+        .iter()
+        .find(|n| n.node == row)
+        .unwrap()
+        .generation;
+    let Answered::Node(Some(save)) = e
+        .sync(Question::Find {
+            test_id: "save".into(),
+        })
+        .unwrap()
+    else {
         panic!("missing save")
     };
     e.post(Event::Press { node: save });
     assert_eq!(e.run(), Verdict::Accepted);
-    let patch = e.take_work().into_iter().find(|w| w.method == "PATCH").unwrap();
+    let patch = e
+        .take_work()
+        .into_iter()
+        .find(|w| w.method == "PATCH")
+        .unwrap();
     assert_eq!(
-        e.deliver(&patch.capability, response(json!({"id":"a","title":"Saved 2"}))),
+        e.deliver(
+            &patch.capability,
+            response(json!({"id":"a","title":"Saved 2"}))
+        ),
         Verdict::Accepted
     );
-    let refresh = e.take_work().into_iter().find(|w| w.method == "GET").unwrap();
-    assert_eq!(e.deliver(&refresh.capability, response(json!([]))), Verdict::Accepted);
+    let refresh = e
+        .take_work()
+        .into_iter()
+        .find(|w| w.method == "GET")
+        .unwrap();
+    assert_eq!(
+        e.deliver(&refresh.capability, response(json!([]))),
+        Verdict::Accepted
+    );
     e.post(Event::Shown {
         revision: shown.header.revision,
         generation,
