@@ -99,7 +99,7 @@ fn notes_cli_web() {
     let second_dir = scratch.path().join("second");
     let _cleanup = Cleanup(vec![dir.clone(), second_dir.clone()]);
     let start = std::time::Instant::now();
-    let walked = walk::walk(&app, Some("web"));
+    let walked = walk::expecting(&app, Some("web"), "kept");
     if walked.is_err() {
         let _ = exact_session::close(&dir);
         panic!("{walked:?}");
@@ -187,7 +187,7 @@ fn seeded_unregistered_web_is_refused_by_the_walk() {
         exact_session::start(&dir, exact_session::interim_for(&app, &dir)),
         Ok(exact_session::Started::New(_))
     ));
-    let wrong = walk::walk(&app, Some("web")).unwrap_err();
+    let wrong = walk::expecting(&app, Some("web"), "kept").unwrap_err();
     assert_eq!(wrong.0, "open /");
     assert!(
         wrong.1.contains("the session holds no `web`"),

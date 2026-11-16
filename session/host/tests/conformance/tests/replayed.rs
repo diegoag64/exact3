@@ -1,4 +1,4 @@
-//! A rebuilt host and mutations of the replayed token-edit contract.
+//! Hourly relaunch-and-replay comparisons and mutations of the replayed token-edit contract.
 use exact_session_host::{Answer, Answered, Applied, Host, Record};
 use exact_session_host_conformance::conform_with;
 use exact_session_host_interim::Interim;
@@ -156,7 +156,7 @@ fn check(seed: Seed) -> exact_session_host_conformance::Report {
 }
 
 #[test]
-fn a_replayed_host_conforms() {
+fn hourly_a_replayed_host_conforms() {
     assert_eq!(
         check(Seed::None),
         exact_session_host_conformance::Report {
@@ -176,21 +176,21 @@ fn refuses(seed: Seed, what: &str) {
 }
 
 #[test]
-fn seeded_replayed_host_honours_an_old_capability() {
+fn hourly_seeded_replayed_host_honours_an_old_capability() {
     refuses(Seed::OldCapability, "old capability");
 }
 
 #[test]
-fn seeded_replayed_host_loses_a_typed_draft() {
+fn hourly_seeded_replayed_host_loses_a_typed_draft() {
     refuses(Seed::Draft, "texts");
 }
 
 #[test]
-fn seeded_replayed_host_drops_an_outstanding_request() {
+fn hourly_seeded_replayed_host_drops_an_outstanding_request() {
     refuses(Seed::Request, "requests");
 }
 
 #[test]
-fn seeded_replayed_host_has_different_revisions_from_relaunch_and_replay() {
+fn hourly_seeded_replayed_host_has_different_revisions_from_relaunch_and_replay() {
     refuses(Seed::Revisions, "replayed revisions");
 }

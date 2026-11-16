@@ -9,7 +9,7 @@
 #![allow(dead_code)]
 use super::exact;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::{cell::Cell, path::Path};
 
 /// The colours `title-1` presents: the design's `note.ink`, and the value the walk sets.
 const INK: &str = "#1d4ed8ff";
@@ -78,7 +78,33 @@ pub fn req(ticket: u64, method: &str, url: &str) -> (u64, String, String) {
 }
 
 pub fn walk(app: &Path, host: Option<&str>) -> Result<(), Wrong> {
-    let at = |name, words: &[&str]| run(app, name, &aimed(host, words));
+    expecting(app, host, "kept")
+}
+
+/// Each carrier declares its edit answer, so a changed host fails by name.
+pub fn expecting(app: &Path, host: Option<&str>, applied: &str) -> Result<(), Wrong> {
+    let commands = Cell::new(0);
+    let started = std::time::Instant::now();
+    let result = steps(app, host, applied, &commands);
+    eprintln!(
+        "{} CLI walk: {} commands, {:.3}s; {result:?}",
+        host.unwrap_or("engine"),
+        commands.get(),
+        started.elapsed().as_secs_f64()
+    );
+    result
+}
+
+fn steps(
+    app: &Path,
+    host: Option<&str>,
+    applied: &str,
+    commands: &Cell<usize>,
+) -> Result<(), Wrong> {
+    let at = |name, words: &[&str]| {
+        commands.set(commands.get() + 1);
+        run(app, name, &aimed(host, words))
+    };
     let e = at("open /", &["open", "/"])?;
     passes("open /", &e, 1, |r| {
         r["url"] == "/" && asked(&r["released"]) == [req(1, "GET", "/notes")]
@@ -159,6 +185,7 @@ pub fn walk(app: &Path, host: Option<&str>) -> Result<(), Wrong> {
         &["wait", "error", "--shows", error, "--within", "50"],
     )?;
     refused("a wait that misses", &e, "session.wait-missed", 9)?;
+    commands.set(commands.get() + 1);
     let waiter = {
         let app = app.to_path_buf();
         let words = ["wait", "error", "--shows", error, "--within", "20000"];
@@ -197,9 +224,12 @@ pub fn walk(app: &Path, host: Option<&str>) -> Result<(), Wrong> {
     let e = at("the error is gone", &["show", "error"])?;
     refused("the error is gone", &e, "session.no-target", 12)?;
     let e = at("the list asked again", &["requests"])?;
-    passes("the list asked again", &e, 12, |r| {
+    let pending = passes("the list asked again", &e, 12, |r| {
         asked(&r["outstanding"]) == [req(7, "GET", "/notes")]
     })?;
+    if let Some(host) = host {
+        host_tokens(app, host, &pending, applied, commands)?;
+    }
 
     let e = at("back", &["back"])?;
     passes("back", &e, 13, |r| {
@@ -212,9 +242,8 @@ pub fn walk(app: &Path, host: Option<&str>) -> Result<(), Wrong> {
             && r["text"] == r#"text n.title color="note.ink" testId=`title-${n.id}`"#
             && r["tokens"] == tokens
     })?;
-    match host {
-        None => tokens(app, &before)?,
-        Some(host) => host_tokens(app, host, &before)?,
+    if host.is_none() {
+        tokens(app, &before, commands)?;
     }
 
     let e = at("reopen", &["reopen", &pressed])?;
@@ -257,12 +286,21 @@ fn refused_by_name(e: &Value, host: &str, before: &str, kept: bool) -> bool {
 }
 
 /// A token edit aimed at a host is an event of that host's journal: it moves the host's
-/// checkpoint, and the host says it kept its app's state. The design file is the session's
-/// and changes once per accepted edit: a reopen replays the edit to the host alone, and a
-/// refused edit writes nothing. The inverse restores the file. A host that states it
+/// checkpoint, and the host states whether it kept or replayed its app's state. The
+/// design file changes once per accepted edit: a reopen replays to the host alone,
+/// and a refused edit writes nothing. The inverse restores the file. A host that states it
 /// refuses `set-token` refuses the first edit by name, and the walk goes on.
-fn host_tokens(app: &Path, host: &str, before: &str) -> Result<(), Wrong> {
-    let at = |name, words: &[&str]| run(app, name, &aimed(Some(host), words));
+fn host_tokens(
+    app: &Path,
+    host: &str,
+    before: &str,
+    applied: &str,
+    commands: &Cell<usize>,
+) -> Result<(), Wrong> {
+    let at = |name, words: &[&str]| {
+        commands.set(commands.get() + 1);
+        run(app, name, &aimed(Some(host), words))
+    };
     let design = || std::fs::read(app.join("app.forma")).unwrap_or_default();
     let file =
         |name: &str, holds: bool| holds.then_some(()).ok_or((name.into(), "app.forma".into()));
@@ -270,6 +308,10 @@ fn host_tokens(app: &Path, host: &str, before: &str) -> Result<(), Wrong> {
     let (old, new) = (line("#1d4ed8"), line("#b91c1c"));
     let set = |name, value| at(name, &["set-token", "note.ink", "--value", value]);
     let shown = at("the list before the edit", &["show", "list"])?["result"]["texts"].clone();
+    let draft = at("the draft before the edit", &["show", "title"])?["result"]["texts"].clone();
+    let outstanding = at("the requests before the edit", &["requests"])?;
+    let requests = outstanding["result"]["outstanding"].clone();
+    let url = json!("/notes/2");
     let name = "the colour before the edit";
     let e = at(name, &STYLE)?;
     if refused_by_name(&e, host, before, true) {
@@ -278,54 +320,92 @@ fn host_tokens(app: &Path, host: &str, before: &str) -> Result<(), Wrong> {
         let refused = refused_by_name(&e, host, before, design() == opened);
         return refused.then_some(()).ok_or((name.into(), e.to_string()));
     }
-    colour(name, &e, 13, before, INK)?;
+    colour(name, &e, 12, before, INK)?;
     let name = "set the token on the host: its checkpoint moves";
     let e = set(name, "#b91c1c")?;
-    let after = passes(name, &e, 14, |r| {
-        r["checkpoint"] != before
-            && r["applied"] == "kept"
-            && r["diff"] == json!([format!("-{old}"), format!("+{new}")])
+    let after = passes(name, &e, 13, |r| {
+        r["checkpoint"] != before && r["diff"] == json!([format!("-{old}"), format!("+{new}")])
     })?;
+    let answer_name = format!("{host} token edit answers {applied}");
+    (e["result"]["applied"] == applied)
+        .then_some(())
+        .ok_or((answer_name, e.to_string()))?;
+    eprintln!("{host} token edit: {}", e["result"]["applied"]);
     let edited = design();
     file("the host's edit is in the file", edited != opened)?;
     let e = at("the list as it was", &["show", "list"])?;
-    passes("the list as it was", &e, 14, |r| r["texts"] == shown)?;
+    passes("the list as it was", &e, 13, |r| r["texts"] == shown)?;
+    let name = "the token edit keeps the typed draft";
+    passes(name, &at(name, &["show", "title"])?, 13, |r| {
+        r["texts"] == draft
+    })?;
+    let name = "the token edit keeps the requests";
+    let e = at(name, &["requests"])?;
+    let listed = e["result"]["outstanding"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    // The CLI exposes tickets, not the replacement capabilities held by the session.
+    let comparable = |mut work: Value| {
+        if applied == "replayed" {
+            for request in work.as_array_mut().into_iter().flatten() {
+                request.as_object_mut().unwrap().remove("ticket");
+            }
+        }
+        work
+    };
+    passes(name, &e, 13, |r| {
+        comparable(r["outstanding"].clone()) == comparable(requests.clone())
+    })?;
     let name = "the colour after the edit";
-    colour(name, &at(name, &STYLE)?, 14, &after, EDITED)?;
+    colour(name, &at(name, &STYLE)?, 13, &after, EDITED)?;
+    let mut settled = after.clone();
+    for (i, request) in listed.iter().enumerate() {
+        let ticket = request["ticket"].as_u64().unwrap().to_string();
+        let ticket = if applied == "kept" {
+            requests[i]["ticket"].as_u64().unwrap().to_string()
+        } else {
+            ticket
+        };
+        let name = "answer the request listed after the token edit";
+        let e = at(name, &["answer", &ticket, "--body", "data/notes.json"])?;
+        settled = passes(name, &e, 14 + i as u64, |r| r["url"] == url)?;
+    }
+    let turns = 13 + listed.len() as u64;
     let name = "an unknown token on the host";
-    let words = ["set-token", host, "note.nowhere", "--value", "#000000"];
-    let e = run(app, name, &words)?;
-    refused(name, &e, "session.refused", 14)?;
-    let kept = e["result"]["checkpoint"] == after;
+    let words = ["set-token", "note.nowhere", "--value", "#000000"];
+    let e = at(name, &words)?;
+    refused(name, &e, "session.refused", turns)?;
+    let kept = e["result"]["checkpoint"] == settled;
     kept.then_some(())
         .ok_or((name.to_string(), e.to_string()))?;
     file("a refused edit writes nothing", design() == edited)?;
     let name = "a refused edit leaves the colour";
-    colour(name, &at(name, &STYLE)?, 14, &after, EDITED)?;
+    colour(name, &at(name, &STYLE)?, turns, &settled, EDITED)?;
     let e = set("set it back on the host", "#1d4ed8")?;
-    let back = passes("set it back on the host", &e, 15, |r| {
-        r["diff"] == json!([format!("-{new}"), format!("+{old}")])
+    let back = passes("set it back on the host", &e, turns + 1, |r| {
+        r["applied"] == applied && r["diff"] == json!([format!("-{new}"), format!("+{old}")])
     })?;
     let name = "the colour set back";
-    colour(name, &at(name, &STYLE)?, 15, &back, INK)?;
+    colour(name, &at(name, &STYLE)?, turns + 1, &back, INK)?;
     file(
         "set it back on the host: the file restored",
         design() == opened,
     )?;
     let e = at("reopen the host after the first edit", &["reopen", &after])?;
-    passes("reopen the host after the first edit", &e, 14, |r| {
+    passes("reopen the host after the first edit", &e, 13, |r| {
         r["checkpoint"] == after
     })?;
     let once = "the replayed edit reaches the host alone: the file is as last written";
     file(once, design() == opened)?;
     let name = "the replayed edit is presented";
-    colour(name, &at(name, &STYLE)?, 14, &after, EDITED)?;
+    colour(name, &at(name, &STYLE)?, 13, &after, EDITED)?;
     let e = at("reopen the host before the edits", &["reopen", before])?;
-    passes("reopen the host before the edits", &e, 13, |r| {
+    passes("reopen the host before the edits", &e, 12, |r| {
         r["checkpoint"] == before
     })?;
     let name = "reopen the host before the edits: the colour as launched";
-    colour(name, &at(name, &STYLE)?, 13, before, INK)
+    colour(name, &at(name, &STYLE)?, 12, before, INK)
 }
 
 /// `exact style <test-id> --property text_color` on `title-1`, after the verb's host.
@@ -363,8 +443,11 @@ pub fn close(app: &Path, dir: &Path, hosts: &[&str]) -> Result<(), Wrong> {
 
 /// A token edit is an event of the checkpoint: it moves it, and a reopen rebuilds the app
 /// each checkpoint names. Two edits, the second the first's inverse, restore the file.
-fn tokens(app: &Path, before: &str) -> Result<(), Wrong> {
-    let at = |name, words: &[&str]| run(app, name, words);
+fn tokens(app: &Path, before: &str, commands: &Cell<usize>) -> Result<(), Wrong> {
+    let at = |name, words: &[&str]| {
+        commands.set(commands.get() + 1);
+        run(app, name, words)
+    };
     let design = || std::fs::read(app.join("app.forma")).unwrap_or_default();
     let file =
         |name: &str, holds: bool| holds.then_some(()).ok_or((name.into(), "app.forma".into()));
@@ -377,6 +460,13 @@ fn tokens(app: &Path, before: &str) -> Result<(), Wrong> {
     let after = passes("set the token: the checkpoint moves", &e, 13, |r| {
         r["checkpoint"] != before && r["diff"] == json!([format!("-{old}"), format!("+{new}")])
     })?;
+    let name = "engine token edit answers without an applied field";
+    e["result"]
+        .get("applied")
+        .is_none()
+        .then_some(())
+        .ok_or((name.into(), e.to_string()))?;
+    eprintln!("engine token edit: no applied field");
     let edited = design();
     file("the edit is in the file", edited != opened)?;
     let name = "the colour after the edit";

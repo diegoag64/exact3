@@ -27,6 +27,10 @@ enum Mutation {
     AnswersAfterClose,
     /// After a relaunch, reads its URL with a query it was never given.
     Drifts,
+    /// Claims replay while losing the typed title.
+    DropsDraft,
+    /// Claims replay while keeping the state, for the declared-answer check.
+    SaysReplayed,
 }
 
 /// The interim host under a table host name, stating that name and the verbs it refuses.
@@ -57,7 +61,26 @@ impl Host for Named {
         }
         let mutation = self.mutation;
         self.relaunched |= record == Record::Relaunch;
+        let edit = matches!(record, Record::SetToken { .. });
         let mut answer = self.host.send(record);
+        if edit
+            && answer.result.is_ok()
+            && matches!(
+                mutation,
+                Some(Mutation::DropsDraft | Mutation::SaysReplayed)
+            )
+        {
+            if mutation == Some(Mutation::DropsDraft) {
+                self.host
+                    .send(Record::Type {
+                        test_id: "title".into(),
+                        text: String::new(),
+                    })
+                    .result
+                    .unwrap();
+            }
+            answer.result = Ok(Answered::TokenSet(exact_session_host::Applied::Replayed));
+        }
         if let (Some(Mutation::Drifts), true, Ok(Answered::Url(url))) =
             (mutation, self.relaunched, &mut answer.result)
         {
@@ -429,6 +452,29 @@ fn seeded_a_reopen_that_replays_without_relaunching() {
     let _ = exact_session::close(&dir);
     assert_eq!(
         walked.err().map(|(step, _)| step).as_deref(),
-        Some("reopen the host before the edits: the colour as launched")
+        Some("reopen the host after the first edit")
     );
+}
+
+fn edit_seed(name: &str, mutation: Mutation, expected: &str) -> Wrong {
+    let scratch = Scratch::new(name);
+    let hosts = |app: &Path| Hosts::default().with("web", named(app, "web", &[], Some(mutation)));
+    let (app, dir) = held(&scratch, hosts, None);
+    let result = walk::expecting(&app, Some("web"), expected);
+    let _ = exact_session::close(&dir);
+    result.unwrap_err()
+}
+
+#[test]
+fn seeded_a_replayed_edit_that_drops_the_typed_draft() {
+    let wrong = edit_seed("hdraft", Mutation::DropsDraft, "replayed");
+    eprintln!("replayed draft seed refused: {wrong:?}");
+    assert_eq!(wrong.0, "the token edit keeps the typed draft");
+}
+
+#[test]
+fn seeded_a_host_edit_answer_that_differs_from_its_declared_answer() {
+    let wrong = edit_seed("hanswer", Mutation::SaysReplayed, "kept");
+    eprintln!("declared answer seed refused: {wrong:?}");
+    assert_eq!(wrong.0, "web token edit answers kept");
 }

@@ -56,7 +56,7 @@ fn notes_cli_ios() {
     let started = Instant::now();
     let start = exact(&app, &["open", "/"]).unwrap();
     assert_eq!(start["verdict"], "pass");
-    let result = walk::walk(&app, Some("ios"));
+    let result = walk::expecting(&app, Some("ios"), "replayed");
     let leases = exact_apple_tool::simulator::leases(&dir.join("ios"))
         .expect("read the launched host lease");
     assert_eq!(leases.len(), 1, "one lease belongs to this host");
@@ -64,33 +64,37 @@ fn notes_cli_ios() {
         .as_str()
         .expect("the launched host records its device")
         .to_owned();
-    let closed = exact(&app, &["close"]).unwrap();
+    let closed = walk::close(&app, &dir, &["ios"]);
     let trace = std::fs::read_to_string(&transcript).unwrap();
     eprintln!(
         "iOS CLI: {} processes, {:.3}s; {result:?}",
         trace.lines().count(),
         started.elapsed().as_secs_f64()
     );
-    if closed["verdict"] != "pass" {
-        assert_eq!(closed["findings"][0]["id"], "cli.unknown-verb");
-        exact_session::close(&dir).unwrap();
-        eprintln!("Needs from others: the operation table has no close verb; cleanup uses the session API");
-    }
+    assert_eq!(closed, Ok(()));
     assert!(!exact_session::socket(&dir).exists());
-    {
-        let id = device;
-        let devices = Command::new("xcrun")
-            .args(["simctl", "list", "devices", "-j"])
-            .output()
-            .unwrap();
-        assert!(
-            !String::from_utf8_lossy(&devices.stdout).contains(&id),
-            "close leaves its device"
-        );
-    }
-    assert!(exact_apple_tool::simulator::leases(&dir.join("ios"))
-        .expect("read the closed host directory")
-        .is_empty());
+    let devices = Command::new("xcrun")
+        .args(["simctl", "list", "devices", "-j"])
+        .output()
+        .unwrap();
+    assert!(devices.status.success());
+    let devices: Value = serde_json::from_slice(&devices.stdout).unwrap();
+    let remains = devices["devices"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|group| group.as_array().unwrap())
+        .any(|d| d["udid"] == device);
+    assert!(!remains, "close leaves its device {device}");
+    let host_dir = dir.join("ios");
+    let leases = if host_dir.exists() {
+        exact_apple_tool::simulator::leases(&host_dir).unwrap()
+    } else {
+        vec![]
+    };
+    assert!(leases.is_empty(), "close leaves this session's leases");
+    assert!(!dir.exists());
+    eprintln!("iOS close: device {device} absent; 0 leases; host and session directories absent");
     assert_eq!(result, Ok(()));
 }
 
@@ -126,7 +130,6 @@ fn failed_launch_releases_device_and_lease() {
 #[test]
 #[ignore = "creates and deletes its own iOS simulator"]
 fn notes_cli_token_colour() {
-    use exact_session::api::{Answer, Op};
     let built = Command::new(env!("CARGO"))
         .args(["build", "-p", "exact-cli", "--bins"])
         .status()
@@ -145,20 +148,14 @@ fn notes_cli_token_colour() {
     ] {
         assert_eq!(exact(&app, &words).unwrap()["verdict"], "pass");
     }
-    let client = exact_session::client::Client::connect(&dir).unwrap();
     let style = || {
-        let record = serde_json::json!({"style":{"test_id":"title-1","property":"text_color"}});
-        let Answer::Host(answer) = client
-            .call(Op::Host {
-                host: "ios".into(),
-                record: record.clone(),
-            })
-            .unwrap()
-        else {
-            panic!("no host answer")
-        };
-        eprintln!("record {record} => {answer}");
-        answer["result"]["Ok"]["style"].as_str().unwrap().to_owned()
+        let answer = exact(
+            &app,
+            &["style", "ios", "title-1", "--property", "text_color"],
+        )
+        .unwrap();
+        assert_eq!(answer["verdict"], "pass", "{answer}");
+        answer["result"]["value"].as_str().unwrap().to_owned()
     };
     assert_eq!(style(), "#1d4ed8ff");
     let module_cache = dir
@@ -186,4 +183,5 @@ fn notes_cli_token_colour() {
         );
     }
     assert_eq!(std::fs::read(design).unwrap(), original);
+    walk::close(&app, &dir, &["ios"]).unwrap();
 }

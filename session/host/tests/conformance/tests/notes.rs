@@ -1,6 +1,7 @@
 //! The interim host, the session's own engine behind the host interface, passes the check,
 //! and each seeded host, the interim host with one behaviour mutated, is refused at the step
 //! that shows it. Each runs on its own copy of the notes app, since a seed may write it.
+//! `hourly_` names the additional seeds and controls outside the blocking rule classes.
 use exact_session_host::Through;
 use exact_session_host::{About, Answer, Answered, Applied, CapabilityInfo, Host, Record};
 use exact_session_host_conformance::{conform, conform_with, Refusal, Report, Unreached};
@@ -288,7 +289,7 @@ fn seeded_a_host_that_accepts_a_record_it_states_it_refuses() {
 }
 
 #[test]
-fn seeded_a_host_whose_relaunch_keeps_state() {
+fn hourly_seeded_a_host_whose_relaunch_keeps_state() {
     let first = refused(Seed::KeepsStateOnRelaunch, "keeps");
     assert_eq!(first, at("relaunch", "relaunch"));
 }
@@ -309,7 +310,7 @@ fn seeded_a_host_that_doubles_its_revisions() {
 }
 
 #[test]
-fn seeded_a_host_whose_presented_revision_goes_backwards() {
+fn hourly_seeded_a_host_whose_presented_revision_goes_backwards() {
     let first = refused(Seed::PresentedGoesBack, "back");
     assert_eq!(first, at("open / cold", "revisions"));
 }
@@ -335,12 +336,12 @@ fn seeded_a_host_that_claims_its_declared_platform_against_the_witness() {
 /// Without a witness the claim is unchecked: this is why each host with a platform
 /// supplies one.
 #[test]
-fn a_declared_platform_claim_is_unchecked_without_a_witness() {
+fn hourly_a_declared_platform_claim_is_unchecked_without_a_witness() {
     assert_eq!(refused(Seed::ClaimsADeclaredPlatform, "unwitnessed"), None);
 }
 
 #[test]
-fn the_interim_host_conforms_against_a_witness_of_no_platform_input() {
+fn hourly_the_interim_host_conforms_against_a_witness_of_no_platform_input() {
     let mut witness = nothing_delivered;
     let checked = report(Seed::None, "witnessed", Some(&mut witness));
     assert_eq!(
@@ -353,7 +354,7 @@ fn the_interim_host_conforms_against_a_witness_of_no_platform_input() {
 }
 
 #[test]
-fn seeded_a_host_that_changes_released_request_targets() {
+fn hourly_seeded_a_host_that_changes_released_request_targets() {
     let first = refused(Seed::AltersRequestTargets, "target");
     assert_eq!(first, at("open / cold", "requests"));
 }
@@ -367,7 +368,7 @@ fn seeded_a_host_that_changes_released_request_headers() {
 /// A refusal the host stated and answered by name is not a failure; what depends on the
 /// refused press is reported once, as not reached.
 #[test]
-fn a_host_that_refuses_press_by_name_is_refused_there_and_not_failed() {
+fn hourly_a_host_that_refuses_press_by_name_is_refused_there_and_not_failed() {
     let checked = report(Seed::RefusesPress, "press", None);
     assert_eq!(checked.failures, []);
     let step = "press a row".to_string();
@@ -391,7 +392,7 @@ fn a_host_that_refuses_press_by_name_is_refused_there_and_not_failed() {
 }
 
 #[test]
-fn seeded_a_host_that_refuses_a_verb_it_did_not_state() {
+fn hourly_seeded_a_host_that_refuses_a_verb_it_did_not_state() {
     let first = refused(Seed::RefusesPressUnstated, "unstated");
     assert_eq!(first, at("press a row", "refuses"));
 }
@@ -426,7 +427,7 @@ fn seeded_a_host_that_loses_typed_text_and_says_it_kept_its_state() {
 }
 
 #[test]
-fn seeded_a_host_whose_reopen_does_not_replay_the_edit() {
+fn hourly_seeded_a_host_whose_reopen_does_not_replay_the_edit() {
     let first = refusals(Seed::DoesNotReplayTheEdit, "noreplay")
         .into_iter()
         .next();
@@ -434,7 +435,7 @@ fn seeded_a_host_whose_reopen_does_not_replay_the_edit() {
 }
 
 #[test]
-fn seeded_a_host_that_answers_the_colour_from_the_edit_it_was_sent() {
+fn hourly_seeded_a_host_that_answers_the_colour_from_the_edit_it_was_sent() {
     let seed = Seed::AnswersTheValueItWasSent;
     refused_first_at(seed, "echo", "round trip: edit", &["style"]);
 }
@@ -450,7 +451,7 @@ fn seeded_a_host_that_accepts_an_unknown_token() {
 /// A host that states it refuses `set-token` is refused there by name, not failed, and the
 /// round trip is reported once as not reached.
 #[test]
-fn a_host_that_refuses_set_token_leaves_the_round_trip_unreached() {
+fn hourly_a_host_that_refuses_set_token_leaves_the_round_trip_unreached() {
     let checked = report(Seed::RefusesSetToken, "refusestoken", None);
     assert_eq!(checked.failures, []);
     let refusal = Refusal {
