@@ -23,15 +23,28 @@ impl Expr {
         }
     }
 
+    pub fn arithmetic(&self) -> bool {
+        match self {
+            Self::Call(op, args) => {
+                matches!(*op, "+" | "-" | "*" | "/" | "%") || args.iter().any(Self::arithmetic)
+            }
+            _ => false,
+        }
+    }
     pub fn js(&self) -> String {
+        self.js_at(&BTreeSet::new())
+    }
+    pub fn js_at(&self, proposed: &BTreeSet<u32>) -> String {
+        let js = |e: &Self| e.js_at(proposed);
         match self {
             Self::Number(n) => n.to_string(),
             Self::Text(s) => serde_json::to_string(s).unwrap().replace('<', "\\u003c"),
-            Self::Slot(id) => format!("s{id}"),
+            Self::Slot(id) => format!("{}{id}", if proposed.contains(id) { "v" } else { "s" }),
             Self::Input => "e.target.value".into(),
             Self::Unit => "undefined".into(),
-            Self::Call("text", args) => format!("String({})", args[0].js()),
-            Self::Call(op, args) => format!("({}{}{})", args[0].js(), op, args[1].js()),
+            Self::Call("neg", args) => format!("(-{})", js(&args[0])),
+            Self::Call("text", args) => format!("String({})", js(&args[0])),
+            Self::Call(op, args) => format!("({}{}{})", js(&args[0]), op, js(&args[1])),
         }
     }
 }
@@ -97,10 +110,23 @@ fn lower_at(plan: &Plan, code: Code, args: &[Expr], depth: usize) -> Result<Body
                 }
                 body.value
             }
-            Opcode::Add | Opcode::Concat => {
+            Opcode::Add
+            | Opcode::Concat
+            | Opcode::Sub
+            | Opcode::Mul
+            | Opcode::Div
+            | Opcode::Rem => {
                 let right = pop(&mut stack)?;
-                Expr::Call("+", vec![pop(&mut stack)?, right])
+                let op = match op {
+                    Opcode::Sub => "-",
+                    Opcode::Mul => "*",
+                    Opcode::Div => "/",
+                    Opcode::Rem => "%",
+                    _ => "+",
+                };
+                Expr::Call(op, vec![pop(&mut stack)?, right])
             }
+            Opcode::Neg => Expr::Call("neg", vec![pop(&mut stack)?]),
             Opcode::Call if Stdlib::from_wire(reader.u8().unwrap()) == Some(Stdlib::ToString) => {
                 Expr::Call("text", vec![pop(&mut stack)?])
             }

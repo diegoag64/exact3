@@ -68,7 +68,11 @@ interface = "web/src/lib.rs"
 # changed Rust hunks use the repository formatter.
 # Six repeated test-id admission lines are replaced by an all-node site entry.
 # Release publications retain their bytes; session/web stays below 350.
-ceiling = 3300
+# 3300 -> 3473 (+173) buys formatted finite-write/derive preflight, all emitted
+# arithmetic operators, transactional resource publication, numeric request/key
+# checks and synchronous continuation verdicts. The duplicate shape decoder and
+# manual operand reader are deleted; the source is 3299 before hunk formatting.
+ceiling = 3473
 
 [[piece]]
 path = "cli"

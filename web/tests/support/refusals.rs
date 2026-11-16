@@ -234,6 +234,9 @@ fn ratio(source: &str, list: &str) -> String {
         )
 }
 
+#[path = "refusals_numeric.rs"]
+mod numeric;
+
 pub fn product() -> Vec<Case> {
     let mut out = vec![];
     let ok = || rows(&[("a", "One"), ("b", "Two")]);
@@ -436,6 +439,7 @@ pub fn product() -> Vec<Case> {
         vec![reply(0, rows(&[("a", "Only")])), Step::Again { ticket: 0 }],
         1,
     ));
+    out.extend(numeric::product());
     out
 }
 
@@ -614,28 +618,11 @@ pub struct Difference {
     pub cases: &'static [&'static str],
     pub sentence: &'static str,
 }
-pub const DIFFERENCES: &[Difference] = &[
-    Difference {
-        class: "nonfinite-write",
-        cases: &["active-press-trap", "resource-press-trap"],
-        sentence: "A page without mutations commits a write that is not finite, reports the press accepted and shows `Infinity` from then on, where the engine refuses the turn and keeps the text.",
-    },
-    Difference {
-        class: "resource-refused-reply",
-        cases: &["resource-binding-refused"],
-        sentence: "A resource-only page applies a reply whose commit a binding refuses, showing its rows and a non-finite text, where the engine keeps the view and marks the resource failed with `error`.",
-    },
-    Difference {
-        class: "then-refusal-verdict",
-        cases: &["mutation-then-trap"],
-        sentence: "A mutation page reports the delivery whose `then` is refused as `Accepted`, where the engine reports it `CommitRefused`.",
-    },
-    Difference {
-        class: "shape-message",
-        cases: &["mutation-wrong-shape"],
-        sentence: "A mutation page words a field of the wrong scalar type `expected string, got number`, where the engine says `expected a string, got a number`.",
-    },
-];
+pub const DIFFERENCES: &[Difference] = &[Difference {
+    class: "shape-message",
+    cases: &["mutation-wrong-shape"],
+    sentence: "A mutation page says `expected string, got number`; the engine says `expected a string, got a number`; the wording costs 34 Brotli bytes on saves.",
+}];
 pub fn awaited(case: &str) -> Option<&'static Difference> {
     DIFFERENCES.iter().find(|d| d.cases.contains(&case))
 }
@@ -643,10 +630,22 @@ pub fn awaited(case: &str) -> Option<&'static Difference> {
 /// A seeded fault in the emitted page: (name, case, emitted text, replacement).
 pub const SEEDS: &[(&str, &str, &str, &str)] = &[
     (
+        "the guard checks writes but not derives",
+        "resource-binding-refused",
+        "typeof value==='number'&&",
+        "name!=='ratio'&&typeof value==='number'&&",
+    ),
+    (
         "a refused turn leaves a text changed",
         "mutation-press-trap",
-        "&&!Number.isFinite(value))throw Error('NonFiniteValue",
-        "&&false)throw Error('NonFiniteValue",
+        "}catch(error){putBack(saved);",
+        "}catch(error){r.querySelector('[data-testid=\"landed\"]').textContent='changed';putBack(saved);",
+    ),
+    (
+        "a refused then is reported accepted",
+        "mutation-then-trap",
+        "return verdict=result;}",
+        "return verdict='Accepted';}",
     ),
     (
         "a refused reply is delivered again and applied",
@@ -670,8 +669,15 @@ pub fn payloads(cases: &[Case]) -> Vec<Json> {
         .iter()
         .map(|case| {
             let (plan, html, release) = pages(case, temp.path()).unwrap_or_else(|e| panic!("{}: {e}", case.name));
+            if case.name.starts_with("no-arithmetic-") {
+                for page in [&html, &release] {
+                    assert!(!page.contains("function finite(") && !page.contains("if(!isFinite("), "{} ships an unused arithmetic check",case.name);
+                }
+            }
+            let frames = trace(&plan, case);
+            if case.name.starts_with("numeric-") { numeric::check(case, &frames); }
             json!({"name":case.name,"family":case.family,"refusal":case.refusal,"html":html,"release":release,
-                "ids":case.ids,"steps":case.steps,"expected":trace(&plan, case),"awaited":awaited(&case.name).map(|d| d.class)})
+                "ids":case.ids,"steps":case.steps,"expected":frames,"awaited":awaited(&case.name).map(|d| d.class)})
         })
         .collect()
 }

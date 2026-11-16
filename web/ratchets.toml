@@ -9,12 +9,13 @@ script = 0
 raw = 466
 brotli = 170
 
-# One press stops at its innermost handler: +1 raw script byte, +5 Brotli.
+# One press stops at its innermost handler.
+# Finite write preflight buys whole-turn refusal: +36 raw/+19 Brotli document, +36/+23 script.
 [counter]
-raw = 973
-brotli = 356
-script = 224
-script_brotli = 127
+raw = 1009
+brotli = 375
+script = 260
+script_brotli = 150
 
 # Script closure is zero; raw/Brotli count the separately delivered document.
 # The navigation root adds 18 raw bytes of position CSS for native replay parity.
@@ -42,12 +43,13 @@ closure = 0
 raw = 710
 brotli = 231
 
-# Composition glue is shared by multiple inputs: closure -768/-15 and script -768/-19 raw/Brotli.
+# Composition glue is shared by multiple inputs.
+# Finite write preflight across input and press buys atomic refusal: +156 raw/+37 Brotli document, +156/+39 script.
 [draft]
-raw = 2696
-brotli = 703
-script = 1588
-script_brotli = 416
+raw = 2852
+brotli = 740
+script = 1744
+script_brotli = 455
 
 # Live resource pages retain duplicate-key ordinals and fixed-point gate settlement.
 # Waking uses the prior gate state: -6 raw/-3 Brotli script, -6 raw/+4 Brotli document.
@@ -65,8 +67,10 @@ script_brotli = 1953
 # Other pages keep their existing bytes.
 # An unhandled input and its guarded door add 221 raw / 38 Brotli document bytes.
 # A refused reply reuses its own apply with a failure answer: document -333 raw / -24 Brotli, script -333 / -23.
+# Synchronous default continuation delivery returns its refusal; unchanged scalar wording
+# and checks selected by numeric arguments/keys keep raw bytes flat; document -2 Brotli, script +4.
 [saves]
 raw = 20999
-brotli = 5112
+brotli = 5110
 script = 17898
-script_brotli = 4667
+script_brotli = 4671

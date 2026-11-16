@@ -94,17 +94,14 @@ fn refused_turn_seeds_are_refused_hostless() {
 }
 
 #[test]
-#[ignore = "A page without mutations commits a write that is not finite and reports the press accepted; the engine refuses the turn."]
 fn refused_nonfinite_write() {
     strict(&["active-press-trap", "resource-press-trap"]);
 }
 #[test]
-#[ignore = "A resource-only page applies a reply whose commit a binding refuses; the engine keeps the view and marks the resource failed."]
 fn refused_resource_reply() {
     strict(&["resource-binding-refused"]);
 }
 #[test]
-#[ignore = "A mutation page reports the delivery whose `then` is refused as accepted; the engine reports CommitRefused."]
 fn refused_then_verdict() {
     strict(&["mutation-then-trap"]);
 }
@@ -114,7 +111,7 @@ fn refused_reply_releases_its_resource() {
     strict(&["mutation-binding-refused"]);
 }
 #[test]
-#[ignore = "A mutation page words a field of the wrong scalar type differently from the engine."]
+#[ignore = "The scalar shape wording costs 34 Brotli bytes on saves, above the 10-byte limit."]
 fn refused_shape_message() {
     strict(&["mutation-wrong-shape"]);
 }

@@ -554,3 +554,75 @@ that is not focusable, a `tabindex` that reorders focus, a click handler without
 keys on an anchor, and a disabled pressable that activates. Notes' documents
 grow 243 raw bytes (48 to 55 Brotli); screenshots of the list, detail and
 not-found states at 390 and 1200 wide are byte-identical before and after.
+
+The refused-turn comparison (`tests/refusals.rs`) runs 211 programs through the
+engine and the emitted development and release documents: 2,462 checkpoints
+per carrier. The Chrome carrier also runs five seeded faults, for 216 runs and
+2,530 checkpoints. `tests/support/refusals_numeric.rs` crosses `+`, `-`, `*`,
+`/`, `%` and unary `-` with assignments, derives, text, keys, conditions and
+request arguments. Division includes both infinities and NaN; remainder by
+zero produces NaN. Presses and replies use the same observations. Three more
+programs have only unreachable arithmetic and ship no arithmetic guard.
+
+Arithmetic is not itself a refusal. The engine validates numeric state writes,
+numeric derives, keys and request arguments; those consumers refuse NaN and
+both infinities. A raw arithmetic value converted to text can print `Infinity`,
+`-Infinity` or `NaN`; equality in a condition uses IEEE numeric equality. The
+product keeps these accepted cases beside the refused ones. A refused resource
+reply keeps its old rows, finishes pending and reports failure. A refused
+continuation is spent, and its delivery returns `CommitRefused`.
+
+Active pages preflight proposed numeric writes and dependent numeric derives
+with the shared native `isFinite` predicate before changing state or text.
+Resource pages with reachable arithmetic prepare their view and defer effects
+until validation passes; an unsuccessful candidate restores slots and resource
+records. Mutation pages use one shared finite-value guard, selected only by
+reachable arithmetic. Numeric request arguments and arithmetic keys select their
+checks separately. Default mutation delivery lands its continuation before
+returning its verdict. The development control that explicitly defers landing
+still permits clock-driven comparisons.
+
+Release document sizes are measured with Brotli quality 11, window 22. Each
+entry below is raw/Brotli bytes before → after. Script ceilings move separately
+in `ratchets.toml`.
+
+| Fixture | Document bytes |
+|---|---|
+| Hello | 286/118 → 286/118 |
+| Counter | 973/356 → 1009/375 |
+| Products | 1091/294 → 1091/294 |
+| Storage | 962/278 → 962/278 |
+| Light | 839/257 → 839/257 |
+| Absent | 710/231 → 710/231 |
+| Draft | 2696/703 → 2852/740 |
+| Feed | 7695/2192 → 7695/2192 |
+| Saves | 20999/5112 → 20999/5110 |
+| Routes about | 27142/7370 → 27142/7366 |
+| Routes root | 27136/7343 → 27136/7330 |
+| Routes item | 27938/7419 → 27938/7418 |
+| Routes empty | 27165/7339 → 27165/7372 |
+| Notes 404 | 25452/7351 → 25124/7286 |
+| Notes root | 24861/7240 → 24533/7184 |
+| Notes detail | 25227/7305 → 24899/7252 |
+
+The counter's temporary-value preflight costs 19 Brotli bytes; an array of
+candidates costs 21 and a local alias for `Number.isFinite` costs 28. No custom
+guard is duplicated at its arithmetic sites. Feed has no reachable arithmetic
+and retains its complete document. Hello, both copies of hello, every products
+document, the counter's script-free root and the ordinary script-free 404s
+retain their bytes. Notes drops unused finite-value machinery. The only raised
+route ceiling buys synchronous continuation verdicts: 33 Brotli bytes on the
+empty route, with raw bytes unchanged.
+
+The scalar shape-message difference remains named in `DIFFERENCES`. Adding its
+articles costs 34 Brotli bytes on saves; five alternative expressions also fail
+the under-10-byte limit across the measured documents. The three required
+refusals are strict tests. Retained seeds omit derive validation, change text
+after a refusal, report a refused continuation accepted, reuse a consumed reply
+and release a refused turn's request. The automatic-progress seed disables the
+landing boundary, which covers both direct delivery and scheduled progress.
+The duplicate shape decoder and bytecode operand reader are removed. Counted
+web source is 3,473 lines after formatting the changed Rust hunks, against
+a ceiling of 3,473 in `pieces.toml`. Removing the duplicate decoder and operand
+reader first brought the unformatted change to 3,299 lines; the 173-line net
+ceiling increase buys the refusal preflight and transaction boundaries above.

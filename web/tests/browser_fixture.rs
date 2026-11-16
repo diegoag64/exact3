@@ -593,6 +593,11 @@ fn counter_closure_ratchet() {
     brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22)
         .write_all(&bytes)
         .unwrap();
+    println!(
+        "counter document: {} raw, {} Brotli",
+        bytes.len(),
+        compressed.len()
+    );
     for (key, value) in [("raw", bytes.len()), ("brotli", compressed.len())] {
         assert!(
             value <= ratchets["counter"][key].as_integer().unwrap() as usize,

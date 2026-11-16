@@ -297,8 +297,8 @@
     "automatic": true,
     "edits": [
       {
-        "to": "function schedule(){return;",
-        "from": "function schedule(){"
+        "from": "function land(){",
+        "to": "function land(){return 'Accepted';"
       }
     ]
   },

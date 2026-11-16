@@ -2,38 +2,11 @@
 use crate::{
     census::Census,
     projection::Page,
-    resource::{children, expr, quote, slots},
+    resource::{children, decode, expr, quote, slots},
 };
-use exact_plan::{Opcode, Plan, TypeKind, TypesId};
+use exact_plan::{Opcode, Plan, TypeKind};
 use exact_runner::vm::instructions;
 type Checked<T> = Result<T, String>;
-fn decode(plan: &Plan, ty: TypesId, value: &str) -> Checked<String> {
-    let row = plan.type_(ty);
-    Ok(match row.kind {
-        TypeKind::String => format!("scalar({value},'string')"),
-        TypeKind::Number => format!("scalar({value},'number')"),
-        TypeKind::List => format!(
-            "array({value}).map(v=>{})",
-            decode(plan, row.elem.ok_or("list element")?, "v")?
-        ),
-        TypeKind::Record => format!(
-            "[{}]",
-            row.fields
-                .iter()
-                .map(|id| {
-                    let f = &plan.fields[id.0 as usize];
-                    Ok(format!(
-                        "field({value},{},v=>{})",
-                        quote(plan.str(f.name)),
-                        decode(plan, f.ty, "v")?
-                    ))
-                })
-                .collect::<Checked<Vec<_>>>()?
-                .join(",")
-        ),
-        _ => return Err("mutation shape needs scalar records or lists".into()),
-    })
-}
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, development: bool) -> Checked<()> {
     if plan.router.is_some() && !crate::routes::stateful(plan) {
         return Err("mutation routes".into());
@@ -224,7 +197,14 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
             .collect::<Vec<_>>()
             .join(",")
     ));
-    let runtime = include_str!("mutation.js");
+    let runtime = include_str!("mutation.js").replace(
+        "/*finite*/",
+        if crate::resource::guarded(plan, None) {
+            include_str!("finite.js")
+        } else {
+            ""
+        },
+    );
     let runtime = if development {
         runtime.to_owned()
     } else {
@@ -234,14 +214,37 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
             .replace("work.push({ticket,forced,method:request.method,url:request.url,body:request.body,headers:request.headers});", "")
             .replace("deliveries.push({ticket:capability.ticket,kind:reply.kind||'Response',verdict:result});", "")
             .replace("function complete(capability,reply){const result=deliver(capability,reply);return result;}", "const complete=deliver;")
-            .replace("defer=false,", "").replace("hidden||defer||pumping", "hidden||pumping")
+            .replace("defer=false,", "").replace("defer?'Accepted':", "").replace("hidden||defer||pumping", "hidden||pumping")
     };
-    let runtime = if routed { runtime
-        .replace("sync();gates();", "sync();routeGates();")
-        .replace("return {slots:read(),", "return {navigation:nav,slots:read(),")
-        .replace("restore(saved.slots);", "restore(saved.slots);nav=saved.navigation;")
-        .replace("function commitView(){patch(r,prepared);}", "function commitView(){patch(r,prepared);routeCommit();}")
-    } else {runtime};
+    let numeric = plan.fetches.iter().any(|f| {
+        plan.sources[f.source.0 as usize]
+            .params
+            .iter()
+            .any(|p| plan.type_(plan.source_params[p.0 as usize].ty).kind == TypeKind::Number)
+    });
+    let runtime = if crate::resource::guarded(plan, None) && numeric {
+        runtime
+    } else {
+        runtime.replace("args.forEach(finite);", "")
+    };
+    let runtime = if routed {
+        runtime
+            .replace("sync();gates();", "sync();routeGates();")
+            .replace(
+                "return {slots:read(),",
+                "return {navigation:nav,slots:read(),",
+            )
+            .replace(
+                "restore(saved.slots);",
+                "restore(saved.slots);nav=saved.navigation;",
+            )
+            .replace(
+                "function commitView(){patch(r,prepared);}",
+                "function commitView(){patch(r,prepared);routeCommit();}",
+            )
+    } else {
+        runtime
+    };
     js.push_str(&runtime);
     let each = include_str!("resource.js")
         .split_once("function each(")

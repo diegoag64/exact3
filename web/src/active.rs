@@ -204,8 +204,71 @@ impl Active {
             if *input {
                 js.push_str(&format!("if(!n{node}.ending){{"));
             }
+            let derives: Vec<_> = plan
+                .derives
+                .iter()
+                .filter(|d| plan.type_(d.ty).kind == exact_plan::TypeKind::Number)
+                .filter_map(|d| lower(plan, d.body).ok())
+                .map(|b| b.value)
+                .filter(|e| {
+                    let mut reads = BTreeSet::new();
+                    e.slots(&mut reads);
+                    e.arithmetic() && writes.iter().any(|(id, _)| reads.contains(id))
+                })
+                .collect();
+            let temps: Vec<_> = writes
+                .iter()
+                .enumerate()
+                .map(|(i, (id, _))| {
+                    if writes[i + 1..].iter().any(|(next, _)| next == id) {
+                        format!("v{id}_{i}")
+                    } else {
+                        format!("v{id}")
+                    }
+                })
+                .collect();
+            let mut values: Vec<_> = writes
+                .iter()
+                .enumerate()
+                .filter(|(_, (id, e))| matches!(self.slots[id], Expr::Number(_)) && e.arithmetic())
+                .map(|(i, _)| temps[i].clone())
+                .collect();
+            values.extend(
+                derives
+                    .iter()
+                    .map(|e| e.js_at(&writes.iter().map(|(id, _)| *id).collect())),
+            );
+            let checked = !values.is_empty();
+            if checked {
+                for ((_, value), temp) in writes.iter().zip(&temps) {
+                    js.push_str(&format!("const {temp}={};", value.js()));
+                }
+                let check = if values.len() == 1 {
+                    format!("isFinite({})", values[0])
+                } else {
+                    format!("[{}].every(isFinite)", values.join(","))
+                };
+                js.push_str(&format!(
+                    "if(!{check})return{};",
+                    if census.development {
+                        " r.exact.verdict='CommitRefused'"
+                    } else {
+                        ""
+                    }
+                ));
+                if census.development {
+                    js.push_str("r.exact.verdict='Accepted';");
+                }
+            }
             for (id, value) in writes {
-                js.push_str(&format!("s{id}={};", value.js()));
+                js.push_str(&format!(
+                    "s{id}={};",
+                    if checked {
+                        format!("v{id}")
+                    } else {
+                        value.js()
+                    }
+                ));
             }
             if *input {
                 js.push_str(&format!("}}n{node}.ending=false;"));
@@ -240,56 +303,50 @@ impl Active {
             js.push_str(if *input && shared_input { "});" } else { "};" });
             census.record(key, "script");
         }
+        if census.development && crate::resource::guarded(plan, None) {
+            js.push_str("r.exact={verdict:'Accepted',deliveries:[],work:[],cancelled:[]};");
+        }
         js.push_str("})();</script>");
         js
     }
 }
 
-// Operand boundaries and transitive dependencies come from the plan.
+// The plan's decoder supplies operand boundaries and transitive dependencies.
+pub(crate) fn walk(
+    plan: &Plan,
+    mut pending: Vec<exact_plan::Code>,
+) -> Vec<exact_runner::vm::Instruction> {
+    use exact_plan::{Opcode, Operand};
+    let mut seen = BTreeSet::new();
+    let mut result = vec![];
+    while let Some(code) = pending.pop() {
+        if !seen.insert((code.offset, code.len)) {
+            continue;
+        }
+        for i in exact_runner::vm::instructions(plan.code(code)).map(Result::unwrap) {
+            if i.op == Opcode::LoadDerive {
+                pending.push(plan.derives[i.args[0] as usize].body);
+            }
+            for (operand, id) in i.op.operands().iter().zip(i.args) {
+                if matches!(operand, Operand::Idx("resources")) {
+                    pending.extend(resource_inputs(plan, &plan.resources[id as usize]));
+                }
+            }
+            result.push(i);
+        }
+    }
+    result
+}
 pub(crate) fn access(
     plan: &Plan,
     code: exact_plan::Code,
     wanted: exact_plan::Opcode,
 ) -> BTreeSet<u32> {
-    use exact_plan::{bytes::Reader, Opcode, Operand};
-    let mut pending = vec![code];
-    let mut seen = BTreeSet::new();
-    let mut slots = BTreeSet::new();
-    while let Some(code) = pending.pop() {
-        if !seen.insert((code.offset, code.len)) {
-            continue;
-        }
-        let mut r = Reader::new(plan.code(code));
-        while !r.is_empty() {
-            let op = Opcode::from_wire(r.u8().unwrap()).unwrap();
-            for operand in op.operands() {
-                match operand {
-                    Operand::U8 | Operand::Enum(_) => {
-                        r.u8().unwrap();
-                    }
-                    Operand::U16 => {
-                        r.u16().unwrap();
-                    }
-                    Operand::F64 => {
-                        r.f64().unwrap();
-                    }
-                    _ => {
-                        let id = r.u32().unwrap();
-                        if op == wanted {
-                            slots.insert(id);
-                        }
-                        if op == Opcode::LoadDerive {
-                            pending.push(plan.derives[id as usize].body);
-                        }
-                        if matches!(operand, Operand::Idx("resources")) {
-                            pending.extend(resource_inputs(plan, &plan.resources[id as usize]));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    slots
+    walk(plan, vec![code])
+        .iter()
+        .filter(|i| i.op == wanted)
+        .map(|i| i.args[0] as u32)
+        .collect()
 }
 pub(crate) fn resource_inputs<'a>(
     plan: &'a Plan,

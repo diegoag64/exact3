@@ -11,6 +11,37 @@ pub(crate) fn quote(s: &str) -> String {
 pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
     !snapshot && (!plan.resources.is_empty() || !plan.mutations.is_empty() || crate::routes::enabled(plan))
 }
+// Only reachable arithmetic can make a finite input non-finite.
+pub(crate) fn guarded(plan: &Plan, root: Option<Code>) -> bool {
+    let codes: Vec<_> = plan
+        .bindings
+        .iter()
+        .map(|b| b.expr)
+        .chain(plan.regions.iter().flat_map(|r| [r.subject, r.key]))
+        .chain(plan.handlers.iter().flat_map(|h| {
+            std::iter::once(plan.action(h.action).body)
+                .chain(h.args.iter().map(|a| plan.arg(a).expr))
+        }))
+        .chain(
+            plan.mutations
+                .iter()
+                .filter_map(|m| m.then.map(|a| plan.action(a).body)),
+        )
+        .chain(
+            plan.resources
+                .iter()
+                .flat_map(|r| active::resource_inputs(plan, r)),
+        )
+        .collect();
+    active::walk(plan, root.map_or(codes, |c| vec![c]))
+        .iter()
+        .any(|i| {
+            matches!(
+                i.op,
+                Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Rem
+            )
+        })
+}
 pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
     let mut stack: Vec<String> = vec![];
     let mut statements = String::new();
@@ -73,10 +104,10 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
             Opcode::LoadDerive => {
                 let d = &plan.derives[id as usize];
                 let value = expr(plan, d.body)?;
-                if plan.mutations.is_empty() {
-                    value
-                } else {
+                if guarded(plan, None) {
                     format!("finite({value},{})", quote(plan.str(d.name)))
+                } else {
+                    value
                 }
             }
             Opcode::None => "null".into(),
@@ -128,12 +159,13 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
                     "v[0]".into()
                 }
             }
-            Opcode::Eq | Opcode::Ne | Opcode::Div | Opcode::Sub | Opcode::Mul => {
+            Opcode::Eq | Opcode::Ne | Opcode::Div | Opcode::Sub | Opcode::Mul | Opcode::Rem => {
                 let b = pop(&mut stack)?;
                 let op = match i.op {
                     Opcode::Eq => "===",
                     Opcode::Ne => "!==",
                     Opcode::Div => "/",
+                    Opcode::Rem => "%",
                     Opcode::Sub => "-",
                     _ => "*",
                 };
@@ -145,6 +177,7 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
                 }
             }
             Opcode::Field => format!("{}[{id}]", pop(&mut stack)?),
+            Opcode::Neg => format!("(-{})", pop(&mut stack)?),
             Opcode::Not => format!("(!{})", pop(&mut stack)?),
             Opcode::Add | Opcode::Concat => {
                 let b = pop(&mut stack)?;
@@ -176,25 +209,33 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
                 if !statements.is_empty() {
                     return Err("resource action has several effects".into());
                 }
-                statements.push_str(&format!("ask({id},true);"));
+                statements.push_str(&if guarded(plan, None) {
+                    format!("refresh({id},true);")
+                } else {
+                    format!("ask({id},true);")
+                });
                 continue;
             }
             Opcode::StoreSlot if plan.router.is_some_and(|r| r.0 == id) => {
                 statements.push_str(&format!("nav={};", pop(&mut stack)?));continue;
             }
             Opcode::StoreSlot => {
+                let value = pop(&mut stack)?;
+                let value = if guarded(plan, None) {
+                    format!(
+                        "finite({value},{})",
+                        quote(plan.str(plan.slots[id as usize].name))
+                    )
+                } else {
+                    value
+                };
                 if plan.mutations.is_empty() {
                     if !statements.is_empty() {
                         return Err("resource action has several writes".into());
                     }
-                    statements.push_str(&format!("s{}={};", state()?, pop(&mut stack)?));
+                    statements.push_str(&format!("s{}={value};", state()?));
                 } else {
-                    let value = pop(&mut stack)?;
-                    statements.push_str(&format!(
-                        "write({},finite({value},{}));",
-                        state()?,
-                        quote(plan.str(plan.slots[id as usize].name))
-                    ));
+                    statements.push_str(&format!("write({},{value});", state()?));
                 }
                 continue;
             }
@@ -213,7 +254,7 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
         Err("resource expression result".into())
     }
 }
-fn decode(plan: &Plan, ty: TypesId, value: &str) -> Checked<String> {
+pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str) -> Checked<String> {
     let row = plan.type_(ty);
     Ok(match row.kind {
         TypeKind::String => format!("scalar({value},'string')"),
@@ -228,12 +269,28 @@ fn decode(plan: &Plan, ty: TypesId, value: &str) -> Checked<String> {
                 .iter()
                 .map(|id| {
                     let f = &plan.fields[id.0 as usize];
-                    decode(plan, f.ty, &format!("{value}[{}]", quote(plan.str(f.name))))
+                    if plan.mutations.is_empty() {
+                        decode(plan, f.ty, &format!("{value}[{}]", quote(plan.str(f.name))))
+                    } else {
+                        Ok(format!(
+                            "field({value},{},v=>{})",
+                            quote(plan.str(f.name)),
+                            decode(plan, f.ty, "v")?
+                        ))
+                    }
                 })
                 .collect::<Checked<Vec<_>>>()?
                 .join(",")
         ),
         _ => return Err("resource shape beyond lists and scalar records".into()),
+    })
+}
+fn key_expr(plan: &Plan, code: Code) -> Checked<String> {
+    let value = expr(plan, code)?;
+    Ok(if guarded(plan, Some(code)) {
+        format!("finite({value},'key')")
+    } else {
+        value
     })
 }
 pub(crate) fn children(
@@ -342,7 +399,11 @@ pub(crate) fn children(
                 body = format!("((p{index})=>{{{body}}})({});", expr(plan, plan.arg(*arg).expr)?);
             }
             press = if plan.mutations.is_empty() {
-                format!("e=>{{e.stopPropagation();{}gates();render()}}", body)
+                if guarded(plan, None) {
+                    format!("e=>{{e.stopPropagation();turn(()=>{{{body}}})}}")
+                } else {
+                    format!("e=>{{e.stopPropagation();{}gates();render()}}", body)
+                }
             } else {
                 let body = if h.event == exact_plan::EventKind::Input {
                     format!("const p0=e.target.value;{body}")
@@ -388,14 +449,14 @@ pub(crate) fn children(
             .collect::<Checked<Vec<_>>>()?;
         let value = match (region.kind, arms.as_slice()) {
             (RegionKind::When, [a]) if crate::routes::joined(plan) => format!("...({subject}?((items)=>{a})([undefined,...items]):[])"),
-            (RegionKind::When, [a]) if crate::routes::enabled(plan) => format!("...({subject}?{a}:[])"),
+            (RegionKind::When, [a]) => format!("...({subject}?{a}:[])"),
             (RegionKind::When, [a,b]) if crate::routes::joined(plan) => format!("...({subject}?((items)=>{a})([undefined,...items]):((items)=>{b})([undefined,...items]))"),
-            (RegionKind::When, [a,b]) if crate::routes::enabled(plan) => format!("...({subject}?{a}:{b})"),
+            (RegionKind::When, [a,b]) => format!("...({subject}?{a}:{b})"),
             (RegionKind::Each, [a]) if crate::routes::joined(plan) => format!(
-                "...each({subject},v=>((items)=>{})([v,...items]),(v,key)=>((items)=>{{const k='r{id}:'+key;return {a}}})([v,...items]))", expr(plan,region.key)?),
+                "...each({subject},v=>((items)=>{})([v,...items]),(v,key)=>((items)=>{{const k='r{id}:'+key;return {a}}})([v,...items]))", key_expr(plan,region.key)?),
             (RegionKind::Each, [a]) => format!(
                 "...each({subject},v=>{},(v,key)=>{{const k='r{id}:'+key;return {a}}})",
-                expr(plan, region.key)?
+                key_expr(plan, region.key)?
             ),
             (RegionKind::Match, [a, b]) => format!("...((v)=>v===null?{b}:{a})({subject})"),
             _ => return Err("resource region beyond keyed each and option match".into()),
@@ -495,10 +556,34 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
             census.record(key, "script");
         }
     }
-    js.push_str("];const k='';function render(){patch(r,");
+    let guarded = guarded(plan, None);
+    js.push_str(if guarded {
+        "];const k='';const view=()=>"
+    } else {
+        "];const k='';function render(){patch(r,"
+    });
     js.push_str(&children(plan, None, None, census)?);
-    js.push_str(")} ");
-    let runtime = include_str!("resource.js");
+    js.push_str(if guarded { ";" } else { ")} " });
+    let mut runtime = include_str!("resource.js").to_owned();
+    if guarded {
+        let values = (0..slots(plan).len())
+            .map(|i| format!("s{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        js.push_str(&format!(
+            "const read=()=>[{values}],restore=v=>{{[{values}]=v}};"
+        ));
+        js.push_str(include_str!("finite.js"));
+        js.push_str(include_str!("resource-turn.js"));
+        runtime = runtime.replace("entry.status='Consumed';resource.pending=false;", "entry.status='Consumed';const result=turn(()=>{resource.pending=false;")
+            .replace("if(!kind)resource.value=value;gates();render();return 'Accepted';", "if(!kind)resource.value=value;});if(result==='CommitRefused')turn(()=>{resource.pending=false;resource.failed=true;resource.failure=['error',turn.error.message,''];});return 'Accepted';")
+            .replace("if(resource.enabled)ask(index,before[index]===false);else cancel(resource);", "effects.push(()=>{if(resource.enabled)ask(index,before[index]===false);else cancel(resource);});")
+            .replace("gates();render();", "turn(()=>{});");
+        if census.development {
+            runtime = runtime.replace("r.exact={", "r.exact={get verdict(){return verdict},");
+        }
+    }
+    let runtime = runtime.as_str();
     if plan
         .nodes
         .iter()

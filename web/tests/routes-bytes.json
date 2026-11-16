@@ -5,12 +5,12 @@
     "raw": 286
   },
   {
-    "brotli": 7370,
+    "brotli": 7366,
     "file": "about/index.html",
     "raw": 27142
   },
   {
-    "brotli": 7343,
+    "brotli": 7330,
     "file": "index.html",
     "raw": 27136
   },
@@ -20,13 +20,14 @@
     "raw": 295
   },
   {
-    "brotli": 7419,
+    "brotli": 7418,
     "file": "routes/2.html",
     "raw": 27938
   },
   {
-    "brotli": 7339,
+    "brotli": 7372,
     "file": "routes/3.html",
-    "raw": 27165
+    "raw": 27165,
+    "reason": "Synchronous continuation delivery reports its refusal: +33 Brotli bytes, unchanged raw bytes."
   }
 ]
