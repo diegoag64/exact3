@@ -186,6 +186,16 @@ fn apart(app: &Path, dir: &Path) -> Result<(), Wrong> {
     let web = passes("open web /", &e, 1, |r| asked(&r["released"]) == list())?;
     let e = at("open ios /", &["open", "ios", "/"])?;
     let ios = passes("open ios /", &e, 1, |r| asked(&r["released"]) == list())?;
+    struct Cleanup(Vec<Client>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for client in &self.0 {
+                let _ = client.call(Op::Close);
+            }
+        }
+    }
+    // Keep the real connections until the acceptance has observed the close seed.
+    let _cleanup = Cleanup(vec![inner(dir, "web"), inner(dir, "ios")]);
     let distinct = (web != ios)
         .then_some(())
         .ok_or(("each host its own checkpoint".to_string(), ios.clone()));

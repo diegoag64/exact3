@@ -55,9 +55,10 @@ budget_ms = 5600
 check = "cargo test -p exact-session-host"
 gate = true
 package = "exact-session-host"
+# Processor readings_ms = [231, 183, 184, 208, 185]
 reason = "The host interface's package suite blocks changes to its declared inputs; the conformance check exercises it."
-measured_ms = 91
-budget_ms = 200
+measured_ms = 231
+budget_ms = 500
 
 [[unit]]
 check = "cargo test -p exact-session-host-interim"
@@ -988,3 +989,18 @@ gate = false
 paths = ["web", "apps/web-fixture/sources", "engine", "runner", "plan"]
 requires = ["command -v bun"]
 reason = "Every source row form compares Chrome with the hostless engine, including shape, body privacy and failed internal turn seeds. Recorded comparisons and seeds run in the existing blocking web library unit."
+
+[[unit]]
+check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test handles_web --test leases -- --ignored"
+prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --test handles_web --test leases --no-run"
+gate = false
+package = "exact-session"
+paths = ["session", "cli", "apps/notes", "tools/browser/launch.mjs"]
+reason = "Deliberately slow launch and the real web host compare handle and blocking answers and refusals byte for byte; every handle seed and the hostless acceptance remain blocking."
+
+[[unit]]
+check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test handles_ios -- --ignored --nocapture"
+prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --test handles_ios --no-run"
+gate = false
+paths = ["session", "cli", "apple", "apps/notes", "apps/hello"]
+reason = "Notes and hello use dedicated simulators to compare warm handle opens with blocking answers, read every stage, refuse short waits and concurrent use, and release each device."

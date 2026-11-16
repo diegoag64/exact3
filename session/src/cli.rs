@@ -90,6 +90,7 @@ fn refused(r: Refused) -> Diagnostic {
         Code::Missed => ids::SESSION_WAIT_MISSED,
         Code::UnknownCheckpoint => ids::SESSION_UNKNOWN_CHECKPOINT,
         Code::NotReproduced => ids::SESSION_NOT_REPRODUCED,
+        Code::Busy => ids::SESSION_REFUSED,
         Code::NoHost => ids::CLI_HOST_UNSUPPORTED,
         Code::OutOfOrder | Code::Malformed => return internal(&r.message),
     };
@@ -181,7 +182,6 @@ fn step(client: &Client, host: &str, record: Record) -> Done {
             now_ms = Some(now);
             None
         }
-        Hosted::Opened(Err(refusal)) => return Err(unrouted(refusal)),
         Hosted::Input {
             verdict: Verdict::Accepted,
             through,
@@ -285,7 +285,16 @@ fn settle(client: &Client, from: u64) -> Done {
 }
 
 fn settled(client: &Client, url: String, released: Vec<Value>, cancelled: Vec<u64>) -> Outcome {
-    let (checkpoint, count) = (client.checkpoint(), released.len());
+    settled_at(client.checkpoint(), url, released, cancelled)
+}
+
+fn settled_at(
+    checkpoint: String,
+    url: String,
+    released: Vec<Value>,
+    cancelled: Vec<u64>,
+) -> Outcome {
+    let count = released.len();
     let text = format!("{url} at {checkpoint}: {count} released, cancelled {cancelled:?}\n");
     let result = json!({ "checkpoint": checkpoint, "url": url, "released": released, "cancelled": cancelled });
     Outcome::new(result, text)
@@ -311,10 +320,21 @@ fn target(request: &Request) -> &str {
 }
 
 pub fn open(request: &Request) -> Outcome {
+    if request.flags.get("handle").copied().unwrap_or(false) && request.host.is_none() {
+        return conflicting("--handle needs a named host, such as web or ios");
+    }
     acted(app(request).and_then(|app| start(&app)), |client| {
         let (from, url) = (turns(client)?, target(request).to_string());
         if let Some(host) = request.host {
-            return step(client, host, Record::Open(url));
+            let op = Op::StartOpen {
+                host: host.into(),
+                url,
+            };
+            let info = asked(client, Some(host), op, pick!(Answer::Handle, h => h))?;
+            if request.flags.get("handle").copied().unwrap_or(false) {
+                return Ok(handle_outcome(info, client.checkpoint()));
+            }
+            return wait_handle(client, info.handle, crate::api::LONGEST_WAIT_MS);
         }
         match ask(client, Op::Open(url), pick!(Answer::Opened, o => o))? {
             Ok(_) => settle(client, from),
@@ -550,6 +570,14 @@ pub fn wait(request: &Request) -> Outcome {
     // The table bounds both to non-negative values.
     let within_ms = request.integer("within").unwrap_or_default() as u64;
     let shows = request.string("shows").map(String::from);
+    if let (Some(handle), None, None, None) = (
+        request.target.clone(),
+        shows.as_ref(),
+        request.integer("settled"),
+        request.host,
+    ) {
+        return run(request, |_, client| wait_handle(client, handle, within_ms));
+    }
     let until = match (request.target.clone(), shows, request.integer("settled")) {
         (Some(test_id), Some(text), None) => Until::Shows { test_id, text },
         (None, None, Some(ticket)) => Until::Settled(ticket as u64),
@@ -779,3 +807,131 @@ pub fn why(request: &Request) -> Outcome {
 #[path = "studio_cli.rs"]
 mod studio;
 pub use studio::{checkpoint, studio};
+
+/// Every machine lease, read without reclaiming or touching its resource.
+pub fn leases(_: &Request) -> Outcome {
+    let result = exact_session_host::lease::Registry::machine().and_then(|r| r.list());
+    match result {
+        Err(e) => Outcome::refused(vec![explained(ids::SESSION_REFUSED, e)]),
+        Ok(leases) => {
+            let text = leases
+                .iter()
+                .map(|l| {
+                    format!(
+                        "{}; taken {}; expiry {}; alive {}\n",
+                        l.contention(),
+                        l.taken_at_ms,
+                        l.expires_at_ms
+                            .map_or("until released".into(), |e| e.to_string()),
+                        l.alive
+                    )
+                })
+                .collect::<String>();
+            Outcome::new(json!({"leases": leases}), text)
+        }
+    }
+}
+
+fn handle_outcome(info: crate::api::WorkHandle, checkpoint: String) -> Outcome {
+    let text = format!(
+        "{}: {} {} {} ({} ms)\n",
+        info.handle, info.kind, info.host, info.stage, info.stage_elapsed_ms
+    );
+    Outcome::new(json!({"checkpoint": checkpoint, "handle": info}), text)
+}
+
+fn wait_handle(client: &Client, handle: String, within_ms: u64) -> Done {
+    let done = ask(
+        client,
+        Op::WaitHandle { handle, within_ms },
+        pick!(Answer::OpenDone, d => d),
+    )?;
+    Ok(Outcome {
+        result: done.result,
+        text: done.text,
+        findings: done.findings,
+        ..Outcome::default()
+    })
+}
+
+pub fn handles(request: &Request) -> Outcome {
+    run(request, |_, client| {
+        let handles = ask(client, Op::Handles, pick!(Answer::Handles, h => h))?;
+        let text = handles
+            .iter()
+            .map(|h| {
+                format!(
+                    "{}: {} {} {} {} ({} ms)\n",
+                    h.handle, h.kind, h.host, h.state, h.stage, h.stage_elapsed_ms
+                )
+            })
+            .collect::<String>();
+        Ok(Outcome::new(
+            json!({"checkpoint": client.checkpoint(), "handles": handles}),
+            text,
+        ))
+    })
+}
+
+/// The open transaction's one implementation; both CLI forms read its stored answer.
+pub(crate) fn open_host(
+    hosts: &mut crate::hosts::Running,
+    host: &str,
+    url: String,
+    dir: &Path,
+) -> crate::api::OpenVerdict {
+    let mut on = |r| -> Result<Hosted, Diagnostic> {
+        let record = serde_json::to_value(r).map_err(|e| internal(&e.to_string()))?;
+        let answer = hosts.record(host, record).map_err(|r| {
+            let d = refused(r);
+            if d.id == ids::CLI_HOST_UNSUPPORTED.name {
+                d.host_fact(host, "the session holds no host by this name")
+            } else {
+                d
+            }
+        })?;
+        let Answer::Host(answer) = answer else {
+            return Err(internal("another open answer"));
+        };
+        let answer: exact_session_host::Answer =
+            serde_json::from_value(answer).map_err(|e| internal(&e.to_string()))?;
+        answer.result.map_err(|d| *d)
+    };
+    let result = (|| {
+        let Hosted::Requests(before) = on(Record::Requests)? else {
+            return Err(internal("no requests"));
+        };
+        exact_session_host::stage::write(dir, "first scene").map_err(|e| internal(&e))?;
+        if let Hosted::Opened(Err(r)) = on(Record::Open(url))? {
+            return Err(unrouted(r));
+        }
+        let Hosted::Requests(after) = on(Record::Requests)? else {
+            return Err(internal("no requests"));
+        };
+        let fresh = |w: &&Work<CapabilityInfo>| {
+            !before
+                .iter()
+                .any(|b| b.capability.ticket == w.capability.ticket)
+        };
+        let released = after.iter().filter(fresh).map(released).collect();
+        let (Hosted::Cancelled(cancelled), Hosted::Url(url)) =
+            (on(Record::Cancelled)?, on(Record::Url)?)
+        else {
+            return Err(internal("no URL or cancellations"));
+        };
+        Ok((url, released, cancelled))
+    })();
+    let checkpoint = hosts.checkpoint(host);
+    let done = match result {
+        Ok((url, released, cancelled)) => settled_at(checkpoint, url, released, cancelled),
+        Err(d) => Outcome {
+            result: json!({"checkpoint": checkpoint}),
+            ..Outcome::refused(vec![d])
+        },
+    };
+    crate::api::OpenVerdict {
+        result: done.result,
+        text: done.text,
+        findings: done.findings,
+    }
+}

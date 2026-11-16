@@ -23,7 +23,7 @@ Verbs:
   show             Print the texts a node shows.
   requests         List the work the app released that is not yet answered.
   answer           Answer one outstanding request with a response file or a failure.
-  wait             Wait until a node shows a text or a request settles.
+  wait             Wait for a handle verdict, a shown text or a settled request.
   provenance       Look up the compiler nodes at a source place or test id.
   inspect          Print where a node was declared and the tokens its style read.
   set-token        Set a design token's value in the app's design.
@@ -43,6 +43,8 @@ Verbs:
   studio tick      Finish and start stale previews within the refresh bound.
   studio show      Read the board as the Studio interface JSON.
   checkpoint       Read the session checkpoint.
+  leases           List machine leases across sessions and worktrees.
+  handles          List this session's long work and its verdicts.
 
 Hosts: web, ios, macos, android, linux, windows, watchos, tvos. Each verb's help names the hosts it runs on.
 
@@ -940,7 +942,7 @@ Its result, when it passes:
 ```text
 exact open: Open a URL in the app's session, starting the session if none runs.
 
-Usage: exact open [host] <url>
+Usage: exact open [host] <url> [--handle]
 
 The app is the directory's app.contract. Its session holds one engine and the
 work it released, under .exact/, until it is closed; every later verb reaches
@@ -949,10 +951,12 @@ does.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <url>, required. A URL the app's routes declare, such as /notes/2.
+Flags:
+  --handle  Return a session handle immediately; wait for its verdict with exact wait.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, spawns.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.refused, and the parser's.
+Refusals: session.no-app, session.refused, session.conflicting-arguments, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -997,6 +1001,21 @@ Its result, when it passes:
     }
   },
   "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "checkpoint",
+        "url",
+        "released",
+        "cancelled"
+      ]
+    },
+    {
+      "required": [
+        "handle"
+      ]
+    }
+  ],
   "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
   "properties": {
     "cancelled": {
@@ -1010,6 +1029,9 @@ Its result, when it passes:
       "description": "`<turns>.<digest>`: what `exact reopen` takes.",
       "type": "string"
     },
+    "handle": {
+      "type": "object"
+    },
     "released": {
       "items": {
         "$ref": "#/$defs/released_request"
@@ -1020,12 +1042,6 @@ Its result, when it passes:
       "type": "string"
     }
   },
-  "required": [
-    "checkpoint",
-    "url",
-    "released",
-    "cancelled"
-  ],
   "type": "object"
 }
 ```
@@ -1550,15 +1566,15 @@ Its result, when it passes:
 ## `wait`
 
 ```text
-exact wait: Wait until a node shows a text or a request settles.
+exact wait: Wait for a handle verdict, a shown text or a settled request.
 
 Usage: exact wait [host] [test-id] [--shows <string>] [--settled <integer>] --within <integer>
 
 Returns when the condition holds, checked after each turn, or refuses when the
-bound passes, naming the last value seen.
+bound passes, naming the last value seen. A handle miss names its current stage and elapsed time, and leaves the work running. A completed handle returns the blocking open answer.
 
 Hosts: web, ios; or none, for the session's engine.
-Target: <test-id>, optional. The node `--shows` reads.
+Target: <test-id>, optional. A handle, or the node `--shows` reads.
 Arguments:
   --shows <string>  optional. A text the node shows.
   --settled <integer>  optional. A ticket, answered or cancelled.
@@ -1566,7 +1582,7 @@ Arguments:
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, session.conflicting-arguments, session.wait-missed, and the parser's.
+Refusals: session.no-app, session.not-running, session.conflicting-arguments, session.wait-missed, session.refused, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -1575,20 +1591,40 @@ Its result, when it passes:
 ```json
 {
   "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "checkpoint",
+        "held"
+      ]
+    },
+    {
+      "required": [
+        "checkpoint",
+        "url",
+        "released",
+        "cancelled"
+      ]
+    }
+  ],
+  "description": "The condition answer, or the completed open answer unchanged.",
   "properties": {
+    "cancelled": {
+      "type": "array"
+    },
     "checkpoint": {
-      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
       "type": "string"
     },
     "held": {
-      "description": "What satisfied it.",
+      "type": "string"
+    },
+    "released": {
+      "type": "array"
+    },
+    "url": {
       "type": "string"
     }
   },
-  "required": [
-    "checkpoint",
-    "held"
-  ],
   "type": "object"
 }
 ```
@@ -2779,6 +2815,86 @@ Its result, when it passes:
   },
   "required": [
     "checkpoint"
+  ],
+  "type": "object"
+}
+```
+
+## `leases`
+
+```text
+exact leases: List machine leases across sessions and worktrees.
+
+Usage: exact leases
+
+Read every resource, holder session and app, taken time, expiry and holder liveness. A dead holder stays visible until the next claim reclaims its lease.
+
+Hosts: none; it takes no host.
+Target: none.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "leases": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "leases"
+  ],
+  "type": "object"
+}
+```
+
+## `handles`
+
+```text
+exact handles: List this session's long work and its verdicts.
+
+Usage: exact handles
+
+List handles with kind, host, URL, start time, state, named stage and stage elapsed time. Finished handles retain the blocking operation's result or refusal. Reading moves no checkpoint.
+
+Hosts: none; it takes no host.
+Target: none.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "type": "string"
+    },
+    "handles": {
+      "items": {
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "handles"
   ],
   "type": "object"
 }

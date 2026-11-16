@@ -222,6 +222,9 @@ impl<E: Engine + crate::Resolved + crate::Provenance> State<E> {
             Op::Style { test_id, property } => return self.style(&test_id, &property),
             Op::Studio { .. }
             | Op::Wait { .. }
+            | Op::StartOpen { .. }
+            | Op::WaitHandle { .. }
+            | Op::Handles
             | Op::Close
             | Op::Host { .. }
             | Op::ReopenHost { .. }

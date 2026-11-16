@@ -20,6 +20,7 @@ mod board;
 pub mod cli;
 pub mod client;
 pub mod edit;
+mod handles;
 mod hosts;
 mod state;
 
@@ -189,6 +190,25 @@ where
     E: Engine + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
+    let app = dir
+        .parent()
+        .filter(|p| p.ends_with(".exact"))
+        .and_then(Path::parent);
+    start_for(app, dir, make, hosts)
+}
+
+/// Start with an explicit app, independently of where the session keeps its state.
+pub fn start_for<E, F>(
+    app: Option<&Path>,
+    dir: &Path,
+    make: F,
+    hosts: Hosts,
+) -> Result<Started, String>
+where
+    E: Engine + Resolved + Provenance + 'static,
+    F: Fn() -> Result<E, String> + Send + 'static,
+{
+    let app = app.map(Path::to_path_buf);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = socket(dir);
     if UnixStream::connect(&path).is_ok() {
@@ -201,6 +221,7 @@ where
     let (ready, built) = mpsc::channel();
     let closed = Arc::new(AtomicBool::new(false));
     let (closed2, at, dir) = (closed.clone(), path.clone(), dir.to_path_buf());
+    let worker_calls = calls.clone();
     let actor = std::thread::spawn(move || {
         let ending = Ending(closed2, at);
         let engine = match make() {
@@ -208,15 +229,13 @@ where
             Err(e) => return ready.send(Err(e)).unwrap_or(()),
         };
         let _ = ready.send(Ok(()));
-        let app = (dir.parent())
-            .filter(|p| p.ends_with(".exact"))
-            .and_then(Path::parent);
+        let app = app.as_deref();
         let board_config = (dir.join("board"), hosts.clone());
         let hosts = hosts::Running::new(hosts, &dir, app);
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
         let mut state = state::State::new(engine, Box::new(make), app, name.unwrap_or_default());
         state.board_config = Some(board_config);
-        let closing = serve(state, hosts, inbox);
+        let closing = serve(state, hosts, inbox, worker_calls);
         drop(ending);
         // A close leaves nothing of the session's: its hosts' directories went as each
         // closed, and the socket with `ending`. Anything else here is not the session's.
@@ -270,6 +289,7 @@ impl Drop for Ending {
 }
 
 enum Msg {
+    Opened(String, Box<hosts::Running>, api::OpenVerdict, Instant),
     Call(u64, Result<Op, Refused>, mpsc::Sender<Reply>),
     Attach(usize, UnixStream),
     Detach(usize),
@@ -359,21 +379,49 @@ fn serve<E: Engine + Resolved + Provenance>(
     mut state: state::State<E>,
     mut hosts: hosts::Running,
     inbox: mpsc::Receiver<Msg>,
+    calls: mpsc::Sender<Msg>,
 ) -> Option<(mpsc::Sender<Reply>, Reply)> {
     let (mut waiting, mut streams, mut closing) = (Vec::<Waiting>::new(), BTreeMap::new(), None);
+    let mut handles = handles::Handles::default();
     let reply = |checkpoint: String, seq, result| Reply {
         seq,
         checkpoint,
         result,
     };
     loop {
-        let soonest = waiting.iter().map(|w| w.by).min();
+        let soonest = waiting.iter().map(|w| w.by).chain(handles.deadline()).min();
         let before = (state.turns(), hosts.sent);
         let msg = match soonest {
             Some(by) => inbox.recv_timeout(by.saturating_duration_since(Instant::now())),
             None => inbox.recv().map_err(|_| Woke::Disconnected),
         };
         match msg {
+            Ok(Msg::Opened(handle, task, verdict, finished)) => {
+                handles.finish(&handle, *task, verdict, finished, &mut hosts)
+            }
+            Ok(Msg::Call(seq, Ok(op), tell)) if handles.blocked(&op).is_some() => {
+                let _ = tell.send(reply(
+                    state.checkpoint(),
+                    seq,
+                    Err(handles.blocked(&op).expect("blocked")),
+                ));
+            }
+            Ok(Msg::Call(seq, Ok(Op::StartOpen { host, url }), tell)) => {
+                let result = handles
+                    .start(&mut hosts, host, url, calls.clone())
+                    .map(api::Answer::Handle);
+                let _ = tell.send(reply(state.checkpoint(), seq, result));
+            }
+            Ok(Msg::Call(seq, Ok(Op::Handles), tell)) => {
+                let _ = tell.send(reply(
+                    state.checkpoint(),
+                    seq,
+                    handles.list().map(api::Answer::Handles),
+                ));
+            }
+            Ok(Msg::Call(seq, Ok(Op::WaitHandle { handle, within_ms }), tell)) => {
+                handles.wait(seq, handle, within_ms, tell, state.checkpoint())
+            }
             Ok(Msg::Attach(id, stream)) => drop(streams.insert(id, stream)),
             Ok(Msg::Detach(id)) => drop(streams.remove(&id)),
             Ok(Msg::Call(seq, Ok(Op::Close), tell)) => {
@@ -429,6 +477,7 @@ fn serve<E: Engine + Resolved + Provenance>(
             Err(Woke::Timeout) => {}
             Err(Woke::Disconnected) => break,
         }
+        handles.wake(&state.checkpoint());
         // A wait is checked when it arrives, after each turn and when its bound passes.
         let (now, moved) = (Instant::now(), (state.turns(), hosts.sent) != before);
         waiting.retain_mut(|w| {
@@ -453,6 +502,12 @@ fn serve<E: Engine + Resolved + Provenance>(
             let _ = w.tell.send(reply(checkpoint, w.seq, answer));
             false
         });
+    }
+    handles.join();
+    for msg in inbox.try_iter() {
+        if let Msg::Opened(handle, task, verdict, finished) = msg {
+            handles.finish(&handle, *task, verdict, finished, &mut hosts);
+        }
     }
     drop(state.board.take());
     if let Some((dir, _)) = &state.board_config {

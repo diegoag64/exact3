@@ -11,6 +11,8 @@
 //!   which stay between a host and its own engine;
 //! - the lease (LLP 1172.025 A7), which a carrier takes before it launches a host.
 #![forbid(unsafe_code)]
+pub mod lease;
+pub mod stage;
 pub use exact_diag::Diagnostic;
 use exact_diag::{ids, Applicability, Fix};
 use exact_engine_api::Refusal;

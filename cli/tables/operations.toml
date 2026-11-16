@@ -77,10 +77,10 @@ refusals = [
 # Raised by the typed edit (LLP 1172.025 A2a, LLP 1172.020 E3): one verb, `set-style`,
 # its page and its line in the list, and `style`'s page naming `row_gap`, to 15,967 bytes.
 [budget]
-verbs = 33
+verbs = 35 # Machine leases and session handles; the provenance lookup.
 # +1428 buys scroll and clock: two input pages, arguments, named refusals and list entries.
-help_bytes = 23841 # +1000 reserves the provenance page and inspection fields.
-# +5446: measured board operations, their refusals and checkpoint.
+# +1000 reserves the provenance page and inspection fields.
+help_bytes = 26841 # +5446: measured board operations, their refusals and checkpoint.
 
 [[flag]]
 name = "json"
@@ -493,21 +493,23 @@ work it released, under .exact/, until it is closed; every later verb reaches
 it there. The first open boots at the URL; a later one navigates, as a link
 does."""
 handler = "exact_session::cli::open"
+flags = [{ name = "handle", help = "Return a session handle immediately; wait for its verdict with exact wait." }]
 hosts = ["web", "ios"]
 engine = true
 target = { name = "url", required = true, help = "A URL the app's routes declare, such as /notes/2." }
 side_effects = ["writes-files", "spawns"]
 progress = "none"
 cancellation = "instant"
-refusals = ["session.no-app", "session.refused"]
+refusals = ["session.no-app", "session.refused", "session.conflicting-arguments"]
 refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
 output = '''
 {
   "type": "object",
   "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
   "additionalProperties": false,
-  "required": ["checkpoint", "url", "released", "cancelled"],
+  "anyOf": [{"required":["checkpoint","url","released","cancelled"]},{"required":["handle"]}],
   "properties": {
+    "handle": { "type": "object" },
     "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
     "url": { "type": "string" },
     "released": { "type": "array", "items": { "$ref": "#/$defs/released_request" } },
@@ -789,14 +791,14 @@ output = '''
 
 [[operation]]
 verb = "wait"
-summary = "Wait until a node shows a text or a request settles."
+summary = "Wait for a handle verdict, a shown text or a settled request."
 description = """
 Returns when the condition holds, checked after each turn, or refuses when the
-bound passes, naming the last value seen."""
+bound passes, naming the last value seen. A handle miss names its current stage and elapsed time, and leaves the work running. A completed handle returns the blocking open answer."""
 handler = "exact_session::cli::wait"
 hosts = ["web", "ios"]
 engine = true
-target = { name = "test-id", required = false, help = "The node `--shows` reads." }
+target = { name = "test-id", required = false, help = "A handle, or the node `--shows` reads." }
 args = [
   { name = "shows", type = "string", required = false, help = "A text the node shows." },
   { name = "settled", type = "integer", required = false, min = 0, max = 9223372036854775807, help = "A ticket, answered or cancelled." },
@@ -805,19 +807,9 @@ args = [
 side_effects = []
 progress = "none"
 cancellation = "instant"
-refusals = ["session.no-app", "session.not-running", "session.conflicting-arguments", "session.wait-missed"]
+refusals = ["session.no-app", "session.not-running", "session.conflicting-arguments", "session.wait-missed", "session.refused"]
 refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
-output = '''
-{
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["checkpoint", "held"],
-  "properties": {
-    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
-    "held": { "type": "string", "description": "What satisfied it." }
-  }
-}
-'''
+output = '{"type":"object","description":"The condition answer, or the completed open answer unchanged.","additionalProperties":false,"properties":{"checkpoint":{"type":"string"},"held":{"type":"string"},"url":{"type":"string"},"released":{"type":"array"},"cancelled":{"type":"array"}},"anyOf":[{"required":["checkpoint","held"]},{"required":["checkpoint","url","released","cancelled"]}]}'
 
 [[operation]]
 verb = "provenance"
@@ -1532,3 +1524,28 @@ cancellation = "instant"
 refusals = ["session.no-app", "session.not-running"]
 output = '{"type":"object","required":["checkpoint"],"properties":{"checkpoint":{"type":"string"}},"additionalProperties":false}'
 refused = '{"type":"object","required":["checkpoint"],"properties":{"checkpoint":{"type":"string"}},"additionalProperties":false}'
+
+[[operation]]
+verb = "leases"
+summary = "List machine leases across sessions and worktrees."
+description = "Read every resource, holder session and app, taken time, expiry and holder liveness. A dead holder stays visible until the next claim reclaims its lease."
+handler = "exact_session::cli::leases"
+hosts = []
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.refused"]
+output = '{"type":"object","required":["leases"],"additionalProperties":false,"properties":{"leases":{"type":"array","items":{"type":"object"}}}}'
+
+[[operation]]
+verb = "handles"
+summary = "List this session's long work and its verdicts."
+description = "List handles with kind, host, URL, start time, state, named stage and stage elapsed time. Finished handles retain the blocking operation's result or refusal. Reading moves no checkpoint."
+handler = "exact_session::cli::handles"
+hosts = []
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running"]
+output = '{"type":"object","required":["checkpoint","handles"],"additionalProperties":false,"properties":{"checkpoint":{"type":"string"},"handles":{"type":"array","items":{"type":"object"}}}}'
+refused = '{"type":"object","required":["checkpoint"],"additionalProperties":false,"properties":{"checkpoint":{"type":"string"}}}'

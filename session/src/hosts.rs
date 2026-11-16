@@ -256,6 +256,11 @@ impl Running {
         if !self.held.contains_key(name) {
             let failed = |e| Refused::new(Code::NoHost, format!("`{name}` did not launch: {e}"));
             let carrier = name.split('#').next().unwrap_or(name);
+            if !self.hosts.carries(carrier) {
+                return Err(failed(format!(
+                    "the session holds no `{name}`; register its carrier"
+                )));
+            }
             let app = self
                 .app
                 .as_deref()
@@ -419,5 +424,29 @@ impl Running {
     pub fn close(&mut self) -> Vec<(String, serde_json::Value)> {
         let names: Vec<String> = self.held.keys().cloned().collect();
         names.iter().filter_map(|name| self.end(name)).collect()
+    }
+}
+
+impl Running {
+    /// Move one host to its open worker; the session retains every other host.
+    pub(crate) fn detach(&mut self, name: &str) -> (Self, PathBuf) {
+        let mut task = Self::new(
+            self.hosts.clone(),
+            &self.dir,
+            self.app.as_deref().and_then(Path::parent),
+        );
+        if let Some(held) = self.held.remove(name) {
+            task.held.insert(name.into(), held);
+        }
+        (task, self.dir.join(name))
+    }
+    pub(crate) fn adopt(&mut self, mut task: Self) {
+        self.held.append(&mut task.held);
+        self.sent += task.sent;
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.close();
     }
 }

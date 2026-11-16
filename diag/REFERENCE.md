@@ -43,7 +43,7 @@ Its record:
   error[cli.unknown-verb] usage: The verb is not in the operation table
     `verison` is not a verb
     at        command:1:7 (bytes 6..13)
-    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, requests, answer, wait, provenance, inspect, set-token, set-style, reopen, style, close, record, why, scroll, clock, studio declare, studio select, studio deselect, studio input, studio edit, studio tick, studio show, checkpoint
+    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, requests, answer, wait, provenance, inspect, set-token, set-style, reopen, style, close, record, why, scroll, clock, studio declare, studio select, studio deselect, studio input, studio edit, studio tick, studio show, checkpoint, leases, handles
     actual    `verison`
     lost      Nothing ran.
     fix       Did you mean `version`?: exact version [possibly wrong: read it first]
@@ -980,7 +980,8 @@ The arguments do not make one request. usage, error; emitted by session.
 ```text
 An answer is a response (`--body`, with `--status` if not 200) or a failure
 (`--failed`), not both. A wait waits for one condition: a node that shows a
-text (a test id and `--shows`) or a request that settles (`--settled`).
+text (a test id and `--shows`), a request that settles (`--settled`), or a
+long-work handle.
 
 Failing input:
   --- app.contract
@@ -1025,7 +1026,8 @@ The wait's condition did not hold within its bound. finding, error; emitted by s
 
 ```text
 A wait is checked when it arrives and after each turn, with no polling. When
-its bound passes first, it is refused with the last value it saw.
+its bound passes first, it is refused with the last value it saw. A handle
+wait names its last stage and elapsed stage time; the work keeps running.
 
 Failing input:
   --- app.contract

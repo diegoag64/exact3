@@ -3,6 +3,8 @@
 //! first is a Unix domain socket; a session on another machine is the same records over
 //! another stream. Every reply carries the checkpoint the session stood at after it.
 #![forbid(unsafe_code)]
+mod handles;
+pub use handles::*;
 mod record;
 use exact_engine_api::{
     Acknowledgement, Answered, CapabilityInfo, Event, Question, Reply as Completion, Revision,
@@ -42,6 +44,15 @@ pub enum Op {
     Acknowledge(Acknowledgement),
     Refuse(Acknowledgement),
     Open(String),
+    StartOpen {
+        host: String,
+        url: String,
+    },
+    WaitHandle {
+        handle: String,
+        within_ms: u64,
+    },
+    Handles,
     Url,
     Turns(u64),
     /// Post one input and run it, before the session takes another request: the posted
@@ -119,6 +130,9 @@ pub struct Reply {
 pub enum Answer {
     Studio(Result<exact_studio_api::Said, exact_studio_api::Refused>),
     Design(String),
+    Handle(WorkHandle),
+    Handles(Vec<WorkHandle>),
+    OpenDone(OpenVerdict),
     Verdict(Verdict),
     Answered(Answered),
     Work(Vec<Work<CapabilityInfo>>),
@@ -187,6 +201,8 @@ pub enum Code {
     Missed,
     /// The session holds no host by that name, or its launcher failed; nothing ran.
     NoHost,
+    /// A host is opening, or the handle does not belong to this session.
+    Busy,
 }
 
 /// The id of a checkpoint: `turns` journal entries whose digest is `digest`.

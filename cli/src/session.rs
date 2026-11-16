@@ -33,7 +33,13 @@ fn main() {
                 Ok(Box::new(exact_session_ios::Ios::launch_at(app, dir)?))
             }),
         );
-    let started = exact_session::start_with(dir, move || exact_session::interim(&app), hosts);
+    let source = app.clone();
+    let started = exact_session::start_for(
+        Some(&source),
+        dir,
+        move || exact_session::interim(&app),
+        hosts,
+    );
     let (line, handle) = match started {
         Ok(exact_session::Started::New(handle)) => ("ready".to_string(), Some(handle)),
         Ok(exact_session::Started::Attached) => ("attached".to_string(), None),

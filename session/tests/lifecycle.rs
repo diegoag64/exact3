@@ -120,3 +120,17 @@ fn a_session_under_a_long_path_starts_is_found_and_removes_its_socket() {
     });
     assert!(gone, "the socket outlives its session");
 }
+
+#[test]
+fn scratch_removes_a_proxy_socket_outside_its_directory() {
+    let scratch = Scratch::new("proxy-cleanup");
+    let front = scratch.0.join("app/.exact/proxy");
+    support::proxy(&front, &scratch.start("real"), support::Seed::ReadsTitle);
+    let socket = exact_session::socket(&front);
+    assert!(
+        socket.exists(),
+        "the listener must actually bind its socket"
+    );
+    drop(scratch);
+    assert!(!socket.exists(), "the scratch owns its proxy's socket name");
+}

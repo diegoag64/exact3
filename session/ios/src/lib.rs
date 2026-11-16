@@ -26,6 +26,7 @@ pub struct Ios {
     stream: Option<BufReader<UnixStream>>,
     socket: PathBuf,
     lease: PathBuf,
+    machine_lease: Option<exact_session_host::lease::Claim>,
     at: Revisions,
     seed: String,
     #[cfg(test)]
@@ -51,6 +52,7 @@ impl Ios {
     }
     /// Launch the app. Output and the lease live under `root/session`.
     pub fn launch(session: &str, app: &Path, root: &Path) -> Result<Self, String> {
+        exact_session_host::stage::advance(root, "compile")?;
         checked(Product::check(session, app))?;
         let id = contract::Manifest::read(app)?.id;
         let valid =
@@ -74,7 +76,13 @@ impl Ios {
         let out = root.join(session);
         fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         let lease = out.join("lease.json");
-        let _held = exact_apple_tool::simulator::claim_lease(&lease, session)?;
+        let holder = exact_session_host::lease::Holder::current(session, app)?;
+        let held = exact_session_host::lease::Registry::machine()?.claim(
+            &format!("simulator:{session}"),
+            holder,
+            None,
+        )?;
+        exact_apple_tool::simulator::record_lease(&lease, session, None)?;
         let result = (|| {
             let source = out.join("source");
             if source.exists() {
@@ -89,6 +97,7 @@ impl Ios {
                 let path = socket.display();
                 return Err(format!("socket {path} already exists; inspect its lease"));
             }
+            exact_session_host::stage::advance(root, "install")?;
             checked(device.install(&product))?;
             let mut host = Self {
                 about: About {
@@ -103,11 +112,13 @@ impl Ios {
                 stream: None,
                 socket,
                 lease: lease.clone(),
+                machine_lease: Some(held),
                 at: Revisions::default(),
                 seed: String::new(),
                 #[cfg(test)]
                 presentation: Value::Null,
             };
+            exact_session_host::stage::advance(root, "launch")?;
             host.start()?;
             Ok(host)
         })();
@@ -246,6 +257,7 @@ impl Ios {
         fs::remove_file(&self.lease).map_err(|e| e.to_string())?;
         let _ = fs::remove_file(&self.socket);
         self.device = None;
+        self.machine_lease = None;
         Ok(Answered::Closed)
     }
     pub fn device_id(&self) -> Option<&str> {

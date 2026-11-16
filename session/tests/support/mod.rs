@@ -75,9 +75,18 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        for entry in std::fs::read_dir(&self.0).into_iter().flatten().flatten() {
-            let _ = exact_session::close(&entry.path());
+        fn close_owned(dir: &Path) {
+            let socket = exact_session::socket(dir);
+            let _ = exact_session::close(dir);
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if entry.path().is_dir() {
+                    close_owned(&entry.path());
+                }
+            }
+            // A proxy owns its socket name even though it forwards close upstream.
+            let _ = std::fs::remove_file(socket);
         }
+        close_owned(&self.0);
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -273,6 +282,9 @@ fn relay(
             }
         }
         match seed {
+            Seed::ReachesAnother if op["start_open"]["host"] == "ios" => {
+                request["op"]["start_open"]["host"] = json!("web")
+            }
             Seed::ReachesAnother if op["host"]["host"] == "ios" => {
                 request["op"]["host"]["host"] = json!("web")
             }
@@ -339,8 +351,16 @@ fn relay(
         let event = ["open", "press", "type", "reply"]
             .iter()
             .any(|k| record.get(k).is_some());
-        memory.hosted += (event || record == "back") as u64;
+        memory.hosted += (event || record == "back" || op.get("start_open").is_some()) as u64;
         match seed {
+            Seed::SharesJournal if op.get("wait_handle").is_some() => {
+                let result = &mut reply["result"]["Ok"]["open_done"]["result"];
+                if let Some(checkpoint) = result["checkpoint"].as_str() {
+                    if let Some((_, digest)) = checkpoint.split_once('.') {
+                        result["checkpoint"] = json!(format!("{}.{digest}", memory.hosted));
+                    }
+                }
+            }
             Seed::SharesJournal if op.get("host").is_some() => {
                 if let Some((_, digest)) = checkpoint.split_once('.') {
                     reply["checkpoint"] = json!(format!("{}.{digest}", memory.hosted));

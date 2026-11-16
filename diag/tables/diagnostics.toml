@@ -357,7 +357,8 @@ title = "The arguments do not make one request"
 rule = """
 An answer is a response (`--body`, with `--status` if not 200) or a failure
 (`--failed`), not both. A wait waits for one condition: a node that shows a
-text (a test id and `--shows`) or a request that settles (`--settled`).
+text (a test id and `--shows`), a request that settles (`--settled`), or a
+long-work handle.
 """
 
 [[diagnostic]]
@@ -368,7 +369,8 @@ severity = "error"
 title = "The wait's condition did not hold within its bound"
 rule = """
 A wait is checked when it arrives and after each turn, with no polling. When
-its bound passes first, it is refused with the last value it saw.
+its bound passes first, it is refused with the last value it saw. A handle
+wait names its last stage and elapsed stage time; the work keeps running.
 """
 
 [[diagnostic]]

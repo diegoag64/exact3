@@ -16,6 +16,7 @@ pub struct Web {
     launched_design: String,
     at: Revisions,
     closed: bool,
+    _leases: Vec<exact_session_host::lease::Claim>,
 }
 impl Web {
     pub fn launch_at(app: &Path, dir: &Path) -> Result<Self, String> {
@@ -54,10 +55,30 @@ impl Web {
             return Err("Use a nonempty session id containing letters, digits, - or _".into());
         }
         let dir = scratch.join(session_id);
+        let registry = exact_session_host::lease::Registry::machine()?;
+        let holder = exact_session_host::lease::Holder::current(
+            scratch
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(session_id),
+            app,
+        )?;
+        let directory = registry.claim(
+            &format!("web-directory:{}", dir.display()),
+            holder.clone(),
+            None,
+        )?;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let port_lease = registry.claim(&format!("port:{port}"), holder, None)?;
+        if directory.reclaimed && dir.exists() {
+            std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+        }
         std::fs::create_dir(&dir).map_err(|e| {
             format!("Session {session_id} lease: {e}; close its holder or use another id")
         })?;
         let publication = dir.join("publication");
+        exact_session_host::stage::advance(&dir, "compile")?;
         let built = exact_static_web::build(&exact_static_web::Build {
             app: app.into(),
             out: publication.clone(),
@@ -79,10 +100,13 @@ impl Web {
                     .into(),
             );
         }
+        exact_session_host::stage::advance(&dir, "launch")?;
+        drop(listener);
         let spawned = Command::new("bun")
             .arg(helper)
             .arg(&dir)
             .arg(session_id)
+            .arg(port.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -115,6 +139,7 @@ impl Web {
             launched_design,
             at: Revisions::default(),
             closed: false,
+            _leases: vec![directory, port_lease],
         };
         let ready = host.read()?;
         if ready["ready"] != true {
@@ -253,6 +278,7 @@ impl Host for Web {
                             format!("Release session lease: {e}"),
                         );
                     }
+                    self._leases.clear();
                 }
                 answer
             }

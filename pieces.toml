@@ -122,7 +122,8 @@ interface = "cli/op/src/lib.rs"
 # does not hold, its help line, input schema and row.
 # +12 registers the browser carrier in the resident command, using the session's app.
 # +11 registers the iOS carrier beside it with the same session app.
-ceiling = 5542 # +29: table-driven board commands and shared carrier registration; measured below the +220 budget.
+ceiling = 5548 # +6 records the resident command app independently of its state directory.
+# +29: table-driven board commands and shared carrier registration; measured below the +220 budget.
 
 [[piece]]
 path = "diag"
@@ -204,9 +205,10 @@ interface = "session/api/src/lib.rs"
 # (cli.rs, +40); `row_gap` read from the scene (lib.rs, +10); the records' carriage
 # (api, +22). Counted after the repository formatter.
 # +138 buys scroll and virtual-clock CLI inputs and their source-mapped record forms.
-# Source lookup and inspected origins add 155 to the session's 3206 accepted lines.
-# The socket name and missing-design refusal account for the other eight lines.
-ceiling = 3361
+# +8 from the merged socket naming and missing-design refusals.
+# Source lookup and inspected origins add 155 to the session's accepted lines.
+ceiling = 3897 # +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
+# +247 (including four formatter lines): one typed board record, journal replay, safe named copies, and command handlers; measured below the +600 budget.
 
 [[piece]]
 path = "session/host"
@@ -225,7 +227,8 @@ interim = "session/host/interim"
 # edit as a relaunch on its edited copy and that journal's replay, and the copy's source
 # restored at a relaunch (+58).
 # +68 buys the scroll/clock host records, positions, virtual time and replayed inputs.
-ceiling = 553 # +113: shared launch registry, Send and host-owned design revisions.
+ceiling = 781 # +228 measured: machine leases, ownership tokens, explicit liveness errors and named stages.
+# +113: shared launch registry, Send and host-owned design revisions.
 
 [[piece]]
 path = "engine"
@@ -558,7 +561,8 @@ seeded = "cargo test -p exact-session-ios --lib carrier_lifecycle_control_and_fo
 interface = "session/host/src/lib.rs"
 # +132 buys design-only folding over the launched plan, per-edit revision admission and retained capability seeds.
 # +5 states the iOS host refuses `set-style` and refuses each record it states by name.
-ceiling = 397 # +10: shared launch entry and launched design revision.
+ceiling = 409 # +12 measured: simulator lease authority and compile/install/launch stages.
+# +10: shared launch entry and launched design revision.
 
 [[piece]]
 path = "session/web"
@@ -568,7 +572,8 @@ interface = "session/host/src/lib.rs"
 # 350 -> 382 (+32) buys the typed edit applied in place: the edit refused as the session
 # refuses it, applied to the page's source, its tables sent, and the source accepted.
 # +17 buys DOM scrolling through the carrier and a named real-clock refusal.
-ceiling = 428 # +29: shared launch entry and revisions of the page's held source and design.
+ceiling = 454 # +26 measured: directory and port leases with compile and launch stages.
+# +29: shared launch entry and revisions of the page's held source and design.
 
 [[piece]]
 path = "studio"
