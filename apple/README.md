@@ -671,12 +671,41 @@ awaited-reading form; this rule also sits beside the linker argument.
 ## Session-held iOS host
 
 The resident command registers `ios` beside `web`, using the app its session was
-started with. `exact_session_ios::Ios::launch(session, app, root)` currently
-accepts `apps/notes`. Its development listener reads UIKit's text tree, delivers
+started with. `exact_session_ios::Ios::launch(session, app, root)` accepts an app
+directory inside or outside the repository. The resident build uses the shared
+source builder and derives its bundle identifier as
+`org.exact.skeleton.<app.id>.development.<session>` from the resolved manifest.
+Different manifest ids remain separate installs even with the same session suffix.
+The source snapshot may omit `app.forma`; its host refuses a token edit with
+`set-token <name>: app.forma` and the fix to add that file beside `app.contract`.
+The session's earlier token check still returns a generic missing-file error
+before reaching this host refusal; its named add-file fix remains to be added.
+The listener owns request delivery through the session's records. It reads UIKit's text tree, delivers
 inputs through the controls and navigation controller, and reports the engine's
 revision numbers. A separate witness file counts control callbacks, editing
 changes and completed native pops; the conformance check reads it independently
 of the socket answers. The engine first opens when its first Open record arrives.
+
+The routed external fixture shows “Outside resident” without a design file, and
+notes shows “Groceries” and “Ideas” after the session supplies its declared reply.
+Hello still fails Swift compilation: the development listener reads `navigation`
+and `controllers` when the build selects no navigation source. The acceptance
+check retains that failure. A warm built-command attempt returns that refusal
+in 5.073 s; no successful hello first-open time is established.
+
+Plans with app sources are deliberately refused before SDK work or device
+creation, using the interim's source classification. Caltrain's first admission
+refusal is `open ios com.exact.caltrain: app-source board` at
+`app.contract:145:3`, with the fix to supply an iOS app-source carrier. No
+Caltrain screen is shown. The class and site describe admission, not a boot trace.
+
+`cargo test -p exact-session-ios --lib resident_apps_and_three_launcher_seeds -- --ignored --nocapture`
+checks all three sources through the host's records and reads UIKit's text.
+The companion `resident_routed_fixture_and_three_launcher_seeds` checks the
+external fixture and notes without depending on the missing navigation guards;
+its launchers substitute notes, require a design file, or reuse one manifest id.
+Release hello and notes bundles are byte-identical before and after this change:
+4,201,072/4,202,826 and 4,587,800/4,593,641 executable/bundle bytes respectively.
 
 `cargo test -p exact-session-ios --test cli -- --ignored --test-threads=1`
 runs the shared notes command walk and an occupied-socket launch refusal on

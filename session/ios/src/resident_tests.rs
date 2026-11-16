@@ -1,0 +1,233 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug)]
+enum Seed {
+    None,
+    Notes,
+    Design,
+    Identity,
+}
+
+fn launch(seed: Seed, id: &str, app: &Path, out: &Path) -> Result<Ios, String> {
+    if matches!(seed, Seed::Design) && !app.join("app.forma").exists() {
+        return Err("seed: a design file is required".into());
+    }
+    let mut source = app.to_path_buf();
+    if matches!(seed, Seed::Notes) {
+        source = exact_apple_tool::root().join("apps/notes");
+    }
+    if matches!(seed, Seed::Identity) {
+        source = out.join(format!("{id}-{}", contract::Manifest::read(app)?.id));
+        checked(exact_apple_tool::run(
+            "cp",
+            &[
+                "-R".into(),
+                app.display().to_string(),
+                source.display().to_string(),
+            ],
+        ))?;
+        let manifest = source.join("app.json");
+        let mut json = contract::Manifest::read(&source)?.json;
+        json["app"]["id"] = serde_json::json!("com.exact.fixed");
+        fs::write(manifest, json.to_string()).map_err(|e| e.to_string())?;
+    }
+    Ios::launch(id, &source, out)
+}
+
+fn acceptance(seed: Seed, outside: &Path, out: &Path, hello: bool) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut products = Vec::new();
+    for (app, text) in [
+        (exact_apple_tool::root().join("apps/hello"), "Hello world"),
+        (outside.to_path_buf(), "Outside resident"),
+        (exact_apple_tool::root().join("apps/notes"), "Groceries"),
+    ] {
+        if text == "Hello world" && !hello {
+            continue;
+        }
+        // The same session suffix makes identity depend on the manifest alone.
+        let id = format!("resident-{}", std::process::id());
+        let started = Instant::now();
+        match launch(seed, &id, &app, out) {
+            Err(e) => failures.push(format!("{text}: {e}")),
+            Ok(mut host) => {
+                let result = host.send(Record::Open("/".into()));
+                if !matches!(result.result, Ok(Answered::Opened(Ok(_)))) {
+                    failures.push(format!("{text}: {result:?}"));
+                }
+                if text == "Groceries" {
+                    if let Ok(Answered::Requests(work)) = host.send(Record::Requests).result {
+                        for work in work {
+                            let answer = host.send(Record::Reply {
+                                capability: work.capability,
+                                reply: exact_session_host::Completion::Response {
+                                    status: 200,
+                                    headers: vec![],
+                                    body: fs::read(app.join("data/notes.json")).unwrap(),
+                                },
+                            });
+                            assert!(matches!(
+                                answer.result,
+                                Ok(Answered::Replied(exact_session_host::Verdict::Accepted))
+                            ));
+                        }
+                    }
+                }
+                assert!(host.send(Record::Revisions).result.is_ok());
+                let shown: Vec<_> = host
+                    .presentation
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .flat_map(|row| row[2].as_array().unwrap())
+                    .filter_map(Value::as_str)
+                    .collect();
+                if !shown.contains(&text) {
+                    failures.push(format!("{text}: UIKit shows {shown:?}"));
+                }
+                let manifest = contract::Manifest::read(&app).unwrap();
+                if !host
+                    .product
+                    .identifier
+                    .contains(&format!(".{}.", manifest.id))
+                {
+                    failures.push(format!(
+                        "identity: {} lacks {}",
+                        host.product.identifier, manifest.id
+                    ));
+                }
+                eprintln!(
+                    "{seed:?} {text}: {shown:?}; {}; first Open {:.3}s",
+                    host.product.identifier,
+                    started.elapsed().as_secs_f64()
+                );
+                if !app.join("app.forma").exists() {
+                    let before = host.at;
+                    let refusal = host.send(Record::SetToken {
+                        name: "ink".into(),
+                        value: "#ffffff".into(),
+                    });
+                    let message = format!("{:?}", refusal.result);
+                    if !message.contains("set-token")
+                        || !message.contains("app.forma")
+                        || !message.contains("add")
+                        || host.at != before
+                    {
+                        failures.push(format!("missing design: {refusal:?}"));
+                    }
+                    assert!(host.send(Record::Relaunch).result.is_ok());
+                }
+                let product: build::Product =
+                    serde_json::from_slice(&fs::read(out.join(&id).join("product.json")).unwrap())
+                        .unwrap();
+                // Keep each bundle after the next launch reuses its output directory.
+                let kept = out.join(format!("kept-{}.app", products.len()));
+                checked(exact_apple_tool::run(
+                    "cp",
+                    &[
+                        "-R".into(),
+                        product.bundle.display().to_string(),
+                        kept.display().to_string(),
+                    ],
+                ))
+                .unwrap();
+                products.push(build::Product {
+                    bundle: kept,
+                    ..product
+                });
+            }
+        }
+    }
+    if products.len() > 1 {
+        let device = Simulator::named(&format!("identities-{}", std::process::id())).unwrap();
+        let mut containers = std::collections::BTreeSet::new();
+        for product in &products {
+            device.install(product).unwrap();
+        }
+        for product in &products {
+            containers.insert(device.documents(product).unwrap());
+        }
+        if containers.len() != products.len() {
+            failures.push("identity: apps overwrite one another".into());
+        }
+    }
+    failures
+}
+
+#[test]
+#[ignore = "creates and deletes dedicated iOS simulators"]
+fn resident_apps_and_three_launcher_seeds() {
+    resident_check(true);
+}
+
+#[test]
+#[ignore = "creates and deletes dedicated iOS simulators"]
+fn resident_routed_fixture_and_three_launcher_seeds() {
+    resident_check(false);
+}
+
+fn resident_check(hello: bool) {
+    let out = std::env::temp_dir().join(format!("resident-apps-{}", std::process::id()));
+    fs::create_dir_all(&out).unwrap();
+    let outside = out.join("outside");
+    fs::create_dir(&outside).unwrap();
+    for name in ["app.contract", "app.json"] {
+        fs::copy(
+            exact_apple_tool::root().join("apps/hello").join(name),
+            outside.join(name),
+        )
+        .unwrap();
+    }
+    fs::write(
+        outside.join("app.contract"),
+        "routes nav\n  home \"/\"\n  notfound\n\ncomponent Hello\n  view\n    main navigationKey=`${top(nav).id}` width=\"100%\" height=\"100%\"\n      text \"Outside resident\" testId=\"outside\"\n",
+    )
+    .unwrap();
+    let manifest = outside.join("app.json");
+    fs::write(
+        &manifest,
+        fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("com.exact.hello", "com.exact.outside"),
+    )
+    .unwrap();
+    let control = acceptance(Seed::None, &outside, &out.join("control"), hello);
+    assert!(control.is_empty(), "{}", control.join("\n"));
+    for seed in [Seed::Notes, Seed::Design, Seed::Identity] {
+        let dir = out.join(format!("{seed:?}"));
+        fs::create_dir_all(&dir).unwrap();
+        let failures = acceptance(seed, &outside, &dir, hello);
+        assert!(!failures.is_empty(), "{seed:?} escaped acceptance");
+        eprintln!("seed {seed:?} refused: {}", failures.join("; "));
+    }
+    fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn resident_caltrain_names_the_first_refusal_and_site() {
+    let scratch = std::env::temp_dir().join(format!("resident-caltrain-{}", std::process::id()));
+    let result = Ios::launch(
+        "caltrain-check",
+        &exact_apple_tool::root().join("apps/caltrain"),
+        &scratch,
+    );
+    let refusal = result.err().expect("Caltrain needs an app-source carrier");
+    eprintln!("{refusal}");
+    assert!(refusal.contains("open ios com.exact.caltrain: app-source `"));
+    assert!(
+        refusal.contains("app.contract:") && refusal.contains("supply an iOS app-source carrier")
+    );
+    assert!(!scratch.exists(), "refusal creates no host resources");
+}
+
+#[test]
+fn resident_missing_design_names_the_operation_token_and_fix() {
+    let source = exact_apple_tool::root().join("apps/hello/app.contract");
+    let error = design::prepare(Path::new("unused"), &source, "ink", "#ffffff").unwrap_err();
+    assert!(
+        error.contains("set-token ink")
+            && error.contains("app.forma")
+            && error.contains("add app.forma"),
+        "{error}"
+    );
+}

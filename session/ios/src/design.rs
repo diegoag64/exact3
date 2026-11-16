@@ -9,7 +9,9 @@ pub fn prepare(
     value: &str,
 ) -> Result<Option<(String, Vec<u8>)>, String> {
     let design = source.with_extension("forma");
-    let before = fs::read_to_string(&design).map_err(|e| e.to_string())?;
+    let before = fs::read_to_string(&design).map_err(|e| {
+        format!("set-token {name}: app.forma: {e}; add app.forma beside app.contract before editing tokens")
+    })?;
     let params = contract::forma_params::params_of(source);
     if params.failed {
         return Err("restore the launched source before editing its design".into());
@@ -27,20 +29,18 @@ pub fn prepare(
         &params.folds(&design.to_string_lossy()),
     )
     .map_err(|e| format!("{name}: {e:?}; use the token's declared kind"))?;
-    let (fold, _) = contract::forma_params::fold_with(
-        &edited.text,
-        &params,
-        &contract_lower::forma_vocab(),
-        Some(&design.to_string_lossy()),
-    )
-    .map_err(|e| format!("{name}: {e:?}; repair the design"))?;
-    let (previous, _) = contract::forma_params::fold_with(
-        &before,
-        &params,
-        &contract_lower::forma_vocab(),
-        Some(&design.to_string_lossy()),
-    )
-    .map_err(|e| format!("{name}: {e:?}; repair the launched design"))?;
+    let fold = |text: &str| {
+        contract::forma_params::fold_with(
+            text,
+            &params,
+            &contract_lower::forma_vocab(),
+            Some(&design.to_string_lossy()),
+        )
+        .map(|(fold, _)| fold)
+        .map_err(|e| format!("{name}: {e:?}; repair the design"))
+    };
+    let previous = fold(&before)?;
+    let fold = fold(&edited.text)?;
     if fold.tokens == previous.tokens {
         return Ok(None);
     }

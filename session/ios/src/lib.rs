@@ -1,4 +1,4 @@
-//! One development notes app on a simulator created for one session (LLP 1172.025 A2a, A7).
+//! One development app on a simulator created for one session (LLP 1172.025 A2a, A7).
 #![forbid(unsafe_code)]
 use exact_apple_tool::{
     build::{
@@ -31,37 +31,53 @@ pub struct Ios {
     #[cfg(test)]
     presentation: Value,
 }
-fn refused(message: impl Into<String>) -> Box<Diagnostic> {
-    Box::new(
-        Diagnostic::new(ids::CLI_INTERNAL, message.into()).fix(Fix::command(
-            "Check the iOS host",
-            Applicability::None,
-            ["exact", "help", "open"],
-        )),
-    )
+fn refused(message: impl ToString) -> Box<Diagnostic> {
+    let fix = Fix::command("Check iOS", Applicability::None, ["exact", "help", "open"]);
+    Box::new(Diagnostic::new(ids::CLI_INTERNAL, message.to_string()).fix(fix))
 }
-fn checked<T>(r: exact_apple_tool::Result<T>) -> Result<T, String> {
+fn checked<T, E: ToString>(r: Result<T, E>) -> Result<T, String> {
     r.map_err(|e| e.to_string())
 }
 impl Ios {
-    /// Launch the repository's notes app. Output and the lease live under `root/session`.
+    /// Launch the app. Output and the lease live under `root/session`.
     pub fn launch(session: &str, app: &Path, root: &Path) -> Result<Self, String> {
         checked(Product::check(session, app))?;
+        let id = contract::Manifest::read(app)?.id;
+        let valid =
+            |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if !id.split('.').all(valid) {
+            return Err("open ios: invalid app.id; repair ASCII labels in app.json".into());
+        }
+        let (plan, map) =
+            contract::compile_path_mapped(&app.join("app.contract")).map_err(|e| e.to_string())?;
+        if let Some(name) = checked(Product::app_sources(&plan.encode()))?.first() {
+            let resource = plan.resources.iter().find(|r| plan.str(r.source) == name);
+            let resource = resource.ok_or("app source has no resource site")?;
+            let declared = map.declared(plan.str(resource.name));
+            let (file, site) = declared.ok_or("app source has no declared site")?;
+            let file = file.strip_prefix(app).unwrap_or(file).display();
+            let at = format!("{file}:{}:{}", site.line, site.col);
+            return Err(format!(
+                "open ios {id}: app-source `{name}` at {at}; supply an iOS app-source carrier"
+            ));
+        }
         let out = root.join(session);
         fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         let lease = out.join("lease.json");
         let _held = exact_apple_tool::simulator::claim_lease(&lease, session)?;
         let result = (|| {
+            let source = out.join("source");
+            if source.exists() {
+                fs::remove_dir_all(source).map_err(|e| e.to_string())?;
+            }
             checked(build::prebuild_resident())?;
             let product = checked(Product::launch(session, &out, app))?;
             let device = checked(Simulator::named(session))?;
             exact_apple_tool::simulator::record_lease(&lease, session, Some(&device.id))?;
             let socket = PathBuf::from(format!("/tmp/ex3-ios-{session}.sock"));
             if socket.exists() {
-                return Err(format!(
-                    "socket {} already exists; inspect its lease",
-                    socket.display()
-                ));
+                let path = socket.display();
+                return Err(format!("socket {path} already exists; inspect its lease"));
             }
             checked(device.install(&product))?;
             let mut host = Self {
@@ -94,62 +110,45 @@ impl Ios {
     }
     fn start_with(&mut self, seed: &str) -> Result<(), String> {
         self.seed = seed.into();
-        self.pid = checked(
-            self.device.as_mut().ok_or("device closed")?.start(
-                &self.product,
-                &[
-                    "--host-seed",
-                    seed,
-                    "--host-witness",
-                    self.lease
-                        .with_file_name("witness")
-                        .to_str()
-                        .ok_or("witness path is not UTF-8")?,
-                    "--host-socket",
-                    self.socket.to_str().ok_or("socket is not UTF-8")?,
-                ],
-            ),
-        )?;
+        let witness = self.lease.with_file_name("witness");
+        self.pid = checked(self.device.as_mut().ok_or("device closed")?.start(
+            &self.product,
+            &[
+                "--host-seed",
+                seed,
+                "--host-witness",
+                witness.to_str().ok_or("witness path is not UTF-8")?,
+                "--host-socket",
+                self.socket.to_str().ok_or("socket is not UTF-8")?,
+            ],
+        ))?;
         let until = Instant::now() + Duration::from_secs(30);
         let stream = loop {
             match UnixStream::connect(&self.socket) {
                 Ok(s) => break s,
                 Err(e) if Instant::now() >= until => {
-                    return Err(format!(
-                        "listener did not connect: {e}; inspect the app log"
-                    ))
+                    return Err(format!("listener did not connect: {e}; inspect the log"))
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(20)),
             }
         };
-        stream
-            .set_read_timeout(Some(Duration::from_secs(15)))
-            .map_err(|e| e.to_string())?;
-        stream
-            .set_write_timeout(Some(Duration::from_secs(15)))
-            .map_err(|e| e.to_string())?;
+        checked(stream.set_read_timeout(Some(Duration::from_secs(15))))?;
+        checked(stream.set_write_timeout(Some(Duration::from_secs(15))))?;
         self.stream = Some(BufReader::new(stream));
         Ok(())
     }
     fn exchange(&mut self, record: &Record) -> Result<Answered, Box<Diagnostic>> {
-        self.exchange_wire(serde_json::to_value(record).map_err(|e| refused(e.to_string()))?)
+        self.exchange_wire(serde_json::to_value(record).map_err(refused)?)
     }
     fn exchange_wire(&mut self, wire: Value) -> Result<Answered, Box<Diagnostic>> {
         let stream = self
             .stream
             .as_mut()
             .ok_or_else(|| refused("iOS host is closed; launch a new host"))?;
-        let mut bytes = serde_json::to_vec(&wire).map_err(|e| refused(e.to_string()))?;
-        bytes.push(b'\n');
-        stream
-            .get_mut()
-            .write_all(&bytes)
-            .map_err(|e| refused(e.to_string()))?;
+        writeln!(stream.get_mut(), "{wire}").map_err(refused)?;
         let mut line = String::new();
-        stream
-            .read_line(&mut line)
-            .map_err(|e| refused(e.to_string()))?;
-        let value: Value = serde_json::from_str(&line).map_err(|e| refused(e.to_string()))?;
+        stream.read_line(&mut line).map_err(refused)?;
+        let value: Value = serde_json::from_str(&line).map_err(refused)?;
         #[cfg(test)]
         {
             self.presentation = value["platformNodes"].clone();
@@ -157,10 +156,9 @@ impl Ios {
         if let Some(error) = value["error"].as_str() {
             return Err(refused(error));
         }
-        self.at =
-            serde_json::from_value(value["at"].clone()).map_err(|e| refused(e.to_string()))?;
+        self.at = serde_json::from_value(value["at"].clone()).map_err(refused)?;
         let answer: Result<Answered, String> =
-            serde_json::from_value(value["result"].clone()).map_err(|e| refused(e.to_string()))?;
+            serde_json::from_value(value["result"].clone()).map_err(refused)?;
         let answer = answer.map_err(refused)?;
         if matches!(&answer, Answered::Texts(texts) if serde_json::to_value(texts).ok().as_ref() != Some(&value["platformTexts"]))
         {
@@ -208,12 +206,11 @@ impl Ios {
                 name: name.into(),
                 value: value.into(),
             })
-            .map_err(|e| refused(e.to_string()))?;
+            .map_err(refused)?;
             wire["set_token"]["publication"] = serde_json::json!(publication);
             let answer = self.exchange_wire(wire)?;
             if self.at.applied > revision || self.seed == "reload-kept" {
-                fs::write(source.with_extension("forma"), text)
-                    .map_err(|e| refused(e.to_string()))?;
+                fs::write(source.with_extension("forma"), text).map_err(refused)?;
                 return Ok(answer);
             }
         }
@@ -286,6 +283,8 @@ impl Drop for Ios {
     }
 }
 
+#[cfg(test)]
+mod resident_tests;
 #[cfg(test)]
 #[path = "../tests/support/seeds.rs"]
 mod tests;
