@@ -1,4 +1,4 @@
-# LLP 1122: The design tool: shaping a running app through Forma
+# LLP 1122: Exact Studio: shaping a running app through Forma
 
 **Type:** RFC
 **Status:** Stub; public text pending
