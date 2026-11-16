@@ -55,9 +55,10 @@ component Records
       label = word
     draft = some(Fields(fields, pinned=flipped))
   action step
+    let wasCount = count
     let start = count
     count = count + 1
-    let after = count
+    let after = wasCount
     seen = start + after
   action move(maybe: option<Point>)
     match maybe

@@ -1,5 +1,15 @@
 # Paired authoring tasks for reads after writes
 
+Contract now retains snapshot reads and refuses reads after assignments,
+including derive and call paths (LLP 1172.013 Q9). E runs the language
+compiler directly. S is a retained historical arm through the compiler's
+explicit snapshot test entry; it is no longer the language. Descriptions
+of warning promotion below describe the retained reading. Current diagnostic
+coverage and the population before repairs are in `diagnostic-coverage.json`
+and `diagnostic-population.json`. `snapshot-preservation.json` retains the
+original programs for the runner observation and transcript comparison.
+
+
 The second half of LLP 1172.013 §6 Q9's experiment: the same twelve features
 written by agents under each rule for a read after a write inside one action,
 scored by defects and repairs. Its design and its pilot are LLP 1177.015. It

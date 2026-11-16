@@ -22,15 +22,17 @@ component Gates
   action start
     on = true
   action tick
+    let wasN = n
     n = n + 1
-    log = `${log} T${n}@${performanceNow()}`
-    if n % 3 == 2
+    log = `${log} T${wasN}@${performanceNow()}`
+    if wasN % 3 == 2
       on = false
   action fly
     flying = not flying
   action step
+    let wasFramed = framed
     framed = framed + 1
-    if framed % 30 == 29
+    if wasFramed % 30 == 29
       flying = false
   task hide when toast != "" key=until
     after(5000, expire)

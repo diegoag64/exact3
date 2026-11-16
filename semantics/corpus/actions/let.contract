@@ -7,7 +7,7 @@ component App
   action go
     let start = count
     count = count + 1
-    let after = count
+    let after = start
     out = `${start}->${after}`
   action branch(n: number)
     let big = n > 10

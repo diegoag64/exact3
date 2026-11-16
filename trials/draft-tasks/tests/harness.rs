@@ -112,7 +112,7 @@ fn a_program_d_cannot_run_is_counted_and_not_scored() {
 }
 
 #[test]
-fn e_refuses_and_repairs_a_promoted_warning() {
+fn e_refuses_and_repairs_the_compilers_read_error() {
     let t = load("01").unwrap();
     let line = one(Arm::E, "01", "warn-e", &t.s, &t.e);
     assert_eq!(line["outcome"], "pass", "{line}");
@@ -120,5 +120,5 @@ fn e_refuses_and_repairs_a_promoted_warning() {
     let f = &line["failures"][0];
     assert_eq!(f["kind"], "compile");
     assert_eq!(f["cause"], "read-after-write");
-    assert!(f["shown"].as_str().unwrap().ends_with(&format!("{}\n", draft_tasks::compile::LET_FIX)));
+    assert!(f["shown"].as_str().unwrap().contains("let next") && f["shown"].as_str().unwrap().contains("let was"));
 }

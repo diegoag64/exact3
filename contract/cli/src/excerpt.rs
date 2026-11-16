@@ -100,3 +100,12 @@ mod tests {
         assert_eq!(above, "nope", "{out}");
     }
 }
+
+/// Keep the ordinary diagnostic cap without hiding read-after-write sites.
+pub fn cap_diagnostics(all: Vec<CompileError>) -> Vec<CompileError> {
+    all.into_iter()
+        .enumerate()
+        .filter(|(i, e)| *i < crate::MAX_DIAGNOSTICS || e.id == "analyze-read-after-assign")
+        .map(|(_, e)| e)
+        .collect()
+}

@@ -10,8 +10,9 @@ component App
   derive status = match saved { case some(r) => r.ok ? "ok" : "failed", case none => "idle" }
   derive message = match saved { case some(r) => r.message, case none => "" }
   action save(text: string)
+    let wasAttempts = attempts
     attempts = attempts + 1
-    send saved = save(text, attempts)
+    send saved = save(text, wasAttempts)
   view
     column
       text status testId="status"

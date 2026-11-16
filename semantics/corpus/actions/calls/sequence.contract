@@ -12,9 +12,10 @@ component App
     note("a")
     n = 10
   action middle
+    let wasN = n
     n = 5
     note("b")
-    let k = n
+    let k = wasN
     log = `${k}`
   action arm(go: bool)
     if go

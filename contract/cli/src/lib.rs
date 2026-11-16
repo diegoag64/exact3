@@ -15,7 +15,9 @@ pub use build_advice::{compile_path_advised, resource_clock_warnings, surface_fi
 
 mod activities;
 mod excerpt;
-pub use excerpt::excerpt;
+#[doc(hidden)]
+pub mod testing;
+pub use excerpt::{cap_diagnostics, excerpt};
 
 /// Whether an attribute writes paint rows alone (LLP 1122 D14): `set-row`
 /// edits one; a layout row, a prop or a handler is the author's. The source
@@ -412,7 +414,8 @@ pub const MAX_DIAGNOSTICS: usize = 20;
 /// declaration, statement, element and attribute is checked whatever its
 /// neighbours' fate, a misspelled or mistyped call site comes before what
 /// it broke, and a pass runs only when the ones before it succeeded. At
-/// most [`MAX_DIAGNOSTICS`], except retired spellings, which are all reported.
+/// most [`MAX_DIAGNOSTICS`], except retired spellings and read-after-write
+/// sites, which are all reported.
 /// `mapped` also returns the development map.
 pub fn compile_path_all(
     path: &Path,
@@ -949,8 +952,7 @@ fn compile_loaded(
     };
     let joined = |mut all: Vec<CompileError>| {
         all.extend(surface.iter().cloned());
-        all.truncate(MAX_DIAGNOSTICS);
-        all
+        cap_diagnostics(all)
     };
     retained::keep_paths(sources.paths());
     let strings = strings::load(&app_root, path).map_err(joined)?;
@@ -1045,10 +1047,7 @@ fn compile_file_warned(
         all: Vec<E>,
         hint: impl Fn(CompileError) -> CompileError,
     ) -> Vec<CompileError> {
-        all.into_iter()
-            .take(MAX_DIAGNOSTICS)
-            .map(|e| hint(e.into()))
-            .collect()
+        cap_diagnostics(all.into_iter().map(|e| hint(e.into())).collect())
     }
     let hint = |error| symbols::authored_action_hint(file, error);
     // Lowering needs what types and analysis establish; when either refuses,
@@ -1060,8 +1059,7 @@ fn compile_file_warned(
                 .into_iter()
                 .map(CompileError::from),
         );
-        all.truncate(MAX_DIAGNOSTICS);
-        all
+        cap_diagnostics(all)
     };
     contract_analyze::check_routes_root(file, true).map_err(CompileError::from)?;
     // The design server's retention build reuses the last types and

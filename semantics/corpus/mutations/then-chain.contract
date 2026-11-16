@@ -9,8 +9,9 @@ component App
   mutation first as shape Ack then again
   mutation second as shape Ack then done
   action start
+    let wasN = n
     n = n + 1
-    send first = ping(n)
+    send first = ping(wasN)
   action again
     log = log + "a"
     send second = pong(n)

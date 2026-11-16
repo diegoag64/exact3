@@ -14,9 +14,10 @@ component App
   action rename(v: string)
     name = v
   action more
+    let wasN = n
     n = n * 2.5
     done = not done
-    log = t("spaced", value=n)
+    log = t("spaced", value=wasN)
   view
     column
       text greeting testId="greeting"

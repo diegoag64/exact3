@@ -39,9 +39,10 @@ component Queue
   action onQuick
     log = `${log} Q${count}`
   action slowTwice
+    let wasK = k
     k = k + 1
     send slow = fixtureStats()
-    k = k + 1
+    k = wasK + 1
     send slow = fixtureStats()
   action onSlow
     log = `${log} S${k}`

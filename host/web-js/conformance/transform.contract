@@ -13,9 +13,10 @@ component App
   action measured(w: number, h: number, pw: number, ph: number)
     geometry = `${w}x${h} in ${pw}x${ph}`
   action released(nx: number, ny: number, ns: number, vx: number, vy: number, vs: number)
+    let wasS = s
     s = ns < 1 ? 1 : (ns > 3 ? 3 : ns)
-    x = s == 1 ? 0 : nx
-    y = s == 1 ? 0 : ny
+    x = wasS == 1 ? 0 : nx
+    y = wasS == 1 ? 0 : ny
     releases = releases + 1
   view
     column testId="page" padding=20 gap=10 background-color="#ffffff" height=900 box-sizing="border-box"

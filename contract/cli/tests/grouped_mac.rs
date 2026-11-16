@@ -218,8 +218,9 @@ component App
   state show = false
   state h = none
   action flip
+    let was = show
     show = !show
-    h = show ? none : some(300)
+    h = was ? none : some(300)
   view
     column testId="root" width=402 height=874
       button press=flip testId="flip"

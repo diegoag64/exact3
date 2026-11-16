@@ -317,7 +317,7 @@ fn build(options: &Options) -> ExitCode {
                 .iter()
                 .any(|e| contract_syntax::migrate::is_retired(&e.id))
             {
-                errors.truncate(contract::MAX_DIAGNOSTICS);
+                errors = contract::cap_diagnostics(errors);
             }
             return report_all(&errors, &warnings, json, 1);
         }

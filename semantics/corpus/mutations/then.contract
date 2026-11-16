@@ -9,8 +9,9 @@ component App
   state stamp = -1
   mutation ack as shape Ack then landed
   action poke
+    let wasSent = sent
     sent = sent + 1
-    send ack = ping(sent)
+    send ack = ping(wasSent)
   action landed
     after = after + 1
     stamp = performanceNow()

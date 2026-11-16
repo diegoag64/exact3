@@ -120,6 +120,13 @@ fn forget<'g>(name: &str, guard: &'g mut Guard, earlier: impl Iterator<Item = &'
     }
 }
 
+/// Forget facts whose unbound discriminator may change.
+pub(super) fn forget_where(guard: &mut Guard, changes: impl Fn(&str) -> bool) {
+    guard.retain(|(tested, _)| {
+        tested.binder.is_some() || !changes(tested.path.split('.').next().unwrap())
+    });
+}
+
 fn changed(name: &str, guard: &mut Guard, sent: &mut Sent<'_>) {
     forget(
         name,

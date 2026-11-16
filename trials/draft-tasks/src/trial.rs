@@ -165,12 +165,10 @@ pub fn cause(arm: Arm, task: &Task, program: &str, failure: &accept::Failure) ->
 /// Whether an action the scan flags with a read that could differ ran
 /// before the failing step: a probe inserted first in it shows.
 fn scan_reached(program: &str, failure: &accept::Failure) -> bool {
-    let Ok(acts) = draft_reads::population::walk_text(program, draft_reads::analysis::Seed::None) else {
-        return false;
-    };
     let Ok(file) = contract_syntax::parse_source(program, 0) else {
         return false;
     };
+    let (acts, _) = draft_reads::population::actions(&file, &["fixture".into()], draft_reads::analysis::Seed::None);
     let script = failure_script(&failure.steps);
     acts.iter()
         .filter(|a| a.found.flags.iter().any(|f| f.could_differ()))

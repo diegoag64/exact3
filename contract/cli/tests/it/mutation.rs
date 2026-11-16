@@ -1148,7 +1148,12 @@ fn then_cannot_send_its_own_mutation_even_in_a_branch() {
         assert_eq!(error.id, "analyze-then-self-send");
     }
     // Clearing the answer is allowed; only sending can arm the action again.
-    let src = THEN.replace("    landings = landings + 1", "    session = none");
+    let src = THEN
+        .replace(
+            "    landings = landings + 1",
+            "    let was = session\n    session = none",
+        )
+        .replace("match session", "match was");
     contract::compile(&src).unwrap();
 }
 

@@ -13,8 +13,9 @@ component App
   action more
     tip = tip + 1
   action toggle
+    let wasUnits = units
     units = units == "C" ? "F" : "C"
-    last = some(units)
+    last = some(wasUnits)
   action push
     recent = recent.concat([tip])
   action refuse

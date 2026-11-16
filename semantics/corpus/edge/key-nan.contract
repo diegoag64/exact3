@@ -14,8 +14,9 @@ component App
   state z = 0
   state k = 0
   action load
+    let wasK = k
     k = k + 1
-    send loaded = items(k)
+    send loaded = items(wasK)
   action fix
     z = 1
   view

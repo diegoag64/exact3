@@ -5,15 +5,19 @@ component App
   state seen = 0
   state seen2 = 0
   action twice
+    let wasN = n
     n = n + 1
-    n = n + 10
+    n = wasN + 10
   action readAfter
+    let wasN = n
     n = 100
-    seen = n
+    seen = wasN
   action chain
+    let wasN = n
+    let wasSeen = seen
     n = n * 2
-    seen = n * 2
-    seen2 = seen + 1
+    seen = wasN * 2
+    seen2 = wasSeen + 1
   action override
     n = 5
     n = 6

@@ -81,7 +81,7 @@ pub fn run(program: &str, tests: &str, answers: &[Answer]) -> Result<Verdict, St
         prerendered: false,
         launch: Default::default(),
     };
-    let plan = contract_difftest::compile(&case)?;
+    let plan = contract::testing::compile_snapshot(program).0.map_err(|e| e.to_string())?;
     for t in &decls {
         let o = oracle::Oracle::for_case(&plan, &case);
         seed(&plan, &o, answers)?;
@@ -238,7 +238,7 @@ pub fn observe(program: &str, tests: &str) -> Result<Vec<String>, String> {
         prerendered: false,
         launch: Default::default(),
     };
-    let plan = contract_difftest::compile(&case)?;
+    let plan = contract::testing::compile_snapshot(program).0.map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for t in &decls {
         let o = oracle::Oracle::for_case(&plan, &case);

@@ -19,7 +19,7 @@ component App
   action step
     let start = count
     count = count + 1
-    let seen = count
+    let seen = start
     before = start
     after = seen
   action describe(n: number)

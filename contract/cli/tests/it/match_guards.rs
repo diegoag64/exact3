@@ -59,7 +59,9 @@ fn detects(first: &str, second: &str, diagnostic: &str, called: bool) {
                 let second_line = line("SECOND");
                 let src = src.replace("FIRST", first).replace("SECOND", second);
                 let (result, warnings) = contract::compile_warned(&src);
-                let diagnostics = if diagnostic == "analyze-send-twice" {
+                let diagnostics = if diagnostic == "analyze-send-twice"
+                    || diagnostic == "analyze-read-after-assign"
+                {
                     let error = result
                         .err()
                         .unwrap_or_else(|| panic!("two sends compiled:\n{src}"));
@@ -211,9 +213,9 @@ fn assignments_in_a_match_invalidate_slot_facts_but_keep_binder_facts() {
                     body.replace("NEXT", "\"2\"")
                 };
                 let src = app(&body.replace("FIRST", first).replace("SECOND", second), member);
-                let (result, warnings) = contract::compile_warned(&src);
+                let (result, warnings) = contract::testing::compile_snapshot(&src);
                 if invalidated {
-                    if diagnostic == "analyze-send-twice" {
+                    if diagnostic == "analyze-send-twice" || diagnostic == "analyze-read-after-assign" {
                         assert_eq!(result.unwrap_err().id, diagnostic, "{src}");
                     } else {
                         result.unwrap_or_else(|e| panic!("{src}\n{e}"));

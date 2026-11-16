@@ -19,8 +19,9 @@ component Child
   provide
     label = pick(pick)
   action update(n: number)
+    let wasComputed = computed
     pick = pick(n)
-    shown = computed
+    shown = wasComputed
     onPick(pick(5))
   action relay()
     update(12)

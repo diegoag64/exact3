@@ -13,7 +13,6 @@
 #![deny(missing_docs)]
 
 mod arity;
-mod calls;
 mod gates;
 mod properties;
 pub use properties::check_properties;
@@ -176,17 +175,9 @@ pub fn check_routes_root(file: &File, root_file: bool) -> Result<(), AnalyzeErro
 /// `analyze-read-after-assign` (@ref LLP 1116.003 D6, LLP 1089 D3, LLP
 /// 1035.005.002 C2): each read of a state or mutation slot that its action
 /// assigned before it on a path to it, in the action's own body or behind a
-/// call, which sees the value from before the action. Lowering reports them
-/// as warnings.
+/// call, including transitive derive dependencies. These are compile errors.
 pub fn read_after_assign(checked: &Checked<'_>) -> Vec<AnalyzeError> {
-    let root = &checked.expanded.root;
-    let mut out = rereads::check(root);
-    for e in calls::check(root) {
-        if !out.iter().any(|x| x.span == e.span) {
-            out.push(e);
-        }
-    }
-    out
+    rereads::check(checked.file, &checked.expanded)
 }
 
 /// `analyze-send-assigned` (@ref LLP 1035.005.002 C1): each action that both
@@ -196,13 +187,10 @@ pub fn send_assigned(checked: &Checked<'_>) -> Vec<AnalyzeError> {
     sends::send_assigned(&checked.expanded.root)
 }
 
-/// The analyzer's warnings, which lowering reports beside its own: a read its
-/// action assigned, in its body or behind a call (C2), and a send and an
-/// assignment of one mutation (C1).
+/// The analyzer's remaining warnings: a send and an assignment of one
+/// mutation on the same path. Read-after-write findings are refusals.
 pub fn warnings(checked: &Checked<'_>) -> Vec<AnalyzeError> {
-    let mut out = read_after_assign(checked);
-    out.extend(send_assigned(checked));
-    out
+    send_assigned(checked)
 }
 
 /// Analyze the authored file using its type-checked expansion.
@@ -272,6 +260,7 @@ pub fn check_all(checked: &Checked<'_>) -> Result<Analysis, Vec<AnalyzeError>> {
     }
     errors.extend(check_controls(&expanded.root.view, false).err());
     errors.extend(arity::check(file, types, &expanded.root).err());
+    errors.extend(read_after_assign(checked));
     if errors.is_empty() {
         Ok(Analysis {})
     } else {

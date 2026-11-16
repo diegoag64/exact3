@@ -5,12 +5,13 @@ component App
   state n = 0
   state msg = ""
   action classify(v: number)
+    let wasN = n
     n = v
     if v < 0
       msg = "negative"
     else if v == 0
       msg = "zero"
-    else if n > v
+    else if wasN > v
       msg = "fell"
     else if v < 10
       msg = "small"

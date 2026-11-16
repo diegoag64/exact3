@@ -41,13 +41,18 @@ pub fn binary() -> Result<PathBuf, String> {
 /// columns), and the read-after-assign diagnostic is dropped.
 pub fn build(dir: &Path, text: &str, shown: Option<&str>) -> Result<Built, String> {
     std::fs::write(dir.join("app.contract"), text).map_err(|e| e.to_string())?;
-    let out = Command::new(binary()?)
-        .args(["build", "app.contract", "-o", "app.plan"])
-        .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot run the compiler: {e}"))?;
-    let raw = String::from_utf8_lossy(&out.stderr).into_owned();
+    // S and D are retained experimental paths, not the current language.
+    let (result, warnings) = contract::testing::compile_snapshot(text);
+    let mut raw = String::new();
+    for mut e in result.as_ref().err().cloned().into_iter().chain(warnings) {
+        e.file = Some(dir.join("app.contract").into_boxed_path());
+        for r in e.related.iter_mut() { r.file = Some(dir.join("app.contract")); }
+        raw += &format!("{e}{}\n", contract::excerpt(&e));
+    }
+    raw = raw.replace(&format!("{}/", dir.display()), "");
+    let plan = dir.join("app.plan");
+    if let Ok(p) = &result { std::fs::write(&plan, p.encode()).map_err(|e| e.to_string())?; }
+    else if plan.exists() { std::fs::remove_file(plan).map_err(|e| e.to_string())?; }
     let output = match shown {
         Some(author) => quote_author(&drop_diagnostic(&raw, READ_AFTER_ASSIGN), author),
         None => raw,
@@ -58,7 +63,7 @@ pub fn build(dir: &Path, text: &str, shown: Option<&str>) -> Result<Built, Strin
         .filter_map(|l| Some(l.split_once('[')?.1.split_once(']')?.0.to_string()))
         .collect();
     Ok(Built {
-        ok: out.status.success(),
+        ok: result.is_ok(),
         output,
         ids,
     })
@@ -103,23 +108,13 @@ fn quote_author(output: &str, author: &str) -> String {
     out
 }
 
-/// The fix appended to a promoted diagnostic, for either intended value.
-pub const LET_FIX: &str = "Fix: bind the value with `let` before the assignment and use the binding: for the new value, `let next = count + 1; count = next; label = \"n=\" + next`; for the old value, `let was = count; count = count + 1; label = \"n=\" + was`.";
-
-/// Arm E refuses the compiler's warning; no compiler or runner rule changes.
+/// Arm E uses the language compiler, with no diagnostic promotion.
 pub fn build_e(dir: &Path, text: &str) -> Result<Built, String> {
-    let mut built = build(dir, text, None)?;
-    if built.ids.iter().any(|id| id == READ_AFTER_ASSIGN) {
-        built.ok = false;
-        built.output = built.output.replace(
-            &format!(" warning [{READ_AFTER_ASSIGN}] "),
-            &format!(" error [{READ_AFTER_ASSIGN}] "),
-        );
-        built.output.push_str(LET_FIX);
-        built.output.push('\n');
-        // A refused build must not leave an executable plan behind.
-        let plan = dir.join("app.plan");
-        if plan.exists() { std::fs::remove_file(plan).map_err(|e| e.to_string())?; }
-    }
-    Ok(built)
+    std::fs::write(dir.join("app.contract"), text).map_err(|e| e.to_string())?;
+    let plan = dir.join("app.plan");
+    if plan.exists() { std::fs::remove_file(plan).map_err(|e| e.to_string())?; }
+    let out = Command::new(binary()?).args(["build", "app.contract", "-o", "app.plan"]).current_dir(dir).output().map_err(|e| e.to_string())?;
+    let output = String::from_utf8_lossy(&out.stderr).into_owned();
+    let ids = output.lines().filter(|l| l.starts_with("app.contract:")).filter_map(|l| Some(l.split_once('[')?.1.split_once(']')?.0.to_string())).collect();
+    Ok(Built { ok: out.status.success(), output, ids })
 }

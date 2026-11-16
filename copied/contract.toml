@@ -220,3 +220,17 @@ warm_wall_seconds = 0.457
 passed = 58
 
 reason = "The complete lowering unit suite blocks schema changes alongside captured-corpus behavior and the bounded engine-cost check."
+
+# LLP 1172.013 Q9 deliberately narrows the accepted language. The exact2
+# compiler accepts snapshot programs and warns on covered reads; exact3
+# refuses reads through transitive derive and call dependencies too. Runtime
+# snapshot reads, repaired programs' observations, Lean semantics and proofs stay.
+[[copy]]
+path = "contract/analyze"
+from = "exact2 9d95ed765:contract/analyze"
+oracle = "The read-after-write fixtures refuse four seeded analysis faults; unchanged values and exclusive paths remain accepted"
+check = "cargo test --locked -p contract-analyze"
+gate = false
+package = "contract-analyze"
+paths = ["contract/cli/tests/fixtures/read-after-write", "diag/fixtures/analyze-read-after-assign"]
+reason = "The intentional language refusal is checked by the blocking behavior fixtures; seeded analyzer mutations run hourly. The two old warning walks are replaced by one analysis."

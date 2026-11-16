@@ -482,7 +482,7 @@ fn a_replace_that_may_not_be_refused_or_reached_at_launch_is_not_named() {
         // A router a `let` pushed first, a later write, a computed location, a
         // `path()` whose computed parameter may be refused before the replace.
         ("a let", first_screen("    let n = push(nav, path(\"habits\"))\n    nav = replace(n, path(\"habit\", \"7\"))\n", WELCOME)),
-        ("a later write", first_screen(&format!("{LEAVE}    nav = push(nav, path(\"habits\"))\n"), WELCOME)),
+        ("a later write", first_screen(&format!("    let was = nav\n{LEAVE}    nav = push(was, path(\"habits\"))\n"), WELCOME)),
         ("a computed location", first_screen("    nav = replace(nav, \"/\" + \"habits\")\n", WELCOME)),
         ("a computed parameter", first_screen("    nav = replace(nav, path(\"habit\", \"7\" + \"\"))\n", WELCOME)),
         // A parameter that is a router, not the router's state.

@@ -13,6 +13,7 @@ component App
   derive auditLabel = `Basket $${total}`
   derive eventLine = `${events}: ${previous} -> ${current}`
   action change(item: string, delta: number)
+    let wasTotal = total
     let eventBefore = auditLabel
     let eventCount = events + 1
     let eventAfter = `Basket $${cost(item == "apples" ? max(0, apples + delta) : apples, item == "bread" ? max(0, bread + delta) : bread, item == "cheese" ? max(0, cheese + delta) : cheese)}`
@@ -23,9 +24,9 @@ component App
     bread = b
     cheese = c
     let after = cost(a, b, c)
-    if total < 20 and after >= 20
+    if wasTotal < 20 and after >= 20
       notice = "You unlocked free delivery!"
-    else if total >= 20 and after < 20
+    else if wasTotal >= 20 and after < 20
       notice = "Free delivery lost"
     else
       notice = ""

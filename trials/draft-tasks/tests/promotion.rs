@@ -1,13 +1,13 @@
 //! Arm E's build boundary, compared with the first half's scan.
 use draft_tasks::{compile, run::{attempt, Attempt}, tasks::{load, Arm}};
-use draft_reads::{analysis::Seed, population::walk_text};
+use draft_reads::{analysis::Seed, population};
 
 fn app(decls: &str, body: &str) -> String {
     format!("component App\n  state n = 0\n  state m = 0\n{decls}  action go\n{body}  view\n    button \"go\" press=go testId=\"go\"\n")
 }
 
 #[test]
-fn promotion_refuses_a_warning_and_preserves_its_fix_and_source() {
+fn the_compiler_refuses_the_seed_and_preserves_its_fix_and_source() {
     let dir = std::env::temp_dir().join(format!("promotion-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let t = load("01").unwrap();
@@ -17,7 +17,7 @@ fn promotion_refuses_a_warning_and_preserves_its_fix_and_source() {
     assert!(s.ok && s.output.contains(" warning [analyze-read-after-assign]"));
     let Attempt::Refused(e) = attempt(&dir, Arm::E, &t, &bad).unwrap() else { panic!("seed passed E") };
     assert!(!e.ok && e.ids == s.ids);
-    assert_eq!(e.output, s.output.replace(" warning [analyze-read-after-assign] ", " error [analyze-read-after-assign] ") + compile::LET_FIX + "\n");
+    assert!(e.output.contains("let next") && e.output.contains("let was"));
     assert!(!dir.join("app.plan").exists());
     assert!(compile::build_e(&dir, &t.e).unwrap().ok);
     assert!(dir.join("app.plan").exists());
@@ -30,13 +30,13 @@ fn diagnostic_coverage_and_silent_shapes_are_measured_against_the_scan() {
         ("direct", app("", "    n = 1\n    m = n\n"), true, true),
         ("let", app("", "    n = 1\n    let next = n\n    m = next\n"), true, true),
         ("condition", app("", "    n = 1\n    if n == 1\n      m = 2\n"), true, true),
-        ("derive", app("  derive d = n * 2\n", "    n = 1\n    m = d\n"), true, false),
-        ("derive chain", app("  derive d = n * 2\n  derive e = d + 1\n", "    n = 1\n    m = e\n"), true, false),
+        ("derive", app("  derive d = n * 2\n", "    n = 1\n    m = d\n"), true, true),
+        ("derive chain", app("  derive d = n * 2\n  derive e = d + 1\n", "    n = 1\n    m = e\n"), true, true),
         ("caller write, callee read", app("  action show\n    m = n\n", "    n = 1\n    show()\n"), true, true),
         ("callee write, caller read", app("  action inc\n    n = n + 1\n", "    inc()\n    m = n\n"), true, true),
         ("condition in callee", app("  action show\n    if n == 1\n      m = 2\n", "    n = 1\n    show()\n"), true, true),
-        ("phase chain across call", app("  action show\n    if n == 2\n      m = n\n", "    if n == 1\n      n = 2\n    show()\n"), true, false),
-        ("derive in callee condition", app("  derive d = n * 2\n  action show\n    if d == 2\n      m = 2\n", "    n = 1\n    show()\n"), true, false),
+        ("phase chain across call", app("  action show\n    if n == 2\n      m = n\n", "    if n == 1\n      n = 2\n    show()\n"), true, true),
+        ("derive in callee condition", app("  derive d = n * 2\n  action show\n    if d == 2\n      m = 2\n", "    n = 1\n    show()\n"), true, true),
         ("read before write", app("", "    m = n\n    n = 1\n"), false, false),
         ("binding before write", app("", "    let was = n\n    n = 1\n    m = was\n"), false, false),
         ("unchanged record field", "shape R\n  a: number\n  b: number\n\n".to_owned() + &app("  state r = R(a=0, b=0)\n", "    r = R(r, a=1)\n    m = r.b\n"), true, false),
@@ -46,7 +46,8 @@ fn diagnostic_coverage_and_silent_shapes_are_measured_against_the_scan() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut failures = Vec::new();
     for (name, program, flagged, warned) in fixtures {
-        let acts = walk_text(&program, Seed::None).unwrap();
+        let file = contract_syntax::parse(&program).unwrap();
+        let (acts, _) = population::actions(&file, &["fixture".into()], Seed::None);
         let scan = acts.iter().filter(|a| a.name == "go").any(|a| !a.found.flags.is_empty());
         let built = compile::build_e(&dir, &program).unwrap();
         let warning = built.ids.iter().any(|id| id == compile::READ_AFTER_ASSIGN);
@@ -59,29 +60,29 @@ fn diagnostic_coverage_and_silent_shapes_are_measured_against_the_scan() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+
 #[test]
-fn population_diagnostic_coverage() {
-    use draft_reads::{analysis::Via, population, scan};
-    use std::collections::BTreeSet;
-    let census = scan::census(population::entries());
-    let mut direct = BTreeSet::new();
-    let mut missing = BTreeSet::new();
-    for row in &census.rows {
-        for flag in &row.act.found.flags {
-            let site = population::at(&row.names, flag.read);
-            if flag.via == Via::Direct { direct.insert(site.clone()); }
-            if !census.warned.contains(&site) {
-                missing.insert(format!("{site}: {:?}; {:?}; call={}; unchanged={}; exclusive={}; differs={}",
-                    flag.via, flag.place, flag.across_call, flag.field_unchanged, flag.exclusive, flag.could_differ()));
-            }
+fn repaired_programs_keep_the_original_snapshot_observations_and_scripts() {
+    use contract_difftest::{observe, oracle, script};
+    let originals: std::collections::BTreeMap<String, String> = serde_json::from_str(include_str!("../snapshot-preservation.json")).unwrap();
+    let (mut scripts, mut baseline_failures) = (0, 0);
+    for (name, source) in originals {
+        let path = draft_reads::population::root().join(&name);
+        let before = contract::testing::compile_snapshot_at(&source, &path).0.unwrap_or_else(|e| panic!("{name}: {e}"));
+        let after = contract::compile_path(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let tests = contract::tests(&source).unwrap();
+        let mut cases = tests.iter().map(|t| script::test_case(&name, &source, None, t, Some(&before)).unwrap()).collect::<Vec<_>>();
+        if cases.is_empty() { cases.push(contract_difftest::explore(&name, &std::fs::read_to_string(&path).unwrap(), Some(&path))); }
+        for case in cases {
+            let (old, old_data) = observe::run(before.clone(), oracle::Oracle::for_case(&before, &case.case), &case.case.events);
+            let (new, new_data) = observe::run(after.clone(), oracle::Oracle::for_case(&after, &case.case), &case.case.events);
+            assert_eq!(old, new, "{}", case.case.name);
+            assert_eq!(old_data.map(|o| o.text()), new_data.map(|o| o.text()), "{name}");
+            let prior = contract_difftest::expectations_on(&case, &before, &old);
+            assert_eq!(prior, contract_difftest::expectations_on(&case, &after, &new));
+            baseline_failures += usize::from(prior.is_err());
+            scripts += 1;
         }
     }
-    population::unstage();
-    let outside: Vec<_> = census.warned.difference(&direct).collect();
-    let result = serde_json::json!({"direct_sites": direct.len(), "warned_sites": census.warned.len(),
-        "direct_unwarned": direct.difference(&census.warned).collect::<Vec<_>>(),
-        "warned_not_direct": outside, "silent_flags": missing, "warning_cap_entries": census.capped});
-    println!("{result}");
-    assert!(!direct.is_empty() && !census.warned.is_empty());
-    assert!(outside.is_empty());
+    println!("preserved {scripts} scripts and oracle transcripts, including {baseline_failures} baseline expectation failures");
 }

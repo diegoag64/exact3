@@ -160,7 +160,7 @@ fn a_whole_snapshot_of_the_core_tables_refuses_a_fact_it_leaves_out() {
 /// resolves to nothing.
 #[test]
 fn a_row_rebound_between_a_tap_and_its_turn_is_refused() {
-    let app = "component A\n  state n = 0\n  state items = [\"a\", \"b\"]\n  action swap\n    n = n + 1\n    items = [`x${n}`, \"b\"]\n  view\n    column\n      button press=swap testId=\"go\"\n        text \"go\"\n      for i in items key=i\n        button press=swap testId=`row-${i}`\n          text i\n";
+    let app = "component A\n  state n = 0\n  state items = [\"a\", \"b\"]\n  action swap\n    let was = n\n    n = n + 1\n    items = [`x${was}`, \"b\"]\n  view\n    column\n      button press=swap testId=\"go\"\n        text \"go\"\n      for i in items key=i\n        button press=swap testId=`row-${i}`\n          text i\n";
     let mut runner = boot(app);
     let mut check = Check::new(Seed::Unseeded);
     check.turn(walk(runner.kernel(), &Facts::default()).unwrap());

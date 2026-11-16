@@ -5,9 +5,10 @@ component App
   state n = 0
   mutation reply as shape Reply then landed
   action step
+    let wasN = n
     n = n + 1
     phase = "ready"
-    if n > 1000
+    if wasN > 1000
       send reply = read()
   action landed
     phase = "late"

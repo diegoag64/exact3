@@ -10,13 +10,15 @@ component App
   action landed
     log = log + "T"
   action a
+    let wasLog = log
     log = log + "a"
-    send ack = ping(log)
+    send ack = ping(wasLog)
   action b
     log = log + "b"
   action poke
+    let wasLog = log
     log = log + "p"
-    send ack = ping(log)
+    send ack = ping(wasLog)
   task first mount
     every(10, a)
   task second mount

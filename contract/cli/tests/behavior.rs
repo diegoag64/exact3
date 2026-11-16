@@ -3,3 +3,6 @@
 
 #[path = "it/corpus.rs"]
 mod corpus;
+
+#[path = "read_after_write.rs"]
+mod read_after_write;

@@ -5,11 +5,13 @@ component App
   state b = "right"
   derive both = `${a}|${b}`
   action swap
+    let wasA = a
     a = b
-    b = a
+    b = wasA
   action rotate3
+    let wasBoth = both
     a = b
-    b = both
+    b = wasBoth
   view
     column
       text both testId="both"

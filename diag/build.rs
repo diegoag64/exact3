@@ -103,17 +103,20 @@ fn main() {
 }
 
 fn check_row(row: &Row, seen: &mut BTreeSet<String>) {
-    let well_formed = row.id.split_once('.').is_some_and(|(layer, rest)| {
-        !layer.is_empty()
-            && !rest.is_empty()
-            && row
-                .id
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
-    });
+    let well_formed =
+        row.id
+            .split_once('.')
+            .or_else(|| row.id.split_once('-'))
+            .is_some_and(|(layer, rest)| {
+                !layer.is_empty()
+                    && !rest.is_empty()
+                    && row.id.chars().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-'
+                    })
+            });
     if !well_formed {
         fail(&format!(
-            "id `{}` must be `<layer>.<name>` in lowercase, digits, `-` and `.`",
+            "id `{}` must be `<layer>.<name>` (or a retained `<layer>-<name>`) in lowercase, digits, `-` and `.`",
             row.id
         ));
     }

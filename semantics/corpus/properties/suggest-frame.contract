@@ -2,8 +2,9 @@ component App
   state n = 0
   state hidden = false
   action step
+    let wasN = n
     n = n + 1
-    if n > 1000
+    if wasN > 1000
       hidden = true
   view
     button "Step" testId="step" press=step

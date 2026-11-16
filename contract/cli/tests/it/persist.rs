@@ -16,8 +16,9 @@ component App
   action tip(n: number)
     tipPercent = n
   action convert
+    let was = units
     units = units == "metric" ? "imperial" : "metric"
-    seen = some(units)
+    seen = some(was)
   action add
     recent = recent.concat([-1.5])
   action refuse

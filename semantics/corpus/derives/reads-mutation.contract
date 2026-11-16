@@ -10,8 +10,9 @@ component App
   derive answered = reply != none
   derive summary = answered ? `asked ${asked}` : "waiting"
   action ask
+    let wasAsked = asked
     asked = asked + 1
-    send reply = ask(asked)
+    send reply = ask(wasAsked)
   view
     column
       text summary testId="summary"

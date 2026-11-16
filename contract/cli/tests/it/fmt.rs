@@ -343,9 +343,10 @@ fn a_bare_flag_a_prefix_minus_and_a_conditional_keep_their_meaning() {
   action set(v: string)
     name = v
   action step
+    let was = n
     n = n + (n > 3 ? -1 : 1)
-    n = n > 9 ? 0: n
-    name = !(n > 2) ? `${-n}` : name
+    n = was > 9 ? 0: was
+    name = !(was > 2) ? `${-was}` : name
   view
     column padding=16 gap=8 letter-spacing=-0.4
       input value=name input=set aria-label="Name of the thing" placeholder="Something long enough to wrap" padding=8 border-radius=10 font-size=16 autofocus
@@ -362,8 +363,8 @@ fn a_bare_flag_a_prefix_minus_and_a_conditional_keep_their_meaning() {
         formatted.contains("n = n + (n > 3 ? -1 : 1)"),
         "{formatted}"
     );
-    assert!(formatted.contains("n = n > 9 ? 0 : n"), "{formatted}");
-    assert!(formatted.contains("name = !(n > 2) ? "), "{formatted}");
+    assert!(formatted.contains("n = was > 9 ? 0 : was"), "{formatted}");
+    assert!(formatted.contains("name = !(was > 2) ? "), "{formatted}");
     assert!(formatted.contains("letter-spacing=-0.4\n"), "{formatted}");
     assert!(formatted.contains("(n - 1).toString()"), "{formatted}");
     assert_eq!(shape(src), shape(&formatted));

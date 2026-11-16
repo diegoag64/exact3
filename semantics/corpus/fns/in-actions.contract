@@ -7,9 +7,10 @@ component App
   state n = 0
   state msg = ""
   action add(step: number)
+    let wasN = n
     if allowed(n)
       n = next(n, step)
-      msg = label(next(n, step))
+      msg = label(next(wasN, step))
     else
       msg = "blocked"
   view

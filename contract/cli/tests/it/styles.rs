@@ -1474,7 +1474,7 @@ fn the_background_shorthand_names_background_color() {
 
 #[test]
 fn a_computed_decoration_and_a_class_take_the_css_pair_in_either_order_and_case() {
-    let mut r = boot("style Both\n  text-decoration-line=\"Line-Through Underline\"\nstyle Plain\n  opacity=1\n\ncomponent App\n  state n = 0\n  state deco = \"line-through underline\"\n  action next\n    n = n + 1\n    deco = n == 0 ? \"underline\" : \"overline\"\n  view\n    column\n      button \"Next\" press=next testId=\"next\"\n      text \"a\" text-decoration-line=deco testId=\"a\"\n      text \"b\" class=(n == 0 ? Both : Plain) testId=\"b\"\n");
+    let mut r = boot("style Both\n  text-decoration-line=\"Line-Through Underline\"\nstyle Plain\n  opacity=1\n\ncomponent App\n  state n = 0\n  state deco = \"line-through underline\"\n  action next\n    let was = n\n    n = n + 1\n    deco = was == 0 ? \"underline\" : \"overline\"\n  view\n    column\n      button \"Next\" press=next testId=\"next\"\n      text \"a\" text-decoration-line=deco testId=\"a\"\n      text \"b\" class=(n == 0 ? Both : Plain) testId=\"b\"\n");
     let line = |r: &Runner<NoData>, id| style_of(r, id).text_decoration_line;
     use exact_kernel::TextDecorationLine as L;
     assert_eq!(line(&r, "a"), L::UnderlineLineThrough);

@@ -20,8 +20,9 @@
 # 29: arguments that take a value add one; the resident session's verbs add
 # eight (LLP 1172.025 A2).
 # 30: `why` adds one, a subject the record does not answer (LLP 1172.025 A3).
+# 31: the retained compiler read-after-assignment id joins the catalogue.
 [budget]
-ids = 30
+ids = 31
 
 [[diagnostic]]
 id = "cli.missing-verb"
@@ -407,4 +408,24 @@ by its ticket (`<n>`, or `<session>/<n>` naming the session that issued it),
 and a state path. A ticket no turn of this session issued, a ticket another
 session issued, and a name that is no state path are refused, naming what
 `why` answers. Nodes and styles are not answered yet.
+"""
+
+[[diagnostic]]
+id = "analyze-read-after-assign"
+layer = "analyze"
+class = "finding"
+severity = "error"
+title = "A read follows an assignment to its snapshot dependency"
+rule = """
+An action reads the state before it. A read after an effective assignment to
+that name is refused, directly or through transitive derives and called
+actions in statement order. A conditional write counts on every path it can
+reach. An unchanged copied field, an identity assignment and arms proved
+exclusive by an unchanged discriminator are exempt (LLP 1172.013 Q9).
+Bind the intended value before assigning and read the binding: for the new
+value, ``let next = count + 1; count = next; label = `n=${next}` ``; for the old
+value, ``let was = count; count = count + 1; label = `n=${was}` ``.
+Intent is ambiguous, so no edit is machine-applicable. Related locations name
+the write and each call; the message names the derive dependency path.
+Snapshot execution, the Lean semantics and proofs retain their meaning.
 """

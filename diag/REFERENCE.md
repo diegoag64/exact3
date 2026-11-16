@@ -1221,3 +1221,47 @@ Its record:
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
+
+<a id="analyze-read-after-assign"></a>
+## `analyze-read-after-assign`
+
+A read follows an assignment to its snapshot dependency. finding, error; emitted by analyze.
+
+```text
+An action reads the state before it. A read after an effective assignment to
+that name is refused, directly or through transitive derives and called
+actions in statement order. A conditional write counts on every path it can
+reach. An unchanged copied field, an identity assignment and arms proved
+exclusive by an unchanged discriminator are exempt (LLP 1172.013 Q9).
+Bind the intended value before assigning and read the binding: for the new
+value, ``let next = count + 1; count = next; label = `n=${next}` ``; for the old
+value, ``let was = count; count = count + 1; label = `n=${was}` ``.
+Intent is ambiguous, so no edit is machine-applicable. Related locations name
+the write and each call; the message names the derive dependency path.
+Snapshot execution, the Lean semantics and proofs retain their meaning.
+
+Failing input:
+  --- app.contract
+  component App
+    state count = 0
+    state label = ""
+    action go
+      count = count + 1
+      label = `n=${count}`
+    view
+      text label
+
+Its record:
+  error[analyze-read-after-assign] finding: A read follows an assignment to its snapshot dependency
+    `count` is read after its assignment at line 5. Reads see the state before the action; writes publish together. Bind the intended value before assigning and read the binding: for the new value, ``let next = count + 1; count = next; label = `n=${next}` ``; for the old value, ``let was = count; count = count + 1; label = `n=${was}` ``.
+    at        app.contract:6:18 (bytes 102..107)
+    expected  An explicit binding for the intended old or new value.
+    actual    The action reads count after assigning it.
+    lost      No plan is emitted.
+    related   app.contract:5:5: `count` is assigned here
+    fix       For the new value, bind let next = count + 1 before assigning and read next.: exact explain analyze-read-after-assign [a step to complete]
+    fix       For the old value, bind let was = count before assigning and read was.: exact explain analyze-read-after-assign [a step to complete]
+    doc       diag/REFERENCE.md#analyze-read-after-assign
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```

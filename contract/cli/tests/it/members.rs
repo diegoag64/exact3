@@ -49,8 +49,9 @@ members App
   state step = count + 1
   derive doubled = count * 2
   action bump
+    let was = count
     count = count + step
-    shown = label(count) != \"\"
+    shown = label(was) != \"\"
   action tick
     reset()
   task ticker mount
@@ -67,8 +68,9 @@ component App
   state step = count + 1
   derive doubled = count * 2
   action bump
+    let was = count
     count = count + step
-    shown = label2(count) != \"\"
+    shown = label2(was) != \"\"
   action tick
     reset()
   task ticker mount

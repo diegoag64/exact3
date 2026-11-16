@@ -331,8 +331,9 @@ component App
   action copy
     copied = at
   action swap
+    let was = a
     a = b
-    b = a
+    b = was
   task boot mount
     after(1, prime)
   resource viaAction = answer() with at as shape number
@@ -678,7 +679,7 @@ fn a_spent_after_stays_spent_and_an_every_that_clears_its_gate_stops() {
         .replace("  task r key=k\n    after(1000, tick)\n", "")
         .replace(
             "    n = n + 1\n",
-            "    n = n + 1\n    if n >= 2\n      on = false\n",
+            "    let was = n\n    n = n + 1\n    if was >= 2\n      on = false\n",
         )
         .replace("after(1000, tick)", "every(100, tick)");
     let mut r = gated(&every, Gated::default());
@@ -836,8 +837,9 @@ fn one_long_advance_equals_sixty_short_ones() {
   state m = 0
   state k = 0
   action tick
+    let was = n
     n = n + 1
-    if n % 5 == 0
+    if was % 5 == 0
       on = false
       k = k + 1
   action wake

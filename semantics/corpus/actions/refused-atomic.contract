@@ -10,11 +10,12 @@ component App
   state z = 0
   mutation ack as shape Ack
   action many
+    let wasA = a
     a = 2
     b = "changed"
     c = false
     copyText("should not appear")
-    send ack = ping(a)
+    send ack = ping(wasA)
     z = 1 / z
   view
     column
