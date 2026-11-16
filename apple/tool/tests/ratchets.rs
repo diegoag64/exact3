@@ -1,9 +1,7 @@
 use exact_apple_tool::{
-    artifact,
     build::{self, Options},
-    envelope, qualification_outcome, ratchets, root, Result,
+    ratchets, root, Result,
 };
-use serde_json::Value;
 
 #[test]
 fn device_byte_acceptance_refuses_one_extra_byte() -> Result<()> {
@@ -54,58 +52,8 @@ fn device_byte_acceptance_refuses_one_extra_byte() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires the simulator launch record and device link; outside the host gate"]
-fn measured_device_bytes_ledger_and_applier_follow_the_ratchets() -> Result<()> {
-    let started = std::time::Instant::now();
-    build::prebuild(false)?;
-    let mut evidence: Value = serde_json::from_slice(
-        &std::fs::read(root().join("target/skelios/evidence/qualification.json"))
-            .map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    for (name, reference) in [("hello", false), ("reference", true)] {
-        let product = build::build(Options {
-            reference,
-            simulator: false,
-            development: false,
-        })?;
-        evidence[name] = serde_json::to_value(product).map_err(|e| e.to_string())?;
-    }
-    ratchets::check(&mut evidence)?;
-    let mut artifacts = Vec::new();
-    for relative in [
-        "evidence/qualification.json",
-        "evidence/hello.json",
-        "evidence/hello.png",
-        "evidence/two.json",
-        "evidence/after-two.json",
-        "evidence/two-before-free.png",
-        "evidence/two-after-free.png",
-        "evidence/reference.png",
-        "device-hello-release/Hello.app/Hello",
-        "device-hello-release/link.map",
-        "device-reference-release/Hello.app/Hello",
-    ] {
-        artifacts.push(artifact(&root().join("target/skelios").join(relative))?);
-    }
-    let mut receipt = envelope(
-        "test",
-        started,
-        Ok(qualification_outcome(evidence, artifacts)),
-    );
-    receipt.receipt.input = serde_json::json!({"host": "ios", "mode": "device-ratchet-recheck", "simulatorEvidence": "target/skelios/evidence/qualification.json"});
-    std::fs::write(
-        root().join("target/skelios/ratchet-envelope.json"),
-        serde_json::to_vec_pretty(&receipt).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-#[test]
 #[ignore = "links the current device products and checks their measured bytes"]
 fn current_device_products_stay_within_their_ceilings() -> Result<()> {
-    build::prebuild(false)?;
     let mut evidence = serde_json::json!({});
     for (name, reference) in [("hello", false), ("reference", true)] {
         let product = build::build(Options {
@@ -115,12 +63,29 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
         })?;
         evidence[name] = serde_json::to_value(product).unwrap();
     }
-    ratchets::check(&mut evidence)?;
+    evidence["notes"] = serde_json::to_value(build::build_app(
+        Options {
+            reference: false,
+            simulator: false,
+            development: false,
+        },
+        "notes",
+    )?)
+    .unwrap();
+    let result = ratchets::check(&mut evidence);
     std::fs::create_dir_all(root().join("target/lane")).map_err(|e| e.to_string())?;
     std::fs::write(
         root().join("target/lane/device-ratchets.json"),
         serde_json::to_vec_pretty(&evidence).unwrap(),
     )
     .map_err(|e| e.to_string())?;
-    Ok(())
+    result
+}
+
+#[path = "ratchet_inputs/check.rs"]
+mod input_check;
+#[test]
+#[ignore = "the gate row prepares optimized host products before running this check"]
+fn hello_links_no_scroll_clock_collection_or_timer() {
+    input_check::check();
 }

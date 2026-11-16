@@ -2,6 +2,14 @@
 use super::*;
 use exact_runner::{CollectionFeedback, RowMeasurement};
 impl<S: Answering> Interim<S> {
+    pub(super) fn input(&mut self, event: Event) -> Verdict {
+        match event {
+            Event::Clock { by_ms } => self.clock(by_ms),
+            Event::Scroll { node, motion, .. } => self.scroll_turn(node, motion),
+            _ => unreachable!("input part receives only scroll and clock"),
+        }
+    }
+    #[inline(never)]
     pub(super) fn scroll_turn(&mut self, node: Node, motion: ScrollMotion) -> Verdict {
         let verdict = self.turn(
             Cause::Event(Event::Scroll {
@@ -179,6 +187,7 @@ impl<S: Answering> Interim<S> {
             Some("collection geometry did not settle; reduce the edge action's work".into());
         Verdict::AppRefused
     }
+    #[inline(never)]
     pub(super) fn clock(&mut self, by_ms: Option<f64>) -> Verdict {
         let Some(r) = &self.runner else {
             return Verdict::Ended;
@@ -225,5 +234,39 @@ impl<S: Answering> Interim<S> {
             }
         }
         Verdict::AppRefused
+    }
+}
+
+/// A statically selected entry, measured beside the shared host's input callbacks.
+/// Hosts with a concrete session type use the shared engine; this wrapper fixes its entry.
+pub struct Selected<const INPUTS: bool>(Interim);
+impl<const INPUTS: bool> std::ops::Deref for Selected<INPUTS> {
+    type Target = Interim;
+    fn deref(&self) -> &Interim {
+        &self.0
+    }
+}
+impl<const INPUTS: bool> std::ops::DerefMut for Selected<INPUTS> {
+    fn deref_mut(&mut self) -> &mut Interim {
+        &mut self.0
+    }
+}
+impl<const INPUTS: bool> Selected<INPUTS> {
+    pub fn from_plan_inputs<const ENABLED: bool>(
+        plan: &[u8],
+        session: u64,
+        host: Box<dyn Platform>,
+        viewport: Viewport,
+        links: impl Into<Linked>,
+    ) -> Result<Self, String> {
+        assert_eq!(INPUTS, ENABLED);
+        Interim::from_plan_inputs::<false>(plan, session, host, viewport, links).map(Self)
+    }
+    pub(super) fn input_event(&mut self, event: Event) -> Verdict {
+        if INPUTS {
+            self.0.input(event)
+        } else {
+            Verdict::AppRefused
+        }
     }
 }

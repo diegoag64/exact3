@@ -163,7 +163,9 @@ interface = "engine/api/src/lib.rs"
 # weight, alignment, inheritance and kernel width are checked separately.
 # +1 refuses the typed edit's record, which the iOS host refuses by name before it is sent.
 # +311 applies the repository formatter to changed hunks; behaviour unchanged.
-ceiling = 4458
+# Selected scroll/clock constructors, the shared release profile and the linked-root
+# check with five real plan/event legs buy 60 code lines over the prior ceiling.
+ceiling = 4518
 
 [[piece]]
 path = "apple/transport"

@@ -28,3 +28,23 @@ exact-apple-session = { path = ".." }
 png = "0.17"
 exact-engine-slice = { path = "../../engine/slice" }
 exact-loader = { path = "../../loader" }
+
+[[example]]
+name = "input-core"
+path = "tests/ratchet_inputs/core.rs"
+
+[[example]]
+name = "input-used"
+path = "tests/ratchet_inputs/used.rs"
+
+[[example]]
+name = "input-generic-core"
+path = "tests/ratchet_inputs/generic_core.rs"
+
+[[example]]
+name = "input-generic-used"
+path = "tests/ratchet_inputs/generic_used.rs"
+
+[[example]]
+name = "input-check"
+path = "tests/ratchet_inputs/check_main.rs"

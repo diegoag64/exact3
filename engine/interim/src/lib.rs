@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod build;
 mod input;
+pub use input::Selected;
 mod record;
 pub use record::{Declaration, Detail, Place};
 #[cfg(test)]
@@ -126,6 +127,9 @@ impl<S: Answering> Calling<S> {
     fn interim(&mut self) -> &mut Interim<S> {
         &mut self.0
     }
+    fn input_event(&mut self, event: Event) -> Verdict {
+        self.0.input_event(event)
+    }
     /// Construct from an app directory's source, as [`Interim::new`] does.
     pub fn from_app(app: &Path, session: u64) -> Result<Self, String> {
         Interim::new(app, session).map(Self)
@@ -166,12 +170,14 @@ fn capability(session: u64, ticket: Ticket) -> Capability {
     })
 }
 const QUEUE_BOUND: usize = 16;
+type Input<S> = fn(&mut Interim<S>, Event) -> Verdict;
 type Edit<S> = fn(&mut Interim<S>, String, String) -> Result<Answered, Verdict>;
 pub struct Interim<S: Answering = Declared> {
     app: PathBuf,
     session: u64,
     plan: Plan,
     links: Links,
+    input: Input<S>,
     canonical: Option<host::Url>,
     map: Option<Box<build::Sites>>,
     edit: Option<Edit<S>>,
@@ -215,10 +221,51 @@ impl Interim<Declared> {
         viewport: Viewport,
         links: impl Into<Linked>,
     ) -> Result<Self, String> {
-        Self::calling(plan, session, host, viewport, links)
+        Self::from_plan_inputs::<true>(plan, session, host, viewport, links)
+    }
+    /// The host's build chooses inputs from the plan before linking this constructor.
+    pub fn from_plan_inputs<const INPUTS: bool>(
+        plan: &[u8],
+        session: u64,
+        host: Box<dyn Platform>,
+        viewport: Viewport,
+        links: impl Into<Linked>,
+    ) -> Result<Self, String> {
+        Self::calling_with_input(
+            plan,
+            session,
+            host,
+            viewport,
+            links,
+            if INPUTS {
+                Self::input
+            } else {
+                |_, _| Verdict::AppRefused
+            },
+        )
+    }
+    /// Plans select the two input handlers at build time, like their app sources and router.
+    pub fn required_inputs(bytes: &[u8]) -> Result<bool, String> {
+        let plan = Plan::decode(bytes).map_err(|e| e.to_string())?;
+        Ok(!plan.timers.is_empty()
+            || plan.nodes.iter().any(|n| {
+                matches!(
+                    exact_kernel::NodeType::from_wire(n.node_type),
+                    Some(exact_kernel::NodeType::List | exact_kernel::NodeType::ScrollView)
+                )
+            }))
     }
     /// A styled platform receives every resolved run and paragraph fact.
     pub fn from_styled_plan(
+        plan: &[u8],
+        session: u64,
+        platform: Box<dyn StyledPlatform>,
+        viewport: Viewport,
+        links: impl Into<Linked>,
+    ) -> Result<Self, String> {
+        Self::from_styled_plan_inputs::<true>(plan, session, platform, viewport, links)
+    }
+    pub fn from_styled_plan_inputs<const INPUTS: bool>(
         plan: &[u8],
         session: u64,
         platform: Box<dyn StyledPlatform>,
@@ -232,6 +279,11 @@ impl Interim<Declared> {
             Box::new(move || Box::new(host::StyledMeasure(platform.clone()))),
             viewport,
             links.into(),
+            if INPUTS {
+                Self::input
+            } else {
+                |_, _| Verdict::AppRefused
+            },
         )
     }
     /// The plan's app sources: rows no `fetches` or `modules` row answers and the runner does not
@@ -256,6 +308,9 @@ fn app_sources(plan: &Plan) -> Vec<String> {
     names.filter(app).map(String::from).collect()
 }
 impl<S: Answering> Interim<S> {
+    fn input_event(&mut self, event: Event) -> Verdict {
+        (self.input)(self, event)
+    }
     #[inline(always)]
     fn interim(&mut self) -> &mut Self {
         self
@@ -267,6 +322,16 @@ impl<S: Answering> Interim<S> {
         viewport: Viewport,
         links: impl Into<Linked>,
     ) -> Result<Self, String> {
+        Self::calling_with_input(plan, session, host, viewport, links, Self::input)
+    }
+    fn calling_with_input(
+        plan: &[u8],
+        session: u64,
+        host: Box<dyn Platform>,
+        viewport: Viewport,
+        links: impl Into<Linked>,
+        input: Input<S>,
+    ) -> Result<Self, String> {
         let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
         let host: std::rc::Rc<dyn Platform> = host.into();
         Self::planned(
@@ -275,6 +340,7 @@ impl<S: Answering> Interim<S> {
             Box::new(move || Box::new(host::Measure(host.clone()))),
             viewport,
             links.into(),
+            input,
         )
     }
     fn planned(
@@ -283,6 +349,7 @@ impl<S: Answering> Interim<S> {
         measure: Box<dyn Fn() -> Box<dyn exact_kernel::TextMeasurer>>,
         viewport: Viewport,
         Linked(links, publish): Linked,
+        input: Input<S>,
     ) -> Result<Self, String> {
         links.check(&plan)?;
         if !host::valid(viewport) {
@@ -297,6 +364,7 @@ impl<S: Answering> Interim<S> {
         }
         Ok(Self {
             canonical,
+            input,
             app: PathBuf::new(),
             session,
             plan,
@@ -517,9 +585,8 @@ macro_rules! engine {
         let Some(event) = self.at.queue.pop_front() else {
             return Verdict::Idle;
         };
-        if let Event::Clock { by_ms } = event { return self.interim().clock(by_ms); }
-        if let Event::Scroll { node, motion, .. } = event {
-            return self.interim().scroll_turn(node, motion);
+        if matches!(event, Event::Clock { .. } | Event::Scroll { .. }) {
+            return self.input_event(event);
         }
         self.turn(Cause::Event(event.clone()), |me| {
             let facts = Facts {
@@ -729,3 +796,5 @@ macro_rules! engine {
 }
 engine!(impl Engine for Interim);
 engine!(impl<S: Answering> Engine for Calling<S>);
+
+engine!(impl<const INPUTS: bool> Engine for Selected<INPUTS>);

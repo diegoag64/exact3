@@ -1,6 +1,5 @@
 # Named code groups are ceilings; resources and the header residual are attribution.
 # Atomic refusal restores the tree and kernel and leaves the session usable.
-# Retained byte savings are zero: smaller links do not qualify at unchanged measured cost.
 # Each table sums exactly to its measured device release bundle.
 # SafariServices adds a 96-byte load command inside existing header alignment:
 # hello and notes add zero file bytes, so every device byte ceiling is unchanged.
@@ -8,61 +7,62 @@
 # it too falls inside header alignment, so hello, notes and the reference add zero file bytes.
 
 [hello]
-# These measured bytes retain atomic refusal and a usable session.
-"headers-alignment-and-linkedit" = 70073
-"linker-synthesized" = 28499
+# No input roots are selected. The app-source constructor merge moves common
+# code and link layout between groups, with zero executable or bundle growth.
+"headers-alignment-and-linkedit" = 59110
+"linker-synthesized" = 28691
 "resource:Info.plist" = 1312
 "resource:hello.plan" = 442
-"rust-unnamed-data" = 516878
+"rust-unnamed-data" = 516381
 "rust:___rust" = 464
 "rust:addr2line" = 10620
-"rust:alloc" = 278716
+"rust:alloc" = 278836
 "rust:arcstr" = 196
 "rust:compiler_builtins" = 1324
-"rust:core" = 503265
-"rust:cssparser" = 25896
+"rust:core" = 504573
+"rust:cssparser" = 25892
 "rust:dtoa" = 112
-"rust:exact_apple_session" = 948
-"rust:exact_color" = 10204
-"rust:exact_engine_api" = 244
-"rust:exact_engine_host" = 8812
-"rust:exact_engine_interim" = 29268
-"rust:exact_grants" = 14060
-"rust:exact_js_value" = 5792
+"rust:exact_apple_session" = 1360
+"rust:exact_color" = 10196
+"rust:exact_engine_api" = 316
+"rust:exact_engine_host" = 8864
+"rust:exact_engine_interim" = 33336
+"rust:exact_grants" = 14080
+"rust:exact_js_value" = 5764
 "rust:exact_kernel" = 889668
-"rust:exact_location" = 15132
+"rust:exact_location" = 15116
 "rust:exact_model" = 56
-"rust:exact_motion" = 22596
-"rust:exact_num" = 12228
-"rust:exact_plan" = 47876
+"rust:exact_motion" = 22580
+"rust:exact_num" = 12224
+"rust:exact_plan" = 47820
 "rust:exact_route" = 2000
-"rust:exact_runner" = 887296 # A refused turn leaves the session usable; the measured trials retain zero saved bytes.
-"rust:exact_scene" = 33328
-"rust:exact_textflow" = 7084
+"rust:exact_runner" = 889512
+"rust:exact_scene" = 34912
+"rust:exact_textflow" = 7068
 "rust:gimli" = 28088
-"rust:hashbrown" = 69504
+"rust:hashbrown" = 69628
 "rust:icu_collections" = 2056
 "rust:icu_normalizer" = 2934
 "rust:icu_properties" = 64
-"rust:idna" = 6864
+"rust:idna" = 6868
 "rust:itoa" = 496
 "rust:libm" = 5628
 "rust:object" = 2388
 "rust:percent_encoding" = 336
 "rust:rustc_demangle" = 17068
 "rust:serde_core" = 24
-"rust:serde_json" = 37244
+"rust:serde_json" = 37248
 "rust:slotmap" = 3176
-"rust:smallvec" = 5732
+"rust:smallvec" = 5724
 "rust:smol_str" = 1224
-"rust:std" = 61476
+"rust:std" = 61540
 "rust:taffy" = 458256
 "rust:triomphe" = 736
-"rust:url" = 17484
+"rust:url" = 17456
 "rust:utf8_iter" = 792
 "rust:zerovec" = 188
 "rust:zmij" = 1460
-"swift:ExactHello" = 50899
+"swift:ExactHello" = 52303
 "system-imports" = 4320
 
 [reference]
@@ -73,47 +73,46 @@
 "system-imports" = 1656
 
 [notes]
-# Text-style carriage adds 20,304 measured bundle bytes; each group moves by its measured delta.
-# Baseline component overruns retain exactly their prior differences.
-# These measured bytes retain atomic refusal and a usable session.
-"headers-alignment-and-linkedit" = 88462
-"linker-synthesized" = 38449
+# This plan has repeated columns, no ScrollView/List node and no timer.
+# The app-source constructor merge shifts groups with zero total growth.
+"headers-alignment-and-linkedit" = 77959
+"linker-synthesized" = 38601
 "resource:Info.plist" = 1312
 "resource:fixtures.json" = 2
 "resource:hello.plan" = 4527
-"rust-unnamed-data" = 560141
+"rust-unnamed-data" = 562064
 "rust:___rust" = 464
 "rust:addr2line" = 10620
-"rust:alloc" = 319028
+"rust:alloc" = 319648
 "rust:arcstr" = 196
 "rust:compiler_builtins" = 1324
-"rust:core" = 544225
+"rust:core" = 544761
 "rust:cssparser" = 25892
 "rust:dtoa" = 112
-"rust:exact_apple_session" = 3312
-"rust:exact_color" = 10172
-"rust:exact_engine_api" = 404
-"rust:exact_engine_host" = 8940
-"rust:exact_engine_interim" = 31828
-"rust:exact_grants" = 14260
-"rust:exact_js_value" = 4800
-"rust:exact_kernel" = 891508
-"rust:exact_loader" = 9740
-"rust:exact_location" = 15132
+"rust:exact_apple_session" = 3308
+"rust:exact_color" = 10176
+"rust:exact_engine_api" = 604
+"rust:exact_engine_host" = 8932
+"rust:exact_engine_interim" = 33488
+"rust:exact_grants" = 14232
+"rust:exact_js_value" = 4780
+"rust:exact_kernel" = 891504
+"rust:exact_loader" = 10604
+"rust:exact_location" = 15128
 "rust:exact_model" = 84
-"rust:exact_motion" = 22608
-"rust:exact_num" = 12256
+"rust:exact_motion" = 22588
+"rust:exact_num" = 12252
 "rust:exact_plan" = 47964
-"rust:exact_route" = 17376
-"rust:exact_runner" = 1017044 # A refused turn leaves the session usable; the measured trials retain zero saved bytes.
-"rust:exact_scene" = 55512
-"rust:exact_textflow" = 7096
+"rust:exact_route" = 17356
+"rust:exact_runner" = 1021560
+"rust:exact_scene" = 55516
+"rust:exact_textflow" = 7080
 "rust:gimli" = 28088
-"rust:hashbrown" = 69644
+"rust:hashbrown" = 69772
 "rust:icu_collections" = 2056
 "rust:icu_normalizer" = 2934
 "rust:icu_properties" = 64
-"rust:idna" = 6876
+"rust:idna" = 6868
 "rust:itoa" = 496
 "rust:libm" = 5628
 "rust:object" = 2388
@@ -122,12 +121,12 @@
 "rust:serde_core" = 48
 "rust:serde_json" = 37192
 "rust:slotmap" = 3176
-"rust:smallvec" = 5736
+"rust:smallvec" = 5728
 "rust:smol_str" = 1224
-"rust:std" = 61580
+"rust:std" = 61652
 "rust:taffy" = 458256
 "rust:triomphe" = 736
-"rust:url" = 17324
+"rust:url" = 17292
 "rust:utf8_iter" = 792
 "rust:zerovec" = 188
 "rust:zmij" = 1460

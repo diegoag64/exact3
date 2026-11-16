@@ -107,7 +107,18 @@ impl Session {
         measure: Box<dyn StyledPlatform>,
         links: impl Into<exact_engine_interim::Linked>,
     ) -> Result<Self, String> {
-        Self::prepared::<OPEN>(Interim::from_styled_plan(
+        Self::boot_styled_inputs::<OPEN, true>(bytes, id, width, height, font, measure, links)
+    }
+    pub fn boot_styled_inputs<const OPEN: bool, const INPUTS: bool>(
+        bytes: &[u8],
+        id: u64,
+        width: f32,
+        height: f32,
+        font: f32,
+        measure: Box<dyn StyledPlatform>,
+        links: impl Into<exact_engine_interim::Linked>,
+    ) -> Result<Self, String> {
+        Self::prepared::<OPEN>(Interim::from_styled_plan_inputs::<INPUTS>(
             bytes,
             id,
             measure,
@@ -122,8 +133,7 @@ impl Session {
 }
 /// # Safety
 /// Same ownership as exact_session_create; the styled callback borrows its inputs.
-#[no_mangle]
-pub unsafe extern "C" fn exact_session_create_styled(
+unsafe fn create_styled<const INPUTS: bool>(
     bytes: *const u8,
     len: usize,
     id: u64,
@@ -137,7 +147,7 @@ pub unsafe extern "C" fn exact_session_create_styled(
     let result = if bytes.is_null() || len == 0 {
         Err("empty plan; embed a compiled plan".into())
     } else {
-        Session::boot_styled::<true>(
+        Session::boot_styled_inputs::<true, INPUTS>(
             slice::from_raw_parts(bytes, len),
             id,
             width,
@@ -156,3 +166,25 @@ pub unsafe extern "C" fn exact_session_create_styled(
     })))
     .cast()
 }
+
+macro_rules! styled_input_constructors {
+    ($name:ident, $inputs:literal) => {
+        /// # Safety
+        /// Plan, callback and links have the ownership required by exact_session_create.
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(
+            bytes: *const u8,
+            len: usize,
+            id: u64,
+            width: f32,
+            height: f32,
+            font: f32,
+            measure: StyledMeasure,
+            links: *mut c_void,
+        ) -> *mut c_void {
+            create_styled::<$inputs>(bytes, len, id, width, height, font, measure, links)
+        }
+    };
+}
+styled_input_constructors!(exact_session_create_styled, false);
+styled_input_constructors!(exact_session_create_styled_inputs, true);

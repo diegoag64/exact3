@@ -47,7 +47,18 @@ impl Session {
         measure: Box<dyn Platform>,
         links: impl Into<exact_engine_interim::Linked>,
     ) -> Result<Self, String> {
-        Self::prepared::<OPEN>(Interim::from_plan(
+        Self::boot_inputs::<OPEN, true>(bytes, id, width, height, font, measure, links)
+    }
+    pub fn boot_inputs<const OPEN: bool, const INPUTS: bool>(
+        bytes: &[u8],
+        id: u64,
+        width: f32,
+        height: f32,
+        font: f32,
+        measure: Box<dyn Platform>,
+        links: impl Into<exact_engine_interim::Linked>,
+    ) -> Result<Self, String> {
+        Self::prepared::<OPEN>(Interim::from_plan_inputs::<INPUTS>(
             bytes,
             id,
             measure,
@@ -140,8 +151,7 @@ impl Session {
 /// # Safety
 /// Bytes are readable for len; the callback remains callable until free.
 /// Links is an owned selection from exact_links_create, transferred exactly once.
-#[no_mangle]
-pub unsafe extern "C" fn exact_session_create(
+unsafe fn create<const INPUTS: bool>(
     bytes: *const u8,
     len: usize,
     id: u64,
@@ -155,7 +165,7 @@ pub unsafe extern "C" fn exact_session_create(
     let result = if bytes.is_null() || len == 0 {
         Err("empty plan; embed a compiled plan".into())
     } else if let Some(m) = measure {
-        Session::boot::<true>(
+        Session::boot_inputs::<true, INPUTS>(
             slice::from_raw_parts(bytes, len),
             id,
             width,
@@ -310,3 +320,25 @@ pub unsafe extern "C" fn exact_session_refuse(
 }
 
 mod observation;
+
+macro_rules! input_constructors {
+    ($name:ident, $inputs:literal) => {
+        /// # Safety
+        /// Plan, callback and links have the ownership required by exact_session_create.
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(
+            bytes: *const u8,
+            len: usize,
+            id: u64,
+            width: f32,
+            height: f32,
+            font: f32,
+            measure: Option<Measure>,
+            links: *mut c_void,
+        ) -> *mut c_void {
+            create::<$inputs>(bytes, len, id, width, height, font, measure, links)
+        }
+    };
+}
+input_constructors!(exact_session_create, false);
+input_constructors!(exact_session_create_inputs, true);

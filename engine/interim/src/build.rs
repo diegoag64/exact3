@@ -13,6 +13,7 @@ impl<S: Answering> Interim<S> {
             Box::new(|| Box::new(exact_kernel::MonospaceMeasurer::default())),
             DEFAULT_VIEWPORT,
             Links::ALL.into(),
+            Self::input,
         )?;
         let directory = app
             .parent()

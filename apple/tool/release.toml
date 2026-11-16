@@ -1,0 +1,12 @@
+# The catalogue and host link proxy use the device's size profile.
+[profile.release]
+lto = "fat"
+opt-level = "z"
+strip = false
+
+[profile.release.package.exact-kernel]
+opt-level = 3
+[profile.release.package.exact-runner]
+opt-level = 3
+[profile.release.package.taffy]
+opt-level = 3

@@ -1,4 +1,5 @@
 use crate::{artifact, ledger, root, run, sdk_tool, strings, Failure, Result};
+use exact_engine_interim::Interim;
 use exact_op::Outcome;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -37,17 +38,21 @@ fn prebuild_piece(simulator: bool, resident: bool) -> Result<()> {
         "aarch64-apple-ios"
     };
     let mut args = strings(&[
-        "rustc", "--locked", "-p", "exact-apple-session", "--release", "--lib",
-        "--target", target, "--crate-type", "staticlib", "--target-dir", "target/skelios/rust",
-        "--config", "profile.release.lto=\"fat\"", "--config", "profile.release.opt-level=\"z\"",
-        "--config", "profile.release.strip=false",
+        "rustc",
+        "--locked",
+        "-p",
+        "exact-apple-session",
+        "--release",
+        "--lib",
+        "--target",
+        target,
+        "--crate-type",
+        "staticlib",
+        "--target-dir",
+        "target/skelios/rust",
+        "--config",
+        "apple/tool/release.toml",
     ]);
-    for package in ["exact-kernel", "exact-runner", "taffy"] {
-        args.extend([
-            "--config".into(),
-            format!("profile.release.package.{package}.opt-level=3"),
-        ]);
-    }
     if resident {
         args[3] = "exact-apple-development".into();
         run("cargo", &args)?;
@@ -164,19 +169,30 @@ fn app_product_at(
             .into());
         }
         let bytes = plan.encode();
-        let (header, mut registry) = crate::selection::swift(&bytes)?;
+        let (mut header, mut registry) = crate::selection::swift(&bytes)?;
         navigation = header.contains("exact_links_router(");
         appearance = crate::selection::appearance(&plan);
         text_styles = crate::selection::text_styles(&plan);
         if text_styles {
             sources.push(root().join("apple/swift/TextStyle.swift"));
         }
-        let create = match (resident.is_some(), text_styles) {
-            (true, true) => "exact_host_styled_session",
-            (true, false) => "exact_host_session",
-            (false, true) => "exact_session_create_styled",
-            (false, false) => "exact_session_create",
+        let inputs = Interim::required_inputs(&bytes)?;
+        let create = match (resident.is_some(), text_styles, inputs) {
+            (true, true, _) => "exact_host_styled_session",
+            (true, false, _) => "exact_host_session",
+            (false, true, false) => "exact_session_create_styled",
+            (false, true, true) => "exact_session_create_styled_inputs",
+            (false, false, false) => "exact_session_create",
+            (false, false, true) => "exact_session_create_inputs",
         };
+        if resident.is_none() && inputs {
+            let measure_type = if text_styles {
+                "ExactStyledMeasure"
+            } else {
+                "ExactMeasure"
+            };
+            header += &format!("void *{create}(const uint8_t *, size_t, uint64_t, float, float, float, {measure_type}, void *);\n");
+        }
         let measure = if text_styles {
             "measureStyledText"
         } else {

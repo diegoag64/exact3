@@ -1060,3 +1060,22 @@ prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --test
 gate = false
 paths = ["session", "cli", "apple", "apps/notes", "apps/hello"]
 reason = "Notes and hello use dedicated simulators to compare warm handle opens with blocking answers, read every stage, refuse short waits and concurrent use, and release each device."
+
+[[unit]]
+check = "cargo test -p exact-apple-tool --test ratchets -- --ignored"
+prepare = "cargo build -p exact-apple-tool --release --examples --config apple/tool/release.toml && cargo run -p exact-apple-tool -- prebuild device"
+gate = false
+package = "exact-apple-tool"
+paths = ["apple", "engine", "runner", "scene", "apps/hello"]
+requires = ["xcrun --sdk iphoneos --show-sdk-path"]
+reason = "The device size ratchet links unsigned release products from the prepared catalogue and checks every ledger group; an iPhone SDK is required."
+
+[[unit]]
+check = "target/release/examples/input-check"
+prepare = "cargo build -p exact-apple-tool --release --examples --config apple/tool/release.toml"
+gate = true
+paths = ["apple/tool", "."]
+reason = "A compiled acceptance binary avoids Cargo invocation overhead. Whole-tree inputs keep every fixture, link dependency and profile in its receipt; the enabled entry seeds the same root refusal."
+measured_ms = 85
+budget_ms = 200
+# Processor readings_ms = [84, 59, 85, 82, 78]
