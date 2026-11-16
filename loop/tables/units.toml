@@ -807,6 +807,32 @@ measured_ms = 4635
 budget_ms = 9300
 
 [[unit]]
+check = "cargo test -p exact-studio --lib -- --skip hourly_"
+gate = true
+package = "exact-studio"
+paths = ["studio", "session/host", "session/src", "apps/notes"]
+reason = "Exact Studio's board on the engine host over the notes app, and the five seeded boards its check refuses."
+measured_ms = 938
+budget_ms = 1900
+
+[[unit]]
+check = "cargo test -p exact-studio --lib hourly_"
+gate = false
+package = "exact-studio"
+paths = ["studio", "session/web", "web", "tools/browser/launch.mjs", "apps/notes"]
+reason = "The board's check on a real page: each launch builds a development publication and starts a browser."
+measured_ms = 8860
+budget_ms = 17800
+
+[[unit]]
+check = "cargo test -p exact-studio-api"
+gate = true
+package = "exact-studio-api"
+reason = "The board's interface compiles alone; the board's check exercises it."
+measured_ms = 116
+budget_ms = 300
+
+[[unit]]
 check = "cargo test --locked -p contract --test compile_cost -- --test-threads=1"
 gate = false
 package = "contract"

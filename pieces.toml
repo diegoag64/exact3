@@ -525,3 +525,13 @@ interface = "session/host/src/lib.rs"
 # 350 -> 382 (+32) buys the typed edit applied in place: the edit refused as the session
 # refuses it, applied to the page's source, its tables sent, and the source accepted.
 ceiling = 382
+
+[[piece]]
+path = "studio"
+check = "cargo test -p exact-studio"
+seeded = "cargo test -p exact-studio --lib seeded_"
+interface = "studio/api/src/lib.rs"
+# Exact Studio's board of named states (LLP 1172.020 E2): the interface (studio/api, 147)
+# and the demand-driven board over the session's hosts (492); the check under tests/ is
+# outside the count. Set at 900 before code; lowered to the first measured size.
+ceiling = 639

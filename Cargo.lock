@@ -1130,6 +1130,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-studio"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-engine-api",
+ "exact-session",
+ "exact-session-host",
+ "exact-session-host-interim",
+ "exact-session-web",
+ "exact-studio-api",
+]
+
+[[package]]
+name = "exact-studio-api"
+version = "0.1.0"
+dependencies = [
+ "exact-session-host",
+ "serde",
+]
+
+[[package]]
 name = "exact-svg-file"
 version = "0.1.0"
 dependencies = [
