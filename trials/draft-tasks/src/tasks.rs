@@ -38,13 +38,15 @@ pub const TASKS: &[(&str, Kind)] = &[
     ("12-repair-expenses", Kind::Other),
 ];
 
-/// The two arms.
+/// The three arms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arm {
     /// Snapshot reads, the language as it is.
     S,
     /// Draft reads, run through the rewrite.
     D,
+    /// Snapshot reads, with read-after-assign refused at build.
+    E,
 }
 
 impl Arm {
@@ -52,13 +54,15 @@ impl Arm {
         match s {
             "S" | "s" => Ok(Arm::S),
             "D" | "d" => Ok(Arm::D),
-            _ => Err(format!("arm `{s}`: S or D")),
+            "E" | "e" => Ok(Arm::E),
+            _ => Err(format!("arm `{s}`: S, D or E")),
         }
     }
     pub fn name(self) -> &'static str {
         match self {
             Arm::S => "S",
             Arm::D => "D",
+            Arm::E => "E",
         }
     }
 }
@@ -72,6 +76,7 @@ pub struct Task {
     pub answers: Vec<crate::accept::Answer>,
     pub s: String,
     pub d: String,
+    pub e: String,
 }
 
 /// The trial's own directory.
@@ -99,6 +104,7 @@ pub fn load(id: &str) -> Result<Task, String> {
         answers,
         s: read("s.contract")?,
         d: read("d.contract")?,
+        e: read("e.contract")?,
     })
 }
 
@@ -109,6 +115,7 @@ pub fn guide(arm: Arm) -> Result<String, String> {
     let rule = read(match arm {
         Arm::S => "rule-s.md",
         Arm::D => "rule-d.md",
+        Arm::E => "rule-e.md",
     })?;
     Ok(read("guide.md")?.replace("{{rule}}", rule.trim_end()))
 }

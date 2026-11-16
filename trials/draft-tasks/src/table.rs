@@ -14,7 +14,7 @@ fn first_defect(l: &Value) -> bool {
 /// The table, as text.
 pub fn table(lines: &[Value]) -> String {
     let mut out = String::new();
-    let arms = ["S", "D"];
+    let arms = ["S", "D", "E"];
     let by = |arm: &'static str| lines.iter().filter(move |l| l["arm"] == arm);
     // Per arm.
     for arm in arms {
@@ -78,6 +78,7 @@ pub fn table(lines: &[Value]) -> String {
     }
     let mut spread_sum = 0.0;
     let mut diff_sum = 0.0;
+    let mut compared = 0;
     let authors: Vec<String> = {
         let mut a: Vec<String> = cells.keys().map(|(a, _)| a.clone()).collect();
         a.dedup();
@@ -100,18 +101,21 @@ pub fn table(lines: &[Value]) -> String {
             means.insert(arm, mean);
             ranges.push(range);
         }
-        if let (Some(s), Some(d)) = (means.get("S"), means.get("D")) {
-            diff_sum += s - d;
+        if let (Some(e), Some(d)) = (means.get("E"), means.get("D")) {
+            compared += 1;
+            diff_sum += e - d;
             spread_sum += *ranges.iter().max().unwrap_or(&0) as f64;
         }
     }
-    let verdict = if diff_sum.abs() > spread_sum {
-        if diff_sum > 0.0 { "D shows fewer defects beyond the spread" } else { "S shows fewer defects beyond the spread" }
+    let verdict = if compared == 0 {
+        "E versus D unmeasured"
+    } else if diff_sum.abs() > spread_sum {
+        if diff_sum > 0.0 { "D shows fewer defects beyond the spread" } else { "E shows fewer defects beyond the spread" }
     } else {
-        "within the spread"
+        "within the spread; keep snapshot reads with the refusal"
     };
     out += &format!(
-        "\ndecision inputs: defects per repeat, S minus D, summed over authors: {diff_sum:.2}; spread (each author's larger range across repeats, summed): {spread_sum:.0}; {verdict}\n"
+        "\ndecision inputs: defects per repeat, E minus D, summed over authors: {diff_sum:.2}; spread (each author's largest range across three arms, summed): {spread_sum:.0}; {verdict}\n"
     );
     // Per task.
     out += "\nper task: first-attempt passes, passes, mean attempts, cannot run\n";

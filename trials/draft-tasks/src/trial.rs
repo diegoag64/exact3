@@ -131,13 +131,13 @@ fn scratch(base: &Path, arm: Arm, task: &Task, seed: &str) -> Result<PathBuf, St
 pub fn cause(arm: Arm, task: &Task, program: &str, failure: &accept::Failure) -> Value {
     // Under the other arm's rule, does the script pass?
     let other = match arm {
-        Arm::S => draft::rewrite(program, Seed::None).ok(),
+        Arm::S | Arm::E => draft::rewrite(program, Seed::None).ok(),
         Arm::D => draft::plain(program).ok(),
     };
     let counterfactual = other.map(|p| matches!(accept::run(&p, &task.accept, &task.answers), Ok(Verdict::Pass)));
     // In S: does the first half's scan flag an action the failing test reached?
     let scan = match arm {
-        Arm::S => Some(scan_reached(program, failure)),
+        Arm::S | Arm::E => Some(scan_reached(program, failure)),
         Arm::D => None,
     };
     let rw = counterfactual == Some(true) || scan == Some(true);
@@ -210,7 +210,8 @@ pub fn run(arm: Arm, task: &Task, seed: &str, command: &str, label: Option<&str>
                 break;
             }
             Attempt::Refused(built) => {
-                failures.push(json!({"attempt": n, "kind": "compile", "cause": "other", "ids": built.ids, "shown": built.output}));
+                let cause = if arm == Arm::E && built.ids.iter().any(|id| id == crate::compile::READ_AFTER_ASSIGN) { "read-after-write" } else { "other" };
+                failures.push(json!({"attempt": n, "kind": "compile", "cause": cause, "ids": built.ids, "shown": built.output}));
                 format!("The compiler refused the program:\n\n{}", built.output)
             }
             Attempt::Ran(built, Verdict::Fail(f)) => {

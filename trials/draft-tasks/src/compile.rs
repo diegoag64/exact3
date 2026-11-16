@@ -102,3 +102,24 @@ fn quote_author(output: &str, author: &str) -> String {
     }
     out
 }
+
+/// The fix appended to a promoted diagnostic, for either intended value.
+pub const LET_FIX: &str = "Fix: bind the value with `let` before the assignment and use the binding: for the new value, `let next = count + 1; count = next; label = \"n=\" + next`; for the old value, `let was = count; count = count + 1; label = \"n=\" + was`.";
+
+/// Arm E refuses the compiler's warning; no compiler or runner rule changes.
+pub fn build_e(dir: &Path, text: &str) -> Result<Built, String> {
+    let mut built = build(dir, text, None)?;
+    if built.ids.iter().any(|id| id == READ_AFTER_ASSIGN) {
+        built.ok = false;
+        built.output = built.output.replace(
+            &format!(" warning [{READ_AFTER_ASSIGN}] "),
+            &format!(" error [{READ_AFTER_ASSIGN}] "),
+        );
+        built.output.push_str(LET_FIX);
+        built.output.push('\n');
+        // A refused build must not leave an executable plan behind.
+        let plan = dir.join("app.plan");
+        if plan.exists() { std::fs::remove_file(plan).map_err(|e| e.to_string())?; }
+    }
+    Ok(built)
+}

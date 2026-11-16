@@ -2,7 +2,7 @@ use draft_tasks::tasks::{load, Arm};
 use std::io::Read as _;
 
 const USAGE: &str = "use:
-  DRAFT_TASKS_AUTHOR='<command: prompt on stdin, program on stdout>' draft-tasks trial <S|D> <task> <seed>
+  DRAFT_TASKS_AUTHOR='<command: prompt on stdin, program on stdout>' draft-tasks trial <S|D|E> <task> <seed>
   draft-tasks table [<trials.jsonl> …]   (standard input when no file is named)";
 
 fn main() {

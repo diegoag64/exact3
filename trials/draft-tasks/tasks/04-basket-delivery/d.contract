@@ -6,7 +6,14 @@ component App
   state cheese = 0
   state notice = ""
   derive total = cost(apples, bread, cheese)
+  state events = 0
+  state previous = ""
+  state current = ""
+  state journal = [""].slice(1)
+  derive auditLabel = `Basket $${total}`
+  derive eventLine = `${events}: ${previous} -> ${current}`
   action change(item: string, delta: number)
+    let eventBefore = auditLabel
     if item == "apples"
       apples = max(0, apples + delta)
     else if item == "bread"
@@ -19,8 +26,17 @@ component App
       notice = "Free delivery lost"
     else
       notice = ""
+    events = events + 1
+    previous = eventBefore
+    current = auditLabel
+    let record = eventLine
+    journal = journal.concat([record])
   view
     column gap=8 padding=16
+      text `${events}` testId="events"
+      text previous testId="previous"
+      text current testId="current"
+      text journal.join(" | ") testId="journal"
       row gap=8
         text "Apples $2"
         button "-" press=change("apples", -1) testId="remove-apples"

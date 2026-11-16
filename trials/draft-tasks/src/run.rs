@@ -26,8 +26,8 @@ pub fn attempt(dir: &Path, arm: Arm, task: &Task, program: &str) -> Result<Attem
 /// [`attempt`], with a fault seeded in arm D's rewrite.
 pub fn attempt_seeded(dir: &Path, arm: Arm, task: &Task, program: &str, seed: Seed) -> Result<Attempt, String> {
     match arm {
-        Arm::S => {
-            let built = compile::build(dir, program, None)?;
+        Arm::S | Arm::E => {
+            let built = if arm == Arm::E { compile::build_e(dir, program)? } else { compile::build(dir, program, None)? };
             if !built.ok {
                 return Ok(Attempt::Refused(built));
             }

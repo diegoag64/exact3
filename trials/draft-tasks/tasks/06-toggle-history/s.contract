@@ -6,7 +6,16 @@ component App
   state sms = false
   state history = [""].slice(1)
   derive summary = summarize(email, push, sms)
+  state events = 0
+  state previous = ""
+  state current = ""
+  state journal = [""].slice(1)
+  derive auditLabel = summary
+  derive eventLine = `${events}: ${previous} -> ${current}`
   action toggle(channel: string)
+    let eventBefore = auditLabel
+    let eventCount = events + 1
+    let eventAfter = summarize(channel == "email" ? not email : email, channel == "push" ? not push : push, channel == "sms" ? not sms : sms)
     let e = channel == "email" ? not email : email
     let p = channel == "push" ? not push : push
     let s = channel == "sms" ? not sms : sms
@@ -14,10 +23,19 @@ component App
     push = p
     sms = s
     history = history.concat([summarize(e, p, s)])
+    events = eventCount
+    previous = eventBefore
+    current = eventAfter
+    let record = `${eventCount}: ${eventBefore} -> ${eventAfter}`
+    journal = journal.concat([record])
   action clearHistory
     history = []
   view
     column gap=8 padding=16
+      text `${events}` testId="events"
+      text previous testId="previous"
+      text current testId="current"
+      text journal.join(" | ") testId="journal"
       row gap=8
         button "Email" press=toggle("email") testId="toggle-email"
         text (email ? "on" : "off") testId="state-email"

@@ -12,3 +12,13 @@ Build a basket with free delivery.
   below 20 to 20 or more it shows `You unlocked free delivery!`; when a press
   takes it from 20 or more to below 20 it shows `Free delivery lost`; any
   other press leaves it empty. It is empty at first.
+
+Add an activity panel that records a press of any quantity button,
+even when it leaves the value unchanged. Other controls do not record an event.
+The value label is `Basket $N`, where N is the total; it starts as `Basket $0`. Show `events` (0 at first), `previous` and `current` (empty at
+first), and `journal` (empty at first). After a recorded press, increment
+`events`, set `previous` to the label before the press and `current` to the
+label after it, and append `N: BEFORE -> AFTER` to `journal`. Join the entries
+with ` | `. Keep these records when another control clears another history.
+The panel must agree with the list, message, selection or delivery notice
+from that same press, including at a limit and on repeated presses.
