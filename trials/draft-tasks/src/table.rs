@@ -13,6 +13,50 @@ fn first_defect(l: &Value) -> bool {
 
 /// The table, as text.
 pub fn table(lines: &[Value]) -> String {
+    let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for line in lines { groups.entry(line["condition"].as_str().unwrap_or("full").into()).or_default().push(line.clone()); }
+    let mut out = String::new();
+    for (condition, rows) in groups {
+        out += &format!("condition {condition}\n");
+        let mut authors: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        for row in &rows { authors.entry(row["author"].as_str().unwrap_or("-").into()).or_default().push(row.clone()); }
+        for (author, own) in authors { out += &format!("author {author}\n{}\n", group(&own)); }
+        out += &format!("all authors, condition {condition}\n{}\n", group(&rows));
+    }
+    out
+}
+
+fn first_class(l: &Value) -> &'static str {
+    let f = &l["failures"][0];
+    match (f["cause"].as_str(), f["kind"].as_str()) {
+        (Some("read-after-write"), Some("accept")) => "silent",
+        (Some("read-after-write"), Some("compile")) => "refused",
+        _ => "other",
+    }
+}
+
+// Every author must have the same tasks in every arm and seed, without exclusions or duplicates.
+fn complete(lines: &[Value]) -> bool {
+    use std::collections::BTreeSet;
+    let mut cells: BTreeMap<(&str, &str, &str), BTreeSet<&str>> = BTreeMap::new();
+    let mut seeds: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for l in lines {
+        if !scored(l) { return false; }
+        let (a, arm, seed, task) = (l["author"].as_str().unwrap_or("-"), l["arm"].as_str().unwrap_or("?"), l["seed"].as_str().unwrap_or("?"), l["task"].as_str().unwrap_or("?"));
+        if !cells.entry((a, arm, seed)).or_default().insert(task) { return false; }
+        seeds.entry(a).or_default().insert(seed);
+    }
+    for (a, repeats) in seeds {
+        if repeats.len() < 3 { return false; }
+        let Some(reference) = cells.get(&(a, "S", *repeats.first().unwrap())) else { return false; };
+        for seed in repeats { for arm in ["S", "D", "E"] {
+            if cells.get(&(a, arm, seed)) != Some(reference) { return false; }
+        } }
+    }
+    !lines.is_empty()
+}
+
+fn group(lines: &[Value]) -> String {
     let mut out = String::new();
     let arms = ["S", "D", "E"];
     let by = |arm: &'static str| lines.iter().filter(move |l| l["arm"] == arm);
@@ -45,6 +89,11 @@ pub fn table(lines: &[Value]) -> String {
             rate(&of_kind("read-after-write")),
             rate(&of_kind("other"))
         );
+        let defects: Vec<_> = s.iter().copied().filter(|l| first_defect(l)).collect();
+        let classes: Vec<_> = ["silent", "refused", "other"].map(|c| defects.iter().filter(|l| first_class(l) == c).count()).into();
+        let recoveries = defects.iter().filter(|l| first_class(l) == "refused" && l["pass"] == true && l["attempts"] == 2).count();
+        let repair_total: u64 = s.iter().filter(|l| l["pass"] == true).map(|l| l["attempts"].as_u64().unwrap_or(1) - 1).sum();
+        out += &format!("  first-attempt silent / refused / other: {} / {} / {}; repairs to pass total: {repair_total}; one-repair recoveries after refusal: {recoveries}\n", classes[0], classes[1], classes[2]);
         let passed: Vec<&&Value> = s.iter().filter(|l| l["pass"] == true).collect();
         let repairs: f64 = passed.iter().map(|l| l["attempts"].as_f64().unwrap_or(1.0) - 1.0).sum();
         out += &format!(
@@ -109,6 +158,8 @@ pub fn table(lines: &[Value]) -> String {
     }
     let verdict = if compared == 0 {
         "E versus D unmeasured"
+    } else if !complete(lines) {
+        "incomplete or unmatched repeats; no conclusion"
     } else if diff_sum.abs() > spread_sum {
         if diff_sum > 0.0 { "D shows fewer defects beyond the spread" } else { "E shows fewer defects beyond the spread" }
     } else {

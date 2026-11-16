@@ -30,7 +30,7 @@ fn the_table_counts_what_the_lines_say() {
     assert!(t.contains("arm E: 2 trials, 2 scored"), "{t}");
     // S: seed 1 has 2 defects, seed 2 none (mean 1, range 2); D: none (mean 0, range 0).
     assert!(t.contains("author a, arm S: seed 1: 2 of 2, seed 2: 0 of 2 (mean 1.00, range 2)"), "{t}");
-    assert!(t.contains("E minus D, summed over authors: 0.50; spread (each author's largest range across three arms, summed): 2; within the spread; keep snapshot reads with the refusal"), "{t}");
+    assert!(t.contains("E minus D, summed over authors: 0.50; spread (each author's largest range across three arms, summed): 2; incomplete or unmatched repeats; no conclusion"), "{t}");
 }
 
 #[test]
@@ -40,7 +40,7 @@ fn e_is_the_comparison_and_s_bounds_the_spread() {
         "outcome": "pass", "pass": true, "pass_first": !bad, "attempts": if bad {2} else {1}, "failures": []
     });
     let mut lines = vec![];
-    for seed in ["1", "2"] {
+    for seed in ["1", "2", "3"] {
         lines.push(make("E", seed, true));
         lines.push(make("D", seed, false));
         lines.push(make("S", seed, false));

@@ -5,9 +5,9 @@
 use crate::accept::{self, Verdict};
 use crate::draft::{self, Seed};
 use crate::run::{attempt, Attempt};
-use crate::tasks::{guide, Arm, Task};
+use crate::tasks::{guide_for, Arm, Guide, Task};
 use serde_json::{json, Value};
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 /// Where trials' directories go: `DRAFT_TASKS_SCRATCH`, else the system's temporary directory.
@@ -26,14 +26,22 @@ const ASK: &str = "Reply with the complete program, the whole of `app.contract`,
 
 /// The first prompt.
 pub fn first_prompt(arm: Arm, task: &Task) -> Result<String, String> {
-    Ok(format!("{}\n\n---\n\n# Your task\n\n{}\n{ASK}\n", guide(arm)?, task.brief))
+    first_prompt_for(arm, Guide::Full, task)
+}
+
+pub fn first_prompt_for(arm: Arm, condition: Guide, task: &Task) -> Result<String, String> {
+    Ok(format!("{}\n\n---\n\n# Your task\n\n{}\n{ASK}\n", guide_for(arm, condition)?, task.brief))
 }
 
 /// A repair's prompt: the same, the last program, and what happened to it.
 pub fn repair_prompt(arm: Arm, task: &Task, program: &str, happened: &str) -> Result<String, String> {
+    repair_prompt_for(arm, Guide::Full, task, program, happened)
+}
+
+pub fn repair_prompt_for(arm: Arm, condition: Guide, task: &Task, program: &str, happened: &str) -> Result<String, String> {
     Ok(format!(
         "{}\n\n---\n\n# Your task\n\n{}\n---\n\n# Your program\n\n```contract\n{}```\n\n# What happened\n\n{}\nCorrect the program. {ASK}\n",
-        guide(arm)?,
+        guide_for(arm, condition)?,
         task.brief,
         program,
         happened
@@ -63,8 +71,8 @@ pub fn program_of(reply: &str) -> String {
     all
 }
 
-/// The author command's reply to `prompt`, and the PID it ran as.
-fn author(command: &str, prompt: &str, cwd: &Path, seed: &str, n: usize) -> Result<(String, u32), String> {
+/// The reply to `prompt`; record the PID before any outcome, including refusal.
+fn author(command: &str, prompt: &str, cwd: &Path, seed: &str, n: usize, pids: &mut Vec<u32>) -> Result<String, String> {
     use std::os::unix::process::CommandExt as _;
     let mut child = Command::new("sh")
         .arg("-c")
@@ -79,7 +87,11 @@ fn author(command: &str, prompt: &str, cwd: &Path, seed: &str, n: usize) -> Resu
         .spawn()
         .map_err(|e| format!("cannot start the author command: {e}"))?;
     let pid = child.id();
+    pids.push(pid);
     eprintln!("draft-tasks: attempt {n}: author pid {pid}");
+    let read = |mut pipe: Box<dyn std::io::Read + Send>| std::thread::spawn(move || { let mut out = Vec::new(); pipe.read_to_end(&mut out).map(|_| out) });
+    let stdout = read(Box::new(child.stdout.take().expect("piped")));
+    let stderr = read(Box::new(child.stderr.take().expect("piped")));
     let mut stdin = child.stdin.take().expect("piped");
     let text = prompt.to_string();
     let writer = std::thread::spawn(move || stdin.write_all(text.as_bytes()));
@@ -88,9 +100,9 @@ fn author(command: &str, prompt: &str, cwd: &Path, seed: &str, n: usize) -> Resu
         .and_then(|s| s.parse().ok())
         .unwrap_or(900u64);
     let start = Instant::now();
-    let out = loop {
+    let status = loop {
         if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-            break child.wait_with_output().map_err(|e| e.to_string())?;
+            break child.wait().map_err(|e| e.to_string())?;
         }
         if start.elapsed() > Duration::from_secs(limit) {
             // The author's process group, which this harness started.
@@ -101,18 +113,20 @@ fn author(command: &str, prompt: &str, cwd: &Path, seed: &str, n: usize) -> Resu
         std::thread::sleep(Duration::from_millis(200));
     };
     let _ = writer.join();
-    if !out.status.success() {
+    let output = stdout.join().map_err(|_| "author stdout reader failed")?.map_err(|e| e.to_string())?;
+    let errors = stderr.join().map_err(|_| "author stderr reader failed")?.map_err(|e| e.to_string())?;
+    if !status.success() {
         return Err(format!(
             "the author command failed ({}): {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("")
+            status,
+            String::from_utf8_lossy(&errors).lines().last().unwrap_or("")
         ));
     }
-    let reply = String::from_utf8_lossy(&out.stdout).into_owned();
+    let reply = String::from_utf8_lossy(&output).into_owned();
     if reply.trim().is_empty() {
         return Err("the author command wrote nothing".into());
     }
-    Ok((reply, pid))
+    Ok(reply)
 }
 
 /// A fresh directory for one trial.
@@ -177,16 +191,20 @@ fn failure_script(steps: &str) -> String {
 /// Run one trial and return its line.
 /// `base` holds the trial's fresh directory.
 pub fn run(arm: Arm, task: &Task, seed: &str, command: &str, label: Option<&str>, base: &Path) -> Result<Value, String> {
+    run_with_guide(arm, Guide::Full, task, seed, command, label, base)
+}
+
+pub fn run_with_guide(arm: Arm, condition: Guide, task: &Task, seed: &str, command: &str, label: Option<&str>, base: &Path) -> Result<Value, String> {
     let dir = scratch(base, arm, task, seed)?;
     eprintln!("draft-tasks: scratch {}", dir.display());
     let started = Instant::now();
-    let mut prompt = first_prompt(arm, task)?;
+    let mut prompt = first_prompt_for(arm, condition, task)?;
     let (mut failures, mut pids) = (Vec::new(), Vec::new());
     let (mut outcome, mut cannot, mut attempts) = ("fail", Value::Null, 0);
     let mut author_error = Value::Null;
     for n in 1..=REPAIRS + 1 {
         std::fs::write(dir.join(format!("prompt-{n}.txt")), &prompt).map_err(|e| e.to_string())?;
-        let (reply, pid) = match author(command, &prompt, &dir.join("author"), seed, n) {
+        let reply = match author(command, &prompt, &dir.join("author"), seed, n, &mut pids) {
             Ok(r) => r,
             Err(why) => {
                 outcome = "author-failed";
@@ -194,7 +212,6 @@ pub fn run(arm: Arm, task: &Task, seed: &str, command: &str, label: Option<&str>
                 break;
             }
         };
-        pids.push(pid);
         attempts = n;
         std::fs::write(dir.join(format!("reply-{n}.txt")), &reply).map_err(|e| e.to_string())?;
         let program = program_of(&reply);
@@ -230,9 +247,10 @@ pub fn run(arm: Arm, task: &Task, seed: &str, command: &str, label: Option<&str>
             }
         };
         std::fs::write(dir.join(format!("happened-{n}.txt")), &happened).map_err(|e| e.to_string())?;
-        prompt = repair_prompt(arm, task, &program, &happened)?;
+        prompt = repair_prompt_for(arm, condition, task, &program, &happened)?;
     }
     Ok(json!({
+        "condition": condition.name(),
         "arm": arm.name(),
         "task": task.id,
         "kind": task.kind.name(),

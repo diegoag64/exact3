@@ -1,4 +1,4 @@
-use draft_tasks::tasks::{load, Arm};
+use draft_tasks::tasks::{load, Arm, Guide};
 use std::io::Read as _;
 
 const USAGE: &str = "use:
@@ -21,9 +21,10 @@ fn main() {
 fn trial(arm: &str, task: &str, seed: &str) -> Result<(), String> {
     let command = std::env::var("DRAFT_TASKS_AUTHOR")
         .map_err(|_| format!("DRAFT_TASKS_AUTHOR is not set: it is the author command\n{USAGE}"))?;
+    let condition = Guide::parse(&std::env::var("DRAFT_TASKS_GUIDE").unwrap_or_else(|_| "full".into()))?;
     let label = std::env::var("DRAFT_TASKS_AUTHOR_LABEL").ok();
     draft_tasks::compile::binary()?;
-    let line = draft_tasks::trial::run(Arm::parse(arm)?, &load(task)?, seed, &command, label.as_deref(), &draft_tasks::trial::scratch_base())?;
+    let line = draft_tasks::trial::run_with_guide(Arm::parse(arm)?, condition, &load(task)?, seed, &command, label.as_deref(), &draft_tasks::trial::scratch_base())?;
     println!("{line}");
     Ok(())
 }

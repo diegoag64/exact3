@@ -53,7 +53,11 @@ DRAFT_TASKS_AUTHOR='<agent command>' DRAFT_TASKS_AUTHOR_LABEL=agent-1 \
 and writes the program on standard output; the harness knows nothing else
 about it. It runs in an empty directory, one process at a time, and its PID is
 printed and kept in the line. `DRAFT_TASKS_AUTHOR_LABEL` is an opaque name the
-table groups repeats by. `DRAFT_TASKS_SEED` and `DRAFT_TASKS_ATTEMPT` are set
+table groups repeats by. `DRAFT_TASKS_GUIDE=full` (the default) includes the arm paragraph;
+`DRAFT_TASKS_GUIDE=norule` omits it. The three omitted guides are byte-equal,
+and do not introduce `old`. Every trial line records `condition`; tables
+separate conditions and authors before summing over authors.
+`DRAFT_TASKS_SEED` and `DRAFT_TASKS_ATTEMPT` are set
 for the author command. `DRAFT_TASKS_SCRATCH` sets where each trial's fresh
 directory goes (the system's temporary directory by default); it keeps every
 prompt, reply, program and what the author was shown. `DRAFT_TASKS_TIMEOUT_S`
@@ -75,7 +79,7 @@ trial's directory and, if it compiles, run against the task's hidden
 `accept.test.contract` under the copied runner (`src/accept.rs`), with the
 server answers in `answers.json` seeded. On failure the author is shown the
 compiler's output, or the failing check's steps with expected and actual, and
-asked again: at most three repairs. The line records arm, task, kind, seed,
+asked again: at most three repairs. The line records guide condition, arm, task, kind, seed,
 attempts, pass at first attempt, pass at all, the outcome, and each failure
 with its cause: `read-after-write` when the first half's scan flags an action
 the failing test reached (S or E), or when the other arm's rule makes the script
@@ -107,7 +111,7 @@ cargo test --release --manifest-path trials/draft-tasks/Cargo.toml
 `pilot.jsonl` holds the pilot's eight lines (LLP 1177.015).
 
 The trial is its own workspace and builds into its own `target/`. Its ceiling
-is 2,255 lines of Rust (raised by 55 for the third arm, diagnostic
+is 2,408 lines of Rust (raised by 153 for guide conditions, separated author tables, complete-repeat checks and their seeded fixtures, including whole-repeat loss and duplicate inputs; previously raised by 55 for the third arm, diagnostic
 promotion and coverage fixtures, three-arm aggregation and activity mutations). The tasks, the guide and the pairs are
 data beside it.
 
@@ -139,34 +143,66 @@ author command, so identity with its command is unverified. It disables
 built-in tools and MCP servers and runs in the harness's empty directory.
 The author label is kept separate from the baseline pilot's label.
 
-## Full round, one author
+## Guided and unguided round, one author
 
-The round has 3 arms × 12 tasks × 3 authors × 5 repeats = 540 trials.
-Each author runs 180 trials. E is kept unless D's lower mean first-attempt
-defects exceed the spread: per author, the largest of S, D and E's ranges
-across five repeats, summed over authors. Equality keeps E. S shows what
-promotion from warning to refusal buys. Inspect incomplete repeats and all
-excluded trials before reading the decision inputs.
-
-From the repository root, for one author, with a new output file:
+The round uses tasks 01–06 and controls 07–08, three repeats, three arms and
+both guide conditions: 144 trials per author. Four authors from three model
+families give 576 trials. Each author has one process at a time; different
+authors may run concurrently. Each command receives only the prompt, with
+tools, file access and session memory off. Verify each on one trial and a
+planted-file challenge before admitting it. Wrappers and exact commands stay
+outside the tracked tree; retained data uses opaque author labels only.
 
 ```sh
 export DRAFT_TASKS_AUTHOR='<author command>'
 export DRAFT_TASKS_AUTHOR_LABEL=author-1
-for seed in 1 2 3 4 5; do
-  for arm in S D E; do
-    for task in 01 02 03 04 05 06 07 08 09 10 11 12; do
-      trials/draft-tasks/target/release/draft-tasks trial "$arm" "$task" "$seed" >> round-author-1.jsonl
+for condition in full norule; do
+  export DRAFT_TASKS_GUIDE="$condition"
+  for seed in 1 2 3; do
+    for arm in S D E; do
+      for task in 01 02 03 04 05 06 07 08; do
+        trials/draft-tasks/target/release/draft-tasks trial "$arm" "$task" "$seed" >> round-author-1.jsonl
+      done
     done
   done
 done
 trials/draft-tasks/target/release/draft-tasks table round-author-1.jsonl
 ```
 
-These are the commands to run the full round, not a claim it has run. Use
-three distinct author commands and labels and combine their lines for the
-round's table. The placeholder names the configured author command; the lane report
-retains the exact replacement invocation.
+The table gives first-attempt silent, refused and other defects, total repairs
+to pass, and exactly-one-repair recoveries from refusal, by condition and
+author, then summed over authors. Silent means an acceptance failure caused
+by a read after a write; refused means the read-after-assign build diagnostic.
+All other first-attempt failures are other. Author failures and programs D
+cannot run are counted apart. Every silent failure and every other failure
+on tasks 01–06 is read by hand; corrections retain the mechanical cause.
+
+Within each guide condition, per author take the largest of S, D and E's
+ranges of first-attempt defects over three repeats, and sum those maxima.
+Compare E's summed mean defects per repeat minus D's with that spread.
+Equality stays within the spread. Missing, duplicate, excluded or unmatched
+cells prevent a conclusion. This reading has eight tasks and three repeats;
+it does not claim the twelve-task, five-repeat protocol has been run or make
+LLP 1172.013 Q9's decision.
+
+## Recorded guided and unguided reading
+
+`round.jsonl` retains all 576 trials: 505 pass, 35 D programs cannot run,
+and 36 author trials are lost at a two-turn command limit. The round takes
+5,277.4 s and 723 author calls. `round-summary.md` separates guides and
+authors; `round-table.txt` adds task and repeat details; `round-spread.md`
+marks both comparisons unqualified because repeats have exclusions.
+`round-holes.md` records two unguided E holes, both derives read in a called
+action. `round-review.md` gives the hand reading of all 117 required failures,
+with programs and source hashes beside it; no classifications change.
+`round-measurement.json`, `round-admission.jsonl` and the four PID files
+retain the inputs, admission checks and processes. Authors use opaque labels.
+
+Recompute the table from the retained lines:
+
+```sh
+trials/draft-tasks/target/release/draft-tasks table trials/draft-tasks/round.jsonl
+```
 
 ## E pilot
 

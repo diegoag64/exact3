@@ -110,8 +110,25 @@ pub fn load(id: &str) -> Result<Task, String> {
 
 /// The guide for an arm: the shared text with the arm's paragraph on reads.
 pub fn guide(arm: Arm) -> Result<String, String> {
+    guide_for(arm, Guide::Full)
+}
+
+/// Which guide an author receives; omission leaves the shared guide unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Guide { Full, NoRule }
+impl Guide {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s { "full" => Ok(Self::Full), "norule" => Ok(Self::NoRule),
+            _ => Err(format!("guide `{s}`: set DRAFT_TASKS_GUIDE to full or norule")) }
+    }
+    pub fn name(self) -> &'static str { match self { Self::Full => "full", Self::NoRule => "norule" } }
+}
+
+/// The arm paragraph is absent under `norule`, including all mention of `old`.
+pub fn guide_for(arm: Arm, condition: Guide) -> Result<String, String> {
     let dir = here().join("guide");
     let read = |f: &str| std::fs::read_to_string(dir.join(f)).map_err(|e| format!("guide/{f}: {e}"));
+    if condition == Guide::NoRule { return Ok(read("guide.md")?.replace("{{rule}}", "")); }
     let rule = read(match arm {
         Arm::S => "rule-s.md",
         Arm::D => "rule-d.md",
