@@ -1,0 +1,14 @@
+shape Product
+  id: string
+source products() as shape Product[]
+  url "https://wprops.example/rows"
+component Alerts
+  resource rows = products() as shape Product[] else empty()
+  view
+    column
+      for product in rows key=product.id
+        dialog role="alertdialog" testId=`alert-${product.id}`
+          text "Remove item?"
+          text "This cannot be undone."
+          button
+            text "Cancel"

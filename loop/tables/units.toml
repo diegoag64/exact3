@@ -1129,6 +1129,14 @@ budget_ms = 200
 # Processor readings_ms = [84, 59, 85, 82, 78]
 
 [[unit]]
+check = "bun test web/tests/wprops-browser.test.mjs"
+gate = false
+paths = ["web", "apps/web-fixture/wprops", "tools/browser/launch.mjs"]
+requires = ["command -v bun"]
+reason = "Literal browser references, native lazy-loading requests, resource and scalar image changes, nested row references, portable symbol pixels and retained DOM mutations run in Chrome; viewport-fit publication remains explicitly awaited."
+
+
+[[unit]]
 check = "bun test web/tests/reach-browser.test.mjs"
 gate = false
 package = "exact-static-web"

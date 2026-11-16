@@ -60,6 +60,14 @@ pub(crate) fn element(kind: NodeType, props: &PropList) -> Result<(&str, &str), 
         };
         return Err(format!("{kind:?} projection: {why}"));
     };
+    if kind == NodeType::Image
+        && props
+            .str(PropId::ImageSource)
+            .is_some_and(|s| s.starts_with("symbol:"))
+    {
+        super::props::symbol(props.str(PropId::ImageSource).unwrap())?;
+        return Ok(("svg", SVG));
+    }
     if kind == NodeType::Control {
         return match props.str(PropId::Type) {
             Some("button") => Ok(("button", HTML)),
@@ -106,13 +114,63 @@ pub(crate) fn element(kind: NodeType, props: &PropList) -> Result<(&str, &str), 
 /// Specialise only pages that use a new DOM operation. The existing live row
 /// writers share this seam; unused operations add no shipped bytes (P9).
 pub(crate) fn runtime(plan: &exact_plan::Plan, html: &mut String) -> Result<(), String> {
-    let svg = plan.nodes.iter().any(|n| {
-        NodeType::from_wire(n.node_type)
-            .is_some_and(|kind| matches!(disposition(kind), Disposition::Element(_, SVG)))
+    let image_values = plan.bindings.iter().any(|b| {
+        b.kind == exact_plan::BindingKind::Prop
+            && b.id == PropId::ImageSource as u16
+            && !crate::expr::lower(plan, b.expr, &Default::default())
+                .is_ok_and(|v| serde_json::from_str::<String>(&v).is_ok())
     });
+    if image_values && html.contains("$image(") {
+        let anchor = "<script>(()=>{";
+        let helper = super::props::image_runtime();
+        hook(
+            html,
+            anchor,
+            &format!("{anchor}{helper}"),
+            "image source activation",
+        )?;
+    }
+    let scoped_ids = plan.nodes.iter().enumerate().any(|(site, n)| {
+        crate::admission::repeated(plan, n.parent, n.arm)
+            && n.bindings.iter().any(|b| {
+                let b = plan.binding(b);
+                b.kind == exact_plan::BindingKind::Prop
+                    && (b.id == PropId::AlertPart as u16
+                        || (b.id == PropId::Id as u16
+                            && super::props::literal(plan, site, PropId::Id).is_some()))
+            })
+    });
+    if scoped_ids {
+        let anchor = include_str!("resource.js")
+            .lines()
+            .find(|s| s.starts_with("function each("))
+            .unwrap();
+        let mut helper = anchor.to_string();
+        hook(
+            &mut helper,
+            "function each(",
+            "const $ids=[];function each(",
+            "instance id scope",
+        )?;
+        hook(
+            &mut helper,
+            "return emit(v,id+':'+ordinal);",
+            "$ids.push(id+':'+ordinal);try{return emit(v,id+':'+ordinal);}finally{$ids.pop();}",
+            "instance id key",
+        )?;
+        hook(html, anchor, &helper, "instance id rows")?;
+    }
+    if html.contains("'data-symbol':") {
+        hook(html,"else patch(node,row.children);","else if(row.attrs['data-symbol']){if(node.innerHTML!==row.attrs['data-symbol'])node.innerHTML=row.attrs['data-symbol'];}else patch(node,row.children);","symbol contents")?;
+    }
+    let svg = html.contains("'data-symbol':")
+        || plan.nodes.iter().any(|n| {
+            NodeType::from_wire(n.node_type)
+                .is_some_and(|kind| matches!(disposition(kind), Disposition::Element(_, SVG)))
+        });
     if svg {
         let from = "document.createElement(row.tag)";
-        if !html.contains(from) {
+        if html.matches(from).count() != 1 {
             return Err("SVG live projection needs the DOM creation seam".into());
         }
         *html = html.replace(
@@ -131,7 +189,7 @@ pub(crate) fn runtime(plan: &exact_plan::Plan, html: &mut String) -> Result<(), 
     });
     if presence {
         let from = "if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);";
-        if !html.contains(from) {
+        if html.matches(from).count() != 1 {
             return Err("boolean projection needs the DOM attribute seam".into());
         }
         *html = html.replace(from, "if(value===null)node.removeAttribute(name);else if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);");
@@ -156,6 +214,17 @@ pub(crate) fn plan_element(
         if id == PropId::Href {
             props.set(id, "".into());
         }
+        if id == PropId::ImageSource {
+            if let Ok(crate::lowering::Body {
+                value: crate::lowering::Expr::Text(value),
+                ..
+            }) = crate::lowering::lower(plan, b.expr)
+            {
+                if value.starts_with("symbol:") {
+                    props.set(id, value.into());
+                }
+            }
+        }
         if matches!(id, PropId::Type | PropId::SemanticTag) {
             let value = match crate::lowering::lower(plan, b.expr)?.value {
                 crate::lowering::Expr::Text(value) => value,
@@ -165,6 +234,26 @@ pub(crate) fn plan_element(
         }
     }
     let kind = NodeType::from_wire(node.node_type).ok_or("unknown node kind")?;
+    if kind == NodeType::Image
+        && props.str(PropId::ImageSource).is_none()
+        && node.bindings.iter().any(|id| {
+            let b = plan.binding(id);
+            b.kind == exact_plan::BindingKind::Style
+                && b.id == exact_kernel::StyleId::TintColor as u16
+        })
+    {
+        return Err(super::props::RASTER_TINT.into());
+    }
     let (tag, ns) = element(kind, &props)?;
     Ok((tag.into(), if ns == SVG { SVG } else { HTML }))
+}
+
+fn hook(text: &mut String, from: &str, to: &str, name: &str) -> Result<(), String> {
+    if text.matches(from).count() != 1 {
+        return Err(format!(
+            "{name} needs exactly one hook; restore its runtime anchor"
+        ));
+    }
+    *text = text.replacen(from, to, 1);
+    Ok(())
 }

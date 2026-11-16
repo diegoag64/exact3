@@ -35,6 +35,8 @@ pub(crate) enum Disposition {
     Route,
     Typography,
     Metadata(&'static str),
+    Elsewhere(&'static str),
+    Inert(&'static str),
     Behaviour(&'static str),
     NotYet(&'static str),
 }
@@ -151,7 +153,12 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::NavigationBack => Route,
         P::FontShorthand => Typography,
         P::HeadCanonical | P::HeadDescription | P::HeadEdited | P::HeadImage | P::HeadRobots |
-        P::HeadStatus | P::HeadTitle | P::InteractiveWidget | P::ViewportFit => Metadata("document metadata needs a head-output seam"),
+        P::HeadStatus | P::HeadTitle | P::InteractiveWidget => Metadata("document metadata needs a head-output seam"),
+        P::ViewportFit => Metadata("document viewport metadata awaits the publication head call"),
+        P::AlertPart => Elsewhere("alert parts supply the dialog label and description"),
+        P::NavigationBar => Inert("the browser presents the author's header, not a platform navigation bar"),
+        P::NavigationScroll => Inert("the browser scrolls the author's document; no platform bar follows this scroller"),
+        P::DisabledStyled => Inert("authored CSS owns disabled paint; the web adds no native dimming overlay"),
         P::ColSpan | P::Dataset | P::NativeId | P::RowSpan | P::Sandbox |
         P::Scope | P::Src => NotYet("this element or compound value needs its browser cases"),
         P::Virtualized => List("data-exact-list", Printer::Boolean),
@@ -163,7 +170,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::SwipeIndicator | P::ScrollLeft | P::NavigationPresentation | P::EmojiPicker | P::ContextMagnify |
         P::SwipeContent | P::SwipeLeading | P::SwipeTrailing | P::Destructive | P::NavigationSource |
         P::NavigationDetent | P::ToolbarPlacement | P::HeightDragFor | P::TransformDragFor | P::ReorderFor |
-        P::ListItemKey | P::EstimatedItemWidth | P::InitialItemCount | P::NavigationScroll |
+        P::ListItemKey | P::EstimatedItemWidth | P::InitialItemCount |
         P::NavigationSplit | P::Hatch | P::ScrollRestoration | P::ScrollStart | P::Poster |
         P::Autoplay | P::Controls | P::Loop | P::Muted | P::Preload |
         P::Playsinline | P::Crossorigin | P::Controlslist | P::Disablepictureinpicture | P::Disableremoteplayback |
@@ -185,10 +192,10 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::SharedElement | P::ContextPopover | P::ContextPreview | P::ReorderGroup | P::FocusGuide |
         P::MediaTitle | P::MediaArtist | P::MediaAlbum | P::MediaArtwork | P::SeekbackwardOffset |
         P::SeekforwardOffset | P::ColorSpace | P::ColorType | P::StatusBarStyle | P::StatusBarAnimation |
-        P::NavigationBar | P::IntersectMargin | P::MenuPlacement | P::MenuRemove | P::ListRows |
-        P::DisabledStyled | P::NavigationGrabber | P::Wakelock | P::MidiInputs | P::NavigationInitialDetent |
+        P::IntersectMargin | P::MenuPlacement | P::MenuRemove | P::ListRows |
+        P::NavigationGrabber | P::Wakelock | P::MidiInputs | P::NavigationInitialDetent |
         P::Datetime | P::TimeFormat | P::Start | P::End | P::TextReservation |
-        P::Decorations | P::DecorationStyles | P::AlertPart | P::DefaultSurface | P::GroupedAction |
+        P::Decorations | P::DecorationStyles | P::DefaultSurface | P::GroupedAction |
         P::Partition | P::AppleAllowsBackForwardNavigationGestures | P::AppleAllowsMagnification | P::AppleInactiveSchedulingPolicy | P::Atoms |
         P::AtomStyles | P::AtomFaces | P::Orientationlock | P::KeepMounted |
         P::MenuKeys | P::ParagraphDirs | P::NavigationHistory | P::ReturnPresses | P::SystemBarsHidden |
@@ -251,6 +258,12 @@ pub(crate) fn attribute(
     namespace: &str,
     ids: &[String],
 ) -> Result<String, String> {
+    if matches!(
+        disposition(id),
+        Disposition::Elsewhere(_) | Disposition::Inert(_)
+    ) {
+        return Ok(String::new());
+    }
     let (name, printer) = row(id, tag, namespace)?;
     let bad = || format!("property {} needs a {printer:?} value", id.name());
     let text = match printer {
@@ -270,8 +283,8 @@ pub(crate) fn attribute(
         _ => value.as_str().ok_or_else(bad)?.to_string(),
     };
     references(id, printer, &text, ids)?;
-    if printer == Printer::Image && text.starts_with("symbol:") {
-        return Err("imageSource symbol needs a symbol asset; use a browser image URL".into());
+    if printer == Printer::Image {
+        image_url(&text)?;
     }
     let text = if printer == Printer::Tokens {
         text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
@@ -305,6 +318,12 @@ pub(crate) fn expression(
     tag: &str,
     namespace: &str,
 ) -> Result<String, String> {
+    if matches!(
+        disposition(id),
+        Disposition::Elsewhere(_) | Disposition::Inert(_)
+    ) {
+        return Ok("...{}".into());
+    }
     if id == PropId::Href && namespace == super::nodes::HTML && crate::routes::enabled(plan) {
         return Err("routed href needs engine navigation input; use a route action until links are projected".into());
     }
@@ -312,26 +331,9 @@ pub(crate) fn expression(
     if matches!(printer, Printer::Reference | Printer::References) {
         let text: String = serde_json::from_str(value)
             .map_err(|_| "id references need a constant target; author a stable id")?;
-        let mut ids = vec![];
-        for node in plan.nodes.iter() {
-            for binding in
-                node.bindings.iter().map(|b| plan.binding(b)).filter(|b| {
-                    b.kind == exact_plan::BindingKind::Prop && b.id == PropId::Id as u16
-                })
-            {
-                let lowered = lower(plan, binding.expr, &Scope::default())?;
-                if let Ok(name) = serde_json::from_str::<String>(&lowered) {
-                    if text.split_ascii_whitespace().any(|target| target == name)
-                        && (node.arm.is_some()
-                            || crate::admission::repeated(plan, node.parent, node.arm))
-                    {
-                        return Err(format!("id reference {name} needs one unconditional target outside repeated rows"));
-                    }
-                    ids.push(name);
-                }
-            }
+        for target in text.split_ascii_whitespace() {
+            target_site(plan, None, target)?;
         }
-        references(id, printer, &text, &ids)?;
     }
     let value = if printer == Printer::Presence {
         match value {
@@ -347,12 +349,13 @@ pub(crate) fn expression(
             Err(_) => format!("String({value}).trim().split(/\\s+/).join(' ')"),
         }
     } else if printer == Printer::Image {
-        let source: String =
-            serde_json::from_str(value).map_err(|_| "imageSource needs a constant browser URL")?;
-        if source.starts_with("symbol:") {
-            return Err("imageSource symbol needs a symbol asset; use a browser image URL".into());
+        match serde_json::from_str::<String>(value) {
+            Ok(source) => {
+                image_url(&source)?;
+                value.into()
+            }
+            Err(_) => format!("$image({value})"),
         }
-        value.into()
     } else {
         value.into()
     };
@@ -366,3 +369,469 @@ pub(crate) fn expression(
     };
     Ok(format!("{name}:{value}"))
 }
+
+/// Sources from app data may name browser network URLs or relative paths.
+/// Other schemes require a separate publication policy.
+fn image_url(source: &str) -> Result<(), String> {
+    if source.starts_with("symbol:") {
+        return Err(format!("imageSource {source} has no licensed web symbol asset; supply licensed application SVG art or a browser image URL"));
+    }
+    let head = source.trim().split(['/', '?', '#']).next().unwrap_or("");
+    if head.split_once(':').is_some_and(|(scheme, _)| {
+        !URL_SCHEMES
+            .split('|')
+            .any(|s| s.eq_ignore_ascii_case(scheme))
+    }) {
+        return Err(format!("imageSource scheme in {source:?} is refused; use http, https or a relative browser URL"));
+    }
+    if source.chars().any(|c| c.is_control()) {
+        return Err("imageSource contains control characters; use a browser URL".into());
+    }
+    Ok(())
+}
+pub(crate) fn literal(plan: &exact_plan::Plan, site: usize, id: PropId) -> Option<String> {
+    plan.node(exact_plan::NodesId(site as u32))
+        .bindings
+        .iter()
+        .map(|b| plan.binding(b))
+        .find(|b| b.kind == exact_plan::BindingKind::Prop && b.id == id as u16)
+        .and_then(|b| lower(plan, b.expr, &Scope::default()).ok())
+        .and_then(|v| serde_json::from_str(&v).ok())
+}
+fn has_prop(plan: &exact_plan::Plan, site: usize, id: PropId) -> bool {
+    plan.node(exact_plan::NodesId(site as u32))
+        .bindings
+        .iter()
+        .any(|b| {
+            let b = plan.binding(b);
+            b.kind == exact_plan::BindingKind::Prop && b.id == id as u16
+        })
+}
+fn arms(plan: &exact_plan::Plan, site: usize) -> Vec<exact_plan::ArmsId> {
+    fn collect(
+        plan: &exact_plan::Plan,
+        parent: Option<exact_plan::NodesId>,
+        arm: Option<exact_plan::ArmsId>,
+        out: &mut Vec<exact_plan::ArmsId>,
+    ) {
+        if let Some(p) = parent {
+            let n = plan.node(p);
+            collect(plan, n.parent, n.arm, out);
+        } else if let Some(a) = arm {
+            let r = &plan.regions[plan.arms[a.0 as usize].region.0 as usize];
+            collect(plan, r.parent, r.arm, out);
+            out.push(a);
+        }
+    }
+    let mut out = vec![];
+    let n = plan.node(exact_plan::NodesId(site as u32));
+    collect(plan, n.parent, n.arm, &mut out);
+    out
+}
+fn repeated_site(plan: &exact_plan::Plan, site: usize) -> bool {
+    let n = plan.node(exact_plan::NodesId(site as u32));
+    crate::admission::repeated(plan, n.parent, n.arm)
+}
+fn instance_id(plan: &exact_plan::Plan, site: usize, name: &str) -> String {
+    let depth = arms(plan, site)
+        .iter()
+        .filter(|a| {
+            plan.regions[plan.arms[a.0 as usize].region.0 as usize].kind
+                == exact_plan::RegionKind::Each
+        })
+        .count();
+    format!(
+        "{}+encodeURIComponent(JSON.stringify($ids.slice(0,{depth})))",
+        crate::resource::quote(&format!("{name}@{site}:"))
+    )
+}
+fn route_owner(plan: &exact_plan::Plan, site: usize) -> Option<usize> {
+    let n = plan.node(exact_plan::NodesId(site as u32));
+    if literal(plan, site, PropId::NavigationKey).is_some() {
+        return Some(site);
+    }
+    let mut parent = n.parent;
+    let mut arm = n.arm;
+    while parent.is_none() {
+        let a = arm?;
+        let r = &plan.regions[plan.arms[a.0 as usize].region.0 as usize];
+        parent = r.parent;
+        arm = r.arm;
+    }
+    route_owner(plan, parent?.0 as usize)
+}
+fn target_site(plan: &exact_plan::Plan, from: Option<usize>, name: &str) -> Result<usize, String> {
+    let candidates: Vec<_> = (0..plan.nodes.len())
+        .filter(|&i| literal(plan, i, PropId::Id).as_deref() == Some(name))
+        .collect();
+    let context = from.map(|i| arms(plan, i)).unwrap_or_default();
+    let visible: Vec<_> = candidates
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let target = arms(plan, i);
+            (target.is_empty() || (from.is_some() && context.starts_with(&target)))
+                && from.is_none_or(|source| {
+                    route_owner(plan, i).is_none()
+                        || route_owner(plan, i) == route_owner(plan, source)
+                })
+        })
+        .collect();
+    if visible.len() != 1 {
+        return Err(format!("id reference {name:?} from site {from:?} matches target sites {candidates:?}; give exactly one target in the same row or one unconditional target"));
+    }
+    Ok(visible[0])
+}
+/// Per-site attributes share the same declaration and value printer. References
+/// select a lifetime before emission; a repeated target follows its row's key.
+pub(crate) fn expression_at(
+    plan: &exact_plan::Plan,
+    site: usize,
+    id: PropId,
+    value: &str,
+    tag: &str,
+    ns: &str,
+) -> Result<String, String> {
+    if id == PropId::ImageSource {
+        if let Ok(source) = serde_json::from_str::<String>(value) {
+            if source.starts_with("symbol:") {
+                let (view_box, paths) = symbol(&source)?;
+                let role = if has_prop(plan, site, PropId::AccessibilityRole) {
+                    ""
+                } else {
+                    ",role:'img'"
+                };
+                return Ok(format!(
+                    "viewBox:{},width:'1em',height:'1em'{role},'data-symbol':{}",
+                    crate::resource::quote(&view_box),
+                    crate::resource::quote(&paths)
+                ));
+            }
+        }
+    }
+    let printer = match disposition(id) {
+        Disposition::Attribute(_, p, _) => Some(p),
+        _ => None,
+    };
+    if matches!(printer, Some(Printer::Reference | Printer::References)) {
+        let text: String = serde_json::from_str(value)
+            .map_err(|_| "id references need a constant target; author a stable id")?;
+        if printer == Some(Printer::Reference) && text.split_ascii_whitespace().count() > 1 {
+            return Err(format!("property {} needs one id", id.name()));
+        }
+        let values = text
+            .split_ascii_whitespace()
+            .map(|name| {
+                let target = target_site(plan, Some(site), name)?;
+                Ok(if repeated_site(plan, target) {
+                    instance_id(plan, target, name)
+                } else {
+                    crate::resource::quote(name)
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let (name, _) = row(id, tag, ns)?;
+        return Ok(format!(
+            "{}:{}",
+            if name.contains('-') {
+                format!("'{name}'")
+            } else {
+                name.into()
+            },
+            if values.is_empty() {
+                "\"\"".into()
+            } else {
+                values.join("+' '+")
+            }
+        ));
+    }
+    if id == PropId::Id && repeated_site(plan, site) {
+        if let Some(name) = literal(plan, site, id) {
+            return Ok(format!("id:{}", instance_id(plan, site, &name)));
+        }
+    }
+    if id == PropId::AlertPart {
+        let part: String =
+            serde_json::from_str(value).map_err(|_| "alertPart needs a compiler literal")?;
+        if part == "actions" {
+            return Ok("...{}".into());
+        }
+        let name =
+            literal(plan, site, PropId::Id).unwrap_or_else(|| format!("_exact_alert_{site}"));
+        return Ok(if repeated_site(plan, site) {
+            format!("id:{}", instance_id(plan, site, &name))
+        } else {
+            format!("id:{}", crate::resource::quote(&name))
+        });
+    }
+    if id == PropId::AccessibilityLabel
+        && literal(plan, site, PropId::AlertPart).as_deref() == Some("message")
+    {
+        return Ok("...{}".into());
+    }
+    let mut out = expression(plan, id, value, tag, ns)?;
+    if id == PropId::AccessibilityRole && value == "\"alertdialog\"" {
+        for (attr, target) in alert_targets(plan, site)? {
+            let name = literal(plan, target, PropId::Id)
+                .unwrap_or_else(|| format!("_exact_alert_{target}"));
+            out.push_str(&format!(
+                ",'{attr}':{}",
+                if repeated_site(plan, target) {
+                    instance_id(plan, target, &name)
+                } else {
+                    crate::resource::quote(&name)
+                }
+            ));
+        }
+    }
+    if id == PropId::ImageSource {
+        out = format!("loading:'lazy',decoding:'async',{out}");
+    }
+    if id == PropId::AccessibilityLabel && tag == "img" {
+        out = out.replacen("'aria-label':", "alt:", 1);
+    }
+    if id == PropId::AccessibilityLabel
+        && tag == "svg"
+        && plan.node(exact_plan::NodesId(site as u32)).node_type
+            == exact_kernel::NodeType::Image as u8
+        && !has_prop(plan, site, PropId::AccessibilityRole)
+        && !has_prop(plan, site, PropId::AccessibilityElementsHidden)
+    {
+        match serde_json::from_str::<String>(value) {
+            Ok(label) if !label.is_empty() => {}
+            Ok(_) => out.push_str(",'aria-hidden':true"),
+            Err(_) => out.push_str(&format!(",'aria-hidden':({value}==='')")),
+        }
+    }
+    Ok(out)
+}
+fn alert_targets(
+    plan: &exact_plan::Plan,
+    site: usize,
+) -> Result<Vec<(&'static str, usize)>, String> {
+    let mut out = vec![];
+    for (part, attr) in [
+        ("title", "aria-labelledby"),
+        ("message", "aria-describedby"),
+    ] {
+        let candidates: Vec<_> = (0..plan.nodes.len())
+            .filter(|&i| {
+                plan.node(exact_plan::NodesId(i as u32)).parent
+                    == Some(exact_plan::NodesId(site as u32))
+                    && literal(plan, i, PropId::AlertPart).as_deref() == Some(part)
+            })
+            .collect();
+        if candidates.len() > 1 {
+            return Err(format!(
+                "alert {site} has duplicate {part} sites {candidates:?}; keep one marked part"
+            ));
+        }
+        if let Some(&target) = candidates.first() {
+            out.push((attr, target));
+        }
+    }
+    Ok(out)
+}
+/// Document metadata is evaluated at build, never replayed as a DOM attribute.
+#[cfg(test)]
+pub(crate) fn document(plan: &exact_plan::Plan, mut html: String) -> Result<String, String> {
+    let mut fit = None;
+    for b in plan
+        .bindings
+        .iter()
+        .filter(|b| b.kind == exact_plan::BindingKind::Prop && b.id == PropId::ViewportFit as u16)
+    {
+        let value: String = serde_json::from_str(&lower(plan, b.expr, &Scope::default())?)
+            .map_err(|_| "viewportFit needs constant document metadata")?;
+        if !["auto", "contain", "cover"].contains(&value.as_str()) {
+            return Err(format!(
+                "viewportFit {value:?} is refused; use auto, contain or cover"
+            ));
+        }
+        if fit.as_ref().is_some_and(|old| old != &value) {
+            return Err(
+                "viewportFit conflicts across sites; give the document one viewport-fit".into(),
+            );
+        }
+        fit = Some(value);
+    }
+    if let Some(fit) = fit {
+        let anchor = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">";
+        if html.matches(anchor).count() != 1 {
+            return Err(
+                "viewportFit needs exactly one document viewport meta; use a standalone document"
+                    .into(),
+            );
+        }
+        html=html.replacen(anchor,&format!("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit={fit}\">"),1);
+    }
+    Ok(html)
+}
+
+pub(crate) fn attribute_at(
+    runner: &exact_runner::Runner<()>,
+    node: exact_kernel::NodeRef<'_>,
+    id: PropId,
+    value: &PropValue,
+    tag: &str,
+    ns: &str,
+    ids: &[String],
+) -> Result<String, String> {
+    let plan = runner.plan();
+    let (site, path) = runner.site_of(node.id).ok_or("property has no plan site")?;
+    let site = site.0 as usize;
+    if id == PropId::ImageSource
+        && node.style.mask.has(exact_kernel::StyleId::TintColor)
+        && !value.as_str().is_some_and(|s| s.starts_with("symbol:"))
+    {
+        return Err(RASTER_TINT.into());
+    }
+    if id == PropId::ImageSource && value.as_str().is_some_and(|s| s.starts_with("symbol:")) {
+        let (view_box, _) = symbol(value.as_str().unwrap())?;
+        let hidden = has_prop(plan, site, PropId::AccessibilityLabel)
+            && node
+                .props
+                .str(PropId::AccessibilityLabel)
+                .is_none_or(str::is_empty)
+            && !has_prop(plan, site, PropId::AccessibilityRole)
+            && !has_prop(plan, site, PropId::AccessibilityElementsHidden);
+        return Ok(format!(
+            " viewBox=\"{}\" width=\"1em\" height=\"1em\"{}{}",
+            super::escape(&view_box),
+            if has_prop(plan, site, PropId::AccessibilityRole) {
+                ""
+            } else {
+                " role=\"img\""
+            },
+            if hidden { " aria-hidden=\"true\"" } else { "" }
+        ));
+    }
+    let target_id = |target: usize, name: &str| -> Result<String, String> {
+        if !repeated_site(plan, target) {
+            return Ok(name.into());
+        }
+        fn find(
+            runner: &exact_runner::Runner<()>,
+            node: exact_kernel::NodeRef<'_>,
+            target: usize,
+            path: &[exact_runner::instance::InstanceStep],
+            found: &mut Vec<exact_kernel::ViewId>,
+        ) {
+            if runner
+                .site_of(node.id)
+                .is_some_and(|(s, p)| s.0 as usize == target && path.starts_with(&p))
+            {
+                found.push(node.id);
+            }
+            for child in node.child_nodes() {
+                find(runner, child, target, path, found);
+            }
+        }
+        let mut found = vec![];
+        for root in runner.kernel().roots() {
+            find(
+                runner,
+                runner.kernel().node(root).unwrap(),
+                target,
+                &path,
+                &mut found,
+            );
+        }
+        if found.len() != 1 {
+            return Err(format!("id reference {name:?} from site {site} matches {} instances of target site {target}; keep exactly one in this row",found.len()));
+        }
+        Ok(format!("{name}@{:?}", found[0]))
+    };
+    if let Disposition::Attribute(_, printer @ (Printer::Reference | Printer::References), _) =
+        disposition(id)
+    {
+        let (name, _) = row(id, tag, ns)?;
+        let text = value.as_str().ok_or("id references need text")?;
+        if printer == Printer::Reference && text.split_ascii_whitespace().count() > 1 {
+            return Err(format!("property {} needs one id", id.name()));
+        }
+        let resolved = text
+            .split_ascii_whitespace()
+            .map(|name| target_id(target_site(plan, Some(site), name)?, name))
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(format!(
+            " {name}=\"{}\"",
+            super::escape(&resolved.join(" "))
+        ));
+    }
+    if id == PropId::Id && repeated_site(plan, site) && literal(plan, site, id).is_some() {
+        return Ok(format!(
+            " id=\"{}\"",
+            super::escape(&format!(
+                "{}@{:?}",
+                value.as_str().ok_or("id needs text")?,
+                node.id
+            ))
+        ));
+    }
+    if id == PropId::AlertPart {
+        if value.as_str() == Some("actions") || node.props.str(PropId::Id).is_some() {
+            return Ok(String::new());
+        }
+        return Ok(format!(
+            " id=\"{}\"",
+            target_id(site, &format!("_exact_alert_{site}"))?
+        ));
+    }
+    if id == PropId::AccessibilityLabel
+        && literal(plan, site, PropId::AlertPart).as_deref() == Some("message")
+    {
+        return Ok(String::new());
+    }
+    let mut out = attribute(id, value, tag, ns, ids)?;
+    if id == PropId::AccessibilityRole && value.as_str() == Some("alertdialog") {
+        for (attr, target) in alert_targets(plan, site)? {
+            let name = literal(plan, target, PropId::Id)
+                .unwrap_or_else(|| format!("_exact_alert_{target}"));
+            out.push_str(&format!(
+                " {attr}=\"{}\"",
+                super::escape(&target_id(target, &name)?)
+            ));
+        }
+    }
+    if id == PropId::ImageSource {
+        out.push_str(" loading=\"lazy\" decoding=\"async\"");
+    }
+    if id == PropId::AccessibilityLabel && tag == "img" {
+        out = out.replacen(" aria-label=", " alt=", 1);
+    }
+    Ok(out)
+}
+
+const URL_SCHEMES: &str = "http|https";
+pub(crate) fn image_runtime() -> String {
+    format!(
+        r#"function $image(s){{if(typeof s!=='string'||/\p{{Cc}}/u.test(s)||(/^[^/?#]*:/.test(s.trim())&&!/^(?:{URL_SCHEMES}):/i.test(s.trim())))throw Error('imageSource needs http, https or a relative browser URL; symbols need licensed web art');return s;}}"#
+    )
+}
+
+/// Portable web artwork is declared in the schema under the repository's MIT licence.
+/// Opaque platform names with no web row remain a named build refusal.
+pub(crate) fn symbol(source: &str) -> Result<(String, String), String> {
+    let name = source
+        .strip_prefix("symbol:")
+        .ok_or("symbol source needs its namespace")?;
+    let art=exact_kernel::symbol_path(name).ok_or_else(||format!("imageSource {source} has no licensed portable web glyph; supply application SVG art or a browser image URL"))?;
+    let paint = if art.filled {
+        format!(
+            "fill=\"currentColor\" fill-rule=\"{}\"",
+            if art.even_odd { "evenodd" } else { "nonzero" }
+        )
+    } else {
+        "fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"".into()
+    };
+    Ok((
+        art.view_box.into(),
+        art.d
+            .split(';')
+            .map(|d| format!("<path d=\"{}\" {paint}></path>", super::escape(d)))
+            .collect(),
+    ))
+}
+
+pub(crate) const RASTER_TINT: &str = "style tint_color on browser images needs a template image mask; use a symbol or inline SVG with currentColor";

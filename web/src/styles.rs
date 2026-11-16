@@ -53,7 +53,6 @@ const MOTION: &str = "motion the engine runs; a static page carries none";
 const PRESS: &str = "a pressed look the host applies while a press is held";
 const NATIVE: &str = "a native host's behaviour, with no CSS property";
 const POPOVER: &str = "popover placement needs invoker and anchor-positioning browser cases";
-const TINT: &str = "template raster tint needs an image mask and symbol tint needs a projected symbol; accent-color only colours controls";
 
 /// The disposition of row `id`.
 #[rustfmt::skip]
@@ -80,7 +79,7 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::CornerShape => Print(Text),
         S::FontFamily => Print(FontStack),
 
-        S::TintColor => Behaviour(TINT),
+        S::TintColor => Print(Color),
         S::PositionArea => NotYet(POPOVER),
         S::Transition | S::Animation | S::ExitAnimation | S::LayoutTransition | S::DragTimeline | S::TranslateVelocity => Behaviour(MOTION),
         S::PressScale | S::PressOpacity | S::PressOpacityTo | S::PressBackgroundColor | S::PressColor | S::PressHaptic => Behaviour(PRESS),
@@ -147,6 +146,7 @@ const fn printed() -> usize {
 /// through a shorthand. Their output names belong to this projection.
 const fn css_name(id: StyleId) -> &'static str {
     match id {
+        StyleId::TintColor => return "color",
         StyleId::LineClamp => return "-webkit-line-clamp",
         StyleId::TextBoxEdge => return "text-box-edge",
         StyleId::VerticalAlign | StyleId::BaselineShift => return "vertical-align",
@@ -198,6 +198,10 @@ pub(crate) fn declaration(
         return Err(format!("style {} projection", id.name()));
     };
     let text = value(style, id, printer, plan)?;
+    // Symbol ink already reads the computed colour; currentcolor must not reset it.
+    if id == StyleId::TintColor && (text.eq_ignore_ascii_case("currentcolor") || text == "unset") {
+        return Ok(String::new());
+    }
     // CSS Overflow 4 §5.1.1's legacy-compatible clamp requires both box properties.
     // Chrome exposes -webkit-line-clamp; the standard property is not enabled.
     if printer == Printer::Clamp && style.mask.has(id) && text != "none" {

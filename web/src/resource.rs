@@ -108,6 +108,7 @@ fn nested(
         .enumerate()
         .filter(|(_, n)| n.parent == parent && n.arm == arm)
     {
+        let node_site = id;
         crate::active::events::reach::admit(plan, id)?;
         let mut tokens = std::collections::BTreeMap::new();
         let (element, namespace) = crate::projection::nodes::plan_element(plan, &node)?;
@@ -180,8 +181,9 @@ fn nested(
                         ]
                         .contains(&n) => {}
                     n if n == PropId::Text as u16 => text = Some(value),
-                    n => attrs.push(crate::projection::props::expression(
+                    n => attrs.push(crate::projection::props::expression_at(
                         plan,
+                        node_site,
                         PropId::from_wire(n).ok_or("unknown property")?,
                         &value,
                         tag,

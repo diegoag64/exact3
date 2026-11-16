@@ -52,9 +52,9 @@ impl Active {
                 continue;
             }
             if binding.kind != BindingKind::Prop
-                || !matches!(binding.id, id if id == PropId::Text as u16 || id == PropId::Value as u16)
+                || !matches!(binding.id, id if id == PropId::Text as u16 || id == PropId::Value as u16 || id == PropId::ImageSource as u16)
             {
-                return Err("active binding beyond text or input value".into());
+                return Err("active binding beyond text, input value or image source".into());
             }
             self.keep(plan, &slots)?;
             if empty && binding.id == PropId::Text as u16 {
@@ -65,6 +65,8 @@ impl Active {
                 (
                     if binding.id == PropId::Text as u16 {
                         PropId::Text
+                    } else if binding.id == PropId::ImageSource as u16 {
+                        PropId::ImageSource
                     } else {
                         PropId::Value
                     },
@@ -169,6 +171,12 @@ impl Active {
             value.slots(&mut reached);
         }
         let mut js = "<script>(()=>{const r=document.currentScript.parentElement;".to_string();
+        if bindings
+            .values()
+            .any(|(prop, _)| *prop == PropId::ImageSource)
+        {
+            js.push_str(&crate::projection::props::image_runtime());
+        }
         for (id, init) in self.slots.iter().filter(|(id, _)| reached.contains(id)) {
             js.push_str(&format!("let s{id}={};", init.js()));
         }
@@ -303,6 +311,11 @@ impl Active {
                             "if(!n{node}.composing&&n{node}.value!=={})n{node}.value={};",
                             value.js(),
                             value.js()
+                        ));
+                    } else if *prop == PropId::ImageSource {
+                        js.push_str(&format!(
+                            "if(n{node}.getAttribute('src')!=={})n{node}.setAttribute('src',$image({}));",
+                            value.js(),value.js()
                         ));
                     } else {
                         if *input {

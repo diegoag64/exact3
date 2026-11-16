@@ -208,6 +208,8 @@ pub(crate) fn lower(cases: &[Case]) -> (Vec<Outcome>, String) {
                 .collect();
             let name = if case.style == StyleId::LineClamp {
                 "line-clamp"
+            } else if case.style == StyleId::TintColor {
+                "-exact-tint-color"
             } else {
                 case.css
             };

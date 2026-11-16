@@ -140,7 +140,11 @@ interface = "web/src/lib.rs"
 # plus browser containment and estimated row sizes. The duplicate transaction
 # dispatch and direct resource dependency scan are deleted; unused pages retain bytes.
 # +43 applies the pinned formatter to the changed Rust hunks; emitted bytes stay flat.
-ceiling = 6130
+# Measured on the merged tree: main counts 6119 source lines; property projection
+# adds 575 for URL values, selected portable glyphs, references and explicit dispositions.
+# Constant-only image and unconditional-only reference paths are deleted. Data-derived
+# ids retain their authored values without reference helpers; unused pages retain bytes.
+ceiling = 6694
 
 [[piece]]
 path = "cli"

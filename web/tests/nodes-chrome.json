@@ -79,7 +79,7 @@
   },
   {
    "property": "viewportFit",
-   "reason": "document metadata needs a head-output seam"
+   "reason": "document viewport metadata awaits the publication head call"
   },
   {
    "property": "interactiveWidget",
@@ -203,7 +203,7 @@
   },
   {
    "property": "navigationScroll",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "the browser scrolls the author's document; no platform bar follows this scroller"
   },
   {
    "property": "navigationSplit",
@@ -659,7 +659,7 @@
   },
   {
    "property": "navigationBar",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "the browser presents the author's header, not a platform navigation bar"
   },
   {
    "property": "intersectMargin",
@@ -679,7 +679,7 @@
   },
   {
    "property": "disabledStyled",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "authored CSS owns disabled paint; the web adds no native dimming overlay"
   },
   {
    "property": "navigationGrabber",
@@ -731,7 +731,7 @@
   },
   {
    "property": "alertPart",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "alert parts supply the dialog label and description"
   },
   {
    "property": "defaultSurface",
@@ -859,9 +859,9 @@
   "same": true
  },
  "Image": {
-  "generated": "<div id=\"target\"><img src=\"/image.svg\" title=\"sample\"></div>",
-  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'img',key:'n1'+k,attrs:{title:\"sample\",src:\"/image.svg\"},children:[],press:null}],press:null}]",
-  "reference": "<div id=\"target\"><img src=\"/image.svg\" title=\"sample\"></div>",
+  "generated": "<div id=\"target\"><img src=\"/image.svg\" loading=\"lazy\" decoding=\"async\" title=\"sample\"></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'img',key:'n1'+k,attrs:{title:\"sample\",loading:'lazy',decoding:'async',src:\"/image.svg\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><img src=\"/image.svg\" loading=\"lazy\" decoding=\"async\" title=\"sample\"></div>",
   "same": true
  },
  "ScrollView": {
@@ -1039,9 +1039,9 @@
   "same": true
  },
  "imageSource=\"/image.svg\"": {
-  "generated": "<div id=\"target\"><img src=\"/image.svg\"></div>",
-  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'img',key:'n1'+k,attrs:{src:\"/image.svg\"},children:[],press:null}],press:null}]",
-  "reference": "<div id=\"target\"><img src=\"/image.svg\"></div>",
+  "generated": "<div id=\"target\"><img src=\"/image.svg\" loading=\"lazy\" decoding=\"async\"></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'img',key:'n1'+k,attrs:{loading:'lazy',decoding:'async',src:\"/image.svg\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><img src=\"/image.svg\" loading=\"lazy\" decoding=\"async\"></div>",
   "same": true
  },
  "placeholder=\"sample\"": {

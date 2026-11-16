@@ -150,6 +150,28 @@ brotli = 228
 raw = 10320
 brotli = 2972
 
+# Marginal complete-document cost against the same row with a constant image.
+# The URL guard is linked only by a bound source.
+# Shared scheme rows and Unicode control rejection are printed only for bound images.
+[wprops_image]
+raw = 240
+brotli = 111
+
+# Marginal complete-document cost of one repeated id and its control reference.
+# Instance keys retain nested rows and duplicate-key ordinals.
+# +40 raw / +4 Brotli encodes suffixes so whitespace in data keys stays one ARIA token.
+[wprops_reference]
+raw = 213
+brotli = 67
+
+# Marginal static-document cost of one portable symbol against a browser image URL.
+# MIT-licensed schema art; inline SVG wins Brotli for one and ten uses.
+# +25 raw / +4 Brotli buys font-relative default dimensions; authored CSS wins.
+[wprops_symbol]
+raw = 152
+brotli = 78
+
+
 # POST reads and writes, two constant headers, ordered nested JSON, reply pointers,
 # constant record state and mutation status derives. Other documents retain their bytes.
 [requests]
@@ -192,6 +214,7 @@ brotli = 2489
 # Against merged main, routed documents add 147 raw bytes and up to 68 Brotli bytes.
 [source_turn]
 max_brotli_growth = 59
+
 # Visit-owned scalar state lives in browser entry state, with no page history cache.
 [routed_state]
 # The merged spent-once source delivery adds 147 raw / 33 Brotli document bytes
@@ -200,6 +223,11 @@ raw = 22647
 brotli = 6751
 script = 21465
 script_brotli = 6525
+
+# Scalar activation includes the node query and guarded src writes in each reached handler.
+[wprops_image_state]
+raw = 422
+brotli = 168
 
 # Vertical list edge geometry, re-entry/growth rearming and browser row containment.
 # Pages without these list rows retain all publication bytes.

@@ -3810,6 +3810,48 @@
    "inherited": false,
    "effects": {}
   },
+  "tint_color=\"#ff0000\"": {
+   "generated": "position:relative;display:flex;color:#ff0000ff;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "tint_color=\"rgb(0 128 0 / 50%)\"": {
+   "generated": "position:relative;display:flex;color:#00800080;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "tint_color=\"light-dark(#fff4d6, #40351c)\"": {
+   "generated": "position:relative;display:flex;color:light-dark(#fff4d6ff, #40351cff);",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "tint_color=\"transparent\"": {
+   "generated": "position:relative;display:flex;color:#00000000;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "tint_color=\"currentcolor\"": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false,
+   "effects": {}
+  },
+  "tint_color=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false,
+   "effects": {}
+  },
   "overflow_wrap=\"normal\"": {
    "generated": "position:relative;display:flex;overflow-wrap:normal;",
    "same": true,

@@ -206,9 +206,11 @@ fn emit(
                         }) => {}
             PropId::AccessibilityRole | PropId::AccessibilityHeadingLevel if heading.is_some() => {}
             PropId::FontShorthand if heading.is_some() => {}
-            _ => attrs.push_str(&props::attribute(id, value, tag, namespace, ids).map_err(
-                |e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()),
-            )?),
+            _ => attrs.push_str(
+                &props::attribute_at(runner, node, id, value, tag, namespace, ids).map_err(
+                    |e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()),
+                )?,
+            ),
         }
         // Document identity and native anchor roles are supplied by the HTML element.
         for binding in runner.plan().node(site).bindings.iter() {
@@ -243,6 +245,16 @@ fn emit(
         page.html.push_str(&format!(" style=\"{}\"", escape(&css)));
     }
     page.html.push('>');
+    if node.node_type == NodeType::Image {
+        if let Some(source) = node
+            .props
+            .str(PropId::ImageSource)
+            .filter(|s| s.starts_with("symbol:"))
+        {
+            page.html
+                .push_str(&props::symbol(source).map_err(unsupported)?.1);
+        }
+    }
     if matches!(tag, "input" | "img") {
         return Ok(());
     }

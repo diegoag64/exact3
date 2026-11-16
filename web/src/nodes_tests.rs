@@ -17,7 +17,7 @@ fn root() -> PathBuf {
 fn literal(kind: N) -> &'static str {
     match kind {
         N::View | N::Text | N::ScrollView | N::List => "<div></div>",
-        N::Image => "<img src=\"/image.svg\">",
+        N::Image => "<img src=\"/image.svg\" loading=\"lazy\" decoding=\"async\">",
         N::TextInput => "<input>",
         N::Control => "<button type=\"button\"></button>",
         N::Pressable => "<button type=\"button\" style=\"background:none;border:0;padding:0;font:inherit;color:inherit;\"></button>",
@@ -204,7 +204,9 @@ fn cases() -> Value {
                 } else {
                     format!(" {name}=\"{}\"", super::escape(text))
                 };
-                let fixed = if kind == N::Control {
+                let fixed = if id == P::ImageSource {
+                    " loading=\"lazy\" decoding=\"async\""
+                } else if kind == N::Control {
                     " type=\"button\""
                 } else if tag == "dialog" {
                     " style=\"position:absolute;\""
@@ -224,7 +226,9 @@ fn cases() -> Value {
             let reason = match props::disposition(id) {
                 props::Disposition::Behaviour(why)
                 | props::Disposition::NotYet(why)
-                | props::Disposition::Metadata(why) => why,
+                | props::Disposition::Metadata(why)
+                | props::Disposition::Elsewhere(why)
+                | props::Disposition::Inert(why) => why,
                 props::Disposition::Text => "text content is projected by the element",
                 props::Disposition::Element => "the element table projects the semantic tag",
                 props::Disposition::Route => "the URL projection owns this row",
@@ -403,9 +407,7 @@ fn nodes_live_reference_targets_are_checked_before_publication() {
         if accepted {
             result.unwrap();
         } else {
-            assert!(result
-                .unwrap_err()
-                .contains("unresolved or duplicate id target"));
+            assert!(result.unwrap_err().contains("target sites []"));
         }
     }
 }
@@ -418,4 +420,114 @@ fn nodes_item_boolean_selects_presence_removal_without_state_reads() {
     let mut runtime = include_str!("resource.js").to_string();
     nodes::runtime(&plan, &mut runtime).unwrap();
     assert!(runtime.contains("if(value===null)node.removeAttribute(name)"));
+}
+
+#[test]
+fn seeded_property_hooks_refuse_missing_and_duplicate_anchors() {
+    let plan =
+        contract::compile(include_str!("../../apps/web-fixture/wprops/app.contract")).unwrap();
+    let html = format!(
+        "<script>(()=>{{const source=$image(value);{}</script>",
+        include_str!("resource.js")
+    );
+    nodes::runtime(&plan, &mut html.clone()).unwrap();
+    for anchor in [
+        "<script>(()=>{",
+        include_str!("resource.js")
+            .lines()
+            .find(|s| s.starts_with("function each("))
+            .unwrap(),
+    ] {
+        assert_eq!(html.matches(anchor).count(), 1);
+        for replacement in [String::new(), format!("{anchor}{anchor}")] {
+            assert!(nodes::runtime(&plan, &mut html.replacen(anchor, &replacement, 1)).is_err());
+        }
+    }
+}
+#[test]
+fn seeded_viewport_metadata_refuses_missing_duplicate_and_conflicting_values() {
+    let source = "component Meta\n  view\n    column\n      view viewport-fit=\"cover\"\n";
+    let plan = contract::compile(source).unwrap();
+    let html = crate::document("Metadata", "en", "");
+    assert!(props::document(&plan, html.clone())
+        .unwrap()
+        .contains("viewport-fit=cover"));
+    let anchor = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">";
+    for replacement in [String::new(), format!("{anchor}{anchor}")] {
+        assert!(props::document(&plan, html.replacen(anchor, &replacement, 1)).is_err());
+    }
+    let plan =
+        contract::compile(&format!("{source}      view viewport-fit=\"contain\"\n")).unwrap();
+    assert!(props::document(&plan, html)
+        .unwrap_err()
+        .contains("conflicts"));
+}
+#[test]
+fn image_sources_refuse_unsafe_constant_urls_by_name() {
+    use exact_kernel::{PropId, PropValue};
+    for source in [
+        "javascript:alert(1)",
+        "data:image/svg+xml,x",
+        "file:///image.png",
+        " app:/private",
+        "x\ny.png",
+        "x\u{85}y.png",
+    ] {
+        assert!(
+            props::attribute(
+                PropId::ImageSource,
+                &PropValue::Str(source.into()),
+                "img",
+                nodes::HTML,
+                &[]
+            )
+            .is_err(),
+            "{source}"
+        );
+    }
+    for source in [
+        "/image.png",
+        "image.png",
+        "https://images.example/a.png",
+        "HTTP://images.example/a.png",
+        "HTTP:relative.svg",
+    ] {
+        props::attribute(
+            PropId::ImageSource,
+            &PropValue::Str(source.into()),
+            "img",
+            nodes::HTML,
+            &[],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn seeded_symbol_hook_refuses_absent_and_duplicate_contents() {
+    let plan = contract::compile(include_str!(
+        "../../apps/web-fixture/wprops/symbols-live.contract"
+    ))
+    .unwrap();
+    let html = format!("{}\n'data-symbol':", include_str!("resource.js"));
+    nodes::runtime(&plan, &mut html.clone()).unwrap();
+    let anchor = "else patch(node,row.children);";
+    assert_eq!(html.matches(anchor).count(), 1);
+    for replacement in [String::new(), format!("{anchor}{anchor}")] {
+        assert!(nodes::runtime(&plan, &mut html.replacen(anchor, &replacement, 1)).is_err());
+    }
+}
+
+#[test]
+fn portable_symbol_rows_and_unknown_platform_names_have_named_outcomes() {
+    let (_, path) = props::symbol("symbol:add").unwrap();
+    assert!(path.contains("M12 5v14M5 12h14"));
+    assert!(props::symbol("symbol:sf/flag.checkered")
+        .unwrap_err()
+        .contains("no licensed portable web glyph"));
+}
+
+mod property_acceptance {
+    use crate as exact_static_web;
+    include!("../tests/wprops.rs");
 }

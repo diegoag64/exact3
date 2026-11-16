@@ -173,6 +173,10 @@ fn events_unchanged_pages_keep_all_main_artifacts() {
     {
         actual.extend(publication_hashes(&app));
     }
+    assert!(
+        actual.len() >= 14 && actual.values().map(|files| files.len()).sum::<usize>() >= 47,
+        "publication input must retain at least 14 apps and 47 artifacts"
+    );
     let path = root().join("web/tests/events-baseline.json");
     if std::env::var("EXACT_BLESS").as_deref() == Ok("1") {
         std::fs::write(&path, serde_json::to_string_pretty(&actual).unwrap() + "\n").unwrap();
