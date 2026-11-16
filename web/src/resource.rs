@@ -197,12 +197,22 @@ fn nested(
         Census::one_handler(node.handlers.len)?;
         for id in node.handlers.iter() {
             let h = plan.handler(id);
-            if h.event != exact_plan::EventKind::Press
-                && (!transactional(plan) || h.event != exact_plan::EventKind::Input)
-            {
-                return Err("resource handler beyond a press".into());
-            }
+            let event = crate::active::events::admit(h.event)?;
             let mut body = expr(plan, plan.action(h.action).body)?;
+            let extra = crate::active::events::extended(h.event);
+            if extra || (h.event == exact_plan::EventKind::Input && !transactional(plan)) {
+                let authored = h.args.len as usize;
+                let count = (plan.action(h.action).params.len as usize)
+                    .checked_sub(authored)
+                    .ok_or("event arguments exceed action parameters")?;
+                let values = crate::active::events::arguments(event, count)?;
+                let prefix = values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| format!("const p{}={v};", authored + i))
+                    .collect::<String>();
+                body = prefix + &body;
+            }
             let args: Vec<_> = h.args.iter().collect();
             for (index, arg) in args.iter().enumerate().rev() {
                 body = format!(
@@ -238,11 +248,26 @@ fn nested(
             )
         };
         census.emitted_handlers += usize::from(press != "null");
-        let interaction=if crate::routes::enabled(plan)&&plan.handlers.is_empty(){String::new()}else{format!(",press:{press}")};
+        let interaction = if crate::routes::enabled(plan) && plan.handlers.is_empty() {
+            String::new()
+        } else {
+            format!(",press:{press}")
+        };
+        let event = node
+            .handlers
+            .iter()
+            .next()
+            .map(|id| plan.handler(id).event)
+            .filter(|kind| {
+                crate::active::events::extended(*kind)
+                    || (*kind == exact_plan::EventKind::Input && !transactional(plan))
+            })
+            .map(crate::active::events::event_field)
+            .unwrap_or_default();
         rows.push((
             node.order,
             format!(
-                "{{tag:'{tag}'{},key:'n{id}'+k,attrs:{{{}}},{content}{interaction}{inert}}}",
+                "{{tag:'{tag}'{},key:'n{id}'+k,attrs:{{{}}},{content}{interaction}{event}{inert}}}",
                 if namespace == crate::projection::nodes::SVG {
                     format!(",ns:{}", quote(namespace))
                 } else {
@@ -470,6 +495,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
             runtime = runtime.replace("r.exact={", "r.exact={get verdict(){return verdict},");
         }
     }
+    let runtime = crate::active::events::wire(plan, &runtime, "node.onclick=row.press||null;")?;
     let runtime = runtime.as_str();
     if plan
         .nodes

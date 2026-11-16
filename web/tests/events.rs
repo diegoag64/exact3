@@ -1,0 +1,524 @@
+#[allow(dead_code)]
+#[path = "../src/events.rs"]
+mod events;
+use events::{admit, disposition, Attachment, Carried, Disposition};
+use exact_plan::EventKind as E;
+
+#[test]
+fn every_generated_event_has_one_disposition() {
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../plan/tables/format.json")).unwrap();
+    let kinds = schema["enums"]["EventKind"].as_array().unwrap();
+    for (wire, name) in kinds.iter().enumerate() {
+        let kind = E::from_wire(wire as u8).unwrap();
+        match disposition(kind) {
+            Disposition::Lowered(row) => assert!(!row.dom.is_empty()),
+            Disposition::Elsewhere { owner, check } => {
+                assert!(!owner.is_empty());
+                assert!(!check.is_empty());
+            }
+            Disposition::Refused(reason) => assert!(
+                reason.to_lowercase().contains(name.as_str().unwrap()),
+                "{kind:?}: {reason}"
+            ),
+        }
+    }
+    assert_eq!(kinds.len(), 85);
+}
+
+#[test]
+fn event_payloads_and_attachments_follow_the_runner() {
+    assert_eq!(admit(E::Input).unwrap().carried, Carried::Text);
+    assert_eq!(admit(E::Key).unwrap().carried, Carried::Key);
+    assert_eq!(admit(E::Scroll).unwrap().carried, Carried::Scroll);
+    assert_eq!(admit(E::Scroll).unwrap().attachment, Attachment::Frame);
+    for kind in [E::Reachend, E::Navigate, E::Submit] {
+        assert!(admit(kind).is_err());
+    }
+}
+
+#[test]
+fn seeded_missing_or_duplicate_event_hook_is_refused() {
+    assert!(events::replace_once("no seam", "hook", "attached").is_err());
+    assert!(events::replace_once("hook hook", "hook", "attached").is_err());
+    assert_eq!(
+        events::replace_once("hook", "hook", "attached").unwrap(),
+        "attached"
+    );
+    let plan =
+        contract::compile_path(&root().join("apps/web-fixture/events/app.contract")).unwrap();
+    for (runtime, anchor) in [
+        (
+            include_str!("../src/resource.js"),
+            "node.onclick=row.press||null;",
+        ),
+        (
+            include_str!("../src/mutation-dom.js"),
+            "if(row.tag!=='input')node.onclick=row.press?node._door:null;",
+        ),
+    ] {
+        assert!(events::wire(&plan, runtime, anchor).is_ok());
+        for replacement in [String::new(), anchor.repeat(2)] {
+            let seeded = events::replace_once(runtime, anchor, &replacement).unwrap();
+            assert!(events::wire(&plan, &seeded, anchor).is_err());
+        }
+    }
+    let anchor = "if(row.tag!=='input')node.onclick=row.press?node._door:null;";
+    let guard = "if(row.tag==='input'){input(node);}";
+    for replacement in [String::new(), guard.repeat(2)] {
+        let seeded =
+            events::replace_once(include_str!("../src/mutation-dom.js"), guard, &replacement)
+                .unwrap();
+        assert!(events::wire(&plan, &seeded, anchor).is_err());
+    }
+}
+
+fn root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .into()
+}
+fn build_source(source: &str) -> (tempfile::TempDir, exact_op::Envelope) {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        include_str!("../../apps/web-fixture/events/app.json"),
+    )
+    .unwrap();
+    std::fs::write(app.join("app.contract"), source).unwrap();
+    let result = exact_static_web::build(&exact_static_web::Build {
+        app,
+        out: temp.path().join("site"),
+        development: false,
+        fragment: None,
+    });
+    (temp, result)
+}
+#[test]
+fn events_unchanged_pages_keep_all_main_artifacts() {
+    use sha2::{Digest, Sha256};
+    let baseline: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> =
+        serde_json::from_str(include_str!("events-baseline.json")).unwrap();
+    let mut count = 0;
+    for (app, files) in &baseline {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("site");
+        let result = exact_static_web::build(&exact_static_web::Build {
+            app: root().join(app),
+            out: out.clone(),
+            development: false,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
+        assert_eq!(
+            result.result["files"].as_array().unwrap().len(),
+            files.len(),
+            "{app}: artifact count"
+        );
+        for (file, hash) in files {
+            assert_eq!(
+                &format!(
+                    "{:x}",
+                    Sha256::digest(std::fs::read(out.join(file)).unwrap())
+                ),
+                hash,
+                "{app}/{file}"
+            );
+            count += 1;
+        }
+    }
+    assert_eq!((baseline.len(), count), (13, 45));
+    println!("EVENTS_IDENTITY=13 apps, 45 artifacts");
+}
+
+#[test]
+fn events_paging_fixture_retains_its_named_projection_dependency() {
+    let (_, result) = build_source(include_str!(
+        "../../apps/web-fixture/events/paging.contract"
+    ));
+    assert_ne!(
+        result.exit_code, 0,
+        "remove this awaited finding when property projection is owned"
+    );
+    assert_eq!(result.findings.len(), 1);
+    assert!(
+        result.findings[0]
+            .message
+            .contains("property virtualized projection"),
+        "{:?}",
+        result.findings
+    );
+}
+
+#[derive(Default)]
+struct Held;
+impl exact_runner::DataSource for Held {
+    fn query(
+        &mut self,
+        _: &str,
+        _: &[exact_plan::Value],
+    ) -> Result<exact_plan::Value, exact_runner::DataError> {
+        Ok(exact_plan::Value::list(vec![]))
+    }
+}
+fn runner_state(r: &exact_runner::Runner<Held>) -> String {
+    let k = r.kernel();
+    let node = k.node_by_key(k.find_by_test_id("state")[0]).unwrap();
+    node.props.str(exact_kernel::PropId::Text).unwrap().into()
+}
+fn cases() -> serde_json::Value {
+    use exact_runner::{ControlValue as C, Event as V, KeyboardEvent as K, ScrollEvent};
+    let source = include_str!("../../apps/web-fixture/events/app.contract");
+    let plan =
+        contract::compile_path(&root().join("apps/web-fixture/events/app.contract")).unwrap();
+    let actual: std::collections::BTreeSet<_> = plan
+        .handlers
+        .iter()
+        .map(|h| format!("{:?}", h.event))
+        .collect();
+    let expected: std::collections::BTreeSet<_> = (0..85)
+        .filter_map(E::from_wire)
+        .filter(|kind| matches!(disposition(*kind), Disposition::Lowered(_)))
+        .map(|kind| format!("{kind:?}"))
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "every lowered kind must reach the real emitter fixture"
+    );
+    let mut active_runner = exact_runner::Runner::boot(
+        plan.clone(),
+        Held,
+        exact_kernel::Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let mut active_states = vec![runner_state(&active_runner)];
+    for (id, event) in [
+        ("press", V::Press),
+        ("focus", V::Focus),
+        ("blur", V::Blur),
+        ("key", V::Key(K::chord("Enter"))),
+        ("keyup", V::Keyup(K::chord("Escape"))),
+        ("keycapture", V::Keycapture(K::chord("Tab"))),
+        ("change", V::Change(C::Text("committed".into()))),
+        (
+            "focusin",
+            V::Focusin {
+                target: String::new(),
+                related_target: None,
+            },
+        ),
+        (
+            "focusout",
+            V::Focusout {
+                target: String::new(),
+                related_target: None,
+            },
+        ),
+    ] {
+        let k = active_runner.kernel();
+        let view = k.node_by_key(k.find_by_test_id(id)[0]).unwrap().id;
+        active_runner.dispatch(view, event).unwrap();
+        active_states.push(runner_state(&active_runner));
+    }
+    let mut r = exact_runner::Runner::boot(
+        plan,
+        Held,
+        exact_kernel::Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let mut states = vec![runner_state(&r)];
+    for (id, event) in [
+        ("press", V::Press),
+        ("input", V::Input(C::Text("typed".into()))),
+        ("focus", V::Focus),
+        ("blur", V::Blur),
+        ("key", V::Key(K::chord("Enter"))),
+        ("keyup", V::Keyup(K::chord("Escape"))),
+        ("keycapture", V::Keycapture(K::chord("Tab"))),
+        ("change", V::Change(C::Text("committed".into()))),
+        (
+            "focusin",
+            V::Focusin {
+                target: String::new(),
+                related_target: None,
+            },
+        ),
+        (
+            "focusout",
+            V::Focusout {
+                target: String::new(),
+                related_target: None,
+            },
+        ),
+        (
+            "scroll",
+            V::Scroll(ScrollEvent {
+                left: 30.,
+                top: 80.,
+                width: 600.,
+                height: 800.,
+                client_width: 200.,
+                client_height: 100.,
+            }),
+        ),
+    ] {
+        let k = r.kernel();
+        let view = k.node_by_key(k.find_by_test_id(id)[0]).unwrap().id;
+        r.dispatch(view, event).unwrap();
+        states.push(runner_state(&r));
+    }
+    assert_eq!(states.len(), 12);
+    let (temp, result) = build_source(source);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+    for from in [
+        "if(pending)return;",
+        "const p0=e.key;s4=finite(p0,\"keyName\");",
+    ] {
+        assert_eq!(html.matches(from).count(), 1, "seed hook {from}");
+    }
+    let mut active_source = events::replace_once(
+        source,
+        "  resource entries = rows() as shape Row[] else empty()\n",
+        "",
+    )
+    .unwrap();
+    active_source = events::replace_once(&active_source, "      scroll scroll=moved height=100 width=200 overflow-x=\"auto\" overflow-y=\"auto\" testId=\"scroll\"\n        box height=800 width=600\n", "").unwrap();
+    active_source = events::replace_once(
+        &active_source,
+        "      text `${entries.length}` testId=\"rows\"\n",
+        "",
+    )
+    .unwrap();
+    let (active_temp, active_result) = build_source(&active_source);
+    assert_eq!(active_result.exit_code, 0, "{:?}", active_result.findings);
+    let active_html = std::fs::read_to_string(active_temp.path().join("site/index.html")).unwrap();
+    let data = serde_json::json!({"html":html,"states":states,"active_html":active_html,"active_states":active_states,"accepted_kinds":11,"awaited_kinds":["navigate","reachend","submit"]});
+    data
+}
+#[test]
+fn events_browser_cases() {
+    let data = cases();
+    if let Some(out) = std::env::var_os("EXACT_EVENTS_CASES") {
+        std::fs::write(out, serde_json::to_vec(&data).unwrap()).unwrap();
+    }
+    println!("EVENTS_RUNNER={}", data["states"]);
+}
+
+#[test]
+fn seeded_events_same_trace_refuses_wrong_value_and_extra_frame_work() {
+    use std::io::Write;
+    let data = cases();
+    check_mechanism_costs(&data);
+    let html = data["html"].as_str().unwrap();
+    let seeds = [
+        ("duplicate scroll frame", "if(pending)return;", ""),
+        (
+            "wrong key value",
+            "const p0=e.key;s4=finite(p0,\"keyName\");",
+            "const p0=\"wrong\";s4=finite(p0,\"keyName\");",
+        ),
+        (
+            "beforeinput cancels typing",
+            "n.onbeforeinput=()=>{n._eventEnding=false};",
+            "n.onbeforeinput=()=>n._eventEnding=false;",
+        ),
+    ];
+    let mut pages = vec![html.to_string()];
+    for (_, from, to) in seeds {
+        pages.push(events::replace_once(html, from, to).unwrap());
+    }
+    pages.push(events::replace_once(html, "r.isConnected&&", "").unwrap());
+    let mut child = std::process::Command::new("bun")
+        .arg(root().join("web/tests/events-page.mjs"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(serde_json::to_string(&pages).unwrap().as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let traces: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(traces.len(), 5);
+    assert_eq!(traces[0]["states"], data["states"]);
+    assert_eq!(
+        traces[0]["retired"],
+        *data["states"].as_array().unwrap().last().unwrap()
+    );
+    for (i, (name, _, _)) in seeds.iter().enumerate() {
+        assert_ne!(
+            traces[i + 1]["states"],
+            data["states"],
+            "{name} must fail the same comparison"
+        );
+        println!("events seed refused: {name}");
+    }
+    assert_eq!(traces[4]["states"], data["states"]);
+    assert_ne!(
+        traces[4]["retired"],
+        *data["states"].as_array().unwrap().last().unwrap()
+    );
+    println!("events seed refused: detached mount delivers a queued frame");
+}
+
+fn bytes(value: &[u8]) -> (usize, usize) {
+    use std::io::Write;
+    let mut compressor = brotli::CompressorWriter::new(Vec::new(), 4096, 11, 22);
+    compressor.write_all(value).unwrap();
+    (value.len(), compressor.into_inner().len())
+}
+#[test]
+fn events_mechanisms_stay_under_their_byte_rows() {
+    check_mechanism_costs(&cases());
+}
+fn check_mechanism_costs(data: &serde_json::Value) {
+    let html = data["html"].as_str().unwrap();
+    let plan =
+        contract::compile_path(&root().join("apps/web-fixture/events/app.contract")).unwrap();
+    assert_eq!(html.matches(&events::runtime(&plan, true)).count(), 1);
+    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    for (name, kind, input) in [
+        ("events_listener", E::Focus, false),
+        ("events_input", E::Input, true),
+        ("events_scroll", E::Scroll, false),
+    ] {
+        let mut single = plan.clone();
+        single.handlers.retain(|h| h.event == kind);
+        let helper = events::runtime(&single, input);
+        let (raw, brotli) = bytes(helper.as_bytes());
+        assert!(
+            raw as i64 <= limits[name]["raw"].as_integer().unwrap(),
+            "{name}.raw={raw}"
+        );
+        assert!(
+            brotli as i64 <= limits[name]["brotli"].as_integer().unwrap(),
+            "{name}.brotli={brotli}"
+        );
+        println!("EVENTS_BYTES {name}: raw={raw} brotli={brotli}");
+    }
+    let (raw, brotli) = bytes(html.as_bytes());
+    assert!(
+        raw as i64 <= limits["events"]["raw"].as_integer().unwrap(),
+        "events.raw={raw}"
+    );
+    assert!(
+        brotli as i64 <= limits["events"]["brotli"].as_integer().unwrap(),
+        "events.brotli={brotli}"
+    );
+    println!("EVENTS_BYTES document: raw={raw} brotli={brotli}");
+}
+
+#[test]
+fn events_recorded_app_census() {
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../plan/tables/format.json")).unwrap();
+    let kinds = schema["enums"]["EventKind"].as_array().unwrap();
+    let mut before = 0;
+    let mut after = 0;
+    let mut elsewhere = 0;
+    let mut apps = 0;
+    for file in std::fs::read_dir(root().join("trials/app-census/data")).unwrap() {
+        let file = file.unwrap().path();
+        if file.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let Ok(record) =
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&file).unwrap())
+        else {
+            continue;
+        };
+        let Some(audit) = record["audit"]["web"].as_object() else {
+            continue;
+        };
+        apps += 1;
+        let mut was = 0;
+        let mut now = 0;
+        for (key, row) in audit {
+            let Some(kind) = key.strip_prefix("handler beyond press/input:") else {
+                continue;
+            };
+            let wire = kinds
+                .iter()
+                .position(|s| s.as_str().unwrap() == kind.to_lowercase())
+                .unwrap();
+            let count = row["count"].as_u64().unwrap();
+            was += count;
+            match disposition(E::from_wire(wire as u8).unwrap()) {
+                Disposition::Lowered(_) => {}
+                Disposition::Elsewhere { .. } => elsewhere += count,
+                Disposition::Refused(_) => now += count,
+            }
+        }
+        before += was;
+        after += now;
+        println!("EVENTS_CENSUS {}: {was} -> {now}", record["app"]);
+    }
+    assert!(
+        apps >= 4,
+        "at least four records with web audits must remain accepted input"
+    );
+    assert!(before > after);
+    println!(
+        "EVENTS_CENSUS total: {apps} records, {before} -> {after} refused event-policy sites; {elsewhere} route-owned sites counted separately"
+    );
+}
+
+#[test]
+fn events_public_scroll_input_retains_its_named_engine_dependency() {
+    use exact_engine_api::{Answered, Engine, Event, Question, ScrollMotion, Verdict};
+    let mut engine =
+        exact_engine_interim::Interim::new(&root().join("apps/web-fixture/events/app.contract"), 1)
+            .unwrap();
+    engine.open("/").unwrap();
+    let Answered::Node(Some(scroll)) = engine
+        .sync(Question::Find {
+            test_id: "scroll".into(),
+        })
+        .unwrap()
+    else {
+        panic!("scroll fixture must be accepted by the public engine")
+    };
+    let Answered::Node(Some(state)) = engine
+        .sync(Question::Find {
+            test_id: "state".into(),
+        })
+        .unwrap()
+    else {
+        panic!("state must be shown")
+    };
+    let before = engine.sync(Question::Text { node: state }).unwrap();
+    assert_eq!(
+        engine.post(Event::Scroll {
+            node: scroll,
+            motion: ScrollMotion::By(80.),
+            position: None
+        }),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let after = engine.sync(Question::Text { node: state }).unwrap();
+    assert_eq!(
+        after, before,
+        "remove this awaited engine dependency when public scroll dispatches the plan's handler"
+    );
+    println!(
+        "EVENTS_CLI_SCROLL_AWAITED=public scroll accepts geometry but does not dispatch the plain scroller's handler"
+    );
+}

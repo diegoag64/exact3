@@ -1,4 +1,6 @@
-//! Only live text dependencies and press bodies enter the activation closure.
+//! Only live text dependencies and admitted action bodies enter the activation closure.
+#[path = "events.rs"]
+pub(crate) mod events;
 use crate::lowering::{lower, parameters, Expr};
 use exact_kernel::PropId;
 use exact_plan::{BindingKind, NodesId, Plan};
@@ -11,6 +13,7 @@ type Handler = (u32, bool, Vec<(u32, Expr)>);
 pub(crate) struct Active {
     bindings: BTreeMap<u32, (PropId, Expr)>,
     handlers: BTreeMap<u32, Handler>,
+    events: BTreeMap<u32, exact_plan::EventKind>,
     slots: BTreeMap<u32, Expr>,
     empty_text: BTreeSet<u32>,
 }
@@ -72,15 +75,13 @@ impl Active {
         }
         for id in node.handlers.iter() {
             let key = format!("handler {}", id.0);
+            let handler = plan.handler(id);
             if crate::snapshot::navigation(plan, site, anchor) {
                 census.record(key, "markup");
                 continue;
             }
-            let handler = plan.handler(id);
+            let event = events::admit(handler.event)?;
             let input = handler.event == exact_plan::EventKind::Input;
-            if !input && handler.event != exact_plan::EventKind::Press {
-                return Err("an event handler beyond press or text input".into());
-            }
             let action = plan.action(handler.action);
             let args = match (handler.args.len, action.params.len, input) {
                 (0, 0, false) => vec![],
@@ -92,8 +93,11 @@ impl Active {
                     }
                     vec![body.value]
                 }
-                (0, 1, true)
-                    if plan
+                (0, 1, _)
+                    if matches!(
+                        event.carried,
+                        events::Carried::Text | events::Carried::Control | events::Carried::Key
+                    ) && plan
                         .type_(plan.param(action.params.iter().next().unwrap()).ty)
                         .kind
                         == exact_plan::TypeKind::String =>
@@ -113,6 +117,7 @@ impl Active {
                 expr.slots(&mut slots);
             }
             self.keep(plan, &slots)?;
+            self.events.insert(site.0, handler.event);
             self.handlers.insert(site.0, (id.0, input, body.writes));
             marked = true;
         }
@@ -189,12 +194,25 @@ impl Active {
         if shared_input {
             js.push_str("function input(n,run){n.onbeforeinput=()=>n.ending=false;n.addEventListener('compositionstart',()=>{n.ending=false;n.composing=true});n.addEventListener('compositionend',e=>{n.composing=false;n.oninput(e);n.ending=true});n.oninput=e=>{if(e.isComposing||n.composing)return;e.stopPropagation();run(e)}}");
         }
+        js.push_str(&events::runtime(plan, false));
         for (node, (id, input, writes)) in &self.handlers {
+            let extended = events::extended(self.events[node]);
             let key = format!("handler {id}");
             if census.drops(&key) {
                 continue;
             }
-            if *input && shared_input {
+            if extended {
+                let row = events::admit(self.events[node]).expect("admitted event");
+                let callback = if row.carried == events::Carried::Key {
+                    "raw=>{const e={target:{value:raw.key},stopPropagation:()=>raw.stopPropagation()};"
+                } else {
+                    "e=>{"
+                };
+                js.push_str(&format!(
+                    "attachEvent(n{node},{{{},press:{callback}e.stopPropagation();",
+                    events::event_field(self.events[node]).trim_start_matches(',')
+                ));
+            } else if *input && shared_input {
                 js.push_str(&format!("input(n{node},e=>{{"));
             } else if *input {
                 js.push_str(&format!("n{node}.onbeforeinput=()=>n{node}.ending=false;n{node}.addEventListener('compositionstart',()=>{{n{node}.ending=false;n{node}.composing=true}});n{node}.addEventListener('compositionend',e=>{{n{node}.composing=false;n{node}.oninput(e);n{node}.ending=true}});n{node}.oninput=e=>{{if(e.isComposing||n{node}.composing)return;e.stopPropagation();"));
@@ -300,7 +318,13 @@ impl Active {
                     }
                 }
             }
-            js.push_str(if *input && shared_input { "});" } else { "};" });
+            js.push_str(if extended {
+                "}});"
+            } else if *input && shared_input {
+                "});"
+            } else {
+                "};"
+            });
             census.record(key, "script");
         }
         if census.development && crate::resource::guarded(plan, None) {

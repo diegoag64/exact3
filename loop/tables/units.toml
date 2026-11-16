@@ -984,6 +984,29 @@ measured_ms = 676
 budget_ms = 1400
 
 [[unit]]
+check = "cargo test -p exact-static-web --test events -- --skip events_unchanged_pages_keep_all_main_artifacts --skip events_recorded_app_census --skip events_browser_cases --skip events_mechanisms_stay_under_their_byte_rows"
+gate = true
+paths = ["web", "apps/web-fixture/events", "plan", "runner", "kernel", "contract", "engine"]
+reason = "The exhaustive event table, accepted-kind floor, runner trace, attachment-hook refusals, carried-value and per-frame mutations, and event helper byte ceilings block. The recorded app census and all-publication byte comparison run hourly."
+# Processor readings_ms = [503, 495, 513, 489, 518] from five full gate remeasurements.
+measured_ms = 518
+budget_ms = 1100
+
+[[unit]]
+check = "cargo test -p exact-static-web --test events"
+gate = false
+package = "exact-static-web"
+paths = ["web", "apps", "trials/app-census/data"]
+reason = "All event checks include the 45-artifact main baseline and the four recorded event-policy audits."
+
+[[unit]]
+check = "bun test web/tests/events-browser.test.mjs"
+gate = false
+package = "exact-static-web"
+paths = ["web", "apps/web-fixture/events", "engine", "runner", "plan", "tools/browser/launch.mjs"]
+reason = "Chrome's own listeners and frames compare eleven accepted event kinds with the copied runner, count a real source request, and refuse wrong payloads, duplicate frame work and beforeinput cancellation. Paging, routed links and native forms retain named dependencies."
+
+[[unit]]
 check = "bun test ./web/tests/sources-browser.test.mjs"
 gate = false
 paths = ["web", "apps/web-fixture/sources", "engine", "runner", "plan"]

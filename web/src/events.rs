@@ -1,0 +1,218 @@
+//! Every generated event has a web disposition. Only reached attachment mechanisms ship.
+use exact_plan::{EventKind, Plan};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Carried {
+    None,
+    Text,
+    Control,
+    Key,
+    Scroll,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Attachment {
+    Listener,
+    Capture,
+    Frame,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Lowered {
+    pub dom: &'static str,
+    pub inline: bool,
+    pub carried: Carried,
+    pub attachment: Attachment,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Disposition {
+    Lowered(Lowered),
+    Elsewhere {
+        owner: &'static str,
+        check: &'static str,
+    },
+    Refused(&'static str),
+}
+#[rustfmt::skip]
+#[deny(unreachable_patterns)]
+pub(crate) const fn disposition(kind: EventKind) -> Disposition {
+    use EventKind as E;
+    match kind {
+        E::Press => Disposition::Lowered(Lowered { dom: "click", inline: true, carried: Carried::None, attachment: Attachment::Listener }),
+        E::Change => Disposition::Lowered(Lowered { dom: "change", inline: false, carried: Carried::Control, attachment: Attachment::Listener }),
+        E::Hover => Disposition::Refused("hover needs its own web delivery mechanism"),
+        E::Focus => Disposition::Lowered(Lowered { dom: "focus", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
+        E::Blur => Disposition::Lowered(Lowered { dom: "blur", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
+        E::Key => Disposition::Lowered(Lowered { dom: "keydown", inline: false, carried: Carried::Key, attachment: Attachment::Listener }),
+        E::Submit => Disposition::Refused("submit needs native form element projection before its DOM listener can be exposed"),
+        E::Load => Disposition::Refused("load needs its own web delivery mechanism"),
+        E::Message => Disposition::Refused("message needs its own web delivery mechanism"),
+        E::Contextmenu => Disposition::Refused("contextmenu needs its own web delivery mechanism"),
+        E::Dblclick => Disposition::Refused("dblclick needs its own web delivery mechanism"),
+        E::Swiperight => Disposition::Refused("swiperight needs its own web delivery mechanism"),
+        E::Scroll => Disposition::Lowered(Lowered { dom: "scroll", inline: false, carried: Carried::Scroll, attachment: Attachment::Frame }),
+        E::Navigate => Disposition::Elsewhere { owner: "routes: navigate through the route runtime", check: "cargo test -p exact-web-routes-check" },
+        E::Heightrelease => Disposition::Refused("heightrelease needs its own web delivery mechanism"),
+        E::Transformgeometry => Disposition::Refused("transformgeometry needs its own web delivery mechanism"),
+        E::Transformrelease => Disposition::Refused("transformrelease needs its own web delivery mechanism"),
+        E::Reorderdrop => Disposition::Refused("reorderdrop needs its own web delivery mechanism"),
+        E::Reachstart => Disposition::Refused("reachstart needs its own web delivery mechanism"),
+        E::Reachend => Disposition::Refused("reachend needs virtualized-list and reachMargin property projection before its edge observer can be exposed"),
+        E::Loadedmetadata => Disposition::Refused("loadedmetadata needs its own web delivery mechanism"),
+        E::Durationchange => Disposition::Refused("durationchange needs its own web delivery mechanism"),
+        E::Timeupdate => Disposition::Refused("timeupdate needs its own web delivery mechanism"),
+        E::Play => Disposition::Refused("play needs its own web delivery mechanism"),
+        E::Playing => Disposition::Refused("playing needs its own web delivery mechanism"),
+        E::Pause => Disposition::Refused("pause needs its own web delivery mechanism"),
+        E::Ended => Disposition::Refused("ended needs its own web delivery mechanism"),
+        E::Waiting => Disposition::Refused("waiting needs its own web delivery mechanism"),
+        E::Seeking => Disposition::Refused("seeking needs its own web delivery mechanism"),
+        E::Seeked => Disposition::Refused("seeked needs its own web delivery mechanism"),
+        E::Ratechange => Disposition::Refused("ratechange needs its own web delivery mechanism"),
+        E::Volumechange => Disposition::Refused("volumechange needs its own web delivery mechanism"),
+        E::Error => Disposition::Refused("error needs its own web delivery mechanism"),
+        E::Canplay => Disposition::Refused("canplay needs its own web delivery mechanism"),
+        E::Pan => Disposition::Refused("pan needs its own web delivery mechanism"),
+        E::Select => Disposition::Refused("select needs its own web delivery mechanism"),
+        E::Refresh => Disposition::Refused("refresh needs its own web delivery mechanism"),
+        E::Input => Disposition::Lowered(Lowered { dom: "input", inline: true, carried: Carried::Text, attachment: Attachment::Listener }),
+        E::Cancel => Disposition::Refused("cancel needs its own web delivery mechanism"),
+        E::Panrelease => Disposition::Refused("panrelease needs its own web delivery mechanism"),
+        E::Pointerdown => Disposition::Refused("pointerdown needs its own web delivery mechanism"),
+        E::Pointerup => Disposition::Refused("pointerup needs its own web delivery mechanism"),
+        E::Pointermove => Disposition::Refused("pointermove needs its own web delivery mechanism"),
+        E::Copy => Disposition::Refused("copy needs its own web delivery mechanism"),
+        E::Cut => Disposition::Refused("cut needs its own web delivery mechanism"),
+        E::Paste => Disposition::Refused("paste needs its own web delivery mechanism"),
+        E::Selectionchange => Disposition::Refused("selectionchange needs its own web delivery mechanism"),
+        E::Beforeunload => Disposition::Refused("beforeunload needs its own web delivery mechanism"),
+        E::Wheel => Disposition::Refused("wheel needs its own web delivery mechanism"),
+        E::Drop => Disposition::Refused("drop needs its own web delivery mechanism"),
+        E::Resize => Disposition::Refused("resize needs its own web delivery mechanism"),
+        E::Seekbackward => Disposition::Refused("seekbackward needs its own web delivery mechanism"),
+        E::Seekforward => Disposition::Refused("seekforward needs its own web delivery mechanism"),
+        E::Seekto => Disposition::Refused("seekto needs its own web delivery mechanism"),
+        E::Previoustrack => Disposition::Refused("previoustrack needs its own web delivery mechanism"),
+        E::Nexttrack => Disposition::Refused("nexttrack needs its own web delivery mechanism"),
+        E::Stop => Disposition::Refused("stop needs its own web delivery mechanism"),
+        E::Fullscreenchange => Disposition::Refused("fullscreenchange needs its own web delivery mechanism"),
+        E::Keyup => Disposition::Lowered(Lowered { dom: "keyup", inline: false, carried: Carried::Key, attachment: Attachment::Listener }),
+        E::Keycapture => Disposition::Lowered(Lowered { dom: "keydown", inline: false, carried: Carried::Key, attachment: Attachment::Capture }),
+        E::Intersect => Disposition::Refused("intersect needs its own web delivery mechanism"),
+        E::Focusin => Disposition::Lowered(Lowered { dom: "focusin", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
+        E::Focusout => Disposition::Lowered(Lowered { dom: "focusout", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
+        E::Close => Disposition::Refused("close needs its own web delivery mechanism"),
+        E::Toggle => Disposition::Refused("toggle needs its own web delivery mechanism"),
+        E::Scrollend => Disposition::Refused("scrollend needs its own web delivery mechanism"),
+        E::Beforeinput => Disposition::Refused("beforeinput needs its own web delivery mechanism"),
+        E::Midimessage => Disposition::Refused("midimessage needs its own web delivery mechanism"),
+        E::Dragenter => Disposition::Refused("dragenter needs its own web delivery mechanism"),
+        E::Dragleave => Disposition::Refused("dragleave needs its own web delivery mechanism"),
+        E::Currententrychange => Disposition::Refused("currententrychange needs its own web delivery mechanism"),
+        E::Navigatesuccess => Disposition::Refused("navigatesuccess needs its own web delivery mechanism"),
+        E::Navigateerror => Disposition::Refused("navigateerror needs its own web delivery mechanism"),
+        E::Atompress => Disposition::Refused("atompress needs its own web delivery mechanism"),
+        E::Newwindow => Disposition::Refused("newwindow needs its own web delivery mechanism"),
+        E::Download => Disposition::Refused("download needs its own web delivery mechanism"),
+        E::Capture => Disposition::Refused("capture needs its own web delivery mechanism"),
+        E::Userpromptopened => Disposition::Refused("userpromptopened needs its own web delivery mechanism"),
+        E::Enterpictureinpicture => Disposition::Refused("enterpictureinpicture needs its own web delivery mechanism"),
+        E::Leavepictureinpicture => Disposition::Refused("leavepictureinpicture needs its own web delivery mechanism"),
+        E::Pictureinpictureerror => Disposition::Refused("pictureinpictureerror needs its own web delivery mechanism"),
+        E::Historyswipe => Disposition::Refused("historyswipe needs its own web delivery mechanism"),
+        E::Swipeleft => Disposition::Refused("swipeleft needs its own web delivery mechanism"),
+        E::Scrolldragstart => Disposition::Refused("scrolldragstart needs its own web delivery mechanism"),
+        E::Scrolldragend => Disposition::Refused("scrolldragend needs its own web delivery mechanism"),
+    }
+}
+pub(crate) fn admit(kind: EventKind) -> Result<Lowered, String> {
+    match disposition(kind) {
+        Disposition::Lowered(row) => Ok(row),
+        Disposition::Refused(reason) => Err(reason.into()),
+        Disposition::Elsewhere { owner, check } => Err(format!(
+            "{kind:?} handler belongs to {owner}; check {check}; add routed href projection before exposing its DOM input"
+        )),
+    }
+}
+pub(crate) fn extended(kind: EventKind) -> bool {
+    matches!(
+        disposition(kind),
+        Disposition::Lowered(Lowered { inline: false, .. })
+    )
+}
+pub(crate) fn replace_once(
+    source: &str,
+    anchor: &str,
+    replacement: &str,
+) -> Result<String, String> {
+    if source.matches(anchor).count() != 1 {
+        return Err(format!(
+            "event attachment needs exactly one {anchor:?} hook; restore the DOM attachment seam"
+        ));
+    }
+    Ok(source.replacen(anchor, replacement, 1))
+}
+/// The runner appends carried values after authored arguments. Scroll always
+/// carries two offsets, followed by its record only when the action declares it.
+pub(crate) fn arguments(row: Lowered, count: usize) -> Result<Vec<&'static str>, String> {
+    let values: &[&str] = match row.carried {
+        Carried::None => &[],
+        Carried::Text => &["e.target.value"],
+        Carried::Control => &[
+            "e.target.type==='checkbox'?e.target.checked:e.target.type==='range'?Number(e.target.value):e.target.value",
+        ],
+        Carried::Key => &["e.key"],
+        Carried::Scroll => &[
+            "e.target.scrollLeft",
+            "e.target.scrollTop",
+            "[e.target.scrollLeft,e.target.scrollTop,e.target.scrollWidth,e.target.scrollHeight,e.target.clientWidth,e.target.clientHeight,null,0]",
+        ],
+    };
+    if count > values.len() {
+        return Err(
+            "event parameters need the carried value or record supported by their kind".into(),
+        );
+    }
+    Ok(values[..count].to_vec())
+}
+pub(crate) fn event_field(kind: EventKind) -> String {
+    let row = admit(kind).expect("admission checked the event row");
+    format!(
+        ",event:{}",
+        serde_json::json!([row.dom, format!("{:?}", row.attachment)])
+    )
+}
+pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
+    let rows: Vec<_> = plan
+        .handlers
+        .iter()
+        .filter(|h| extended(h.event) || (input && h.event == EventKind::Input))
+        .filter_map(|h| admit(h.event).ok())
+        .collect();
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut out = "function attachEvent(n,row){n._eventRun=row.press;if(n._eventAttached)return;n._eventAttached=true;const run=e=>{if(r.isConnected&&r.contains(n)&&n._eventRun)n._eventRun(e)};".to_string();
+    if input && plan.handlers.iter().any(|h| h.event == EventKind::Input) {
+        out.push_str("if(row.event[0]==='input'){n.onbeforeinput=()=>{n._eventEnding=false};n.addEventListener('compositionstart',()=>{n._eventEnding=false;n._eventComposing=true});n.addEventListener('compositionend',e=>{n._eventComposing=false;run(e);n._eventEnding=true});n.addEventListener('input',e=>{if(e.isComposing||n._eventComposing)return;if(n._eventEnding){n._eventEnding=false;return}run(e)});return;}");
+    }
+    if rows.iter().any(|r| r.attachment == Attachment::Frame) {
+        out.push_str("if(row.event[1]==='Frame'){let pending=false;n.addEventListener('scroll',()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;run({target:n,stopPropagation(){}})})},{passive:true});return;}");
+    }
+    out.push_str("n.addEventListener(row.event[0],e=>{run(e)},row.event[1]==='Capture');}");
+    out
+}
+/// Keep press/input output byte-identical when a plan reaches no new mechanism.
+pub(crate) fn wire(plan: &Plan, runtime: &str, anchor: &str) -> Result<String, String> {
+    let helper = self::runtime(plan, anchor == "node.onclick=row.press||null;");
+    if helper.is_empty() {
+        return Ok(runtime.into());
+    }
+    let replacement = format!("if(row.event)attachEvent(node,row);else{{{anchor}}}");
+    let mut runtime = replace_once(runtime, anchor, &replacement)?;
+    if anchor == "if(row.tag!=='input')node.onclick=row.press?node._door:null;" {
+        runtime = replace_once(
+            &runtime,
+            "if(row.tag==='input'){input(node);}",
+            "if(row.tag==='input'&&!row.event){input(node);}",
+        )?;
+    }
+    Ok(helper + &runtime)
+}

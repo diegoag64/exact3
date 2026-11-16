@@ -109,7 +109,7 @@ interface = "web/src/lib.rs"
 # This lane adds 210 lines, under the proposed +220, for typed source rows,
 # record refresh, pointers and spent failed turns; 44 apply the formatter.
 # The merge combines main's 5024 accepted lines with those 210 source lines.
-ceiling = 5234
+ceiling = 5510 # Main counts 5232; 278 lines buy exhaustive unique event dispositions, table-selected inline/listener attachment, composition and one-frame scroll, replacing two admission whitelists.
 
 [[piece]]
 path = "cli"

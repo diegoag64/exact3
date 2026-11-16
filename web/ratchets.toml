@@ -126,3 +126,22 @@ raw = 20626
 brotli = 5549
 script = 19578
 script_brotli = 5302
+
+# Event-only helpers measured from the accepted events fixture. Each row
+# counts the complete helper when only that mechanism is reached.
+# +15 raw bytes per helper refuse callbacks after the mount is detached.
+[events_listener]
+raw = 245
+brotli = 141
+
+[events_input]
+raw = 635
+brotli = 237
+
+[events_scroll]
+raw = 458
+brotli = 228
+
+[events]
+raw = 10320
+brotli = 2972
