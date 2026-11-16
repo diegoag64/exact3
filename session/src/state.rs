@@ -228,6 +228,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let file = self.design.as_ref().filter(|_| edit).map(read);
         let mut reply = None;
         let answer = match op {
+            Op::State(paths) => Answer::State(self.engine.state(&paths)),
+            Op::Screen => Answer::Screen(self.engine.screen()),
             Op::Post(event) => Answer::Verdict(self.engine.post(event)),
             Op::Input(event) => Answer::Verdict(match self.engine.post(event) {
                 Verdict::Queued => self.engine.run(),
@@ -700,6 +702,32 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     /// Whether a wait's condition holds: what satisfied it, or the last value seen.
     pub fn holds(&mut self, until: &Until) -> Result<String, String> {
         let seen = match until {
+            Until::State { paths, .. } => {
+                return crate::condition::evaluate(until, self.engine.state(paths));
+            }
+            Until::Presented(wanted) => {
+                while let Some(revision) = self
+                    .engine
+                    .take_revision()
+                    .map_err(|e| format!("presentation: {e}"))?
+                {
+                    let h = revision.header;
+                    let ack =
+                        exact_engine_api::Acknowledgement::new(h.session, h.revision, h.generation);
+                    if self.engine.acknowledge(ack) != Verdict::Accepted {
+                        return Err("presentation acknowledgement refused".into());
+                    }
+                    self.seen.engine = h.revision;
+                }
+                let revision = self.seen.engine;
+                return crate::condition::presented(
+                    revision,
+                    revision,
+                    revision,
+                    wanted.unwrap_or(revision),
+                    true,
+                );
+            }
             Until::Settled(ticket) => {
                 return match (
                     self.books.outstanding.contains(ticket),

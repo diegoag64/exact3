@@ -1305,7 +1305,6 @@ check = "python3 toolchain/reading.py \"$EXACT_TOOLCHAIN_PACK_ORIGIN\" packed"
 gate = false
 paths = ["toolchain", "cli", "session", "web", "tools/browser", "apps/hello", "Cargo.lock"]
 requires = ["test $(uname -sm | tr ' ' '-') = Linux-x86_64", "test -f \"$EXACT_TOOLCHAIN_PACK_ORIGIN/pack.json\"", "command -v strace", "test -x \"$CHROME\""]
-awaited = { reason = "Unchanged hello has no authored show target; every stage and refusal is retained, and a separate real notes control must pass.", until = "The web session opens unchanged hello and show reads its text" }
 reason = "Fifteen cold and warm hostless and browser hello readings deny checkout access, trace descendants and count successful runs. Loopback transfer and conservative 20 Mbps totals are separate. A refused hello never qualifies the bar."
 
 [[unit]]

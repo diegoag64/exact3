@@ -179,3 +179,109 @@ fn notes_cli_token_colour() {
     assert_eq!(std::fs::read(design).unwrap(), original);
     walk::close(&app, &dir, &["ios"]).unwrap();
 }
+
+#[test]
+#[ignore = "leases an iOS simulator"]
+fn state_and_presented_wait_rows_ios() {
+    let app = exact_apple_tool::root().join("apps/notes");
+    let dir = exact_session::default_dir(&app).unwrap();
+    assert!(!exact_session::socket(&dir).exists());
+    let _closing = Closing(
+        dir,
+        app.join("app.forma"),
+        std::fs::read(app.join("app.forma")).unwrap(),
+    );
+    assert_eq!(
+        exact(&app, &["open", "/notes/1"]).unwrap()["verdict"],
+        "pass"
+    );
+    assert_eq!(
+        exact(&app, &["open", "ios", "/notes/1"]).unwrap()["verdict"],
+        "pass"
+    );
+    for (words, expected) in [
+        (
+            vec!["wait", "ios", "--state", "draft == \"\"", "--within", "0"],
+            "pass",
+        ),
+        (
+            vec![
+                "wait",
+                "ios",
+                "--state",
+                "draft == \"ready\"",
+                "--within",
+                "0",
+            ],
+            "session.wait-missed",
+        ),
+        (
+            vec!["wait", "ios", "--state", "draft", "--within", "0"],
+            "session.refused",
+        ),
+        (
+            vec!["wait", "ios", "--state", "title == \"\"", "--within", "0"],
+            "session.refused",
+        ),
+        (vec!["wait", "ios", "--presented", "--within", "0"], "pass"),
+        (
+            vec!["wait", "ios", "999999", "--presented", "--within", "0"],
+            "session.wait-missed",
+        ),
+        (
+            vec!["wait", "ios", "invalid", "--presented", "--within", "0"],
+            "session.conflicting-arguments",
+        ),
+    ] {
+        let answer = exact(&app, &words).unwrap();
+        eprintln!("iOS {}: {answer}", words.join(" "));
+        if expected == "pass" {
+            assert_eq!(answer["verdict"], "pass");
+        } else {
+            assert_eq!(answer["findings"][0]["id"], expected);
+        }
+        if expected == "session.wait-missed" {
+            let last = answer["findings"][0]["message"].as_str().unwrap();
+            if words.contains(&"--state") {
+                assert!(last.contains("false") && last.contains("left") && last.contains("right"));
+            } else {
+                for word in ["engine", "applied", "presented"] {
+                    assert!(last.contains(word));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        exact(&app, &["type", "ios", "title", "--text", "ready"]).unwrap()["verdict"],
+        "pass"
+    );
+    // Typed into the simulator alone: the session's engine still holds the empty draft.
+    let wait = |host: Option<&str>, expression: &str| {
+        let mut words = vec!["wait"];
+        words.extend(host);
+        words.extend(["--state", expression, "--within", "0"]);
+        exact(&app, &words).unwrap()
+    };
+    let host = wait(Some("ios"), "draft == \"ready\"");
+    eprintln!("iOS state hold after typing: {host}");
+    assert_eq!(host["verdict"], "pass", "the simulator's state: {host}");
+    let engine = wait(None, "draft == \"ready\"");
+    assert_eq!(
+        engine["findings"][0]["id"], "session.wait-missed",
+        "{engine}"
+    );
+    let miss = wait(Some("ios"), "draft == \"other\"");
+    eprintln!("iOS state miss: {miss}");
+    let last = miss["findings"][0]["message"].as_str().unwrap();
+    assert!(
+        last.contains("= false; left = \"ready\"; right = \"other\""),
+        "a miss names both sides' last values: {last}"
+    );
+    let shown = exact(&app, &["show", "ios"]).unwrap();
+    eprintln!("iOS screen: {}", shown["result"]);
+    assert_eq!(shown["verdict"], "pass", "{shown}");
+    let texts = shown["result"]["texts"].as_array().unwrap();
+    for text in ["ready", "Save"] {
+        assert!(texts.iter().any(|t| t == text), "{text} on screen: {shown}");
+    }
+}

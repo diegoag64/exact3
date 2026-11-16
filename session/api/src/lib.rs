@@ -32,6 +32,9 @@ pub enum Op {
     Post(Event),
     Run,
     Sync(Question),
+    /// The committed values of these root state paths, in the persisted text form.
+    State(Vec<String>),
+    Screen,
     /// Deliver a completion through the capability it answers, as the work named it.
     Answer {
         capability: CapabilityInfo,
@@ -121,6 +124,16 @@ pub const LONGEST_WAIT_MS: u64 = 86_400_000;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Until {
+    /// A compiler-checked boolean expression, followed by comparison operands if any, and
+    /// the root state paths they read: the host answers those, the session evaluates.
+    State {
+        expression: String,
+        plan: Vec<u8>,
+        names: Vec<String>,
+        paths: Vec<String>,
+    },
+    /// The last produced revision at admission, or a named revision.
+    Presented(Option<u64>),
     /// A text node or field under the first node with this test id shows exactly `text`.
     Shows { test_id: String, text: String },
     /// The work is answered or cancelled.
@@ -142,6 +155,8 @@ pub struct Reply {
 pub enum Answer {
     Studio(Result<exact_studio_api::Said, exact_studio_api::Refused>),
     Design(String),
+    State(Result<Vec<String>, String>),
+    Screen(Result<Vec<String>, String>),
     Handle(WorkHandle),
     Handles(Vec<WorkHandle>),
     OpenDone(OpenVerdict),

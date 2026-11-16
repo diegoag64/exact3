@@ -155,7 +155,9 @@ interface = "web/src/lib.rs"
 # +7 retains reactive link ink beside the editable development style table.
 # +340 measured lines buy the supplemental value audit and expression-guard continuation.
 # The reservation was 400 lines; the measured ceiling lowers it by 60.
-ceiling = 7483 # Counted after the merged source reduces six lines.
+# +13 buys the development page's state read: its held root state names and `state`, which
+# answers paths with persisted values, and the presentation hold the held-page row uses.
+ceiling = 7502 # Counted on the merged tree: the audit and the state read together.
 
 [[piece]]
 path = "cli"
@@ -218,7 +220,8 @@ interface = "engine/api/src/lib.rs"
 # +318 (aacc1; main 5,780 -> 6,098 counted, formatted) buys the accessibility presenter, linked only by use:
 # Accessibility.swift and its Applier hooks (157), the build's selection from the plan's role and state bindings
 # and its sources (128), the publisher (33).
-ceiling = 6098 # Main 5772 plus 7 lines for numeric heading mapping and its seed; +1 for the lookup record.
+# +4 (wait3): the listener answers the state read and the screen root's texts, and names the observation record.
+ceiling = 6102 # Main 5772 plus 7 lines for numeric heading mapping and its seed; +1 for the lookup record.
 
 
 [[piece]]
@@ -287,7 +290,12 @@ interface = "session/api/src/lib.rs"
 # the answers from the record and the engine's provenance (record.rs); each turn's mounts
 # diffed from the scene after it (state.rs); the engine's scene, places and exclusions
 # through `Provenance` (lib.rs).
-ceiling = 4763 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
+# +301 measured lines buy compiler admission, optional committed-state reads, bounded state and presentation waits and screen text.
+# 5,064 is main's 4,763 plus the qualified wait2 lines (+301). +134 (wait3) is the state
+# wait's evaluation, moved here from the engine piece (which falls by 122) so no host
+# links it: the root paths an expression reads through its derives, a named refusal of
+# resources and mutations, and the expression over a host's values in the VM.
+ceiling = 5198 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
 # 4,332 -> 4,488 (+156) buys `verify` served by the session (LLP 1172.025 A8): the request
 # and the verifier the session binary links, routed by the loop (api, +4; lib.rs, +38); the
 # walk on a worker of its own under a handle (handles.rs, +46; hosts.rs, +3); the command's
@@ -321,7 +329,9 @@ interface = "session/verify/api/src/lib.rs"
 # value; reachability unknown where a scene is unread; the unread count beside a false claim.
 # +3 forwards the seeded engine's mounts, which `Provenance` now asks for.
 # +9 forwards its scene, places and exclusions, which `why` asks for.
-ceiling = 1532
+# +6 counted lines forward the new development reads in the verifier seed engine.
+# 1,535 is main's forwarding and the state read's (wait2, wait3) after the merge.
+ceiling = 1535
 
 [[piece]]
 path = "session/host"
@@ -341,7 +351,9 @@ interim = "session/host/interim"
 # restored at a relaunch (+58).
 # +68 buys the scroll/clock host records, positions, virtual time and replayed inputs.
 # +6 carries the lookup row's record and answer, and the interim host's arm for it.
-ceiling = 787 # +228 measured: machine leases, ownership tokens, explicit liveness errors and named stages.
+# +13 measured lines carry state observations through the development host records and interim carrier.
+# 795: main's 787 plus the state read record and answer (wait2 13, -5 in wait3 as paths).
+ceiling = 795 # +228 measured: machine leases, ownership tokens, explicit liveness errors and named stages.
 # +113: shared launch registry, Send and host-owned design revisions.
 
 [[piece]]
@@ -381,7 +393,11 @@ interface = "engine/api/src/lib.rs"
 # region's place, and the region that keeps a declared test id out of the scene, with the
 # state paths its subject reads (interim/src/why.rs, development only, +195 net).
 # +6 reads the runner's one-traversal sites into a map, so the scene walk is linear in the scene.
-ceiling = 5532 # Includes the previously counted 21-line merge difference.
+# +94 measured lines buy optional development observations through the existing VM and the scene reader; no engine dispatch entry is added.
+# +39 over main's 5,532: the development screen read and the state read (root paths in,
+# persisted values out), generic over the engine so an app that never asks links none of
+# it. The evaluator moved to the session (wait3), down from wait2's +94.
+ceiling = 5571 # Includes the previously counted 21-line merge difference.
 
 interim = "engine/interim"
 
@@ -699,7 +715,8 @@ interface = "session/host/src/lib.rs"
 # +132 buys design-only folding over the launched plan, per-edit revision admission and retained capability seeds.
 # +5 states the iOS host refuses `set-style` and refuses each record it states by name.
 # +2 buys cache-miss-only compilation and an explicit simulator boot boundary.
-ceiling = 800 # +10 keeps a named endpoint hook so partial-launch cleanup is seeded after a real device lease.
+# +4 counted lines refuse an unavailable iOS screen-root observation with its fix.
+ceiling = 804 # +10 keeps a named endpoint hook so partial-launch cleanup is seeded after a real device lease.
 # +10: shared launch entry and launched design revision.
 
 [[piece]]
@@ -712,6 +729,7 @@ interface = "session/host/src/lib.rs"
 # +17 buys DOM scrolling through the carrier and a named real-clock refusal.
 # +26 buys directory and port leases with compile and launch stages.
 # +1 routes the lookup row's record to the page.
+# Lowered to the merged 482 lines: no-target text uses the shared development surface.
 ceiling = 491 # +36 measured lines resolve installed helpers by the browser part pin and refuse missing helpers.
 # +29: shared launch entry and revisions of the page's held source and design.
 

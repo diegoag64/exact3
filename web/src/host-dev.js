@@ -1,4 +1,5 @@
 // The applied projection is also the revision boundary; unchanged turns publish nothing.
+// A held page (the helper's EXACT_SESSION_HOLD_PRESENTATION) applies and never presents.
 let hostApplied=0,hostPresented=0,hostStamp=null,hostRows=[],hostInput={};
 for(const kind of ['click','input','popstate'])addEventListener(kind,event=>{hostInput[kind]={trusted:event.isTrusted,serial:(hostInput[kind]?.serial||0)+1};},true);
 const hostCommit=commitView;
@@ -8,7 +9,7 @@ commitView=()=>{
   if(stamp!==hostStamp){
     hostStamp=stamp;hostRows=prepared;hostApplied++;
     const revision=hostApplied;
-    if(typeof requestAnimationFrame==='function')requestAnimationFrame(()=>requestAnimationFrame(()=>{hostPresented=Math.max(hostPresented,revision);}));
+    if(typeof requestAnimationFrame==='function'&&!self.exactSessionHeld)requestAnimationFrame(()=>requestAnimationFrame(()=>{hostPresented=Math.max(hostPresented,revision);}));
   }
 };
 function hostFind(rows,id){
@@ -49,6 +50,17 @@ r.sessionHost={
     for(let e=n;e&&e!==r;e=e.parentElement){const m=/^n\d+(r\d+:.*):\d+$/.exec(e.dataset.k||'');if(m&&m[1]!==row){row=m[1];keys.unshift(row.slice(row.indexOf(':')+1));}}
     return {site:+n.dataset.site,keys,node:null,test_id:n.dataset.testid??null};
   }),
+  // `wait web --state`: each root state path's committed value in the persisted text form
+  // (records positional, `none` as null); the session evaluates the expression.
+  state:paths=>{
+    const held=read(),out=[];
+    for(const path of paths){
+      const i=hostSlots.indexOf(path);
+      if(i<0)return {Err:'state `'+path+'` is not held by this page; wait on the text it shows'};
+      out.push(JSON.stringify(held[i],(k,v)=>v===undefined?null:typeof v==='number'&&!Number.isFinite(v)?String(v):v)??'null');
+    }
+    return {Ok:out};
+  },
   open:hostOpen,
   frame:()=>({at:{applied:hostApplied,presented:hostPresented},url:hostURL(),verdict,
     input:hostInput,requests:work.flatMap(w=>{const e=book.get(capabilities.find(c=>c.ticket===w.ticket));return e.status==='Pending'?[{...w,target:e.resource===undefined?hostTargets[1][e.mutation]:hostTargets[0][e.resource]}]:[];}),

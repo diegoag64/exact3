@@ -16,6 +16,8 @@ exact-engine-calls = { path = "../engine/calls" }
 exact-engine-carrier = { path = "../engine/carrier" }
 exact-engine-interim = { path = "../engine/interim" }
 exact-location = { path = "../location" }
+exact-plan = { path = "../plan" }
+exact-runner = { path = "../runner" }
 exact-op = { path = "../cli/op" }
 exact-scene = { path = "../scene" }
 exact-session-api = { path = "api" }
@@ -25,7 +27,6 @@ serde_json = "1"
 
 [dev-dependencies]
 caltrain-data = { path = "../apps/caltrain/data" }
-exact-runner = { path = "../runner" }
 exact-engine-slice = { path = "../engine/slice" }
 exact-session-host-interim = { path = "host/interim" }
 exact-session-web = { path = "web" }

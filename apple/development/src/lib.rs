@@ -99,6 +99,7 @@ impl Listener {
                     .clone();
                 Answered::Inspected { file, site }
             }
+            Record::State(paths) => Answered::State(s.engine()?.engine.state(&paths)),
             Record::Mounted(sites) => Answered::Mounted(s.engine()?.engine.mounted(&sites)),
             Record::Revisions => Answered::Revisions,
             Record::Close => Answered::Closed,
@@ -151,6 +152,7 @@ pub unsafe extern "C" fn exact_host_begin(
             Record::Type { test_id, text } => {
                 json!({"type":Listener::node(s,test_id.clone())?,"text":text})
             }
+            Record::Texts(id) if id.is_empty() => json!({"screen":true}),
             Record::Texts(id) => json!({"texts":Listener::node(s,id.clone())?}),
             Record::Back => json!({"back":true}),
             Record::SetToken { .. } => json!({"edited":true}),

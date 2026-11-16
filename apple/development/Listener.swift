@@ -85,6 +85,8 @@ final class HostListener {
                 tree = platformTexts(root, host)
                 if seed == "scene-texts" { shown = host.snapshot!.subtree([node.uint32Value]).map { host.snapshot!.text($0) }.filter { !$0.isEmpty } }
                 else { shown = tree }
+            } else if action["screen"] as? Bool == true {
+                tree = platformTexts(host.window ?? host, host); shown = tree
             }
             if let node = action["style"] as? NSNumber, seed == "scene-style" {
                 (host.views[node.uint32Value] as? UILabel)?.textColor = .magenta

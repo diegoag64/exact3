@@ -377,11 +377,63 @@ impl Running {
         differs.map_or(Ok(Said::Url(reached.0)), Err)
     }
 
+    /// Refuse unsupported observations before starting a wait; freeze its default revision.
+    pub fn admit_wait(&mut self, name: &str, until: &mut Until) -> Result<(), Refused> {
+        let held = self.get(name)?;
+        match until {
+            Until::Presented(wanted) if wanted.is_none() => {
+                let answer = held.send(Record::Revisions);
+                match answer.result {
+                    Ok(Answered::Revisions) => *wanted = Some(answer.at.applied),
+                    other => {
+                        return Err(Refused::new(
+                            Code::Busy,
+                            format!("presented wait on `{name}`: {other:?}"),
+                        ))
+                    }
+                }
+            }
+            Until::State { paths, .. } => {
+                let answer = match held.send(Record::State(paths.clone())).result {
+                    Ok(Answered::State(values)) => values,
+                    other => Err(format!(
+                        "{other:?}; install a host that answers state reads"
+                    )),
+                };
+                if let Err(e) = crate::condition::values(until, answer) {
+                    return Err(Refused::new(
+                        Code::Busy,
+                        format!("state wait on `{name}`: {e}"),
+                    ));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Whether a wait's condition holds on the named host: what satisfied it, or the last
     /// value seen.
     pub fn holds(&mut self, name: &str, until: &Until) -> Result<String, String> {
         let held = self.get(name).map_err(|r| r.message)?;
         let (record, wanted) = match until {
+            Until::State { paths, .. } => {
+                let answer = match held.send(Record::State(paths.clone())).result {
+                    Ok(Answered::State(values)) => values,
+                    other => Err(format!("{other:?}")),
+                };
+                return crate::condition::evaluate(until, answer);
+            }
+            Until::Presented(wanted) => {
+                let at = held.send(Record::Revisions).at;
+                return crate::condition::presented(
+                    at.applied,
+                    at.applied,
+                    at.presented,
+                    wanted.unwrap_or(at.applied),
+                    false,
+                );
+            }
             Until::Settled(ticket) => (Record::Requests, *ticket),
             Until::Shows { test_id, .. } => (Record::Texts(test_id.clone()), 0),
         };

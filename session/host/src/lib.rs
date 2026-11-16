@@ -30,6 +30,8 @@ pub const ENGINE: &str = "engine";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Record {
+    /// The committed values of these root state paths, in the persisted text form.
+    State(Vec<String>),
     /// Boot the app at a URL, or navigate it there.
     Open(String),
     /// Press the first node with this test id.
@@ -105,6 +107,7 @@ impl Record {
             Record::Scroll { .. } => "scroll",
             Record::Clock { .. } => "clock",
             Record::Texts(_) => "show",
+            Record::State(_) => "wait",
             Record::Requests => "requests",
             Record::Reply { .. } => "answer",
             Record::Inspect(_) => "inspect",
@@ -121,6 +124,8 @@ impl Record {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answered {
+    /// Each asked state path's committed value, or why the host cannot read one.
+    State(Result<Vec<String>, String>),
     /// The canonical URL, or the router's refusal.
     Opened(Result<String, Unrouted>),
     /// A press, a typing or a Back: the engine's verdict on its turn, and how it got there.

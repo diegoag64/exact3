@@ -29,7 +29,7 @@ async function fresh(){
   const {targetId}=await cdp.send('Target.createTarget',{url:'about:blank',browserContextId:context});
   ({sessionId:page}=await cdp.send('Target.attachToTarget',{targetId,flatten:true}));
   await call('Page.enable');
-  await call('Page.addScriptToEvaluateOnNewDocument',{source:"self.exactSessionCold=true;self.fetch=(url,options)=>new Promise((resolve,reject)=>{options.signal.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')));});"});
+  await call('Page.addScriptToEvaluateOnNewDocument',{source:(process.env.EXACT_SESSION_HOLD_PRESENTATION?'self.exactSessionHeld=true;':'')+"self.exactSessionCold=true;self.fetch=(url,options)=>new Promise((resolve,reject)=>{options.signal.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')));});"});
   booted=false;at={applied:0,presented:0};
 }
 async function stop(){
@@ -100,8 +100,9 @@ async function act(record){
       break;
     }
     case 'inspect': return {inspected:await evaluate(`${surface}.inspect(${JSON.stringify(value)})`)};
+    case 'state': return {state:await evaluate(`${surface}.state(${JSON.stringify(value)})`)};
     case 'mounted': return {mounted:await evaluate(`${surface}.mounted(${JSON.stringify(value)})`)};
-    case 'texts': return {texts:await evaluate(`${surface}.texts(${JSON.stringify(value)})`)};
+    case 'texts': return {texts:await evaluate(value?`${surface}.texts(${JSON.stringify(value)})`:`(()=>{const out=[];function walk(n){if(n.nodeType===Node.TEXT_NODE){if(n.textContent.trim())out.push(n.textContent);}else if(n.nodeType===Node.ELEMENT_NODE&&!['SCRIPT','STYLE','TEMPLATE'].includes(n.tagName)){if(n.inert||n.hidden||getComputedStyle(n).display==='none')return;if('value' in n)out.push(String(n.value));for(const child of n.childNodes)walk(child);}}walk(document.body);return out;})()`)};
     case 'url': return {url:(await evaluate(surface+'.frame()')).url};
     case 'requests': {
       const frame=await evaluate(surface+'.frame()');

@@ -264,8 +264,15 @@ pub(crate) fn script(
                 .map(|m| plan.str(m.name))
                 .collect::<Vec<_>>()
         ]);
+        let held = reached
+            .iter()
+            .map(|id| plan.str(plan.slots[*id as usize].name))
+            .collect::<Vec<_>>();
         js.push_str(&format!(
-            "const hostTargets={targets},hostSites={};",
+            "const hostSlots={},hostTargets={targets},hostSites={};",
+            serde_json::to_string(&held)
+                .unwrap()
+                .replace('<', "\\u003c"),
             serde_json::to_string(&census.sites)
                 .unwrap()
                 .replace('<', "\\u003c")

@@ -57,7 +57,7 @@ if fetch["exit"] == 0:
         index = page / "index.html"
         results["page"] = {"matches": index.is_file() and "Hello world" in index.read_text()}
     if config["browser"] and opened["exit"] == 0:
-        shown = run("show", ["show", "web", config["test_id"]])
+        shown = run("show", ["show", "web", *([config["test_id"]] if config["test_id"] else [])])
         result = json.loads(shown["stdout"])
         results["shown_text"] = {"matches": config["text"] in result.get("result", {}).get("texts", [])}
     run("close", ["close"])
@@ -174,7 +174,7 @@ def main():
                     (root / "config.json").write_text(json.dumps({"app": app_name, "hash": digest, "origin": url,
                         "browser": leg == "browser", "example": "notes" if leg == "browser" and control else "hello",
                         "url": "/missing" if leg == "browser" and control else "/",
-                        "test_id": "not-found-title" if control else "hello", "text": "Page not found" if control else "Hello world"}))
+                        "test_id": "not-found-title" if control else None, "text": "Page not found" if control else "Hello world"}))
                     trace = root / f"{mode}.trace"
                     before_bytes, before_requests = server.transferred, server.requests
                     subprocess.run(["/usr/bin/strace", "-f", "-e", "trace=execve,openat", "-o", str(trace),

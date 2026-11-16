@@ -676,18 +676,16 @@ output = '''
 
 [[operation]]
 verb = "show"
-summary = "Print the texts a node shows."
-description = """
-The texts under the first node with the test id, in tree order: its text nodes
-and its fields' values."""
+summary = "Read screen or node text."
+description = """Without a test id, read the screen. With one, read its subtree's texts and field values in tree order."""
 handler = "exact_session::cli::show"
 hosts = ["web", "ios"]
 engine = true
-target = { name = "test-id", required = true, help = "The node's test id." }
+target = { name = "test-id", required = false, help = "The node's test id." }
 side_effects = []
 progress = "none"
 cancellation = "instant"
-refusals = ["session.no-app", "session.not-running", "session.no-target"]
+refusals = ["session.no-app", "session.not-running", "session.no-target", "session.refused"]
 refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
 output = '''
 {
@@ -809,15 +807,15 @@ output = '''
 
 [[operation]]
 verb = "wait"
-summary = "Wait for a handle verdict, a shown text or a settled request."
-description = """
-Returns when the condition holds, checked after each turn, or refuses when the
-bound passes, naming the last value seen. A handle miss names its current stage and elapsed time, and leaves the work running. A completed handle returns the blocking open answer."""
+summary = "Wait for a condition or handle."
+description = """Check after turns; a miss names the last value. A handle miss names its stage and elapsed time and leaves it running. Completed handles return the open answer."""
 handler = "exact_session::cli::wait"
 hosts = ["web", "ios"]
 engine = true
-target = { name = "test-id", required = false, help = "A handle, or the node `--shows` reads." }
+target = { name = "test-id", required = false, help = "Handle, test id, or revision." }
+flags = [{ name = "presented", help = "Wait for presentation (default: latest revision)." }]
 args = [
+  { name = "state", type = "string", required = false, help = "Boolean Contract expression." },
   { name = "shows", type = "string", required = false, help = "A text the node shows." },
   { name = "settled", type = "integer", required = false, min = 0, max = 9223372036854775807, help = "A ticket, answered or cancelled." },
   { name = "within", type = "integer", required = true, min = 0, max = 86400000, help = "The bound, in milliseconds." },

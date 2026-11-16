@@ -22,9 +22,11 @@ mod calls_tests;
 mod carried;
 pub mod cli;
 pub mod client;
+mod condition;
 pub mod edit;
 mod handles;
 mod hosts;
+mod observed;
 mod state;
 
 pub use carried::{built as built_carrier, Carrying, Starts};
@@ -103,6 +105,8 @@ pub fn copy_app(from: &Path, to: &Path) -> io::Result<()> {
 /// revision and no checkpoint. The session reads a style on its own engine from it, as a
 /// host reads one from the scene it presents (LLP 1172.025 A2a).
 pub trait Resolved {
+    fn state(&self, paths: &[String]) -> Result<Vec<String>, String>;
+    fn screen(&self) -> Result<Vec<String>, String>;
     /// The scene as a whole snapshot would carry it; none before the app has a root.
     fn resolved(&self) -> Result<Option<Tables>, String>;
 }
@@ -127,12 +131,26 @@ impl Carries for Calling<AppSources> {
 }
 
 impl Resolved for Interim {
+    fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
+        self.state(paths)
+    }
+    fn screen(&self) -> Result<Vec<String>, String> {
+        self.screen()
+    }
+
     fn resolved(&self) -> Result<Option<Tables>, String> {
         self.walk()
     }
 }
 
 impl Resolved for Calling<AppSources> {
+    fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
+        (**self).state(paths)
+    }
+    fn screen(&self) -> Result<Vec<String>, String> {
+        (**self).screen()
+    }
+
     fn resolved(&self) -> Result<Option<Tables>, String> {
         self.walk()
     }
@@ -672,7 +690,7 @@ fn serve<E: Carries + Resolved + Provenance>(
             Ok(Msg::Call(
                 seq,
                 Ok(Op::Wait {
-                    until,
+                    mut until,
                     within_ms,
                     host,
                 }),
@@ -681,7 +699,9 @@ fn serve<E: Carries + Resolved + Provenance>(
                 let bound = Duration::from_millis(within_ms);
                 let by =
                     (within_ms <= api::LONGEST_WAIT_MS).then(|| Instant::now().checked_add(bound));
-                let unheld = host.as_deref().and_then(|h| hosts.get(h).err());
+                let unheld = host
+                    .as_deref()
+                    .and_then(|h| hosts.admit_wait(h, &mut until).err());
                 match by.flatten() {
                     _ if unheld.is_some() => {
                         let result = Err(unheld.expect("refused"));

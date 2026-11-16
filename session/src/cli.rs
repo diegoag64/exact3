@@ -498,12 +498,16 @@ pub fn back(request: &Request) -> Outcome {
 /// The texts under the first node with the request's test id, on its host or the engine.
 fn shown(r: &Request, client: &Client) -> Result<Vec<String>, Diagnostic> {
     let Some(host) = r.host else {
+        if r.target.is_none() {
+            let read = ask(client, Op::Screen, pick!(Answer::Screen, value => value))?;
+            return read.map_err(|e| explained(ids::SESSION_REFUSED, e));
+        }
         let node = find(client, target(r))?;
         return texts(sync(client, Question::Text { node })?);
     };
     match on(client, host, Record::Texts(target(r).into()))? {
         // A host answers no texts when no node has the test id.
-        Hosted::Texts(t) if t.is_empty() => {
+        Hosted::Texts(t) if t.is_empty() && r.target.is_some() => {
             let message = format!("no node has test id `{}`", target(r));
             Err(explained(ids::SESSION_NO_TARGET, message))
         }
@@ -591,19 +595,49 @@ pub fn wait(request: &Request) -> Outcome {
     // The table bounds both to non-negative values.
     let within_ms = request.integer("within").unwrap_or_default() as u64;
     let shows = request.string("shows").map(String::from);
-    if let (Some(handle), None, None, None) = (
-        request.target.clone(),
-        shows.as_ref(),
-        request.integer("settled"),
-        request.host,
-    ) {
-        return run(request, |_, client| wait_handle(client, handle, within_ms));
+    let state = request.string("state");
+    let presented = request.flag("presented");
+    if !presented && state.is_none() {
+        if let (Some(handle), None, None, None) = (
+            request.target.clone(),
+            shows.as_ref(),
+            request.integer("settled"),
+            request.host,
+        ) {
+            return run(request, |_, client| wait_handle(client, handle, within_ms));
+        }
     }
-    let until = match (request.target.clone(), shows, request.integer("settled")) {
-        (Some(test_id), Some(text), None) => Until::Shows { test_id, text },
-        (None, None, Some(ticket)) => Until::Settled(ticket as u64),
-        _ => return conflicting("wait for a test id and `--shows`, or for `--settled`"),
-    };
+    let until =
+        match (
+            request.target.clone(),
+            shows,
+            request.integer("settled"),
+            state,
+            presented,
+        ) {
+            (None, None, None, Some(expression), false) => {
+                match crate::condition::compile(&request.cwd, expression) {
+                    Ok(until) => until,
+                    Err(message) => {
+                        return Outcome::refused(vec![explained(ids::SESSION_REFUSED, message)])
+                    }
+                }
+            }
+            (revision, None, None, None, true) => {
+                let revision = match revision.map(|v| v.parse::<u64>()).transpose() {
+                    Ok(value) => value,
+                    Err(_) => {
+                        return conflicting("a presented revision must be a non-negative integer")
+                    }
+                };
+                Until::Presented(revision)
+            }
+            (Some(test_id), Some(text), None, None, false) => Until::Shows { test_id, text },
+            (None, None, Some(ticket), None, false) => Until::Settled(ticket as u64),
+            _ => return conflicting(
+                "give `--state`, `--presented`, a test id with `--shows`, `--settled`, or a handle",
+            ),
+        };
     run(request, |r, client| {
         let host = r.host.map(String::from);
         let op = Op::Wait {

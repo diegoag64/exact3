@@ -55,10 +55,12 @@ retaining the loopback transfer cost. The browser helper is resolved from the
 browser hash beside the installed core; a missing or unpinned installed helper
 never falls back to the checkout. Contributor builds use their checkout helper.
 
-Unchanged hello opens through its development surface. It has no authored test id
-for `show`; the browser reading records `session.no-target` and fails that stage.
-The row does not qualify the sixty-second bar until the unchanged app can be shown
-through a declared operation. Its release publication retains every byte.
+Unchanged hello opens through its development surface. `show web` without a
+target reads the screen's text from the platform tree; the app needs no test ids.
+The installed reading in `readings/wait2.json` completes fifteen of fifteen cold
+and warm browser rows: 3.606 s cold and 2.545 s warm at the median, with 23.778 s
+cold at the 20 Mbps equivalent. Verification runs, checkout reads are denied and
+no compiler executes. The release publication retains every byte.
 `reading.py DIRECTORY HASH notes-control` separately runs the unchanged routed
 notes publication at `/missing` and shows `not-found-title`. That control proves
 relocation and real browser operation and cannot qualify the browser hello bar.
@@ -76,6 +78,6 @@ or missing referenced archive refuses retention before deletion.
 sizes and packing sequence. `pack.json` selects the latest complete record.
 A later publishing step would read that record, its hash-named archives and the
 bootstrap, verify their identities and qualification, then sign and host them.
-The two reading rows use this same origin: the browser hello row explicitly
-awaits a show target on unchanged hello, while the real notes control must pass.
+The two reading rows use this same origin. The browser hello row reads its screen
+without a target; the real notes control still reads its authored test id.
 No signing, external origin or publishing step is implemented here.

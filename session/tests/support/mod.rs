@@ -670,6 +670,13 @@ impl exact_session::Carries for Stub {
 }
 
 impl exact_session::Resolved for Stub {
+    fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
+        self.0.state(paths)
+    }
+    fn screen(&self) -> Result<Vec<String>, String> {
+        self.0.screen()
+    }
+
     fn resolved(&self) -> Result<Option<exact_scene::Tables>, String> {
         self.0.walk()
     }

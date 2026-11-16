@@ -20,10 +20,10 @@ Verbs:
   press            Press the node with a test id, as one turn.
   type             Set a field's text, as one turn.
   back             Go Back, as the platform's Back does.
-  show             Print the texts a node shows.
+  show             Read screen or node text.
   requests         List the work the app released that is not yet answered.
   answer           Answer one outstanding request with a response file or a failure.
-  wait             Wait for a handle verdict, a shown text or a settled request.
+  wait             Wait for a condition or handle.
   provenance       Look up the compiler nodes at a source place or test id.
   lookup           List the nodes on screen a source place's declaration made.
   inspect          Print where a node was declared and the tokens its style read.
@@ -1342,19 +1342,18 @@ Its result, when it passes:
 ## `show`
 
 ```text
-exact show: Print the texts a node shows.
+exact show: Read screen or node text.
 
-Usage: exact show [host] <test-id>
+Usage: exact show [host] [test-id]
 
-The texts under the first node with the test id, in tree order: its text nodes
-and its fields' values.
+Without a test id, read the screen. With one, read its subtree's texts and field values in tree order.
 
 Hosts: web, ios; or none, for the session's engine.
-Target: <test-id>, required. The node's test id.
+Target: <test-id>, optional. The node's test id.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.not-running, session.no-target, and the parser's.
+Refusals: session.no-app, session.not-running, session.no-target, session.refused, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -1608,19 +1607,21 @@ Its result, when it passes:
 ## `wait`
 
 ```text
-exact wait: Wait for a handle verdict, a shown text or a settled request.
+exact wait: Wait for a condition or handle.
 
-Usage: exact wait [host] [test-id] [--shows <string>] [--settled <integer>] --within <integer>
+Usage: exact wait [host] [test-id] [--state <string>] [--shows <string>] [--settled <integer>] --within <integer> [--presented]
 
-Returns when the condition holds, checked after each turn, or refuses when the
-bound passes, naming the last value seen. A handle miss names its current stage and elapsed time, and leaves the work running. A completed handle returns the blocking open answer.
+Check after turns; a miss names the last value. A handle miss names its stage and elapsed time and leaves it running. Completed handles return the open answer.
 
 Hosts: web, ios; or none, for the session's engine.
-Target: <test-id>, optional. A handle, or the node `--shows` reads.
+Target: <test-id>, optional. Handle, test id, or revision.
 Arguments:
+  --state <string>  optional. Boolean Contract expression.
   --shows <string>  optional. A text the node shows.
   --settled <integer>  optional. A ticket, answered or cancelled.
   --within <integer>  required. The bound, in milliseconds.
+Flags:
+  --presented  Wait for presentation (default: latest revision).
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.

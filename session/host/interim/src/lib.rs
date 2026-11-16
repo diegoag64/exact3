@@ -168,6 +168,11 @@ impl Interim {
                 }
             }
             Record::Open(url) => Answered::Opened(said!(self, Op::Open(url), Said::Opened)),
+            Record::State(paths) => Answered::State(said!(self, Op::State(paths), Said::State)),
+            Record::Texts(id) if id.is_empty() => Answered::Texts(
+                said!(self, Op::Screen, Said::Screen)
+                    .map_err(|e| explained(ids::SESSION_REFUSED, e))?,
+            ),
             Record::Texts(id) => Answered::Texts(match self.node(&id)? {
                 None => vec![],
                 Some(node) => match self.ask(Question::Text { node })? {

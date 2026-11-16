@@ -234,3 +234,155 @@ fn four_rows(name: &str) {
     assert_eq!(result, Ok(if name == "feed" { 56 } else { 16 }));
     walk::close(&app, &dir, &["web"]).unwrap();
 }
+
+#[test]
+fn hello_screen_and_presented_rows() {
+    assert!(Command::new(env!("CARGO"))
+        .args(["build", "--quiet", "-p", "exact-cli", "--bins"])
+        .status()
+        .unwrap()
+        .success());
+    let scratch = tempfile::Builder::new()
+        .prefix("ex-hello-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let app = scratch.path().join("app");
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/hello"),
+        &app,
+    );
+    let source = std::fs::read(app.join("app.contract")).unwrap();
+    let dir = exact_session::default_dir(&app).unwrap();
+    let _cleanup = Cleanup(vec![dir]);
+    let opened = exact(&app, &["open", "web", "/"]).unwrap();
+    assert_eq!(opened["verdict"], "pass", "{opened}");
+    let shown = exact(&app, &["show", "web"]).unwrap();
+    assert_eq!(
+        shown["result"]["texts"],
+        serde_json::json!(["Hello world"]),
+        "{shown}"
+    );
+    let held = exact(&app, &["wait", "web", "--presented", "--within", "0"]).unwrap();
+    eprintln!("Chrome presented hold: {held}");
+    assert_eq!(held["verdict"], "pass", "{held}");
+    let miss = exact(
+        &app,
+        &["wait", "web", "999999", "--presented", "--within", "0"],
+    )
+    .unwrap();
+    eprintln!("Chrome presented miss: {miss}");
+    assert_eq!(miss["findings"][0]["id"], "session.wait-missed");
+    for name in ["engine", "applied", "presented"] {
+        assert!(miss["findings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains(name));
+    }
+    let refusal = exact(
+        &app,
+        &["wait", "web", "invalid", "--presented", "--within", "0"],
+    )
+    .unwrap();
+    eprintln!("Chrome presented refusal: {refusal}");
+    assert_eq!(
+        refusal["findings"][0]["id"],
+        "session.conflicting-arguments"
+    );
+    let missing = exact(&app, &["show", "web", "missing"]).unwrap();
+    assert_eq!(missing["findings"][0]["id"], "session.no-target");
+    assert_eq!(std::fs::read(app.join("app.contract")).unwrap(), source);
+    exact(&app, &["close"]).unwrap();
+}
+
+#[test]
+// The page answers the state paths the expression reads; the session evaluates. Typing into
+// the page alone makes the page and the session's engine differ, so an answer taken from the
+// engine is refused by the row that waits on the page.
+fn state_wait_rows_web() {
+    let scratch = tempfile::Builder::new()
+        .prefix("ex-state-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let app = scratch.path().join("app");
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes"),
+        &app,
+    );
+    let _cleanup = Cleanup(vec![exact_session::default_dir(&app).unwrap()]);
+    assert_eq!(
+        exact(&app, &["open", "/notes/1"]).unwrap()["verdict"],
+        "pass"
+    );
+    assert_eq!(
+        exact(&app, &["open", "web", "/notes/1"]).unwrap()["verdict"],
+        "pass"
+    );
+    let wait = |host: Option<&str>, expression: &str| {
+        let mut words = vec!["wait"];
+        words.extend(host);
+        words.extend(["--state", expression, "--within", "0"]);
+        exact(&app, &words).unwrap()
+    };
+    let held = wait(Some("web"), "draft == \"\"");
+    eprintln!("Chrome state hold: {held}");
+    assert_eq!(held["verdict"], "pass", "{held}");
+    for expression in ["draft", "undeclaredName == true", "title == \"\""] {
+        let refusal = wait(Some("web"), expression);
+        eprintln!("Chrome state refusal {expression}: {refusal}");
+        assert_eq!(refusal["findings"][0]["id"], "session.refused", "{refusal}");
+    }
+    assert_eq!(
+        exact(&app, &["type", "web", "title", "--text", "ready"]).unwrap()["verdict"],
+        "pass"
+    );
+    let host = wait(Some("web"), "draft == \"ready\"");
+    assert_eq!(host["verdict"], "pass", "the page's state: {host}");
+    let engine = wait(None, "draft == \"ready\"");
+    assert_eq!(
+        engine["findings"][0]["id"], "session.wait-missed",
+        "{engine}"
+    );
+    let miss = wait(Some("web"), "draft == \"other\"");
+    eprintln!("Chrome state miss: {miss}");
+    assert_eq!(miss["findings"][0]["id"], "session.wait-missed", "{miss}");
+    let last = miss["findings"][0]["message"].as_str().unwrap();
+    assert!(
+        last.contains("= false; left = \"ready\"; right = \"other\""),
+        "a miss names both sides' last values: {last}"
+    );
+}
+
+#[test]
+// A page held between applying and presenting: the presented wait misses at the applied
+// revision, naming both, until the page presents.
+fn presented_wait_waits_for_the_page_web() {
+    let scratch = tempfile::Builder::new()
+        .prefix("ex-held-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let app = scratch.path().join("app");
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/hello"),
+        &app,
+    );
+    let _cleanup = Cleanup(vec![exact_session::default_dir(&app).unwrap()]);
+    let held = |words: &[&str]| {
+        let output = Command::new(binary())
+            .args(words)
+            .arg("--json")
+            .env("EXACT_SESSION_HOLD_PRESENTATION", "1")
+            .current_dir(&app)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(held(&["open", "web", "/"])["verdict"], "pass");
+    let miss = held(&["wait", "web", "--presented", "--within", "0"]);
+    eprintln!("Chrome presented miss while held: {miss}");
+    assert_eq!(miss["findings"][0]["id"], "session.wait-missed", "{miss}");
+    let last = miss["findings"][0]["message"].as_str().unwrap();
+    assert!(
+        last.contains("applied 1 presented 0; wanted 1"),
+        "names the applied and presented revisions: {last}"
+    );
+}
