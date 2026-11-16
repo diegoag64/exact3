@@ -58,7 +58,10 @@ check = "cargo test -p exact-cli -p exact-governs"
 seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
 # The corrected scanner counts 34 existing lines after a quoted glob pattern.
-ceiling = 5463
+# +27 buys a session verb's optional host (LLP 1172.025 A2a): the table's
+# `engine` field and its generation, the parser's refusal of a host the session
+# does not hold, its help line, input schema and row.
+ceiling = 5490
 
 [[piece]]
 path = "diag"
@@ -90,6 +93,16 @@ check = "cargo test -p exact-session"
 seeded = "cargo test -p exact-session seeded_"
 interface = "session/api/src/lib.rs"
 ceiling = 1226 # Edits journaled between turns, and the design file restored before a replay.
+
+[[piece]]
+path = "session/host"
+check = "cargo test -p exact-session-host-conformance"
+seeded = "cargo test -p exact-session-host-conformance seeded_"
+interface = "session/host/src/lib.rs"
+interim = "session/host/interim"
+# The interface (104 lines) and the interim host over the session's client (156);
+# the conformance check under tests/ is outside the count.
+ceiling = 260
 
 [[piece]]
 path = "engine"

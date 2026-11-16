@@ -359,7 +359,8 @@ pub fn parse(
             }
         }
     }
-    if host.is_none() && !op.hosts.is_empty() && errors.is_empty() && !asked_help {
+    let needs_host = !op.hosts.is_empty() && !op.engine;
+    if host.is_none() && needs_host && errors.is_empty() && !asked_help {
         let d = refusal(
             ids::CLI_MISSING_ARGUMENT,
             format!("`{}` needs a host", op.verb),
@@ -444,7 +445,14 @@ pub fn parse(
 }
 
 fn host_unsupported(op: &OpSpec, line: &CommandLine, at: usize, host: &str) -> Diagnostic {
-    let (message, fact, expected) = if op.hosts.is_empty() {
+    let (message, fact, expected) = if op.hosts.is_empty() && op.engine {
+        let verb = op.verb;
+        (
+            format!("`{verb}` acts on the session's engine, and the session holds no `{host}`"),
+            format!("the session holds no `{host}`"),
+            "no host: the session's engine".to_string(),
+        )
+    } else if op.hosts.is_empty() {
         (
             format!("`{}` takes no host, and `{host}` is one", op.verb),
             format!("`{}` takes no host", op.verb),
@@ -462,7 +470,12 @@ fn host_unsupported(op: &OpSpec, line: &CommandLine, at: usize, host: &str) -> D
         .expected(expected)
         .actual(format!("`{host}`"))
         .host_fact(host, fact);
-    if op.hosts.is_empty() {
+    if op.engine {
+        // Without the host it acts on another app: a guess to read.
+        let (title, argv) = ("Run it on the session's engine", line.without(&[at]));
+        let fix = Fix::command(title, Applicability::PossiblyWrong, argv);
+        d.fix(fix).fix(help_fix(Some(op.verb)))
+    } else if op.hosts.is_empty() {
         dropping(d, op, line, &[at], "Run it without the host")
     } else {
         d.fix(help_fix(Some(op.verb)))
@@ -570,6 +583,7 @@ mod tests {
             description: "d",
             handler: nothing,
             hosts,
+            engine: false,
             target,
             flags: &[],
             args: &[],

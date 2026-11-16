@@ -42,11 +42,15 @@ pub fn verb(op: &OpSpec) -> String {
         op.usage(),
         op.description
     );
-    if op.hosts.is_empty() {
-        out.push_str("Hosts: none; it takes no host.\n");
-    } else {
-        out.push_str(&format!("Hosts: {}; it needs one.\n", op.hosts.join(", ")));
-    }
+    let hosts = op.hosts.join(", ");
+    out.push_str(&match (op.hosts.is_empty(), op.engine) {
+        (true, false) => "Hosts: none; it takes no host.\n".to_string(),
+        (true, true) => "Hosts: the session's engine.\n".to_string(),
+        (false, engine) => {
+            let none = [" it needs one", " or none, for the session's engine"][engine as usize];
+            format!("Hosts: {hosts};{none}.\n")
+        }
+    });
     match &op.target {
         Some(t) => {
             let need = if t.required { "required" } else { "optional" };

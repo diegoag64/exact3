@@ -18,6 +18,7 @@ pub fn row(op: &OpSpec) -> Value {
         "summary": op.summary,
         "description": op.description,
         "hosts": op.hosts,
+        "engine": op.engine,
         "target": op.target.as_ref().map(|t| json!({ "name": t.name, "required": t.required, "help": t.help })),
         "flags": flags(op.flags),
         "args": op.args.iter().map(|a| json!({ "name": a.name, "type": a.kind.word(), "required": a.required, "help": a.help })).collect::<Vec<_>>(),
@@ -36,7 +37,7 @@ fn table_text(rows: &[&OpSpec]) -> String {
     let mut out = String::new();
     for op in rows {
         let hosts = if op.hosts.is_empty() {
-            "-".to_string()
+            ["-", "engine"][op.engine as usize].to_string()
         } else {
             op.hosts.join(",")
         };

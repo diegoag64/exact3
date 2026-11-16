@@ -997,6 +997,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-session-host"
+version = "0.1.0"
+dependencies = [
+ "exact-diag",
+ "exact-engine-api",
+ "exact-session-api",
+ "serde",
+]
+
+[[package]]
+name = "exact-session-host-conformance"
+version = "0.1.0"
+dependencies = [
+ "exact-engine-api",
+ "exact-session",
+ "exact-session-host",
+ "exact-session-host-interim",
+ "serde",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "exact-session-host-interim"
+version = "0.1.0"
+dependencies = [
+ "exact-diag",
+ "exact-engine-api",
+ "exact-session",
+ "exact-session-host",
+]
+
+[[package]]
 name = "exact-static-web"
 version = "0.1.0"
 dependencies = [

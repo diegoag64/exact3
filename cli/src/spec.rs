@@ -113,8 +113,11 @@ pub struct OpSpec {
     pub summary: &'static str,
     pub description: &'static str,
     pub handler: Handler,
-    /// Empty: the verb takes no host. Otherwise it needs one of these.
+    /// The hosts it can be aimed at. Unless `engine`, empty means it takes no host and
+    /// otherwise it needs one of these.
     pub hosts: &'static [&'static str],
+    /// The host is optional: with none, the verb acts on the session's own engine.
+    pub engine: bool,
     pub target: Option<TargetSpec>,
     pub flags: &'static [FlagSpec],
     pub args: &'static [ArgSpec],
@@ -138,7 +141,7 @@ impl OpSpec {
     pub fn usage(&self) -> String {
         let mut out = format!("exact {}", self.verb);
         if !self.hosts.is_empty() {
-            out.push_str(" <host>");
+            out.push_str([" <host>", " [host]"][self.engine as usize]);
         }
         match &self.target {
             Some(t) if t.required => out.push_str(&format!(" <{}>", t.name)),

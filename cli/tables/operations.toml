@@ -15,7 +15,11 @@
 #   handler       the Rust path of a `fn(&exact_op::Request) -> exact_op::Outcome`;
 #                 a handler in another crate is named by that crate's path
 #   hosts         the hosts it runs on; empty means it takes no host, and a
-#                 verb with hosts needs one
+#                 verb with hosts needs one, unless `engine`
+#   engine        optional, false by default: true for a session verb, whose
+#                 host is optional; with none it acts on the session's own
+#                 engine (LLP 1172.025 A2a). A host it does not list is
+#                 refused by name: the session holds no other host yet
 #   target        optional: name, required, help
 #   flags         its own flags (each a boolean switch): name, help
 #   args          its named arguments, each taking a value as `--name <value>`
@@ -58,9 +62,11 @@ refusals = [
 # app's session through the M1 slice (open, press, type, back, show, requests,
 # answer, wait, inspect, set-token, reopen), their pages and the lines that
 # list named arguments, to 11,912 bytes.
+# Lowered by the session verbs' optional host (LLP 1172.025 A2a): their host
+# line is 2 bytes shorter, to 11,890 bytes.
 [budget]
 verbs = 17
-help_bytes = 11912
+help_bytes = 11890
 
 [[flag]]
 name = "json"
@@ -162,13 +168,14 @@ output = '''
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["verb", "summary", "description", "hosts", "target", "flags", "args", "side_effects",
+        "required": ["verb", "summary", "description", "hosts", "engine", "target", "flags", "args", "side_effects",
                      "progress", "cancellation", "refusals", "input_schema", "output_schema"],
         "properties": {
           "verb": { "type": "string" },
           "summary": { "type": "string" },
           "description": { "type": "string" },
           "hosts": { "type": "array", "items": { "type": "string" } },
+          "engine": { "type": "boolean", "description": "With no host, it acts on the session's own engine." },
           "target": {
             "anyOf": [
               { "type": "null" },
@@ -473,6 +480,7 @@ it there. The first open boots at the URL; a later one navigates, as a link
 does."""
 handler = "exact_session::cli::open"
 hosts = []
+engine = true
 target = { name = "url", required = true, help = "A URL the app's routes declare, such as /notes/2." }
 side_effects = ["writes-files", "spawns"]
 progress = "none"
@@ -517,6 +525,7 @@ Presses the first node carrying the test id, and reports what its turn
 released and cancelled."""
 handler = "exact_session::cli::press"
 hosts = []
+engine = true
 target = { name = "test-id", required = true, help = "The node's test id." }
 side_effects = []
 progress = "none"
@@ -560,6 +569,7 @@ description = """
 Gives the field with the test id its whole new text, as typing it would."""
 handler = "exact_session::cli::type_text"
 hosts = []
+engine = true
 target = { name = "test-id", required = true, help = "The field's test id." }
 args = [{ name = "text", type = "string", required = true, help = "The field's new text." }]
 side_effects = []
@@ -604,6 +614,7 @@ description = """
 Runs the platform's Back from the selected visit, as one turn."""
 handler = "exact_session::cli::back"
 hosts = []
+engine = true
 side_effects = []
 progress = "none"
 cancellation = "instant"
@@ -647,6 +658,7 @@ The texts under the first node with the test id, in tree order: its text nodes
 and its fields' values."""
 handler = "exact_session::cli::show"
 hosts = []
+engine = true
 target = { name = "test-id", required = true, help = "The node's test id." }
 side_effects = []
 progress = "none"
@@ -674,6 +686,7 @@ Each request the session holds for an answer, by ticket. Nothing goes to a
 network; `exact answer` gives each its reply."""
 handler = "exact_session::cli::requests"
 hosts = []
+engine = true
 side_effects = []
 progress = "none"
 cancellation = "instant"
@@ -715,6 +728,7 @@ body is the file (status 200 unless given), or a failure that reached no
 server."""
 handler = "exact_session::cli::answer"
 hosts = []
+engine = true
 target = { name = "ticket", required = true, help = "The request's ticket, from `exact requests`." }
 args = [
   { name = "body", type = "path", required = false, help = "The response's body." },
@@ -764,6 +778,7 @@ Returns when the condition holds, checked after each turn, or refuses when the
 bound passes, naming the last value seen."""
 handler = "exact_session::cli::wait"
 hosts = []
+engine = true
 target = { name = "test-id", required = false, help = "The node `--shows` reads." }
 args = [
   { name = "shows", type = "string", required = false, help = "A text the node shows." },
@@ -795,6 +810,7 @@ The declaration's file and text, and each style property with the design token
 it resolved through."""
 handler = "exact_session::cli::inspect"
 hosts = []
+engine = true
 target = { name = "test-id", required = true, help = "The node's test id." }
 side_effects = []
 progress = "none"
@@ -832,6 +848,7 @@ Writes the token's new value into the design and swaps the plan in place;
 prints the design's changed lines."""
 handler = "exact_session::cli::set_token"
 hosts = []
+engine = true
 target = { name = "token", required = true, help = "The token's name, such as note.ink." }
 args = [{ name = "value", type = "string", required = true, help = "Its new value." }]
 side_effects = ["writes-files"]
@@ -860,6 +877,7 @@ checkpoint. It stands only if the replay gives the same turn records; the
 session then continues from there."""
 handler = "exact_session::cli::reopen"
 hosts = []
+engine = true
 target = { name = "checkpoint", required = true, help = "A checkpoint id, from any session verb's result." }
 side_effects = []
 progress = "none"

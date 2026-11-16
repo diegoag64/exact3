@@ -1,0 +1,162 @@
+//! The records a resident session and a running host exchange (LLP 1172.025 A2a). A host
+//! holds one running app; the session sends it one record at a time and takes one answer.
+//! The records are serializable, so a carrier sends them over a socket or DevTools; nothing
+//! here names the carrier. The session's own engine is the host [`ENGINE`], with no platform.
+//!
+//! Not here yet, and where each attaches:
+//! - waits: the session evaluates them over these answers, so they need no record;
+//! - token edits and plan swap: a record that carries a new plan, once a host can swap one
+//!   (LLP 1177 §2 item 1), answered like `Open`;
+//! - the presentation protocol (resize, acknowledge, refuse) and platform observations,
+//!   which stay between a host and its own engine;
+//! - the lease (LLP 1172.025 A7), which a carrier takes before it launches a host.
+#![forbid(unsafe_code)]
+pub use exact_diag::Diagnostic;
+use exact_diag::{ids, Applicability, Fix};
+pub use exact_engine_api::{CapabilityInfo, Reply as Completion, Site, Ticket, Verdict, Work};
+pub use exact_session_api::Unrouted;
+use serde::{Deserialize, Serialize};
+
+/// The session's own engine as a host: the one with no platform, named when none is.
+pub const ENGINE: &str = "engine";
+
+/// What the session asks of a host.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Record {
+    /// Boot the app at a URL, or navigate it there.
+    Open(String),
+    /// Press the first node with this test id.
+    Press(String),
+    /// Type `text` as the whole value of the field with this test id.
+    Type {
+        test_id: String,
+        text: String,
+    },
+    Back,
+    /// The texts under the first node with this test id, in tree order; none when no node
+    /// has it.
+    Texts(String),
+    Url,
+    /// Released requests not yet answered or cancelled, in release order.
+    Requests,
+    /// Requests cancelled since the last `Cancelled`, in order.
+    Cancelled,
+    /// Deliver a completion to a request, named as `Requests` named it.
+    Reply {
+        capability: CapabilityInfo,
+        reply: Completion,
+    },
+    /// Where the first node with this test id came from.
+    Inspect(String),
+    /// Nothing but the revisions every answer states.
+    Revisions,
+    /// End the app and start it as launch did: nothing it held survives.
+    Relaunch,
+    /// End the app and release its lease; every later record is refused.
+    Close,
+}
+
+impl Record {
+    /// The operation table's verb this record serves (LLP 1172.025 A4); `None` for a record
+    /// every host answers.
+    pub fn verb(&self) -> Option<&'static str> {
+        Some(match self {
+            Record::Open(_) => "open",
+            Record::Press(_) => "press",
+            Record::Type { .. } => "type",
+            Record::Back => "back",
+            Record::Texts(_) => "show",
+            Record::Requests => "requests",
+            Record::Reply { .. } => "answer",
+            Record::Inspect(_) => "inspect",
+            Record::Relaunch => "reopen",
+            Record::Url | Record::Cancelled | Record::Revisions | Record::Close => return None,
+        })
+    }
+}
+
+/// One answer per record, of the record's own kind.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answered {
+    /// The canonical URL, or the router's refusal.
+    Opened(Result<String, Unrouted>),
+    /// A press, a typing or a Back: the engine's verdict on its turn, and how it got there.
+    Input {
+        verdict: Verdict,
+        through: Through,
+    },
+    Texts(Vec<String>),
+    Url(String),
+    Requests(Vec<Work<CapabilityInfo>>),
+    Cancelled(Vec<Ticket>),
+    /// The completion door's verdict.
+    Replied(Verdict),
+    /// The node's source range and winning tokens, and the name of the file the range is in.
+    Inspected {
+        file: String,
+        site: Site,
+    },
+    Revisions,
+    Relaunched,
+    Closed,
+}
+
+/// How an input reached the app (LLP 1172.010 E8).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Through {
+    /// The platform's own path: its hit test, its editor, its navigation.
+    Platform,
+    /// Straight to the engine, and why.
+    Engine(String),
+}
+
+/// A host's revisions as it answers: `presented <= applied`, texts are read at `applied`,
+/// and `applied` advances exactly when the app's engine publishes a revision. Both are zero
+/// at launch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revisions {
+    pub applied: u64,
+    pub presented: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Answer {
+    pub at: Revisions,
+    /// A refusal is the diagnostic record (LLP 1172.025 A5).
+    pub result: Result<Answered, Box<Diagnostic>>,
+}
+
+/// What a host states when it is launched.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct About {
+    /// What a command names it by: [`ENGINE`], or a host of the operation table.
+    pub host: String,
+    /// The platform whose own input path it takes; `None` for the engine.
+    pub platform: Option<String>,
+    /// The verbs it refuses by name.
+    pub refuses: Vec<String>,
+}
+
+impl About {
+    /// The refusal of `verb` by name, as every host spells it.
+    pub fn refusal(&self, verb: &str) -> Diagnostic {
+        let host = &self.host;
+        let fact = format!("`{verb}` is not done on `{host}`");
+        let title = format!("See where `{verb}` runs");
+        let fix = Fix::command(title, Applicability::None, ["exact", "help", verb]);
+        let message = format!("`{verb}` does not run on `{host}`");
+        let d = Diagnostic::new(ids::CLI_HOST_UNSUPPORTED, message).lost("Nothing ran.");
+        d.host_fact(host, fact).fix(fix)
+    }
+}
+
+/// A running host. A carrier launches one for a session, on resources the session leases
+/// (LLP 1172.025 A7), and it states its [`About`]; launching is the carrier's constructor.
+pub trait Host {
+    fn about(&self) -> &About;
+    /// Act on one record and answer it.
+    fn send(&mut self, record: Record) -> Answer;
+}

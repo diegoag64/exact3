@@ -16,10 +16,15 @@ fn parse(text: &str, what: &str) -> Value {
 /// The schema of the request: the host, target, flags and arguments as they appear in
 /// the receipt's `input`.
 pub fn input(op: &OpSpec) -> Value {
-    let host = if op.hosts.is_empty() {
-        json!({ "type": "null", "description": "It takes no host." })
-    } else {
-        json!({ "enum": op.hosts })
+    let engine = "None: the session's engine.";
+    let host = match (op.hosts.is_empty(), op.engine) {
+        (true, false) => json!({ "type": "null", "description": "It takes no host." }),
+        (true, true) => json!({ "type": "null", "description": engine }),
+        (false, false) => json!({ "enum": op.hosts }),
+        (false, true) => {
+            let hosts = op.hosts.iter().map(|h| json!(h)).chain([Value::Null]);
+            json!({ "enum": hosts.collect::<Vec<_>>(), "description": engine })
+        }
     };
     let target = match &op.target {
         None => json!({ "type": "null", "description": "It takes no target." }),

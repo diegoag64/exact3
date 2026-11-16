@@ -62,6 +62,8 @@ struct Row {
     description: String,
     handler: String,
     hosts: Vec<String>,
+    #[serde(default)]
+    engine: bool,
     target: Option<Target>,
     #[serde(default)]
     flags: Vec<Flag>,
@@ -112,7 +114,7 @@ fn main() {
         let _ = writeln!(
             ops,
             "    OpSpec {{\n        verb: {:?},\n        summary: {:?},\n        description: {:?},\n        \
-             handler: {},\n        hosts: &{:?},\n        target: {target},\n        flags: &[{}],\n        \
+             handler: {},\n        hosts: &{:?},\n        engine: {},\n        target: {target},\n        flags: &[{}],\n        \
              args: &[{}],\n        side_effects: &[{}],\n        progress: Progress::{},\n        cancellation: Cancellation::{},\n        \
              refusals: &[{}],\n        output: {:?},\n        refused: {:?},\n    }},",
             row.verb,
@@ -120,6 +122,7 @@ fn main() {
             row.description.trim(),
             row.handler,
             row.hosts,
+            row.engine,
             flags(&row.flags),
             row.args.iter().map(|a| format!(
                 "ArgSpec {{ name: {:?}, kind: ArgKind::{}, required: {}, help: {:?}, range: {:?} }}",

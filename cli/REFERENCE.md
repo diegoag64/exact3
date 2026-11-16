@@ -258,6 +258,10 @@ Its result, when it passes:
           "description": {
             "type": "string"
           },
+          "engine": {
+            "description": "With no host, it acts on the session's own engine.",
+            "type": "boolean"
+          },
           "flags": {
             "items": {
               "$ref": "#/$defs/flag"
@@ -338,6 +342,7 @@ Its result, when it passes:
           "summary",
           "description",
           "hosts",
+          "engine",
           "target",
           "flags",
           "args",
@@ -926,7 +931,7 @@ work it released, under .exact/, until it is closed; every later verb reaches
 it there. The first open boots at the URL; a later one navigates, as a link
 does.
 
-Hosts: none; it takes no host.
+Hosts: the session's engine.
 Target: <url>, required. A URL the app's routes declare, such as /notes/2.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, spawns.
@@ -1019,7 +1024,7 @@ Usage: exact press <test-id>
 Presses the first node carrying the test id, and reports what its turn
 released and cancelled.
 
-Hosts: none; it takes no host.
+Hosts: the session's engine.
 Target: <test-id>, required. The node's test id.
 Global flags: --json, --strict, --help.
 Side effects: none.
@@ -1111,7 +1116,7 @@ Usage: exact type <test-id> --text <string>
 
 Gives the field with the test id its whole new text, as typing it would.
 
-Hosts: none; it takes no host.
+Hosts: the session's engine.
 Target: <test-id>, required. The field's test id.
 Arguments:
   --text <string>  required. The field's new text.
@@ -1205,7 +1210,7 @@ Usage: exact back
 
 Runs the platform's Back from the selected visit, as one turn.
 
-Hosts: none; it takes no host.
+Hosts: the session's engine.
 Target: none.
 Global flags: --json, --strict, --help.
 Side effects: none.
@@ -1298,7 +1303,7 @@ Usage: exact show <test-id>
 The texts under the first node with the test id, in tree order: its text nodes
 and its fields' values.
 
-Hosts: none; it takes no host.
+Hosts: the session's engine.
 Target: <test-id>, required. The node's test id.
 Global flags: --json, --strict, --help.
 Side effects: none.
@@ -1346,7 +1351,7 @@ Usage: exact requests
 Each request the session holds for an answer, by ticket. Nothing goes to a
 network; `exact answer` gives each its reply.
 
-Hosts: none; it takes no host.
+Hosts: the session's engine.
 Target: none.
 Global flags: --json, --strict, --help.
 Side effects: none.
@@ -1427,7 +1432,7 @@ Delivers a reply to the request with the ticket, as one turn: a response whose
 body is the file (status 200 unless given), or a failure that reached no
 server.
 
-Hosts: none; it takes no host.
+Hosts: the session's engine.
 Target: <ticket>, required. The request's ticket, from `exact requests`.
 Arguments:
   --body <path>  optional. The response's body.
@@ -1524,7 +1529,7 @@ Usage: exact wait [test-id] [--shows <string>] [--settled <integer>] --within <i
 Returns when the condition holds, checked after each turn, or refuses when the
 bound passes, naming the last value seen.
 
-Hosts: none; it takes no host.
+Hosts: the session's engine.
 Target: <test-id>, optional. The node `--shows` reads.
 Arguments:
   --shows <string>  optional. A text the node shows.
@@ -1570,7 +1575,7 @@ Usage: exact inspect <test-id>
 The declaration's file and text, and each style property with the design token
 it resolved through.
 
-Hosts: none; it takes no host.
+Hosts: the session's engine.
 Target: <test-id>, required. The node's test id.
 Global flags: --json, --strict, --help.
 Side effects: none.
@@ -1640,7 +1645,7 @@ Usage: exact set-token <token> --value <string>
 Writes the token's new value into the design and swaps the plan in place;
 prints the design's changed lines.
 
-Hosts: none; it takes no host.
+Hosts: the session's engine.
 Target: <token>, required. The token's name, such as note.ink.
 Arguments:
   --value <string>  required. Its new value.
@@ -1687,7 +1692,7 @@ Builds the app's engine again and replays the session's journal to the
 checkpoint. It stands only if the replay gives the same turn records; the
 session then continues from there.
 
-Hosts: none; it takes no host.
+Hosts: the session's engine.
 Target: <checkpoint>, required. A checkpoint id, from any session verb's result.
 Global flags: --json, --strict, --help.
 Side effects: none.
