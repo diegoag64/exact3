@@ -131,7 +131,9 @@ fn executable_doctests_have_their_own_declared_rows() {
 #[test]
 fn ordinary_selections_keep_the_declared_headroom() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let report = crate::measure::selections(root, Some(27000)).unwrap();
+    let units = Units::load(root, None).unwrap();
+    assert_eq!(units.selection_margin_ms, 27000);
+    let report = crate::measure::selections(root, None).unwrap();
     assert_eq!(report["passed"], true, "{}", report["failures"]);
 }
 
