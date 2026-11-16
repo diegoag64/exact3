@@ -40,8 +40,8 @@ Back, and script added to the stateless 404 document. Each must fail the same
 comparison that accepts the control. Reference and harness errors fail the
 command. An awaited disagreement that passes also fails it.
 
-`web/tests/routes-awaited.json` retains the link dimensions and page lifecycle.
-Link awaits an engine navigation input; the scene currently supplies Press
-without a destination. The notes and gates subjects remain awaited.
+`web/tests/routes-awaited.json` retains pagehide and pageshow comparisons.
+Routed links publish canonical anchors and dispatch their destinations through
+the engine's Navigate input. Notes and gates have no listed disagreements.
 `web/tests/routes-bytes.json` bounds every released artifact in raw and Brotli
 bytes. The comparison stays under its 1,700-line ceiling.

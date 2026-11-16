@@ -1243,7 +1243,7 @@ check = "bun test web/tests/wprops-browser.test.mjs"
 gate = false
 paths = ["web", "apps/web-fixture/wprops", "tools/browser/launch.mjs"]
 requires = ["command -v bun"]
-reason = "Literal browser references, native lazy-loading requests, resource and scalar image changes, nested row references, portable symbol pixels and retained DOM mutations run in Chrome; viewport-fit publication remains explicitly awaited."
+reason = "Literal browser references, native lazy-loading requests, resource and scalar image changes, nested row references, portable symbol pixels, retained DOM mutations and viewport-fit publication run in Chrome."
 
 
 [[unit]]

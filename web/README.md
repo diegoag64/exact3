@@ -505,8 +505,8 @@ eleven selected checkpoints, then covers edits, refused saves, forced refresh,
 Back cancellation and a save reply after departure with the list reply later.
 The same comparison rejects four mutations injected into the emitted documents:
 an abandoned detail overwritten by a save, a dropped refresh, a detail request
-kept after Back and a URL/detail identity mismatch. Page lifecycle and links
-remain awaited, as does the separate gates subject.
+kept after Back and a URL/detail identity mismatch. Page lifecycle comparisons
+remain awaited; routed links and the separate gates subject have no listed disagreements.
 
 `web/tests/notes-refusals.json` records the build refusals encountered in order.
 `web/tests/notes-bytes.json` bounds each production document in raw and Brotli

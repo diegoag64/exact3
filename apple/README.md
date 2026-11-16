@@ -141,14 +141,13 @@ verdicts against the still-shown revision. Scroll ownership compares with the
 pre-revision offset and its new legal range, never a fresh mount's initial zero.
 Every simulator check creates and deletes its own device.
 
-The Notes control and wrong-base recovery qualify with only the native field and button
-observations in `awaited.toml`. Its native bar boundary uses the bar's bottom, including
+The Notes control and wrong-base recovery have no listed observations in
+`awaited.toml`. The native bar boundary uses the bar's bottom, including
 its top inset, so repeated layout preserves the engine's content viewport.
 
-The scene's `hit` reader currently clips to a scroller's outer frame rather than
-its published `ClipRect`. The active
-`scene_clip_rows_bound_descendant_hits` test requires the exact reader refusal in
-`awaited.toml`; a correction must remove that entry before clip-input parity is qualified. Native field editing,
+The scene's `hit` reader bounds descendant hits by the published `ClipRect`.
+`scene_clip_rows_bound_descendant_hits` checks that boundary without a listed
+refusal in `awaited.toml`. Native field editing,
 the button face and navigation accessibility read outside the process remain named,
 deferred work. `paint-row-requires-uikit-view` holds the generated UIKit view tier for a
 Paint row through a whole snapshot, a Paint-only removal and a Paint-only upsert.
@@ -275,7 +274,6 @@ shapes preserve child traversal. Eight fill shapes compare first-revision and de
 at moved frames, with plain and rounded backgrounds; no first-revision defect reproduces.
 `applier_fix_seeds` restores each of the four fixed defects and sets first-revision paint
 frames to zero. Every mutation must fail its corresponding comparison.
-Clip input remains represented by the two exact observations in `awaited.toml`.
 
 ## Launch
 
@@ -699,10 +697,9 @@ of the socket answers. The engine first opens when its first Open record arrives
 
 The routed external fixture shows “Outside resident” without a design file, and
 notes shows “Groceries” and “Ideas” after the session supplies its declared reply.
-Hello still fails Swift compilation: the development listener reads `navigation`
-and `controllers` when the build selects no navigation source. The acceptance
-check retains that failure. A warm built-command attempt returns that refusal
-in 5.073 s; no successful hello first-open time is established.
+Hello opens through the resident iOS host without navigation sources.
+`session/tests/handles_ios.rs` checks blocking and handle-based opens of hello
+and notes, including warm launch stages and simulator lease contention.
 
 Plans with app sources are deliberately refused before SDK work or device
 creation, using the interim's source classification. Caltrain's first admission
@@ -713,7 +710,7 @@ Caltrain screen is shown. The class and site describe admission, not a boot trac
 `cargo test -p exact-session-ios --lib resident_apps_and_three_launcher_seeds -- --ignored --nocapture`
 checks all three sources through the host's records and reads UIKit's text.
 The companion `resident_routed_fixture_and_three_launcher_seeds` checks the
-external fixture and notes without depending on the missing navigation guards;
+external fixture and notes through their routed hosts;
 its launchers substitute notes, require a design file, or reuse one manifest id.
 Release hello and notes bundles are byte-identical before and after this change:
 4,201,072/4,202,826 and 4,587,800/4,593,641 executable/bundle bytes respectively.

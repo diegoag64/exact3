@@ -1,5 +1,5 @@
 version = 1
-status = "defined, not timed; compiler gaps and missing data/adapters block a live session"
+status = "defined, not timed; the compiler admits both apps, but iOS refuses set-style, which the typed edits require"
 apps = ["forma-starter", "duo-lab"]
 canvas = "web"
 companions = ["iOS simulator: a real native filled control, then the same source revision on web"]
