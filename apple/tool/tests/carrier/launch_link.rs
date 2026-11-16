@@ -9,6 +9,11 @@ fn observe(path: &Path, linked: bool, bytes: u64) -> Result<Vec<String>> {
     let commands = run("xcrun", &strings(&["otool", "-L", path.to_str().unwrap()]))?;
     let found = commands.contains("/SafariServices.framework/SafariServices ");
     let mut failures = Vec::new();
+    // dyld refuses a launched executable without LC_UUID, on a phone as in the simulator.
+    let uuid = run("xcrun", &strings(&["otool", "-l", path.to_str().unwrap()]))?;
+    if !uuid.lines().any(|line| line.trim() == "cmd LC_UUID") {
+        failures.push("no LC_UUID, so dyld refuses to launch it; link without -no_uuid".into());
+    }
     if found != linked {
         failures.push(format!("SafariServices load command: expected {linked}, found {found}; correct apple.launchLink"));
     }
@@ -20,6 +25,26 @@ fn observe(path: &Path, linked: bool, bytes: u64) -> Result<Vec<String>> {
         ));
     }
     Ok(failures)
+}
+/// The same executable with its LC_UUID load command removed, as `-no_uuid` links it.
+/// An executable that already lacks one is returned unchanged.
+fn without_uuid(bytes: &[u8]) -> Vec<u8> {
+    let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let mut out = bytes.to_vec();
+    let (count, size) = (word(bytes, 16), command_bytes(bytes) as usize);
+    let mut at = 32;
+    for _ in 0..count {
+        let length = word(bytes, at + 4) as usize;
+        if word(bytes, at) == 0x1b {
+            out.copy_within(at + length..32 + size, at);
+            out[32 + size - length..32 + size].fill(0);
+            out[16..20].copy_from_slice(&(count - 1).to_le_bytes());
+            out[20..24].copy_from_slice(&((size - length) as u32).to_le_bytes());
+            return out;
+        }
+        at += length;
+    }
+    out
 }
 fn command_bytes(bytes: &[u8]) -> u32 {
     assert_eq!(
@@ -95,6 +120,11 @@ fn launch_link_products() -> Result<()> {
             assert!(observe(&linked_path, false, linked.executable_bytes)?
                 .iter()
                 .any(|e| e.contains("load command")));
+            let unnamed = out.join(format!("{name}.uuid-free-seed"));
+            fs::write(&unnamed, without_uuid(&linked_bytes)).map_err(|e| e.to_string())?;
+            assert!(observe(&unnamed, true, linked.executable_bytes)?
+                .iter()
+                .any(|e| e.contains("LC_UUID")));
             let seed = out.join(format!("{name}.one-byte-seed"));
             let mut growth = linked_bytes.clone();
             growth.resize(plain_bytes.len() + 1, 0);

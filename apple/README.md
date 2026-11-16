@@ -177,7 +177,11 @@ Hello omits its source; native paths and layers project backgrounds, borders,
 radii, clips and paint ranks without allocating full-size paint bitmaps.
 The device byte ceilings are in `apple/ratchets.toml`; the named code-group
 ceilings and full attribution are in `apple/ledger.toml`. The device size build
-strips the executable and leaves it unsigned. Hello measures 4,201,072 executable
+strips the executable and leaves it unsigned. It keeps the linker's `LC_UUID`:
+dyld refuses to launch an executable without one, on a phone as in the simulator,
+so the measured product is the one a person installs. The UUID hashes the
+output, so two clean builds are byte-identical. Its 24-byte command falls inside
+the header's alignment and adds no file bytes. Hello measures 4,201,072 executable
 and 4,202,826 bundle bytes; notes measures 4,587,800 and 4,593,641. Notes' total
 ceilings are in `apple/tool/tests/resident.rs`, which also checks its ledger.
 These bytes retain atomic refusal: restoring the tree and kernel leaves the
@@ -640,12 +644,14 @@ executable to say so, because of a platform policy, or because an OS changed.
 is part of the existing hourly carrier unit. Without a phone it links release
 hello and notes for device and simulator, reads load commands with
 `xcrun otool -L`, checks the default and explicit true, and checks the opt-out.
+It requires `LC_UUID` (`xcrun otool -l`) in all four, since dyld refuses to
+launch an executable without it.
 All four products add exactly 96 load-command bytes and zero executable file
 bytes: alignment absorbs the command. Device hello remains 4,201,072 bytes;
 notes 4,587,800; simulator hello 4,197,472; notes 4,600,640. Opted-out products
 were byte-identical to the pre-change products on the same toolchain. The
 device ledger and total ceilings remain unchanged for that reason.
-The check retains omitted-default, ignored-opt-out and one-byte-growth
+The check retains omitted-default, ignored-opt-out, UUID-free and one-byte-growth
 mutations, all refused through the same executable observations. Manifest
 validation and the existing one-byte device ceiling seeds block in the host suite.
 

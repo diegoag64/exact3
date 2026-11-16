@@ -304,10 +304,9 @@ fn app_product_at(
     args.extend(strings(&[
         "-Xlinker", "-dead_strip", "-Xlinker", "-no_adhoc_codesign", "-Xlinker", "-map", "-Xlinker",
     ]));
+    // The linker's default UUID hashes the output, so it keeps the bytes reproducible;
+    // dyld refuses to launch an executable without LC_UUID, on a phone and in the simulator.
     args.push(out.join("link.map").display().to_string());
-    if !simulator {
-        args.extend(strings(&["-Xlinker", "-no_uuid"]));
-    }
     args.extend(["-o".into(), executable.display().to_string()]);
     run("xcrun", &args)?;
     let symbols = run("xcrun", &["nm".into(), executable.display().to_string()])?;
