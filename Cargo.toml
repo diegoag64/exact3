@@ -63,6 +63,8 @@ members = [
     "session/host",
     "session/host/interim",
     "session/host/tests/conformance",
+    "session/verify",
+    "session/verify/api",
     "session/ios",
     "studio",
     "studio/api",

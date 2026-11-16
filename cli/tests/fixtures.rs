@@ -157,7 +157,10 @@ fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<S
 fn every_cli_id_is_produced_by_its_fixture() {
     let mut failures = Vec::new();
     let mut emitted = BTreeSet::new();
-    for entry in ENTRIES.iter().filter(|e| e.layer == "cli") {
+    for entry in ENTRIES
+        .iter()
+        .filter(|e| matches!(e.layer, "cli" | "verify"))
+    {
         failures.extend(check_entry(entry, &mut emitted));
     }
     // The session's ids are produced through the built binary by the session's tests.

@@ -45,6 +45,7 @@ Verbs:
   checkpoint       Read the session checkpoint.
   leases           List machine leases across sessions and worktrees.
   handles          List this session's long work and its verdicts.
+  verify           Check the facts every app gets, hostless, and print a receipt of their evidence.
 
 Hosts: web, ios, macos, android, linux, windows, watchos, tvos. Each verb's help names the hosts it runs on.
 
@@ -2935,6 +2936,164 @@ Its result, when it passes:
   "required": [
     "checkpoint",
     "handles"
+  ],
+  "type": "object"
+}
+```
+
+## `verify`
+
+```text
+exact verify: Check the facts every app gets, hostless, and print a receipt of their evidence.
+
+Usage: exact verify [--depth <integer>] [--states <integer>]
+
+Walks the directory's app on the session's own engine, with no host: each
+declared route's URL opened from launch, then in every state a press on each
+control and Back, to the depth and states given. Controls (a role and a
+non-empty name) and reachability are decided over the states reached; the
+other facts are unknown, each naming what would decide it. Every claim states
+its evidence: tested on the states visited, or exhaustive within the depth when
+nothing was merged or cut. A false claim carries inputs a fresh session
+replayed to the same state, and the checkpoint they reach.
+
+Hosts: none; it takes no host.
+Target: none.
+Arguments:
+  --depth <integer>  optional. Inputs after an open, at most (default 6).
+  --states <integer>  optional. States visited, at most (default 400).
+Global flags: --json, --strict, --help.
+Side effects: spawns.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, verify.false, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "$defs": {
+    "claim": {
+      "additionalProperties": false,
+      "properties": {
+        "assumes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "counterexample": {
+          "additionalProperties": false,
+          "properties": {
+            "checkpoint": {
+              "type": "string"
+            },
+            "inputs": {
+              "description": "From launch, as the session's record names them.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "inputs",
+            "checkpoint"
+          ],
+          "type": "object"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "evidence": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "proved",
+                "checked",
+                "exhaustive",
+                "tested"
+              ]
+            },
+            "walk": {
+              "description": "The bound and what the walk reached and held fixed.",
+              "type": "object"
+            }
+          },
+          "required": [
+            "kind",
+            "walk"
+          ],
+          "type": "object"
+        },
+        "fact": {
+          "enum": [
+            "no-runtime-error",
+            "termination",
+            "urls",
+            "reachability",
+            "controls",
+            "requests",
+            "single-results"
+          ]
+        },
+        "obligation": {
+          "description": "What would decide an unknown fact.",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "held",
+            "false",
+            "unknown"
+          ]
+        }
+      },
+      "required": [
+        "fact",
+        "verdict",
+        "detail",
+        "assumes"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One claim per fact, each with its verdict and the evidence it rests on.",
+  "properties": {
+    "app": {
+      "type": "string"
+    },
+    "claims": {
+      "items": {
+        "$ref": "#/$defs/claim"
+      },
+      "type": "array"
+    },
+    "scope": {
+      "enum": [
+        "hostless"
+      ]
+    },
+    "verdict": {
+      "description": "`verified (hostless)` unless a claim is false, with the counts.",
+      "type": "string"
+    },
+    "world": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "app",
+    "scope",
+    "verdict",
+    "world",
+    "claims"
   ],
   "type": "object"
 }

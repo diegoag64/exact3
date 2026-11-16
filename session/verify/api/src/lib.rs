@@ -1,0 +1,342 @@
+//! The receipt `exact verify` returns (LLP 1172.025 A8; LLP 1172.024 V4, V13): one claim per
+//! fact, each with its verdict and the evidence it rests on, and what it assumes.
+//!
+//! A claim cannot say more than its evidence, by construction:
+//! - `proved` and `checked` have no constructor: nothing in this slice proves or validates.
+//! - `exhaustive` is derived from a walk's record, and only when the walk was not cut by its
+//!   budget and merged no two input sequences into one state (V2); otherwise `tested`.
+//! - `false` carries a counterexample that a fresh session replayed to the state the walk saw.
+//! - a receipt holds every fact of V4 exactly once, so none is left out silently.
+//! - its scope is hostless: there is no device-qualified receipt until a device runs one.
+//!
+//! ```compile_fail
+//! // A walk cannot claim a proof: `Proof` has no value.
+//! use exact_session_verify_api::*;
+//! let _ = Evidence::Proved(Proof { _never: todo!() });
+//! ```
+#![forbid(unsafe_code)]
+use serde::Serialize;
+use std::fmt::{self, Display, Formatter};
+
+/// The facts every app gets without writing them (LLP 1172.024 V4), in V4's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Fact {
+    NoRuntimeError,
+    Termination,
+    Urls,
+    Reachability,
+    Controls,
+    Requests,
+    SingleResults,
+}
+
+impl Fact {
+    pub const ALL: [Fact; 7] = [
+        Fact::NoRuntimeError,
+        Fact::Termination,
+        Fact::Urls,
+        Fact::Reachability,
+        Fact::Controls,
+        Fact::Requests,
+        Fact::SingleResults,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Fact::NoRuntimeError => "no-runtime-error",
+            Fact::Termination => "termination",
+            Fact::Urls => "urls",
+            Fact::Reachability => "reachability",
+            Fact::Controls => "controls",
+            Fact::Requests => "requests",
+            Fact::SingleResults => "single-results",
+        }
+    }
+}
+
+/// How a walk counted states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Merge {
+    /// Every input sequence is a state of its own: a walk that is not cut has tried every
+    /// sequence its inputs allow, to its depth.
+    Path,
+    /// Sequences that reach equal keys are one state. The key is not shown to determine the
+    /// engine's state, so the walk is evidence only of the states it visited (V2).
+    Key,
+}
+
+/// What a walk did: its bound, what it reached, and what it held fixed.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Walked {
+    /// The URLs it opened from launch, each a root.
+    pub roots: Vec<String>,
+    /// Inputs after an open, at most.
+    pub depth: u32,
+    /// States it may visit, at most.
+    pub budget: u64,
+    pub states: u64,
+    pub deepest: u32,
+    /// Inputs it tried.
+    pub events: u64,
+    /// States it found and did not visit because the budget ran out.
+    pub cut: u64,
+    pub merge: Merge,
+    /// What it chose among in each state.
+    pub varied: Vec<String>,
+    /// What it never varied: the abstraction its evidence names.
+    pub fixed: Vec<String>,
+    pub elapsed_ms: u64,
+}
+
+/// No value of this type exists.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum Never {}
+
+/// A proof about the model. Nothing in this slice can make one.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Proof {
+    _never: Never,
+}
+
+/// A sound validator's check. Nothing in this slice can make one.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Validation {
+    _never: Never,
+}
+
+/// What a held or false verdict rests on (V13). The fifth kind, unknown, is a verdict of its
+/// own, with the obligation that would decide it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "kind", content = "walk")]
+pub enum Evidence {
+    Proved(Proof),
+    Checked(Validation),
+    Exhaustive(Walked),
+    Tested(Walked),
+}
+
+impl Evidence {
+    /// The strongest evidence a walk earns: exhaustive within its depth when it was not cut
+    /// and merged nothing, else tested on the states it visited.
+    pub fn of(walked: Walked) -> Evidence {
+        match walked.cut == 0 && walked.merge == Merge::Path {
+            true => Evidence::Exhaustive(walked),
+            false => Evidence::Tested(walked),
+        }
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Evidence::Proved(_) => "proved",
+            Evidence::Checked(_) => "checked",
+            Evidence::Exhaustive(_) => "exhaustive",
+            Evidence::Tested(_) => "tested",
+        }
+    }
+}
+
+/// The inputs that reach a state from launch, as the walk issued them.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Counterexample {
+    pub inputs: Vec<String>,
+}
+
+/// A counterexample a fresh session replayed to the state the walk reached: the inputs as
+/// the session's record names them, and the checkpoint it stood at.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Replayed {
+    inputs: Vec<String>,
+    checkpoint: String,
+}
+
+impl Counterexample {
+    /// Replayed only when the session's state key equals the walk's.
+    pub fn replayed(
+        self,
+        walk: u64,
+        session: u64,
+        checkpoint: String,
+        recorded: Vec<String>,
+    ) -> Result<Replayed, String> {
+        if walk != session {
+            let inputs = self.inputs.join("; ");
+            return Err(format!("the counterexample `{inputs}` does not replay: a fresh session reaches state {session:016x}, the walk {walk:016x}"));
+        }
+        Ok(Replayed { inputs: recorded, checkpoint })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "verdict")]
+pub enum Outcome {
+    Held { evidence: Evidence },
+    False { evidence: Evidence, counterexample: Replayed },
+    Unknown { obligation: String },
+}
+
+/// One fact's claim.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Claim {
+    fact: Fact,
+    #[serde(flatten)]
+    outcome: Outcome,
+    /// What was found, in a sentence.
+    detail: String,
+    assumes: Vec<String>,
+}
+
+impl Claim {
+    pub fn held(fact: Fact, evidence: Evidence, detail: String, assumes: Vec<String>) -> Claim {
+        Claim { fact, outcome: Outcome::Held { evidence }, detail, assumes }
+    }
+
+    pub fn refuted(
+        fact: Fact,
+        evidence: Evidence,
+        counterexample: Replayed,
+        detail: String,
+        assumes: Vec<String>,
+    ) -> Claim {
+        let outcome = Outcome::False { evidence, counterexample };
+        Claim { fact, outcome, detail, assumes }
+    }
+
+    pub fn unknown(fact: Fact, obligation: String, detail: String) -> Claim {
+        Claim { fact, outcome: Outcome::Unknown { obligation }, detail, assumes: vec![] }
+    }
+
+    pub fn fact(&self) -> Fact {
+        self.fact
+    }
+
+    pub fn outcome(&self) -> &Outcome {
+        &self.outcome
+    }
+
+    pub fn verdict(&self) -> &'static str {
+        match self.outcome {
+            Outcome::Held { .. } => "held",
+            Outcome::False { .. } => "false",
+            Outcome::Unknown { .. } => "unknown",
+        }
+    }
+}
+
+/// Where a receipt's claims were checked. A device-qualified receipt needs a device's run,
+/// which this slice does not make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Scope {
+    Hostless,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Receipt {
+    app: String,
+    scope: Scope,
+    verdict: String,
+    /// The world every claim was checked in.
+    world: Vec<String>,
+    claims: Vec<Claim>,
+}
+
+impl Receipt {
+    /// Refused unless each fact of V4 has exactly one claim; the claims are kept in V4's order.
+    pub fn new(app: String, world: Vec<String>, mut claims: Vec<Claim>) -> Result<Receipt, String> {
+        claims.sort_by_key(|c| c.fact);
+        for fact in Fact::ALL {
+            let n = claims.iter().filter(|c| c.fact == fact).count();
+            if n != 1 {
+                return Err(format!("the receipt has {n} claims of `{}`; a receipt states every fact once, unknown where it is not checked", fact.name()));
+            }
+        }
+        let count = |v| claims.iter().filter(|c| c.verdict() == v).count();
+        let (held, falsified, unknown) = (count("held"), count("false"), count("unknown"));
+        let word = if falsified == 0 { "verified" } else { "not verified" };
+        let verdict =
+            format!("{word} (hostless): {held} held, {falsified} false, {unknown} unknown");
+        Ok(Receipt { app, scope: Scope::Hostless, verdict, world, claims })
+    }
+
+    pub fn claims(&self) -> &[Claim] {
+        &self.claims
+    }
+
+    pub fn claim(&self, fact: Fact) -> &Claim {
+        let mut of = self.claims.iter().filter(|c| c.fact == fact);
+        of.next().expect("a receipt holds every fact")
+    }
+
+    pub fn verdict(&self) -> &str {
+        &self.verdict
+    }
+}
+
+impl Display for Walked {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let merge = match self.merge {
+            Merge::Path => "no two input sequences merged",
+            Merge::Key => "states merged by key, a key not shown to determine the state",
+        };
+        write!(
+            f,
+            "{} states of at most {}, depth {} of {}, {} inputs, {} cut, {merge}, {} ms; from {}; varied {}; fixed {}",
+            self.states,
+            self.budget,
+            self.deepest,
+            self.depth,
+            self.events,
+            self.cut,
+            self.elapsed_ms,
+            self.roots.join(" "),
+            self.varied.join(", "),
+            self.fixed.join(", "),
+        )
+    }
+}
+
+impl Display for Claim {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let (name, verdict) = (self.fact.name(), self.verdict());
+        let walk = |e: &Evidence| match e {
+            Evidence::Exhaustive(w) | Evidence::Tested(w) => w.to_string(),
+            Evidence::Proved(p) => match p._never {},
+            Evidence::Checked(c) => match c._never {},
+        };
+        match &self.outcome {
+            Outcome::Held { evidence } => {
+                write!(f, "{name}: held, {} ({})", evidence.kind(), walk(evidence))?
+            }
+            Outcome::False {
+                evidence,
+                counterexample: c,
+            } => write!(
+                f,
+                "{name}: false, {} ({}); counterexample: {} -> checkpoint {}, replayed by a fresh session",
+                evidence.kind(),
+                walk(evidence),
+                c.inputs.join("; "),
+                c.checkpoint,
+            )?,
+            Outcome::Unknown { obligation } => write!(f, "{name}: {verdict}; needs {obligation}")?,
+        }
+        write!(f, "; {}", self.detail)?;
+        if !self.assumes.is_empty() {
+            write!(f, "; assumes {}", self.assumes.join(", "))?;
+        }
+        Ok(())
+    }
+}
+
+impl Display for Receipt {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        writeln!(f, "verify {}: {}", self.app, self.verdict)?;
+        writeln!(f, "world: {}", self.world.join("; "))?;
+        for claim in &self.claims {
+            writeln!(f, "{claim}")?;
+        }
+        Ok(())
+    }
+}

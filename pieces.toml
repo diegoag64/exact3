@@ -229,6 +229,18 @@ ceiling = 4332 # 3897: +15 records the app once for engine edits, hosts and boar
 # +247 (including four formatter lines): one typed board record, journal replay, safe named copies, and command handlers; measured below the +600 budget.
 
 [[piece]]
+path = "session/verify"
+check = "cargo test -p exact-session-verify -p exact-session-verify-api"
+seeded = "cargo test -p exact-session-verify seeded_"
+interface = "session/verify/api/src/lib.rs"
+# The receipt (facts, evidence, counterexample, claim, receipt and their text) and the
+# walk (its replays, the state key, the world of calls, the session replay, the two facts
+# and the five unknown, the `verify` handler). 1,075 counted
+# lines under this piece's formatter (`use_small_heuristics = "Max"`, as scene and loop);
+# the first count, 1,252, was under the default one. No interim: the walk is the first implementation.
+ceiling = 1100
+
+[[piece]]
 path = "session/host"
 check = "cargo test -p exact-session-host-conformance"
 seeded = "cargo test -p exact-session-host-conformance seeded_"

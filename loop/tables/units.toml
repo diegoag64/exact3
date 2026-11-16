@@ -43,6 +43,38 @@ paths = ["session", "cli", "engine", "apps/notes"]
 reason = "All retained session seeds and the positive named-host notes walk block. The duplicate positive engine CLI notes walk and the two-session whole-record control run hourly; the engine slice, record seeds and host isolation remain blocking. Prepared binaries are immutable per harness; one schema listing serves every envelope check."
 
 [[unit]]
+check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session-verify --tests -- --skip hourly_"
+prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session-verify --no-run"
+gate = true
+package = "exact-session-verify"
+paths = ["session/verify", "cli/tests/support", "apps/hello", "apps/web-fixture/routes", "apps/caltrain"]
+reason = "The hostless verify's acceptance blocks: the receipts of hello, notes, the routed fixture at depth 2 and Caltrain over its data crate in process, every seed, and `exact verify` through the built binary. The routed fixture at the default bound and Caltrain through its built carrier run hourly."
+measured_ms = 1817
+budget_ms = 3700
+
+[[unit]]
+check = "cargo test -p exact-session-verify -- --ignored hourly_"
+gate = false
+package = "exact-session-verify"
+reason = "The routed fixture's walk at the default bound (293 states, seconds in a debug build) and Caltrain through the carrier `exact-session` builds from its data crate."
+
+[[unit]]
+check = "cargo test -p exact-session-verify-api --tests"
+gate = true
+package = "exact-session-verify-api"
+reason = "The receipt's construction rules and their seeds."
+measured_ms = 50
+budget_ms = 100
+
+[[unit]]
+check = "cargo test -p exact-session-verify-api --doc"
+gate = true
+package = "exact-session-verify-api"
+reason = "A proof from a walk does not compile: the receipt's one compile-fail example."
+measured_ms = 88
+budget_ms = 200
+
+[[unit]]
 check = "cargo test -p exact-session-host-conformance -- --skip hourly_ --test-threads=1"
 gate = true
 package = "exact-session-host-conformance"

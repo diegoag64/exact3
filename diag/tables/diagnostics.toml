@@ -21,8 +21,9 @@
 # eight (LLP 1172.025 A2).
 # 30: `why` adds one, a subject the record does not answer (LLP 1172.025 A3).
 # 31: the retained compiler read-after-assignment id joins the catalogue.
+# 38: `verify` adds one, a fact the app does not hold (LLP 1172.025 A8).
 [budget]
-ids = 37 # Six board refusal codes, each carried unchanged from the Studio interface.
+ids = 38 # Six board refusal codes, each carried unchanged from the Studio interface.
 
 [[diagnostic]]
 id = "cli.missing-verb"
@@ -410,6 +411,20 @@ by its ticket (`<n>`, or `<session>/<n>` naming the session that issued it),
 and a state path. A ticket no turn of this session issued, a ticket another
 session issued, and a name that is no state path are refused, naming what
 `why` answers. Nodes and styles are not answered yet.
+"""
+
+[[diagnostic]]
+id = "verify.false"
+layer = "verify"
+class = "finding"
+severity = "error"
+title = "A fact the app does not hold"
+rule = """
+`exact verify` walks the app hostless and checks the facts every app gets
+without writing them (LLP 1172.024 V4). A fact is false only with a
+counterexample a fresh session replayed to the state the walk reached: its
+inputs from launch, and the checkpoint they reach. Replay them in a session
+that has no other journal, and change the app so the fact holds there.
 """
 
 [[diagnostic]]

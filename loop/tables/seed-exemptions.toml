@@ -27,5 +27,10 @@ reason = "Rustdoc compiles examples rather than a Rust test harness; explicit_do
 
 [[exemption]]
 file = "loop/tables/units.toml"
+check = "cargo test -p exact-session-verify-api --doc"
+reason = "Rustdoc compiles its one compile-fail example rather than running a Rust test harness; the example is seen failing when `Proof`'s field is made public, and explicit_doctest_rows_refuse_executable_and_compile_fail_mutations seeds both refusal paths through the gate."
+
+[[exemption]]
+file = "loop/tables/units.toml"
 check = "cargo test -p exact-markdown --doc --no-fail-fast"
 reason = "Rustdoc compiles examples rather than a Rust test harness; explicit_doctest_rows_refuse_executable_and_compile_fail_mutations seeds both refusal paths through the gate."

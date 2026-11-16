@@ -1,0 +1,145 @@
+//! The hostless `exact verify` (LLP 1172.025 A8, step 8): a bounded walk over the inputs a
+//! session already takes, and a receipt whose every claim states its evidence (LLP 1172.024
+//! V4, V13). The walk opens the app's declared routes from launch and, in each state it
+//! reaches, presses each control that takes a press and goes Back, each a fresh engine
+//! replayed from launch. Two facts are decided over the states it reaches, controls and
+//! reachability; the other five are unknown, each naming what would decide it. A false
+//! claim's counterexample is replayed by a fresh session before it is reported.
+#![forbid(unsafe_code)]
+pub mod cli;
+mod facts;
+mod key;
+mod replay;
+mod walk;
+mod world;
+
+pub use exact_session_verify_api as api;
+pub use world::{Answers, Process};
+
+use api::{Merge, Receipt};
+use exact_engine_interim::Interim;
+use exact_session::Carrying;
+use facts::{Route, PARAMETER, UNMATCHED};
+use std::path::Path;
+use world::World;
+
+/// The walk's bound and how it counts states.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Inputs after an open, at most.
+    pub depth: u32,
+    /// States visited, at most.
+    pub budget: u64,
+    pub merge: Merge,
+    /// A seeded failure, for the checks that must refuse it; none outside them.
+    #[doc(hidden)]
+    pub seed: Option<Seed>,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options { depth: DEPTH, budget: BUDGET, merge: Merge::Key, seed: None }
+    }
+}
+
+/// The blocking verify's bound: what fits in seconds on the four apps.
+pub const DEPTH: u32 = 6;
+pub const BUDGET: u64 = 400;
+
+/// Each seeded failure the checks refuse (LLP 1177.010 W1).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seed {
+    /// A walk cut by its budget reports no cut.
+    CutClaimsWhole,
+    /// A counterexample drops its last input, so it does not replay.
+    Misplaced,
+    /// The receipt is built without one fact's claim.
+    OmitsFact,
+    /// The not-found route is opened at a URL of one segment, which a pattern can match.
+    ShortUnmatched,
+}
+
+/// Why no receipt was made.
+#[derive(Debug)]
+pub enum Refusal {
+    /// The app's source does not compile.
+    NoApp(String),
+    /// The walk or the receipt failed.
+    Failed(String),
+}
+
+/// Verify the app in directory `app`. Its calls, if its plan has an app source, are answered
+/// by `answers`, or else by the carrier `carrying` starts; a counterexample is replayed by a
+/// fresh session with the same carrier.
+pub fn verify(
+    app: &Path,
+    options: &Options,
+    carrying: Carrying,
+    answers: Option<Box<dyn Answers>>,
+) -> Result<Receipt, Refusal> {
+    let plan = contract::compile_path(&app.join("app.contract"));
+    let plan = plan.map_err(|e| Refusal::NoApp(e.to_string()))?;
+    walked(app, plan, options, carrying, answers).map_err(Refusal::Failed)
+}
+
+fn walked(
+    app: &Path,
+    plan: exact_plan::Plan,
+    options: &Options,
+    carrying: Carrying,
+    answers: Option<Box<dyn Answers>>,
+) -> Result<Receipt, String> {
+    let router = plan.router.map(|s| plan.str(plan.slot(s).name).to_string());
+    let router = router.unwrap_or_default();
+    // A URL with more segments than any pattern, so that no pattern matches it.
+    let segments = |r: &exact_plan::RoutesRow| {
+        plan.str(r.pattern).split('/').filter(|s| !s.is_empty()).count()
+    };
+    let longest = plan.routes.iter().map(segments);
+    let mut unmatched = UNMATCHED.to_string() + &"/x".repeat(longest.max().unwrap_or(0));
+    if options.seed == Some(Seed::ShortUnmatched) {
+        unmatched = UNMATCHED.into();
+    }
+    let routes: Vec<Route> = (plan.routes.iter())
+        .map(|r| {
+            let pattern = plan.str(r.pattern);
+            let segments = pattern.split('/').map(|s| match s.starts_with(':') {
+                true => PARAMETER,
+                false => s,
+            });
+            let url = segments.collect::<Vec<_>>().join("/");
+            let url = if r.notfound { unmatched.clone() } else { url };
+            let name = plan.str(r.name).to_string();
+            Route { name, url }
+        })
+        .collect();
+    let mut roots = vec!["/".to_string()];
+    roots.extend(routes.iter().map(|r| r.url.clone()));
+    let roots = roots.iter().enumerate().filter(|(i, u)| !roots[..*i].contains(u));
+    let roots: Vec<String> = roots.map(|(_, u)| u.clone()).collect();
+    let calls = !Interim::app_sources(&plan.encode())?.is_empty();
+    let mut world = match (calls, answers) {
+        (false, _) => World::new(None),
+        (true, Some(answers)) => World::new(Some(answers)),
+        (true, None) => World::new(Some(Box::new(Process::start(carrying(app)?())?))),
+    };
+    let walk = match calls {
+        false => walk::walk(&|| exact_session::interim(app), &mut world, &roots, &router, options)?,
+        true => walk::walk(&|| exact_session::calling(app), &mut world, &roots, &router, options)?,
+    };
+    let replay = |path: &[walk::Input]| replay::replay(app, carrying.clone(), path, &router);
+    let claims = facts::claims(&walk, &routes, &replay, options);
+    let mut world = vec![
+        "the session's own engine, with no host, at a 390 x 844 viewport, text measured monospace"
+            .to_string(),
+        "HTTP requests stay outstanding: no answer, failure or timeout arrives".into(),
+        "time does not move".into(),
+    ];
+    if calls {
+        world.push("each app call is answered by the app's carrier once per source and arguments, and that answer is kept".into());
+    }
+    let name = app.canonicalize().map_err(|e| e.to_string())?;
+    let name = name.file_name().map(|n| n.to_string_lossy().to_string());
+    Receipt::new(name.unwrap_or_default(), world, claims)
+}

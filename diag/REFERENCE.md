@@ -43,7 +43,7 @@ Its record:
   error[cli.unknown-verb] usage: The verb is not in the operation table
     `verison` is not a verb
     at        command:1:7 (bytes 6..13)
-    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, requests, answer, wait, provenance, inspect, set-token, set-style, reopen, style, close, record, why, scroll, clock, studio declare, studio select, studio deselect, studio input, studio edit, studio tick, studio show, checkpoint, leases, handles
+    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, requests, answer, wait, provenance, inspect, set-token, set-style, reopen, style, close, record, why, scroll, clock, studio declare, studio select, studio deselect, studio input, studio edit, studio tick, studio show, checkpoint, leases, handles, verify
     actual    `verison`
     lost      Nothing ran.
     fix       Did you mean `version`?: exact version [possibly wrong: read it first]
@@ -1220,6 +1220,45 @@ Its record:
     lost      Nothing ran.
     fix       Read the rule for session.why-unanswered: exact explain session.why-unanswered [a step to complete]
     doc       diag/REFERENCE.md#session.why-unanswered
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="verify.false"></a>
+## `verify.false`
+
+A fact the app does not hold. finding, error; emitted by verify.
+
+```text
+`exact verify` walks the app hostless and checks the facts every app gets
+without writing them (LLP 1172.024 V4). A fact is false only with a
+counterexample a fresh session replayed to the state the walk reached: its
+inputs from launch, and the checkpoint they reach. Replay them in a session
+that has no other journal, and change the app so the fact holds there.
+
+Failing input:
+  --- app.contract
+  // A control whose name empties at run time: pressing it clears its own label.
+  routes nav
+    home "/"
+  
+  component Unnamed
+    state label = "Clear"
+    action clear
+      label = ""
+    view
+      column
+        button press=clear testId="clear"
+          text label
+  $ exact verify
+
+Its record:
+  error[verify.false] finding: A fact the app does not hold
+    controls does not hold: node 2 (button) at / has the name ""
+    actual    open /; press clear -> checkpoint 2.4af5ed32ee4634b9
+    lost      The app is not verified, hostless.
+    fix       Read the rule for verify.false: exact explain verify.false [a step to complete]
+    doc       diag/REFERENCE.md#verify.false
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```

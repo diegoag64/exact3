@@ -76,8 +76,10 @@ refusals = [
 # their pages and their lines in the list, to 15,073 bytes.
 # Raised by the typed edit (LLP 1172.025 A2a, LLP 1172.020 E3): one verb, `set-style`,
 # its page and its line in the list, and `style`'s page naming `row_gap`, to 15,967 bytes.
+# Raised by the hostless verify (LLP 1172.025 A8): one verb, `verify`, its page, its two
+# bounded arguments and its line in the list, inside the help-byte budget's reserve.
 [budget]
-verbs = 35 # Machine leases and session handles; the provenance lookup.
+verbs = 36 # Machine leases and session handles; the provenance lookup; verify.
 # +1428 buys scroll and clock: two input pages, arguments, named refusals and list entries.
 # +1000 reserves the provenance page and inspection fields.
 # +36 buys `requests` saying it lists app calls (LLP 1172.005 E20).
@@ -1563,3 +1565,73 @@ cancellation = "instant"
 refusals = ["session.no-app", "session.not-running"]
 output = '{"type":"object","required":["checkpoint","handles"],"additionalProperties":false,"properties":{"checkpoint":{"type":"string"},"handles":{"type":"array","items":{"type":"object"}}}}'
 refused = '{"type":"object","required":["checkpoint"],"additionalProperties":false,"properties":{"checkpoint":{"type":"string"}}}'
+
+[[operation]]
+verb = "verify"
+summary = "Check the facts every app gets, hostless, and print a receipt of their evidence."
+description = """
+Walks the directory's app on the session's own engine, with no host: each
+declared route's URL opened from launch, then in every state a press on each
+control and Back, to the depth and states given. Controls (a role and a
+non-empty name) and reachability are decided over the states reached; the
+other facts are unknown, each naming what would decide it. Every claim states
+its evidence: tested on the states visited, or exhaustive within the depth when
+nothing was merged or cut. A false claim carries inputs a fresh session
+replayed to the same state, and the checkpoint they reach."""
+handler = "exact_session_verify::cli::run"
+hosts = []
+args = [
+    { name = "depth", type = "integer", required = false, min = 0, max = 32, help = "Inputs after an open, at most (default 6)." },
+    { name = "states", type = "integer", required = false, min = 1, max = 100000, help = "States visited, at most (default 400)." },
+]
+side_effects = ["spawns"]
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "verify.false"]
+output = '''
+{
+  "type": "object",
+  "description": "One claim per fact, each with its verdict and the evidence it rests on.",
+  "additionalProperties": false,
+  "required": ["app", "scope", "verdict", "world", "claims"],
+  "properties": {
+    "app": { "type": "string" },
+    "scope": { "enum": ["hostless"] },
+    "verdict": { "type": "string", "description": "`verified (hostless)` unless a claim is false, with the counts." },
+    "world": { "type": "array", "items": { "type": "string" } },
+    "claims": { "type": "array", "items": { "$ref": "#/$defs/claim" } }
+  },
+  "$defs": {
+    "claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fact", "verdict", "detail", "assumes"],
+      "properties": {
+        "fact": { "enum": ["no-runtime-error", "termination", "urls", "reachability", "controls", "requests", "single-results"] },
+        "verdict": { "enum": ["held", "false", "unknown"] },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "walk"],
+          "properties": {
+            "kind": { "enum": ["proved", "checked", "exhaustive", "tested"] },
+            "walk": { "type": "object", "description": "The bound and what the walk reached and held fixed." }
+          }
+        },
+        "counterexample": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["inputs", "checkpoint"],
+          "properties": {
+            "inputs": { "type": "array", "items": { "type": "string" }, "description": "From launch, as the session's record names them." },
+            "checkpoint": { "type": "string" }
+          }
+        },
+        "obligation": { "type": "string", "description": "What would decide an unknown fact." },
+        "detail": { "type": "string" },
+        "assumes": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}
+'''
