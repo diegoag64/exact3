@@ -70,11 +70,6 @@ pub fn req(ticket: u64, method: &str, url: &str) -> (u64, String, String) {
 }
 
 pub fn walk(app: &Path, host: Option<&str>) -> Result<(), Wrong> {
-    walk_with(app, host, false)
-}
-
-/// The same walk, allowing the real page to refuse its undeveloped inspection surface.
-pub fn walk_with(app: &Path, host: Option<&str>, refuses_inspect: bool) -> Result<(), Wrong> {
     let at = |name, words: &[&str]| run(app, name, &aimed(host, words));
     let e = at("open /", &["open", "/"])?;
     passes("open /", &e, 1, |r| {
@@ -203,23 +198,12 @@ pub fn walk_with(app: &Path, host: Option<&str>, refuses_inspect: bool) -> Resul
         r["url"] == "/" && r["cancelled"] == json!([])
     })?;
     let e = at("inspect a title", &["inspect", "title-1"])?;
-    let before = if refuses_inspect {
-        refused("inspect a title", &e, "cli.host-unsupported", 13)?;
-        if e["findings"][0]["host_fact"]["host"].as_str() != host {
-            return Err(("inspect a title".into(), e.to_string()));
-        }
-        e["result"]["checkpoint"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string()
-    } else {
-        passes("inspect a title", &e, 13, |r| {
-            let tokens = json!([{ "property": "text_color", "token": "note.ink" }]);
-            r["file"] == "app.contract"
-                && r["text"] == r#"text n.title color="note.ink" testId=`title-${n.id}`"#
-                && r["tokens"] == tokens
-        })?
-    };
+    let before = passes("inspect a title", &e, 13, |r| {
+        let tokens = json!([{ "property": "text_color", "token": "note.ink" }]);
+        r["file"] == "app.contract"
+            && r["text"] == r#"text n.title color="note.ink" testId=`title-${n.id}`"#
+            && r["tokens"] == tokens
+    })?;
     match host {
         None => tokens(app, &before)?,
         Some(host) => takes_no_host(app, host)?,

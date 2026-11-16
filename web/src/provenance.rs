@@ -66,3 +66,23 @@ pub(crate) fn declaration(range: &Range, app: &Path) -> Result<Range, String> {
     let end = text[..end].trim_end().len();
     Ok(Range::in_text(&range.file, &text, range.start, end))
 }
+
+/// Read the same plan-bound compiler table installed by the engine's development host.
+pub(crate) fn sites(
+    plan: &exact_plan::Plan,
+    map: &contract::SourceMap,
+    app: &Path,
+) -> Result<Vec<serde_json::Value>, String> {
+    let encoded = plan.encode();
+    let bytes = map.development_table(&encoded, app)?;
+    let table = contract::SourceMap::read_development_table(&bytes, &encoded)?;
+    (0..plan.nodes.len())
+        .map(|id| {
+            let at = table
+                .get(0, id as u64)
+                .ok_or("A node has no development site; rebuild the mapped plan")?;
+            Ok(serde_json::json!({"file":at.path,"position":at.position,
+            "site":{"source":{"file":0,"start":at.range[0],"end":at.range[1]},"tokens":[]}}))
+        })
+        .collect()
+}

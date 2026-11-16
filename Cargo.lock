@@ -1072,6 +1072,7 @@ dependencies = [
  "exact-session",
  "exact-session-host",
  "exact-session-host-conformance",
+ "exact-session-host-interim",
  "exact-static-web",
  "serde_json",
  "tempfile",

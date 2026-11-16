@@ -27,6 +27,11 @@ function hostTexts(row,out=[]){
 r.sessionHost={
   node:id=>[...r.querySelectorAll('[data-testid]')].find(n=>n.dataset.testid===id),
   texts:id=>hostTexts(hostFind(hostRows,id)),
+  inspect(id){
+    const node=this.node(id),entry=node&&hostSites[node.dataset.site];
+    if(!entry)throw Error('No rendered development site for '+id+'; inspect a mounted test id');
+    return {file:entry.file,site:entry.site};
+  },
   open(raw){
     let url;try{url=routeURL(raw,true).url;}catch(error){return {Err:error};}
     const result=turn(()=>{nav=routeMove(hostApplied?'go':'open',nav,url);});

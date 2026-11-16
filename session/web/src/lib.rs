@@ -81,7 +81,7 @@ impl Web {
         let about = About {
             host: "web".into(),
             platform: Some("web".into()),
-            refuses: vec!["inspect".into()],
+            refuses: vec![],
         };
         let mut host = Self {
             about,
@@ -140,19 +140,6 @@ impl Host for Web {
     fn send(&mut self, record: Record) -> Answer {
         if self.closed {
             return self.refused("The web host is closed; launch a new host".into());
-        }
-        if let Some(verb) = record
-            .verb()
-            .filter(|v| self.about.refuses.iter().any(|r| r == v))
-        {
-            match self.exchange(&Record::Revisions) {
-                Ok(answer) => self.at = answer.at,
-                Err(error) => return self.refused(error),
-            }
-            return Answer {
-                at: self.at,
-                result: Err(Box::new(self.about.refusal(verb))),
-            };
         }
         match self.exchange(&record) {
             Ok(answer) => {

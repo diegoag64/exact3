@@ -83,6 +83,7 @@ async function act(record){
       await call('Page.navigateToHistoryEntry',{entryId:previous.id});
       break;
     }
+    case 'inspect': return {inspected:await evaluate(`${surface}.inspect(${JSON.stringify(value)})`)};
     case 'texts': return {texts:await evaluate(`${surface}.texts(${JSON.stringify(value)})`)};
     case 'url': return {url:(await evaluate(surface+'.frame()')).url};
     case 'requests': {

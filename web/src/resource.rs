@@ -252,6 +252,7 @@ pub(crate) fn children(
         .enumerate()
         .filter(|(_, n)| n.parent == parent && n.arm == arm)
     {
+        let mut tokens = std::collections::BTreeMap::new();
         let pressable = node.node_type == NodeType::Pressable as u8;
         let tag = match node.node_type {
             n if n == NodeType::View as u8 || n == NodeType::Text as u8 => "div",
@@ -278,8 +279,13 @@ pub(crate) fn children(
                     _ => return Err("resource style needs a constant number or string".into()),
                 };
                 let mut style = exact_kernel::StyleProps::default();
-                let id = exact_runner::bridge::set_binding_style(&mut style, &b, &value, plan)
-                    .map_err(|e| format!("{e:?}"))?;
+                let (result, names) = exact_kernel::style::theme::recorded(|| {
+                    exact_runner::bridge::set_binding_style(&mut style, &b, &value, plan)
+                });
+                let id = result.map_err(|e| format!("{e:?}"))?;
+                if !names.is_empty() {
+                    tokens.insert(id.name(), value.text().to_string());
+                }
                 styles.push(quote(&format!(
                     "{name}:{};",
                     crate::projection::style_value(&style, id, unit)?
@@ -305,6 +311,15 @@ pub(crate) fn children(
             let key = format!("binding {}", id.0);
             if !census.drops(&key) {
                 census.record(key, "script");
+            }
+        }
+        if let Some(site) = census.sites.get_mut(id) {
+            site["site"]["tokens"] = serde_json::json!(tokens.into_iter().collect::<Vec<_>>());
+            if node.bindings.iter().any(|b| {
+                plan.binding(b).kind == BindingKind::Prop
+                    && plan.binding(b).id == PropId::TestId as u16
+            }) {
+                attrs.push(format!("'data-site':{id}"));
             }
         }
         if !styles.is_empty() {

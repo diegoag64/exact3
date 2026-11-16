@@ -264,8 +264,6 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
             .position(|r| plan.type_(r.ty).kind == TypeKind::Record)
             .unwrap();
         js.push_str(&format!("const routeFrame=r.routeCheck.frame;r.routeCheck.frame=()=>({{...routeFrame(),detail:resources[{detail}].value}});"));
-    }
-    if crate::routes::joined(plan) && development {
         let targets = serde_json::json!([
             plan.resources
                 .iter()
@@ -276,7 +274,12 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
                 .map(|m| plan.str(m.name))
                 .collect::<Vec<_>>()
         ]);
-        js.push_str(&format!("const hostTargets={targets};"));
+        js.push_str(&format!(
+            "const hostTargets={targets},hostSites={};",
+            serde_json::to_string(&census.sites)
+                .unwrap()
+                .replace('<', "\\u003c")
+        ));
         js.push_str(include_str!("host-dev.js"));
         js.push_str("adopt(r,view());if(!globalThis.exactSessionCold)turn(()=>{});})();</script>");
     } else {

@@ -97,11 +97,14 @@ fn notes_cli_web() {
     let second_dir = scratch.path().join("second");
     let _cleanup = Cleanup(vec![dir.clone(), second_dir.clone()]);
     let start = std::time::Instant::now();
-    let walked = walk::walk_with(&app, Some("web"), true);
+    let walked = walk::walk(&app, Some("web"));
     if walked.is_err() {
         let _ = exact_session::close(&dir);
         panic!("{walked:?}");
     }
+    let inspected = exact(&app, &["inspect", "web", "row-2"]).unwrap();
+    assert_eq!(inspected["verdict"], "pass");
+    assert_eq!(inspected["result"]["file"], "app.contract");
     eprintln!("web CLI walk completed in {:?}", start.elapsed());
     let first = resources(&dir);
     let mut second = Command::new(binary().with_file_name("exact-session"))

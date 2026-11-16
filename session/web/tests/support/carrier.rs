@@ -10,6 +10,12 @@ struct Running {
 }
 impl Running {
     fn launch(seed: &str) -> Self {
+        Self::app(
+            seed,
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes"),
+        )
+    }
+    fn app(seed: &str, app: &Path) -> Self {
         let scratch = tempfile::Builder::new()
             .prefix("exws-")
             .tempdir_in("/tmp")
@@ -53,7 +59,7 @@ impl Running {
                 source = source.replace("if(browser)await quitBrowser(browser,cdp,exited,{kill:()=>browser.kill('SIGKILL')});", "");
                 source = source.replace("if(closing)break;", "if(closing&&JSON.parse(line)==='close'){closing=false;continue;}if(closing)break;");
             }
-            "stale-refusal" => source = source.replace(
+            "stale-revisions" => source = source.replace(
                 "emit({at,result:{Ok:result}});",
                 "if(JSON.parse(line)==='revisions')at={applied:0,presented:0};emit({at,result:{Ok:result}});",
             ),
@@ -65,8 +71,7 @@ impl Running {
         }
         let helper = scratch.path().join("helper.mjs");
         std::fs::write(&helper, source).unwrap();
-        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes");
-        let host = Web::start(&app, scratch.path(), "notes", &helper).unwrap();
+        let host = Web::start(app, scratch.path(), "notes", &helper).unwrap();
         if seed == "stale-texts" {
             let publication = host.dir.join("publication");
             for name in ["index.html", "routes/1.html", "404.html"] {
@@ -190,10 +195,10 @@ impl Running {
         }
         self.probe("document.body.sessionHost.open('/notes/2')");
         let current = self.probe("document.body.sessionHost.frame().at");
-        let refusal = self.host.send(Record::Inspect("title".into()));
-        assert!(refusal.result.is_err());
+        let refusal = self.host.send(Record::Revisions);
+        assert!(refusal.result.is_ok());
         if serde_json::to_value(refusal.at).unwrap() != current {
-            failures.push("refusal revisions");
+            failures.push("observed revisions");
         }
         let answer = self.host.exchange(&Record::Close).unwrap();
         assert!(matches!(answer.result, Ok(Answered::Closed)));
@@ -243,7 +248,7 @@ fn carrier_acceptance_and_each_seed() {
         ("kept-storage", "fresh storage"),
         ("live-browser", "browser ended before close answer"),
         ("stale-texts", "texts at applied"),
-        ("stale-refusal", "refusal revisions"),
+        ("stale-revisions", "observed revisions"),
     ] {
         let failures = Running::launch(seed).acceptance();
         assert_eq!(failures, [refusal], "{seed}");
@@ -313,3 +318,6 @@ fn check_conformance(seed: &str) {
     ))
     .is_ok());
 }
+
+#[path = "inspection.rs"]
+mod inspection;
