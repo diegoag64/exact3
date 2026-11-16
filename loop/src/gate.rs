@@ -173,6 +173,7 @@ fn run(
     let (report, failures) = checks::for_gate(
         &root,
         &range,
+        (&base, &before.0),
         &options.deny,
         &options.cache,
         units.as_ref().ok(),

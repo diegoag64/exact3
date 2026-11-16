@@ -1,6 +1,7 @@
 //! Revision-wide caps, privacy, and P15 (LLP 1177 §6).
 mod declared;
 mod exemptions;
+mod format;
 
 use crate::process::capture;
 use crate::tree::{self as inputs, Inputs};
@@ -110,6 +111,7 @@ impl CheckReport {
 pub(crate) fn for_gate(
     root: &Path,
     range: &str,
+    change: (&str, &str),
     deny: &Option<PathBuf>,
     cache: &Path,
     units: Option<&Units>,
@@ -120,6 +122,12 @@ pub(crate) fn for_gate(
         let mut report = check_inputs(&options, &inputs, Some(cache), deadline)?;
         if let Some(units) = units {
             report.declare(units, &inputs);
+            let command = format!("scripts/gate --base {}", change.0);
+            for (file, line, fix) in format::refusals(root, change, units, &inputs, deadline)? {
+                report.finding(&file, line, "rustfmt", &command);
+                report.findings.last_mut().unwrap().fix = Some(fix);
+            }
+            report.passed = report.findings.is_empty();
         }
         Ok(report)
     });

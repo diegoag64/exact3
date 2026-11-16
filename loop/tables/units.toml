@@ -442,8 +442,8 @@ reason = "Queue ownership and record-before-ref regressions block changes to the
 [[unit]]
 check = "cargo test -p exact-loop --lib checks::tests"
 gate = true
-budget_ms = 7200
-measured_ms = 3574
+budget_ms = 14900
+measured_ms = 7417
 # Processor readings_ms = [3418, 3441, 3574, 3149, 3517]
 package = "exact-loop"
 paths = ["loop"]

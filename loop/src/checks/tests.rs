@@ -1,6 +1,8 @@
 use super::*;
 use crate::tests::Repo;
 
+mod format;
+
 fn options(repo: &Repo) -> CheckOptions {
     CheckOptions { root: repo.directory.path().into(), range: None, deny: None }
 }

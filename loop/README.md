@@ -362,7 +362,10 @@ and units run and reused to stderr. Nothing pushes.
 
 `scripts/hourly` runs in place with no budget: `cargo test --workspace
 --no-fail-fast`, `cargo clippy --workspace --all-targets --keep-going -- -D
-warnings`, `cargo fmt --all -- --check`, then every unit of both tiers. Each blocking command takes three fresh processor
+warnings`, `cargo fmt --all -- --check`, then every unit of both tiers. The gate's revision checks
+refuse a hunk of the pinned toolchain's rustfmt, run with the crate's edition on each Rust file the
+change touches, that overlaps a line the change adds; the hourly whole-tree check still reports the
+drift on every other line. Each blocking command takes three fresh processor
 readings; a row fails growth when the smallest exceeds `budget_ms`. The smallest
 is least affected by the scheduler placing work on slower cores. All three
 readings appear in `readings_ms`; any failed check fails its row even when a

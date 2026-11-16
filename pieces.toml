@@ -141,8 +141,9 @@ seeded = "cargo test -p exact-loop seeded_failure_fails_every_cargo_unit -- --ig
 interface = "loop/src/lib.rs"
 # Row projections and a named loop budget exception buy 240 lines; keeping the
 # dependency directory's size out of processor readings buys 30; the loop exception
-# as a bound with headroom and the share of a row every path runs buy 11.
-ceiling = 3341
+# as a bound with headroom and the share of a row every path runs buy 11; refusing
+# a rustfmt hunk on a line a change adds, in the crate's edition, buys 95.
+ceiling = 3436
 
 [[piece]]
 path = "scripts"

@@ -65,6 +65,7 @@ impl Unit {
 pub(crate) struct Package {
     pub(crate) directory: String,
     pub(crate) member: bool,
+    pub(crate) edition: String,
     pub(crate) targets: Vec<Target>,
     dependencies: BTreeSet<String>,
     pub(crate) workspace_keys: BTreeSet<String>,
@@ -157,6 +158,7 @@ struct MetadataPackage {
     name: String,
     source: Option<String>,
     manifest_path: String,
+    edition: String,
     targets: Vec<Target>,
 }
 #[derive(Deserialize)]
@@ -510,9 +512,10 @@ fn packages(root: &Path, deadline: Option<Instant>) -> Result<Packages, String> 
         .map_err(|e| e.to_string())?;
         let mut workspace_keys = BTreeSet::new();
         inherited(&manifest, &mut workspace_keys);
+        let edition = package.edition.clone();
         packages.insert(
             package.name.clone(),
-            Package { directory, member, targets, dependencies, workspace_keys },
+            Package { directory, member, edition, targets, dependencies, workspace_keys },
         );
     }
     Ok((packages, metadata.build_directory.unwrap_or(metadata.target_directory)))
