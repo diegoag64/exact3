@@ -115,6 +115,15 @@ fn emit(
         .site_of(node.id)
         .ok_or_else(|| unsupported("A node lacks its plan site"))?
         .0;
+    // The live plan emits the full document list, without the runner's window wrappers.
+    if *live
+        && node.node_type == NodeType::List
+        && node.props.bool(PropId::Virtualized) == Some(true)
+    {
+        page.html
+            .push_str(&format!("<div data-k=\"n{}\"></div>", site.0));
+        return Ok(());
+    }
     let range = provenance::range(map, site.0 as usize, app).map_err(unsupported)?;
     let requirement = if node.is_inline_run() {
         Some("inline run projection")

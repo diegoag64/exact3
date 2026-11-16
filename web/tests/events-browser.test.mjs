@@ -15,8 +15,8 @@ beforeAll(async()=>{
   const p=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','events','events_browser_cases'],{cwd:root,env:{...process.env,EXACT_EVENTS_CASES:out},stdout:'inherit',stderr:'inherit'});
   expect(await p.exited).toBe(0);
   data=JSON.parse(readFileSync(out,'utf8'));
-  expect(data.accepted_kinds).toBe(11);
-  expect(data.awaited_kinds).toEqual(['navigate','reachend','submit']);
+  expect(data.accepted_kinds).toBe(12);
+  expect(data.awaited_kinds).toEqual(['navigate','submit']);
   server=Bun.serve({port:0,fetch(req){
     if(new URL(req.url).pathname==='/rows'){requests++;return Response.json([]);}
     return new Response(sourcePage?replaceOnce(html,'https://events.example',server.url.origin):html,{headers:{'content-type':'text/html'}});

@@ -294,42 +294,6 @@ fn routes_history_product_hourly_tabs() {
 }
 
 #[test]
-fn routes_unchanged_pages() {
-    use serde_json::json;
-    let dir = tempfile::tempdir().unwrap();
-    let mut measured = json!({});
-    for app in [
-        "apps/hello",
-        "apps/notes",
-        "apps/web-fixture/products",
-        "apps/web-fixture/feed",
-    ] {
-        let site = dir.path().join(app.replace('/', "-"));
-        let r = exact_static_web::build(&exact_static_web::Build {
-            app: generate::root().join(app),
-            out: site.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(r.exit_code, 0, "{app}: {:?}", r.findings);
-        measured[app] = json!(r
-            .artifacts
-            .iter()
-            .map(|a| (&a.path[site.to_str().unwrap().len() + 1..], &a.revision))
-            .collect::<std::collections::BTreeMap<_, _>>());
-    }
-    if let Ok(path) = std::env::var("EXACT_ROUTES_CAPTURE_BYTES") {
-        std::fs::write(path, serde_json::to_vec_pretty(&measured).unwrap()).unwrap();
-        return;
-    }
-    let baseline: serde_json::Value =
-        serde_json::from_str(include_str!("../routes-unchanged-bytes.json")).unwrap();
-    assert_eq!(
-        measured, baseline,
-        "all release artifacts remain byte identical"
-    );
-}
-#[test]
 fn routes_tabs_script_cost() {
     let dir = tempfile::tempdir().unwrap();
     let site = dir.path().join("site");

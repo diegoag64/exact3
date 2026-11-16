@@ -229,6 +229,7 @@ fn cases() -> Value {
                 props::Disposition::Element => "the element table projects the semantic tag",
                 props::Disposition::Route => "the URL projection owns this row",
                 props::Disposition::Typography => "heading typography owns this compiler mark",
+                props::Disposition::List(..) => "the list lowering owns containment, estimates and edge margins; its runner and browser comparisons cover these rows",
                 props::Disposition::Attribute(..) => unreachable!(),
             };
             assert!(!reason.is_empty());

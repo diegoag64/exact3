@@ -75,7 +75,7 @@
   },
   {
    "property": "virtualized",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "the list lowering owns containment, estimates and edge margins; its runner and browser comparisons cover these rows"
   },
   {
    "property": "viewportFit",
@@ -187,7 +187,7 @@
   },
   {
    "property": "estimatedItemHeight",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "the list lowering owns containment, estimates and edge margins; its runner and browser comparisons cover these rows"
   },
   {
    "property": "estimatedItemWidth",
@@ -771,7 +771,7 @@
   },
   {
    "property": "reachMargin",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "the list lowering owns containment, estimates and edge margins; its runner and browser comparisons cover these rows"
   },
   {
    "property": "orientationlock",

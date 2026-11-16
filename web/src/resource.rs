@@ -13,12 +13,18 @@ pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
         && (crate::admission::clock::enabled(plan)
             || !plan.resources.is_empty()
             || !plan.mutations.is_empty()
-            || crate::routes::enabled(plan))
+            || crate::routes::enabled(plan)
+            || crate::active::events::reach::enabled(plan))
 }
 /// Whether the page runs each action as a transactional turn (several writes, forced
-/// refreshes): a page with a mutation does, and so does a page with a timer.
+/// refreshes): mutations, deadlines and list edges select that turn.
 pub(crate) fn transactional(plan: &Plan) -> bool {
-    !plan.mutations.is_empty() || crate::admission::clock::enabled(plan)
+    !plan.mutations.is_empty()
+        || crate::admission::clock::enabled(plan)
+        || plan
+            .handlers
+            .iter()
+            .any(|h| h.event == exact_plan::EventKind::Reachend)
 }
 // Only reachable arithmetic can make a finite input non-finite.
 pub(crate) fn guarded(plan: &Plan, root: Option<Code>) -> bool {
@@ -84,14 +90,25 @@ fn nested(
 ) -> Checked<String> {
     let mut rows = vec![];
     // A covered entry is inert, as the scene reads it: its navigation key is not its outlet's.
-    let key = |n: &exact_plan::NodesRow, id: PropId| n.bindings.iter().map(|b| plan.binding(b)).find(|b| b.kind == BindingKind::Prop && b.id == id as u16);
-    let outlet = plan.nodes.iter().find(|n| key(n, PropId::NavigationBack).is_some()).and_then(|n| key(&n, PropId::NavigationKey)).map_or(Ok(String::new()), |b| expr(plan, b.expr))?;
+    let key = |n: &exact_plan::NodesRow, id: PropId| {
+        n.bindings
+            .iter()
+            .map(|b| plan.binding(b))
+            .find(|b| b.kind == BindingKind::Prop && b.id == id as u16)
+    };
+    let outlet = plan
+        .nodes
+        .iter()
+        .find(|n| key(n, PropId::NavigationBack).is_some())
+        .and_then(|n| key(&n, PropId::NavigationKey))
+        .map_or(Ok(String::new()), |b| expr(plan, b.expr))?;
     for (id, node) in plan
         .nodes
         .iter()
         .enumerate()
         .filter(|(_, n)| n.parent == parent && n.arm == arm)
     {
+        crate::active::events::reach::admit(plan, id)?;
         let mut tokens = std::collections::BTreeMap::new();
         let (element, namespace) = crate::projection::nodes::plan_element(plan, &node)?;
         let heading = heading_tag(plan, &node)?;
@@ -146,6 +163,8 @@ fn nested(
                         .is_some_and(crate::projection::props::is_presence)
                         && value == "false" => {}
                     n if n == PropId::SemanticTag as u16 => {}
+                    n if n == PropId::ListRows as u16 && node.node_type == NodeType::List as u8 => {
+                    }
                     n if crate::routes::joined(plan)
                         && [PropId::NavigationKey as u16, PropId::NavigationBack as u16]
                             .contains(&n) => {}
@@ -230,7 +249,14 @@ fn nested(
                 } else {
                     body
                 };
-                format!("e=>{{e.stopPropagation();turn(()=>{{{body}}})}}")
+                format!(
+                    "e=>{{e.stopPropagation();{}turn(()=>{{{body}}})}}",
+                    if h.event == exact_plan::EventKind::Reachend {
+                        "return "
+                    } else {
+                        ""
+                    }
+                )
             };
             let key = format!("handler {}", id.0);
             if !census.drops(&key) {
@@ -240,10 +266,25 @@ fn nested(
         let content = if let Some(t) = text {
             format!("text:{t}")
         } else {
-            format!(
-                "children:{}",
-                nested(plan, Some(NodesId(id as u32)), node.arm, census, scope)?
-            )
+            format!("children:{}", {
+                let children = nested(plan, Some(NodesId(id as u32)), node.arm, census, scope)?;
+                let property = |prop: PropId| {
+                    node.bindings
+                        .iter()
+                        .map(|b| plan.binding(b))
+                        .find(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
+                        .map(|b| lower(plan, b.expr, scope))
+                        .transpose()
+                };
+                match property(PropId::Virtualized)? {
+                    Some(enabled) => {
+                        let estimate =
+                            property(PropId::EstimatedItemHeight)?.unwrap_or("32".into());
+                        format!("{children}.map(row=>({{...row,attrs:{{...row.attrs,style:(row.attrs.style||'')+(({enabled})?'content-visibility:auto;contain-intrinsic-size:auto '+({estimate})+'px;flex-shrink:0;':'')}}}}))")
+                    }
+                    None => children,
+                }
+            })
         };
         census.emitted_handlers += usize::from(press != "null");
         let interaction = if crate::routes::enabled(plan) && plan.handlers.is_empty() {
@@ -366,10 +407,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     if crate::routes::enabled(plan) {
         return crate::routes::script(plan, page, census);
     }
-    if crate::admission::clock::enabled(plan) {
-        return crate::mutation::script(plan, page, census, census.development);
-    }
-    if !plan.mutations.is_empty() {
+    if transactional(plan) {
         return crate::mutation::script(plan, page, census, census.development);
     }
     if plan.router.is_some() || !plan.mutations.is_empty() {

@@ -200,3 +200,16 @@ raw = 22647
 brotli = 6751
 script = 21465
 script_brotli = 6525
+
+# Vertical list edge geometry, re-entry/growth rearming and browser row containment.
+# Pages without these list rows retain all publication bytes.
+# DOM row identity and count rearm growth; exit rearms success and failure alike.
+[reach]
+raw = 14642
+brotli = 4812
+script = 14213
+script_brotli = 4691
+
+[reach_helper]
+raw = 952
+brotli = 453

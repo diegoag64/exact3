@@ -626,3 +626,18 @@ web source is 3,473 lines after formatting the changed Rust hunks, against
 a ceiling of 3,473 in `pieces.toml`. Removing the duplicate decoder and operand
 reader first brought the unformatted change to 3,299 lines; the 173-line net
 ceiling increase buys the refusal preflight and transaction boundaries above.
+
+Published artifact hashes live in `web/tests/events-baseline.json`, sorted by app
+and path with one hash entry per line. After merging page changes, regenerate
+them on the merged tree with:
+
+```sh
+EXACT_BLESS=1 cargo test -p exact-static-web --test events events_unchanged_pages_keep_all_main_artifacts
+```
+
+The owning test builds every listed app and records the complete publication,
+including non-HTML artifacts. Without `EXACT_BLESS=1`, added, removed and changed
+artifacts fail with their page path and that command. The clock, node, route and
+source hash copies are redundant and removed. `notes-bytes.json`,
+`routes-bytes.json` and `sources-spent.json` remain independent size ceilings;
+blessing hashes never raises them.

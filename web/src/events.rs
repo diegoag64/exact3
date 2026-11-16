@@ -13,6 +13,7 @@ pub(crate) enum Attachment {
     Listener,
     Capture,
     Frame,
+    Edge,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Lowered {
@@ -54,7 +55,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Transformrelease => Disposition::Refused("transformrelease needs its own web delivery mechanism"),
         E::Reorderdrop => Disposition::Refused("reorderdrop needs its own web delivery mechanism"),
         E::Reachstart => Disposition::Refused("reachstart needs its own web delivery mechanism"),
-        E::Reachend => Disposition::Refused("reachend needs virtualized-list and reachMargin property projection before its edge observer can be exposed"),
+        E::Reachend => Disposition::Lowered(Lowered { dom: "reachend", inline: false, carried: Carried::None, attachment: Attachment::Edge }),
         E::Loadedmetadata => Disposition::Refused("loadedmetadata needs its own web delivery mechanism"),
         E::Durationchange => Disposition::Refused("durationchange needs its own web delivery mechanism"),
         E::Timeupdate => Disposition::Refused("timeupdate needs its own web delivery mechanism"),
@@ -179,6 +180,8 @@ pub(crate) fn event_field(kind: EventKind) -> String {
         serde_json::json!([row.dom, format!("{:?}", row.attachment)])
     )
 }
+#[path = "reach.rs"]
+pub(crate) mod reach;
 pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
     let rows: Vec<_> = plan
         .handlers
@@ -189,7 +192,12 @@ pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
     if rows.is_empty() {
         return String::new();
     }
-    let mut out = "function attachEvent(n,row){n._eventRun=row.press;if(n._eventAttached)return;n._eventAttached=true;const run=e=>{if(r.isConnected&&r.contains(n)&&n._eventRun)n._eventRun(e)};".to_string();
+    let mut out = "function attachEvent(n,row){n._eventRun=row.press;".to_string();
+    if rows.iter().any(|row| row.attachment == Attachment::Edge) {
+        out = reach::RUNTIME.to_string() + &out;
+        out.push_str("if(row.event[1]==='Edge'){listEdge(n,row);return;}");
+    }
+    out.push_str("if(n._eventAttached)return;n._eventAttached=true;const run=e=>{if(r.isConnected&&r.contains(n)&&n._eventRun)n._eventRun(e)};");
     if input && plan.handlers.iter().any(|h| h.event == EventKind::Input) {
         out.push_str("if(row.event[0]==='input'){n.onbeforeinput=()=>{n._eventEnding=false};n.addEventListener('compositionstart',()=>{n._eventEnding=false;n._eventComposing=true});n.addEventListener('compositionend',e=>{n._eventComposing=false;run(e);n._eventEnding=true});n.addEventListener('input',e=>{if(e.isComposing||n._eventComposing)return;if(n._eventEnding){n._eventEnding=false;return}run(e)});return;}");
     }

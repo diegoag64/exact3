@@ -29,6 +29,7 @@ pub(crate) enum Target {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Disposition {
     Attribute(&'static str, Printer, Target),
+    List(&'static str, Printer),
     Text,
     Element,
     Route,
@@ -153,13 +154,16 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::HeadStatus | P::HeadTitle | P::InteractiveWidget | P::ViewportFit => Metadata("document metadata needs a head-output seam"),
         P::ColSpan | P::Dataset | P::NativeId | P::RowSpan | P::Sandbox |
         P::Scope | P::Src => NotYet("this element or compound value needs its browser cases"),
+        P::Virtualized => List("data-exact-list", Printer::Boolean),
+        P::EstimatedItemHeight => List("data-exact-estimate", Printer::Number),
+        P::ReachMargin => List("data-exact-margin", Printer::String),
         P::ShowsScrollIndicator | P::Selectable | P::GroupedRowSeparator | P::Focusable | P::Editable |
-        P::ScrollLocked | P::NativeViewModuleName | P::NativeViewProps | P::ScrollTop | P::Virtualized |
+        P::ScrollLocked | P::NativeViewModuleName | P::NativeViewProps | P::ScrollTop |
         P::ScrollFollowEnd | P::KeyboardDismissMode | P::ContextTarget | P::BackgroundMaterial | P::RetainFocus |
         P::SwipeIndicator | P::ScrollLeft | P::NavigationPresentation | P::EmojiPicker | P::ContextMagnify |
         P::SwipeContent | P::SwipeLeading | P::SwipeTrailing | P::Destructive | P::NavigationSource |
         P::NavigationDetent | P::ToolbarPlacement | P::HeightDragFor | P::TransformDragFor | P::ReorderFor |
-        P::ListItemKey | P::EstimatedItemHeight | P::EstimatedItemWidth | P::InitialItemCount | P::NavigationScroll |
+        P::ListItemKey | P::EstimatedItemWidth | P::InitialItemCount | P::NavigationScroll |
         P::NavigationSplit | P::Hatch | P::ScrollRestoration | P::ScrollStart | P::Poster |
         P::Autoplay | P::Controls | P::Loop | P::Muted | P::Preload |
         P::Playsinline | P::Crossorigin | P::Controlslist | P::Disablepictureinpicture | P::Disableremoteplayback |
@@ -186,7 +190,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::Datetime | P::TimeFormat | P::Start | P::End | P::TextReservation |
         P::Decorations | P::DecorationStyles | P::AlertPart | P::DefaultSurface | P::GroupedAction |
         P::Partition | P::AppleAllowsBackForwardNavigationGestures | P::AppleAllowsMagnification | P::AppleInactiveSchedulingPolicy | P::Atoms |
-        P::AtomStyles | P::AtomFaces | P::ReachMargin | P::Orientationlock | P::KeepMounted |
+        P::AtomStyles | P::AtomFaces | P::Orientationlock | P::KeepMounted |
         P::MenuKeys | P::ParagraphDirs | P::NavigationHistory | P::ReturnPresses | P::SystemBarsHidden |
         P::SvgRelativeFontWeight | P::MenuOrder | P::GlassInteractive | P::Tip | P::TipMessage |
         P::TipImage | P::TipDone => Behaviour("this property needs host behaviour beyond an HTML attribute"),
@@ -218,6 +222,11 @@ pub(crate) fn accepts(target: Target, tag: &str, namespace: &str) -> bool {
 
 fn row(id: PropId, tag: &str, namespace: &str) -> Result<(&'static str, Printer), String> {
     match disposition(id) {
+        Disposition::List(name, printer)
+            if matches!(tag, "div" | "ul" | "ol") && namespace == super::nodes::HTML =>
+        {
+            Ok((name, printer))
+        }
         Disposition::Attribute(name, printer, target) if accepts(target, tag, namespace) => {
             Ok((name, printer))
         }

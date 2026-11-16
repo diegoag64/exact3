@@ -1129,6 +1129,14 @@ budget_ms = 200
 # Processor readings_ms = [84, 59, 85, 82, 78]
 
 [[unit]]
+check = "bun test web/tests/reach-browser.test.mjs"
+gate = false
+package = "exact-static-web"
+paths = ["web", "apps/web-fixture/reach", "engine", "runner", "plan", "tools/browser/launch.mjs"]
+requires = ["command -v bun"]
+reason = "A real served paging journey compares the copied runner, including failure and retry, final-page and scroll-anchoring seeds; observer boundary and 2000-row browser containment/window readings run hourly. Fast geometry comparisons and behavioral seeds use the existing blocking event row."
+
+[[unit]]
 check = "cargo test -p exact-toolchain"
 gate = true
 measured_ms = 164

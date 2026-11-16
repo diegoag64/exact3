@@ -273,50 +273,6 @@ fn clock_uncovered_kinds_are_named_refusals() {
 }
 
 #[test]
-fn clock_unused_pages_are_identical_to_main() {
-    use sha2::{Digest, Sha256};
-    let baseline: serde_json::Value =
-        serde_json::from_str(include_str!("clock-baseline.json")).unwrap();
-    for (name, row) in baseline.as_object().unwrap() {
-        let dir = tempfile::tempdir().unwrap();
-        let options = exact_static_web::Build {
-            app: Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("..")
-                .join(row["app"].as_str().unwrap()),
-            out: dir.path().join("site"),
-            development: false,
-            fragment: None,
-        };
-        let result = exact_static_web::build(&options);
-        assert_eq!(result.exit_code, 0, "{name}: {:?}", result.findings);
-        let mut paths = vec![];
-        fn visit(root: &Path, dir: &Path, out: &mut Vec<String>) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let p = entry.unwrap().path();
-                if p.is_dir() {
-                    visit(root, &p, out);
-                } else {
-                    out.push(p.strip_prefix(root).unwrap().to_str().unwrap().into());
-                }
-            }
-        }
-        visit(&options.out, &options.out, &mut paths);
-        paths.sort();
-        let expected: Vec<_> = row["files"].as_object().unwrap().keys().cloned().collect();
-        assert_eq!(paths, expected, "{name}: publication file set");
-        for path in paths {
-            let bytes = std::fs::read(options.out.join(&path)).unwrap();
-            assert_eq!(
-                format!("{:x}", Sha256::digest(bytes)),
-                row["files"][&path].as_str().unwrap(),
-                "{name}/{path}"
-            );
-        }
-        println!("CLOCK_UNUSED={name}: all publication bytes identical to main");
-    }
-}
-
-#[test]
 fn clock_without_resources_still_emits_a_helper() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(

@@ -279,13 +279,10 @@ fn requests_scalar_spent_once_cost() {
                 ));
             }
             if std::env::var_os("EXACT_REQUESTS_SPENT_RECORD").is_some() {
-                use sha2::{Digest, Sha256};
                 row["after_raw"] = serde_json::json!(raw);
                 row["after_brotli"] = serde_json::json!(brotli);
                 row["after_script"] = serde_json::json!(script_raw);
                 row["after_script_brotli"] = serde_json::json!(script_brotli);
-                row["after_sha256"] =
-                    serde_json::json!(format!("{:x}", Sha256::digest(html.as_bytes())));
             } else {
                 if raw > row["after_raw"].as_u64().unwrap() as usize
                     || brotli > row["after_brotli"].as_u64().unwrap() as usize

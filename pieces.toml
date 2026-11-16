@@ -136,7 +136,11 @@ interface = "web/src/lib.rs"
 # +97 measured route lines buy browser-entry scalar state, checked action and state
 # hooks, their seeds and unsupported-owner admission; saved-control focus is deleted.
 # The merge combines 5670 route-qualified lines and 333 source lines.
-ceiling = 6003
+# +84 buys the reached list edge row, deferred geometry and growth/failure rearming,
+# plus browser containment and estimated row sizes. The duplicate transaction
+# dispatch and direct resource dependency scan are deleted; unused pages retain bytes.
+# +43 applies the pinned formatter to the changed Rust hunks; emitted bytes stay flat.
+ceiling = 6130
 
 [[piece]]
 path = "cli"

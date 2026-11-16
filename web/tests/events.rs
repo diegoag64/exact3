@@ -32,7 +32,8 @@ fn event_payloads_and_attachments_follow_the_runner() {
     assert_eq!(admit(E::Key).unwrap().carried, Carried::Key);
     assert_eq!(admit(E::Scroll).unwrap().carried, Carried::Scroll);
     assert_eq!(admit(E::Scroll).unwrap().attachment, Attachment::Frame);
-    for kind in [E::Reachend, E::Navigate, E::Submit] {
+    assert_eq!(admit(E::Reachend).unwrap().attachment, Attachment::Edge);
+    for kind in [E::Navigate, E::Submit] {
         assert!(admit(kind).is_err());
     }
 }
@@ -97,60 +98,124 @@ fn build_source(source: &str) -> (tempfile::TempDir, exact_op::Envelope) {
     });
     (temp, result)
 }
-#[test]
-fn events_unchanged_pages_keep_all_main_artifacts() {
-    use sha2::{Digest, Sha256};
-    let baseline: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> =
-        serde_json::from_str(include_str!("events-baseline.json")).unwrap();
-    let mut count = 0;
-    for (app, files) in &baseline {
-        let temp = tempfile::tempdir().unwrap();
-        let out = temp.path().join("site");
-        let result = exact_static_web::build(&exact_static_web::Build {
-            app: root().join(app),
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
-        assert_eq!(
-            result.result["files"].as_array().unwrap().len(),
-            files.len(),
-            "{app}: artifact count"
-        );
-        for (file, hash) in files {
-            assert_eq!(
-                &format!(
-                    "{:x}",
-                    Sha256::digest(std::fs::read(out.join(file)).unwrap())
-                ),
-                hash,
-                "{app}/{file}"
-            );
-            count += 1;
+const PAGE_BLESS: &str = "EXACT_BLESS=1 cargo test -p exact-static-web --test events events_unchanged_pages_keep_all_main_artifacts";
+type PageHashes = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
+fn page_failures(expected: &PageHashes, actual: &PageHashes) -> Vec<String> {
+    let mut failures = vec![];
+    for app in expected
+        .keys()
+        .chain(actual.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let empty = std::collections::BTreeMap::new();
+        let old = expected.get(app).unwrap_or(&empty);
+        let new = actual.get(app).unwrap_or(&empty);
+        for file in old
+            .keys()
+            .chain(new.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            if old.get(file) != new.get(file) {
+                failures.push(format!("{app}/{file}: publication changed; regenerate on the merged tree: {PAGE_BLESS}"));
+            }
         }
     }
-    assert_eq!((baseline.len(), count), (13, 45));
-    println!("EVENTS_IDENTITY=13 apps, 45 artifacts");
+    failures
+}
+fn publication_hashes(app: &str) -> PageHashes {
+    publication_hashes_at(app, &root().join(app))
+}
+fn publication_hashes_at(app: &str, source: &std::path::Path) -> PageHashes {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let out = temp.path().join("site");
+    let result = exact_static_web::build(&exact_static_web::Build {
+        app: source.into(),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
+    fn walk(
+        base: &std::path::Path,
+        dir: &std::path::Path,
+        files: &mut std::collections::BTreeMap<String, String>,
+    ) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(base, &path, files);
+            } else {
+                files.insert(
+                    path.strip_prefix(base).unwrap().to_str().unwrap().into(),
+                    format!("{:x}", Sha256::digest(std::fs::read(path).unwrap())),
+                );
+            }
+        }
+    }
+    let mut files = std::collections::BTreeMap::new();
+    walk(&out, &out, &mut files);
+    [(app.into(), files)].into()
+}
+#[test]
+fn events_unchanged_pages_keep_all_main_artifacts() {
+    let mut actual = PageHashes::new();
+    for app in ["apps/hello", "apps/notes", "apps/studio"]
+        .into_iter()
+        .map(String::from)
+        .chain(
+            [
+                "products", "feed", "counter", "draft", "saves", "routes", "tabs", "clock", "expr",
+                "nodes", "sources",
+            ]
+            .map(|name| format!("apps/web-fixture/{name}")),
+        )
+    {
+        actual.extend(publication_hashes(&app));
+    }
+    let path = root().join("web/tests/events-baseline.json");
+    if std::env::var("EXACT_BLESS").as_deref() == Ok("1") {
+        std::fs::write(&path, serde_json::to_string_pretty(&actual).unwrap() + "\n").unwrap();
+    }
+    let expected: PageHashes = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let failures = page_failures(&expected, &actual);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    println!(
+        "PAGE_IDENTITY={} apps, {} artifacts",
+        actual.len(),
+        actual.values().map(|files| files.len()).sum::<usize>()
+    );
+}
+#[test]
+fn seeded_page_baseline_names_changed_page_and_bless_command() {
+    let expected = publication_hashes("apps/hello");
+    let seed = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        root().join("apps/hello/app.json"),
+        seed.path().join("app.json"),
+    )
+    .unwrap();
+    std::fs::write(
+        seed.path().join("app.contract"),
+        "component App\n  view\n    text \"Changed page\"\n",
+    )
+    .unwrap();
+    let actual = publication_hashes_at("apps/hello", seed.path());
+    let failures = page_failures(&expected, &actual);
+    assert_eq!(failures.len(), 1);
+    let changed = failures
+        .iter()
+        .find(|f| f.contains("apps/hello/index.html"))
+        .unwrap();
+    assert!(changed.contains(PAGE_BLESS), "{changed}");
 }
 
 #[test]
-fn events_paging_fixture_retains_its_named_projection_dependency() {
+fn events_paging_fixture_publishes_its_list_edge() {
     let (_, result) = build_source(include_str!(
         "../../apps/web-fixture/events/paging.contract"
     ));
-    assert_ne!(
-        result.exit_code, 0,
-        "remove this awaited finding when property projection is owned"
-    );
-    assert_eq!(result.findings.len(), 1);
-    assert!(
-        result.findings[0]
-            .message
-            .contains("property virtualized projection"),
-        "{:?}",
-        result.findings
-    );
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
 }
 
 #[derive(Default)]
@@ -174,11 +239,18 @@ fn cases() -> serde_json::Value {
     let source = include_str!("../../apps/web-fixture/events/app.contract");
     let plan =
         contract::compile_path(&root().join("apps/web-fixture/events/app.contract")).unwrap();
-    let actual: std::collections::BTreeSet<_> = plan
+    let mut actual: std::collections::BTreeSet<_> = plan
         .handlers
         .iter()
         .map(|h| format!("{:?}", h.event))
         .collect();
+    actual.extend(
+        contract::compile(include_str!("../../apps/web-fixture/reach/app.contract"))
+            .unwrap()
+            .handlers
+            .iter()
+            .map(|h| format!("{:?}", h.event)),
+    );
     let expected: std::collections::BTreeSet<_> = (0..85)
         .filter_map(E::from_wire)
         .filter(|kind| matches!(disposition(*kind), Disposition::Lowered(_)))
@@ -300,7 +372,7 @@ fn cases() -> serde_json::Value {
     let (active_temp, active_result) = build_source(&active_source);
     assert_eq!(active_result.exit_code, 0, "{:?}", active_result.findings);
     let active_html = std::fs::read_to_string(active_temp.path().join("site/index.html")).unwrap();
-    let data = serde_json::json!({"html":html,"states":states,"active_html":active_html,"active_states":active_states,"accepted_kinds":11,"awaited_kinds":["navigate","reachend","submit"]});
+    let data = serde_json::json!({"html":html,"states":states,"active_html":active_html,"active_states":active_states,"accepted_kinds":12,"awaited_kinds":["navigate","submit"]});
     data
 }
 #[test]
@@ -522,3 +594,6 @@ fn events_public_scroll_input_retains_its_named_engine_dependency() {
         "EVENTS_CLI_SCROLL_AWAITED=public scroll accepts geometry but does not dispatch the plain scroller's handler"
     );
 }
+
+#[path = "support/reach.rs"]
+mod reach;
