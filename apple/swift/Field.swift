@@ -2,9 +2,11 @@ import UIKit
 extension SessionView {
     func fieldFace(_ id: UInt32) {
         guard let snapshot = snapshot, snapshot.node(id) != nil, let field = views[id] as? UITextField else { return }
-        let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
         field.adjustsFontForContentSizeCategory = snapshot.font(id) == nil
-        field.font = snapshot.font(id).map { body.withSize(CGFloat($0)) } ?? body
+        field.font = platformFont(id)
+#if TEXT_STYLES
+        field.textAlignment = textStyle(id).map { $0.alignment == 0 ? .natural : textAlignment($0.alignment - 1) } ?? .natural
+#endif
         let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
         field.textColor = ink.map { packedControlColour($0.light, $0.dark) } ?? .label
         if seeded("field-drops-marked") { field.unmarkText() }

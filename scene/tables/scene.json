@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "hosts": [
     { "name": "uikit", "focusable": "View" },
     { "name": "painted", "focusable": "Nothing" }
@@ -33,23 +33,26 @@
       ["node", "u32"], ["generation", "u32"], ["kind", "u32"], ["flags", "u32"],
       ["x", "f32"], ["y", "f32"], ["width", "f32"], ["height", "f32"], ["children", "list"]
     ]},
-    { "name": "Text", "rows": "texts", "key": ["node"], "fields": [["node", "u32"], ["text", "str"]] },
-    { "name": "Label", "rows": "labels", "key": ["node"], "fields": [["node", "u32"], ["label", "str"]] },
-    { "name": "Authored", "rows": "roles", "key": ["node"], "fields": [["node", "u32"], ["role", "u32"]] },
-    { "name": "Font", "rows": "fonts", "key": ["node"], "fields": [["node", "u32"], ["size", "f32"]] },
-    { "name": "Slop", "rows": "slops", "key": ["node"], "fields": [
+    { "name": "Text", "rows": "texts", "presented": true, "key": ["node"], "fields": [["node", "u32"], ["text", "str"]] },
+    { "name": "Label", "rows": "labels", "presented": true, "key": ["node"], "fields": [["node", "u32"], ["label", "str"]] },
+    { "name": "Authored", "rows": "roles", "presented": true, "key": ["node"], "fields": [["node", "u32"], ["role", "u32"]] },
+    { "name": "Font", "rows": "fonts", "presented": true, "key": ["node"], "fields": [["node", "u32"], ["size", "f32"]] },
+    { "name": "Slop", "rows": "slops", "presented": true, "key": ["node"], "fields": [
       ["node", "u32"], ["top", "f32"], ["right", "f32"], ["bottom", "f32"], ["left", "f32"]
     ]},
     { "name": "Entry", "rows": "entries", "key": ["visit"], "fields": [
       ["visit", "u64"], ["node", "u32"], ["outlet", "u32"], ["order", "u32"], ["presentation", "u32"], ["url", "str"]
     ]},
     { "name": "Site", "rows": "sites", "key": ["node"], "fields": [["node", "u32"], ["site", "u32"]] },
-    {"name": "Paint", "rows": "paints", "key": ["node"], "raises": { "uikit": "View", "painted": "Layer" }, "fields": [["node", "u32"], ["background_light", "u32"], ["background_dark", "u32"], ["top", "f32"], ["top_light", "u32"], ["top_dark", "u32"], ["right", "f32"], ["right_light", "u32"], ["right_dark", "u32"], ["bottom", "f32"], ["bottom_light", "u32"], ["bottom_dark", "u32"], ["left", "f32"], ["left_light", "u32"], ["left_dark", "u32"], ["top_left_x", "f32"], ["top_left_y", "f32"], ["top_right_x", "f32"], ["top_right_y", "f32"], ["bottom_right_x", "f32"], ["bottom_right_y", "f32"], ["bottom_left_x", "f32"], ["bottom_left_y", "f32"]]},
-    {"name": "PaintOrder", "rows": "stacking", "key": ["node"], "fields": [["node", "u32"], ["rank", "i64"], ["isolated", "u32"], ["policy", "u32"]]},
-    {"name": "TextColour", "rows": "colours", "key": ["node"], "fields": [["node", "u32"], ["light", "u32"], ["dark", "u32"]]},
-    {"name": "ClipRect", "rows": "clips", "key": ["node"], "fields": [["node", "u32"], ["x", "f32"], ["y", "f32"], ["width", "f32"], ["height", "f32"]]},
-    { "name": "Heading", "rows": "headings", "key": ["node"], "fields": [["node", "u32"], ["level", "u32", [1, 6]], ["size", "f32"], ["weight", "u32"]] }
+    {"name": "Paint", "rows": "paints", "presented": true, "key": ["node"], "raises": { "uikit": "View", "painted": "Layer" }, "fields": [["node", "u32"], ["background_light", "u32"], ["background_dark", "u32"], ["top", "f32"], ["top_light", "u32"], ["top_dark", "u32"], ["right", "f32"], ["right_light", "u32"], ["right_dark", "u32"], ["bottom", "f32"], ["bottom_light", "u32"], ["bottom_dark", "u32"], ["left", "f32"], ["left_light", "u32"], ["left_dark", "u32"], ["top_left_x", "f32"], ["top_left_y", "f32"], ["top_right_x", "f32"], ["top_right_y", "f32"], ["bottom_right_x", "f32"], ["bottom_right_y", "f32"], ["bottom_left_x", "f32"], ["bottom_left_y", "f32"]]},
+    {"name": "PaintOrder", "rows": "stacking", "presented": true, "key": ["node"], "fields": [["node", "u32"], ["rank", "i64"], ["isolated", "u32"], ["policy", "u32"]]},
+    {"name": "TextColour", "rows": "colours", "presented": true, "key": ["node"], "fields": [["node", "u32"], ["light", "u32"], ["dark", "u32"]]},
+    {"name": "ClipRect", "rows": "clips", "presented": true, "key": ["node"], "fields": [["node", "u32"], ["x", "f32"], ["y", "f32"], ["width", "f32"], ["height", "f32"]]},
+    { "name": "Heading", "rows": "headings", "presented": true, "key": ["node"], "fields": [["node", "u32"], ["level", "u32", [1, 6]], ["size", "f32"], ["weight", "u32"]] },
+    {"name": "TextStyle", "rows": "typography", "presented": true, "key": ["node"], "fields": [["node", "u32"], ["weight", "u32", [0, 1000]], ["alignment", "u32", [0, 5]], ["own_weight", "u32", [0, 1], "authored weight presence; text_styles_presented exercises inheritance on UIKit"]]}
   ],
+  "uikit_styles": {"carried": ["background_color", "text_color", "font_size", "font_weight", "text_align", "position_type", "z_index", "isolation", "overflow_x", "overflow_y", "appearance"], "heading": ["line_height", "font_size", "font_weight"], "styled": ["font_size", "font_weight", "text_align"]},
+  "uikit_alignment": {"left":"left","center":"center","right":"right","justify":"justified","start":"natural"},
   "arenas": [
     { "name": "children", "rust": "u32", "swift": "UInt32", "doc": "The roots (`header.roots` of them), then each node record's child list." },
     { "name": "removals", "rust": "Removal", "swift": "ExactSceneRemoval", "doc": "The keys a change removes, each with its table." },
@@ -67,6 +70,9 @@
       ["interaction", "u32"], ["kind", "u32"], ["phase", "u32"], ["value", "str"]
     ]},
     { "name": "Acknowledgement", "fields": [["session", "u64"], ["revision", "u64"], ["generation", "u32"]] },
-    { "name": "Metrics", "fields": [["width", "f32"], ["height", "f32"], ["baseline", "f32"]] }
+    { "name": "Metrics", "fields": [["width", "f32"], ["height", "f32"], ["baseline", "f32"]] },
+    {"name": "ResolvedStyle", "fields": [["size", "f32"], ["weight", "u32"], ["slant", "u32"], ["stretch", "f32"], ["optical", "u32"], ["family", "u32"], ["line_height_set", "u32"], ["line_height", "f32"], ["spacing", "f32"], ["numeric", "u32"], ["ligatures", "u32"], ["bold", "u32"], ["variations", "str"], ["features", "str"]]},
+    {"name": "MeasureRun", "fields": [["style", "ResolvedStyle"], ["text", "str"]]},
+    {"name": "MeasureParagraph", "fields": [["strut", "ResolvedStyle"], ["markup", "u32"], ["direction", "u32"], ["alignment", "u32"], ["clamp", "u32"], ["overflow", "u32"], ["wrap", "u32"], ["whitespace", "u32"], ["wrap_style", "u32"], ["indent", "f32"], ["hyphens", "u32"], ["trim", "u32"], ["edge", "u32"]]}
   ]
 }

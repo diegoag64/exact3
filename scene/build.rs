@@ -71,10 +71,11 @@ fn record(rust: &mut String, c: &mut String, name: &str, fields: &[Value]) {
          pub fn new({params}) -> Self {{ Self {{ {names}{rest} }} }}\n}}\n"
     );
     let c_type = |ty: &str| match ty {
-        "u64" => "uint64_t",
-        "i64" => "int64_t",
-        "f32" => "float",
-        _ => "uint32_t",
+        "u64" => "uint64_t".into(),
+        "i64" => "int64_t".into(),
+        "f32" => "float".into(),
+        "u32" => "uint32_t".into(),
+        name => format!("ExactScene{name}"),
     };
     let fields = lines(&all, |(f, ty)| format!("{} {f};", c_type(ty)));
     w!(c, "typedef struct ExactScene{name} {{\n{fields}}} ExactScene{name};\n");
@@ -204,6 +205,12 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
          /// Visit every side table.\npub fn each_side<V: Visit>(v: &mut V) {{\n{each}}}\n{}",
         lines(&sides, |t| side(t))
     );
+    let presented = sides
+        .iter()
+        .filter(|t| t["presented"] == true)
+        .map(|t| format!("{}.map {{ $0.node }} + ", s(&t["rows"])))
+        .collect::<String>();
+    w!(swift, "extension SceneRevision {{ var presented: [UInt32] {{ {presented}[] }} }}\n");
     let typed = lines(&arrays, |(f, _, ty, _)| {
         format!("var {f}: UnsafeBufferPointer<{ty}> {{ rows(.{f}) }}")
     });
@@ -222,12 +229,55 @@ fn main() {
     let version = &table["version"];
     let mut rust = format!("pub const SCHEMA: u32 = {version};\n");
     let mut c = String::from("#pragma once\n#include <stdint.h>\n");
-    let mut swift = format!("// Generated from scene/tables/scene.json.\nimport CoreGraphics\nimport Foundation\nlet sceneSchema: UInt32 = {version}\n");
+    let mut swift = format!(
+        "// Generated from scene/tables/scene.json.\nimport CoreGraphics\nimport Foundation\nlet sceneSchema: UInt32 = {version}\n"
+    );
     let enums = [("Tier", "tiers"), ("Role", "roles"), ("Presentation", "presentations")];
     let more = [("Host", "hosts"), ("Kind", "kinds"), ("Table", "tables"), ("Phase", "phases")];
     for (name, key) in enums.into_iter().chain(more).chain([("Observed", "observations")]) {
         enumeration(&mut rust, &mut swift, name, list(&table[key]));
     }
+    println!("cargo:rerun-if-changed=../kernel/tables/schema.json");
+    let kernel: Value =
+        serde_json::from_str(&fs::read_to_string("../kernel/tables/schema.json").unwrap()).unwrap();
+    for name in ["TextAlign", "FontStyle", "Direction"] {
+        enumeration(
+            &mut rust,
+            &mut swift,
+            &format!("Kernel{name}"),
+            list(&kernel["enums"][name]["values"]),
+        );
+    }
+    let align = table["uikit_alignment"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| format!("case .{k}: return .{}\n", s(v)))
+        .collect::<String>();
+    w!(swift, "#if canImport(UIKit)\nfunc textAlignment(_ raw: UInt32) -> NSTextAlignment {{ switch SceneKernelTextAlign(rawValue:raw)! {{ {align}case .end: preconditionFailure(\"unresolved text-align end; resolve its direction in the scene\") }} }}\n#endif\n");
+    w!(
+        rust,
+        "pub const UIKIT_HEADING_PROPERTY: u32 = {};\n",
+        list(&kernel["props"]).iter().find(|p| p["name"] == "accessibilityHeadingLevel").unwrap()
+            ["id"]
+    );
+    let mut disposition = String::new();
+    for style in list(&kernel["styles"]) {
+        let (id, name) = (&style["bit"], s(&style["field"]));
+        let rules = &table["uikit_styles"];
+        let has = |key| list(&rules[key]).iter().any(|v| s(v) == name);
+        let carried = has("carried")
+            || name.starts_with("border_")
+            || (style["layout"] == true && style["text"] != true);
+        w!(
+            disposition,
+            "{id} => ({name:?}, {}, {}, {}),\n",
+            carried,
+            has("heading"),
+            has("styled")
+        );
+    }
+    w!(rust, "/// UIKit's declared disposition: name, carried, heading-only, styled link.\npub fn uikit_style(id:u32) -> Option<(&'static str,bool,bool,bool)> {{ Some(match id {{\n{disposition}_ => return None }}) }}\n");
     let flags: Vec<(usize, &str)> = list(&table["flags"]).iter().map(s).enumerate().collect();
     let bits = lines(&flags, |(i, f)| format!("pub const {}: u32 = 1 << {i};", f.to_uppercase()));
     w!(rust, "/// Node flags, one bit each.\npub mod flag {{\n{bits}}}\n");

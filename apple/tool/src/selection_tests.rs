@@ -78,3 +78,28 @@ fn scroll_maintenance_follows_the_scroll_kind_admission() {
         assert_eq!(native(&plan,"Scroll"),wanted);
     }
 }
+
+#[test]
+fn text_styles_link_only_when_a_non_heading_authors_them() {
+    for (body, expected) in [
+        ("text \"Hello\"", false),
+        ("h1 \"Title\"", false),
+        ("text \"Medium\" font-weight=500", true),
+        ("text \"Centered\" text-align=\"center\"", true),
+    ] {
+        let plan = contract::compile(&format!("component App\n  view\n    {body}\n")).unwrap();
+        assert_eq!(text_styles(&plan), expected, "{body}");
+        assert!(style_refusals(&plan).is_empty(), "{body}");
+    }
+}
+#[test]
+fn unsupported_styles_are_all_refused_by_name() {
+    let plan = contract::compile(
+        "component App\n  view\n    text \"Label\" font-family=\"monospace\" overflow-wrap=\"anywhere\" letter-spacing=2\n",
+    )
+    .unwrap();
+    let refused = style_refusals(&plan);
+    assert!(refused.iter().any(|r| r.1 == "font_family"));
+    assert!(refused.iter().any(|r| r.1 == "overflow_wrap"));
+    assert!(refused.iter().any(|r| r.1 == "letter_spacing"));
+}

@@ -213,6 +213,23 @@ impl Interim<Declared> {
     ) -> Result<Self, String> {
         Self::calling(plan, session, host, viewport, links)
     }
+    /// A styled platform receives every resolved run and paragraph fact.
+    pub fn from_styled_plan(
+        plan: &[u8],
+        session: u64,
+        platform: Box<dyn StyledPlatform>,
+        viewport: Viewport,
+        links: impl Into<Linked>,
+    ) -> Result<Self, String> {
+        let platform: std::rc::Rc<dyn StyledPlatform> = platform.into();
+        Self::planned(
+            Plan::decode(plan).map_err(|e| e.to_string())?,
+            session,
+            Box::new(move || Box::new(host::StyledMeasure(platform.clone()))),
+            viewport,
+            links.into(),
+        )
+    }
     /// The plan's app sources: rows no `fetches` or `modules` row answers and the runner does not
     /// own. A host with none constructs this engine; one with any, [`Calling`] over a source
     /// that answers them as calls.

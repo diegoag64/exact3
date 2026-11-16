@@ -3,31 +3,17 @@
   "apple-builds": {
     "development": {
       "built": true,
-      "bytes": 4501392
+      "bytes": 4698960
     },
     "release": {
       "built": true,
-      "bytes": 4214592
+      "bytes": 4559328
     }
   },
   "apple-prebuild": {
     "Ok": null
   },
-  "audit": {
-    "session-ios": {
-      "notes-only carrier": {
-        "count": 1,
-        "example": "apple/tool/src/build/resident.rs:28",
-        "sites": [
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apple/tool/src/build/resident.rs:28",
-            "site": "app"
-          }
-        ]
-      }
-    }
-  },
+  "audit": {},
   "compiler": {
     "bytes": 2363,
     "counts": {},
@@ -45,7 +31,7 @@
   "engine": {
     "capabilities": [],
     "first_scene": {
-      "Ok": "Header { session: 1, revision: 1, base: 0, schema: 5, generation: 1, whole: 1, tables: 7, roots: 1 }"
+      "Ok": "Header { session: 1, revision: 1, base: 0, schema: 6, generation: 1, whole: 1, tables: 7, roots: 1 }"
     },
     "links": [],
     "raw_boot": {
@@ -55,20 +41,20 @@
   },
   "session-assumptions": [
     {
-      "class": "notes-only carrier",
+      "class": "resident validates source entry",
       "location": "apple/tool/src/build/resident.rs:28"
     },
     {
-      "class": "design file required by resident copy",
-      "location": "apple/tool/src/build/resident.rs:38"
+      "class": "resident design is optional",
+      "location": "apple/tool/src/build/resident.rs:37"
     },
     {
-      "class": "resident app identity is notes",
-      "location": "apple/tool/src/build.rs:79"
+      "class": "resident identity comes from manifest",
+      "location": "apple/tool/src/build/resident.rs:82"
     },
     {
       "class": "interim data source refuses app queries",
-      "location": "engine/interim/src/lib.rs:34"
+      "location": "engine/interim/src/lib.rs:35"
     },
     {
       "class": "web needs index.html",
@@ -83,10 +69,6 @@
       "location": "session/web/helper.mjs:31"
     }
   ],
-  "session-design": {
-    "class": "resident requires app.forma",
-    "location": "apple/tool/src/build/resident.rs:38"
-  },
   "session-web": {
     "class": "no session development surface",
     "location": "session/web/src/lib.rs:57"

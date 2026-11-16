@@ -49,27 +49,111 @@ pub fn base() -> Tables {
 }
 pub fn operations() -> Vec<Operation> {
     let mut ops = vec![];
-    let Node { node: _, generation: _, kind: _, flags: _, x: _, y: _, width: _, height: _, children_offset: _, children_count: _ } = Node::default();
-    let Sides { texts: _, labels: _, roles: _, fonts: _, slops: _, entries: _, sites: _, paints: _, stacking: _, colours: _, clips: _, headings: _ } = Sides::default();
-    let Item { node: _, children: _ } = Item::default();
-    let Tables { roots: _, items: _, sides: _ } = Tables::default();
-    macro_rules! node_field { ($field:ident,$value:expr) => {
-        for action in ["set","change","remove"] { add(&mut ops,concat!("Node.",stringify!($field)),action,move |t| {
-            item(t,1).node.$field = if action == "remove" { 0. } else if action == "set" { $value } else { $value * 2. };
-        }); }
-    }; }
-    node_field!(x, 24.); node_field!(y, 36.); node_field!(width, 100.); node_field!(height, 55.);
-    add(&mut ops,"Node.generation","replace",|t| item(t,1).node.generation += 1);
-    for (kind, flags, name) in [(Kind::Box,0,"box"),(Kind::Text,0,"text"),(Kind::Pressable,flag::PRESSABLE,"pressable"),(Kind::Button,flag::PRESSABLE,"button"),(Kind::Field,flag::EDITABLE,"field"),(Kind::Scroll,flag::SCROLLS,"scroll")] {
-        add(&mut ops,"Node.kind",name,move |t| {item(t,1).node.kind=kind as u32;item(t,1).node.flags=flags;});
+    let Node {
+        node: _,
+        generation: _,
+        kind: _,
+        flags: _,
+        x: _,
+        y: _,
+        width: _,
+        height: _,
+        children_offset: _,
+        children_count: _,
+    } = Node::default();
+    let Sides {
+        texts: _,
+        labels: _,
+        roles: _,
+        fonts: _,
+        slops: _,
+        entries: _,
+        sites: _,
+        paints: _,
+        stacking: _,
+        colours: _,
+        clips: _,
+        headings: _,
+        typography: _,
+    } = Sides::default();
+    let Item {
+        node: _,
+        children: _,
+    } = Item::default();
+    let Tables {
+        roots: _,
+        items: _,
+        sides: _,
+    } = Tables::default();
+    macro_rules! node_field {
+        ($field:ident,$value:expr) => {
+            for action in ["set", "change", "remove"] {
+                add(
+                    &mut ops,
+                    concat!("Node.", stringify!($field)),
+                    action,
+                    move |t| {
+                        item(t, 1).node.$field = if action == "remove" {
+                            0.
+                        } else if action == "set" {
+                            $value
+                        } else {
+                            $value * 2.
+                        };
+                    },
+                );
+            }
+        };
     }
-    for (name, bit) in [("pressable",flag::PRESSABLE),("editable",flag::EDITABLE),("focusable",flag::FOCUSABLE),("scrolls",flag::SCROLLS),("disabled",flag::DISABLED)] {
-        for action in ["set","change","remove"] {
-            let field = match name { "pressable"=>"Node.flags.pressable","editable"=>"Node.flags.editable","focusable"=>"Node.flags.focusable","scrolls"=>"Node.flags.scrolls",_=>"Node.flags.disabled" };
-            add(&mut ops,field,action,move |t| { let n = &mut item(t,1).node; if action == "remove" { n.flags &= !bit; } else if action == "set" {n.flags |= bit;} else { n.flags ^= bit; } });
+    node_field!(x, 24.);
+    node_field!(y, 36.);
+    node_field!(width, 100.);
+    node_field!(height, 55.);
+    add(&mut ops, "Node.generation", "replace", |t| {
+        item(t, 1).node.generation += 1
+    });
+    for (kind, flags, name) in [
+        (Kind::Box, 0, "box"),
+        (Kind::Text, 0, "text"),
+        (Kind::Pressable, flag::PRESSABLE, "pressable"),
+        (Kind::Button, flag::PRESSABLE, "button"),
+        (Kind::Field, flag::EDITABLE, "field"),
+        (Kind::Scroll, flag::SCROLLS, "scroll"),
+    ] {
+        add(&mut ops, "Node.kind", name, move |t| {
+            item(t, 1).node.kind = kind as u32;
+            item(t, 1).node.flags = flags;
+        });
+    }
+    for (name, bit) in [
+        ("pressable", flag::PRESSABLE),
+        ("editable", flag::EDITABLE),
+        ("focusable", flag::FOCUSABLE),
+        ("scrolls", flag::SCROLLS),
+        ("disabled", flag::DISABLED),
+    ] {
+        for action in ["set", "change", "remove"] {
+            let field = match name {
+                "pressable" => "Node.flags.pressable",
+                "editable" => "Node.flags.editable",
+                "focusable" => "Node.flags.focusable",
+                "scrolls" => "Node.flags.scrolls",
+                _ => "Node.flags.disabled",
+            };
+            add(&mut ops, field, action, move |t| {
+                let n = &mut item(t, 1).node;
+                if action == "remove" {
+                    n.flags &= !bit;
+                } else if action == "set" {
+                    n.flags |= bit;
+                } else {
+                    n.flags ^= bit;
+                }
+            });
         }
     }
     rows!(ops, Font, fonts, 2, {size:17.}, {});
+    rows!(ops, TextStyle, typography, 2, {weight:400,alignment:1}, {own_weight:"see scene table"});
     rows!(ops, Authored, roles, 1, {role:1}, {});
     rows!(ops, Site, sites, 2, {site:1}, {});
     rows!(ops, Slop, slops, 1, {top:12.,right:12.,bottom:12.,left:12.}, {});
@@ -197,12 +281,43 @@ fn every_published_field_has_operations_or_a_named_reason() {
     for table in schema["tables"].as_array().unwrap() {
         let name=table["name"].as_str().unwrap();
         for field in table["fields"].as_array().unwrap() {
-            fields+=1;let field=field[0].as_str().unwrap();let key=format!("{name}.{field}");
-            let selected:Vec<_>=ops.iter().filter(|op|op.field==key || (name=="Node" && field=="flags" && op.field.starts_with("Node.flags.")) || (name=="Node" && ["node","children"].contains(&field) && op.field=="structure") || (name=="Entry" && field!="presentation" && op.field=="Entry")).map(|op|op.action).collect();
+            fields += 1;
+            let metadata_reason = field.get(3).and_then(Value::as_str);
+            let field = field[0].as_str().unwrap();
+            let key = format!("{name}.{field}");
+            let selected: Vec<_> = ops
+                .iter()
+                .filter(|op| {
+                    op.field == key
+                        || (name == "Node"
+                            && field == "flags"
+                            && op.field.starts_with("Node.flags."))
+                        || (name == "Node"
+                            && ["node", "children"].contains(&field)
+                            && op.field == "structure")
+                        || (name == "Entry" && field != "presentation" && op.field == "Entry")
+                })
+                .map(|op| op.action)
+                .collect();
             if selected.is_empty() {
-                let reason=if field=="node" {"side-row key: retained node identity; insertion and replacement exercise its lifetime"} else if name=="Entry" && field=="presentation" {"only Push is admitted; Sheet needs its own platform adapter"} else {panic!("unoperated field {key}")};
-                reasons+=1;eprintln!("{key}\t{reason}\t0 direct revisions");
-            } else {eprintln!("{key}\t{}\t{} sequence occurrences",selected.join(","), selected.len()*(1+2*ops.len()));}
+                let reason = if let Some(reason) = metadata_reason {
+                    reason
+                } else if field == "node" {
+                    "side-row key: retained node identity; insertion and replacement exercise its lifetime"
+                } else if name == "Entry" && field == "presentation" {
+                    "only Push is admitted; Sheet needs its own platform adapter"
+                } else {
+                    panic!("unoperated field {key}")
+                };
+                reasons += 1;
+                eprintln!("{key}\t{reason}\t0 direct revisions");
+            } else {
+                eprintln!(
+                    "{key}\t{}\t{} sequence occurrences",
+                    selected.join(","),
+                    selected.len() * (1 + 2 * ops.len())
+                );
+            }
         }
     }
     assert_eq!(schema["kinds"].as_array().unwrap().len(), ops.iter().filter(|op|op.field=="Node.kind").count(), "add operations for the new scene kind");

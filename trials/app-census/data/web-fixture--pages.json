@@ -3,78 +3,26 @@
   "apple-builds": {
     "development": {
       "built": true,
-      "bytes": 4725872
+      "bytes": 4924448
     },
     "release": {
       "built": true,
-      "bytes": 4584064
+      "bytes": 4801136
     }
   },
   "apple-prebuild": {
     "Ok": null
   },
   "audit": {
-    "apple": {
-      "style not carried:text_align": {
-        "count": 1,
-        "example": "apps/web-fixture/pages/app.contract:33:15",
-        "sites": [
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/web-fixture/pages/app.contract:33:15",
-            "site": "binding:15"
-          }
-        ]
-      }
-    },
-    "session-ios": {
-      "notes-only carrier": {
-        "count": 1,
-        "example": "apple/tool/src/build/resident.rs:28",
-        "sites": [
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apple/tool/src/build/resident.rs:28",
-            "site": "app"
-          }
-        ]
-      }
-    },
     "web": {
       "Routed state needs visit-owned history and retirement lowering": {
         "count": 1,
-        "example": "web/src/routes.rs:132",
+        "example": "web/src/routes.rs:139",
         "sites": [
           {
             "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "web/src/routes.rs:132",
+            "location": "web/src/routes.rs:139",
             "site": "routes"
-          }
-        ]
-      },
-      "resource LoadItem lowering": {
-        "count": 4,
-        "example": "apps/web-fixture/pages/app.contract:31:11",
-        "sites": [
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/web-fixture/pages/app.contract:31:11",
-            "site": "binding:8"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/web-fixture/pages/app.contract:36:11",
-            "site": "binding:23"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/web-fixture/pages/app.contract:41:11",
-            "site": "binding:42"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/web-fixture/pages/app.contract:43:13",
-            "site": "binding:58"
           }
         ]
       },
@@ -125,7 +73,7 @@
       }
     ],
     "first_scene": {
-      "Ok": "Header { session: 1, revision: 1, base: 0, schema: 5, generation: 1, whole: 1, tables: 577, roots: 1 }"
+      "Ok": "Header { session: 1, revision: 1, base: 0, schema: 6, generation: 1, whole: 1, tables: 577, roots: 1 }"
     },
     "links": [
       "router"
@@ -150,20 +98,20 @@
   },
   "session-assumptions": [
     {
-      "class": "notes-only carrier",
+      "class": "resident validates source entry",
       "location": "apple/tool/src/build/resident.rs:28"
     },
     {
-      "class": "design file required by resident copy",
-      "location": "apple/tool/src/build/resident.rs:38"
+      "class": "resident design is optional",
+      "location": "apple/tool/src/build/resident.rs:37"
     },
     {
-      "class": "resident app identity is notes",
-      "location": "apple/tool/src/build.rs:79"
+      "class": "resident identity comes from manifest",
+      "location": "apple/tool/src/build/resident.rs:82"
     },
     {
       "class": "interim data source refuses app queries",
-      "location": "engine/interim/src/lib.rs:34"
+      "location": "engine/interim/src/lib.rs:35"
     },
     {
       "class": "web needs index.html",
@@ -178,10 +126,6 @@
       "location": "session/web/helper.mjs:31"
     }
   ],
-  "session-design": {
-    "class": "resident requires app.forma",
-    "location": "apple/tool/src/build/resident.rs:38"
-  },
   "session-web": {
     "class": "development publication refused",
     "location": "session/web/src/lib.rs:49"

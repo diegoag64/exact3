@@ -20,7 +20,7 @@ fn refuses_policy(node: &str) {
     let child = k.node(k.roots()[0]).unwrap().children()[0];
     assert!(k.paint_order().iter().any(|(id, p)| *id == child && p.policy));
     let mut sink = Pack::<{ !(1 << Table::PaintOrder as u32) }>(Revision::default());
-    let refusal = crate::paint::record(k, &k.node(child).unwrap(), &mut sink).unwrap_err();
+    let refusal = crate::paint::record(k, &k.node(child).unwrap(), &mut sink, false).unwrap_err();
     assert!(refusal.contains("PaintOrder") && refusal.contains("producer"), "{refusal}");
     assert!(Revision::after(k, 1, 0).unwrap_err().contains("PaintOrder"));
 }

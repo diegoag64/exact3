@@ -4,6 +4,8 @@ use exact_engine_interim::Interim;
 use exact_loader::{faults::Faults, Exchange, Loaded};
 use exact_scene::{Array, Header, Metrics, Revision, Target};
 use std::{collections::BTreeMap, ffi::c_void, ptr, slice};
+mod text;
+pub use text::*;
 mod drive;
 mod links;
 mod revision;
@@ -45,21 +47,20 @@ impl Session {
         measure: Box<dyn Platform>,
         links: impl Into<exact_engine_interim::Linked>,
     ) -> Result<Self, String> {
-        let mut engine = Loaded::new(
-            Interim::from_plan(
-                bytes,
-                id,
-                measure,
-                Viewport {
-                    width,
-                    height,
-                    font,
-                },
-                links,
-            )?,
-            Faults::default(),
-            BODY_CEILING,
-        );
+        Self::prepared::<OPEN>(Interim::from_plan(
+            bytes,
+            id,
+            measure,
+            Viewport {
+                width,
+                height,
+                font,
+            },
+            links,
+        )?)
+    }
+    fn prepared<const OPEN: bool>(engine: Interim) -> Result<Self, String> {
+        let mut engine = Loaded::new(engine, Faults::default(), BODY_CEILING);
         if OPEN {
             engine.open("/").map_err(|e| format!("{e:?}"))?;
         }

@@ -3,7 +3,7 @@
 //! them (tier, name, hit region, inertness).
 use crate::*;
 use exact_kernel::generated::StyleId;
-use exact_kernel::{Kernel, NodeRef, PropId};
+use exact_kernel::{Kernel, NodeRef, PropId, StyleMask, TextAlign};
 
 /// What the engine knows beside the kernel.
 #[derive(Default)]
@@ -41,14 +41,18 @@ pub(crate) fn row<S: Sink, R: Side>(
     sink.row(row, text())
 }
 
-/// Whether the node or an ancestor writes a font size. One no author wrote is the platform's
-/// to choose, so it is absent from the record.
-fn authored_size(kernel: &Kernel, node: u32) -> bool {
-    let mut at = kernel.node(node);
-    while let Some(n) = at.filter(|n| !n.style.mask.has(StyleId::FontSize)) {
-        at = n.parent.and_then(|p| kernel.node(p));
+/// Authored presence and nearest alignment, in one walk for all inherited text rows.
+fn text_authors(kernel: &Kernel, n: &NodeRef<'_>) -> (StyleMask, TextAlign) {
+    let (mut mask, mut alignment) = (n.style.mask, n.style.text_align);
+    let mut at = n.parent;
+    while let Some(parent) = at.and_then(|id| kernel.node(id)) {
+        if !mask.has(StyleId::TextAlign) && parent.style.mask.has(StyleId::TextAlign) {
+            alignment = parent.style.text_align;
+        }
+        mask = mask.union(parent.style.mask);
+        at = parent.parent;
     }
-    at.is_some()
+    (mask, alignment)
 }
 
 /// One node's record, and its rows in the side tables it has.
@@ -58,9 +62,13 @@ pub(crate) fn record<S: Sink>(
     facts: &Facts,
     sink: &mut S,
 ) -> Refused<Item> {
-    crate::paint::record(kernel, n, sink)?;
     let (control, node, props) = (n.props.str(PropId::Type), n.id, &n.props);
-    let kind = kind_of(n.node_type, control).ok_or_else(|| {
+    let kind = kind_of(n.node_type, control);
+    let text_kind = matches!(kind, Some(Kind::Text | Kind::Field));
+    let (authored, alignment) =
+        if text_kind { text_authors(kernel, n) } else { (StyleMask::EMPTY, TextAlign::Start) };
+    crate::paint::record(kernel, n, sink, text_kind && authored.has(StyleId::TextColor))?;
+    let kind = kind.ok_or_else(|| {
         let what = format!("{:?} {}", n.node_type, control.unwrap_or_default());
         format!("the scene has no kind for {what}; add its row to scene/tables/scene.json")
     })?;
@@ -108,9 +116,25 @@ pub(crate) fn record<S: Sink>(
     };
     if matches!(kind, Kind::Text | Kind::Field)
         && props.heading().is_none()
-        && authored_size(kernel, node)
+        && authored.has(StyleId::FontSize)
     {
         row(sink, Font::new(node, n.text_style().font_size), String::new)?;
+    }
+    let weight = props.heading().is_none() && authored.has(StyleId::FontWeight);
+    let aligns = authored.has(StyleId::TextAlign);
+    if weight || aligns {
+        let alignment =
+            if alignment == TextAlign::End { n.paragraph().text_align } else { alignment };
+        row(
+            sink,
+            TextStyle::new(
+                node,
+                if weight { n.text_style().font_weight.into() } else { 0 },
+                if aligns { alignment as u32 + 1 } else { 0 },
+                n.style.mask.has(StyleId::FontWeight).into(),
+            ),
+            String::new,
+        )?;
     }
     if !text.is_empty() {
         row(sink, Text::new(node), || text)?;

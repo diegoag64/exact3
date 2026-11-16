@@ -14,6 +14,9 @@ extension SessionView {
         let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
         button.titleLabel?.adjustsFontForContentSizeCategory = size == nil
         button.titleLabel?.font = size.map { body.withSize(CGFloat($0)) } ?? body
+#if TEXT_STYLES
+        if let node = ids.first(where: { textStyle($0) != nil }) { button.titleLabel?.font = platformFont(node); if let label = button.titleLabel { styleText(label, node) } }
+#endif
         let ink: ExactSceneTextColour? = ids.compactMap { snapshot.row($0, .textcolour) as ExactSceneTextColour? }.first
         if !seeded("button-ignores-colour") {
             button.setTitleColor(ink.map { packedControlColour($0.light, $0.dark) }, for: .normal)

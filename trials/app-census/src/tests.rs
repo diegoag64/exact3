@@ -5,9 +5,7 @@ fn control(v:&Value)->Result<(),String> {
     if v["web"]["exit"]!=0 { return Err("web control refused".into()); }
     if v["audit"]["web"].as_object().is_some_and(|c|!c.is_empty()) { return Err("web table control refused".into()); }
     if v["audit"]["engine"].as_object().is_some_and(|c|!c.is_empty()) { return Err("engine table control refused".into()); }
-    if let Some(classes)=v["audit"]["apple"].as_object() {
-        if classes.len()!=1 || classes["style not carried:text_align"]["count"]!=1 || v["app"]!="apps/notes" { return Err("new Apple control finding".into()); }
-    }
+    if v["audit"]["apple"].as_object().is_some_and(|c|!c.is_empty()) { return Err("Apple control refused".into()); }
     Ok(())
 }
 #[test]

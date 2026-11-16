@@ -60,3 +60,39 @@ pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
         kernel["nodeTypes"].as_array().unwrap().iter().any(|n| n["name"] == name && plan.nodes.iter().any(|p| Some(u64::from(p.node_type)) == n["id"].as_u64()))
     })
 }
+
+fn has_heading(plan: &exact_plan::Plan, n: &exact_plan::NodesRow) -> bool {
+    n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+        b.kind == exact_plan::BindingKind::Prop
+            && u32::from(b.id) == exact_scene::UIKIT_HEADING_PROPERTY
+    })
+}
+/// Translation styles select the styled measurement and presentation link.
+pub fn text_styles(plan: &exact_plan::Plan) -> bool {
+    plan.nodes.iter().any(|n| {
+        n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && exact_scene::uikit_style(b.id.into())
+                    .is_some_and(|r| r.3 && !(r.2 && has_heading(plan, &n)))
+        })
+    })
+}
+/// Every unsupported authored style is refused before a platform revision is applied.
+pub fn style_refusals(plan: &exact_plan::Plan) -> Vec<(u32, &'static str)> {
+    plan.nodes
+        .iter()
+        .enumerate()
+        .flat_map(|(i, n)| {
+            n.bindings
+                .iter()
+                .map(|id| plan.binding(id))
+                .filter(|b| b.kind == exact_plan::BindingKind::Style)
+                .filter_map(move |b| {
+                    let (name, carried, heading_only, _) = exact_scene::uikit_style(b.id.into())
+                        .expect("a plan style has a kernel row");
+                    (!carried && !(heading_only && has_heading(plan, &n)))
+                        .then_some((i as u32, name))
+                })
+        })
+        .collect()
+}

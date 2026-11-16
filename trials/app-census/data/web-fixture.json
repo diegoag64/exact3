@@ -3,11 +3,11 @@
   "apple-builds": {
     "development": {
       "built": false,
-      "first_refusal": "hello compilation refused: CompileError { pass: \"lower\", id: \"lower-unknown-attr\", message: \"`image` has no attribute `fetchpriority`\", span: Span { line: 80, col: 94, end_col: 107, source_id: 0 }, file: Some(\"apps/web-fixture/app.contract\"), related: [] }"
+      "first_refusal": "app compilation refused: CompileError { pass: \"lower\", id: \"lower-unknown-attr\", message: \"`image` has no attribute `fetchpriority`\", span: Span { line: 80, col: 94, end_col: 107, source_id: 0 }, file: Some(\"apps/web-fixture/app.contract\"), related: [] }"
     },
     "release": {
       "built": false,
-      "first_refusal": "hello compilation refused: CompileError { pass: \"lower\", id: \"lower-unknown-attr\", message: \"`image` has no attribute `fetchpriority`\", span: Span { line: 80, col: 94, end_col: 107, source_id: 0 }, file: Some(\"apps/web-fixture/app.contract\"), related: [] }"
+      "first_refusal": "app compilation refused: CompileError { pass: \"lower\", id: \"lower-unknown-attr\", message: \"`image` has no attribute `fetchpriority`\", span: Span { line: 80, col: 94, end_col: 107, source_id: 0 }, file: Some(\"apps/web-fixture/app.contract\"), related: [] }"
     }
   },
   "apple-prebuild": {
@@ -42,20 +42,20 @@
   "engine": {},
   "session-assumptions": [
     {
-      "class": "notes-only carrier",
+      "class": "resident validates source entry",
       "location": "apple/tool/src/build/resident.rs:28"
     },
     {
-      "class": "design file required by resident copy",
-      "location": "apple/tool/src/build/resident.rs:38"
+      "class": "resident design is optional",
+      "location": "apple/tool/src/build/resident.rs:37"
     },
     {
-      "class": "resident app identity is notes",
-      "location": "apple/tool/src/build.rs:79"
+      "class": "resident identity comes from manifest",
+      "location": "apple/tool/src/build/resident.rs:82"
     },
     {
       "class": "interim data source refuses app queries",
-      "location": "engine/interim/src/lib.rs:34"
+      "location": "engine/interim/src/lib.rs:35"
     },
     {
       "class": "web needs index.html",
@@ -70,10 +70,6 @@
       "location": "session/web/helper.mjs:31"
     }
   ],
-  "session-design": {
-    "class": "resident requires app.forma",
-    "location": "apple/tool/src/build/resident.rs:38"
-  },
   "session-web": {
     "class": "development publication refused",
     "location": "session/web/src/lib.rs:49"

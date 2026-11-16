@@ -319,3 +319,17 @@ pub fn canonical_url(plan: &exact_plan::Plan, raw: Option<&str>) -> Result<Strin
         Err(error) => Err(error),
     }
 }
+
+/// A styled host receives the complete kernel request without flattening its runs.
+pub struct StyledMeasure(pub Rc<dyn StyledPlatform>);
+impl TextMeasurer for StyledMeasure {
+    fn measure(&mut self, request: &TextMeasureRequest<'_>) -> TextMetrics {
+        let m = self.0.measure(request);
+        TextMetrics {
+            width: m.width,
+            height: m.height,
+            first_baseline: Some(m.baseline),
+            pending: false,
+        }
+    }
+}

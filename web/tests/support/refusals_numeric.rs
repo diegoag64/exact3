@@ -148,14 +148,21 @@ pub fn product() -> Vec<Case> {
         }
     }
     for (name, body) in [
-        ("snapshot", "n = 2\n    n = n + n"),
+        ("snapshot", "n = 2\n    n = previous + previous"),
         ("overwritten", "n = n + n\n    n = 2"),
     ] {
+        let template = if name == "snapshot" {
+            ACTIVE
+                .replace("action blow", "action blow(previous: number)")
+                .replace("press=blow ", "press=blow(n) ")
+        } else {
+            ACTIVE.into()
+        };
         out.push(Case {
             name: format!("repeated-write-{name}"),
             family: "active",
             refusal: "repeated writes validate before publication",
-            source: ACTIVE.replace("n = n + n", body),
+            source: template.replace("n = n + n", body),
             ids: vec!["n"],
             steps: vec![press("blow"), press("bump")],
         });

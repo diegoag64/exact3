@@ -57,10 +57,22 @@ fn applier_and_swift_stay_within_their_ceilings() {
             })
             .sum::<usize>()
     };
-    let limits:toml::Value=toml::from_str(include_str!("../ratchets.toml")).unwrap();
-    let applier=limits["applier_lines"].as_integer().unwrap() as usize;
-    let swift=limits["swift_lines"].as_integer().unwrap() as usize;
-    assert!(count(&["Applier.swift", "Snapshot.swift", "Navigation.swift", "Style.swift", "Heading.swift", "Button.swift", "Control.swift", "Field.swift"]) <= applier);
+    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let applier = limits["applier_lines"].as_integer().unwrap() as usize;
+    let swift = limits["swift_lines"].as_integer().unwrap() as usize;
+    assert!(
+        count(&[
+            "Applier.swift",
+            "Snapshot.swift",
+            "Navigation.swift",
+            "Style.swift",
+            "Heading.swift",
+            "Button.swift",
+            "Control.swift",
+            "Field.swift",
+            "TextStyle.swift"
+        ]) <= applier
+    );
     let files: Vec<_> = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("swift"))
         .unwrap()
         .map(|e| e.unwrap().path())

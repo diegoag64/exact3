@@ -13,6 +13,7 @@ mod receipts;
 mod read;
 mod sides;
 mod snapshot;
+pub mod text;
 mod walk;
 pub use producer::Producer;
 pub use snapshot::Snapshot;

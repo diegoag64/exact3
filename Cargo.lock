@@ -517,6 +517,7 @@ dependencies = [
  "contract",
  "exact-engine-api",
  "exact-engine-interim",
+ "exact-kernel",
  "exact-loader",
  "exact-scene",
  "serde_json",

@@ -63,7 +63,9 @@ fn token_edits_link_no_device_release_bytes() -> Result<()> {
                 .as_integer()
                 .unwrap() as u64,
         ),
-        ("notes", &notes, 4_587_800, 4_593_641),
+        // +20,304 measured bytes buy the shared text-style row and its UIKit projection.
+        // Main specimens: 4,587,800 executable bytes and 4,593,641 bundle bytes.
+        ("notes", &notes, 4_608_104, 4_613_945),
     ] {
         failures.extend(exact_apple_tool::ledger::check(
             name,

@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub use exact_location::Refusal;
 pub use exact_model::{CapabilityInfo, Source, Ticket, Verdict};
+pub use exact_scene::text::{Measurement, StyledPlatform};
 pub use exact_scene::{Acknowledgement, Metrics, Observation, Revision};
 use serde::{Deserialize, Serialize};
 /// Viewport and body font size, in points.

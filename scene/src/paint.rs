@@ -12,15 +12,12 @@ fn pair(c: ColorValue) -> Refused<(u32, u32)> {
     }
 }
 
-fn authored(kernel: &Kernel, id: u32, style: StyleId) -> bool {
-    let mut at = kernel.node(id);
-    while let Some(n) = at.filter(|n| !n.style.mask.has(style)) {
-        at = n.parent.and_then(|p| kernel.node(p));
-    }
-    at.is_some()
-}
-
-pub(crate) fn record<S: Sink>(kernel: &Kernel, n: &NodeRef<'_>, sink: &mut S) -> Refusal {
+pub(crate) fn record<S: Sink>(
+    kernel: &Kernel,
+    n: &NodeRef<'_>,
+    sink: &mut S,
+    authored_colour: bool,
+) -> Refusal {
     let (s, node) = (n.style, n.id);
     if !takes::<S, PaintOrder>() && !n.is_root {
         let slot =
@@ -61,11 +58,7 @@ pub(crate) fn record<S: Sink>(kernel: &Kernel, n: &NodeRef<'_>, sink: &mut S) ->
     let env = kernel.env_of(n.id);
     let env = &env;
     let current = || n.text_color();
-    if matches!(
-        kind_of(n.node_type, n.props.str(exact_kernel::PropId::Type)),
-        Some(Kind::Text | Kind::Field)
-    ) && authored(kernel, node, StyleId::TextColor)
-    {
+    if authored_colour {
         let (light, dark) = pair(current())?;
         row(sink, TextColour::new(node, light, dark), String::new)?;
     }
@@ -78,9 +71,8 @@ pub(crate) fn record<S: Sink>(kernel: &Kernel, n: &NodeRef<'_>, sink: &mut S) ->
     ];
     let radii = dimensions
         .map(|d| (d.at_basis(env, n.frame.width).max(0.), d.at_basis(env, n.frame.height).max(0.)));
-    let background = s.background_color.unwrap_or_else(current);
     let background = if s.background_color.is_some() || s.mask.has(StyleId::BackgroundColor) {
-        pair(background)?
+        pair(s.background_color.unwrap_or_else(current))?
     } else {
         (0, 0)
     };

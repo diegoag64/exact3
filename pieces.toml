@@ -138,7 +138,8 @@ seeded = "cargo test -p exact-scene --test changes seeded_"
 interface = "scene/src/lib.rs"
 # Receipt publication retains sparse rows, tree order and acknowledgement coverage (+600 lines).
 # A host names its publisher, from receipts or by walking, so an app that selects neither links no producer (+4).
-ceiling = 1760
+# +83 applies the repository formatter to changed hunks; behaviour unchanged.
+ceiling = 1843
 
 [[piece]]
 path = "apple"
@@ -151,8 +152,11 @@ interface = "engine/api/src/lib.rs"
 # The build-time player remains an oracle for presentation checks.
 # +22 buys delivered-plan receipt handling and an all-node UIKit presentation witness.
 # +21 buys the manifest launch-link choice, its validated source path and the retained iOS link.
+# +32 buys resident-only UIKit text readback and independent reference labels;
+# weight, alignment, inheritance and kernel width are checked separately.
 # +1 refuses the typed edit's record, which the iOS host refuses by name before it is sent.
-ceiling = 4115
+# +311 applies the repository formatter to changed hunks; behaviour unchanged.
+ceiling = 4458
 
 [[piece]]
 path = "apple/transport"
@@ -245,7 +249,8 @@ interface = "engine/api/src/lib.rs"
 # engine beside it and the plan's app sources listed (engine/interim, +121); the shell's
 # refusal of a call's answer (+4).
 # +297 buys typed scroll and clock events, measured collection feedback and explicit deadline turns.
-ceiling = 4732
+# +170 applies the repository formatter to changed hunks; behaviour unchanged.
+ceiling = 4902
 interim = "engine/interim"
 
 [[piece]]

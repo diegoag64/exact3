@@ -3,7 +3,7 @@ pub mod build;
 pub mod failure;
 pub mod ledger;
 pub mod ratchets;
-mod selection;
+pub mod selection;
 pub mod simulator;
 
 pub use failure::{Failure, Result};

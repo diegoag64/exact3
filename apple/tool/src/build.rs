@@ -128,8 +128,15 @@ fn app_product_at(
         resident.map(|(id, _)| format!(".{id}")).unwrap_or_default()
     );
     let executable = bundle.join("Hello");
-    let (mut navigation, mut appearance, mut heading, mut button, mut field, mut scroll) =
-        (false, false, false, false, false, false);
+    let (
+        mut navigation,
+        mut appearance,
+        mut heading,
+        mut button,
+        mut field,
+        mut scroll,
+        mut text_styles,
+    ) = (false, false, false, false, false, false, false);
     let mut sources = vec![root().join("apple/swift/App.swift")];
     if reference {
         sources.push(root().join("apple/swift/Reference.swift"));
@@ -148,21 +155,79 @@ fn app_product_at(
                 ],
             )
         })?;
+        let refusals = crate::selection::style_refusals(&plan);
+        if !refusals.is_empty() {
+            return Err(format!(
+                "UIKit cannot present {}; remove those styles or add their scene and applier translation",
+                refusals.iter().map(|(node, name)| format!("{name} on plan node {node}")).collect::<Vec<_>>().join(", ")
+            )
+            .into());
+        }
         let bytes = plan.encode();
-        let (header, registry) = crate::selection::swift(&bytes)?;
+        let (header, mut registry) = crate::selection::swift(&bytes)?;
         navigation = header.contains("exact_links_router(");
         appearance = crate::selection::appearance(&plan);
+        text_styles = crate::selection::text_styles(&plan);
+        if text_styles {
+            sources.push(root().join("apple/swift/TextStyle.swift"));
+        }
+        let create = match (resident.is_some(), text_styles) {
+            (true, true) => "exact_host_styled_session",
+            (true, false) => "exact_host_session",
+            (false, true) => "exact_session_create_styled",
+            (false, false) => "exact_session_create",
+        };
+        let measure = if text_styles {
+            "measureStyledText"
+        } else {
+            "measureText"
+        };
+        registry += &format!("func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float) -> UnsafeMutableRawPointer? {{ {create}(b,n,id,w,h,font,{measure},appLinks()) }}\n");
+        if !text_styles {
+            registry += "extension SessionView { func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }; func styleText(_ label: UILabel, _ id: UInt32) {} }\n";
+        }
         heading = navigation || crate::selection::heading(&plan);
         button = crate::selection::native(&plan, "Button");
         field = crate::selection::native(&plan, "Field");
         scroll = crate::selection::native(&plan, "Scroll");
-        if button || field { sources.push(root().join("apple/swift/Control.swift")); }
-        if button { sources.push(root().join("apple/swift/Button.swift")); }
-        if field { sources.push(root().join("apple/swift/Field.swift")); }
-        let registry = if appearance { registry } else { registry + "extension SessionView { func style(_ id: UInt32) {} ; func refreshAppearance() {} ; func mountOrder(_ roots: [UInt32]) -> [UInt32] { snapshot?.subtree(roots) ?? [] } }\n" };
-        if appearance { sources.push(root().join("apple/swift/Style.swift")); }
-        let registry = if heading { registry } else { registry + "extension SessionView { func headingFont(_ id: UInt32) -> UIFont? { nil } }\n" };
-        if heading { sources.push(root().join("apple/swift/Heading.swift")); }
+        if button || field {
+            sources.push(root().join("apple/swift/Control.swift"));
+        }
+        if button {
+            sources.push(root().join("apple/swift/Button.swift"));
+        }
+        if field {
+            sources.push(root().join("apple/swift/Field.swift"));
+        }
+        registry += &format!(
+            "typealias PlatformControl = {}\ntypealias PlatformScroll = {}\ntypealias PlatformBox = {}\ntypealias PlatformLabel = {}\n",
+            if appearance { "SceneControl" } else { "UIControl" },
+            if appearance { "SceneScroll" } else { "UIScrollView" },
+            if appearance { "SceneBox" } else { "UIView" },
+            if button || field { "ControlLabel" } else { "UILabel" }
+        );
+        registry += &format!(
+            "extension SessionView {{ func controlFace(_ id: UInt32) {{ {} {} }} }}\n",
+            if field { "fieldFace(id);" } else { "" },
+            if button { "buttonFace(id)" } else { "" }
+        );
+        let registry = if appearance {
+            registry
+        } else {
+            registry + "extension SessionView { func style(_ id: UInt32) {} ; func refreshAppearance() {} ; func mountOrder(_ roots: [UInt32]) -> [UInt32] { snapshot?.subtree(roots) ?? [] } }\n"
+        };
+        if appearance {
+            sources.push(root().join("apple/swift/Style.swift"));
+        }
+        let registry = if heading {
+            registry
+        } else {
+            registry
+                + "extension SessionView { func headingFont(_ id: UInt32) -> UIFont? { nil } }\n"
+        };
+        if heading {
+            sources.push(root().join("apple/swift/Heading.swift"));
+        }
         fs::write(out.join("Links.h"), header).map_err(|e| e.to_string())?;
         fs::write(out.join("Links.swift"), registry).map_err(|e| e.to_string())?;
         sources.push(out.join("Links.swift"));
@@ -242,6 +307,7 @@ fn app_product_at(
         (button, "BUTTON"),
         (field, "FIELD"),
         (appearance, "APPEARANCE"),
+        (text_styles, "TEXT_STYLES"),
         (navigation, "NAVIGATION"),
         (app == "notes", "NOTES"),
         (development, "DEVELOPMENT"),

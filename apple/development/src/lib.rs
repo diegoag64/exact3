@@ -111,6 +111,8 @@ impl Listener {
             }
             Record::Relaunch => return Err("the carrier relaunches".into()),
             Record::SetStyle { .. } => return Err("the iOS host refuses `set-style`".into()),
+            Record::Scroll { .. } => return Err("the iOS host refuses `scroll`".into()),
+            Record::Clock { .. } => return Err("the iOS host refuses `clock`".into()),
         })
     }
     fn output(&mut self, value: Value, count: *mut usize) -> *const u8 {
@@ -184,33 +186,44 @@ pub unsafe extern "C" fn exact_host_end(
     l.output(json!({"result":result}), count)
 }
 
-/// # Safety
-/// Same ownership and callback requirements as exact_session_create.
-#[no_mangle]
-pub unsafe extern "C" fn exact_host_session(
-    bytes: *const u8,
-    len: usize,
-    id: u64,
-    width: f32,
-    height: f32,
-    font: f32,
-    measure: exact_apple_session::Measure,
-    links: *mut c_void,
-) -> *mut c_void {
-    let links = *Box::from_raw(links.cast::<exact_engine_interim::Linked>());
-    match Session::boot::<false>(
-        slice::from_raw_parts(bytes, len),
-        id,
-        width,
-        height,
-        font,
-        Box::new(exact_apple_session::PlatformMeasure(measure)),
-        links,
-    ) {
-        Ok(s) => Box::into_raw(Box::new(s)).cast(),
-        Err(e) => {
-            eprintln!("host session refused: {e}");
-            std::ptr::null_mut()
+macro_rules! session_constructor {
+    ($name:ident, $measure:ident, $platform:ident, $boot:ident) => {
+        /// # Safety
+        /// Same ownership and callback requirements as exact_session_create.
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(
+            bytes: *const u8,
+            len: usize,
+            id: u64,
+            width: f32,
+            height: f32,
+            font: f32,
+            measure: exact_apple_session::$measure,
+            links: *mut c_void,
+        ) -> *mut c_void {
+            let links = *Box::from_raw(links.cast::<exact_engine_interim::Linked>());
+            match Session::$boot::<false>(
+                slice::from_raw_parts(bytes, len),
+                id,
+                width,
+                height,
+                font,
+                Box::new(exact_apple_session::$platform(measure)),
+                links,
+            ) {
+                Ok(s) => Box::into_raw(Box::new(s)).cast(),
+                Err(e) => {
+                    eprintln!("host session refused: {e}");
+                    std::ptr::null_mut()
+                }
+            }
         }
-    }
+    };
 }
+session_constructor!(exact_host_session, Measure, PlatformMeasure, boot);
+session_constructor!(
+    exact_host_styled_session,
+    StyledMeasure,
+    PlatformStyledMeasure,
+    boot_styled
+);

@@ -223,8 +223,8 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                 if !projection::STYLES.iter().any(|(s,..)|*s as u16==b.id) {
                     add(&mut f,"web",format!("style {field} projection"),site.clone(),at.clone());
                 }
-                // Scene records geometry, paint, text colour and font size. Heading owns weight.
-                if (row["layout"]!=true || row["text"]==true) && !field.starts_with("border_") && !["background_color","text_color","font_size","position_type","z_index","isolation","overflow_x","overflow_y","appearance"].contains(&field) && !(heading && ["font_weight","line_height"].contains(&field)) {
+                let (_, carried, heading_only, _) = exact_scene::uikit_style(b.id.into()).expect("plan style disposition");
+                if !carried && !(heading && heading_only) {
                     add(&mut f,"apple",format!("style not carried:{field}"),site.clone(),at.clone());
                 }
             } else if b.kind == B::Prop {

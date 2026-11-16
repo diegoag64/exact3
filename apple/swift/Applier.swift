@@ -1,5 +1,5 @@
 import UIKit
-private func measureText(_ bytes: UnsafePointer<UInt8>?, _ count: Int, _ size: Float,
+func measureText(_ bytes: UnsafePointer<UInt8>?, _ count: Int, _ size: Float,
                          _ width: Float, _ output: UnsafeMutablePointer<ExactSceneMetrics>?) {
     guard let bytes = bytes, let output = output else { return }
     let font = UIFont.preferredFont(forTextStyle: .body).withSize(CGFloat(size))
@@ -65,13 +65,10 @@ final class SessionView: UIView {
             }
             let bytes = try Data(contentsOf: url)
 #if RESIDENT
-            let create = exact_host_session
             let identity = UInt64.random(in: 1...UInt64.max)
-#else
-            let create = exact_session_create
 #endif
-            session = bytes.withUnsafeBytes { b in create(b.bindMemory(to: UInt8.self).baseAddress, b.count,
-                identity, Float(viewport.width), Float(viewport.height), font, measureText, appLinks()) }
+            session = bytes.withUnsafeBytes { b in createAppSession(b.bindMemory(to: UInt8.self).baseAddress, b.count,
+                identity, Float(viewport.width), Float(viewport.height), font) }
 #if DEVELOPMENT
             guard let table = Bundle.main.url(forResource: "hello", withExtension: "sites") else { throw NSError(domain: "embed the development site table; rebuild the bundle", code: 1) }
             let sites = try Data(contentsOf: table)
@@ -117,12 +114,7 @@ final class SessionView: UIView {
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
         for (id, view) in views { if let label = view as? UILabel { label.font = platformFont(id) } }
-#if BUTTON
-        for id in views.keys { buttonFace(id) }
-#endif
-#if FIELD
-        for id in views.keys { fieldFace(id) }
-#endif
+        for id in views.keys { controlFace(id) }
         refreshAppearance(); setNeedsLayout()
     }
     override func layoutSubviews() {
@@ -270,16 +262,8 @@ final class SessionView: UIView {
         if navChanged { try presentEntries() }
 #endif
         var touched = Set(revision.nodes.map { $0.node })
-        touched.formUnion(revision.texts.map { $0.node }); touched.formUnion(revision.fonts.map { $0.node })
-#if HEADING
-        touched.formUnion(revision.headings.map { $0.node })
-#endif
+        touched.formUnion(revision.presented)
 #if APPEARANCE
-        touched.formUnion(revision.slops.map { $0.node })
-#endif
-        touched.formUnion(revision.labels.map { $0.node }); touched.formUnion(revision.roles.map { $0.node })
-#if APPEARANCE
-        touched.formUnion(revision.colours.map { $0.node }); touched.formUnion(revision.paints.map { $0.node }); touched.formUnion(revision.clips.map { $0.node }); touched.formUnion(revision.stacking.map { $0.node })
         reordered += revision.stacking.map { $0.node } + revision.removals.filter { $0.table == SceneTable.paintorder.rawValue }.map { UInt32(truncatingIfNeeded: $0.key) }
 #endif
         for removal in revision.removals where removal.table != SceneTable.node.rawValue && removal.table != SceneTable.entry.rawValue {
@@ -402,7 +386,7 @@ final class SessionView: UIView {
     }
     func platformFont(_ id: UInt32) -> UIFont {
         let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
-        return headingFont(id) ?? body.withSize(CGFloat(snapshot?.font(id) ?? Float(body.pointSize)))
+        return styledFont(id, headingFont(id) ?? body.withSize(CGFloat(snapshot?.font(id) ?? Float(body.pointSize))))
     }
     func update(_ id: UInt32) {
         guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
@@ -424,14 +408,7 @@ final class SessionView: UIView {
             preconditionFailure("UIKit layer tier needs its generated platform projection")
 #endif
         case .view:
-#if APPEARANCE
-            var type: AnyClass = n.flags & SceneFlag.pressable != 0 ? SceneControl.self : n.flags & SceneFlag.scrolls != 0 ? SceneScroll.self : (n.kind == SceneKind.box.rawValue ? SceneBox.self : UILabel.self)
-#else
-            var type: AnyClass = n.flags & SceneFlag.pressable != 0 ? UIControl.self : n.flags & SceneFlag.scrolls != 0 ? UIScrollView.self : (n.kind == SceneKind.box.rawValue ? UIView.self : UILabel.self)
-#endif
-#if BUTTON || FIELD
-            if type == UILabel.self { type = ControlLabel.self }
-#endif
+            var type: UIView.Type = n.flags & SceneFlag.pressable != 0 ? PlatformControl.self : n.flags & SceneFlag.scrolls != 0 ? PlatformScroll.self : (n.kind == SceneKind.box.rawValue ? PlatformBox.self : PlatformLabel.self)
 #if FIELD
             if n.kind == SceneKind.field.rawValue { type = UITextField.self }
 #endif
@@ -442,50 +419,27 @@ final class SessionView: UIView {
 #if APPEARANCE
             if layers[id] != nil && views[id] == nil { remove(id) }
 #endif
-            var view: UIView
-            if let held = views[id] { view = held }
-            else if n.flags & SceneFlag.pressable != 0 {
-#if BUTTON && APPEARANCE
-                let control: UIControl = n.kind == SceneKind.button.rawValue ? SceneButton(type: .system) : SceneControl()
-#elseif BUTTON
-                let control: UIControl = n.kind == SceneKind.button.rawValue ? SceneButton(type: .system) : UIControl()
-#elseif APPEARANCE
-                let control = SceneControl()
-#else
-                let control = UIControl()
-#endif
+            let view: UIView
+            if let held = views[id] { view = held } else {
 #if BUTTON
-                (control as? SceneButton)?.host = self
-#endif
-                control.addTarget(self, action: #selector(press(_:)), for: .touchUpInside); view = control
-            } else if n.flags & SceneFlag.scrolls != 0 {
-#if APPEARANCE
-                let scroll = SceneScroll(); scroll.host = self; view = scroll
+                view = type == SceneButton.self ? SceneButton(type: .system) : type.init()
+                (view as? SceneButton)?.host = self
 #else
-                view = UIScrollView()
+                view = type.init()
 #endif
-            } else if n.kind == SceneKind.box.rawValue {
-#if APPEARANCE
-                let box = SceneBox(); box.host = self; view = box
-#else
-                view = UIView()
-#endif
-            } else {
-#if BUTTON || FIELD
-                let label = ControlLabel()
-#else
-                let label = UILabel()
-#endif
-                label.numberOfLines = 0; label.textColor = .label; view = label
-            }
+                if n.flags & SceneFlag.pressable != 0 { (view as? UIControl)?.addTarget(self, action: #selector(press(_:)), for: .touchUpInside) }
 #if FIELD
-            if views[id] == nil && n.kind == SceneKind.field.rawValue { let field = UITextField(); field.addTarget(self, action: #selector(edit(_:)), for: .editingChanged); view = field }
+                (view as? UITextField)?.addTarget(self, action: #selector(edit(_:)), for: .editingChanged)
 #endif
+#if APPEARANCE
+                (view as? SceneScroll)?.host = self; (view as? SceneBox)?.host = self
+#endif
+                if let label = view as? UILabel { label.numberOfLines = 0; label.textColor = .label }
+            }
             if views[id] == nil { worked("created", id) }
             views[id] = view; view.tag = Int(id)
             if let label = view as? UILabel {
-                label.font = platformFont(id)
-                label.text = snapshot.text(id)
+                label.font = platformFont(id); label.text = snapshot.text(id); styleText(label, id)
             }
 #if APPEARANCE
             view.isOpaque = false; view.contentMode = .redraw
@@ -495,12 +449,7 @@ final class SessionView: UIView {
             view.isAccessibilityElement = snapshot.role(id) != .none
         }
         style(id)
-#if FIELD
-        fieldFace(id)
-#endif
-#if BUTTON
-        buttonFace(id)
-#endif
+        controlFace(id)
 #if APPEARANCE
         if let layer = layers[id], views[id] == nil && layer.superlayer == nil { mount(id) }
 #endif

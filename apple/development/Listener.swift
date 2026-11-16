@@ -112,6 +112,10 @@ final class HostListener {
                             return [id, host.snapshot!.parent(id), view.map { platformTexts($0, host) } ?? [], platformColour(view).map { $0 as Any } ?? NSNull()]
                         }
                         if action.keys.contains("style") { value["platformStyle"] = (action["style"] as? NSNumber).flatMap { platformColour(host.views[$0.uint32Value]) }.map { $0 as Any } ?? NSNull() }
+                        if let path = argument("--text-reference"), let node = action["style"] as? NSNumber {
+                            let reference = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as! [String: Any]
+                            value["textStyle"] = try platformTextStyle(host, node.uint32Value, reference)
+                        }
                         send(value)
                     } catch { send(["error": String(describing: error)]) }
                 }
@@ -124,6 +128,34 @@ final class HostListener {
             try FileHandle(fileDescriptor: client, closeOnDealloc: false).write(contentsOf: bytes)
         } catch { NSLog("listener answer refused: %@", String(describing: error)) }
     }
+}
+
+// The independent label takes the fixture's authored values, never the scene's style.
+func platformTextStyle(_ host: SessionView, _ node: UInt32, _ reference: [String: Any]) throws -> [String: Any] {
+    guard let label = host.views[node] as? UILabel, let record = host.snapshot?.node(node),
+          let text = reference["text"] as? String, let size = reference["size"] as? NSNumber,
+          let alignment = reference["alignment"] as? NSNumber,
+          let align = NSTextAlignment(rawValue: alignment.intValue) else {
+        throw NSError(domain: "text reference needs a mounted label, text, size and alignment", code: 1)
+    }
+    let expected = UILabel(); expected.text = text; expected.numberOfLines = 0
+    expected.font = UIFont.preferredFont(forTextStyle: .body).withSize(CGFloat(size.doubleValue))
+    if let weight = reference["weight"] as? NSNumber {
+        let weights: [Int: UIFont.Weight] = [400: .regular, 500: .medium, 600: .semibold, 700: .bold]
+        guard let named = weights[weight.intValue] else { throw NSError(domain: "reference weight needs 400, 500, 600 or 700", code: 1) }
+        expected.font = .systemFont(ofSize: CGFloat(size.doubleValue), weight: named)
+    }
+    expected.textAlignment = align
+    func weight(_ font: UIFont) -> Double {
+        let traits = font.fontDescriptor.object(forKey: .traits) as? [UIFontDescriptor.TraitKey: Any]
+        return (traits?[.weight] as? NSNumber)?.doubleValue ?? Double(UIFont.Weight.regular.rawValue)
+    }
+    let limit = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    return ["text": label.text ?? "", "expectedText": text,
+            "weight": weight(label.font), "expectedWeight": weight(expected.font),
+            "alignment": label.textAlignment.rawValue, "expectedAlignment": expected.textAlignment.rawValue,
+            "kernelWidth": record.width, "labelWidth": ceil(label.sizeThatFits(limit).width),
+            "expectedWidth": ceil(expected.sizeThatFits(limit).width)]
 }
 func platformTexts(_ root: UIView, _ host: SessionView) -> [String] {
     if let field = root as? UITextField { return [field.text ?? ""] }
