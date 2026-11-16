@@ -101,6 +101,7 @@ impl<S: Answering> Interim<S> {
         let (node, kind) = match cause {
             Cause::Event(Event::Press { node }) => (*node, EventKind::Press),
             Cause::Event(Event::Text { node, .. }) => (*node, EventKind::Input),
+            Cause::Event(Event::Scroll { node, .. }) => (*node, EventKind::Reachend),
             _ => return (None, None),
         };
         let Some(runner) = self.runner.as_ref().filter(|_| self.map.is_some()) else {

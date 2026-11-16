@@ -32,6 +32,8 @@ Verbs:
   close      End the session, or close one of its hosts.
   record     Print what turns did, from the session's record.
   why        Say why a request or a state path is as it is, from the record.
+  scroll     Scroll a container to an edge or by pixels.
+  clock      Advance the session clock.
 
 Hosts: web, ios, macos, android, linux, windows, watchos, tvos. Each verb's help names the hosts it runs on.
 
@@ -2012,6 +2014,241 @@ Its result, when it passes:
     "subject",
     "text",
     "why"
+  ],
+  "type": "object"
+}
+```
+
+## `scroll`
+
+```text
+exact scroll: Scroll a container to an edge or by pixels.
+
+Usage: exact scroll [host] <test-id> [--to <string>] [--by <string>]
+
+Move the container and deliver its edge observations. Refuse a target that does not scroll. The checkpoint replays the movement.
+
+Hosts: web, ios; or none, for the session's engine.
+Target: <test-id>, required. The scroll container test id.
+Arguments:
+  --to <string>  optional. start or end.
+  --by <string>  optional. Signed logical pixels.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.no-target, session.conflicting-arguments, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "$defs": {
+    "released_request": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "forced": {
+          "type": "boolean"
+        },
+        "method": {
+          "type": "string"
+        },
+        "target": {
+          "description": "The resource or mutation that asked.",
+          "type": "string"
+        },
+        "ticket": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "target",
+        "method",
+        "url",
+        "forced",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "properties": {
+    "cancelled": {
+      "description": "Tickets the app let go.",
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "now_ms": {
+      "type": "number"
+    },
+    "position": {
+      "additionalProperties": false,
+      "properties": {
+        "maximum": {
+          "type": "number"
+        },
+        "offset": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "offset",
+        "maximum"
+      ],
+      "type": "object"
+    },
+    "released": {
+      "items": {
+        "$ref": "#/$defs/released_request"
+      },
+      "type": "array"
+    },
+    "through": {
+      "description": "On a host: `platform`, or `engine: ` and why the input skipped the platform's own path.",
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "url",
+    "released",
+    "cancelled",
+    "position"
+  ],
+  "type": "object"
+}
+```
+
+## `clock`
+
+```text
+exact clock: Advance the session clock.
+
+Usage: exact clock [host] <advance>
+
+Advance virtual time by +<ms>, firing deadlines in order, or settle to the next deadline. Web and iOS use real time and refuse this verb.
+
+Hosts: web, ios; or none, for the session's engine.
+Target: <advance>, required. +<ms> or settle.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.no-target, session.conflicting-arguments, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "$defs": {
+    "released_request": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "forced": {
+          "type": "boolean"
+        },
+        "method": {
+          "type": "string"
+        },
+        "target": {
+          "description": "The resource or mutation that asked.",
+          "type": "string"
+        },
+        "ticket": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "target",
+        "method",
+        "url",
+        "forced",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "properties": {
+    "cancelled": {
+      "description": "Tickets the app let go.",
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "now_ms": {
+      "type": "number"
+    },
+    "position": {
+      "additionalProperties": false,
+      "properties": {
+        "maximum": {
+          "type": "number"
+        },
+        "offset": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "offset",
+        "maximum"
+      ],
+      "type": "object"
+    },
+    "released": {
+      "items": {
+        "$ref": "#/$defs/released_request"
+      },
+      "type": "array"
+    },
+    "through": {
+      "description": "On a host: `platform`, or `engine: ` and why the input skipped the platform's own path.",
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "url",
+    "released",
+    "cancelled",
+    "now_ms"
   ],
   "type": "object"
 }

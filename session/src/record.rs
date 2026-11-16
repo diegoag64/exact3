@@ -157,6 +157,29 @@ impl<E: Engine + Resolved + Provenance> State<E> {
         let (target, text) = match cause {
             Cause::Open(url) => return (Input::Open { url: url.clone() }, Handler::Router),
             Cause::Event(Event::Back) => return (Input::Back, Handler::Router),
+            Cause::Event(Event::Scroll { node, position, .. }) => {
+                return (
+                    Input::Scroll {
+                        target: detail.target.clone().unwrap_or(format!("node {node}")),
+                        offset: position.map(|p| p.offset.to_string()),
+                    },
+                    detail
+                        .handler
+                        .clone()
+                        .map_or(Handler::Absent, |name| Handler::Action {
+                            at: self.engine.declared(Declaration::Action, &name),
+                            name,
+                        }),
+                )
+            }
+            Cause::Event(Event::Clock { by_ms }) => {
+                return (
+                    Input::Clock {
+                        by_ms: by_ms.map(|n| n.to_string()),
+                    },
+                    Handler::Absent,
+                )
+            }
             Cause::Event(Event::Press { node }) => (*node, None),
             Cause::Event(Event::Text { node, text }) => (*node, Some(text.clone())),
             Cause::Event(Event::Shown { .. }) => return other("shown"),

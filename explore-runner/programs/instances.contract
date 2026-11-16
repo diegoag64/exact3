@@ -32,11 +32,13 @@ component Cell
     fail: action
   state n = 0
   action bump
+    let was = n
     n = n + id
-    report(n)
+    report(was)
   action bump2
+    let was = n
     n = n + id + 1
-    report(n)
+    report(was)
   action refuse
     n = n + 10
     fail()

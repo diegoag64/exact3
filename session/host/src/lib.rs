@@ -14,6 +14,7 @@
 pub use exact_diag::Diagnostic;
 use exact_diag::{ids, Applicability, Fix};
 pub use exact_engine_api::{CapabilityInfo, Reply as Completion, Site, Ticket, Verdict, Work};
+pub use exact_engine_api::{ScrollMotion, ScrollPosition};
 pub use exact_session_api::Unrouted;
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +35,13 @@ pub enum Record {
         text: String,
     },
     Back,
+    Scroll {
+        test_id: String,
+        motion: ScrollMotion,
+    },
+    Clock {
+        by_ms: Option<f64>,
+    },
     /// The texts under the first node with this test id, in tree order; none when no node
     /// has it.
     Texts(String),
@@ -87,6 +95,8 @@ impl Record {
             Record::Press(_) => "press",
             Record::Type { .. } => "type",
             Record::Back => "back",
+            Record::Scroll { .. } => "scroll",
+            Record::Clock { .. } => "clock",
             Record::Texts(_) => "show",
             Record::Requests => "requests",
             Record::Reply { .. } => "answer",
@@ -109,6 +119,13 @@ pub enum Answered {
     Input {
         verdict: Verdict,
         through: Through,
+    },
+    Scrolled {
+        position: ScrollPosition,
+        through: Through,
+    },
+    Clocked {
+        now_ms: f64,
     },
     Texts(Vec<String>),
     Url(String),

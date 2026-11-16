@@ -751,3 +751,52 @@ fn an_input_on_a_row_a_due_commit_removed_is_refused_and_logged() {
         "the current price"
     );
 }
+
+#[test]
+fn one_callback_seeks_publish_tied_writes_and_effects_before_the_next() {
+    let source = r#"shape Ack
+  n: number
+component App
+  state ordered = ""
+  mutation first as shape Ack
+  mutation second as shape Ack
+  action early
+    let text = ordered + "a"
+    ordered = text
+    send first = later()
+  action late
+    let text = ordered + "b"
+    ordered = text
+    send second = later()
+  task firstTask mount
+    after(10, early)
+  task secondTask mount
+    after(10, late)
+  view
+    text ordered
+"#;
+    let mut r = boot(source);
+    for (text, target) in [("a", "first"), ("ab", "second")] {
+        let a = r.advance_one_timed(20.0);
+        assert!(a.error.is_none(), "{:?}", a.error);
+        assert!(a.needs_apply);
+        assert_eq!(a.receipts.len(), 1);
+        assert_eq!(a.now_ms, 10.0);
+        assert_eq!(r.slot("ordered"), Some(&Value::str(text)));
+        let work = r.take_requests();
+        assert_eq!(work.len(), 1);
+        assert_eq!(work[0].target, target);
+    }
+    let done = r.advance_one_timed(20.0);
+    assert!(done.error.is_none());
+    assert!(!done.needs_apply);
+    assert!(done.receipts.is_empty());
+    assert_eq!(done.now_ms, 20.0);
+    let mut existing = boot(source);
+    let all = existing.advance_timed(20.0);
+    assert!(all.error.is_none());
+    assert_eq!(all.receipts.len(), 2);
+    assert_eq!(all.now_ms, 20.0);
+    assert_eq!(existing.take_requests().len(), 2);
+    assert_eq!(existing.slot("ordered"), r.slot("ordered"));
+}

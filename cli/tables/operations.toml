@@ -77,8 +77,9 @@ refusals = [
 # Raised by the typed edit (LLP 1172.025 A2a, LLP 1172.020 E3): one verb, `set-style`,
 # its page and its line in the list, and `style`'s page naming `row_gap`, to 15,967 bytes.
 [budget]
-verbs = 22
-help_bytes = 15967
+verbs = 24
+# +1428 buys scroll and clock: two input pages, arguments, named refusals and list entries.
+help_bytes = 17395
 
 [[flag]]
 name = "json"
@@ -1057,6 +1058,100 @@ output = '''
     "subject": { "type": "string" },
     "text": { "type": "string", "description": "The answer as lines, as printed." },
     "why": { "type": "object", "description": "`request` or `state`, with the turns it cites." }
+  }
+}
+'''
+
+[[operation]]
+verb = "scroll"
+summary = "Scroll a container to an edge or by pixels."
+description = """Move the container and deliver its edge observations. Refuse a target that does not scroll. The checkpoint replays the movement."""
+handler = "exact_session::cli::scroll"
+hosts = ["web", "ios"]
+engine = true
+target = { name = "test-id", required = true, help = "The scroll container test id." }
+args = [{ name = "to", type = "string", required = false, help = "start or end." }, { name = "by", type = "string", required = false, help = "Signed logical pixels." }]
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.no-target", "session.conflicting-arguments", "session.refused"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "additionalProperties": false,
+  "required": ["checkpoint", "url", "released", "cancelled", "position"],
+  "properties": {
+    "position": { "type": "object", "additionalProperties": false, "required": ["offset", "maximum"], "properties": { "offset": {"type":"number"}, "maximum": {"type":"number"} } },
+    "now_ms": {"type":"number"},
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "url": { "type": "string" },
+    "released": { "type": "array", "items": { "$ref": "#/$defs/released_request" } },
+    "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." },
+    "through": { "type": "string", "description": "On a host: `platform`, or `engine: ` and why the input skipped the platform's own path." }
+  },
+  "$defs": {
+    "released_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ticket", "target", "method", "url", "forced", "body"],
+      "properties": {
+        "ticket": { "type": "integer", "minimum": 0 },
+        "target": { "type": "string", "description": "The resource or mutation that asked." },
+        "method": { "type": "string" },
+        "url": { "type": "string" },
+        "forced": { "type": "boolean" },
+        "body": { "type": "string" }
+      }
+    }
+  }
+}
+'''
+
+
+[[operation]]
+verb = "clock"
+summary = "Advance the session clock."
+description = """Advance virtual time by +<ms>, firing deadlines in order, or settle to the next deadline. Web and iOS use real time and refuse this verb."""
+handler = "exact_session::cli::clock"
+hosts = ["web", "ios"]
+engine = true
+target = { name = "advance", required = true, help = "+<ms> or settle." }
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.no-target", "session.conflicting-arguments", "session.refused"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "description": "Every turn the input caused was accepted: the work those turns released and the tickets they cancelled.",
+  "additionalProperties": false,
+  "required": ["checkpoint", "url", "released", "cancelled", "now_ms"],
+  "properties": {
+    "position": { "type": "object", "additionalProperties": false, "required": ["offset", "maximum"], "properties": { "offset": {"type":"number"}, "maximum": {"type":"number"} } },
+    "now_ms": {"type":"number"},
+    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
+    "url": { "type": "string" },
+    "released": { "type": "array", "items": { "$ref": "#/$defs/released_request" } },
+    "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." },
+    "through": { "type": "string", "description": "On a host: `platform`, or `engine: ` and why the input skipped the platform's own path." }
+  },
+  "$defs": {
+    "released_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ticket", "target", "method", "url", "forced", "body"],
+      "properties": {
+        "ticket": { "type": "integer", "minimum": 0 },
+        "target": { "type": "string", "description": "The resource or mutation that asked." },
+        "method": { "type": "string" },
+        "url": { "type": "string" },
+        "forced": { "type": "boolean" },
+        "body": { "type": "string" }
+      }
+    }
   }
 }
 '''

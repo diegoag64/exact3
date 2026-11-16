@@ -46,6 +46,7 @@
 //! - **The reference** runs on its own copy of the app, so its token edit changes its own
 //!   design, and the app's file is what a host must leave as it was.
 #![forbid(unsafe_code)]
+mod inputs;
 mod round_trip;
 mod typed;
 use exact_engine_api::{Acknowledgement, Answered as Asked, Event, FailureKind, Question};
@@ -55,6 +56,7 @@ use exact_session::client::Client;
 use exact_session_host::Through;
 use exact_session_host::{Answer, Answered, Applied, Completion, Host, Record, Revisions};
 use exact_session_host::{CapabilityInfo as Cap, Diagnostic, Ticket, Verdict, Work};
+pub use inputs::conform_inputs;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;

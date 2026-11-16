@@ -84,6 +84,12 @@ impl Drop for Scratch {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Seed {
+    /// An arrival dispatches its page handler a second time.
+    ScrollTwice,
+    /// Clock callbacks are dispatched late before early, before their deadlines.
+    ClockOutOfOrder,
+    /// A reopen resets the scroll offset and edge latch instead of restoring them.
+    OmitsReplayedScroll,
     /// Two posts in a row reach the session second first; the first is acknowledged early.
     Reorders,
     /// Each reply's checkpoint names one turn more than it holds.
@@ -289,9 +295,40 @@ fn relay(
         let file = std::fs::read(design).unwrap_or_default();
         // A wait may be in flight here while another connection answers.
         drop(memory);
+        let inject = |op| {
+            Client::over(UnixStream::connect(to).unwrap())
+                .unwrap()
+                .call(op)
+                .ok()
+        };
+        let target = |id: &str| match inject(Op::Sync(Question::Find { test_id: id.into() })) {
+            Some(Answer::Answered(Answered::Node(Some(node)))) => Some(node),
+            _ => None,
+        };
+        if seed == Seed::ScrollTwice && op["input"].get("Scroll").is_some() {
+            if let Some(node) = target("more") {
+                inject(Op::Input(Event::Press { node }));
+            }
+        }
         let Some(mut reply) = carry(&request) else {
             return;
         };
+        if seed == Seed::ClockOutOfOrder && op["input"].get("Clock").is_some() {
+            for id in ["late", "early"] {
+                if let Some(node) = target(id) {
+                    inject(Op::Input(Event::Press { node }));
+                }
+            }
+        }
+        if seed == Seed::OmitsReplayedScroll && op.get("reopen").is_some() {
+            if let Some(node) = target("products") {
+                inject(Op::Input(Event::Scroll {
+                    node,
+                    motion: exact_engine_api::ScrollMotion::Start,
+                    position: None,
+                }));
+            }
+        }
         let mut memory = memory_of.lock().unwrap();
         let checkpoint = reply["checkpoint"].as_str().unwrap_or("").to_string();
         if !checkpoint.is_empty() && memory.checkpoints.last() != Some(&checkpoint) {

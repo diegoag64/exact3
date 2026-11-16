@@ -117,6 +117,55 @@ impl Interim {
                 self.input(Event::Text { node, text })?
             }
             Record::Back => self.input(Event::Back)?,
+            Record::Scroll { test_id, motion } => {
+                let node = self.target(&test_id)?;
+                let answered = self.input(Event::Scroll {
+                    node,
+                    motion,
+                    position: None,
+                })?;
+                let Answered::Input { verdict, through } = answered else {
+                    return Err(other());
+                };
+                if verdict != exact_engine_api::Verdict::Accepted {
+                    return Err(explained(
+                        ids::SESSION_REFUSED,
+                        format!("`{test_id}` must be a scroll container: {verdict:?}"),
+                    ));
+                }
+                let turns = said!(self, Op::Turns(0), Said::Turns);
+                let Some(exact_engine_api::Turn {
+                    cause:
+                        exact_engine_api::Cause::Event(Event::Scroll {
+                            position: Some(position),
+                            ..
+                        }),
+                    ..
+                }) = turns.last()
+                else {
+                    return Err(other());
+                };
+                Answered::Scrolled {
+                    position: *position,
+                    through,
+                }
+            }
+            Record::Clock { by_ms } => {
+                let answered = self.input(Event::Clock { by_ms })?;
+                if !matches!(
+                    answered,
+                    Answered::Input {
+                        verdict: exact_engine_api::Verdict::Accepted,
+                        ..
+                    }
+                ) {
+                    return Err(explained(ids::SESSION_REFUSED, "clock advance refused"));
+                }
+                let turns = said!(self, Op::Turns(0), Said::Turns);
+                Answered::Clocked {
+                    now_ms: exact_session::cli::clock_time(&turns),
+                }
+            }
             Record::Open(url) => Answered::Opened(said!(self, Op::Open(url), Said::Opened)),
             Record::Texts(id) => Answered::Texts(match self.node(&id)? {
                 None => vec![],
@@ -253,6 +302,8 @@ impl Host for Interim {
                 | Record::Press(_)
                 | Record::Type { .. }
                 | Record::Back
+                | Record::Scroll { .. }
+                | Record::Clock { .. }
                 | Record::Reply { .. }
                 | Record::SetToken { .. }
                 | Record::SetStyle { .. }

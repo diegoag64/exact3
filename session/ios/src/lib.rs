@@ -84,7 +84,7 @@ impl Ios {
                 about: About {
                     host: "ios".into(),
                     platform: Some("ios".into()),
-                    refuses: vec!["set-style".into()],
+                    refuses: vec!["set-style".into(), "scroll".into(), "clock".into()],
                 },
                 device: Some(device),
                 product,

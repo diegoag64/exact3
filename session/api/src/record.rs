@@ -39,6 +39,13 @@ pub struct Recorded {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Input {
+    Scroll {
+        target: String,
+        offset: Option<String>,
+    },
+    Clock {
+        by_ms: Option<String>,
+    },
     Open {
         url: String,
     },
@@ -145,6 +152,12 @@ impl Display for Input {
             Input::Press { target } => write!(f, "press {target}"),
             Input::Type { target, text } => write!(f, "type {target} {}", quoted(text)),
             Input::Back => write!(f, "back"),
+            Input::Scroll { target, offset } => write!(
+                f,
+                "scroll {target} to {}",
+                offset.as_deref().unwrap_or("refused")
+            ),
+            Input::Clock { by_ms } => write!(f, "clock +{}", by_ms.as_deref().unwrap_or("settle")),
             Input::Deliver { ticket, reply } => write!(f, "deliver {ticket} {reply}"),
             Input::Edit { token } => write!(f, "edit {token}"),
             Input::Style {

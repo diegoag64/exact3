@@ -83,7 +83,7 @@ impl Web {
         let about = About {
             host: "web".into(),
             platform: Some("web".into()),
-            refuses: vec![],
+            refuses: vec!["clock".into()],
         };
         let mut host = Self {
             about,
@@ -180,6 +180,15 @@ impl Host for Web {
                 "The web host is closed; launch a new host".into(),
             );
         }
+        if let Some(verb) = record
+            .verb()
+            .filter(|v| self.about.refuses.iter().any(|r| r == v))
+        {
+            return Answer {
+                at: self.at,
+                result: Err(Box::new(self.about.refusal(verb))),
+            };
+        }
         if let Record::SetStyle {
             test_id,
             property,
@@ -219,7 +228,10 @@ impl Host for Web {
                 answer
             }
             Err(error) => self.refused(
-                if matches!(record, Record::SetToken { .. } | Record::SetStyle { .. }) {
+                if matches!(
+                    record,
+                    Record::SetToken { .. } | Record::SetStyle { .. } | Record::Scroll { .. }
+                ) {
                     exact_diag::ids::SESSION_REFUSED
                 } else {
                     exact_diag::ids::CLI_INTERNAL

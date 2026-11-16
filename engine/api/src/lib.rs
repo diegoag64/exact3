@@ -29,6 +29,16 @@ pub enum Event {
         text: String,
     },
     Back,
+    /// Scroll the addressed container; `position` is filled in the turn record.
+    Scroll {
+        node: Node,
+        motion: ScrollMotion,
+        position: Option<ScrollPosition>,
+    },
+    /// Move virtual time by this interval, or to the next deadline when absent.
+    Clock {
+        by_ms: Option<f64>,
+    },
     /// What the platform did (LLP 1172.023.000 §5), posted like any input. The record's value
     /// range indexes `value`. One whose node or generation its revision no longer holds is
     /// recorded and writes nothing.
@@ -44,6 +54,19 @@ pub enum Event {
         generation: u32,
         input: Box<Event>,
     },
+}
+/// The main-axis movement of a scroll container, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ScrollMotion {
+    Start,
+    End,
+    By(f64),
+    Offset(f64),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScrollPosition {
+    pub offset: f64,
+    pub maximum: f64,
 }
 /// Each synchronous question drains earlier posted input in order (LLP 1172.005 E4).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

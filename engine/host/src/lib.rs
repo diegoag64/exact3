@@ -47,7 +47,9 @@ pub struct Host {
     composing: BTreeMap<Node, (u32, u32, String)>,
 }
 impl Host {
-    pub fn new(session: u64) -> Result<Self, String> { Self::publishing(session, RECEIPTS) }
+    pub fn new(session: u64) -> Result<Self, String> {
+        Self::publishing(session, RECEIPTS)
+    }
     pub fn publishing(session: u64, publish: Publish) -> Result<Self, String> {
         Ok(Self {
             session,
@@ -144,7 +146,8 @@ impl Host {
         match kind {
             Observed::Composition | Observed::Value => {
                 let target = Target::new(o.revision, o.node, o.node_generation);
-                self.scene.snapshot()
+                self.scene
+                    .snapshot()
                     .resolve(&target)
                     .map_err(|_| Verdict::Dropped)?;
                 if let Some((g, interaction, _)) = self.composing.get(&o.node) {
@@ -153,7 +156,9 @@ impl Host {
                     }
                 }
                 if kind == Observed::Composition && matches!(phase, Phase::Began | Phase::Changed) {
-                    let held = self.scene.snapshot()
+                    let held = self
+                        .scene
+                        .snapshot()
                         .row::<Text>(o.node)
                         .map_or(String::new(), |(_, t)| t.clone());
                     self.composing.entry(o.node).or_insert((
@@ -174,6 +179,17 @@ impl Host {
                 }
             }
             Observed::Navigation if phase == Phase::Completed => return Ok(Some(Event::Back)),
+            Observed::Scroll if phase != Phase::Cancelled => {
+                let offset = text.parse::<f64>().map_err(|_| Verdict::Dropped)?;
+                if !offset.is_finite() {
+                    return Err(Verdict::Dropped);
+                }
+                return Ok(Some(Event::Scroll {
+                    node: o.node,
+                    motion: ScrollMotion::Offset(offset),
+                    position: None,
+                }));
+            }
             _ => {}
         }
         Ok(None)
@@ -236,7 +252,10 @@ pub fn canonical_url(plan: &exact_plan::Plan, raw: Option<&str>) -> Result<Strin
     let mut ty = plan.slot(plan.router.ok_or_else(bad)?).ty;
     for name in ["tabs", "stack", "params"] {
         let fields = plan.type_(ty).fields;
-        let field = fields.iter().map(|id| plan.field(id)).find(|f| plan.str(f.name) == name);
+        let field = fields
+            .iter()
+            .map(|id| plan.field(id))
+            .find(|f| plan.str(f.name) == name);
         ty = field.ok_or_else(bad)?.ty;
         if name != "params" {
             ty = plan.type_(ty).elem.ok_or_else(bad)?;
@@ -253,7 +272,11 @@ pub fn canonical_url(plan: &exact_plan::Plan, raw: Option<&str>) -> Result<Strin
                 .filter(|n| declared.iter().any(|f| plan.str(plan.field(f).name) == *n))
                 .map(|name| (name, true))
                 .chain(plan.query_params.iter().map(|q| (plan.str(q.name), false)))
-                .map(|(name, required)| Param { name, kind: Kind::Text, required })
+                .map(|(name, required)| Param {
+                    name,
+                    kind: Kind::Text,
+                    required,
+                })
                 .collect()
         })
         .collect();
@@ -275,13 +298,20 @@ pub fn canonical_url(plan: &exact_plan::Plan, raw: Option<&str>) -> Result<Strin
         })
         .collect();
     let table = Routes::new(&rows)?;
-    let Some(url) = raw else { return Ok(String::new()); };
+    let Some(url) = raw else {
+        return Ok(String::new());
+    };
     match table.open(url) {
         Ok(value) => table.url(&value),
         Err(error) if error.reason == Reason::UnknownRoute => {
-            let Some(i) = plan.routes.iter().position(|r| r.notfound) else { return Err(error); };
+            let Some(i) = plan.routes.iter().position(|r| r.notfound) else {
+                return Err(error);
+            };
             let rows = [Route {
-                name: "notfound", pattern: "/", params: &params[i], parent: None,
+                name: "notfound",
+                pattern: "/",
+                params: &params[i],
+                parent: None,
                 ..rows.first().ok_or_else(bad)?.clone()
             }];
             Routes::new(&rows)?.unmatched_url(url)

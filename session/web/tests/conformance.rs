@@ -35,3 +35,27 @@ fn the_web_host_conforms() {
     let port = resources["port"].as_u64().unwrap() as u16;
     assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
 }
+
+#[test]
+fn journey_publication_names_its_missing_timer_support() {
+    let scratch = tempfile::tempdir().unwrap();
+    let app = scratch.path().join("app");
+    exact_session::copy_app(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes"),
+        &app,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        include_str!("../../tests/scroll/app.contract"),
+    )
+    .unwrap();
+    let result = Web::launch(&app, scratch.path(), "journey");
+    let error = match result {
+        Ok(_) => {
+            panic!("The pending collection journey must be added to host conformance when admitted")
+        }
+        Err(e) => e,
+    };
+    assert!(error.contains("timer"), "{error}");
+}

@@ -48,7 +48,7 @@ impl<D: DataSource> Runner<D> {
 
     fn hold_input(&mut self, input: Input, at: f64) -> Advanced {
         self.clock.held.push_back(Held { input, at });
-        let mut a = self.run_held(self.seek_cutoff(at), false, true);
+        let mut a = self.run_held(self.seek_cutoff(at), false, true, false);
         a.now_ms = self.now_ms;
         a
     }
@@ -63,7 +63,13 @@ impl<D: DataSource> Runner<D> {
     /// work after it goes on, so the input still runs, at its arrival; a
     /// change action's yield or a stop on a request leaves it held, for the
     /// host to apply the receipts, or land the reply, and advance again.
-    pub(super) fn run_held(&mut self, cutoff: f64, until_request: bool, timers: bool) -> Advanced {
+    pub(super) fn run_held(
+        &mut self,
+        cutoff: f64,
+        until_request: bool,
+        timers: bool,
+        one: bool,
+    ) -> Advanced {
         let mut a = Advanced {
             receipts: Vec::new(),
             now_ms: self.now_ms,
@@ -74,7 +80,7 @@ impl<D: DataSource> Runner<D> {
         while let Some(at) = self.held_input_due().filter(|at| *at <= cutoff) {
             let due = self.seek_cutoff(at);
             for _ in 0..TIMER_FIRE_LIMIT {
-                let step = self.advance_due(due, until_request, timers);
+                let step = self.advance_due(due, until_request, timers, one);
                 a.receipts.extend(step.receipts);
                 if step.needs_apply || step.stopped_on_request {
                     a.needs_apply = step.needs_apply;
@@ -109,6 +115,10 @@ impl<D: DataSource> Runner<D> {
                     receipt,
                 })),
                 Err(e) => a.error = Some(e),
+            }
+            if one {
+                a.needs_apply = true;
+                break;
             }
         }
         a.now_ms = self.now_ms;

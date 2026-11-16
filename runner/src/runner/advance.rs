@@ -80,7 +80,15 @@ impl<D: DataSource> Runner<D> {
     /// ([`Runner::present_frames`]; LLP 1073 D3). That is a seek clock; a
     /// live one is [`Runner::set_live_clock`]'s.
     pub fn advance_timed(&mut self, now_ms: f64) -> Advanced {
-        self.advance_within(self.seek_cutoff(now_ms), false, true)
+        self.advance_within(self.seek_cutoff(now_ms), false, true, false)
+    }
+
+    /// Seek through at most one scheduled callback. A receipt yields with
+    /// `needs_apply`, so the caller commits its writes and effects before the
+    /// next callback, including another at the same deadline. With no callback
+    /// due, the clock reaches the cutoff as in [`Self::advance_timed`].
+    pub fn advance_one_timed(&mut self, now_ms: f64) -> Advanced {
+        self.advance_within(self.seek_cutoff(now_ms), false, true, true)
     }
 
     /// Give the runner the host's live clock, or `None` (the default) for a
@@ -298,7 +306,7 @@ impl<D: DataSource> Runner<D> {
     /// send would drop it. An agent's clock jump advances this way (LLP
     /// 1012); on the wall clock, replies land between ticks by themselves.
     pub fn advance_until_request(&mut self, now_ms: f64) -> Advanced {
-        self.advance_within(self.seek_cutoff(now_ms), true, true)
+        self.advance_within(self.seek_cutoff(now_ms), true, true, false)
     }
 
     /// The `then` of every answer already landed and due change actions, each
@@ -307,7 +315,7 @@ impl<D: DataSource> Runner<D> {
     /// (LLP 1012 §2), so the next operation sees what the input settled —
     /// a wall-clock host runs them at once by itself (`timer_due_ms`).
     pub fn land_then(&mut self) -> Advanced {
-        self.advance_within(self.now_ms, false, false)
+        self.advance_within(self.now_ms, false, false, false)
     }
 
     /// [`Runner::land_then`] when the earliest work due is an answer's
@@ -356,20 +364,26 @@ impl<D: DataSource> Runner<D> {
     /// deadline within the advance expires it there, after the work due
     /// before it, and what the wakes can deliver is delivered after. No
     /// timer fires while a wake runs unseen.
-    fn advance_within(&mut self, now_ms: f64, until_request: bool, timers: bool) -> Advanced {
+    fn advance_within(
+        &mut self,
+        now_ms: f64,
+        until_request: bool,
+        timers: bool,
+        one: bool,
+    ) -> Advanced {
         if self.clock.held.is_empty() {
-            return self.advance_due(now_ms, until_request, timers);
+            return self.advance_due(now_ms, until_request, timers, one);
         }
-        let mut a = self.run_held(now_ms, until_request, timers);
+        let mut a = self.run_held(now_ms, until_request, timers, one);
         if a.error.is_some() || a.stopped_on_request || a.needs_apply {
             return a;
         }
         // An input's receipt is applied before a change action it made due.
-        if !a.receipts.is_empty() && self.change_due_by(now_ms) {
+        if !a.receipts.is_empty() && (one || self.change_due_by(now_ms)) {
             a.needs_apply = true;
             return a;
         }
-        let rest = self.advance_due(now_ms, until_request, timers);
+        let rest = self.advance_due(now_ms, until_request, timers, one);
         a.receipts.extend(rest.receipts);
         a.now_ms = rest.now_ms;
         a.error = rest.error;
@@ -385,13 +399,19 @@ impl<D: DataSource> Runner<D> {
     }
 
     /// [`Self::advance_within`] with no input held.
-    fn advance_due(&mut self, now_ms: f64, until_request: bool, timers: bool) -> Advanced {
+    fn advance_due(
+        &mut self,
+        now_ms: f64,
+        until_request: bool,
+        timers: bool,
+        one: bool,
+    ) -> Advanced {
         let unseen = self.wake_stops_timers();
         let deadline = self
             .wake_deadline()
             .filter(|d| now_ms.is_finite() && *d <= now_ms);
         let Some(deadline) = deadline else {
-            let mut a = self.advance_steps(now_ms, until_request, timers && !unseen);
+            let mut a = self.advance_steps(now_ms, until_request, timers && !unseen, one);
             if a.error.is_none() && !a.stopped_on_request && !a.needs_apply {
                 let at_ms = self.now_ms;
                 let (woke, error) = self.step_wakes();
@@ -401,7 +421,12 @@ impl<D: DataSource> Runner<D> {
             }
             return a;
         };
-        let mut a = self.advance_steps(deadline.max(self.now_ms), until_request, timers && !unseen);
+        let mut a = self.advance_steps(
+            deadline.max(self.now_ms),
+            until_request,
+            timers && !unseen,
+            one,
+        );
         if a.error.is_some() || a.stopped_on_request || a.needs_apply {
             return a;
         }
@@ -413,11 +438,11 @@ impl<D: DataSource> Runner<D> {
             a.error = error;
             return a;
         }
-        if !a.receipts.is_empty() && self.change_due_by(now_ms) {
+        if !a.receipts.is_empty() && (one || self.change_due_by(now_ms)) {
             a.needs_apply = true;
             return a;
         }
-        let rest = self.advance_within(now_ms, until_request, timers);
+        let rest = self.advance_within(now_ms, until_request, timers, one);
         a.receipts.extend(rest.receipts);
         a.now_ms = rest.now_ms;
         a.error = rest.error;
@@ -426,7 +451,13 @@ impl<D: DataSource> Runner<D> {
         a
     }
 
-    fn advance_steps(&mut self, now_ms: f64, until_request: bool, timers: bool) -> Advanced {
+    fn advance_steps(
+        &mut self,
+        now_ms: f64,
+        until_request: bool,
+        timers: bool,
+        one: bool,
+    ) -> Advanced {
         let live = self.clock.sample.is_some();
         // A host that presents frames fires frame tasks at `frame`; else
         // their virtual frames are timers (LLP 1073 D3).
@@ -475,6 +506,15 @@ impl<D: DataSource> Runner<D> {
         }
         let mut work_spent = None;
         loop {
+            if one && !receipts.is_empty() {
+                return Advanced {
+                    receipts,
+                    now_ms: self.now_ms,
+                    error: None,
+                    stopped_on_request: false,
+                    needs_apply: true,
+                };
+            }
             // The earliest due timer, deterministic by index on ties.
             let due = self
                 .timers

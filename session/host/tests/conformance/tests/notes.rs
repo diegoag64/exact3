@@ -592,3 +592,22 @@ fn hourly_a_host_that_refuses_set_style_leaves_the_typed_round_trip_unreached() 
     };
     assert_eq!(checked.unreached, [unreached]);
 }
+
+#[test]
+#[ignore = "scene role table lacks listitem; the collection journey cannot be presented"]
+fn the_interim_answers_scroll_and_clock_records() {
+    let scratch = Scratch::new("inputs");
+    let app = scratch.0.join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        include_str!("../../../../tests/scroll/app.contract"),
+    )
+    .unwrap();
+    let mut host = Interim::launch(&app, &scratch.0.join("host")).unwrap();
+    let mut reference = Interim::launch(&app, &scratch.0.join("reference")).unwrap();
+    let failed = exact_session_host_conformance::conform_inputs(&mut host, &mut reference);
+    host.send(Record::Close).result.unwrap();
+    reference.send(Record::Close).result.unwrap();
+    assert_eq!(failed, []);
+}

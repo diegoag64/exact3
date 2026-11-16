@@ -2,20 +2,31 @@ use super::*;
 use exact_kernel::Offer;
 impl<S: Answering> Interim<S> {
     pub(super) fn layout(&mut self) -> Result<(), String> {
+        let result = self.layout_input();
+        self.effects();
+        result
+    }
+    pub(super) fn layout_input(&mut self) -> Result<(), String> {
         let Some(runner) = self.runner.as_mut() else {
             return Ok(());
         };
         let result = runner
             .set_viewport(self.viewport.width as f64, self.viewport.height as f64)
             .and_then(|_| runner.set_root_font_size(self.viewport.font as f64));
-        self.effects();
         result.map_err(|e| format!("{e:?}"))?;
         let runner = self.runner.as_mut().expect("layout has a runner");
         for root in runner.roots() {
             let v = self.viewport;
             let offer = Offer::definite(v.width, v.height);
-            if runner.kernel().needs_layout(root, offer).map_err(|e| e.to_string())? {
-                runner.kernel_mut().compute_layout(root, offer).map_err(|e| e.to_string())?;
+            if runner
+                .kernel()
+                .needs_layout(root, offer)
+                .map_err(|e| e.to_string())?
+            {
+                runner
+                    .kernel_mut()
+                    .compute_layout(root, offer)
+                    .map_err(|e| e.to_string())?;
             }
         }
         Ok(())

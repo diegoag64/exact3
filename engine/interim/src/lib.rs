@@ -1,6 +1,7 @@
 //! Interim [`Engine`] over the copied runner, retired by the shell (README).
 #![forbid(unsafe_code)]
 mod build;
+mod input;
 mod record;
 pub use record::{Declaration, Detail, Place};
 #[cfg(test)]
@@ -192,6 +193,7 @@ struct Ledger {
     details: Vec<Detail>,
     /// The runner's cause for the turn in progress, if it refused it.
     refusal: Option<String>,
+    scrolls: BTreeMap<Node, f64>,
 }
 impl Interim<Declared> {
     /// The optional links selected by a delivered plan, before construction.
@@ -487,6 +489,10 @@ macro_rules! engine {
         let Some(event) = self.at.queue.pop_front() else {
             return Verdict::Idle;
         };
+        if let Event::Clock { by_ms } = event { return self.interim().clock(by_ms); }
+        if let Event::Scroll { node, motion, .. } = event {
+            return self.interim().scroll_turn(node, motion);
+        }
         self.turn(Cause::Event(event.clone()), |me| {
             let facts = Facts {
                 visits: &me.at.visits,
@@ -532,6 +538,7 @@ macro_rules! engine {
                     let raw = Raw::Input(ControlValue::Text(text));
                     committed(&mut me.at.refusal, runner.dispatch(node, raw))
                 }
+                Event::Scroll { .. } | Event::Clock { .. } => unreachable!(),
                 Event::Back => committed(&mut me.at.refusal, runner.host_back(me.at.top)),
                 Event::Shown { .. } | Event::Observed { .. } => unreachable!(),
             }

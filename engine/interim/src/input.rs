@@ -1,0 +1,229 @@
+//! Virtual clock turns and runner-owned collection feedback (LLP 1172.025 A2a).
+use super::*;
+use exact_runner::{CollectionFeedback, RowMeasurement};
+impl<S: Answering> Interim<S> {
+    pub(super) fn scroll_turn(&mut self, node: Node, motion: ScrollMotion) -> Verdict {
+        let verdict = self.turn(
+            Cause::Event(Event::Scroll {
+                node,
+                motion,
+                position: None,
+            }),
+            |me| match me.scroll_position(node, motion) {
+                Ok(position) => me.scroll(node, motion, position),
+                Err(v) => v,
+            },
+        );
+        if verdict == Verdict::Accepted {
+            let position = self.scroll_position(node, ScrollMotion::By(0.0)).ok();
+            self.at.turns.last_mut().expect("scroll turn").cause = Cause::Event(Event::Scroll {
+                node,
+                motion,
+                position,
+            });
+        }
+        verdict
+    }
+    pub(super) fn scroll_position(
+        &mut self,
+        node: Node,
+        motion: ScrollMotion,
+    ) -> Result<ScrollPosition, Verdict> {
+        self.layout_input().map_err(|_| Verdict::AppRefused)?;
+        let r = self.runner.as_ref().ok_or(Verdict::Ended)?;
+        let n = r.kernel().node(node).ok_or(Verdict::AppRefused)?;
+        if !matches!(
+            n.node_type,
+            exact_kernel::NodeType::List | exact_kernel::NodeType::ScrollView
+        ) {
+            return Err(Verdict::AppRefused);
+        }
+        let c = r.collection(node);
+        let feedback = self.geometry(node, 0.0)?;
+        let (_, top, _, bottom) = r
+            .kernel()
+            .resolved_border(n.key)
+            .ok_or(Verdict::AppRefused)?;
+        let port = feedback
+            .as_ref()
+            .map_or((n.frame.height - top - bottom) as f64, |g| g.port_main);
+        let extent = c.map_or(n.content.1 as f64, |c| {
+            let g = feedback.as_ref().expect("collection geometry");
+            c.total_extent + g.padding.iter().sum::<f64>()
+        });
+        let maximum = (extent - port).max(0.0);
+        let old = self.at.scrolls.get(&node).copied().unwrap_or(0.0);
+        let offset = match motion {
+            ScrollMotion::Start => 0.0,
+            ScrollMotion::End => maximum,
+            ScrollMotion::By(by) => old + by,
+            ScrollMotion::Offset(at) => at,
+        };
+        if !offset.is_finite() {
+            return Err(Verdict::AppRefused);
+        }
+        Ok(ScrollPosition {
+            offset: offset.clamp(0.0, maximum),
+            maximum,
+        })
+    }
+    fn geometry(&self, node: Node, offset: f64) -> Result<Option<CollectionFeedback>, Verdict> {
+        let r = self.runner.as_ref().ok_or(Verdict::Ended)?;
+        let Some(c) = r.collection(node) else {
+            return Ok(None);
+        };
+        let k = r.kernel();
+        let n = k.node(node).ok_or(Verdict::AppRefused)?;
+        let (left, top, right, bottom) = k.layout_padding(n.key).ok_or(Verdict::AppRefused)?;
+        let (bl, bt, br, bb) = k.resolved_border(n.key).ok_or(Verdict::AppRefused)?;
+        let horizontal = c.axis == exact_runner::ListAxis::Horizontal;
+        let (main, cross, padding, across) = if horizontal {
+            (
+                n.frame.width - bl - br,
+                n.frame.height - bt - bb,
+                [left, right],
+                top + bottom,
+            )
+        } else {
+            (
+                n.frame.height - bt - bb,
+                n.frame.width - bl - br,
+                [top, bottom],
+                left + right,
+            )
+        };
+        let measurements = c
+            .rows
+            .iter()
+            .map(|row| {
+                let n = k.node(row.view).ok_or(Verdict::AppRefused)?;
+                Ok(RowMeasurement {
+                    view: row.view,
+                    epoch: row.epoch,
+                    size: if horizontal {
+                        n.frame.width
+                    } else {
+                        n.frame.height
+                    } as f64,
+                })
+            })
+            .collect::<Result<Vec<_>, Verdict>>()?;
+        Ok(Some(CollectionFeedback {
+            view: node,
+            revision: c.revision,
+            scroll_sequence: c.scroll_sequence + 1,
+            offset: offset - padding[0] as f64,
+            port_main: main.max(0.0) as f64,
+            port_cross: cross.max(0.0) as f64,
+            cross: (cross - across).max(0.0) as f64,
+            padding: padding.map(f64::from),
+            measurements,
+            focus_view: None,
+            interaction_view: None,
+        }))
+    }
+    pub(super) fn scroll(
+        &mut self,
+        node: Node,
+        motion: ScrollMotion,
+        position: ScrollPosition,
+    ) -> Verdict {
+        let mut offset = position.offset;
+        // A report can mount a new window. Lay it out and report its actual rows
+        // before returning; estimates alone cannot re-arm a measured edge.
+        for _ in 0..10000 {
+            if self.layout_input().is_err() {
+                return Verdict::AppRefused;
+            }
+            let feedback = match self.geometry(node, offset) {
+                Ok(Some(g)) => g,
+                Ok(None) => {
+                    self.at.scrolls.insert(node, offset);
+                    return Verdict::Accepted;
+                }
+                Err(v) => return v,
+            };
+            let before = feedback.padding[0];
+            let r = self.runner.as_mut().expect("open");
+            let error = match r.collection_feedback(feedback) {
+                Ok(a) => a.error,
+                Err(e) => Some(e),
+            };
+            if let Some(e) = error {
+                self.at.refusal = Some(format!("{e:?}"));
+                return Verdict::CommitRefused;
+            }
+            let c = r.collection(node).expect("reported collection");
+            if let Some(correction) = c.correction {
+                offset = correction.offset + before;
+            }
+            self.at.scrolls.insert(node, offset);
+            let measured = c.rows.iter().all(|row| row.measured);
+            let settled = match self.scroll_position(
+                node,
+                match motion {
+                    ScrollMotion::End => ScrollMotion::End,
+                    _ => ScrollMotion::By(0.0),
+                },
+            ) {
+                Ok(p) => p.offset,
+                Err(v) => return v,
+            };
+            if measured && settled == offset {
+                return Verdict::Accepted;
+            }
+            offset = settled;
+            self.at.scrolls.insert(node, offset);
+        }
+        self.at.refusal =
+            Some("collection geometry did not settle; reduce the edge action's work".into());
+        Verdict::AppRefused
+    }
+    pub(super) fn clock(&mut self, by_ms: Option<f64>) -> Verdict {
+        let Some(r) = &self.runner else {
+            return Verdict::Ended;
+        };
+        let now = r.now_ms();
+        let end = by_ms
+            .map(|by| now + by)
+            .or_else(|| r.timer_due_ms())
+            .unwrap_or(now);
+        if !end.is_finite() || end < now || end > 9007199254740991.0 {
+            return self.turn(Cause::Event(Event::Clock { by_ms }), |_| {
+                Verdict::AppRefused
+            });
+        }
+        for _ in 0..10000 {
+            let r = self.runner.as_ref().expect("open");
+            let now = r.now_ms();
+            let next = r
+                .timer_due_ms()
+                .filter(|due| *due <= end)
+                .map(|due| due.max(now))
+                .unwrap_or(end);
+            let verdict = self.turn(
+                Cause::Event(Event::Clock {
+                    by_ms: Some(next - now),
+                }),
+                |me| {
+                    let a = me.runner.as_mut().expect("open").advance_one_timed(next);
+                    match a.error {
+                        None => Verdict::Accepted,
+                        Some(e) => {
+                            me.at.refusal = Some(format!("{e:?}"));
+                            Verdict::CommitRefused
+                        }
+                    }
+                },
+            );
+            if verdict != Verdict::Accepted {
+                return verdict;
+            }
+            let r = self.runner.as_ref().expect("open");
+            if r.now_ms() >= end && r.timer_due_ms().is_none_or(|due| due > end) {
+                return verdict;
+            }
+        }
+        Verdict::AppRefused
+    }
+}

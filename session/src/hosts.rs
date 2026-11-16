@@ -294,9 +294,12 @@ impl Running {
         }
         let answer = match record {
             Record::Relaunch | Record::Close => Err("the session relaunches hosts".into()),
-            Record::Open(_) | Record::Press(_) | Record::Type { .. } | Record::Back => {
-                held.event(Sent::Record(record))
-            }
+            Record::Open(_)
+            | Record::Press(_)
+            | Record::Type { .. }
+            | Record::Back
+            | Record::Scroll { .. }
+            | Record::Clock { .. } => held.event(Sent::Record(record)),
             Record::Reply { capability, reply } => {
                 match held.released.iter().position(|c| *c == capability) {
                     Some(n) => held.event(Sent::Reply(n, reply)),

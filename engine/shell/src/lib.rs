@@ -437,6 +437,8 @@ impl Shell {
             Event::Press { node } => (*node, EventKind::Press, None),
             Event::Text { node, text } => (*node, EventKind::Input, Some(Value::str(text))),
             Event::Back => unreachable!(),
+            Event::Scroll { .. } => return Err("scroll is not supported by this executor".into()),
+            Event::Clock { .. } => return Err("clock is not supported by this executor".into()),
             Event::Shown { .. } | Event::Observed { .. } => {
                 return Err("presented input is not supported by this executor".into())
             }

@@ -338,3 +338,45 @@ mod inspection;
 
 #[path = "tokens.rs"]
 mod tokens;
+
+#[test]
+fn scroll_moves_a_real_dom_port_and_clock_is_refused_by_name() {
+    use exact_session_host::ScrollMotion;
+    let mut run = Running::launch("");
+    inspection::loaded(&mut run.host);
+    run.probe("(()=>{const n=document.createElement('div');n.dataset.testid='scroll-port';n.style.cssText='height:100px;width:100px;overflow-y:scroll';const content=document.createElement('div');content.style.height='1000px';n.append(content);document.body.append(n);self.scrollEvents=0;n.addEventListener('scroll',()=>self.scrollEvents++);return true;})()");
+    for motion in [
+        ScrollMotion::End,
+        ScrollMotion::End,
+        ScrollMotion::By(-20.0),
+        ScrollMotion::Start,
+    ] {
+        let answer = run.host.send(Record::Scroll {
+            test_id: "scroll-port".into(),
+            motion,
+        });
+        let Ok(Answered::Scrolled { position, through }) = answer.result else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(through, Through::Platform);
+        assert_eq!(position.maximum, 900.0);
+        let shown = run.probe("document.querySelector('[data-testid=scroll-port]').scrollTop");
+        assert_eq!(shown.as_f64(), Some(position.offset));
+        match motion {
+            ScrollMotion::End => {
+                assert_eq!(position.offset, 900.0);
+                assert_eq!(run.probe("self.scrollEvents"), 1);
+            }
+            ScrollMotion::Start => assert_eq!(position.offset, 0.0),
+            _ => assert_eq!(position.offset, 880.0),
+        }
+    }
+    let refusal = run
+        .host
+        .send(Record::Clock { by_ms: Some(1.0) })
+        .result
+        .unwrap_err();
+    assert_eq!(refusal.id, "cli.host-unsupported");
+    assert!(refusal.message.contains("clock"));
+    run.host.send(Record::Close).result.unwrap();
+}

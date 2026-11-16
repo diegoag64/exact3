@@ -74,6 +74,11 @@ async function act(record){
     case 'set_style':
       await evaluate(`${surface}.setTokens(${JSON.stringify(value.publication.styles)},${JSON.stringify(value.publication.sites)})`);
       return {style_set:'kept'};
+    case 'scroll': {
+      const position=await evaluate(`(()=>{const n=${surface}.node(${JSON.stringify(value.test_id)});if(!n)throw Error('No scroll target '+${JSON.stringify(value.test_id)}+'; use an existing test id');const style=getComputedStyle(n),horizontal=!/auto|scroll/.test(style.overflowY)&&/auto|scroll/.test(style.overflowX);if(!/auto|scroll/.test(horizontal?style.overflowX:style.overflowY))throw Error('Target '+${JSON.stringify(value.test_id)}+' does not scroll; use a scroll container');const maximum=Math.max(0,horizontal?n.scrollWidth-n.clientWidth:n.scrollHeight-n.clientHeight),old=horizontal?n.scrollLeft:n.scrollTop,motion=${JSON.stringify(value.motion)},offset=Math.max(0,Math.min(maximum,motion==='Start'?0:motion==='End'?maximum:motion.By!==undefined?old+motion.By:motion.Offset));if(!Number.isFinite(offset))throw Error('Use a finite scroll offset');n.scrollTo({left:horizontal?offset:n.scrollLeft,top:horizontal?n.scrollTop:offset,behavior:'instant'});return {offset:horizontal?n.scrollLeft:n.scrollTop,maximum};})()`);
+      await settle();
+      return {scrolled:{position,through:'platform'}};
+    }
     case 'style': return {style:await evaluate(`${surface}.style(${JSON.stringify(value.test_id)},${JSON.stringify(value.property)})`)};
     case 'press': await inputBox(value);break;
     case 'type': {

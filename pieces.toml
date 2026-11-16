@@ -170,7 +170,8 @@ interface = "session/api/src/lib.rs"
 # checked first and written once it is taken (hosts.rs, +52); the `set-style` handler
 # (cli.rs, +40); `row_gap` read from the scene (lib.rs, +10); the records' carriage
 # (api, +22). Counted after the repository formatter.
-ceiling = 2813 # Edits journaled between turns, and the design file restored before a replay.
+# +138 buys scroll and virtual-clock CLI inputs and their source-mapped record forms.
+ceiling = 2951 # Edits and explicit scroll/clock inputs replay through the journal.
 
 [[piece]]
 path = "session/host"
@@ -188,7 +189,8 @@ interim = "session/host/interim"
 # answer (interface, +7); the interim host's journal of the records it took, a typed
 # edit as a relaunch on its edited copy and that journal's replay, and the copy's source
 # restored at a relaunch (+58).
-ceiling = 372
+# +68 buys the scroll/clock host records, positions, virtual time and replayed inputs.
+ceiling = 440
 
 [[piece]]
 path = "engine"
@@ -213,7 +215,8 @@ interface = "engine/api/src/lib.rs"
 # `Declared` so a host whose plan has none builds the code it built, with the calling
 # engine beside it and the plan's app sources listed (engine/interim, +121); the shell's
 # refusal of a call's answer (+4).
-ceiling = 4435
+# +297 buys typed scroll and clock events, measured collection feedback and explicit deadline turns.
+ceiling = 4732
 interim = "engine/interim"
 
 [[piece]]
@@ -524,7 +527,8 @@ seeded = "cargo test -p exact-session-web --lib"
 interface = "session/host/src/lib.rs"
 # 350 -> 382 (+32) buys the typed edit applied in place: the edit refused as the session
 # refuses it, applied to the page's source, its tables sent, and the source accepted.
-ceiling = 382
+# +17 buys DOM scrolling through the carrier and a named real-clock refusal.
+ceiling = 399
 
 [[piece]]
 path = "studio"

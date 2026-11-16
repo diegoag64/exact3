@@ -163,7 +163,20 @@ fn step(client: &Client, host: &str, record: Record) -> Done {
     let before: Vec<u64> = (host_requests(client, host)?.iter())
         .map(|w| w.capability.ticket)
         .collect();
+    let mut position = None;
+    let mut now_ms = None;
     let through = match on(client, host, record)? {
+        Hosted::Scrolled {
+            position: p,
+            through,
+        } => {
+            position = Some(p);
+            Some(through)
+        }
+        Hosted::Clocked { now_ms: now } => {
+            now_ms = Some(now);
+            None
+        }
         Hosted::Opened(Err(refusal)) => return Err(unrouted(refusal)),
         Hosted::Input {
             verdict: Verdict::Accepted,
@@ -185,6 +198,12 @@ fn step(client: &Client, host: &str, record: Record) -> Done {
         return Err(internal("the host answered another kind"));
     };
     let mut done = settled(client, url, released, cancelled);
+    if let Some(p) = position {
+        done.result["position"] = json!(p);
+    }
+    if let Some(now) = now_ms {
+        done.result["now_ms"] = json!(now);
+    }
     if let Some(through) = through {
         done.result["through"] = json!(match through {
             Through::Platform => "platform".to_string(),
@@ -342,6 +361,92 @@ pub fn type_text(request: &Request) -> Outcome {
             input(client, Event::Text { node, text })
         }
     })
+}
+
+/// Scroll only a container; the answer states its clamped position.
+pub fn scroll(request: &Request) -> Outcome {
+    use exact_engine_api::ScrollMotion;
+    let motion = match (request.string("to"), request.string("by")) {
+        (Some("start"), None) => ScrollMotion::Start,
+        (Some("end"), None) => ScrollMotion::End,
+        (None, Some(px)) => match px.parse::<f64>() {
+            Ok(n) if n.is_finite() => ScrollMotion::By(n),
+            _ => return conflicting("give a finite pixel count with `--by`"),
+        },
+        _ => return conflicting("give `--to start|end` or `--by <px>`"),
+    };
+    run(request, |r, client| {
+        if let Some(host) = r.host {
+            return step(
+                client,
+                host,
+                Record::Scroll {
+                    test_id: target(r).into(),
+                    motion,
+                },
+            );
+        }
+        let node = find(client, target(r))?;
+        let event = Event::Scroll {
+            node,
+            motion,
+            position: None,
+        };
+        let mut done = input(client, event)
+            .map_err(|d| d.actual(format!("`{}` must be a scroll container", target(r))))?;
+        let turns = ask(client, Op::Turns(0), pick!(Answer::Turns, t => t))?;
+        if let Some(exact_engine_api::Turn {
+            cause:
+                exact_engine_api::Cause::Event(Event::Scroll {
+                    position: Some(position),
+                    ..
+                }),
+            ..
+        }) = turns.last()
+        {
+            done.result["position"] = json!(position);
+            done.text.push_str(&format!(
+                "offset {} of {}px\n",
+                position.offset, position.maximum
+            ));
+        }
+        Ok(done)
+    })
+}
+
+/// The session's seek clock moves only on this input.
+pub fn clock(request: &Request) -> Outcome {
+    let by_ms = match target(request) {
+        "settle" => None,
+        word => match word.strip_prefix('+').and_then(|n| n.parse::<u64>().ok()) {
+            Some(ms) if ms <= 9007199254740991 => Some(ms as f64),
+            _ => return conflicting("give `+<ms>` or `settle`"),
+        },
+    };
+    run(request, |r, client| {
+        if let Some(host) = r.host {
+            return step(client, host, Record::Clock { by_ms });
+        }
+        let mut done = input(client, Event::Clock { by_ms })?;
+        let turns = ask(client, Op::Turns(0), pick!(Answer::Turns, t => t))?;
+        done.result["now_ms"] = json!(clock_time(&turns));
+        Ok(done)
+    })
+}
+
+/// Clock intervals in the journal sum to the engine's current virtual time.
+pub fn clock_time(turns: &[exact_engine_api::Turn]) -> f64 {
+    turns
+        .iter()
+        .filter_map(|t| match t.cause {
+            exact_engine_api::Cause::Event(Event::Clock { by_ms: Some(ms) })
+                if t.verdict == Verdict::Accepted =>
+            {
+                Some(ms)
+            }
+            _ => None,
+        })
+        .sum()
 }
 
 pub fn back(request: &Request) -> Outcome {
