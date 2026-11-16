@@ -1,0 +1,11 @@
+{
+  "qualified_main": "55b59a9b3a1ccd6f49925f0f010a9eaae085aa19",
+  "hello": {
+    "executable_bytes": 4201072,
+    "sha256": "711b59a65d9049fb5983142742e0b35adf654e2a92f6330c2a8fd3ee849a1cd0"
+  },
+  "notes": {
+    "executable_bytes": 4608672,
+    "sha256": "039f9e13e61e4f299d89abe8b9f5fd9d45b2ab9c972163f327804abc8cedf3bb"
+  }
+}

@@ -1,0 +1,39 @@
+//! Image-capable tables, selected only by image hosts; the algorithms are shared with core.
+include!(concat!(env!("OUT_DIR"), "/scene-images.rs"));
+pub const C_HEADER: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene-images.h"));
+pub const SWIFT: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene-images.swift"));
+use std::collections::BTreeMap;
+#[path = "image.rs"]
+mod image;
+mod native_paint {
+    include!(concat!(env!("OUT_DIR"), "/paint-images.rs"));
+}
+#[path = "producer.rs"]
+mod producer;
+#[path = "read.rs"]
+mod read;
+#[path = "receipts.rs"]
+mod receipts;
+#[path = "sides.rs"]
+mod sides;
+#[path = "snapshot.rs"]
+mod snapshot;
+#[path = "walk.rs"]
+mod walk;
+pub use producer::Producer;
+pub use snapshot::Snapshot;
+pub use walk::{walk, Facts};
+use walk::{walk_into, Sink};
+include!(concat!(env!("OUT_DIR"), "/body-images.rs"));
+mod paint {
+    pub(crate) use super::native_paint::{order, pair};
+    pub(crate) fn record<S: super::Sink>(
+        kernel: &exact_kernel::Kernel,
+        node: &exact_kernel::NodeRef<'_>,
+        sink: &mut S,
+        colour: bool,
+    ) -> super::Refusal {
+        super::native_paint::record(kernel, node, sink, colour)?;
+        super::image::record(node, sink)
+    }
+}

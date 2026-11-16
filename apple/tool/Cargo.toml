@@ -10,6 +10,7 @@ name = "exact-apple-tool"
 path = "src/main.rs"
 
 [dependencies]
+exact-scene-images = { path = "../../scene/images" }
 exact-engine-api = { path = "../../engine/api" }
 exact-engine-interim = { path = "../../engine/interim" }
 contract = { path = "../../contract/cli" }
@@ -23,8 +24,11 @@ serde_json = "1"
 sha2 = "0.10"
 toml = "0.8"
 [dev-dependencies]
+exact-image-api = { path = "../../engine/api/images" }
+exact-engine-images = { path = "../../engine/images" }
 libc = "0.2"
 exact-apple-session = { path = ".." }
+exact-apple-images = { path = "../images" }
 png = "0.17"
 exact-engine-slice = { path = "../../engine/slice" }
 exact-loader = { path = "../../loader" }
@@ -48,3 +52,7 @@ path = "tests/ratchet_inputs/generic_used.rs"
 [[example]]
 name = "input-check"
 path = "tests/ratchet_inputs/check_main.rs"
+
+[[example]]
+name = "image-used"
+path = "tests/ratchet_inputs/images.rs"

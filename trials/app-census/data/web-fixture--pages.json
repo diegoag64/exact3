@@ -3,53 +3,17 @@
   "apple-builds": {
     "development": {
       "built": true,
-      "bytes": 4924448
+      "bytes": 4957424
     },
     "release": {
       "built": true,
-      "bytes": 4801136
+      "bytes": 4834048
     }
   },
   "apple-prebuild": {
     "Ok": null
   },
-  "audit": {
-    "web": {
-      "Routed state needs visit-owned history and retirement lowering": {
-        "count": 1,
-        "example": "web/src/routes.rs:139",
-        "sites": [
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "web/src/routes.rs:139",
-            "site": "routes"
-          }
-        ]
-      },
-      "resource beyond an unseeded list with empty placeholder": {
-        "count": 1,
-        "example": "apps/web-fixture/pages/app.contract:20:3",
-        "sites": [
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/web-fixture/pages/app.contract:20:3",
-            "site": "resource:1:detail"
-          }
-        ]
-      },
-      "resource standard function:Back": {
-        "count": 1,
-        "example": "apps/web-fixture/pages/app.contract:38:13",
-        "sites": [
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/web-fixture/pages/app.contract:38:13",
-            "site": "handler:1"
-          }
-        ]
-      }
-    }
-  },
+  "audit": {},
   "compiler": {
     "bytes": 3865,
     "counts": {},
@@ -73,7 +37,7 @@
       }
     ],
     "first_scene": {
-      "Ok": "Header { session: 1, revision: 1, base: 0, schema: 6, generation: 1, whole: 1, tables: 577, roots: 1 }"
+      "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 577, roots: 1 }"
     },
     "links": [
       "router"
@@ -111,61 +75,24 @@
     },
     {
       "class": "interim data source refuses app queries",
-      "location": "engine/interim/src/lib.rs:35"
+      "location": "engine/interim/src/lib.rs:38"
     },
     {
       "class": "web needs index.html",
-      "location": "session/web/src/lib.rs:53"
+      "location": "session/web/src/lib.rs:71"
     },
     {
       "class": "web needs sessionHost",
-      "location": "session/web/src/lib.rs:57"
+      "location": "session/web/src/lib.rs:75"
     },
     {
       "class": "web fetches wait for session replies",
       "location": "session/web/helper.mjs:31"
     }
   ],
-  "session-web": {
-    "class": "development publication refused",
-    "location": "session/web/src/lib.rs:49"
-  },
   "web": {
-    "exit": 1,
-    "first_findings": [
-      {
-        "actual": null,
-        "class": "finding",
-        "consequences": [],
-        "doc": "web/README.md#refusals",
-        "expected": null,
-        "fixes": [
-          {
-            "action": {
-              "argv": [
-                "exact",
-                "build",
-                "web",
-                "<app>"
-              ],
-              "kind": "command"
-            },
-            "applicability": "none",
-            "title": "Keep this route awaited until the emitted movement and cancellation comparison passes"
-          }
-        ],
-        "host_fact": {
-          "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
-          "host": "web"
-        },
-        "id": "web.static-required",
-        "lost": "No site is published.",
-        "message": "Routed state needs visit-owned history and retirement lowering",
-        "range": null,
-        "related": [],
-        "severity": "error"
-      }
-    ],
-    "session_surface": false
+    "exit": 0,
+    "first_findings": [],
+    "session_surface": true
   }
 }

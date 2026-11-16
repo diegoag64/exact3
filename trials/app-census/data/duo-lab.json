@@ -3,11 +3,11 @@
   "apple-builds": {
     "development": {
       "built": false,
-      "first_refusal": "UIKit cannot present font_family on plan node 0, object_fit on plan node 7, tint_color on plan node 7, font_style on plan node 8, corner_shape on plan node 22, overflow_wrap on plan node 23, hyphens on plan node 23, corner_shape on plan node 28, overflow_wrap on plan node 29, hyphens on plan node 29, overflow_wrap on plan node 31, hyphens on plan node 31, overflow_wrap on plan node 33, hyphens on plan node 33, overflow_wrap on plan node 35, hyphens on plan node 35, corner_shape on plan node 40, overflow_wrap on plan node 41, overflow_wrap on plan node 43, hyphens on plan node 43, overflow_wrap on plan node 45, hyphens on plan node 45, corner_shape on plan node 50, overflow_wrap on plan node 51, overflow_wrap on plan node 53, overflow_wrap on plan node 55, hyphens on plan node 55, corner_shape on plan node 60, overflow_wrap on plan node 61, hyphens on plan node 61, overflow_wrap on plan node 63, hyphens on plan node 63, corner_shape on plan node 74, overflow_wrap on plan node 75, overflow_wrap on plan node 77, hyphens on plan node 77, corner_shape on plan node 80, overflow_wrap on plan node 81, hyphens on plan node 81, corner_shape on plan node 84, overflow_wrap on plan node 85, overflow_wrap on plan node 87, hyphens on plan node 87, object_fit on plan node 98, line_height on plan node 106, font_variant_numeric on plan node 144, font_variant_numeric on plan node 167, font_variant_numeric on plan node 214, font_variant_numeric on plan node 237, position_area on plan node 282, position_area on plan node 289, position_area on plan node 296, position_area on plan node 305, font_style on plan node 315, font_style on plan node 316, font_style on plan node 319, font_style on plan node 320, font_style on plan node 324, font_family on plan node 327, font_family on plan node 330, font_family on plan node 333, font_family on plan node 336, line_height on plan node 348, font_style on plan node 351, font_family on plan node 354, font_family on plan node 357, font_family on plan node 360, font_family on plan node 363, line_height on plan node 375, font_style on plan node 378, font_family on plan node 381, font_family on plan node 384, font_family on plan node 387, font_family on plan node 390, line_height on plan node 402, font_style on plan node 404, transition on plan node 416, touch_action on plan node 417, white_space on plan node 425, overflow_wrap on plan node 425, line_height on plan node 425; remove those styles or add their scene and applier translation"
+      "first_refusal": "UIKit Image needs image-source access and image lifecycle hooks; add those adapters before selecting the image sources"
     },
     "release": {
       "built": false,
-      "first_refusal": "UIKit cannot present font_family on plan node 0, object_fit on plan node 7, tint_color on plan node 7, font_style on plan node 8, corner_shape on plan node 22, overflow_wrap on plan node 23, hyphens on plan node 23, corner_shape on plan node 28, overflow_wrap on plan node 29, hyphens on plan node 29, overflow_wrap on plan node 31, hyphens on plan node 31, overflow_wrap on plan node 33, hyphens on plan node 33, overflow_wrap on plan node 35, hyphens on plan node 35, corner_shape on plan node 40, overflow_wrap on plan node 41, overflow_wrap on plan node 43, hyphens on plan node 43, overflow_wrap on plan node 45, hyphens on plan node 45, corner_shape on plan node 50, overflow_wrap on plan node 51, overflow_wrap on plan node 53, overflow_wrap on plan node 55, hyphens on plan node 55, corner_shape on plan node 60, overflow_wrap on plan node 61, hyphens on plan node 61, overflow_wrap on plan node 63, hyphens on plan node 63, corner_shape on plan node 74, overflow_wrap on plan node 75, overflow_wrap on plan node 77, hyphens on plan node 77, corner_shape on plan node 80, overflow_wrap on plan node 81, hyphens on plan node 81, corner_shape on plan node 84, overflow_wrap on plan node 85, overflow_wrap on plan node 87, hyphens on plan node 87, object_fit on plan node 98, line_height on plan node 106, font_variant_numeric on plan node 144, font_variant_numeric on plan node 167, font_variant_numeric on plan node 214, font_variant_numeric on plan node 237, position_area on plan node 282, position_area on plan node 289, position_area on plan node 296, position_area on plan node 305, font_style on plan node 315, font_style on plan node 316, font_style on plan node 319, font_style on plan node 320, font_style on plan node 324, font_family on plan node 327, font_family on plan node 330, font_family on plan node 333, font_family on plan node 336, line_height on plan node 348, font_style on plan node 351, font_family on plan node 354, font_family on plan node 357, font_family on plan node 360, font_family on plan node 363, line_height on plan node 375, font_style on plan node 378, font_family on plan node 381, font_family on plan node 384, font_family on plan node 387, font_family on plan node 390, line_height on plan node 402, font_style on plan node 404, transition on plan node 416, touch_action on plan node 417, white_space on plan node 425, overflow_wrap on plan node 425, line_height on plan node 425; remove those styles or add their scene and applier translation"
+      "first_refusal": "UIKit Image needs image-source access and image lifecycle hooks; add those adapters before selecting the image sources"
     }
   },
   "apple-prebuild": {
@@ -118,72 +118,6 @@
             "evidence": "refusal-table audit; all plan sites, including unmounted arms",
             "location": "apps/duo-lab/app.contract:109:3",
             "site": "resource:6:keyboardRows"
-          }
-        ]
-      },
-      "scene.kind:Image": {
-        "count": 12,
-        "example": "apps/duo-lab/app.contract:5:1",
-        "sites": [
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/app.contract:5:1",
-            "site": "node:7"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/app.contract:288:25",
-            "site": "node:98"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/arrangement-view.contract:41:13",
-            "site": "node:255"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/arrangement-view.contract:43:13",
-            "site": "node:257"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/arrangement-view.contract:45:11",
-            "site": "node:259"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/app.contract:360:11",
-            "site": "node:428"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/app.contract:363:11",
-            "site": "node:431"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/app.contract:366:11",
-            "site": "node:434"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/app.contract:369:11",
-            "site": "node:437"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/app.contract:372:11",
-            "site": "node:440"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/app.contract:375:11",
-            "site": "node:443"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/app.contract:378:11",
-            "site": "node:446"
           }
         ]
       },
@@ -710,24 +644,13 @@
       }
     },
     "web": {
-      "Routed state needs visit-owned history and retirement lowering": {
-        "count": 1,
-        "example": "web/src/routes.rs:139",
-        "sites": [
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "web/src/routes.rs:139",
-            "site": "routes"
-          }
-        ]
-      },
       "URL shells need one route root": {
         "count": 1,
-        "example": "web/src/routes.rs:156",
+        "example": "web/src/routes.rs:187",
         "sites": [
           {
             "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "web/src/routes.rs:156",
+            "location": "web/src/routes.rs:187",
             "site": "routes"
           }
         ]
@@ -902,37 +825,6 @@
             "evidence": "existing expr plus opcode refusal table; one site per expression owner",
             "location": "apps/duo-lab/arrangement-view.contract:74:7",
             "site": "binding:2090"
-          }
-        ]
-      },
-      "resource beyond an unseeded list with empty placeholder": {
-        "count": 5,
-        "example": "apps/duo-lab/app.contract:103:3",
-        "sites": [
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/app.contract:103:3",
-            "site": "resource:0:paneSupport"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/app.contract:104:3",
-            "site": "resource:1:viewport"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/app.contract:107:3",
-            "site": "resource:4:doc"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/arrangement.contract:18:3",
-            "site": "resource:7:viewport@ArrangementScreen"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/duo-lab/arrangement-view.contract:20:3",
-            "site": "resource:8:viewport@ArrangementView"
           }
         ]
       },
@@ -1444,73 +1336,6 @@
           }
         ]
       },
-      "resource standard function:Back": {
-        "count": 4,
-        "example": "apps/duo-lab/app.contract:257:25",
-        "sites": [
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/duo-lab/app.contract:257:25",
-            "site": "handler:13"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/duo-lab/arrangement.contract:58:7",
-            "site": "handler:37"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/duo-lab/arrangement.contract:58:7",
-            "site": "handler:41"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/duo-lab/app.contract:344:25",
-            "site": "handler:72"
-          }
-        ]
-      },
-      "resource standard function:Select": {
-        "count": 7,
-        "example": "apps/duo-lab/app.contract:359:9",
-        "sites": [
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/duo-lab/app.contract:359:9",
-            "site": "handler:81"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/duo-lab/app.contract:362:9",
-            "site": "handler:82"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/duo-lab/app.contract:365:9",
-            "site": "handler:83"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/duo-lab/app.contract:368:9",
-            "site": "handler:84"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/duo-lab/app.contract:371:9",
-            "site": "handler:85"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/duo-lab/app.contract:374:9",
-            "site": "handler:86"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/duo-lab/app.contract:377:9",
-            "site": "handler:87"
-          }
-        ]
-      },
       "style position_area projection": {
         "count": 4,
         "example": "apps/duo-lab/arrangement-view.contract:57:9",
@@ -1670,15 +1495,15 @@
     },
     {
       "class": "interim data source refuses app queries",
-      "location": "engine/interim/src/lib.rs:35"
+      "location": "engine/interim/src/lib.rs:38"
     },
     {
       "class": "web needs index.html",
-      "location": "session/web/src/lib.rs:53"
+      "location": "session/web/src/lib.rs:71"
     },
     {
       "class": "web needs sessionHost",
-      "location": "session/web/src/lib.rs:57"
+      "location": "session/web/src/lib.rs:75"
     },
     {
       "class": "web fetches wait for session replies",
@@ -1687,7 +1512,7 @@
   ],
   "session-web": {
     "class": "development publication refused",
-    "location": "session/web/src/lib.rs:49"
+    "location": "session/web/src/lib.rs:67"
   },
   "web": {
     "exit": 1,

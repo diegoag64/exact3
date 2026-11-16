@@ -230,7 +230,11 @@ fn seeded_requests_mechanism_growth_is_refused() {
 
 #[test]
 fn requests_scalar_spent_once_cost() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sources-spent.json");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .find(|p| p.join("web/tests/sources-spent.json").is_file())
+        .expect("repository root")
+        .join("web/tests/sources-spent.json");
     let mut baseline: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let mut count = 0;
@@ -246,7 +250,9 @@ fn requests_scalar_spent_once_cost() {
         let out = dir.path().join("site");
         let result = crate::build(&crate::Build {
             app: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("..")
+                .ancestors()
+                .find(|p| p.join("apps/hello/app.contract").is_file())
+                .expect("repository root")
                 .join(app),
             out: out.clone(),
             development: false,

@@ -1,0 +1,176 @@
+use exact_apple_tool::{
+    build::{self, Options},
+    root, Result,
+};
+use std::fs;
+
+#[path = "images/network.rs"]
+mod network;
+use exact_apple_tool::{run, sdk_tool, simulator::Simulator};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
+#[test]
+#[ignore = "uses a private simulator and real URLSession against a delaying loopback server"]
+fn image_loader_presented_and_six_native_mutations() -> Result<()> {
+    let server = network::Server::start();
+    let out = root().join("target/aimg1-loader");
+    let bundle = out.join("Images.app");
+    fs::create_dir_all(&bundle).unwrap();
+    let sdk = sdk_tool(
+        "xcrun",
+        &[
+            "--sdk".into(),
+            "iphonesimulator".into(),
+            "--show-sdk-path".into(),
+        ],
+    )?;
+    let executable = bundle.join("Images");
+    let mut args: Vec<String> = [
+        "--sdk",
+        "iphonesimulator",
+        "swiftc",
+        "-parse-as-library",
+        "-D",
+        "DEVELOPMENT",
+        "-O",
+        "-target",
+        "arm64-apple-ios16.0-simulator",
+        "-sdk",
+        &sdk,
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    for file in [
+        "apple/swift/ImageLoader.swift",
+        "apple/swift/ImageView.swift",
+        "apple/tool/tests/images/Acceptance.swift",
+        "apple/tool/tests/images/LoaderChecks.swift",
+    ] {
+        args.push(root().join(file).display().to_string());
+    }
+    args.extend(["-o".into(), executable.display().to_string()]);
+    run("xcrun", &args)?;
+    fs::write(bundle.join("Info.plist"), r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.exact.images.acceptance</string><key>CFBundleExecutable</key><string>Images</string><key>CFBundleName</key><string>Images</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>1</string><key>MinimumOSVersion</key><string>16.0</string><key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict></dict></plist>"#).unwrap();
+    fs::write(bundle.join("sample.png"), network::png(40, 20)).unwrap();
+    run(
+        "/usr/bin/codesign",
+        &[
+            "--force".into(),
+            "--sign".into(),
+            "-".into(),
+            bundle.display().to_string(),
+        ],
+    )?;
+    let product = build::Product {
+        bundle,
+        executable,
+        identifier: "org.exact.images.acceptance".into(),
+        executable_bytes: 0,
+        bundle_bytes: 0,
+        ledger: BTreeMap::new(),
+    };
+    let mut device = Simulator::named("aimg1-loader")?;
+    let result = (|| -> Result<()> {
+        device.install(&product)?;
+        let data = sdk_tool(
+            "xcrun",
+            &[
+                "simctl".into(),
+                "get_app_container".into(),
+                device.id.clone(),
+                product.identifier.clone(),
+                "data".into(),
+            ],
+        )?;
+        let report = std::path::Path::new(&data).join("Documents/images.json");
+        let mut observations = vec![];
+        for (seed, expected) in [
+            ("control", ""),
+            ("image-fit-swapped", "object_fit"),
+            ("image-full-colour-tint", "full-colour-tint"),
+            ("image-stale-response", "stale-response"),
+            ("image-duplicate-request", "duplicate-request"),
+            ("image-decode-main", "decode-main"),
+            ("image-decorative-accessible", "accessibility"),
+            (
+                "image-failed-replacement-cleared",
+                "failed-replacement-cleared",
+            ),
+            ("image-status-refused", "image-status-body"),
+        ] {
+            let _ = fs::remove_file(&report);
+            let prefix = format!("run-{}/{seed}", std::process::id());
+            let base = format!("{}/{prefix}", server.base);
+            let pid = device.start(&product, &["--base", &base, "--seed", seed])?;
+            let until = Instant::now() + Duration::from_secs(30);
+            while !report.exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let read = fs::read(&report)
+                .map_err(|e| format!("{seed}: image acceptance produced no readback: {e}"));
+            device.stop(pid)?;
+            let mut row: Value = serde_json::from_slice(&read?).unwrap();
+            let count = *server
+                .counts
+                .lock()
+                .unwrap()
+                .get(&format!("/{prefix}/image"))
+                .unwrap_or(&0);
+            assert!(
+                count >= 1,
+                "{seed} did not reach the real server: {:?}; readback {row}",
+                server.counts.lock().unwrap()
+            );
+            if count != 1 || row["imageRequests"] != 1 {
+                row["failures"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push("duplicate-request".into());
+            }
+            let failures = row["failures"].as_array().unwrap();
+            eprintln!("{seed}: requests={count} failures={failures:?}");
+            if expected.is_empty() {
+                assert!(failures.is_empty(), "control: {row}");
+            } else {
+                assert!(
+                    failures.iter().any(|f| f == expected),
+                    "seed {seed} escaped: {row}"
+                );
+            }
+            observations
+                .push(serde_json::json!({"seed":seed,"readback":row,"serverRequests":count}));
+        }
+        fs::write(
+            out.join("readbacks.json"),
+            serde_json::to_vec_pretty(&observations).unwrap(),
+        )
+        .unwrap();
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
+#[path = "images/admission.rs"]
+mod admission;
+
+#[path = "images/product.rs"]
+mod product;
+
+#[path = "images/schema.rs"]
+mod schema;
+
+#[path = "../../images/export.rs"]
+mod export;
+
+#[path = "../../../engine/interim/tests/images.rs"]
+mod natural;
+
+#[path = "images/bytes.rs"]
+mod bytes;

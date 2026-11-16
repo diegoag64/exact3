@@ -1,0 +1,9 @@
+# The image plan pays for its selected scene, loader, view and natural-size host.
+# The incoming settled presenter adds 472 measured bytes to the image product.
+# Input-free construction excludes the scroll and clock roots.
+[images]
+executable_bytes = 4628816
+bundle_bytes = 4633919
+[images-control]
+executable_bytes = 4421288
+bundle_bytes = 4424996

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "apple",
+    "apple/images",
     "apple/development",
     "apple/tool",
     "apple/transport",
@@ -23,6 +24,8 @@ members = [
     "data/host",
     "diag",
     "engine/api",
+    "engine/api/images",
+    "engine/images",
     "engine/calls",
     "engine/carrier",
     "engine/cost",
@@ -57,6 +60,7 @@ members = [
     "route",
     "runner",
     "scene",
+    "scene/images",
     "session",
     "session/api",
     "session/web",

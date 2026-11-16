@@ -216,7 +216,11 @@ pub fn candidates() -> Vec<Scenario> {
     out
 }
 pub fn app() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/saves")
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .find(|p| p.join("apps/web-fixture/saves/app.json").is_file())
+        .expect("repository root")
+        .join("apps/web-fixture/saves")
 }
 pub fn source(s: &Scenario) -> String {
     let mut source = std::fs::read_to_string(app().join("app.contract")).unwrap();

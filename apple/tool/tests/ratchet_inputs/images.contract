@@ -1,0 +1,3 @@
+component App
+  view
+    image "https://images.example/photo.png" aria-label="Photo"

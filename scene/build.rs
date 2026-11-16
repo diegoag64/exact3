@@ -222,10 +222,41 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
     );
 }
 
+#[path = "image_body.rs"]
+mod image_body;
+fn input(path: &str) {
+    let prefix = if std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ends_with("images") {
+        "../"
+    } else {
+        ""
+    };
+    println!("cargo:rerun-if-changed={prefix}{path}");
+}
 fn main() {
-    println!("cargo:rerun-if-changed=tables/scene.json");
+    if std::path::Path::new("../tables/scene.json").is_file() {
+        env::set_current_dir("..").unwrap();
+    }
+    input("tables/scene.json");
     let table: Value =
         serde_json::from_str(&fs::read_to_string("tables/scene.json").unwrap()).unwrap();
+    input("src/lib.rs");
+    let source = fs::read_to_string("src/lib.rs").unwrap();
+    let body = image_body::body(&source).expect("image scene algorithm selection");
+    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("body-images.rs"), body).unwrap();
+    input("src/paint.rs");
+    let paint = image_body::paint(&fs::read_to_string("src/paint.rs").unwrap())
+        .expect("image colour projection");
+    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("paint-images.rs"), paint)
+        .unwrap();
+    generate(&table, "-images");
+    let mut core = table.clone();
+    core["version"] = core["core_version"].clone();
+    for key in ["roles", "kinds", "tables", "records", "observations"] {
+        core[key].as_array_mut().unwrap().retain(|r| r["feature"] != "images");
+    }
+    generate(&core, "");
+}
+fn generate(table: &Value, suffix: &str) {
     let version = &table["version"];
     let mut rust = format!("pub const SCHEMA: u32 = {version};\n");
     let mut c = String::from("#pragma once\n#include <stdint.h>\n");
@@ -237,7 +268,7 @@ fn main() {
     for (name, key) in enums.into_iter().chain(more).chain([("Observed", "observations")]) {
         enumeration(&mut rust, &mut swift, name, list(&table[key]));
     }
-    println!("cargo:rerun-if-changed=../kernel/tables/schema.json");
+    input("../kernel/tables/schema.json");
     let kernel: Value =
         serde_json::from_str(&fs::read_to_string("../kernel/tables/schema.json").unwrap()).unwrap();
     for name in ["TextAlign", "FontStyle", "Direction"] {
@@ -267,6 +298,7 @@ fn main() {
         let rules = &table["uikit_styles"];
         let has = |key| list(&rules[key]).iter().any(|v| s(v) == name);
         let carried = has("carried")
+            || (suffix == "-images" && has("images"))
             || name.starts_with("border_")
             || (style["layout"] == true && style["text"] != true);
         w!(
@@ -324,7 +356,11 @@ extension ExactSceneNode {
 "#,
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    for (name, text) in [("scene.rs", rust), ("Scene.h", c), ("Scene.swift", swift)] {
+    for (name, text) in [
+        (format!("scene{suffix}.rs"), rust),
+        (format!("Scene{suffix}.h"), c),
+        (format!("Scene{suffix}.swift"), swift),
+    ] {
         fs::write(out.join(name), text).unwrap();
     }
 }

@@ -1,6 +1,10 @@
 use std::path::{Path, PathBuf};
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .find(|p| p.join("apps/hello/app.json").is_file())
+        .unwrap()
+        .into()
 }
 fn build(source: &str) -> (tempfile::TempDir, exact_op::Envelope) {
     let temp = tempfile::tempdir().unwrap();

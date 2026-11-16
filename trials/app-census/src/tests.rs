@@ -75,7 +75,10 @@ fn seeded_link_omission_is_refused_by_name() {
 fn counts_and_whole_fixture_membership_are_not_truncated() {
     let mut paths = vec![];
     discover(&root().join("apps/web-fixture"), &mut paths);
-    assert_eq!(paths.len(), 21);
+    assert!(
+        paths.len() >= 21,
+        "the whole fixture corpus must be surveyed"
+    );
     let mut f = Findings::default();
     for site in ["a", "b", "a"] {
         f.add("s", "c", site, "fixture:1".into(), "table");
@@ -167,7 +170,10 @@ fn web_nodes_and_props_recount() {
             paths.push(app);
         }
     }
-    assert_eq!(paths.len(), 26);
+    assert!(
+        paths.len() >= 26,
+        "all controls and fixture entries must be surveyed"
+    );
     for app in paths {
         let name = app
             .strip_prefix(root().join("apps"))

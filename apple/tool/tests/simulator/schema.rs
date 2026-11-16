@@ -596,11 +596,19 @@ fn schema_operations_cover_records_and_every_ordered_pair() {
 
 #[test]
 fn every_published_field_has_operations_or_a_named_reason() {
-    let schema: Value =
+    let mut schema: Value =
         serde_json::from_str(include_str!("../../../../scene/tables/scene.json")).unwrap();
+    // Optional image records have their own native schema comparison.
+    for section in ["tables", "kinds"] {
+        schema[section]
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| row.get("feature").is_none());
+    }
     let ops = operations();
     let mut fields = 0;
     let mut reasons = 0;
+
     for table in schema["tables"].as_array().unwrap() {
         let name = table["name"].as_str().unwrap();
         for field in table["fields"].as_array().unwrap() {

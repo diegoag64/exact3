@@ -5,7 +5,11 @@ use std::path::{Path, PathBuf};
 use std::{collections::BTreeMap, io::Write};
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .find(|p| p.join("apps/hello/app.json").is_file())
+        .unwrap()
+        .into()
 }
 
 fn publication(name: &str) -> (tempfile::TempDir, exact_op::Envelope) {

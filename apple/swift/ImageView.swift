@@ -1,0 +1,115 @@
+import UIKit
+
+final class SceneImageView: UIImageView {
+    private weak var loader: ImageLoader?
+    private var interest: (URL, UUID)?
+    private var identity = UUID()
+    private var source = "", kind: UInt32 = 0, fit: UInt32 = 0
+    private var pixels = CGSize.zero, natural = CGSize.zero
+#if DEVELOPMENT
+    private var seed = ""
+    private var loadFailure = ""
+#endif
+    private func seeded(_ name: String) -> Bool {
+#if DEVELOPMENT
+        return seed == name
+#else
+        return false
+#endif
+    }
+    private var onNatural: ((CGSize) -> Void)?
+    private var decodedOnMain = false
+    private var authoredTint: UIColor?
+    deinit { if let (url, ticket) = interest { loader?.cancel(url, ticket) } }
+    func cancelImage() {
+        identity = UUID()
+        if !seeded("image-stale-response"), let (url, ticket) = interest { loader?.cancel(url, ticket) }
+        interest = nil; image = nil; pixels = .zero; natural = .zero
+    }
+    func configure(source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,
+                   loader: ImageLoader, seed: String = "", onNatural: ((CGSize) -> Void)? = nil) {
+        let refit = self.fit != fit
+        self.onNatural = onNatural
+#if DEVELOPMENT
+        self.seed = seed
+#endif
+        self.fit = fit
+        accessibilityLabel = label; isAccessibilityElement = !label.isEmpty || seeded("image-decorative-accessible")
+        accessibilityTraits = .image
+        authoredTint = tint
+        tintColor = kind == 2 || image?.renderingMode == .alwaysTemplate ? tint : nil
+        let changed = self.source != source || self.kind != kind
+        if changed {
+            let previous = image, previousSize = natural
+            let retain = !source.isEmpty && self.kind != 2 && kind != 2
+            cancelImage(); self.source = source; self.kind = kind; self.loader = loader
+            if retain { image = previous; natural = previousSize }
+            if kind == 2 {
+                image = UIImage(systemName: source)
+                if image == nil { NSLog("Exact refused image: unknown system symbol %@; choose an installed system symbol", source) }
+                natural = image?.size ?? .zero
+                if natural.width > 0 && natural.height > 0 { onNatural?(natural) }
+            }
+        }
+        updateMode()
+        if kind != 2 { requestIfSized(changed || refit) }
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if kind != 2 { requestIfSized(false) }
+        updateMode()
+    }
+    private func updateMode() {
+        let chosen = seeded("image-fit-swapped") ? (fit == 2 ? 3 : fit == 3 ? 2 : fit) : fit
+        switch chosen {
+        case 2: contentMode = .scaleAspectFit
+        case 3: contentMode = .scaleAspectFill
+        case 4: contentMode = .center
+        case 5: contentMode = natural.width <= bounds.width && natural.height <= bounds.height ? .center : .scaleAspectFit
+        default: contentMode = .scaleToFill
+        }
+        clipsToBounds = chosen == 3 || chosen == 4
+    }
+    private func requestIfSized(_ changed: Bool) {
+        guard let loader = loader, !source.isEmpty else { return }
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        let size = CGSize(width: max(1,ceil((bounds.width > 0 ? bounds.width : 512) * scale)), height: max(1,ceil((bounds.height > 0 ? bounds.height : 512) * scale)))
+        guard changed || size != pixels else { return }
+        pixels = size
+        identity = UUID()
+        let expected = identity
+        let finish: (Result<LoadedImage, Error>) -> Void = { [weak self] result in
+            guard let self = self, self.identity == expected || self.seeded("image-stale-response") else { return }
+            self.interest = nil
+            switch result {
+            case .success(let loaded):
+                self.image = self.seeded("image-full-colour-tint") ? loaded.image.withRenderingMode(.alwaysTemplate) : loaded.image
+                self.tintColor = self.image?.renderingMode == .alwaysTemplate ? self.authoredTint : nil
+                self.natural = loaded.natural; self.decodedOnMain = loaded.decodedOnMain
+                self.updateMode(); self.setNeedsDisplay(); self.onNatural?(loaded.natural)
+            case .failure(let error):
+#if DEVELOPMENT
+                self.loadFailure = error.localizedDescription
+#endif
+                if self.seeded("image-failed-replacement-cleared") { self.image = nil }
+                NSLog("Exact refused image: %@; check the source and response", error.localizedDescription)
+            }
+        }
+        if kind == 0, let url = URL(string: source) {
+            if !seeded("image-stale-response"), let (old, ticket) = interest { loader.cancel(old, ticket) }
+            interest = (url, loader.load(url, pixels: size, fit: fit, scale: scale, done: finish))
+        } else if kind == 1 {
+            loader.loadAsset(source, pixels: size, done: finish)
+        }
+    }
+#if DEVELOPMENT
+    func readback() -> [String: Any] {
+        ["loadFailure": loadFailure, "source": source, "kind": kind, "fit": fit, "natural": [natural.width,natural.height], "imageTrait": accessibilityTraits.contains(.image), "class": String(describing: type(of: self)), "frame": [frame.minX,frame.minY,frame.width,frame.height],
+         "mode": contentMode.rawValue, "clips": clipsToBounds, "accessible": isAccessibilityElement,
+         "label": accessibilityLabel ?? "", "hasImage": image != nil,
+         "pixelWidth": image?.cgImage?.width ?? 0, "pixelHeight": image?.cgImage?.height ?? 0,
+         "decodeMain": decodedOnMain, "renderingMode": image?.renderingMode.rawValue ?? -1,
+         "tintRed": tintColor == .red]
+    }
+#endif
+}

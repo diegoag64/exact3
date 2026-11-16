@@ -3,11 +3,11 @@
   "apple-builds": {
     "development": {
       "built": true,
-      "bytes": 4888432
+      "bytes": 4921424
     },
     "release": {
       "built": true,
-      "bytes": 4762720
+      "bytes": 4795536
     }
   },
   "apple-prebuild": {
@@ -17,11 +17,11 @@
     "web": {
       "Routed state needs visit-owned history and retirement lowering": {
         "count": 1,
-        "example": "web/src/routes.rs:139",
+        "example": "web/src/routes.rs:170",
         "sites": [
           {
             "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "web/src/routes.rs:139",
+            "location": "web/src/routes.rs:170",
             "site": "routes"
           }
         ]
@@ -67,7 +67,7 @@
       }
     ],
     "first_scene": {
-      "Ok": "Header { session: 1, revision: 1, base: 0, schema: 6, generation: 1, whole: 1, tables: 67, roots: 1 }"
+      "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 67, roots: 1 }"
     },
     "links": [
       "router"
@@ -105,15 +105,15 @@
     },
     {
       "class": "interim data source refuses app queries",
-      "location": "engine/interim/src/lib.rs:35"
+      "location": "engine/interim/src/lib.rs:38"
     },
     {
       "class": "web needs index.html",
-      "location": "session/web/src/lib.rs:53"
+      "location": "session/web/src/lib.rs:71"
     },
     {
       "class": "web needs sessionHost",
-      "location": "session/web/src/lib.rs:57"
+      "location": "session/web/src/lib.rs:75"
     },
     {
       "class": "web fetches wait for session replies",
@@ -122,7 +122,7 @@
   ],
   "session-web": {
     "class": "development publication refused",
-    "location": "session/web/src/lib.rs:49"
+    "location": "session/web/src/lib.rs:67"
   },
   "web": {
     "exit": 1,

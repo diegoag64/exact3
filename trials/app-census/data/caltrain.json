@@ -3,11 +3,11 @@
   "apple-builds": {
     "development": {
       "built": false,
-      "first_refusal": "UIKit cannot present accent_color on plan node 0, object_fit on plan node 5, tint_color on plan node 5, font_style on plan node 6, color_scheme on plan node 11, object_fit on plan node 40, letter_spacing on plan node 41, color_scheme on plan node 80, letter_spacing on plan node 82, letter_spacing on plan node 85, letter_spacing on plan node 89, letter_spacing on plan node 92, letter_spacing on plan node 130, letter_spacing on plan node 137, letter_spacing on plan node 145, letter_spacing on plan node 179, letter_spacing on plan node 186, letter_spacing on plan node 194, object_fit on plan node 213, letter_spacing on plan node 214, color_scheme on plan node 253, letter_spacing on plan node 255, letter_spacing on plan node 258, letter_spacing on plan node 262, letter_spacing on plan node 265, letter_spacing on plan node 303, letter_spacing on plan node 310, letter_spacing on plan node 318, letter_spacing on plan node 352, letter_spacing on plan node 359, letter_spacing on plan node 367; remove those styles or add their scene and applier translation"
+      "first_refusal": "UIKit Image needs image-source access and image lifecycle hooks; add those adapters before selecting the image sources"
     },
     "release": {
       "built": false,
-      "first_refusal": "UIKit cannot present accent_color on plan node 0, object_fit on plan node 5, tint_color on plan node 5, font_style on plan node 6, color_scheme on plan node 11, object_fit on plan node 40, letter_spacing on plan node 41, color_scheme on plan node 80, letter_spacing on plan node 82, letter_spacing on plan node 85, letter_spacing on plan node 89, letter_spacing on plan node 92, letter_spacing on plan node 130, letter_spacing on plan node 137, letter_spacing on plan node 145, letter_spacing on plan node 179, letter_spacing on plan node 186, letter_spacing on plan node 194, object_fit on plan node 213, letter_spacing on plan node 214, color_scheme on plan node 253, letter_spacing on plan node 255, letter_spacing on plan node 258, letter_spacing on plan node 262, letter_spacing on plan node 265, letter_spacing on plan node 303, letter_spacing on plan node 310, letter_spacing on plan node 318, letter_spacing on plan node 352, letter_spacing on plan node 359, letter_spacing on plan node 367; remove those styles or add their scene and applier translation"
+      "first_refusal": "UIKit Image needs image-source access and image lifecycle hooks; add those adapters before selecting the image sources"
     }
   },
   "apple-prebuild": {
@@ -398,27 +398,6 @@
             "evidence": "refusal-table audit; all plan sites, including unmounted arms",
             "location": "apps/caltrain/app.contract:238:7",
             "site": "node:376"
-          }
-        ]
-      },
-      "scene.kind:Image": {
-        "count": 3,
-        "example": "apps/caltrain/app.contract:13:1",
-        "sites": [
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/caltrain/app.contract:13:1",
-            "site": "node:5"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/caltrain/app.contract:325:15",
-            "site": "node:40"
-          },
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/caltrain/app.contract:325:15",
-            "site": "node:213"
           }
         ]
       },
@@ -1407,42 +1386,6 @@
           }
         ]
       },
-      "resource standard function:Back": {
-        "count": 6,
-        "example": "apps/caltrain/app.contract:224:19",
-        "sites": [
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/caltrain/app.contract:224:19",
-            "site": "handler:1"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/caltrain/app.contract:224:19",
-            "site": "handler:4"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/caltrain/app.contract:442:13",
-            "site": "handler:36"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/caltrain/app.contract:442:13",
-            "site": "handler:50"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/caltrain/app.contract:442:13",
-            "site": "handler:80"
-          },
-          {
-            "evidence": "existing expr plus opcode refusal table; one site per expression owner",
-            "location": "apps/caltrain/app.contract:442:13",
-            "site": "handler:94"
-          }
-        ]
-      },
       "style tint_color projection": {
         "count": 1,
         "example": "apps/caltrain/app.contract:13:1",
@@ -1584,15 +1527,15 @@
     },
     {
       "class": "interim data source refuses app queries",
-      "location": "engine/interim/src/lib.rs:35"
+      "location": "engine/interim/src/lib.rs:38"
     },
     {
       "class": "web needs index.html",
-      "location": "session/web/src/lib.rs:53"
+      "location": "session/web/src/lib.rs:71"
     },
     {
       "class": "web needs sessionHost",
-      "location": "session/web/src/lib.rs:57"
+      "location": "session/web/src/lib.rs:75"
     },
     {
       "class": "web fetches wait for session replies",
@@ -1601,7 +1544,7 @@
   ],
   "session-web": {
     "class": "development publication refused",
-    "location": "session/web/src/lib.rs:49"
+    "location": "session/web/src/lib.rs:67"
   },
   "watch-compiler": {
     "bytes": 8486,

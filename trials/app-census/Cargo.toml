@@ -5,6 +5,8 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 [dependencies]
+exact-scene-images = { path = "../../scene/images" }
+exact-engine-images = { path = "../../engine/images" }
 contract = { path = "../../contract/cli" }
 contract-lower = { path = "../../contract/lower" }
 exact-engine-api = { path = "../../engine/api" }
@@ -21,6 +23,7 @@ serde = { version = "1", features = ["derive"] }
 exact-route = { path = "../../route" }
 caltrain = { path = "../../apps/caltrain" }
 [dev-dependencies]
+sha2 = "0.10"
 tempfile = "3"
 toml = "0.8"
 exact-op = { path = "../../cli/op" }

@@ -22,6 +22,9 @@ contract = { path = "../../contract/cli" }
 serde_json = "1"
 
 [dev-dependencies]
+exact-engine-images = { path = "../images" }
+exact-image-api = { path = "../api/images" }
+exact-scene-images = { path = "../../scene/images" }
 exact-engine-slice = { path = "../slice" }
 
 [[example]]

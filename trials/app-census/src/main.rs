@@ -126,8 +126,14 @@ fn survey_mode(app: &Path, apple: bool) -> Value {
                     Interim::from_plan(&bytes, 1, Box::new(Fixed), DEFAULT_VIEWPORT, links)
                         .and_then(|mut e| {
                             e.open("/").map_err(|e| format!("{e:?}"))?;
-                            e.take_revision()
-                                .map(|r| r.map(|r| format!("{:?}", r.header)))
+                            if exact_apple_tool::selection::native(&plan, "Image") {
+                                exact_engine_images::ImageScene::new(1)?
+                                    .take(&mut e)
+                                    .map(|r| r.map(|r| format!("{:?}", r.header)))
+                            } else {
+                                e.take_revision()
+                                    .map(|r| r.map(|r| format!("{:?}", r.header)))
+                            }
                         });
                 out["engine"] = json!({"capabilities":names.iter().map(|n|json!({"name":n,"available":true,"implementation":"copied runner; selected by required_links"})).collect::<Vec<_>>(),"sources":plan.resources.iter().map(|r|json!({"resource":plan.str(r.name),"source":plan.str(r.source),"seeded_bytes":r.initial.len,"carrier":if ["exactActivities","exactDelivery","exactViewport","exactTime","exactPage","exactTransport"].contains(&plan.str(r.source)){"copied built-in"}else if plan.fetches.iter().any(|f|plan.str(plan.sources[f.source.0 as usize].name)==plan.str(r.source)){"declared fetch"}else{"no interim app-data carrier"}})).collect::<Vec<_>>(),"links":names,"first_scene": opened, "raw_boot": projection::boot(plan.clone(), "/").map(|_| "opened").map_err(|e|e.message)});
             }
@@ -231,10 +237,8 @@ fn survey_mode(app: &Path, apple: bool) -> Value {
         "simulator":"Caltrain development product launches once if built; result and cleanup are recorded under apple-builds"
     });
     out["session-assumptions"] = json!([
-        {"class":"resident validates source entry","location":line("apple/tool/src/build/resident.rs","fs::metadata(app.join")},
-        {"class":"resident design is optional","location":line("apple/tool/src/build/resident.rs","Err(e) if e.kind()")},
-        {"class":"resident identity comes from manifest","location":line("apple/tool/src/build/resident.rs","let id = contract::Manifest::read")},
-        {"class":"interim data source refuses app queries","location":line("engine/interim/src/lib.rs","Err(DataError::UnknownSource")},
+        {"class":"resident identity comes from manifest","location":line("apple/tool/src/build/prebuilt.rs","let manifest = contract::Manifest::read")},
+        {"class":"app sources are selected from the plan","location":line("engine/interim/src/lib.rs","pub fn app_sources")},
         {"class":"web needs index.html","location":line("session/web/src/lib.rs","publication.join(\"index.html\")")},
         {"class":"web needs sessionHost","location":line("session/web/src/lib.rs","if !page.contains")},
         {"class":"web fetches wait for session replies","location":line("session/web/helper.mjs","self.fetch=")}
@@ -549,7 +553,7 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                     }
                 }
                 let (_, carried, heading_only, _) =
-                    exact_scene::uikit_style(b.id.into()).expect("plan style disposition");
+                    exact_scene_images::uikit_style(b.id.into()).expect("plan style disposition");
                 if !carried && !(heading && heading_only) {
                     add(
                         &mut f,

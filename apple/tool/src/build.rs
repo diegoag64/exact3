@@ -57,6 +57,15 @@ fn prebuild_piece(simulator: bool, resident: bool) -> Result<()> {
         args[3] = "exact-apple-development".into();
         run("cargo", &args)?;
     } else {
+        let mut image_args = args.clone();
+        image_args[3] = "exact-apple-images".into();
+        *image_args
+            .iter_mut()
+            .find(|arg| arg.as_str() == "target/skelios/rust")
+            .expect("the catalogue declares its target directory") =
+            "target/skelios/rust-images".into();
+        image_args.extend(strings(&["--config", "apple/images/access.toml"]));
+        run("cargo", &image_args)?;
         transport::prebuild(args)?;
     }
     Ok(())
@@ -70,6 +79,7 @@ pub fn build(options: Options) -> Result<Product> {
 pub fn build_app(options: Options, app: &str) -> Result<Product> {
     app_product(options, app, true, false)
 }
+mod images;
 pub mod prebuilt;
 pub mod resident;
 pub fn build_resident(session: &str, out: &Path) -> Result<Product> {
@@ -131,7 +141,8 @@ fn app_product_at(
         mut field,
         mut scroll,
         mut text_styles,
-    ) = (false, false, false, false, false, false, false);
+        mut images,
+    ) = (false, false, false, false, false, false, false, false);
     let mut sources = vec![root().join("apple/swift/App.swift")];
     if reference {
         sources.push(root().join("apple/swift/Reference.swift"));
@@ -150,6 +161,10 @@ fn app_product_at(
                 ],
             )
         })?;
+        images = crate::selection::native(&plan, "Image");
+        if images && resident.is_some() {
+            return Err("the resident image host needs the image catalogue and ImageScene companion; include them in the prebuilt development host before opening images".into());
+        }
         let refusals = crate::selection::style_refusals(&plan);
         if !refusals.is_empty() {
             return Err(format!(
@@ -179,6 +194,28 @@ fn app_product_at(
             (false, false, false) => "exact_session_create",
             (false, false, true) => "exact_session_create_inputs",
         };
+        let create = if images && resident.is_none() {
+            match (text_styles, inputs) {
+                (true, false) => "exact_images_create_styled",
+                (true, true) => "exact_images_create_styled_inputs",
+                (false, false) => "exact_images_create",
+                (false, true) => "exact_images_create_inputs",
+            }
+        } else {
+            create
+        };
+        if images && development && app == "apple-images" {
+            sources.push(root().join("apple/tool/tests/images/ProductChecks.swift"));
+        }
+        if images {
+            let (image_header, image_swift) = images::image_api()?;
+            header += &image_header;
+            registry += &image_swift;
+            sources.extend(
+                ["ImageLoader", "ImageView", "ImageHost"]
+                    .map(|n| root().join(format!("apple/swift/{n}.swift"))),
+            );
+        }
         if resident.is_none() && inputs {
             let measure_type = if text_styles {
                 "ExactStyledMeasure"
@@ -248,10 +285,35 @@ fn app_product_at(
             )
             .map_err(|e| e.to_string())?;
         }
+        let assets = bundle.join("assets");
+        if assets.is_dir() {
+            fs::remove_dir_all(&assets).map_err(|e| e.to_string())?;
+        }
+        if images && app_dir.join("assets").is_dir() {
+            images::copy_assets(&app_dir.join("assets"), &bundle.join("assets"))?;
+        }
         fs::write(bundle.join("hello.plan"), bytes).map_err(|e| e.to_string())?;
-        if app == "notes" { fs::write(bundle.join("fixtures.json"), "[]").map_err(|e| e.to_string())?; }
-        fs::write(out.join("Scene.h"), exact_scene::C_HEADER).map_err(|e| e.to_string())?;
-        fs::write(out.join("Scene.swift"), exact_scene::SWIFT).map_err(|e| e.to_string())?;
+        if app == "notes" {
+            fs::write(bundle.join("fixtures.json"), "[]").map_err(|e| e.to_string())?;
+        }
+        fs::write(
+            out.join("Scene.h"),
+            if images {
+                exact_scene_images::C_HEADER
+            } else {
+                exact_scene::C_HEADER
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            out.join("Scene.swift"),
+            if images {
+                exact_scene_images::SWIFT
+            } else {
+                exact_scene::SWIFT
+            },
+        )
+        .map_err(|e| e.to_string())?;
         sources.extend([
             out.join("Scene.swift"),
             root().join("apple/swift/Applier.swift"),
@@ -303,6 +365,9 @@ fn app_product_at(
             .display()
             .to_string(),
     ]);
+    if images {
+        args.extend(strings(&["-Xcc", "-DIMAGES"]));
+    }
     if !development {
         args.extend(strings(&["-Xfrontend", "-disable-reflection-metadata", "-Xlinker", "-no_function_starts"]));
     }
@@ -318,6 +383,11 @@ fn app_product_at(
         (field, "FIELD"),
         (appearance, "APPEARANCE"),
         (text_styles, "TEXT_STYLES"),
+        (images, "IMAGES"),
+        (
+            images && development && app == "apple-images",
+            "IMAGE_ACCEPTANCE",
+        ),
         (navigation, "NAVIGATION"),
         (app == "notes", "NOTES"),
         (development, "DEVELOPMENT"),
@@ -351,13 +421,16 @@ fn app_product_at(
         };
         let piece = if resident.is_some() {
             "development"
+        } else if images {
+            "images"
         } else if sources.iter().any(|p| p.ends_with("TransportHost.swift")) {
             "transport"
         } else {
             "session"
         };
+        let catalogue = if images { "rust-images" } else { "rust" };
         let archive = root().join(format!(
-            "target/skelios/rust/{target}/release/libexact_apple_{piece}.a"
+            "target/skelios/{catalogue}/{target}/release/libexact_apple_{piece}.a"
         ));
         if !archive.is_file() {
             return Err(Failure::environment(format!(
@@ -389,6 +462,10 @@ fn app_product_at(
     let symbols = run("xcrun", &["nm".into(), executable.display().to_string()])?;
     fs::write(out.join("symbols.txt"), &symbols).map_err(|e| e.to_string())?;
     let binary = fs::read(&executable).map_err(|e| e.to_string())?;
+    let image_roots = crate::selection::image_roots(&symbols);
+    if !images && !image_roots.is_empty() {
+        return Err(format!("an app without images reaches {image_roots:?}; select the image catalogue and Swift sources by use").into());
+    }
     let holds = |text: &str| binary.windows(text.len()).any(|w| w == text.as_bytes());
     // The self-open is a development instrument and the event log a simulator one. Each marker
     // must be in the build that has the instrument, so that its absence elsewhere is evidence.
@@ -434,7 +511,7 @@ fn app_product_at(
         return Err(Failure::finding(message, &["cargo", "run", "-p", "exact-apple-tool", "--", "build", platform]));
     }
     run("xcrun", &["strip".into(), executable.display().to_string()])?;
-    fs::write(bundle.join("Info.plist"), plist(&identifier)).map_err(|e| e.to_string())?;
+    fs::write(bundle.join("Info.plist"), plist(&identifier, images)).map_err(|e| e.to_string())?;
     if simulator {
         run("/usr/bin/codesign", &["--force".into(), "--sign".into(), "-".into(), bundle.display().to_string()])?;
     }
@@ -481,10 +558,18 @@ fn directory_bytes(path: &Path) -> Result<u64> {
     Ok(bytes)
 }
 
-fn plist(identifier: &str) -> String {
-    plist_named(identifier, "Hello")
+fn plist(identifier: &str, images: bool) -> String {
+    plist_with_network(identifier, "Hello", images)
 }
 fn plist_named(identifier: &str, name: &str) -> String {
+    plist_with_network(identifier, name, false)
+}
+fn plist_with_network(identifier: &str, name: &str, images: bool) -> String {
+    let network = if images {
+        "<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>"
+    } else {
+        ""
+    };
     let name = name
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -504,7 +589,7 @@ fn plist_named(identifier: &str, name: &str) -> String {
 <key>UISceneConfigurations</key><dict><key>UIWindowSceneSessionRoleApplication</key><array><dict>
 <key>UISceneConfigurationName</key><string>Exact</string><key>UISceneClassName</key><string>UIWindowScene</string>
 <key>UISceneDelegateClassName</key><string>ExactHello.SceneDelegate</string></dict></array></dict></dict>
-</dict></plist>
+{network}</dict></plist>
 "#
     )
 }

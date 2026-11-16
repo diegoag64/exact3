@@ -3,11 +3,11 @@
   "apple-builds": {
     "development": {
       "built": false,
-      "first_refusal": "UIKit cannot present object_fit on plan node 4; remove those styles or add their scene and applier translation"
+      "first_refusal": "UIKit Image needs image-source access and image lifecycle hooks; add those adapters before selecting the image sources"
     },
     "release": {
       "built": false,
-      "first_refusal": "UIKit cannot present object_fit on plan node 4; remove those styles or add their scene and applier translation"
+      "first_refusal": "UIKit Image needs image-source access and image lifecycle hooks; add those adapters before selecting the image sources"
     }
   },
   "apple-prebuild": {
@@ -15,17 +15,6 @@
   },
   "audit": {
     "apple": {
-      "scene.kind:Image": {
-        "count": 1,
-        "example": "apps/web-fixture/nodes/app.contract:7:7",
-        "sites": [
-          {
-            "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-            "location": "apps/web-fixture/nodes/app.contract:7:7",
-            "site": "node:4"
-          }
-        ]
-      },
       "scene.kind:Svg": {
         "count": 1,
         "example": "apps/web-fixture/nodes/app.contract:4:7",
@@ -112,15 +101,15 @@
     },
     {
       "class": "interim data source refuses app queries",
-      "location": "engine/interim/src/lib.rs:35"
+      "location": "engine/interim/src/lib.rs:38"
     },
     {
       "class": "web needs index.html",
-      "location": "session/web/src/lib.rs:53"
+      "location": "session/web/src/lib.rs:71"
     },
     {
       "class": "web needs sessionHost",
-      "location": "session/web/src/lib.rs:57"
+      "location": "session/web/src/lib.rs:75"
     },
     {
       "class": "web fetches wait for session replies",
@@ -129,7 +118,7 @@
   ],
   "session-web": {
     "class": "no session development surface",
-    "location": "session/web/src/lib.rs:57"
+    "location": "session/web/src/lib.rs:75"
   },
   "web": {
     "exit": 0,

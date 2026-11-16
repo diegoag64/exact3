@@ -342,3 +342,9 @@ macro_rules! input_constructors {
 }
 input_constructors!(exact_session_create, false);
 input_constructors!(exact_session_create_inputs, true);
+
+#[allow(unexpected_cfgs)]
+mod image_access {
+    #[cfg(any(debug_assertions, exact_image_access))]
+    include!("image_access.rs");
+}

@@ -807,3 +807,9 @@ engine!(impl Engine for Interim);
 engine!(impl<S: Answering> Engine for Calling<S>);
 
 engine!(impl<const INPUTS: bool> Engine for Selected<INPUTS>);
+
+#[allow(unexpected_cfgs)]
+mod image_access {
+    #[cfg(any(debug_assertions, exact_image_access))]
+    include!("image_access.rs");
+}

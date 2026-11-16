@@ -7,7 +7,11 @@ use std::{
     path::{Path, PathBuf},
 };
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .find(|p| p.join("apps/hello/app.contract").is_file())
+        .expect("repository root")
+        .to_path_buf()
 }
 const SOURCE: &str = include_str!("../../apps/web-fixture/requests/app.contract");
 struct Mono;

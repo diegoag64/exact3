@@ -448,7 +448,7 @@ fn seeded_property_hooks_refuse_missing_and_duplicate_anchors() {
 fn seeded_viewport_metadata_refuses_missing_duplicate_and_conflicting_values() {
     let source = "component Meta\n  view\n    column\n      view viewport-fit=\"cover\"\n";
     let plan = contract::compile(source).unwrap();
-    let html = crate::document("Metadata", "en", "");
+    let html = "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head><body></body></html>".to_string();
     assert!(props::document(&plan, html.clone())
         .unwrap()
         .contains("viewport-fit=cover"));

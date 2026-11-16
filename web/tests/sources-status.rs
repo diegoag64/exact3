@@ -106,7 +106,12 @@ fn sources_status_derives_match_queued_failures_and_stalls() {
 fn run(payloads: &[serde_json::Value]) -> std::process::Output {
     let mut child = std::process::Command::new("bun")
         .arg("web/tests/saves-hostless.mjs")
-        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
+        .current_dir(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .find(|p| p.join("apps/hello/app.contract").is_file())
+                .expect("repository root"),
+        )
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

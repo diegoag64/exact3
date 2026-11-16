@@ -1,0 +1,18 @@
+[package]
+name = "exact-apple-images"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+[lib]
+crate-type = ["staticlib", "rlib"]
+[dependencies]
+exact-engine-images = { path = "../../engine/images" }
+exact-image-api = { path = "../../engine/api/images" }
+exact-apple-session = { path = ".." }
+exact-loader = { path = "../../loader" }
+exact-engine-api = { path = "../../engine/api" }
+exact-engine-interim = { path = "../../engine/interim" }
+exact-scene = { package = "exact-scene-images", path = "../../scene/images" }
+exact-core-scene = { package = "exact-scene", path = "../../scene" }
+serde_json = "1"

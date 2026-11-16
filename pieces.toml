@@ -182,7 +182,7 @@ interface = "scene/src/lib.rs"
 # Receipt publication retains sparse rows, tree order and acknowledgement coverage (+600 lines).
 # A host names its publisher, from receipts or by walking, so an app that selects neither links no producer (+4).
 # +83 applies the repository formatter to changed hunks; behaviour unchanged.
-ceiling = 1843
+ceiling = 1977 # +107 buys image-only records and checked sharing under the scene formatter.
 
 [[piece]]
 path = "apple"
@@ -199,20 +199,9 @@ interface = "engine/api/src/lib.rs"
 # weight, alignment, inheritance and kernel width are checked separately.
 # +1 refuses the typed edit's record, which the iOS host refuses by name before it is sent.
 # +311 applies the repository formatter to changed hunks; behaviour unchanged.
-# +241 buys the content-keyed resident host, per-app stamping and app-owned Swift refusal.
-# +33 buys propagated stage errors, independent bootstrap input and cache-integrity admission.
-# +8 keeps compilation in this worktree target and removes stale copied app inputs.
-# +7 formats the added registry and plist expressions and declares the host module.
-# -6 uses resolved toolchain and SDK identities instead of their selector aliases.
-# +1 enables every resident platform condition, excluding the fixture and transport paths.
-# Selected scroll/clock constructors, the shared release profile and the linked-root
-# check with five real plan/event legs buy 60 code lines over the prior ceiling.
-# The source baseline was 4444 under a 4458 ceiling; both branches consumed its 14-line margin.
-# The merged count is 4518 from main plus this lane's qualified 298 lines.
-# +29 buys the applier's no-cycle stack placement, ClipRect hits, border bands and settled-bar acknowledgement.
-# 4,845 -> 4,849 (+4) buys the registry's router link as the engine's checked router, so a
-# URL the location table refuses is a refused turn on a device host (src/links.rs).
-ceiling = 4849
+# 4849 incoming host lines plus 879 image catalogue and observation lines.
+ceiling = 5732 # Four development-only lines expose native load failures in the product readback.
+
 
 
 [[piece]]
@@ -355,13 +344,9 @@ interface = "engine/api/src/lib.rs"
 # its commit (engine/interim/src/checked.rs, 103, of which 80 delegate), which the
 # development engine links and a host's registry selects; and an engine built from an app
 # compiled once, so a walk's fork does not compile (build.rs, +40 with the shared lookup).
-# 5,028 -> 5,050 (+22) buys the last input-reachable panics in the interim as refusals
-# selected by use: a scroll observation inside its turn refused by name and a scroll whose
-# edge action removes its list ended, in the input part (input.rs, +9); the mounted lists
-# and scroll views, so a walk scrolls where the scene cannot be read (input.rs, +18); the
-# checked router handing over the canonical URL (checked.rs, +3), for the post-commit check
-# and its panic deleted (lib.rs, -5; build.rs, -3).
-ceiling = 5050
+# 5071 incoming engine lines plus 243 image observation and publication lines.
+ceiling = 5314 # Includes the previously counted 21-line merge difference.
+
 interim = "engine/interim"
 
 [[piece]]

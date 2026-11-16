@@ -72,6 +72,10 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
         "notes",
     )?)
     .unwrap();
+    for app in ["hello", "notes"] {
+        let product: build::Product = serde_json::from_value(evidence[app].clone()).unwrap();
+        unchanged_image_free_product(app, &product)?;
+    }
     let result = ratchets::check(&mut evidence);
     std::fs::create_dir_all(root().join("target/lane")).map_err(|e| e.to_string())?;
     std::fs::write(
@@ -88,4 +92,26 @@ mod input_check;
 #[ignore = "the gate row prepares optimized host products before running this check"]
 fn hello_links_no_scroll_clock_collection_or_timer() {
     input_check::check();
+}
+
+fn unchanged_image_free_product(app: &str, product: &build::Product) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let baseline: serde_json::Value =
+        serde_json::from_str(include_str!("images/main-products.json")).unwrap();
+    let bytes = std::fs::read(&product.executable).map_err(|e| e.to_string())?;
+    assert_eq!(
+        product.executable_bytes,
+        baseline[app]["executable_bytes"].as_u64().unwrap(),
+        "{app} grows without images"
+    );
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&bytes)),
+        baseline[app]["sha256"].as_str().unwrap(),
+        "{app} changes without images; select the image catalogue by use"
+    );
+    eprintln!(
+        "{app}: byte-identical to main; executable {} bytes",
+        product.executable_bytes
+    );
+    Ok(())
 }

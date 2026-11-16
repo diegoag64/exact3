@@ -28,6 +28,7 @@ dependencies = [
  "exact-apple-tool",
  "exact-diag",
  "exact-engine-api",
+ "exact-engine-images",
  "exact-engine-interim",
  "exact-kernel",
  "exact-op",
@@ -35,9 +36,11 @@ dependencies = [
  "exact-route",
  "exact-runner",
  "exact-scene",
+ "exact-scene-images",
  "exact-static-web",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "toml 0.8.23",
 ]
@@ -297,6 +300,7 @@ dependencies = [
  "exact-op",
  "exact-plan",
  "exact-scene",
+ "exact-scene-images",
  "exact-session-host",
  "serde",
  "serde_json",
@@ -353,6 +357,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-engine-images"
+version = "0.1.0"
+dependencies = [
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-image-api",
+ "exact-kernel",
+ "exact-scene",
+ "exact-scene-images",
+ "serde_json",
+]
+
+[[package]]
 name = "exact-engine-interim"
 version = "0.1.0"
 dependencies = [
@@ -390,6 +407,14 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "exact-image-api"
+version = "0.1.0"
+dependencies = [
+ "exact-engine-api",
+ "serde",
 ]
 
 [[package]]
@@ -493,6 +518,15 @@ dependencies = [
 
 [[package]]
 name = "exact-scene"
+version = "0.1.0"
+dependencies = [
+ "exact-kernel",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-scene-images"
 version = "0.1.0"
 dependencies = [
  "exact-kernel",

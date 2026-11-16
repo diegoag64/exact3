@@ -5,24 +5,47 @@ const INPUT_ROOTS: &[&str] = &[
     "collection_feedback",
     "13advance_steps",
 ];
-fn input_symbols(name: &str) -> String {
-    let binary = root().join(format!("target/release/examples/{name}"));
+const IMAGE_ROOTS: &[&str] = &[
+    "18exact_scene_images",
+    "exact_images_create",
+    "exact_images_take",
+    "exact_images_snapshot_source",
+];
+fn input_roots(symbols: &str) -> Vec<&'static str> {
+    INPUT_ROOTS
+        .iter()
+        .copied()
+        .filter(|root| symbols.contains(root))
+        .collect()
+}
+fn input_symbols(names: [&str; 3]) -> [String; 3] {
+    let binaries = names.map(|name| root().join(format!("target/release/examples/{name}")));
     let output = std::process::Command::new("nm")
-        .arg("-j")
-        .arg(&binary)
+        .args(["-j", "-A"])
+        .args(&binaries)
         .output()
-        .unwrap_or_else(|e| {
-            panic!(
-                "read {}: {e}; run the unit's prepare command",
-                binary.display()
-            )
-        });
-    assert!(output.status.success(), "nm refused {}", binary.display());
-    String::from_utf8(output.stdout).unwrap()
+        .expect("read host symbols; run the unit's prepare command");
+    assert!(output.status.success(), "nm refused the prepared hosts");
+    let symbols = String::from_utf8(output.stdout).unwrap();
+    binaries.map(|binary| {
+        let prefix = format!("{}:", binary.display());
+        let rows: Vec<_> = symbols
+            .lines()
+            .filter_map(|line| line.strip_prefix(&prefix))
+            .collect();
+        assert!(
+            !rows.is_empty(),
+            "nm supplied no symbols for {}; retain filename prefixes",
+            binary.display()
+        );
+        rows.join("\n")
+    })
 }
 fn no_inputs(symbols: &str) -> std::result::Result<(), Vec<&'static str>> {
     let reached: Vec<_> = INPUT_ROOTS
         .iter()
+        .chain(IMAGE_ROOTS)
+        .chain(&["SceneImageView", "ImageLoader"])
         .copied()
         .filter(|r| symbols.contains(r))
         .collect();
@@ -33,8 +56,29 @@ fn no_inputs(symbols: &str) -> std::result::Result<(), Vec<&'static str>> {
     }
 }
 pub fn check() {
-    let core = input_symbols("input-core");
-    let used = input_symbols("input-used");
+    let [core, used, images] = input_symbols(["input-core", "input-used", "image-used"]);
+    let paid_inputs = input_roots(&images);
+    assert!(paid_inputs.is_empty(), "an image-only plan reaches input roots {paid_inputs:?}; select the input-free image constructor");
+    // The real input-enabled constructor is the unconditional-reference seed for this policy.
+    assert_eq!(
+        input_roots(&used),
+        INPUT_ROOTS,
+        "the input-enabled seed must be refused naming every input root"
+    );
+    let missing: Vec<_> = IMAGE_ROOTS
+        .iter()
+        .filter(|r| !images.contains(**r))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "image host lacks roots {missing:?}; update the named roots"
+    );
+    let refusal = no_inputs(&images).unwrap_err();
+    assert!(
+        IMAGE_ROOTS.iter().all(|r| refusal.contains(r)),
+        "an unconditional image entry must fail naming every image root: {refusal:?}"
+    );
+    eprintln!("unconditional image roots refused: {refusal:?}");
     let missing: Vec<_> = INPUT_ROOTS.iter().filter(|r| !used.contains(**r)).collect();
     assert!(
         missing.is_empty(),
@@ -51,6 +95,21 @@ pub fn check() {
     );
     let out = root().join("target/input-links");
     std::fs::create_dir_all(&out).unwrap();
+    let image_plan =
+        contract::compile_path(&root().join("apple/tool/tests/ratchet_inputs/images.contract"))
+            .unwrap();
+    let image_file = out.join("images.plan");
+    std::fs::write(&image_file, image_plan.encode()).unwrap();
+    let image_run = std::process::Command::new(root().join("target/release/examples/image-used"))
+        .arg(image_file)
+        .output()
+        .unwrap();
+    assert!(
+        image_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&image_run.stderr)
+    );
+    assert!(String::from_utf8_lossy(&image_run.stdout).starts_with("Accepted 1 image rows"));
     for (app, test_id, name, event, expected) in [
         (
             "apps/hello/app.contract",

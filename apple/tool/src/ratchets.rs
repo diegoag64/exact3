@@ -183,6 +183,7 @@ pub fn check(evidence: &mut Value) -> Result<()> {
         "Control.swift",
         "Field.swift",
         "TextStyle.swift",
+        "ImageHost.swift",
     ];
     let swift_files: Vec<_> = applier_files
         .iter()
@@ -192,6 +193,8 @@ pub fn check(evidence: &mut Value) -> Result<()> {
             "AppliedTree.swift",
             "Observation.swift",
             "Reference.swift",
+            "ImageView.swift",
+            "ImageLoader.swift",
         ])
         .collect();
     for (name, files, limit) in [

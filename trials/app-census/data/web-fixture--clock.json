@@ -3,11 +3,11 @@
   "apple-builds": {
     "development": {
       "built": true,
-      "bytes": 4905536
+      "bytes": 4922112
     },
     "release": {
       "built": true,
-      "bytes": 4779664
+      "bytes": 4796224
     }
   },
   "apple-prebuild": {
@@ -64,7 +64,7 @@
       }
     ],
     "first_scene": {
-      "Ok": "Header { session: 1, revision: 1, base: 0, schema: 6, generation: 1, whole: 1, tables: 71, roots: 1 }"
+      "Ok": "Header { session: 1, revision: 1, base: 0, schema: 7, generation: 1, whole: 1, tables: 71, roots: 1 }"
     },
     "links": [
       "router"
@@ -96,15 +96,15 @@
     },
     {
       "class": "interim data source refuses app queries",
-      "location": "engine/interim/src/lib.rs:35"
+      "location": "engine/interim/src/lib.rs:38"
     },
     {
       "class": "web needs index.html",
-      "location": "session/web/src/lib.rs:53"
+      "location": "session/web/src/lib.rs:71"
     },
     {
       "class": "web needs sessionHost",
-      "location": "session/web/src/lib.rs:57"
+      "location": "session/web/src/lib.rs:75"
     },
     {
       "class": "web fetches wait for session replies",
@@ -113,7 +113,7 @@
   ],
   "session-web": {
     "class": "no session development surface",
-    "location": "session/web/src/lib.rs:57"
+    "location": "session/web/src/lib.rs:75"
   },
   "web": {
     "exit": 0,

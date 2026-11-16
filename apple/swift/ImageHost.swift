@@ -1,0 +1,41 @@
+import UIKit
+extension SessionView {
+    func imageFace(_ id: UInt32) {
+        guard let snapshot = snapshot, let n = snapshot.node(id), let view = views[id] as? SceneImageView else { return }
+        let row: ExactSceneImageSource? = snapshot.row(id, .imagesource)
+#if DEVELOPMENT
+        configuredImages.append(id)
+#endif
+        let source = row == nil ? "" : stringBytes { exact_images_snapshot_source(snapshot.raw, id, $0) }
+        let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
+        let value = traitCollection.userInterfaceStyle == .dark ? style?.dark : style?.light
+        let tint = style?.tint == 1 ? value.map { n in UIColor(red: CGFloat(n >> 24 & 255)/255, green: CGFloat(n >> 16 & 255)/255, blue: CGFloat(n >> 8 & 255)/255, alpha: CGFloat(n & 255)/255) } : nil
+        let revision = snapshot.header.revision
+        view.configure(source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint, label: snapshot.name(id), loader: imageLoader, seed: imageSeed) { [weak self, weak view] size in
+            guard let self = self, let view = view, self.views[id] === view else {return}
+            let r = ExactSceneNaturalImageSize(session: snapshot.header.session, revision: revision, node: id, generation: n.generation, width: Float(size.width), height: Float(size.height), source_offset: 0, source_count: 0)
+            self.pendingImageSizes[id] = (r, source)
+            if self.imageSizePosted {return}; self.imageSizePosted = true
+            DispatchQueue.main.async { [weak self] in self?.reportImageSizes() }
+        }
+    }
+    private var imageSeed: String {
+#if DEVELOPMENT
+        return seed
+#else
+        return ""
+#endif
+    }
+    private func reportImageSizes() {
+        imageSizePosted = false
+        let pending = pendingImageSizes; pendingImageSizes.removeAll()
+        guard let session = session, !pending.isEmpty else {return}
+        var arena: [UInt8] = [], records: [ExactSceneNaturalImageSize] = []
+        for (record, source) in pending.values {
+            var r = record; r.source_offset = UInt32(arena.count); r.source_count = UInt32(source.utf8.count)
+            arena.append(contentsOf: source.utf8); records.append(r)
+        }
+        let accepted = records.withUnsafeBufferPointer { rows in arena.withUnsafeBufferPointer { bytes in exact_images_sizes(session, rows.baseAddress, rows.count, bytes.baseAddress, bytes.count) } }
+        if !accepted { refuse(sessionError()) }; take()
+    }
+}

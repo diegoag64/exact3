@@ -72,7 +72,7 @@ pub fn text_styles(plan: &exact_plan::Plan) -> bool {
     plan.nodes.iter().any(|n| {
         n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
             b.kind == exact_plan::BindingKind::Style
-                && exact_scene::uikit_style(b.id.into())
+                && exact_scene_images::uikit_style(b.id.into())
                     .is_some_and(|r| r.3 && !(r.2 && has_heading(plan, &n)))
         })
     })
@@ -88,11 +88,25 @@ pub fn style_refusals(plan: &exact_plan::Plan) -> Vec<(u32, &'static str)> {
                 .map(|id| plan.binding(id))
                 .filter(|b| b.kind == exact_plan::BindingKind::Style)
                 .filter_map(move |b| {
-                    let (name, carried, heading_only, _) = exact_scene::uikit_style(b.id.into())
-                        .expect("a plan style has a kernel row");
+                    let (name, carried, heading_only, _) =
+                        exact_scene_images::uikit_style(b.id.into())
+                            .expect("a plan style has a kernel row");
                     (!carried && !(heading_only && has_heading(plan, &n)))
                         .then_some((i as u32, name))
                 })
         })
         .collect()
+}
+
+/// Optional native image roots are absent from an app that selects no image.
+pub fn image_roots(symbols: &str) -> Vec<&'static str> {
+    [
+        "SceneImageView",
+        "ImageLoader",
+        "exact_images_create",
+        "exact_images_snapshot_source",
+    ]
+    .into_iter()
+    .filter(|name| symbols.contains(name))
+    .collect()
 }

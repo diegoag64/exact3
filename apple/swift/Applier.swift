@@ -102,6 +102,18 @@ final class SessionView: UIView {
     }
 #endif
     required init?(coder: NSCoder) { fatalError("create a session with a viewport") }
+#if IMAGES
+    let imageLoader = ImageLoader()
+    var pendingImageSizes: [UInt32: (ExactSceneNaturalImageSize, String)] = [:]
+    var imageSizePosted = false
+#if DEVELOPMENT
+    var imageBatch: [String: Any] = [:]
+    var configuredImages: [UInt32] = []
+#endif
+#if IMAGE_ACCEPTANCE
+    var imageAcceptance: ImageProductChecks?
+#endif
+#endif
     deinit { dispose() }
     var contentRect: CGRect {
 #if NAVIGATION
@@ -116,6 +128,9 @@ final class SessionView: UIView {
         for (id, view) in views { if let label = view as? UILabel { label.font = platformFont(id) } }
         for id in views.keys { controlFace(id) }
         refreshAppearance(); setNeedsLayout()
+#if IMAGES
+        for id in views.keys { imageFace(id) }
+#endif
     }
     override func layoutSubviews() {
         super.layoutSubviews(); _ = resize(frame)
@@ -145,6 +160,9 @@ final class SessionView: UIView {
     let hostWitness = HostWitness()
 #endif
     func take() {
+#if IMAGE_ACCEPTANCE
+        if imageAcceptance == nil && CommandLine.arguments.contains("--image-suite") { imageAcceptance = ImageProductChecks(self) }
+#endif
 #if RESIDENT
         guard hostStarted else { return }
 #endif
@@ -201,6 +219,10 @@ final class SessionView: UIView {
 #endif
     }
     func apply(_ revision: Revision) throws {
+#if IMAGES && DEVELOPMENT
+        let imageStart = CACurrentMediaTime(); configuredImages = []
+        defer { imageBatch = ["configured": configuredImages, "milliseconds": (CACurrentMediaTime()-imageStart)*1000, "requests": imageLoader.requests] }
+#endif
 #if APPEARANCE
         CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }
 #endif
@@ -380,6 +402,11 @@ final class SessionView: UIView {
         scroll.contentSize = extent(snapshot.children(UInt32(scroll.tag)), .zero)
     }
     func remove(_ id: UInt32) {
+#if IMAGES
+        if views[id] is SceneImageView && seeded("image-retired-view") { return }
+        (views[id] as? SceneImageView)?.cancelImage()
+        pendingImageSizes.removeValue(forKey: id)
+#endif
 #if FIELD
         if seeded("field-keeps-destroyed"), let field = views[id] as? UITextField { addSubview(field); field.becomeFirstResponder(); return }
 #endif
@@ -414,6 +441,9 @@ final class SessionView: UIView {
 #endif
         case .view:
             var type: UIView.Type = n.flags & SceneFlag.pressable != 0 ? PlatformControl.self : n.flags & SceneFlag.scrolls != 0 ? PlatformScroll.self : (n.kind == SceneKind.box.rawValue ? PlatformBox.self : PlatformLabel.self)
+#if IMAGES
+            if n.kind == SceneKind.image.rawValue { type = SceneImageView.self }
+#endif
 #if FIELD
             if n.kind == SceneKind.field.rawValue { type = UITextField.self }
 #endif
@@ -455,6 +485,9 @@ final class SessionView: UIView {
         }
         style(id)
         controlFace(id)
+#if IMAGES
+        imageFace(id)
+#endif
 #if APPEARANCE
         if let layer = layers[id], views[id] == nil && layer.superlayer == nil { mount(id) }
 #endif
@@ -536,6 +569,10 @@ final class SessionView: UIView {
     }
     func dispose() {
         if let acknowledgement = acknowledgement { CFRunLoopObserverInvalidate(acknowledgement) }; acknowledgement = nil
+#if IMAGES
+        for view in views.values { (view as? SceneImageView)?.cancelImage() }
+        pendingImageSizes.removeAll()
+#endif
         snapshot = nil
         if let session = session { exact_session_free(session); self.session = nil }
         views.values.forEach { $0.removeFromSuperview() }; views.removeAll()

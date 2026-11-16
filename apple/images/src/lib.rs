@@ -1,0 +1,265 @@
+//! Image-only session and consumer exports, selected by the app's generated registry.
+use exact_apple_session::{
+    exact_session_create, exact_session_create_inputs, exact_session_create_styled,
+    exact_session_create_styled_inputs, exact_session_run, Measure, Session, StyledMeasure,
+};
+#[path = "../../transport/carrier.rs"]
+pub mod transport;
+use exact_core_scene::Target;
+use exact_engine_api::*;
+use exact_engine_images::ImageScene;
+use exact_image_api::*;
+use exact_scene as scene;
+use scene::{Array, Header, Revision};
+use std::{ffi::c_void, ptr, slice};
+pub mod snapshot {
+    include!(concat!(env!("OUT_DIR"), "/snapshot.rs"));
+}
+pub mod revision {
+    include!(concat!(env!("OUT_DIR"), "/revision.rs"));
+}
+mod observation {
+    include!(concat!(env!("OUT_DIR"), "/observation.rs"));
+}
+#[repr(C)]
+struct ImageSession {
+    base: Session,
+    images: ImageScene,
+    pending: std::collections::VecDeque<(Target, Event)>,
+}
+unsafe fn image_session(base: *mut c_void, id: u64) -> *mut c_void {
+    let base = *Box::from_raw(base.cast::<Session>());
+    match ImageScene::new(id) {
+        Ok(images) => Box::into_raw(Box::new(ImageSession {
+            base,
+            images,
+            pending: Default::default(),
+        }))
+        .cast(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+macro_rules! constructor {
+    ($name:ident, $core:ident, $measure:ty) => {
+        /// # Safety
+        /// Plan and callback follow exact_session_create; links transfers once.
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(
+            bytes: *const u8,
+            len: usize,
+            id: u64,
+            w: f32,
+            h: f32,
+            font: f32,
+            measure: $measure,
+            links: *mut c_void,
+        ) -> *mut c_void {
+            image_session($core(bytes, len, id, w, h, font, measure, links), id)
+        }
+    };
+}
+constructor!(exact_images_create, exact_session_create, Option<Measure>);
+constructor!(
+    exact_images_create_inputs,
+    exact_session_create_inputs,
+    Option<Measure>
+);
+constructor!(
+    exact_images_create_styled,
+    exact_session_create_styled,
+    StyledMeasure
+);
+constructor!(
+    exact_images_create_styled_inputs,
+    exact_session_create_styled_inputs,
+    StyledMeasure
+);
+/// # Safety
+/// Session is live, exclusive; release each returned revision once.
+#[no_mangle]
+pub unsafe extern "C" fn exact_images_take(raw: *mut c_void) -> *mut c_void {
+    let s = &mut *raw.cast::<ImageSession>();
+    let result = s.base.engine().and_then(|e| s.images.take(&mut e.engine));
+    match result {
+        Ok(r) => r.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast()),
+        Err(e) => {
+            s.base.image_result(Err(e));
+            ptr::null_mut()
+        }
+    }
+}
+/// # Safety
+/// Session is null or live and no longer used by its host.
+#[no_mangle]
+pub unsafe extern "C" fn exact_images_free(raw: *mut c_void) {
+    if !raw.is_null() {
+        drop(Box::from_raw(raw.cast::<ImageSession>()));
+    }
+}
+/// # Safety
+/// Session and acknowledgement are live, session exclusive.
+#[no_mangle]
+pub unsafe extern "C" fn exact_images_acknowledge(
+    raw: *mut c_void,
+    a: *const Acknowledgement,
+) -> bool {
+    let s = &mut *raw.cast::<ImageSession>();
+    let v = s.images.acknowledge(*a);
+    s.base.image_result(if v == Verdict::Accepted {
+        Ok(())
+    } else {
+        Err(format!(
+            "image acknowledgement {v:?}; acknowledge the presented revision"
+        ))
+    })
+}
+/// # Safety
+/// Session and acknowledgement are live, session exclusive.
+#[no_mangle]
+pub unsafe extern "C" fn exact_images_refuse(raw: *mut c_void, a: *const Acknowledgement) -> bool {
+    let s = &mut *raw.cast::<ImageSession>();
+    let v = s.images.refuse(*a);
+    s.base.image_result(if v == Verdict::Accepted {
+        Ok(())
+    } else {
+        Err(format!(
+            "image refusal {v:?}; refuse the revision in flight"
+        ))
+    })
+}
+/// # Safety
+/// Session and target are live, session exclusive. Input is validated again when run.
+#[no_mangle]
+pub unsafe extern "C" fn exact_images_press(raw: *mut c_void, t: *const Target) -> bool {
+    let s = &mut *raw.cast::<ImageSession>();
+    if !s
+        .base
+        .engine()
+        .ok()
+        .is_some_and(|e| s.images.target(&e.engine, *t))
+    {
+        return true;
+    }
+    s.pending.push_back((*t, Event::Press { node: (*t).node }));
+    true
+}
+/// # Safety
+/// Records and arena are readable; the session is exclusive. Called on a posted host turn.
+#[no_mangle]
+pub unsafe extern "C" fn exact_images_sizes(
+    raw: *mut c_void,
+    records: *const scene::NaturalImageSize,
+    n: usize,
+    arena: *const u8,
+    len: usize,
+) -> bool {
+    let s = &mut *raw.cast::<ImageSession>();
+    if n == 0 {
+        return true;
+    }
+    if records.is_null() || arena.is_null() {
+        return s.base.image_result(Err(
+            "image size records and source arena must be present; report the shown source".into(),
+        ));
+    }
+    let bytes = slice::from_raw_parts(arena, len);
+    let mut sizes = Vec::with_capacity(n);
+    for r in slice::from_raw_parts(records, n) {
+        let text = bytes
+            .get(r.source_offset as usize..)
+            .and_then(|b| b.get(..r.source_count as usize))
+            .and_then(|b| std::str::from_utf8(b).ok());
+        let Some(source) = text else {
+            return s.base.image_result(Err(
+                "image size source is outside its UTF-8 arena; report the shown source".into(),
+            ));
+        };
+        sizes.push(ImageSize {
+            session: r.session,
+            revision: r.revision,
+            node: r.node,
+            generation: r.generation,
+            source: source.into(),
+            width: r.width,
+            height: r.height,
+        });
+    }
+    let v = s.base.engine().ok().map_or(Verdict::Ended, |e| {
+        s.images.sizes::<_, false>(&mut e.engine, &sizes)
+    });
+    s.base.image_result(match v {
+        Verdict::Accepted | Verdict::Idle | Verdict::Dropped => Ok(()),
+        v => Err(format!(
+            "image size {v:?}; report positive finite dimensions for the shown identity"
+        )),
+    })
+}
+/// # Safety
+/// Image consumer and count are live; bytes last until its next apply.
+#[no_mangle]
+pub unsafe extern "C" fn exact_images_snapshot_source(
+    raw: *const c_void,
+    node: u32,
+    count: *mut usize,
+) -> *const u8 {
+    let value = (*raw.cast::<snapshot::Held>())
+        .scene
+        .row::<scene::ImageSource>(node)
+        .map_or("", |(_, s)| s.as_str());
+    *count = value.len();
+    value.as_ptr()
+}
+
+/// # Safety
+/// Session, target and UTF-8 bytes are live, session exclusive.
+#[no_mangle]
+pub unsafe extern "C" fn exact_images_text(
+    raw: *mut c_void,
+    t: *const Target,
+    bytes: *const u8,
+    len: usize,
+) -> bool {
+    let s = &mut *raw.cast::<ImageSession>();
+    match read(bytes, len) {
+        Ok(text) => {
+            s.pending.push_back((
+                *t,
+                Event::Text {
+                    node: (*t).node,
+                    text: text.into(),
+                },
+            ));
+            true
+        }
+        Err(e) => s.base.image_result(Err(e)),
+    }
+}
+/// # Safety
+/// Session is live, exclusive; queued targets are checked against the current kernel.
+#[no_mangle]
+pub unsafe extern "C" fn exact_images_run(raw: *mut c_void) -> bool {
+    let s = &mut *raw.cast::<ImageSession>();
+    if let Some((target, event)) = s.pending.pop_front() {
+        if s.base
+            .engine()
+            .ok()
+            .is_some_and(|e| s.images.target(&e.engine, target))
+        {
+            if !s.base.image_post(event) {
+                return false;
+            }
+        }
+    }
+    exact_session_run(raw)
+}
+
+unsafe fn read<'a>(bytes: *const u8, len: usize) -> Result<&'a str, String> {
+    if bytes.is_null() {
+        return Err("text bytes are absent; supply UTF-8 input".into());
+    }
+    std::str::from_utf8(slice::from_raw_parts(bytes, len)).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+#[path = "../export.rs"]
+mod export;

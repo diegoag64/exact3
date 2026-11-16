@@ -2,7 +2,7 @@
 use exact_kernel::{generated::StyleId, Kernel, Offer, PropId};
 use exact_plan::Plan;
 use exact_runner::Runner;
-use exact_scene::{kind_of, Role};
+use exact_scene_images::{kind_of, Role};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -55,6 +55,7 @@ fn facts(kernel: &Kernel) -> Missing {
             if !matches!(
                 p,
                 PropId::Text
+                    | PropId::ImageSource
                     | PropId::Type
                     | PropId::Value
                     | PropId::TestId
@@ -75,7 +76,9 @@ fn facts(kernel: &Kernel) -> Missing {
             let name = s.name();
             // Layout styles are already represented by the settled frame and child relation.
             // Paint and text styles require their own facts even when layout also reads them.
-            let represented = (n.props.heading().is_some() && s == StyleId::FontWeight)
+            let represented = (n.node_type == exact_kernel::NodeType::Image
+                && matches!(s, StyleId::ObjectFit | StyleId::TintColor))
+                || (n.props.heading().is_some() && s == StyleId::FontWeight)
                 || matches!(
                     s,
                     StyleId::BackgroundColor
@@ -200,12 +203,9 @@ impl exact_runner::DataSource for Shapes {
     }
 }
 fn requires(missing: &Missing) -> Result<(), String> {
-    for (category, name) in [
-        ("kind", "Image"),
-        ("role", "link"),
-        ("side record", "imageSource"),
-        ("paint fact", "object_fit"),
-    ] {
+    for (category, name) in
+        [("role", "link"), ("side record", "link destination / navigation binding")]
+    {
         let fact = (category.into(), name.into());
         if !missing.contains(&fact) {
             return Err(format!("fallback census omitted {fact:?}"));
@@ -297,13 +297,10 @@ fn routed_apps_and_generated_fallback_census() {
     );
     let runner = start(&generated, "/__scene_census_missing__").unwrap();
     let refusal = exact_scene::walk(runner.kernel(), &exact_scene::Facts::default()).unwrap_err();
-    assert!(
-        refusal.contains("no kind for Image") && refusal.contains("scene/tables/scene.json"),
-        "{refusal}"
-    );
+    assert!(refusal.contains("colour space or platform role"), "{refusal}");
     requires(&missing).unwrap();
     // Each seeded category omission must fail the same acceptance path.
-    for category in ["kind", "role", "side record", "paint fact"] {
+    for category in ["role", "side record"] {
         let seeded = missing.iter().filter(|(c, _)| c != category).cloned().collect();
         assert!(requires(&seeded).unwrap_err().contains(category));
     }
