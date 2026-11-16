@@ -841,6 +841,23 @@ measured_ms = 8860
 budget_ms = 17800
 
 [[unit]]
+check = "cargo test -p exact-studio-server"
+gate = true
+package = "exact-studio-server"
+paths = ["studio/server", "studio/tests/canvas.rs", "studio/tests/canvas-card-state.txt", "apps/studio", "web/src", "web/ratchets.toml"]
+reason = "Where the web emitter stops on the canvas as it should be written, each refusal awaited, so an emitter change that lifts a rung meets it in its own gate; the canvas page's bytes under its ceiling; and their seeds."
+measured_ms = 441
+budget_ms = 900
+
+[[unit]]
+check = "bun test studio/tests/canvas.test.mjs"
+prepare = "bun install --frozen-lockfile && cargo build -p exact-studio-server -p exact-static-web"
+gate = false
+paths = ["studio", "session/host", "session/web", "web", "apps/notes", "apps/studio"]
+requires = ["command -v bun"]
+reason = "The canvas in a real browser over the notes board, served by the Studio server, and its two seeded canvases: each run builds the canvas and starts the server and a browser."
+
+[[unit]]
 check = "cargo test -p exact-studio-api"
 gate = true
 package = "exact-studio-api"

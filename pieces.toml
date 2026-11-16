@@ -558,3 +558,14 @@ interface = "studio/api/src/lib.rs"
 # and the demand-driven board over the session's hosts (492); the check under tests/ is
 # outside the count. Set at 900 before code; lowered to the first measured size.
 ceiling = 639
+
+[[piece]]
+path = "studio/server"
+check = "cargo test -p exact-studio-server"
+seeded = "cargo test -p exact-studio-server --test canvas seeded_"
+interface = "studio/api/src/lib.rs"
+# The development Studio server: the board's operations as routes, its scheduler ticked
+# while a refresh is stale or running, and the canvas's pages. The canvas's browser check
+# and its two seeded canvases are `bun test studio/tests/canvas.test.mjs`, hourly.
+# Set at 350 before code; lowered to the first measured size.
+ceiling = 275

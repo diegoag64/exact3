@@ -65,6 +65,7 @@ members = [
     "session/ios",
     "studio",
     "studio/api",
+    "studio/server",
     "semantics/difftest",
     "svg-filter",
     "textflow",

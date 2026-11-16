@@ -93,3 +93,12 @@ script_brotli = 3962
 helper_lines = 60
 helper_raw = 581
 helper_brotli = 350
+
+# Exact Studio's canvas (apps/studio): the board's cards from a live list resource, two
+# mutations that refresh it, and a text input. Set at the first measured size.
+# The `main` landmark and the expression and node tables' printing: raw falls, Brotli +8 / +10.
+[studio]
+raw = 15858
+brotli = 4580
+script = 14811
+script_brotli = 4342

@@ -1,0 +1,81 @@
+// Exact Studio's canvas (LLP 1172.020 E10), as far as the web emitter builds
+// it today: the board's cards from the local Studio server, each card's
+// select and deselect, and the `note.ink` edit. It is `whole.contract`, the
+// canvas as it should be, with each cut `studio/tests/canvas.rs` makes for a
+// refusal; that check holds the two equal, comments aside.
+
+// The fields of the board's `Card` the emitter decodes: strings and numbers.
+shape Card
+  name: string
+  host: string
+
+shape Board
+  design: string
+
+shape Said
+  board: Board
+
+shape Edited
+  design: string
+
+shape EditSaid
+  edited: Edited
+
+// A mutation refreshes only a list resource: the cards, by their pointer.
+source cards() as shape Card[]
+  url "http://127.0.0.1:4740/board/cards"
+
+source select(name: string) as shape Said
+  url "http://127.0.0.1:4740/select/{name}"
+  method "POST"
+
+source deselect(name: string) as shape Said
+  url "http://127.0.0.1:4740/deselect/{name}"
+  method "POST"
+
+source edit(token: string, value: string) as shape EditSaid
+  url "http://127.0.0.1:4740/edit"
+  method "POST"
+  body json
+
+component Studio
+  state colour = ""
+  resource shown = cards() as shape Card[] else empty()
+  mutation picked as shape Said refreshes shown
+  mutation edited as shape EditSaid refreshes shown
+  action pick(name: string)
+    send picked = select(name)
+  action drop(name: string)
+    send picked = deselect(name)
+  action type(v: string)
+    colour = v
+  action apply
+    send edited = edit("note.ink", colour)
+  view
+    main gap=12 padding=16
+      h1 "Exact Studio"
+      row gap=8
+        input value=colour input=type aria-label="note.ink" testId="colour"
+        button press=apply testId="edit"
+          text "Set note.ink"
+      match failure(picked)
+        case some(f)
+          column role="alert" testId="refused"
+            text f.message testId="refused-message"
+            text f.reason testId="refused-fix"
+        case none
+          text "" testId="refused"
+      match failure(edited)
+        case some(f)
+          text f.message role="alert" testId="edit-refused"
+        case none
+          text "" testId="edit-refused"
+      row flex-wrap="wrap" gap=12 testId="cards"
+        for c in shown key=c.name
+          column gap=4 width="16rem" testId=`card-${c.name}`
+            h2 c.name testId=`name-${c.name}`
+            text c.host testId=`host-${c.name}`
+            button press=pick(c.name) testId=`select-${c.name}`
+              text "Select"
+            button press=drop(c.name) testId=`deselect-${c.name}`
+              text "Deselect"

@@ -1151,6 +1151,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-studio-server"
+version = "0.1.0"
+dependencies = [
+ "exact-session-host-interim",
+ "exact-session-web",
+ "exact-static-web",
+ "exact-studio",
+ "serde_json",
+ "toml 1.2.1+spec-1.1.0",
+]
+
+[[package]]
 name = "exact-svg-file"
 version = "0.1.0"
 dependencies = [
