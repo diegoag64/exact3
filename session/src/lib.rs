@@ -2,8 +2,8 @@
 //! of the external events it was given, and the work it released that is not yet answered.
 //! Clients attach over a socket, act and detach; nothing is rebuilt between them.
 //!
-//! Everything mutable a session creates lives under its directory, the socket included,
-//! and nothing is process-wide: two sessions run in one process.
+//! Everything mutable a session creates lives under its directory, except its socket, and
+//! nothing is process-wide: two sessions run in one process.
 #![forbid(unsafe_code)]
 
 /// A closure that takes one kind of answer out of a reply and hands back any other.
@@ -44,9 +44,15 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-/// The socket in a session's directory.
+/// The socket of the session kept under `dir`. A socket's path is at most 103 bytes on
+/// Darwin (`sun_path`), so it is not under `dir`, which an app's path can make any length:
+/// it is a short name in the user's temporary directory, drawn from `dir`'s canonical
+/// path, so a second session, or a client, for the same directory derives the same name.
+/// It is held while the session runs and removed when it ends.
 pub fn socket(dir: &Path) -> PathBuf {
-    dir.join("sock")
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let name = digest(0, dir.as_os_str().as_encoded_bytes());
+    std::env::temp_dir().join(format!("exact-sock-{name:016x}"))
 }
 
 /// The session's id for an app directory: one per app and worktree.
@@ -183,12 +189,12 @@ where
     E: Engine + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = socket(dir);
     if UnixStream::connect(&path).is_ok() {
         return Ok(Started::Attached);
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let Some(listener) = claim(dir, &path).map_err(|e| format!("{}: {e}", path.display()))? else {
+    let Some(listener) = claim(&path).map_err(|e| format!("{}: {e}", path.display()))? else {
         return Ok(Started::Attached);
     };
     let (calls, inbox) = mpsc::channel::<Msg>();
@@ -229,9 +235,9 @@ where
 /// Bind under a name of this call's own, then link the socket's name to it. A link fails
 /// when the name exists, so of two starts one serves and the other attaches. A name no
 /// session answers is removed, if it is still the file that did not answer, and tried again.
-fn claim(dir: &Path, path: &Path) -> io::Result<Option<UnixListener>> {
+fn claim(path: &Path) -> io::Result<Option<UnixListener>> {
     let nanos = (SystemTime::UNIX_EPOCH.elapsed()).map_or(0, |d| d.subsec_nanos());
-    let own = dir.join(format!("sock.{}.{nanos}", std::process::id()));
+    let own = path.with_extension(format!("{}.{nanos}", std::process::id()));
     let listener = UnixListener::bind(&own)?;
     let inode = || std::fs::symlink_metadata(path).map(|m| m.ino()).ok();
     let claimed = loop {

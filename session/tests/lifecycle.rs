@@ -81,3 +81,42 @@ fn a_session_whose_engine_fails_gives_up_its_socket_and_the_next_start_is_new() 
     let again = exact_session::start(&dir, || exact_session::interim(&app()));
     assert!(matches!(again, Ok(Started::New(_))));
 }
+
+/// A session kept under a 200-byte directory starts, a second start and a client reached
+/// through another spelling of that directory find it, and its close removes its socket.
+/// The seed is the socket under the directory, which `sun_path` cannot hold.
+#[test]
+fn a_session_under_a_long_path_starts_is_found_and_removes_its_socket() {
+    let scratch = Scratch::new("long");
+    let mut dir = scratch.0.clone();
+    while dir.as_os_str().len() < 200 {
+        dir.push("d".repeat(40));
+    }
+    let dir = dir.join("s");
+    let seed = std::os::unix::net::UnixListener::bind(dir.join("sock"));
+    assert!(
+        seed.is_err(),
+        "a socket under the directory fits; lengthen it"
+    );
+    let started = exact_session::start(&dir, exact_session::interim_for(&app(), &dir));
+    assert!(
+        matches!(started, Ok(Started::New(_))),
+        "the first start serves"
+    );
+    let again = exact_session::start(&dir, || exact_session::interim(&app()));
+    assert!(
+        matches!(again, Ok(Started::Attached)),
+        "the second attaches"
+    );
+    let spelled = dir.join("../s");
+    let client = Client::connect(&spelled).unwrap();
+    assert!(matches!(client.call(Op::Url), Ok(Answer::Url(_))));
+    let socket = exact_session::socket(&dir);
+    assert_eq!(socket, exact_session::socket(&spelled));
+    exact_session::close(&dir).unwrap();
+    let gone = (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        !socket.exists()
+    });
+    assert!(gone, "the socket outlives its session");
+}

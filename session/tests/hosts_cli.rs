@@ -337,6 +337,34 @@ fn a_host_that_takes_set_token_applies_it_and_keeps_its_state() {
     );
 }
 
+/// `set-token` on a host of an app without a design is refused before the host is asked,
+/// naming the verb, the token and the file to add, and nothing is written.
+#[test]
+fn a_token_edit_without_a_design_names_the_verb_the_token_and_the_fix() {
+    let scratch = Scratch::new("hnodesign");
+    let only_web = |app: &Path| Hosts::default().with("web", named(app, "web", &[], None));
+    let (app, dir) = held(&scratch, only_web, None);
+    // Hello's source, which has no design, in place of the copy's.
+    let hello = support::app().join("../hello/app.contract");
+    std::fs::copy(hello, app.join("app.contract")).unwrap();
+    std::fs::remove_file(app.join("app.forma")).unwrap();
+    let opened = run(&app, "open", &["open", "web", "/"]);
+    let words = ["set-token", "web", "ink", "--value", "#b91c1c"];
+    let e = opened.and_then(|_| run(&app, "set-token web", &words));
+    let _ = exact_session::close(&dir);
+    let e = e.unwrap();
+    let message = e["findings"][0]["message"].as_str().unwrap_or_default();
+    assert_eq!(e["findings"][0]["id"], "session.refused", "{e}");
+    assert!(
+        message.contains("set-token ink") && message.contains("add app.forma beside app.contract"),
+        "{message}"
+    );
+    assert!(
+        !app.join("app.forma").exists(),
+        "a refused edit writes nothing"
+    );
+}
+
 #[test]
 fn two_hosts_in_one_session_keep_apart_and_close_with_it() {
     if !support::isolated() {

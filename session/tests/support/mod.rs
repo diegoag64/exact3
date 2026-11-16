@@ -182,6 +182,8 @@ fn record_since(to: &Path, checkpoint: &str) -> Vec<exact_session::api::Recorded
 /// Listen at `front`'s socket and carry each line to the session at `to`, as `seed` says.
 pub fn proxy(front: &Path, to: &Path, seed: Seed) -> Arc<Mutex<Memory>> {
     std::fs::create_dir_all(front).unwrap();
+    // A previous run's proxy left its socket; nothing else binds this name.
+    let _ = std::fs::remove_file(exact_session::socket(front));
     let listener = UnixListener::bind(exact_session::socket(front)).unwrap();
     let (to, memory) = (
         exact_session::socket(to),

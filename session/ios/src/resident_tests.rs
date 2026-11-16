@@ -73,6 +73,12 @@ fn acceptance(seed: Seed, outside: &Path, out: &Path, hello: bool) -> Vec<String
                         }
                     }
                 }
+                if text == "Outside resident" {
+                    let read = host.send(Record::Texts("outside".into())).result;
+                    if !matches!(&read, Ok(Answered::Texts(t)) if t == &[text]) {
+                        failures.push(format!("{text}: texts {read:?}"));
+                    }
+                }
                 assert!(host.send(Record::Revisions).result.is_ok());
                 let shown: Vec<_> = host
                     .presentation
@@ -178,11 +184,13 @@ fn resident_check(hello: bool) {
         )
         .unwrap();
     }
-    fs::write(
-        outside.join("app.contract"),
-        "routes nav\n  home \"/\"\n  notfound\n\ncomponent Hello\n  view\n    main navigationKey=`${top(nav).id}` width=\"100%\" height=\"100%\"\n      text \"Outside resident\" testId=\"outside\"\n",
-    )
-    .unwrap();
+    // With hello, the outside app is hello's plain source, built without navigation; without
+    // it, the routed fixture.
+    let contract = match hello {
+        true => "component Hello\n  view\n    text \"Outside resident\" testId=\"outside\"\n",
+        false => "routes nav\n  home \"/\"\n  notfound\n\ncomponent Hello\n  view\n    main navigationKey=`${top(nav).id}` width=\"100%\" height=\"100%\"\n      text \"Outside resident\" testId=\"outside\"\n",
+    };
+    fs::write(outside.join("app.contract"), contract).unwrap();
     let manifest = outside.join("app.json");
     fs::write(
         &manifest,

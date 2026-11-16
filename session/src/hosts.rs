@@ -123,6 +123,12 @@ impl Held {
         };
         let no_app = "the session acts for no app directory, so it holds no design to edit";
         let (app, mut answer) = (app.ok_or(Refused::new(Code::Malformed, no_app))?, None);
+        if !app.with_extension("forma").exists() {
+            let fix = format!("set-token {name}: add app.forma beside app.contract; it has none");
+            let d = Diagnostic::new(ids::SESSION_REFUSED, fix).lost("Nothing ran.");
+            let (at, result) = (self.at, Err(Box::new(d)));
+            return json(Answer { at, result }).map(Said::Host);
+        }
         let edit = exact_session_host::edit_token(
             app.parent().expect("app directory"),
             name,

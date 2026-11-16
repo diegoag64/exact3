@@ -71,9 +71,13 @@ final class HostListener {
                 guard let field = host.views[node.uint32Value] as? UITextField, field.becomeFirstResponder() else { throw NSError(domain: "type needs an editable UITextField", code: 1) }
                 field.text = action["text"] as? String; field.sendActions(for: .editingChanged); platform = true
             } else if action["back"] as? Bool == true {
+#if NAVIGATION
                 if let nav = host.navigation.values.first, nav.viewControllers.count > 1 { nav.popViewController(animated: false); platform = true }
                 else { _ = exact_session_back(host.session!); _ = exact_session_run(host.session!) }
-            } else if let node = action["texts"] as? NSNumber, let root = host.views[node.uint32Value] ?? host.snapshot?.entries.first(where: { $0.node == node.uint32Value }).flatMap({ host.controllers[$0.visit]?.view }) {
+#else
+                _ = exact_session_back(host.session!); _ = exact_session_run(host.session!)
+#endif
+            } else if let node = action["texts"] as? NSNumber, let root = host.views[node.uint32Value] ?? controllerView(node.uint32Value) {
                 if seed == "scene-texts" {
                     if let field = root as? UITextField { field.text = "platform text sentinel" }
                     if let label = root as? UILabel { label.text = "platform text sentinel" }
@@ -121,6 +125,14 @@ final class HostListener {
                 }
             }
         } catch { send(["error": String(describing: error)]) }
+    }
+    // A navigation entry's node has no view of its own; its controller's view stands for it.
+    func controllerView(_ node: UInt32) -> UIView? {
+#if NAVIGATION
+        return host.snapshot?.entries.first(where: { $0.node == node }).flatMap { host.controllers[$0.visit]?.view }
+#else
+        return nil
+#endif
     }
     func send(_ value: [String: Any]) {
         do {
