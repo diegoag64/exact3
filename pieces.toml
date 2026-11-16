@@ -204,8 +204,23 @@ interface = "engine/api/src/lib.rs"
 # input target, handler, values before its writes and refusal cause, and the
 # declarations by name (engine/interim/src/record.rs, 94; lib.rs, +36; build.rs, +2).
 # +5 buys one checked delivered-plan publication entry shared with source edits.
-ceiling = 4272
+# +163 buys app calls (LLP 1172.005 E20): the call record, its reply and the drain in the
+# interface (engine/api, +38); the interim generic over its data source, concrete over
+# `Declared` so a host whose plan has none builds the code it built, with the calling
+# engine beside it and the plan's app sources listed (engine/interim, +121); the shell's
+# refusal of a call's answer (+4).
+ceiling = 4435
 interim = "engine/interim"
+
+[[piece]]
+path = "engine/calls"
+check = "cargo test -p exact-engine-calls"
+seeded = "cargo test -p exact-engine-calls --test caltrain seeds"
+interface = "engine/api/src/lib.rs"
+# App calls (LLP 1172.005 E20): the interim's source that issues them and checks each
+# answer against its source row's type, and the adapter that answers them from an
+# existing data crate.
+ceiling = 199
 
 [[piece]]
 path = "engine/worker"

@@ -16,7 +16,8 @@ use exact_plan::{Plan, Value};
 use exact_runner::runner::{ControlValue, Event as Raw, RunnerError};
 pub use exact_runner::RunnerLinks as Links;
 use exact_runner::{
-    agent, DataError, DataSource, FailureKind as RunnerFailure, Outcome, Response, Runner,
+    agent, DataError, DataSource, FailureKind as RunnerFailure, Outcome, RequestOut, Response,
+    Runner,
 };
 use exact_scene::{Facts, Tables};
 pub use host::{Publish, RECEIPTS, WALK};
@@ -36,21 +37,142 @@ impl DataSource for Declared {
         Err(DataError::UnknownSource(name.into()))
     }
 }
+/// The interim's data source: [`Declared`] for a plan whose sources the runner answers itself,
+/// or one for a plan with app sources (LLP 1172.005 E20). A host picks it by constructor, from
+/// the plan ([`Interim::app_sources`]), so a host whose plan has none links no other.
+pub trait Answering: DataSource + Sized {
+    /// Whether this source issues calls; the hooks below run only where it does, so the engine
+    /// over [`Declared`] compiles to what it was before them.
+    const CALLS: bool;
+    fn fresh() -> Self;
+    /// Whether the runner's request is an app call this source asked; it is then released.
+    fn issued(&mut self, out: &RequestOut) -> bool;
+    /// Released calls, in order: ticket, target, source and arguments.
+    fn released(&mut self) -> Vec<(Ticket, String, String, Vec<u8>)>;
+    /// What the runner parses for `reply` to `ticket`, or why the reply does not fit its work.
+    fn land(&mut self, plan: &Plan, ticket: Ticket, reply: Reply) -> Result<Outcome, String>;
+    /// The turn's writes beyond the plan's slots: each resource an answer landed in.
+    fn wrote(runner: &mut Runner<Self>, writes: &mut Vec<Write>);
+}
+impl Answering for Declared {
+    const CALLS: bool = false;
+    #[inline(always)]
+    fn fresh() -> Self {
+        Declared
+    }
+    #[inline(always)]
+    fn issued(&mut self, _: &RequestOut) -> bool {
+        false
+    }
+    fn released(&mut self) -> Vec<(Ticket, String, String, Vec<u8>)> {
+        vec![]
+    }
+    fn land(&mut self, _: &Plan, _: Ticket, reply: Reply) -> Result<Outcome, String> {
+        http(reply)
+    }
+    #[inline(always)]
+    fn wrote(_: &mut Runner<Self>, _: &mut Vec<Write>) {}
+}
+/// What the runner parses for an HTTP reply.
+pub fn http(reply: Reply) -> Result<Outcome, String> {
+    let kind = |kind| match kind {
+        FailureKind::Network => RunnerFailure::Network,
+        FailureKind::Timeout => RunnerFailure::Timeout,
+        FailureKind::Refused => RunnerFailure::Refused,
+        FailureKind::Status | FailureKind::Decode => RunnerFailure::Unsupported,
+    };
+    Ok(match reply {
+        Reply::Response {
+            status,
+            headers,
+            body,
+        } => Outcome::Response(Response {
+            status,
+            headers,
+            body,
+        }),
+        Reply::Failed { kind: k, message } => Outcome::Failed {
+            kind: kind(k),
+            message,
+        },
+        Reply::Called(_) => return Err("an app call's answer was delivered to HTTP work".into()),
+    })
+}
+/// The engine over a plan with app sources, `S` issuing them as calls.
+pub struct Calling<S: Answering>(Interim<S>);
+impl<S: Answering> std::ops::Deref for Calling<S> {
+    type Target = Interim<S>;
+    fn deref(&self) -> &Interim<S> {
+        &self.0
+    }
+}
+impl<S: Answering> std::ops::DerefMut for Calling<S> {
+    fn deref_mut(&mut self) -> &mut Interim<S> {
+        &mut self.0
+    }
+}
+impl<S: Answering> Calling<S> {
+    /// Construct over a delivered plan.
+    pub fn new(
+        plan: &[u8],
+        session: u64,
+        host: Box<dyn Platform>,
+        viewport: Viewport,
+        links: impl Into<Linked>,
+    ) -> Result<Self, String> {
+        Interim::calling(plan, session, host, viewport, links).map(Self)
+    }
+    fn interim(&mut self) -> &mut Interim<S> {
+        &mut self.0
+    }
+    /// The data source, once the app is open.
+    pub fn source(&self) -> Option<&S> {
+        self.runner.as_ref().map(Runner::data_ref)
+    }
+}
+impl<S: Answering> Calls for Calling<S> {
+    fn take_calls(&mut self) -> Vec<Call<Capability>> {
+        let session = self.session;
+        let Some(runner) = self.runner.as_mut() else {
+            return vec![];
+        };
+        let call = |(ticket, target, source, args)| {
+            let capability = capability(session, ticket);
+            Call {
+                capability,
+                target,
+                source,
+                args,
+            }
+        };
+        runner.data().released().into_iter().map(call).collect()
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Capability(CapabilityInfo);
+fn capability(session: u64, ticket: Ticket) -> Capability {
+    let kind = exact_model::Kind::OneShot;
+    Capability(CapabilityInfo {
+        ticket,
+        session,
+        generation: 1,
+        owner: 0,
+        kind,
+    })
+}
 const QUEUE_BOUND: usize = 16;
-type Edit = fn(&mut Interim, String, String) -> Result<Answered, Verdict>;
-pub struct Interim {
+type Edit<S> = fn(&mut Interim<S>, String, String) -> Result<Answered, Verdict>;
+pub struct Interim<S: Answering = Declared> {
     app: PathBuf,
     session: u64,
     plan: Plan,
     links: Links,
     canonical: Option<host::Url>,
     map: Option<Box<build::Sites>>,
-    edit: Option<Edit>,
+    edit: Option<Edit<S>>,
     measure: Box<dyn Fn() -> Box<dyn exact_kernel::TextMeasurer>>,
     viewport: Viewport,
-    runner: Option<Runner<Declared>>,
+    runner: Option<Runner<S>>,
     at: Ledger,
     scene: host::Host,
     declarations: record::Declarations,
@@ -71,7 +193,7 @@ struct Ledger {
     /// The runner's cause for the turn in progress, if it refused it.
     refusal: Option<String>,
 }
-impl Interim {
+impl Interim<Declared> {
     /// The optional links selected by a delivered plan, before construction.
     pub fn required_links(bytes: &[u8]) -> Result<Links, String> {
         Ok(Links::required(
@@ -81,6 +203,34 @@ impl Interim {
 
     /// Construct from a delivered plan, without compiling or loading source files.
     pub fn from_plan(
+        plan: &[u8],
+        session: u64,
+        host: Box<dyn Platform>,
+        viewport: Viewport,
+        links: impl Into<Linked>,
+    ) -> Result<Self, String> {
+        Self::calling(plan, session, host, viewport, links)
+    }
+    /// The plan's app sources: rows no `fetches` or `modules` row answers and the runner does not
+    /// own. A host with none constructs this engine; one with any, [`Calling`] over a source
+    /// that answers them as calls.
+    pub fn app_sources(bytes: &[u8]) -> Result<Vec<String>, String> {
+        let plan = Plan::decode(bytes).map_err(|e| e.to_string())?;
+        let names = plan.sources.iter().map(|s| plan.str(s.name));
+        let app = |n: &&str| {
+            plan.fetch_named(n).is_none()
+                && plan.module_named(n).is_none()
+                && !exact_plan::runner_owned_source(n)
+        };
+        Ok(names.filter(app).map(String::from).collect())
+    }
+}
+impl<S: Answering> Interim<S> {
+    #[inline(always)]
+    fn interim(&mut self) -> &mut Self {
+        self
+    }
+    fn calling(
         plan: &[u8],
         session: u64,
         host: Box<dyn Platform>,
@@ -154,6 +304,9 @@ impl Interim {
             })
             .collect()
     }
+    // Inlined into each caller, as it was before the engine was generic: a host's code over
+    // `Declared` is then the code it was (the same functions at the same sizes).
+    #[inline(always)]
     fn turn(&mut self, cause: Cause, act: impl FnOnce(&mut Self) -> Verdict) -> Verdict {
         let before = self.slots();
         let (target, handler) = self.aimed(&cause);
@@ -168,7 +321,7 @@ impl Interim {
             .as_mut()
             .map(|r| r.take_assignment_writes())
             .unwrap_or_default();
-        let writes = self
+        let mut writes = self
             .slots()
             .into_iter()
             .filter(|w| !before.contains(w))
@@ -186,6 +339,11 @@ impl Interim {
                 value,
             })
             .collect::<Vec<_>>();
+        if S::CALLS {
+            if let Some(runner) = self.runner.as_mut() {
+                S::wrote(runner, &mut writes);
+            }
+        }
         if self.map.is_some() {
             let old = |w: &Write| {
                 before
@@ -242,6 +400,9 @@ impl Interim {
                 });
                 at.issued.insert(ticket, Verdict::Queued);
                 released.push(ticket);
+                if S::CALLS && runner.data().issued(&out) {
+                    continue;
+                }
                 at.work.push(Work {
                     capability,
                     target: out.target,
@@ -307,7 +468,10 @@ fn committed<T>(cause: &mut Option<String>, result: Result<T, RunnerError>) -> V
         }
     }
 }
-impl Engine for Interim {
+/// One body for both engines: concrete over [`Declared`], so a host that drives it builds the
+/// instances this crate builds, and generic in [`Calling`].
+macro_rules! engine {
+    ($($head:tt)*) => { $($head)* {
     type Capability = Capability;
     fn info(capability: &Capability) -> CapabilityInfo {
         capability.0.clone()
@@ -404,27 +568,19 @@ impl Engine for Interim {
                 Some(status) if *status != Verdict::Queued => return *status,
                 Some(status) => *status = Verdict::Consumed,
             }
-            let outcome = match reply {
-                Reply::Response {
-                    status,
-                    headers,
-                    body,
-                } => Outcome::Response(Response {
-                    status,
-                    headers,
-                    body,
-                }),
-                Reply::Failed { kind, message } => Outcome::Failed {
-                    kind: match kind {
-                        FailureKind::Network => RunnerFailure::Network,
-                        FailureKind::Timeout => RunnerFailure::Timeout,
-                        FailureKind::Refused => RunnerFailure::Refused,
-                        FailureKind::Status | FailureKind::Decode => RunnerFailure::Unsupported,
-                    },
-                    message,
-                },
-            };
             let runner = me.runner.as_mut().expect("issued work has a runner");
+            let outcome = match runner.data().land(&me.plan, ticket, reply) {
+                Ok(outcome) => outcome,
+                Err(why) => {
+                    // Spent, as a refused commit's completion is (LLP 1172.005 E12): the target
+                    // fails with the cause and keeps its last value.
+                    let message = why.clone();
+                    let failed = Outcome::Failed { kind: RunnerFailure::Unsupported, message };
+                    let _ = runner.fulfill(ticket, failed).map(|_| runner.land_then());
+                    me.at.refusal = Some(why);
+                    return Verdict::CommitRefused;
+                }
+            };
             // `land_then` advances the runner: it is called once, as before.
             match runner.fulfill(ticket, outcome) {
                 Ok(landed) => match (runner.land_then().error, landed) {
@@ -465,13 +621,14 @@ impl Engine for Interim {
             return Ok(None);
         }
         self.layout()?;
+        let me = self.interim();
         let facts = Facts {
-            visits: &self.at.visits,
+            visits: &me.at.visits,
             ..Facts::default()
         };
-        self.runner
+        me.runner
             .as_ref()
-            .map(|r| self.scene.next(r.kernel(), &facts))
+            .map(|r| me.scene.next(r.kernel(), &facts))
             .transpose()
             .map(Option::flatten)
     }
@@ -498,7 +655,7 @@ impl Engine for Interim {
                 let booted = Runner::boot_with_delivery_linked(
                     me.links,
                     me.plan.clone(),
-                    Declared,
+                    Answering::fresh(),
                     kernel,
                     None,
                     vec![],
@@ -533,4 +690,7 @@ impl Engine for Interim {
     fn turns(&self, from: u64) -> Vec<Turn> {
         self.at.turns.iter().skip(from as usize).cloned().collect()
     }
+} };
 }
+engine!(impl Engine for Interim);
+engine!(impl<S: Answering> Engine for Calling<S>);

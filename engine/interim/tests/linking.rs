@@ -24,6 +24,9 @@ const ABSENT: &[&str] = &[
     "unicode_linebreak",
     "MonospaceMeasurer",
     "exact_runner8instance4list",
+    // App calls (LLP 1172.005 E20): a plan with no app source links none of them.
+    "exact_engine_calls",
+    "10AppSources",
 ];
 /// What the copied runner still reaches from every construction. The check requires these to
 /// be present, so that the change which removes one fails here and moves it to `ABSENT`.
@@ -69,6 +72,21 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
         ]);
     }
     assert!(build.status().unwrap().success());
+    let mut calls = Command::new("cargo");
+    let args: Vec<_> = build
+        .get_args()
+        .map(|a| {
+            a.to_str()
+                .unwrap()
+                .replace("exact-engine-interim", "exact-engine-calls")
+        })
+        .collect();
+    assert!(calls
+        .current_dir(&root)
+        .args(args)
+        .status()
+        .unwrap()
+        .success());
     let app = root.join("apps/hello");
     let (plan, map) = contract::compile_path_mapped(&app.join("app.contract")).unwrap();
     let sites = root.join("target/hostseam-hello.sites");
@@ -76,7 +94,7 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
     let delivered = root.join("target/hostseam-hello.plan");
     std::fs::write(&delivered, plan.encode()).unwrap();
     let mut core = None;
-    for name in ["core-host", "all-host"] {
+    for name in ["core-host", "all-host", "calls-host"] {
         let binary = root.join(format!("target/release/examples/{name}"));
         assert!(Command::new(&binary)
             .arg(&delivered)
@@ -102,7 +120,12 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
             "{name}: {} stripped bytes",
             std::fs::metadata(&stripped).unwrap().len()
         );
-        if name == "core-host" {
+        if name == "calls-host" {
+            assert!(
+                seen.contains("exact_engine_calls"),
+                "the calls seed links no calls"
+            );
+        } else if name == "core-host" {
             let reached: Vec<_> = AWAITED.iter().filter(|s| seen.contains(**s)).collect();
             assert_eq!(
                 reached.len(),

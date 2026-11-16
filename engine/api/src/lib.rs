@@ -106,6 +106,36 @@ pub enum Reply {
         kind: FailureKind,
         message: String,
     },
+    /// The answer to a [`Call`]: the function's value in the plan's value encoding, or why it
+    /// gave none. The engine checks the value against the source row's type; a value of another
+    /// type, or this reply to other work, is a refused commit that spends the capability.
+    Called(Result<Vec<u8>, CallFailure>),
+}
+/// An app source asked as work (LLP 1172.005 E20): a function of the app's own data module,
+/// named by a `plan.sources` row that no `fetches` or `modules` row answers and the runner does
+/// not own. A carrier runs it off the engine's thread and answers through [`Engine::deliver`]
+/// with [`Reply::Called`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Call<C> {
+    pub capability: C,
+    /// The resource or mutation it answers.
+    pub target: String,
+    /// The source's name, as its `plan.sources` row spells it.
+    pub source: String,
+    /// The arguments, as one list value in the plan's value encoding.
+    pub args: Vec<u8>,
+}
+/// Why an app source's function gave no value; what the app's resource or send then shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallFailureKind {
+    UnknownSource,
+    BadArguments,
+    Unavailable,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallFailure {
+    pub kind: CallFailureKind,
+    pub message: String,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Cause {
@@ -159,7 +189,7 @@ pub trait Engine {
     /// The completion door: `Accepted` commits; `Cancelled`, `Consumed`, `UnknownCapability`
     /// and `WrongSession` commit nothing.
     fn deliver(&mut self, capability: &Self::Capability, reply: Reply) -> Verdict;
-    /// Drain released work, in order.
+    /// Drain released HTTP work, in order. Other protocols drain apart ([`Calls`]).
     fn take_work(&mut self) -> Vec<Work<Self::Capability>>;
     /// Drain cancellations: stop carrying these tickets.
     fn take_cancelled(&mut self) -> Vec<Ticket>;
@@ -181,4 +211,12 @@ pub trait Engine {
     fn open(&mut self, url: &str) -> Result<String, Refusal>;
     fn url(&self) -> String;
     fn turns(&self, from: u64) -> Vec<Turn>;
+}
+/// An engine whose plan has an app source (LLP 1172.005 E20). A host drains calls only when its
+/// plan has one, so a host whose plan has none names this trait nowhere and links no carrier.
+/// A carrier answers each call once, in any order, through [`Engine::deliver`] and nothing else;
+/// a call in [`Engine::take_cancelled`] needs no answer, and a late one applies nothing.
+pub trait Calls: Engine {
+    /// Drain released calls, in order. Each has its own capability, even for equal arguments.
+    fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
 }

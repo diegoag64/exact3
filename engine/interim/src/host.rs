@@ -1,6 +1,6 @@
 use super::*;
 use exact_kernel::Offer;
-impl Interim {
+impl<S: Answering> Interim<S> {
     pub(super) fn layout(&mut self) -> Result<(), String> {
         let Some(runner) = self.runner.as_mut() else {
             return Ok(());

@@ -302,6 +302,9 @@ impl Shell {
                 },
                 message,
             },
+            Reply::Called(_) => {
+                return Err("the shell issues no app calls: answer HTTP work".into())
+            }
         };
         let result = if self.plan.fetch_named(source).is_some() {
             decode_source_reply(&self.plan, ty, source, outcome).map_err(|error| {

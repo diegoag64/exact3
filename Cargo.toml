@@ -23,6 +23,7 @@ members = [
     "data/host",
     "diag",
     "engine/api",
+    "engine/calls",
     "engine/cost",
     "engine/host",
     "engine/interim",

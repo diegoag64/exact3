@@ -70,7 +70,7 @@ pub(super) fn declarations(json: &str, app: &Path) -> Declarations {
     out
 }
 
-impl Interim {
+impl<S: Answering> Interim<S> {
     /// The detail of turn `turn`; none without the development source map.
     pub fn detail(&self, turn: u64) -> Option<&Detail> {
         self.at.details.get(turn as usize)

@@ -246,6 +246,7 @@ fn hostless_rows(rows: Vec<feed::Scenario>, seed: bool) {
         exact_engine_api::Reply::Failed { kind, message } => {
             serde_json::json!({"kind":format!("{kind:?}"),"message":message})
         }
+        exact_engine_api::Reply::Called(_) => unreachable!("the feed issues no app calls"),
     };
     for s in rows {
         let source = feed::source(&s);

@@ -636,6 +636,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-engine-calls"
+version = "0.1.0"
+dependencies = [
+ "caltrain",
+ "caltrain-data",
+ "contract",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-plan",
+ "exact-runner",
+]
+
+[[package]]
 name = "exact-engine-cost"
 version = "0.1.0"
 dependencies = [

@@ -72,6 +72,7 @@ impl Compared {
                 },
                 message,
             },
+            Reply::Called(_) => unreachable!("the shell issues no app calls"),
         };
         self.runner.fulfill(work.1, outcome).unwrap();
         self.shell.deliver(&work.0, reply)
