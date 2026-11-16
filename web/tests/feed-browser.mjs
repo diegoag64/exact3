@@ -1,5 +1,6 @@
 import {compareFrame} from './comparison.mjs';
 import {Recorder} from './recorder.mjs';
+import {fixtureReady,fixtureDeadlineMs} from './support/browser.mjs';
 import {sample,sampleSeed} from './browser-sample.mjs';
 import {createServer} from 'node:http';
 import {mkdir} from 'node:fs/promises';
@@ -25,7 +26,7 @@ export function feedTests({test,expect,tab,site,connection}) {
     timing.program+=performance.now()-started;const prepared=performance.now();
     const html=mutate(original);
     if(mutate.seed){mutate.applied=html!==original;expect(html,mutate.seed).not.toBe(original);}
-    let requests=[],aborts=[],requestSerial=0;const recorder=new Recorder(),recorded=new Set();
+    let requests=[],aborts=[],requestSerial=0;const networkTickets=new Map();let networkSerial=0;const recorder=new Recorder(),recorded=new Set();
     const textIds=saves?payload.ids:ids;
     const held=new Map();
     const server=createServer((request,res)=>{
@@ -37,41 +38,49 @@ export function feedTests({test,expect,tab,site,connection}) {
       request.on('data',chunk=>requestBody.push(chunk));
       request.on('end',()=>{received.body=Buffer.concat(requestBody).toString();if(saves){received.headers=Object.entries(request.headers).filter(([name])=>!['x-exact-test-ticket','host','connection','content-length','accept-encoding','accept-language','origin','referer','user-agent','sec-fetch-site','sec-fetch-mode','sec-fetch-dest','priority'].includes(name)&&!name.startsWith('sec-ch-ua')&&!(request.method==='GET'&&['cache-control','pragma'].includes(name)));received.bytes=[...Buffer.concat(requestBody)];received.ended=true;}const record=()=>{requests[index]=received;recorded.add(index);recorder.changed();};recorder.record(record,scenario?.slowRecorder);});
       let ended=false;
-      res.on('close',()=>{if(!ended){aborts.push(index+1);held.delete(index);recorder.changed();}});
+      res.on('close',()=>{if(!ended)held.delete(index);});
       held.set(index,reply=>{ended=true;res.statusCode=reply.status??200;res.setHeader('Cache-Control',scenario?.name.endsWith('word8')?'public, max-age=3600':'no-store');let body=reply.body??'';if(scenario?.name.endsWith('word8')&&reply.status===200){const rows=JSON.parse(body);body=JSON.stringify(rows.map(row=>({...row,requestCount:index+1})));}res.end(body);});
     });
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     const origin=`http://127.0.0.1:${server.address().port}`;
     const page=await tab();
     async function waitFor(expression,label) {
-      const deadline=performance.now()+3000;
-      while(!await page.evaluate(expression)) {
-        if(performance.now()>deadline)throw new Error(`${label}: ${expression}; at=${at}; actual=${JSON.stringify(await page.evaluate('document.body.exact.work'))}; ${JSON.stringify(schedule)}; ${differences.join("\n")}`);
-        await Bun.sleep(1);
-      }
+      await fixtureReady(page, `${scenario?.name??'feed'}: ${label}`, expression);
     }
     await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`self.feedFaults=new Map();self.fetchOptions=[];self.feedCounters=[];self.beforeStyles=null;self.fetchFrames=[];self.exactClock=0;self.exactClockNow=()=>exactClock;const fetchOriginal=fetch;self.fetch=(...args)=>{if(!beforeStyles){const n=document.querySelector('[data-testid=count]');const c=getComputedStyle(n);self.beforeStyles=[c.width,c.fontSize,c.display];}fetchOptions.push(${saves}?{cache:args[1]?.cache??null,redirect:args[1]?.redirect??null,credentials:args[1]?.credentials??null}:args[1]?.cache??null);if(${saves})fetchFrames.push({url:args[0],body:args[1]?.body||'',method:args[1]?.method,captured:document.querySelector('[data-testid=captured]')?.textContent,pending:document.querySelector('[data-testid=saved0-pending]')?.textContent,value:document.querySelector('[data-testid=saved0-value]')?.textContent});if(${saves})args[1]={...args[1],headers:[...(args[1]?.headers||[]),['X-Exact-Test-Ticket',String(fetchOptions.length)]]};const testTicket=fetchOptions.length;return fetchOriginal(...args).catch(error=>{if(${saves})throw new DOMException('scheduled failure',error.name);throw error;}).then(async response=>{try{const body=await response.clone().json();if(body[0]?.requestCount)feedCounters.push(body[0].requestCount);}catch{}const key=${saves}?testTicket:new URL(response.url).pathname,kind=feedFaults.get(key);feedFaults.delete(key);if(kind)throw new DOMException('scheduled failure',kind);return response;});};`});
-    let at=0, total=0, aborted=[], failNetwork=new Set();
+    let at=0, total=0, aborted=[], failNetwork=new Set(),neutralDirection='none';
     const differences=[];
     const sorted=x=>JSON.stringify(x,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort()):v);
     function equal(actual,expected,label){if(sorted(actual)!==sorted(expected))differences.push(`${label}: actual=${JSON.stringify(actual)} expected=${JSON.stringify(expected)}`);}
 
     const listener=async m=>{
-      if(m.sessionId!==page.sessionId)return;if(m.method==='Runtime.exceptionThrown'){differences.push(JSON.stringify(m.params));return;}if(m.method!=='Fetch.requestPaused')return;
+      if(m.sessionId!==page.sessionId)return;
+      if(m.method==='Network.requestWillBeSent'&&m.params.request.url.startsWith(origin+'/')&&m.params.request.url!==origin+'/'){
+        const ticket=saves?Number(m.params.request.headers['X-Exact-Test-Ticket']??m.params.request.headers['x-exact-test-ticket']):++networkSerial;
+        networkTickets.set(m.params.requestId,ticket);
+      }
+      if(m.method==='Network.loadingFailed'&&m.params.canceled&&networkTickets.has(m.params.requestId)){
+        aborts.push(networkTickets.get(m.params.requestId));recorder.changed();
+      }
+      if(m.method==='Runtime.exceptionThrown'){differences.push(JSON.stringify(m.params));return;}if(m.method!=='Fetch.requestPaused')return;
       const {requestId}=m.params;
       const key=saves?Number(m.params.request.headers['X-Exact-Test-Ticket']??m.params.request.headers['x-exact-test-ticket']):m.params.request.url;const fail=failNetwork.delete(key);
       await page.call(fail?'Fetch.failRequest':'Fetch.continueRequest',fail?{requestId,errorReason:'ConnectionFailed'}:{requestId});
     };
     connection().listeners.add(listener);
+    await page.call('Network.enable');
     await page.call('Fetch.enable',{patterns:[{urlPattern:'*/feed',requestStage:'Response'},{urlPattern:'*/extra',requestStage:'Response'},...(saves?[{urlPattern:'*/notes*',requestStage:'Response'}]:[])]});
     async function check(verdict) {
-      const target=expected[at++];
+      const target=structuredClone(expected[at++]);
+      // The platform spells a neutral selection direction; preserve every offset
+      // and explicit direction, and project only the engine's neutral value.
+      if(saves&&target.input.selection[2]==='none')target.input.selection[2]=neutralDirection;
       const released=target.released.length;total+=released;
       // Inline activation, press and delivery finish issuance before this checkpoint.
       if(saves&&payload.automatic)await waitFor(`document.body.exact.work.length===${released}&&document.querySelector('[data-testid=landed]').textContent===${JSON.stringify(target.texts.landed)}`,'page schedules mutation progress');
       const issued=await page.evaluate('document.body.exact.work.length');
       if(issued!==released)throw new Error(`work count at frame ${at-1}: ${issued} != ${released}; ${differences.join('\n')}`);
-      // Fetch initiation and cancellation are observed on the server, outside the page.
+      // Requests are observed by the server; cancellation is Chrome's network verdict.
       if(!scenario?.skipRecorder)await recorder.wait(()=>recorded.size>=total&&aborts.length>=aborted.length+target.cancelled.length,
         `carrier abort/request count: ${JSON.stringify({schedule,total,target})}`);
       aborted.push(...target.cancelled);
@@ -92,12 +101,13 @@ export function feedTests({test,expect,tab,site,connection}) {
       for(const w of actual.released)w.url=w.url.replace(origin,'https://feed.example');
       if(saves)for(const key of Object.keys(actual.texts))if(key.endsWith('message'))actual.texts[key]=actual.texts[key].replaceAll(origin,'https://feed.example');
       // Compare records by value; map key order is immaterial.
-      try { compareFrame(actual,target,`frame ${at-1}`); } catch(error) { differences.push(String(error)); }
+      try { compareFrame(actual,target,`frame ${at-1}`); } catch(error) { differences.push(`${error}: ${error.fields}; actual=${JSON.stringify(error.actual)} expected=${JSON.stringify(error.expected)}`); }
       expect(await page.evaluate(`(()=>{const old=self.feedRows||new Map(),rows=new Map(Array.from(document.querySelectorAll('[data-testid^="row-"]'),n=>[n.dataset.k,n]));self.feedRows=rows;return [...rows].every(([key,n])=>!old.has(key)||old.get(key)===n)})()`),'retained row keys preserve DOM identity').toBe(true);
     }
     timing.setup+=performance.now()-prepared;const driving=performance.now();
     try {
       await page.navigate(`${origin}/`);
+      if(saves)neutralDirection=await page.evaluate(`(()=>{const n=document.createElement('input');n.value='sample';n.setSelectionRange(0,0,'none');return n.selectionDirection})()`);
       if(saves&&!payload.automatic)await page.evaluate('document.body.exact.deferLanding=true');
       await check('Accepted');
       for(let step of schedule) {
@@ -204,7 +214,7 @@ export function feedTests({test,expect,tab,site,connection}) {
     expect(mutate.applied,name+' mutates the emitted artifact').toBe(true);
     console.info(`feed seed refused: ${name} ${scenario.name}`);
     await compare(scenario);
-  },15000);
+  },fixtureDeadlineMs*2);
   test.skipIf(!process.env.EXACT_WEB_FEED_HOURLY)('feed hourly widened product',async()=>{
     const before={...timing};const all=await(await fetch(`${site()}/feed-product`)).json(),product=sample(all,128),start=performance.now(),failures=[];console.info(`feed program sample seed=${sampleSeed}: ${product.length}/${all.length}`);
     for(const scenario of product){try{await compare(scenario);}catch(e){failures.push({name:scenario.name,error:String(e)});}}

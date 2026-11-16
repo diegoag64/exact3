@@ -167,7 +167,7 @@ fn sources_table_matches_engine() {
             format!("{body}\n"),
         )
         .unwrap();
-        std::fs::write(root().join("web/tests/sources-cases.json"),json!({"html":html,"rows":body,"ids":ids(),"engine":expected,"refusal":engine(&s,"{\"private\":\"hidden\"}",403,&vec!["failure".into()])}).to_string()).unwrap();
+        std::fs::write(root().join("web/tests/sources-cases.json"),json!({"html":html,"rows":body,"ids":ids(),"engine":expected,"refusal":engine(&s,"{\"private\":\"hidden\"}",403,&["failure".into()])}).to_string()).unwrap();
     }
     println!(
         "7 type rows, 8 field forms, {} presented comparisons",
@@ -251,7 +251,7 @@ fn sources_recorded_browser_matches_engine() {
             &s,
             "{\"private\":\"hidden\"}",
             403,
-            &vec!["failure".into()]
+            &["failure".into()]
         ))
     );
 }
@@ -278,7 +278,7 @@ fn seeded_sources_decoders_are_refused() {
         );
     }
     let status = html.replace("status:response.status", "status:403");
-    let expected = engine(&s, "{\"private\":\"hidden\"}", 403, &vec!["failure".into()]);
+    let expected = engine(&s, "{\"private\":\"hidden\"}", 403, &["failure".into()]);
     let seed = "source+': HTTP '+reply.status+' from '+origin";
     assert!(status.contains(seed));
     assert_eq!(
@@ -329,7 +329,7 @@ fn sources_without_mutations_match_engine() {
     let body = "[{\"number\":2,\"bool\":\"false\"}]";
     assert_eq!(
         differences(
-            &engine(&s, body, 200, &vec!["failure".into()]),
+            &engine(&s, body, 200, &["failure".into()]),
             &page(&html, body)
         ),
         Vec::<String>::new()

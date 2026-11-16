@@ -51,6 +51,7 @@ enum Ty {
     /// An option of a number.
     On,
     /// An option of a string.
+    #[expect(dead_code)]
     Os,
     /// An option of a tag, by its name.
     Ot,
@@ -59,6 +60,7 @@ enum Ty {
     /// A list of tags, by their names.
     Lt,
     /// A list of lists of numbers.
+    #[expect(dead_code)]
     Ll,
 }
 

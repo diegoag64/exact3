@@ -60,6 +60,21 @@ fn refused_turns_hostless_product() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+#[test]
+fn repeated_write_snapshot_is_a_declared_compile_refusal() {
+    let source = include_str!("fixtures/repeated-write-snapshot.contract");
+    assert_eq!(
+        contract::compile(source).unwrap_err().id,
+        "analyze-read-after-assign"
+    );
+    let repaired = source.replace(
+        "n = 2\n    n = n + n",
+        "let was = n\n    n = 2\n    n = was + was",
+    );
+    assert_ne!(repaired, source);
+    contract::compile(&repaired).unwrap();
+}
+
 /// A seed is refused when it adds a difference its unseeded case does not have.
 #[test]
 fn refused_turn_seeds_are_refused_hostless() {

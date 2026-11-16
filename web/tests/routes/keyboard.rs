@@ -93,7 +93,8 @@ fn publications(dir: &Path) -> Vec<Value> {
 
 /// Seeds: each mutates the emitted pressable, and is judged through the same comparison.
 /// (name, the case that judges it, replacements in every document)
-const SEEDS: &[(&str, &str, &[(&str, &str)])] = &[
+type Seed<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+const SEEDS: &[Seed<'static>] = &[
     ("not-focusable", "notes-list", &[("{tag:'button',key:'n2'+k,attrs:{type:\"button\",", "{tag:'div',key:'n2'+k,attrs:{")]),
     ("tabindex-reorders", "routes-home", &[("'data-testid':\"open\"", "tabindex:\"1\",'data-testid':\"open\"")]),
     ("click-without-keys", "notes-list", &[("{tag:'button',key:'n2'+k,attrs:{type:\"button\",", "{tag:'a',key:'n2'+k,attrs:{role:\"button\",")]),

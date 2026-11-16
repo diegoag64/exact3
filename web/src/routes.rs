@@ -18,10 +18,9 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
             || !plan.query_params.is_empty()
             || crate::url_inputs::needed(plan))
 }
-pub(crate) fn documents(
-    plan: &Plan,
-    exact_paths: bool,
-) -> Result<(Vec<(String, String)>, Vec<u8>), Box<exact_diag::Diagnostic>> {
+type DocumentResult = Result<(Vec<(String, String)>, Vec<u8>), Box<exact_diag::Diagnostic>>;
+
+pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
     let mut documents = vec![];
     let mut rows = vec![];
     for (i, r) in plan.routes.iter().enumerate() {

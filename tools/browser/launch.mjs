@@ -343,13 +343,21 @@ export function chromium({ needs = [], environment = process.env, platform = pro
 
 const sharedBrowsers = new Map();
 
+/** Sandboxing is the host's choice; only an explicit setting disables it. */
+export function chromiumSandboxArgs(environment = process.env) {
+  const setting = environment.CHROME_NO_SANDBOX;
+  if (setting === undefined || setting === '0') return [];
+  if (setting === '1') return ['--no-sandbox'];
+  throw Error('Set CHROME_NO_SANDBOX to 0 or 1');
+}
+
 /** A test suite's browser: the process's one Playwright browser of this engine (`chromium`, `firefox`, `webkit`), Chromium
  * build (`needs`, as `chromium` takes them) and launch options, shared by every suite that asks for the same, so only the
  * first suite to ask launches it. What a suite opens on it is its own: `newContext` and `newPage` each make a browser context, and `close`
  * closes those, never the browser, which Playwright closes when the process exits. */
 export async function suiteBrowser(engine = 'chromium', { needs = [], timeout, ...launch } = {}) {
   const playwright = await import('playwright-core');
-  const options = { headless: true, ...(engine === 'chromium' ? { executablePath: chromium({ needs }).executable } : {}), ...launch };
+  const options = { headless: true, ...(engine === 'chromium' ? { executablePath: chromium({ needs }).executable, chromiumSandbox: !chromiumSandboxArgs().length } : {}), ...launch };
   // A launch timeout is not part of the key: it launches the same browser.
   const key = JSON.stringify([engine, options]);
   if (!sharedBrowsers.has(key)) {
@@ -379,10 +387,10 @@ const sharedCdpBrowsers = new Map();
 export async function cdpBrowser({ needs = [], args = [] } = {}) {
   const { executable, unavailable } = chromium({ needs });
   if (unavailable) throw new Error(unavailable);
-  const key = JSON.stringify([executable, args]);
+  const key = JSON.stringify([executable, chromiumSandboxArgs(), args]);
   if (!sharedCdpBrowsers.has(key)) {
     const profile = mkdtempSync(resolve(tmpdir(), 'exact-cdp-'));
-    const child = spawn(executable, ['--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-sandbox',
+    const child = spawn(executable, ['--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, ...chromiumSandboxArgs(),
       '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-background-networking', '--disable-component-update', ...args,
       'about:blank'],
     { detached: process.platform !== 'win32', stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });

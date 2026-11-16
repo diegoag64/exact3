@@ -122,7 +122,7 @@ pub(crate) fn runtime(plan: &exact_plan::Plan, html: &mut String) -> Result<(), 
     }
     let presence = plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Prop
-            && PropId::from_wire(b.id).is_some_and(|p| super::props::is_presence(p))
+            && PropId::from_wire(b.id).is_some_and(super::props::is_presence)
             && !exact_runner::vm::instructions(plan.code(b.expr)).all(|i| {
                 i.is_ok_and(|i| {
                     matches!(i.op, exact_plan::Opcode::Bool | exact_plan::Opcode::Return)

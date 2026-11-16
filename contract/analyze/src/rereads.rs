@@ -164,6 +164,7 @@ impl<'a> Walk<'a> {
         self.binders.truncate(bind_depth);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn reads(
         &mut self,
         e: &'a Expr,

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { cdpBrowser } from '../../tools/browser/launch.mjs';
 
+import {fixtureReady} from './support/browser.mjs';
 const root = resolve(import.meta.dir, '../..');
 let browser, session, server, data, temp;
 const send = (method, params = {}) => browser.cdp.send(method, params, session);
@@ -16,11 +17,7 @@ const evaluate = async expression => {
 };
 async function navigate(url) {
   await send('Page.navigate',{url});
-  for(let i=0;i<500;i++){
-    try { if(await evaluate(`location.href===${JSON.stringify(url)}&&document.readyState==='complete'&&!!document.body`))return; } catch {}
-    await Bun.sleep(10);
-  }
-  throw Error('the fixture document did not finish loading');
+  await fixtureReady({evaluate}, `nodes ${url}`, `location.href===${JSON.stringify(url)}&&document.readyState==='complete'&&!!document.body`);
 }
 beforeAll(async () => {
   temp = mkdtempSync(resolve(tmpdir(), 'exact-nodes-'));
@@ -147,7 +144,7 @@ test('static vectors, browser-loaded image and live list elements match the plat
   const image=await evaluate(`(async()=>{const e=document.querySelector('[data-testid="image"]');await e.decode();const b=e.getBoundingClientRect();return [e.localName,e.naturalWidth,e.naturalHeight,b.width,b.height,getComputedStyle(e).objectFit]})()`);
   expect(image).toEqual(['img',40,20,80,40,'contain']);
   await navigate(`http://localhost:${server.port}/list`);
-  await evaluate(`new Promise((resolve,reject)=>{const limit=performance.now()+5000;function ready(){if(document.querySelector('[data-testid="path-2"]'))resolve(true);else if(performance.now()>limit)reject(Error('list rows did not arrive'));else requestAnimationFrame(ready)}ready()})`);
+  await fixtureReady({evaluate}, 'nodes list', `!!document.querySelector('[data-testid="path-2"]')`);
   expect(await evaluate(`['vector-1','path-1','circle-1','vector-2','path-2','circle-2'].map(id=>document.querySelector('[data-testid="'+id+'"]').namespaceURI)`)).toEqual(Array(6).fill('http://www.w3.org/2000/svg'));
   await pixels('vector-1');
   expect(await evaluate(`['row-disabled-1','row-disabled-2'].map(id=>{const e=document.querySelector('[data-testid=\"'+id+'\"]');return [e.disabled,e.hasAttribute('disabled')]})`)).toEqual([[false,false],[true,true]]);

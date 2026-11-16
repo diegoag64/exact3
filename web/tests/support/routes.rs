@@ -75,7 +75,7 @@ impl Trace {
             };
             let top = c.visits.iter().find(|(id, _)| *id == c.top).unwrap();
             if !self.traversal {
-                let prefix = same(&old, &new[..old.len().min(new.len())]);
+                let prefix = same(old, &new[..old.len().min(new.len())]);
                 if let Some(index) = self
                     .browser_visits
                     .iter()

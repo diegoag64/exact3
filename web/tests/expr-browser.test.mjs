@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
+import {fixtureReady} from './support/browser.mjs';
 const root = resolve(import.meta.dir, '../..');
 let browser, session, server, temp, data, version;
 
@@ -19,10 +20,7 @@ const evaluate = async expression => {
   return result.result.value;
 };
 
-// Every test id's text, once `count` of them are shown.
-const texts = count => `new Promise((resolve, reject) => { const t0 = performance.now(); const read = () => {
-  const found = {}; for (const e of document.querySelectorAll('[data-testid]')) found[e.dataset.testid] = e.textContent;
-  if (Object.keys(found).length >= ${count}) resolve(found); else if (performance.now() - t0 > 10000) resolve(found); else setTimeout(read, 20); }; read(); })`;
+const texts = `Object.fromEntries([...document.querySelectorAll('[data-testid]')].map(e=>[e.dataset.testid,e.textContent]))`;
 
 async function show(html) {
   server?.stop(true);
@@ -30,7 +28,8 @@ async function show(html) {
     ? new Response(data.rows, { headers: { 'content-type': 'application/json' } })
     : new Response(html.replaceAll('https://expr.example', `http://127.0.0.1:${server.port}`), { headers: { 'content-type': 'text/html' } }) });
   await send('Page.navigate', { url: `http://127.0.0.1:${server.port}/` });
-  return evaluate(texts(data.ids.length));
+  await fixtureReady({evaluate}, 'expressions', `Object.keys(${texts}).length>=${data.ids.length}`);
+  return evaluate(texts);
 }
 
 beforeAll(async () => {

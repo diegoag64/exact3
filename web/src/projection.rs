@@ -135,7 +135,7 @@ fn emit(
     }
     let (tag, namespace) = nodes::element(node.node_type, node.props)
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
-    let heading = heading_tag(&node.props).map_err(|e| unsupported(e).range(range.clone()))?;
+    let heading = heading_tag(node.props).map_err(|e| unsupported(e).range(range.clone()))?;
     let tag = heading.as_deref().unwrap_or(tag);
     let pressable = node.node_type == NodeType::Pressable && tag == "button";
     let reset = if pressable { RESET } else { "" };

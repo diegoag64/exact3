@@ -3,6 +3,7 @@ import {mkdtempSync,readFileSync,rmSync,mkdirSync,writeFileSync,copyFileSync} fr
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
+import {fixtureReady} from './support/browser.mjs';
 const root=resolve(import.meta.dir,'../..');
 
 async function command(args){const p=Bun.spawn(args,{cwd:root,stdout:'pipe',stderr:'inherit'}),out=await new Response(p.stdout).text();expect(await p.exited,out).toBe(0);return out;}
@@ -21,8 +22,8 @@ for(const tabs of [false,true])test(`clock ${tabs?'tabs visit':'single root'} br
       const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
       const snapshots=[];const capture=async()=>{await evaluate("barrier()");snapshots.push(requests.map(r=>r.text));};
       try{await call('Page.enable');await call('Page.addScriptToEvaluateOnNewDocument',{source:injected});await call('Page.navigate',{url:server.url.href});
-        if(tabs){for(let n=0;n<100&&!await evaluate("!!document.querySelector('[data-testid=enter]')?.onclick");n++)await new Promise(r=>setTimeout(r,10));expect(await evaluate('queue.size')).toBe(0);await evaluate("document.querySelector('[data-testid=enter]').click()");}
-        for(let n=0;n<100&&!await evaluate("!!document.querySelector('[data-testid=search]')?.oninput");n++)await new Promise(r=>setTimeout(r,10));
+        if(tabs){await fixtureReady({evaluate}, 'clock tabs entry', "!!document.querySelector('[data-testid=enter]')?.onclick");expect(await evaluate('queue.size')).toBe(0);await evaluate("document.querySelector('[data-testid=enter]').click()");}
+        await fixtureReady({evaluate}, "clock", "!!document.querySelector('[data-testid=search]')?.oninput");
         expect(await evaluate("document.querySelector('[data-testid=literal]').textContent")).toBe('const session= prepared=view(); hidden=true;');
         await evaluate("document.querySelector('[data-testid=search]').focus()");
         const type=async text=>{await call('Input.insertText',{text});expect(await evaluate('queue.size')).toBe(1);};
@@ -89,7 +90,7 @@ test('clock on real time: no turn throws, one request after its delay, a closed 
       try{await call('Page.enable');await call('Runtime.enable');await call('Debugger.enable');await call('Debugger.setPauseOnExceptions',{state:'all'});
         await call('Fetch.enable',{patterns:[{urlPattern:'https://clock.example/*'}]});
         await call('Page.addScriptToEvaluateOnNewDocument',{source:instrument+inject});await call('Page.navigate',{url:server.url.href});
-        for(let n=0;n<100&&!await evaluate("!!document.querySelector('[data-testid=search]')?.oninput");n++)await sleep(10);
+        await fixtureReady({evaluate}, "real clock", "!!document.querySelector('[data-testid=search]')?.oninput");
       }catch(error){await close();throw error;}
       return {call,evaluate,requests,exceptions,close};}
     const summary=p=>`${p.requests.length} requests, ${p.exceptions.length} exceptions${p.exceptions.length?' (first: '+String(p.exceptions[0]).split('\n')[0]+')':''}`;

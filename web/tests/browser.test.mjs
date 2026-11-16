@@ -1,10 +1,13 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, test, setDefaultTimeout } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import {cdpBrowser} from '../../tools/browser/launch.mjs';
+import {fixtureReady, fixtureDeadlineMs} from './support/browser.mjs';
 
+setDefaultTimeout(fixtureDeadlineMs * 3);
 const root = resolve(import.meta.dir, '../..');
-let server, chrome, cdp, site, profile;
+let server, browser, cdp, site;
 
 // The browser comparison cannot begin until this public build path admits pages.
 // Run explicitly while the location and publication prerequisites are unresolved.
@@ -36,45 +39,23 @@ async function lineMatch(stream, pattern) {
     }
   })();
   try { return await Promise.race([reading, new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`Readiness deadline: ${text}`)), 20000);
+    timer = setTimeout(() => reject(new Error(`browser_fixture did not become ready within ${fixtureDeadlineMs} ms: ${text}`)), fixtureDeadlineMs);
   })]); } finally { clearTimeout(timer); }
 }
 
 class DevTools {
-  constructor(socket) {
-    this.socket = socket;
-    this.serial = 0;
-    this.pending = new Map();
+  constructor(browser) {
+    this.browser = browser;
     this.listeners = new Set();
-    socket.onmessage = ({ data }) => {
-      const message = JSON.parse(data);
-      if (message.id) {
-        const pending = this.pending.get(message.id);
-        if (!pending) return;
-        this.pending.delete(message.id);
-        clearTimeout(pending.timer);
-        message.error ? pending.reject(new Error(JSON.stringify(message.error))) : pending.resolve(message.result);
-      } else for (const listener of this.listeners) listener(message);
-    };
-    socket.onclose = () => {
-      for (const pending of this.pending.values()) {
-        clearTimeout(pending.timer);
-        pending.reject(new Error('The owned Chrome connection closed'));
-      }
-      this.pending.clear();
-    };
+    this.receive = message => { for (const listener of this.listeners) listener(message); };
+    browser.cdp.listeners.push(this.receive);
   }
   call(method, params = {}, sessionId) {
-    const id = ++this.serial;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`${method} deadline`)); }, 10000);
-      this.pending.set(id, { resolve, reject, timer });
-      this.socket.send(JSON.stringify({ id, method, params, sessionId }));
-    });
+    return this.browser.cdp.send(method, params, sessionId, fixtureDeadlineMs);
   }
   event(method, sessionId) {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.listeners.delete(listener); reject(new Error(`${method} deadline`)); }, 10000);
+      const timer = setTimeout(() => { this.listeners.delete(listener); reject(new Error(`${method} deadline`)); }, fixtureDeadlineMs);
       const listener = message => {
         if (message.method !== method || message.sessionId !== sessionId) return;
         clearTimeout(timer); this.listeners.delete(listener); resolve(message.params);
@@ -85,35 +66,20 @@ class DevTools {
 }
 
 beforeAll(async () => {
-  // The shared launcher is preferred whenever its moving helper imports resolve.
-  let launcher;
-  try { launcher = await import('../../tools/browser/launch.mjs'); }
-  catch (error) { console.info(`Direct DevTools fallback: ${error.message}`); }
-  const executable = process.env.CHROME ?? launcher?.chromium().executable
-    ?? (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : Bun.which('google-chrome'));
-  if (!executable) throw new Error('Install Chrome or set CHROME to its executable');
   server = Bun.spawn(process.env.EXACT_WEB_TEST_BINARY ? [process.env.EXACT_WEB_TEST_BINARY, 'std_site', '--ignored', '--nocapture'] : ['cargo', 'test', '-p', 'exact-static-web', '--test', 'browser_fixture', 'std_site', '--', '--ignored', '--nocapture'],
     { cwd: root, stdout: 'pipe', stderr: 'inherit' });
   site = await lineMatch(server.stdout, /SITE_URL=(http:\/\/[^\s]+)/);
-  profile = mkdtempSync(resolve(tmpdir(), 'exact-static-browser-'));
-  chrome = Bun.spawn([executable, '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
-    '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-extensions', 'about:blank'],
-    { stdout: 'ignore', stderr: 'pipe' });
-  const endpoint = await lineMatch(chrome.stderr, /DevTools listening on (ws:\/\/[^\s]+)/);
-  const socket = new WebSocket(endpoint);
-  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
-  cdp = new DevTools(socket);
-}, 30000);
+  browser = await cdpBrowser();
+  cdp = new DevTools(browser);
+}, fixtureDeadlineMs * 3);
 
 afterAll(async () => {
   try {
-    if (cdp) await cdp.call('Browser.close').catch(() => {});
-    if (chrome) {
-      const deadline = setTimeout(() => chrome.kill(), 5000);
-      try { await chrome.exited; } finally { clearTimeout(deadline); }
+    if (browser) {
+      if (cdp) browser.cdp.listeners.splice(browser.cdp.listeners.indexOf(cdp.receive), 1);
+      await browser.close();
     }
   } finally {
-    if (profile) rmSync(profile, { recursive: true, force: true });
     if (site) await fetch(`${site}/__stop`).catch(() => {});
     if (server) {
       const deadline = setTimeout(() => server.kill(), 5000);
@@ -123,8 +89,11 @@ afterAll(async () => {
 });
 
 async function tab(width = 1200, height = 800, browserContextId) {
-  const { targetId } = await cdp.call('Target.createTarget', { url: 'about:blank', ...(browserContextId ? {browserContextId} : {}) });
-  const { sessionId } = await cdp.call('Target.attachToTarget', { targetId, flatten: true });
+  const {targetId, sessionId} = browserContextId ? await (async () => {
+    const {targetId} = await cdp.call('Target.createTarget', {url:'about:blank', browserContextId});
+    const {sessionId} = await cdp.call('Target.attachToTarget', {targetId, flatten:true});
+    return {targetId, sessionId};
+  })() : await browser.page();
   const call = (method, params) => cdp.call(method, params, sessionId);
   await call('Page.enable');
   await call('Runtime.enable');
@@ -220,8 +189,7 @@ async function counterSteps(page, prefix = '', origin = site) {
     for (const [id, texts] of Object.entries(step.shows)) {
       const expression = `document.querySelector(${JSON.stringify(`${prefix} [data-testid="${id}"]`)}).textContent`;
       if(origin !== site) {
-        const deadline = Date.now()+2000;
-        while(await page.evaluate(expression)!==texts.join('') && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,10));
+        await fixtureReady(page, step.name, `(${expression})===${JSON.stringify(texts.join(''))}`);
       }
       expect(await page.evaluate(expression), step.name).toBe(texts.join(''));
     }
@@ -329,13 +297,8 @@ async function productsSteps(page, origin = site) {
       }
     }
     url = step.url ?? url;
-    const deadline = Date.now()+2000;
-    let actual;
-    do {
-      try { actual = await page.evaluate('location.pathname+location.search'); } catch {}
-      if (actual === url) break;
-      await new Promise(resolve=>setTimeout(resolve,10));
-    } while (Date.now()<deadline);
+    await fixtureReady(page, `${step.name}: engine URL`, `location.pathname+location.search===${JSON.stringify(url)}&&document.readyState==='complete'`);
+    const actual = await page.evaluate('location.pathname+location.search');
     expect(actual, `${step.name}: engine URL`).toBe(url);
     if(origin===site) expect(await page.evaluate('document.scripts.length'), 'zero script closure').toBe(0);
     for (const [id,texts] of Object.entries(step.shows ?? {})) {
