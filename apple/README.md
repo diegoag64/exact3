@@ -48,7 +48,6 @@ cargo test -p exact-apple-tool --test simulator -- --ignored walking_skeleton
 cargo test -p exact-apple-tool --test ratchets -- --ignored
 ```
 
-<<<<<<< ours
 The notes test builds its plan from `apps/notes/app.contract`, selects steps
 from `slice.toml` and embeds their JSON and fixture bodies in a development
 bundle. A press first hit-tests the visible text centre from the window and requires the
@@ -257,19 +256,6 @@ at moved frames, with plain and rounded backgrounds; no first-revision defect re
 `applier_fix_seeds` restores each of the four fixed defects and sets first-revision paint
 frames to zero. Every mutation must fail its corresponding comparison.
 Clip input remains represented by the two exact observations in `awaited.toml`.
-=======
-Device executable and bundle sizes must stay at or below `ratchets.toml`'s
-ceilings. `ledger.toml` attributes every measured byte by group; its measured
-groups must sum exactly to the measured executable and bundle. A recorded
-group may grow by the larger of 1% and 256 bytes. New groups fail; smaller or
-missing groups pass. Totals more than 1% below their ceilings produce advice
-and replacement tables in `result.ratchets.advice`, without a finding.
-
-To re-record, run `prebuild device` and both `build device` commands above.
-Copy each build result's `ledger` to its app table in `ledger.toml`, and its
-`executable_bytes` and `bundle_bytes` to `[device.<app>]` in `ratchets.toml`,
-then run the ratchet recheck. Size failures print the groups that grew and the
-tables to write after attribution. The applier is also held below 500 lines.
 
 ## Launch
 
@@ -625,32 +611,3 @@ test-prefix inventory is empty.
 [LLP 1177.013](../llp/1177.013-why-linking-safariservices-shortens-uikits-start.research.md)
 records the caller chain, individual Home Screen and control totals, memory,
 withdrawal conditions and limits.
-
-## Boundary
-
-`scene/tables/scene.json` generates the Rust C-layout records, C declarations,
-Swift getters and Rust JSON debug rendering during the Cargo build. Generated
-files are build outputs. Swift retains an immutable Rust-owned revision and
-keeps only platform objects by node id. Releasing a session does not invalidate
-a taken revision; the consumer releases each revision separately.
-
-Boot is synchronous in the closed boot set. M0 requests only `RunnerLinks::CORE`,
-settles the plan, sets the platform body size, lays out the safe-area viewport,
-and walks the settled kernel. Resize sets the runner's viewport and root font
-size, lays out again and walks again; each revision is a whole snapshot that
-follows the last one the host took, so an untaken one is replaced. M1 replaces
-the walk with change receipts and adds deltas, acknowledgement and coalescing. The only admitted node is text;
-the table also declares the three tier predicates the wider reader will use.
-
-UIKit supplies the body font, colour and background. Its label measurement is
-injected into the kernel; Swift applies the resulting frame without Auto
-Layout. The viewport comes from UIKit's safe area. Development provenance is
-generated from the compiler's mapped tag and the end of hello's single source
-line. M1 needs complete compiler expression ranges. Release omits this source
-table; the build checks the executable for its symbol and source filename.
-
-Owned sources contain no mutable globals. The copied kernel's colour-role
-implementation still has process-wide tables and thread state; moving those
-under the kernel/session is work for its owning lane. The two-session smoke
-test does not establish isolation for those colour operations.
->>>>>>> theirs
