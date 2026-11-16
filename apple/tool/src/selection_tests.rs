@@ -70,3 +70,11 @@ fn native_sources_follow_the_control_kinds_the_plan_reaches() {
         assert_eq!((native(&plan, "Button"), native(&plan, "Field")), (button, field));
     }
 }
+
+#[test]
+fn scroll_maintenance_follows_the_scroll_kind_admission() {
+    for (body,wanted) in [("text \"Hello\"",false),("scroll height=80\n      text \"Overflow\"",true)] {
+        let plan = contract::compile(&format!("component Test\n  view\n    {body}\n")).unwrap();
+        assert_eq!(native(&plan,"Scroll"),wanted);
+    }
+}

@@ -274,10 +274,13 @@ pub fn named(field:&str,action:&str,name:&str)->Value {
     let ops=operations();let index=ops.iter().position(|op|op.field==field && op.action==action).unwrap();
     let mut value=case(&ops,&[index]);value["name"]=json!(name);value
 }
+pub const CLIP_READER_CASE: &str = "scene-clip-hit-reader";
 #[test]
-#[ignore = "awaits the scene reader: ClipRect must bound descendant hits as well as paint"]
 fn scene_clip_rows_bound_descendant_hits() {
     let mut t=base();t.sides.clips.insert(50,(ClipRect{node:50,x:5.,y:5.,width:70.,height:30.},String::new()));
     let revision=Producer::new(1,1).unwrap().next(t).unwrap().unwrap();let mut scene=Snapshot::default();scene.apply(&revision).unwrap();
-    assert_eq!(scene.hit(25.,135.,&|id|if id==50 {(0.,160.)}else{(0.,0.)}),None,"a descendant outside ClipRect must not take input");
+    let actual = scene.hit(25.,135.,&|id|if id==50 {(0.,160.)}else{(0.,0.)});
+    let errors = if actual.is_none() { vec![] } else { vec![json!({"step":1,"observation":"reader","diagnostic":format!("clip-hit: point (25,135) outside ClipRect resolves {actual:?}")})] };
+    let failures = super::products::qualify(&[json!({"name":CLIP_READER_CASE})], &[json!({"name":CLIP_READER_CASE,"failures":errors})]);
+    assert!(failures.is_empty(),"{}",failures.join("\n"));
 }

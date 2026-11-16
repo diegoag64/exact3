@@ -191,9 +191,23 @@ func rulingChecks(_ fixture: [String:Any], _ host: SessionView) -> [String] {
         nav.view.layoutIfNeeded()
         if !windowElements(host,root:nav.navigationBar).contains(where:{$0.accessibilityTraits.contains(.button) && $0.accessibilityLabel == title}) { failures.append("default Back does not use the previous page title") }
     }
+    if let probe = fixture["clippedHit"] as? [NSNumber], let window = host.window {
+        let point = host.convert(CGPoint(x:probe[1].doubleValue,y:probe[2].doubleValue),to:window)
+        if window.hitTest(point,with:nil) === host.views[probe[0].uint32Value] { failures.append("clip-hit: invisible descendant takes input") }
+    }
+    for sample in fixture["surfacePixels"] as? [[Any]] ?? [] {
+        let id = (sample[0] as! NSNumber).uint32Value
+        guard let view = host.views[id] else { failures.append("surface pixel has no view"); continue }
+        let point = view.convert(CGPoint(x:(sample[1] as! NSNumber).doubleValue,y:(sample[2] as! NSNumber).doubleValue),to:host)
+        let f = UIGraphicsImageRendererFormat(); f.scale = 1; f.opaque = false; f.preferredRange = .standard
+        let cg = UIGraphicsImageRenderer(size:host.bounds.size,format:f).image { _ in host.drawHierarchy(in:host.bounds,afterScreenUpdates:true) }.cgImage!
+        let bytes = cg.dataProvider!.data! as Data, at = Int(point.y)*cg.bytesPerRow+Int(point.x)*4
+        let pixel = [Int(bytes[at+2]),Int(bytes[at+1]),Int(bytes[at]),Int(bytes[at+3])], wanted = (sample[3] as! [NSNumber]).map { $0.intValue }
+        if zip(pixel,wanted).contains(where:{abs($0-$1)>4}) { failures.append("surface pixel node \(id): \(pixel) expected \(wanted)") }
+    }
     for sample in fixture["webPixels"] as? [[Any]] ?? [] {
         let id=(sample[0] as! NSNumber).uint32Value
-        guard let layer=host.layers[id] else { failures.append("web paint has no platform drawing");continue }
+        guard let layer=host.layers[id], layer.bounds.width > 0, layer.bounds.height > 0 else { failures.append("web paint has no platform drawing");continue }
         let f=UIGraphicsImageRendererFormat();f.scale=1;f.opaque=false;f.preferredRange = .standard
         let cg=UIGraphicsImageRenderer(size:layer.bounds.size,format:f).image {layer.render(in:$0.cgContext)}.cgImage!
         let bytes=cg.dataProvider!.data! as Data, x=(sample[1] as! NSNumber).intValue,y=(sample[2] as! NSNumber).intValue, at=y*cg.bytesPerRow+x*4

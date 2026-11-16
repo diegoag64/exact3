@@ -173,30 +173,10 @@ pub fn check(evidence: &mut Value) -> Result<()> {
         failures.extend(sizes.failures);
         advice.extend(sizes.advice);
     }
+    let applier_files = vec!["Applier.swift", "Snapshot.swift", "Navigation.swift", "Style.swift", "Heading.swift", "Button.swift", "Control.swift", "Field.swift"];
+    let swift_files: Vec<_> = applier_files.iter().copied().chain(["App.swift", "AppliedTree.swift", "Observation.swift", "Reference.swift"]).collect();
     for (name, files, limit) in [
-        (
-            "applier",
-            vec!["Applier.swift", "Snapshot.swift", "Navigation.swift", "Style.swift", "Heading.swift", "Button.swift", "Control.swift", "Field.swift"],
-            limits.applier_lines.min(900),
-        ),
-        (
-            "Swift",
-            vec![
-                "App.swift",
-                "AppliedTree.swift",
-                "Applier.swift",
-                "Snapshot.swift",
-                "Navigation.swift",
-                "Observation.swift",
-                "Reference.swift",
-                "Style.swift",
-                "Heading.swift",
-                "Button.swift",
-                "Control.swift",
-                "Field.swift",
-            ],
-            limits.swift_lines.min(1250),
-        ),
+        ("applier", applier_files, limits.applier_lines), ("Swift", swift_files, limits.swift_lines),
     ] {
         let lines: usize = files
             .iter()

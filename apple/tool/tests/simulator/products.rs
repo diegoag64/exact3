@@ -194,7 +194,7 @@ fn awaited_list_names_existing_comparisons() {
     let cases = [programs(), comparison_programs(),super::schema::simulator_cases()].concat();
     for row in table.get("failure").and_then(toml::Value::as_array).into_iter().flatten() {
         let name=row["case"].as_str().unwrap();
-        assert!(cases.iter().any(|case|case["name"]==name) || (name.starts_with("notes/") && super::super::notes::case_names().contains(&name[6..].to_string())),"awaited comparison {name} is absent");
+        assert!(name == super::schema::CLIP_READER_CASE || cases.iter().any(|case|case["name"]==name) || (name.starts_with("notes/") && super::super::notes::case_names().contains(&name[6..].to_string())),"awaited comparison {name} is absent");
     }
 }
 

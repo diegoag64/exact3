@@ -11,6 +11,7 @@ final class SceneControl: UIControl {
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { bounds.inset(by:slop).contains(point) }
 }
 final class SceneBox: UIView {
+    weak var host: SessionView?
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { sceneHit(self,point,event) }
 }
 // UIKit descends only inside a parent's bounds; scene overflow is clipped only where authored or scrolled.
@@ -22,6 +23,7 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
         let p = child.convert(point,from:view)
         if let hit = child is SceneControl || child is SessionView || (child.tag != 0 && !(child is UIScrollView)) ? sceneHit(child,p,event) : child.hitTest(p,with:event) { return hit }
     }
+    if let box = view as? SceneBox, let host = box.host, let n = host.snapshot?.node(UInt32(box.tag)), n.flags & (SceneFlag.pressable | SceneFlag.editable) == 0 && !host.seeded("box-swallows-press") { return nil }
     return inside ? view : nil
 }
 extension SessionView {
@@ -83,7 +85,10 @@ extension SessionView {
         let innerRadii = [(max(0,radii[0].0-l),max(0,radii[0].1-t)),(max(0,radii[1].0-r),max(0,radii[1].1-t)),(max(0,radii[2].0-r),max(0,radii[2].1-b)),(max(0,radii[3].0-l),max(0,radii[3].1-b))]
         let ring = CGMutablePath(); ring.addRect(CGRect(origin:.zero,size:size))
         if w > l+r && h > t+b { ring.addPath(path(l,t,w-l-r,h-t-b,innerRadii)) }
-        let quads = [[CGPoint(x:0,y:0),CGPoint(x:w,y:0),CGPoint(x:w-r,y:t),CGPoint(x:l,y:t)], [CGPoint(x:w,y:0),CGPoint(x:w,y:h),CGPoint(x:w-r,y:h-b),CGPoint(x:w-r,y:t)], [CGPoint(x:w,y:h),CGPoint(x:0,y:h),CGPoint(x:l,y:h-b),CGPoint(x:w-r,y:h-b)], [CGPoint(x:0,y:h),CGPoint(x:0,y:0),CGPoint(x:l,y:t),CGPoint(x:l,y:h-b)]]
+        let oldQuads = [[CGPoint(x:0,y:0),CGPoint(x:w,y:0),CGPoint(x:w-r,y:t),CGPoint(x:l,y:t)], [CGPoint(x:w,y:0),CGPoint(x:w,y:h),CGPoint(x:w-r,y:h-b),CGPoint(x:w-r,y:t)], [CGPoint(x:w,y:h),CGPoint(x:0,y:h),CGPoint(x:l,y:h-b),CGPoint(x:w-r,y:h-b)], [CGPoint(x:0,y:h),CGPoint(x:0,y:0),CGPoint(x:l,y:t),CGPoint(x:l,y:h-b)]]
+        let across = max(0.001,l+r), down = max(0.001,t+b), rectangle = [CGPoint.zero,CGPoint(x:w,y:0),CGPoint(x:w,y:h),CGPoint(x:0,y:h)]
+        let wedges = [l+r == 0 ? rectangle : [CGPoint.zero,CGPoint(x:w,y:0),CGPoint(x:l*w/across,y:t*w/across)], t+b == 0 ? rectangle : [CGPoint(x:w,y:0),CGPoint(x:w,y:h),CGPoint(x:w-r*h/down,y:t*h/down)], l+r == 0 ? rectangle : [CGPoint(x:w,y:h),CGPoint(x:0,y:h),CGPoint(x:l*w/across,y:h-b*w/across)], t+b == 0 ? rectangle : [CGPoint(x:0,y:h),CGPoint.zero,CGPoint(x:l*h/down,y:t*h/down)]]
+        let quads = seeded("cuts-curved-border") ? oldQuads : wedges
         let colours = [(p.top_light,p.top_dark),(p.right_light,p.right_dark),(p.bottom_light,p.bottom_dark),(p.left_light,p.left_dark)]
         for i in 0..<4 where widths[i] > 0 {
             let edge = CAShapeLayer(), cut = CAShapeLayer(), polygon = CGMutablePath(); polygon.addLines(between:quads[i]); polygon.closeSubpath()

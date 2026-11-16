@@ -68,7 +68,20 @@ extension SessionView: UINavigationControllerDelegate {
                 frame = parent.convert(rect, to: self); frame.size.width = min(frame.width, max(0, bounds.maxX-frame.minX))
                 frame.size.height = min(frame.height + nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom, max(0, bounds.maxY-frame.minY))
             }
-            nav.view.frame = frame; nav.view.layoutIfNeeded()
+            let target = seeded("lifts-stack-outside-wrapper") ? self : placement(outlet)?.0 ?? self
+            if nav.view.superview !== target { target.addSubview(nav.view) }
+            nav.view.frame = convert(frame, to:target); nav.view.layoutIfNeeded()
+        }
+        if !seeded("skips-order"), let snapshot = snapshot {
+            for id in mountOrder(snapshot.all) {
+                if let view = navigation[id]?.view { view.superview?.bringSubviewToFront(view) }
+                if let view = views[id] {
+                    view.superview?.bringSubviewToFront(view)
+#if APPEARANCE
+                    if let layer = layers[id], !seeded("leaves-loose-paint-behind") { view.layer.superlayer?.insertSublayer(layer,below:view.layer) }
+#endif
+                }
+            }
         }
     }
     func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {

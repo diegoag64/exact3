@@ -28,6 +28,7 @@ func contentPixels(_ host: SessionView) -> Data {
     return image.pngData()!
 }
 func renderingSeed(_ host: SessionView) {
+    if host.seed == "zero-first-paint", host.snapshot?.header.revision == 1 { for layer in host.layers.values { layer.frame = .zero } }
     guard let label = host.views.keys.sorted().compactMap({ host.views[$0] as? UILabel }).first else { return }
     switch host.seed {
     case "field-keeps-enabled": for field in host.views.values.compactMap({ $0 as? UITextField }) { field.isEnabled = true }

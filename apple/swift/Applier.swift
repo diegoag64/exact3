@@ -235,7 +235,10 @@ final class SessionView: UIView {
 #endif
         let removed = revision.removals.filter { $0.table == SceneTable.node.rawValue }.map { UInt32(truncatingIfNeeded: $0.key) }
         if rootsChanged { containers.insert(-1) }
-        var scrolls = Set(snapshot.subtree(geometry + removed).compactMap { (placement($0)?.0 as? UIScrollView).map { UInt32($0.tag) } })
+        #if SCROLL || NOTES
+        func scrollAncestor(_ id: UInt32) -> UInt32? { var at = snapshot.parent(id); while at >= 0 { if views[UInt32(at)] is UIScrollView { return UInt32(at) }; at = snapshot.parent(at) }; return nil }
+        var scrolls = Set(snapshot.subtree(geometry + removed).compactMap { seeded("misses-removed-scroll-ancestor") ? (placement($0)?.0 as? UIScrollView).map { UInt32($0.tag) } : scrollAncestor($0) })
+        #endif
         if seeded("accepts-wrong-base") && revision.header.whole == 0 {
             _ = exact_snapshot_seed_base(snapshot.raw, revision.raw)
         } else { try snapshot.apply(revision) }
@@ -288,17 +291,19 @@ final class SessionView: UIView {
         let frameSet = Set(frames), orderSet = Set(ordered)
         for id in mountOrder(ordered + frames) where frameSet.contains(id) || orderSet.contains(id) {
             if seeded("skips-descendants") && !touched.contains(id) { continue }
+            #if SCROLL || NOTES
             if views[id] is UIScrollView { scrolls.insert(id) }
-            var ancestor = snapshot.parent(id)
-            while ancestor >= 0 {
-                if views[UInt32(ancestor)] is UIScrollView { scrolls.insert(UInt32(ancestor)); break }
-                ancestor = snapshot.parent(ancestor)
-            }
+            if let scroll = scrollAncestor(id) { scrolls.insert(scroll) }
             if let scroll = views[id]?.superview as? UIScrollView { scrolls.insert(UInt32(scroll.tag)) }
+            #endif
             mount(id, ordering: orderSet.contains(id), framing: frameSet.contains(id))
+            #if SCROLL || NOTES
             if let scroll = placement(id)?.0 as? UIScrollView { scrolls.insert(UInt32(scroll.tag)) }
+            #endif
         }
+        #if SCROLL || NOTES
         for id in scrolls { if let scroll = views[id] as? UIScrollView { refresh(scroll) } }
+        #endif
 #if NAVIGATION
         if navChanged { gates.formUnion(snapshot.subtree(entryNodes.filter { snapshot.node($0) != nil && coveredEntries.contains($0) != snapshot.inert($0) }).filter { views[$0]?.accessibilityElementsHidden != snapshot.inert($0) }) }
 #endif
@@ -309,12 +314,7 @@ final class SessionView: UIView {
 #endif
         if !seeded("keeps-failure") { failure?.removeFromSuperview(); failure = nil }
 #if NAVIGATION
-        if !navigation.isEmpty && !seeded("skips-order") && (navChanged || containers.contains(-1)) {
-            for id in mountOrder(snapshot.all) {
-                if let nav = navigation[id] { bringSubviewToFront(nav.view) }
-                if let view = views[id], view.superview === self { bringSubviewToFront(view) }
-            }
-        }
+        if !navigation.isEmpty && (navChanged || !containers.isEmpty) { layoutEntries() }
 #endif
         for id in gates {
             guard let view = views[id], let n = snapshot.node(id) else { continue }
@@ -450,7 +450,7 @@ final class SessionView: UIView {
 #endif
             } else if n.kind == SceneKind.box.rawValue {
 #if APPEARANCE
-                view = SceneBox()
+                let box = SceneBox(); box.host = self; view = box
 #else
                 view = UIView()
 #endif

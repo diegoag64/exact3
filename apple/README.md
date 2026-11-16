@@ -144,9 +144,9 @@ observations in `awaited.toml`. Its native bar boundary uses the bar's bottom, i
 its top inset, so repeated layout preserves the engine's content viewport.
 
 The scene's `hit` reader currently clips to a scroller's outer frame rather than
-its published `ClipRect`. The retained, ignored
-`scene_clip_rows_bound_descendant_hits` test reproduces this mismatch; the scene
-reader must be fixed before clip-input parity is qualified. Native field editing,
+its published `ClipRect`. The active
+`scene_clip_rows_bound_descendant_hits` test requires the exact reader refusal in
+`awaited.toml`; a correction must remove that entry before clip-input parity is qualified. Native field editing,
 the button face and navigation accessibility read outside the process remain named,
 deferred work. `paint-row-requires-uikit-view` holds the generated UIKit view tier for a
 Paint row through a whole snapshot, a Paint-only removal and a Paint-only upsert.
@@ -158,8 +158,8 @@ captures also wait up to 30 seconds for two identical consecutive external image
 animation can continue beyond the app's own display callbacks. The unchanged
 pixel check still refuses an incorrect settled image.
 
-The applier, snapshot reader, navigation, appearance and Heading sources share an 800-line ceiling;
-all Swift production sources share 1,100. The Apple piece ceiling is recorded in `pieces.toml` for
+The applier, snapshot reader, navigation, appearance and native control sources share a 916-line ceiling;
+all Swift production sources share 1,219. The Apple piece ceiling is recorded in `pieces.toml` for
 the engine adapter, snapshot calls and navigation. Hello records its M0 executable ceiling as `owed` while the engine uses its interim.
 The measured interim ceiling carries the copied plan boot, adapter and general presenter;
 the M0 ceiling returns when the shell replaces the interim. Every ratchet run prints the debt.
@@ -173,8 +173,9 @@ Heading projection is selected for a role binding or the router's not-found page
 choose A. Its applier is retained in `swift/`; there is one production implementation.
 Hello omits its source; native paths and layers project backgrounds, borders,
 radii, clips and paint ranks without allocating full-size paint bitmaps.
-Hello's integrated byte check is unqualified: it exceeds both totals by 48,720 bytes.
-The receipt producer's retained link cost must fall under those totals.
+Hello's device release executable is 4,151,920 bytes and its bundle is 4,153,674 bytes;
+both totals and every named code group pass their unchanged ceilings.
+The build selects scroll maintenance from the scene kind table, so hello omits it.
 Named code groups and both totals are ceilings with no growth tolerance. Resources
 and the headers/alignment/link-edit residual retain exact attribution under the
 totals; the residual has no independent growth ceiling.
@@ -228,3 +229,12 @@ next output, so a later quiet take cannot report it as a failed apply.
   host must preserve each outlet's identity when reporting them.
 - Sheets and scrolling beyond a native container need their platform adapters;
   unsupported presentations are refused before platform objects change.
+
+`applier_rulings` includes generated overlap, wrapper depth, removal order and first-revision
+paint dimensions. Four outlet shapes check both point presses and composite pixels. Three
+curved-border shapes carry Chrome probes from `tests/paint-web.html`. Eight noninput-box
+shapes preserve child traversal. Eight fill shapes compare first-revision and delayed paint
+at moved frames, with plain and rounded backgrounds; no first-revision defect reproduces.
+`applier_fix_seeds` restores each of the four fixed defects and sets first-revision paint
+frames to zero. Every mutation must fail its corresponding comparison.
+Clip input remains represented by the two exact observations in `awaited.toml`.

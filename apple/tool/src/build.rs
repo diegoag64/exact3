@@ -82,6 +82,7 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
     let mut heading = false;
     let mut button = false;
     let mut field = false;
+    let mut scroll = false;
     let mut sources = vec![root().join("apple/swift/App.swift")];
     if reference {
         sources.push(root().join("apple/swift/Reference.swift"));
@@ -101,6 +102,7 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
         heading = navigation || crate::selection::heading(&plan);
         button = crate::selection::native(&plan, "Button");
         field = crate::selection::native(&plan, "Field");
+        scroll = crate::selection::native(&plan, "Scroll");
         if button || field { sources.push(root().join("apple/swift/Control.swift")); }
         if button { sources.push(root().join("apple/swift/Button.swift")); }
         if field { sources.push(root().join("apple/swift/Field.swift")); }
@@ -160,7 +162,7 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
     if !development {
         args.extend(strings(&["-Xfrontend", "-disable-reflection-metadata", "-Xlinker", "-no_function_starts"]));
     }
-    for (needed, flag) in [(heading,"HEADING"), (button,"BUTTON"), (field,"FIELD"), (appearance,"APPEARANCE"), (navigation,"NAVIGATION"), (app == "notes","NOTES"), (development,"DEVELOPMENT")] {
+    for (needed, flag) in [(scroll,"SCROLL"), (heading,"HEADING"), (button,"BUTTON"), (field,"FIELD"), (appearance,"APPEARANCE"), (navigation,"NAVIGATION"), (app == "notes","NOTES"), (development,"DEVELOPMENT")] {
         if needed { args.extend(strings(&["-D", flag])); }
     }
     if simulator {
