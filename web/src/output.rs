@@ -3,12 +3,7 @@ use exact_diag::Diagnostic;
 use exact_op::{Artifact, Outcome};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeMap,
-    io::Write,
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{collections::BTreeMap, path::Path};
 
 pub(crate) fn publish(
     out: &Path,
@@ -99,54 +94,81 @@ pub(crate) fn publish(
     result
 }
 
-// Compression is a build-time tool call; the emitter links no compressor (P9).
+// Count the encoded stream without retaining a second copy of the artifact.
 fn brotli_bytes(bytes: &[u8]) -> Result<usize, Box<Diagnostic>> {
-    let mut child = Command::new("bun").args(["-e",
-        "import{brotliCompressSync,constants}from'node:zlib';const b=await Bun.stdin.arrayBuffer();process.stdout.write(String(brotliCompressSync(Buffer.from(b),{params:{[constants.BROTLI_PARAM_QUALITY]:11,[constants.BROTLI_PARAM_LGWIN]:22}}).length))"])
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-        .map_err(|e| refusal(IO, format!("Cannot start Bun for Brotli measurement: {e}"),
-            "Install Bun and ensure its executable is on PATH"))?;
-    let writing = child.stdin.take().unwrap().write_all(bytes);
-    let output = child.wait_with_output().map_err(|e| {
-        refusal(
-            IO,
-            format!("Cannot collect Brotli measurement: {e}"),
-            "Restore Bun process access and retry the measurement",
-        )
-    })?;
-    writing.map_err(|e| {
-        refusal(
-            IO,
-            format!("Cannot send input to Bun: {e}"),
-            "Ensure Bun can read standard input and retry the measurement",
-        )
-    })?;
-    if !output.status.success() {
-        return Err(refusal(
-            IO,
-            format!(
-                "Brotli measurement failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ),
-            "Use a Bun installation with node:zlib Brotli support and retry",
-        )
-        .into());
-    }
-    String::from_utf8(output.stdout)
+    let encoder = brotlic::BrotliEncoderOptions::new()
+        .quality(brotlic::Quality::best())
+        .window_size(brotlic::WindowSize::new(22).expect("22 is a valid Brotli window"))
+        .build()
         .map_err(|e| {
             refusal(
                 IO,
-                format!("Invalid Brotli measurement text: {e}"),
-                "Use Bun with UTF-8 standard output and retry",
+                format!("Cannot configure Brotli: {e}"),
+                "Use Brotli quality 11 and window 22",
             )
-        })?
-        .parse()
+        })?;
+    let mut encoder = brotlic::CompressorReader::with_encoder(encoder, bytes);
+    std::io::copy(&mut encoder, &mut std::io::sink())
+        .map(|count| count as usize)
         .map_err(|e| {
             refusal(
                 IO,
-                format!("Invalid Brotli byte count: {e}"),
-                "Use Bun with node:zlib Brotli support and numeric standard output",
+                format!("Cannot measure Brotli output: {e}"),
+                "Retry the build with readable artifact bytes",
             )
             .into()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hello_and_notes_build_without_a_runtime_on_path() {
+        const CHILD: &str = "EXACT_BROTLI_NO_RUNTIME_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let empty = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "output::tests::hello_and_notes_build_without_a_runtime_on_path",
+                    "--nocapture",
+                ])
+                .env("PATH", empty.path())
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        assert_eq!(
+            std::process::Command::new("bun")
+                .status()
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap();
+        for app in ["hello", "notes"] {
+            let temp = tempfile::tempdir().unwrap();
+            let result = crate::build(&crate::Build {
+                app: root.join("apps").join(app),
+                out: temp.path().join("site"),
+                development: false,
+                fragment: None,
+            });
+            assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
+            let files = result.result["files"].as_array().unwrap();
+            assert_eq!(files.len(), if app == "hello" { 2 } else { 4 });
+            for file in files {
+                assert!(file["brotli"].as_u64().unwrap() > 0, "{app}: {file}");
+            }
+        }
+    }
 }

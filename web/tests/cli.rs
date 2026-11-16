@@ -1,7 +1,7 @@
 use std::process::Command;
 
 #[test]
-fn missing_bun_fix_names_only_the_compressor_problem() {
+fn a_build_without_bun_reports_its_brotli_counts() {
     let temp = tempfile::tempdir().unwrap();
     let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
     let output = Command::new(env!("CARGO_BIN_EXE_exact-static-web"))
@@ -13,12 +13,19 @@ fn missing_bun_fix_names_only_the_compressor_problem() {
         .arg("--json")
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.status.code(), Some(0));
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let fix = result["findings"][0]["fixes"][0]["title"].as_str().unwrap();
-    assert!(fix.contains("Bun"), "{fix}");
-    assert!(!fix.contains("output"), "{fix}");
-    assert!(!temp.path().join("site").exists());
+    assert!(result["findings"].as_array().unwrap().is_empty());
+    let files = result["result"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    for file in files {
+        assert!(file["brotli"].as_u64().unwrap() > 0);
+        assert!(temp
+            .path()
+            .join("site")
+            .join(file["file"].as_str().unwrap())
+            .is_file());
+    }
 }
 
 #[test]

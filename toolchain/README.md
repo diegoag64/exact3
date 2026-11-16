@@ -7,7 +7,7 @@ independently gzip-compressed sizes), and a static Linux bootstrap. Per-file gzi
 sizes are informative; they do not sum to the whole archive's gzip size.
 
 The archive contains `bin/exact`, its sibling `bin/exact-session`,
-`bin/exact-static-web`, Bun (needed for the web builder's Brotli measurement),
+`bin/exact-static-web`, Bun (needed for the web session's browser helper),
 the browser helper and its module imports and schema, hello and notes source
 examples, and the generated CLI reference. Compiler and runtime source for
 Exact's Rust crates are absent. The browser helper still uses an absolute

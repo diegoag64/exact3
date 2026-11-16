@@ -41,6 +41,7 @@ def main():
     for name in ("exact", "exact-session", "exact-static-web"):
         shutil.copyfile(ROOT / "target/release" / name, stage / "bin" / name)
         (stage / "bin" / name).chmod(0o755)
+    # Web sessions run the browser helper in Bun; static builds measure Brotli in process.
     bun = shutil.which("bun")
     if not bun:
         raise SystemExit("toolchain.bun-missing: install Bun before packing")
