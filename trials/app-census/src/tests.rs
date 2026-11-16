@@ -82,3 +82,35 @@ fn compiler_all_diagnostics_reproduces_the_recorded_refusals() {
         assert_eq!(json!(counts),expected);
     }
 }
+/// The web's style refusals for Caltrain and Duo Lab: by the table audit, as the
+/// census counts them, and by value, each constant binding printed through the table.
+#[test]
+fn web_styles_recounted_for_caltrain_and_duo_lab() {
+    let (mut table, mut value) = (BTreeMap::<String, (usize, std::collections::BTreeSet<String>)>::new(), BTreeMap::<String, usize>::new());
+    for name in ["caltrain", "duo-lab"] {
+        let app = root().join(format!("apps/{name}"));
+        let (p, map) = contract::compile_path_all(&app.join("app.contract"), true).unwrap();
+        let map = map.unwrap();
+        for (class, v) in audit(&p, &map, &app)["web"].as_object().unwrap() {
+            let Some(style) = class.strip_prefix("style ").and_then(|c| c.strip_suffix(" projection")) else { continue };
+            let row = table.entry(style.into()).or_default();
+            row.0 += v["count"].as_u64().unwrap() as usize;
+            row.1.extend(v["sites"].as_array().unwrap().iter().map(|s| format!("{name} {}", s["location"])));
+        }
+        for b in p.bindings.iter().filter(|b| b.kind == exact_plan::BindingKind::Style && projection::STYLES.iter().any(|(s, ..)| *s as u16 == b.id)) {
+            let constant = match lowering::lower(&p, b.expr).map(|l| l.value) {
+                Ok(lowering::Expr::Number(n)) => exact_plan::Value::Number(n),
+                Ok(lowering::Expr::Text(t)) => exact_plan::Value::str(&t),
+                _ => { *value.entry("state-bound (not this pass)".into()).or_default() += 1; continue }
+            };
+            let mut style = exact_kernel::StyleProps::default();
+            let outcome = exact_runner::bridge::set_binding_style(&mut style, &b, &constant, &p).map_err(|e| format!("{e:?}"))
+                .and_then(|id| projection::styles::declaration(&style, id, &p).map(|_| "printed".to_string()));
+            *value.entry(outcome.unwrap_or_else(|e| e.split(" (").next().unwrap().to_string())).or_default() += 1;
+        }
+    }
+    let locations: std::collections::BTreeSet<_> = table.values().flat_map(|r| r.1.iter()).collect();
+    for (style, (sites, at)) in &table { println!("table refuses {style}: {sites} sites, {} locations", at.len()); }
+    println!("table refuses {} styles, {} sites, {} locations; by value: {value:?}", table.len(), table.values().map(|r| r.0).sum::<usize>(), locations.len());
+    assert_eq!(table.keys().map(String::as_str).collect::<Vec<_>>(), ["position_area", "tint_color", "transition"]);
+}

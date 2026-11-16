@@ -1,0 +1,1381 @@
+{
+ "chrome": "Chrome/157.0.8103.52",
+ "cases": {
+  "width=12": {
+   "generated": "width:12px;position:relative;display:flex;",
+   "same": true
+  },
+  "width=\"50%\"": {
+   "generated": "width:50%;position:relative;display:flex;",
+   "same": true
+  },
+  "width=\"auto\"": {
+   "generated": "width:auto;position:relative;display:flex;",
+   "same": true
+  },
+  "width=\"1.5rem\"": {
+   "generated": "width:1.5rem;position:relative;display:flex;",
+   "same": true
+  },
+  "width=\"10vw\"": {
+   "generated": "width:10vw;position:relative;display:flex;",
+   "same": true
+  },
+  "height=12": {
+   "generated": "height:12px;position:relative;display:flex;",
+   "same": true
+  },
+  "height=\"50%\"": {
+   "generated": "height:50%;position:relative;display:flex;",
+   "same": true
+  },
+  "height=\"auto\"": {
+   "generated": "height:auto;position:relative;display:flex;",
+   "same": true
+  },
+  "height=\"1.5rem\"": {
+   "generated": "height:1.5rem;position:relative;display:flex;",
+   "same": true
+  },
+  "height=\"10vw\"": {
+   "generated": "height:10vw;position:relative;display:flex;",
+   "same": true
+  },
+  "min_width=12": {
+   "generated": "min-width:12px;position:relative;display:flex;",
+   "same": true
+  },
+  "min_width=\"50%\"": {
+   "generated": "min-width:50%;position:relative;display:flex;",
+   "same": true
+  },
+  "min_width=\"auto\"": {
+   "generated": "min-width:auto;position:relative;display:flex;",
+   "same": true
+  },
+  "min_width=\"1.5rem\"": {
+   "generated": "min-width:1.5rem;position:relative;display:flex;",
+   "same": true
+  },
+  "min_width=\"10vw\"": {
+   "generated": "min-width:10vw;position:relative;display:flex;",
+   "same": true
+  },
+  "min_height=12": {
+   "generated": "min-height:12px;position:relative;display:flex;",
+   "same": true
+  },
+  "min_height=\"50%\"": {
+   "generated": "min-height:50%;position:relative;display:flex;",
+   "same": true
+  },
+  "min_height=\"auto\"": {
+   "generated": "min-height:auto;position:relative;display:flex;",
+   "same": true
+  },
+  "min_height=\"1.5rem\"": {
+   "generated": "min-height:1.5rem;position:relative;display:flex;",
+   "same": true
+  },
+  "min_height=\"10vw\"": {
+   "generated": "min-height:10vw;position:relative;display:flex;",
+   "same": true
+  },
+  "max_width=12": {
+   "generated": "max-width:12px;position:relative;display:flex;",
+   "same": true
+  },
+  "max_width=\"50%\"": {
+   "generated": "max-width:50%;position:relative;display:flex;",
+   "same": true
+  },
+  "max_width=\"auto\"": {
+   "generated": "max-width:auto;position:relative;display:flex;",
+   "same": true
+  },
+  "max_width=\"1.5rem\"": {
+   "generated": "max-width:1.5rem;position:relative;display:flex;",
+   "same": true
+  },
+  "max_width=\"10vw\"": {
+   "generated": "max-width:10vw;position:relative;display:flex;",
+   "same": true
+  },
+  "max_height=12": {
+   "generated": "max-height:12px;position:relative;display:flex;",
+   "same": true
+  },
+  "max_height=\"50%\"": {
+   "generated": "max-height:50%;position:relative;display:flex;",
+   "same": true
+  },
+  "max_height=\"auto\"": {
+   "generated": "max-height:auto;position:relative;display:flex;",
+   "same": true
+  },
+  "max_height=\"1.5rem\"": {
+   "generated": "max-height:1.5rem;position:relative;display:flex;",
+   "same": true
+  },
+  "max_height=\"10vw\"": {
+   "generated": "max-height:10vw;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_top=12": {
+   "generated": "padding-top:12px;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_top=\"50%\"": {
+   "generated": "padding-top:50%;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_top=\"1.5rem\"": {
+   "generated": "padding-top:1.5rem;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_top=\"10vw\"": {
+   "generated": "padding-top:10vw;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_right=12": {
+   "generated": "padding-right:12px;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_right=\"50%\"": {
+   "generated": "padding-right:50%;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_right=\"1.5rem\"": {
+   "generated": "padding-right:1.5rem;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_right=\"10vw\"": {
+   "generated": "padding-right:10vw;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_bottom=12": {
+   "generated": "padding-bottom:12px;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_bottom=\"50%\"": {
+   "generated": "padding-bottom:50%;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_bottom=\"1.5rem\"": {
+   "generated": "padding-bottom:1.5rem;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_bottom=\"10vw\"": {
+   "generated": "padding-bottom:10vw;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_left=12": {
+   "generated": "padding-left:12px;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_left=\"50%\"": {
+   "generated": "padding-left:50%;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_left=\"1.5rem\"": {
+   "generated": "padding-left:1.5rem;position:relative;display:flex;",
+   "same": true
+  },
+  "padding_left=\"10vw\"": {
+   "generated": "padding-left:10vw;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_top=12": {
+   "generated": "margin-top:12px;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_top=\"50%\"": {
+   "generated": "margin-top:50%;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_top=\"auto\"": {
+   "generated": "margin-top:auto;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_top=\"1.5rem\"": {
+   "generated": "margin-top:1.5rem;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_top=\"10vw\"": {
+   "generated": "margin-top:10vw;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_right=12": {
+   "generated": "margin-right:12px;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_right=\"50%\"": {
+   "generated": "margin-right:50%;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_right=\"auto\"": {
+   "generated": "margin-right:auto;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_right=\"1.5rem\"": {
+   "generated": "margin-right:1.5rem;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_right=\"10vw\"": {
+   "generated": "margin-right:10vw;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_bottom=12": {
+   "generated": "margin-bottom:12px;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_bottom=\"50%\"": {
+   "generated": "margin-bottom:50%;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_bottom=\"auto\"": {
+   "generated": "margin-bottom:auto;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_bottom=\"1.5rem\"": {
+   "generated": "margin-bottom:1.5rem;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_bottom=\"10vw\"": {
+   "generated": "margin-bottom:10vw;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_left=12": {
+   "generated": "margin-left:12px;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_left=\"50%\"": {
+   "generated": "margin-left:50%;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_left=\"auto\"": {
+   "generated": "margin-left:auto;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_left=\"1.5rem\"": {
+   "generated": "margin-left:1.5rem;position:relative;display:flex;",
+   "same": true
+  },
+  "margin_left=\"10vw\"": {
+   "generated": "margin-left:10vw;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_direction=\"row\"": {
+   "generated": "flex-direction:row;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_direction=\"column\"": {
+   "generated": "flex-direction:column;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_direction=\"row-reverse\"": {
+   "generated": "flex-direction:row-reverse;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_direction=\"column-reverse\"": {
+   "generated": "flex-direction:column-reverse;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_wrap=\"nowrap\"": {
+   "generated": "flex-wrap:nowrap;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_wrap=\"wrap\"": {
+   "generated": "flex-wrap:wrap;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_wrap=\"wrap-reverse\"": {
+   "generated": "flex-wrap:wrap-reverse;position:relative;display:flex;",
+   "same": true
+  },
+  "justify_content=\"flex-start\"": {
+   "generated": "justify-content:flex-start;position:relative;display:flex;",
+   "same": true
+  },
+  "justify_content=\"flex-end\"": {
+   "generated": "justify-content:flex-end;position:relative;display:flex;",
+   "same": true
+  },
+  "justify_content=\"center\"": {
+   "generated": "justify-content:center;position:relative;display:flex;",
+   "same": true
+  },
+  "justify_content=\"space-between\"": {
+   "generated": "justify-content:space-between;position:relative;display:flex;",
+   "same": true
+  },
+  "justify_content=\"space-around\"": {
+   "generated": "justify-content:space-around;position:relative;display:flex;",
+   "same": true
+  },
+  "justify_content=\"space-evenly\"": {
+   "generated": "justify-content:space-evenly;position:relative;display:flex;",
+   "same": true
+  },
+  "justify_content=\"normal\"": {
+   "generated": "justify-content:normal;position:relative;display:flex;",
+   "same": true
+  },
+  "justify_content=\"start\"": {
+   "generated": "justify-content:start;position:relative;display:flex;",
+   "same": true
+  },
+  "justify_content=\"end\"": {
+   "generated": "justify-content:end;position:relative;display:flex;",
+   "same": true
+  },
+  "align_items=\"flex-start\"": {
+   "generated": "align-items:flex-start;position:relative;display:flex;",
+   "same": true
+  },
+  "align_items=\"flex-end\"": {
+   "generated": "align-items:flex-end;position:relative;display:flex;",
+   "same": true
+  },
+  "align_items=\"center\"": {
+   "generated": "align-items:center;position:relative;display:flex;",
+   "same": true
+  },
+  "align_items=\"baseline\"": {
+   "generated": "align-items:baseline;position:relative;display:flex;",
+   "same": true
+  },
+  "align_items=\"stretch\"": {
+   "generated": "align-items:stretch;position:relative;display:flex;",
+   "same": true
+  },
+  "align_items=\"normal\"": {
+   "generated": "align-items:normal;position:relative;display:flex;",
+   "same": true
+  },
+  "align_items=\"start\"": {
+   "generated": "align-items:start;position:relative;display:flex;",
+   "same": true
+  },
+  "align_items=\"end\"": {
+   "generated": "align-items:end;position:relative;display:flex;",
+   "same": true
+  },
+  "align_items=\"self-start\"": {
+   "generated": "align-items:self-start;position:relative;display:flex;",
+   "same": true
+  },
+  "align_items=\"self-end\"": {
+   "generated": "align-items:self-end;position:relative;display:flex;",
+   "same": true
+  },
+  "align_self=\"auto\"": {
+   "generated": "align-self:auto;position:relative;display:flex;",
+   "same": true
+  },
+  "align_self=\"flex-start\"": {
+   "generated": "align-self:flex-start;position:relative;display:flex;",
+   "same": true
+  },
+  "align_self=\"flex-end\"": {
+   "generated": "align-self:flex-end;position:relative;display:flex;",
+   "same": true
+  },
+  "align_self=\"center\"": {
+   "generated": "align-self:center;position:relative;display:flex;",
+   "same": true
+  },
+  "align_self=\"baseline\"": {
+   "generated": "align-self:baseline;position:relative;display:flex;",
+   "same": true
+  },
+  "align_self=\"stretch\"": {
+   "generated": "align-self:stretch;position:relative;display:flex;",
+   "same": true
+  },
+  "align_self=\"start\"": {
+   "generated": "align-self:start;position:relative;display:flex;",
+   "same": true
+  },
+  "align_self=\"end\"": {
+   "generated": "align-self:end;position:relative;display:flex;",
+   "same": true
+  },
+  "align_self=\"self-start\"": {
+   "generated": "align-self:self-start;position:relative;display:flex;",
+   "same": true
+  },
+  "align_self=\"self-end\"": {
+   "generated": "align-self:self-end;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_grow=0": {
+   "generated": "flex-grow:0;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_grow=1": {
+   "generated": "flex-grow:1;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_grow=2.5": {
+   "generated": "flex-grow:2.5;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_grow=700": {
+   "generated": "flex-grow:700;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_shrink=0": {
+   "generated": "flex-shrink:0;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_shrink=1": {
+   "generated": "flex-shrink:1;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_shrink=2.5": {
+   "generated": "flex-shrink:2.5;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_shrink=700": {
+   "generated": "flex-shrink:700;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_basis=12": {
+   "generated": "flex-basis:12px;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_basis=\"50%\"": {
+   "generated": "flex-basis:50%;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_basis=\"auto\"": {
+   "generated": "flex-basis:auto;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_basis=\"1.5rem\"": {
+   "generated": "flex-basis:1.5rem;position:relative;display:flex;",
+   "same": true
+  },
+  "flex_basis=\"10vw\"": {
+   "generated": "flex-basis:10vw;position:relative;display:flex;",
+   "same": true
+  },
+  "position_type=\"relative\"": {
+   "generated": "position:relative;display:flex;",
+   "same": true
+  },
+  "position_type=\"absolute\"": {
+   "generated": "position:absolute;display:flex;",
+   "same": true
+  },
+  "position_type=\"static\"": {
+   "generated": "position:static;display:flex;",
+   "same": true
+  },
+  "position_type=\"sticky\"": {
+   "generated": "position:sticky;display:flex;",
+   "same": true
+  },
+  "top=12": {
+   "generated": "position:relative;top:12px;display:flex;",
+   "same": true
+  },
+  "top=\"50%\"": {
+   "generated": "position:relative;top:50%;display:flex;",
+   "same": true
+  },
+  "top=\"auto\"": {
+   "generated": "position:relative;top:auto;display:flex;",
+   "same": true
+  },
+  "top=\"1.5rem\"": {
+   "generated": "position:relative;top:1.5rem;display:flex;",
+   "same": true
+  },
+  "top=\"10vw\"": {
+   "generated": "position:relative;top:10vw;display:flex;",
+   "same": true
+  },
+  "right=12": {
+   "generated": "position:relative;right:12px;display:flex;",
+   "same": true
+  },
+  "right=\"50%\"": {
+   "generated": "position:relative;right:50%;display:flex;",
+   "same": true
+  },
+  "right=\"auto\"": {
+   "generated": "position:relative;right:auto;display:flex;",
+   "same": true
+  },
+  "right=\"1.5rem\"": {
+   "generated": "position:relative;right:1.5rem;display:flex;",
+   "same": true
+  },
+  "right=\"10vw\"": {
+   "generated": "position:relative;right:10vw;display:flex;",
+   "same": true
+  },
+  "bottom=12": {
+   "generated": "position:relative;bottom:12px;display:flex;",
+   "same": true
+  },
+  "bottom=\"50%\"": {
+   "generated": "position:relative;bottom:50%;display:flex;",
+   "same": true
+  },
+  "bottom=\"auto\"": {
+   "generated": "position:relative;bottom:auto;display:flex;",
+   "same": true
+  },
+  "bottom=\"1.5rem\"": {
+   "generated": "position:relative;bottom:1.5rem;display:flex;",
+   "same": true
+  },
+  "bottom=\"10vw\"": {
+   "generated": "position:relative;bottom:10vw;display:flex;",
+   "same": true
+  },
+  "left=12": {
+   "generated": "position:relative;left:12px;display:flex;",
+   "same": true
+  },
+  "left=\"50%\"": {
+   "generated": "position:relative;left:50%;display:flex;",
+   "same": true
+  },
+  "left=\"auto\"": {
+   "generated": "position:relative;left:auto;display:flex;",
+   "same": true
+  },
+  "left=\"1.5rem\"": {
+   "generated": "position:relative;left:1.5rem;display:flex;",
+   "same": true
+  },
+  "left=\"10vw\"": {
+   "generated": "position:relative;left:10vw;display:flex;",
+   "same": true
+  },
+  "row_gap=0": {
+   "generated": "position:relative;row-gap:0px;display:flex;",
+   "same": true
+  },
+  "row_gap=3": {
+   "generated": "position:relative;row-gap:3px;display:flex;",
+   "same": true
+  },
+  "row_gap=1.5": {
+   "generated": "position:relative;row-gap:1.5px;display:flex;",
+   "same": true
+  },
+  "row_gap=\"1rem\"": {
+   "generated": "position:relative;row-gap:1rem;display:flex;",
+   "same": true
+  },
+  "row_gap=\"2em\"": {
+   "generated": "position:relative;row-gap:2em;display:flex;",
+   "same": true
+  },
+  "column_gap=0": {
+   "generated": "position:relative;column-gap:0px;display:flex;",
+   "same": true
+  },
+  "column_gap=3": {
+   "generated": "position:relative;column-gap:3px;display:flex;",
+   "same": true
+  },
+  "column_gap=1.5": {
+   "generated": "position:relative;column-gap:1.5px;display:flex;",
+   "same": true
+  },
+  "column_gap=\"1rem\"": {
+   "generated": "position:relative;column-gap:1rem;display:flex;",
+   "same": true
+  },
+  "column_gap=\"2em\"": {
+   "generated": "position:relative;column-gap:2em;display:flex;",
+   "same": true
+  },
+  "display=\"block\"": {
+   "generated": "position:relative;display:block;",
+   "same": true
+  },
+  "display=\"flex\"": {
+   "generated": "position:relative;display:flex;",
+   "same": true
+  },
+  "display=\"grid\"": {
+   "generated": "position:relative;display:grid;",
+   "same": true
+  },
+  "display=\"none\"": {
+   "generated": "position:relative;display:none;",
+   "same": true
+  },
+  "box_sizing=\"content-box\"": {
+   "generated": "position:relative;display:flex;box-sizing:content-box;",
+   "same": true
+  },
+  "box_sizing=\"border-box\"": {
+   "generated": "position:relative;display:flex;box-sizing:border-box;",
+   "same": true
+  },
+  "overflow_x=\"visible\"": {
+   "generated": "position:relative;display:flex;overflow-x:visible;",
+   "same": true
+  },
+  "overflow_x=\"hidden\"": {
+   "generated": "position:relative;display:flex;overflow-x:hidden;",
+   "same": true
+  },
+  "overflow_x=\"scroll\"": {
+   "generated": "position:relative;display:flex;overflow-x:scroll;",
+   "same": true
+  },
+  "overflow_x=\"auto\"": {
+   "generated": "position:relative;display:flex;overflow-x:auto;",
+   "same": true
+  },
+  "overflow_x=\"clip\"": {
+   "generated": "position:relative;display:flex;overflow-x:clip;",
+   "same": true
+  },
+  "overflow_y=\"visible\"": {
+   "generated": "position:relative;display:flex;overflow-y:visible;",
+   "same": true
+  },
+  "overflow_y=\"hidden\"": {
+   "generated": "position:relative;display:flex;overflow-y:hidden;",
+   "same": true
+  },
+  "overflow_y=\"scroll\"": {
+   "generated": "position:relative;display:flex;overflow-y:scroll;",
+   "same": true
+  },
+  "overflow_y=\"auto\"": {
+   "generated": "position:relative;display:flex;overflow-y:auto;",
+   "same": true
+  },
+  "overflow_y=\"clip\"": {
+   "generated": "position:relative;display:flex;overflow-y:clip;",
+   "same": true
+  },
+  "border_width_top=0": {
+   "generated": "position:relative;display:flex;border-top-width:0px;border-top-style:solid;",
+   "same": true
+  },
+  "border_width_top=3": {
+   "generated": "position:relative;display:flex;border-top-width:3px;border-top-style:solid;",
+   "same": true
+  },
+  "border_width_top=1.5": {
+   "generated": "position:relative;display:flex;border-top-width:1.5px;border-top-style:solid;",
+   "same": true
+  },
+  "border_width_top=\"1rem\"": {
+   "generated": "position:relative;display:flex;border-top-width:1rem;border-top-style:solid;",
+   "same": true
+  },
+  "border_width_top=\"2em\"": {
+   "generated": "position:relative;display:flex;border-top-width:2em;border-top-style:solid;",
+   "same": true
+  },
+  "border_width_right=0": {
+   "generated": "position:relative;display:flex;border-right-width:0px;border-right-style:solid;",
+   "same": true
+  },
+  "border_width_right=3": {
+   "generated": "position:relative;display:flex;border-right-width:3px;border-right-style:solid;",
+   "same": true
+  },
+  "border_width_right=1.5": {
+   "generated": "position:relative;display:flex;border-right-width:1.5px;border-right-style:solid;",
+   "same": true
+  },
+  "border_width_right=\"1rem\"": {
+   "generated": "position:relative;display:flex;border-right-width:1rem;border-right-style:solid;",
+   "same": true
+  },
+  "border_width_right=\"2em\"": {
+   "generated": "position:relative;display:flex;border-right-width:2em;border-right-style:solid;",
+   "same": true
+  },
+  "border_width_bottom=0": {
+   "generated": "position:relative;display:flex;border-bottom-width:0px;border-bottom-style:solid;",
+   "same": true
+  },
+  "border_width_bottom=3": {
+   "generated": "position:relative;display:flex;border-bottom-width:3px;border-bottom-style:solid;",
+   "same": true
+  },
+  "border_width_bottom=1.5": {
+   "generated": "position:relative;display:flex;border-bottom-width:1.5px;border-bottom-style:solid;",
+   "same": true
+  },
+  "border_width_bottom=\"1rem\"": {
+   "generated": "position:relative;display:flex;border-bottom-width:1rem;border-bottom-style:solid;",
+   "same": true
+  },
+  "border_width_bottom=\"2em\"": {
+   "generated": "position:relative;display:flex;border-bottom-width:2em;border-bottom-style:solid;",
+   "same": true
+  },
+  "border_width_left=0": {
+   "generated": "position:relative;display:flex;border-left-width:0px;border-left-style:solid;",
+   "same": true
+  },
+  "border_width_left=3": {
+   "generated": "position:relative;display:flex;border-left-width:3px;border-left-style:solid;",
+   "same": true
+  },
+  "border_width_left=1.5": {
+   "generated": "position:relative;display:flex;border-left-width:1.5px;border-left-style:solid;",
+   "same": true
+  },
+  "border_width_left=\"1rem\"": {
+   "generated": "position:relative;display:flex;border-left-width:1rem;border-left-style:solid;",
+   "same": true
+  },
+  "border_width_left=\"2em\"": {
+   "generated": "position:relative;display:flex;border-left-width:2em;border-left-style:solid;",
+   "same": true
+  },
+  "background_color=\"#ff0000\"": {
+   "generated": "position:relative;display:flex;background-color:#ff0000ff;",
+   "same": true
+  },
+  "background_color=\"rgb(0 128 0 / 50%)\"": {
+   "generated": "position:relative;display:flex;background-color:#00800080;",
+   "same": true
+  },
+  "background_color=\"light-dark(#fff4d6, #40351c)\"": {
+   "generated": "position:relative;display:flex;background-color:light-dark(#fff4d6ff, #40351cff);",
+   "same": true
+  },
+  "background_color=\"transparent\"": {
+   "generated": "position:relative;display:flex;background-color:#00000000;",
+   "same": true
+  },
+  "background_color=\"currentcolor\"": {
+   "generated": "position:relative;display:flex;background-color:currentcolor;",
+   "same": true
+  },
+  "border_radius_top_left=12": {
+   "generated": "position:relative;display:flex;border-top-left-radius:12px;",
+   "same": true
+  },
+  "border_radius_top_left=\"50%\"": {
+   "generated": "position:relative;display:flex;border-top-left-radius:50%;",
+   "same": true
+  },
+  "border_radius_top_left=\"1.5rem\"": {
+   "generated": "position:relative;display:flex;border-top-left-radius:1.5rem;",
+   "same": true
+  },
+  "border_radius_top_left=\"10vw\"": {
+   "generated": "position:relative;display:flex;border-top-left-radius:10vw;",
+   "same": true
+  },
+  "border_radius_top_right=12": {
+   "generated": "position:relative;display:flex;border-top-right-radius:12px;",
+   "same": true
+  },
+  "border_radius_top_right=\"50%\"": {
+   "generated": "position:relative;display:flex;border-top-right-radius:50%;",
+   "same": true
+  },
+  "border_radius_top_right=\"1.5rem\"": {
+   "generated": "position:relative;display:flex;border-top-right-radius:1.5rem;",
+   "same": true
+  },
+  "border_radius_top_right=\"10vw\"": {
+   "generated": "position:relative;display:flex;border-top-right-radius:10vw;",
+   "same": true
+  },
+  "border_radius_bottom_right=12": {
+   "generated": "position:relative;display:flex;border-bottom-right-radius:12px;",
+   "same": true
+  },
+  "border_radius_bottom_right=\"50%\"": {
+   "generated": "position:relative;display:flex;border-bottom-right-radius:50%;",
+   "same": true
+  },
+  "border_radius_bottom_right=\"1.5rem\"": {
+   "generated": "position:relative;display:flex;border-bottom-right-radius:1.5rem;",
+   "same": true
+  },
+  "border_radius_bottom_right=\"10vw\"": {
+   "generated": "position:relative;display:flex;border-bottom-right-radius:10vw;",
+   "same": true
+  },
+  "border_radius_bottom_left=12": {
+   "generated": "position:relative;display:flex;border-bottom-left-radius:12px;",
+   "same": true
+  },
+  "border_radius_bottom_left=\"50%\"": {
+   "generated": "position:relative;display:flex;border-bottom-left-radius:50%;",
+   "same": true
+  },
+  "border_radius_bottom_left=\"1.5rem\"": {
+   "generated": "position:relative;display:flex;border-bottom-left-radius:1.5rem;",
+   "same": true
+  },
+  "border_radius_bottom_left=\"10vw\"": {
+   "generated": "position:relative;display:flex;border-bottom-left-radius:10vw;",
+   "same": true
+  },
+  "border_color_top=\"#ff0000\"": {
+   "generated": "position:relative;display:flex;border-top-color:#ff0000ff;",
+   "same": true
+  },
+  "border_color_top=\"rgb(0 128 0 / 50%)\"": {
+   "generated": "position:relative;display:flex;border-top-color:#00800080;",
+   "same": true
+  },
+  "border_color_top=\"light-dark(#fff4d6, #40351c)\"": {
+   "generated": "position:relative;display:flex;border-top-color:light-dark(#fff4d6ff, #40351cff);",
+   "same": true
+  },
+  "border_color_top=\"transparent\"": {
+   "generated": "position:relative;display:flex;border-top-color:#00000000;",
+   "same": true
+  },
+  "border_color_top=\"currentcolor\"": {
+   "generated": "position:relative;display:flex;border-top-color:currentcolor;",
+   "same": true
+  },
+  "border_color_right=\"#ff0000\"": {
+   "generated": "position:relative;display:flex;border-right-color:#ff0000ff;",
+   "same": true
+  },
+  "border_color_right=\"rgb(0 128 0 / 50%)\"": {
+   "generated": "position:relative;display:flex;border-right-color:#00800080;",
+   "same": true
+  },
+  "border_color_right=\"light-dark(#fff4d6, #40351c)\"": {
+   "generated": "position:relative;display:flex;border-right-color:light-dark(#fff4d6ff, #40351cff);",
+   "same": true
+  },
+  "border_color_right=\"transparent\"": {
+   "generated": "position:relative;display:flex;border-right-color:#00000000;",
+   "same": true
+  },
+  "border_color_right=\"currentcolor\"": {
+   "generated": "position:relative;display:flex;border-right-color:currentcolor;",
+   "same": true
+  },
+  "border_color_bottom=\"#ff0000\"": {
+   "generated": "position:relative;display:flex;border-bottom-color:#ff0000ff;",
+   "same": true
+  },
+  "border_color_bottom=\"rgb(0 128 0 / 50%)\"": {
+   "generated": "position:relative;display:flex;border-bottom-color:#00800080;",
+   "same": true
+  },
+  "border_color_bottom=\"light-dark(#fff4d6, #40351c)\"": {
+   "generated": "position:relative;display:flex;border-bottom-color:light-dark(#fff4d6ff, #40351cff);",
+   "same": true
+  },
+  "border_color_bottom=\"transparent\"": {
+   "generated": "position:relative;display:flex;border-bottom-color:#00000000;",
+   "same": true
+  },
+  "border_color_bottom=\"currentcolor\"": {
+   "generated": "position:relative;display:flex;border-bottom-color:currentcolor;",
+   "same": true
+  },
+  "border_color_left=\"#ff0000\"": {
+   "generated": "position:relative;display:flex;border-left-color:#ff0000ff;",
+   "same": true
+  },
+  "border_color_left=\"rgb(0 128 0 / 50%)\"": {
+   "generated": "position:relative;display:flex;border-left-color:#00800080;",
+   "same": true
+  },
+  "border_color_left=\"light-dark(#fff4d6, #40351c)\"": {
+   "generated": "position:relative;display:flex;border-left-color:light-dark(#fff4d6ff, #40351cff);",
+   "same": true
+  },
+  "border_color_left=\"transparent\"": {
+   "generated": "position:relative;display:flex;border-left-color:#00000000;",
+   "same": true
+  },
+  "border_color_left=\"currentcolor\"": {
+   "generated": "position:relative;display:flex;border-left-color:currentcolor;",
+   "same": true
+  },
+  "object_fit=\"fill\"": {
+   "generated": "position:relative;display:flex;object-fit:fill;",
+   "same": true
+  },
+  "object_fit=\"contain\"": {
+   "generated": "position:relative;display:flex;object-fit:contain;",
+   "same": true
+  },
+  "object_fit=\"cover\"": {
+   "generated": "position:relative;display:flex;object-fit:cover;",
+   "same": true
+  },
+  "object_fit=\"none\"": {
+   "generated": "position:relative;display:flex;object-fit:none;",
+   "same": true
+  },
+  "object_fit=\"scale-down\"": {
+   "generated": "position:relative;display:flex;object-fit:scale-down;",
+   "same": true
+  },
+  "font_size=0": {
+   "generated": "position:relative;display:flex;font-size:0px;",
+   "same": true
+  },
+  "font_size=3": {
+   "generated": "position:relative;display:flex;font-size:3px;",
+   "same": true
+  },
+  "font_size=1.5": {
+   "generated": "position:relative;display:flex;font-size:1.5px;",
+   "same": true
+  },
+  "font_size=\"1rem\"": {
+   "generated": "position:relative;display:flex;font-size:1rem;",
+   "same": true
+  },
+  "font_size=\"2em\"": {
+   "generated": "position:relative;display:flex;font-size:2em;",
+   "same": true
+  },
+  "font_weight=0": {
+   "generated": "position:relative;display:flex;font-weight:0;",
+   "same": true
+  },
+  "font_weight=1": {
+   "generated": "position:relative;display:flex;font-weight:1;",
+   "same": true
+  },
+  "font_weight=700": {
+   "generated": "position:relative;display:flex;font-weight:700;",
+   "same": true
+  },
+  "font_style=\"normal\"": {
+   "generated": "position:relative;display:flex;font-style:normal;",
+   "same": true
+  },
+  "font_style=\"italic\"": {
+   "generated": "position:relative;display:flex;font-style:italic;",
+   "same": true
+  },
+  "font_family=\"Georgia, serif\"": {
+   "generated": "position:relative;display:flex;font-family:\"Georgia\",serif;",
+   "same": true
+  },
+  "font_family=\"monospace\"": {
+   "generated": "position:relative;display:flex;font-family:monospace;",
+   "same": true
+  },
+  "font_family=\"system-ui\"": {
+   "generated": "position:relative;display:flex;font-family:system-ui;",
+   "same": true
+  },
+  "text_align=\"left\"": {
+   "generated": "position:relative;display:flex;text-align:left;",
+   "same": true
+  },
+  "text_align=\"center\"": {
+   "generated": "position:relative;display:flex;text-align:center;",
+   "same": true
+  },
+  "text_align=\"right\"": {
+   "generated": "position:relative;display:flex;text-align:right;",
+   "same": true
+  },
+  "text_align=\"justify\"": {
+   "generated": "position:relative;display:flex;text-align:justify;",
+   "same": true
+  },
+  "text_align=\"start\"": {
+   "generated": "position:relative;display:flex;text-align:start;",
+   "same": true
+  },
+  "text_align=\"end\"": {
+   "generated": "position:relative;display:flex;text-align:end;",
+   "same": true
+  },
+  "line_height=1.5": {
+   "generated": "position:relative;display:flex;line-height:1.5;",
+   "same": true
+  },
+  "line_height=\"20px\"": {
+   "generated": "position:relative;display:flex;line-height:20px;",
+   "same": true
+  },
+  "line_height=\"normal\"": {
+   "generated": "position:relative;display:flex;line-height:normal;",
+   "same": true
+  },
+  "letter_spacing=0": {
+   "generated": "position:relative;display:flex;letter-spacing:0px;",
+   "same": true
+  },
+  "letter_spacing=3": {
+   "generated": "position:relative;display:flex;letter-spacing:3px;",
+   "same": true
+  },
+  "letter_spacing=1.5": {
+   "generated": "position:relative;display:flex;letter-spacing:1.5px;",
+   "same": true
+  },
+  "letter_spacing=\"1rem\"": {
+   "generated": "position:relative;display:flex;letter-spacing:1rem;",
+   "same": true
+  },
+  "letter_spacing=\"2em\"": {
+   "generated": "position:relative;display:flex;letter-spacing:2em;",
+   "same": true
+  },
+  "font_variant_numeric=\"normal\"": {
+   "generated": "position:relative;display:flex;font-variant-numeric:normal;",
+   "same": true
+  },
+  "font_variant_numeric=\"tabular-nums\"": {
+   "generated": "position:relative;display:flex;font-variant-numeric:tabular-nums;",
+   "same": true
+  },
+  "text_color=\"#ff0000\"": {
+   "generated": "position:relative;display:flex;color:#ff0000ff;",
+   "same": true
+  },
+  "text_color=\"rgb(0 128 0 / 50%)\"": {
+   "generated": "position:relative;display:flex;color:#00800080;",
+   "same": true
+  },
+  "text_color=\"light-dark(#fff4d6, #40351c)\"": {
+   "generated": "position:relative;display:flex;color:light-dark(#fff4d6ff, #40351cff);",
+   "same": true
+  },
+  "text_color=\"transparent\"": {
+   "generated": "position:relative;display:flex;color:#00000000;",
+   "same": true
+  },
+  "text_color=\"currentcolor\"": {
+   "generated": "position:relative;display:flex;color:unset;",
+   "same": true
+  },
+  "white_space=\"normal\"": {
+   "generated": "position:relative;display:flex;white-space:normal;",
+   "same": true
+  },
+  "white_space=\"pre-wrap\"": {
+   "generated": "position:relative;display:flex;white-space:pre-wrap;",
+   "same": true
+  },
+  "white_space=\"nowrap\"": {
+   "generated": "position:relative;display:flex;white-space:nowrap;",
+   "same": true
+  },
+  "white_space=\"pre-line\"": {
+   "generated": "position:relative;display:flex;white-space:pre-line;",
+   "same": true
+  },
+  "white_space=\"pre\"": {
+   "generated": "position:relative;display:flex;white-space:pre;",
+   "same": true
+  },
+  "touch_action=\"auto\"": {
+   "generated": "position:relative;display:flex;touch-action:auto;",
+   "same": true
+  },
+  "touch_action=\"none\"": {
+   "generated": "position:relative;display:flex;touch-action:none;",
+   "same": true
+  },
+  "touch_action=\"pan-x\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-x;",
+   "same": true
+  },
+  "touch_action=\"pan-y\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-y;",
+   "same": true
+  },
+  "touch_action=\"pan-left\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-left;",
+   "same": true
+  },
+  "touch_action=\"pan-right\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-right;",
+   "same": true
+  },
+  "touch_action=\"pan-up\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-up;",
+   "same": true
+  },
+  "touch_action=\"pan-down\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-down;",
+   "same": true
+  },
+  "touch_action=\"pan-left pan-y\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-left pan-y;",
+   "same": true
+  },
+  "touch_action=\"pan-right pan-y\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-right pan-y;",
+   "same": true
+  },
+  "touch_action=\"pan-x pan-up\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-x pan-up;",
+   "same": true
+  },
+  "touch_action=\"pan-x pan-down\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-x pan-down;",
+   "same": true
+  },
+  "touch_action=\"manipulation\"": {
+   "generated": "position:relative;display:flex;touch-action:manipulation;",
+   "same": true
+  },
+  "touch_action=\"pan-x pan-y\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-x pan-y;",
+   "same": true
+  },
+  "touch_action=\"pan-left pan-up\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-left pan-up;",
+   "same": true
+  },
+  "touch_action=\"pan-left pan-down\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-left pan-down;",
+   "same": true
+  },
+  "touch_action=\"pan-right pan-up\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-right pan-up;",
+   "same": true
+  },
+  "touch_action=\"pan-right pan-down\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-right pan-down;",
+   "same": true
+  },
+  "touch_action=\"pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pinch-zoom;",
+   "same": true
+  },
+  "touch_action=\"pan-y pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-y pinch-zoom;",
+   "same": true
+  },
+  "touch_action=\"pan-up pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-up pinch-zoom;",
+   "same": true
+  },
+  "touch_action=\"pan-down pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-down pinch-zoom;",
+   "same": true
+  },
+  "touch_action=\"pan-x pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-x pinch-zoom;",
+   "same": true
+  },
+  "touch_action=\"pan-x pan-y pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-x pan-y pinch-zoom;",
+   "same": true
+  },
+  "touch_action=\"pan-x pan-up pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-x pan-up pinch-zoom;",
+   "same": true
+  },
+  "touch_action=\"pan-x pan-down pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-x pan-down pinch-zoom;",
+   "same": true
+  },
+  "touch_action=\"pan-left pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-left pinch-zoom;",
+   "same": true
+  },
+  "touch_action=\"pan-left pan-y pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-left pan-y pinch-zoom;",
+   "same": true
+  },
+  "touch_action=\"pan-left pan-up pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-left pan-up pinch-zoom;",
+   "same": true
+  },
+  "touch_action=\"pan-left pan-down pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-left pan-down pinch-zoom;",
+   "same": true
+  },
+  "touch_action=\"pan-right pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-right pinch-zoom;",
+   "same": true
+  },
+  "touch_action=\"pan-right pan-y pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-right pan-y pinch-zoom;",
+   "same": true
+  },
+  "touch_action=\"pan-right pan-up pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-right pan-up pinch-zoom;",
+   "same": true
+  },
+  "touch_action=\"pan-right pan-down pinch-zoom\"": {
+   "generated": "position:relative;display:flex;touch-action:pan-right pan-down pinch-zoom;",
+   "same": true
+  },
+  "overflow_wrap=\"normal\"": {
+   "generated": "position:relative;display:flex;overflow-wrap:normal;",
+   "same": true
+  },
+  "overflow_wrap=\"break-word\"": {
+   "generated": "position:relative;display:flex;overflow-wrap:break-word;",
+   "same": true
+  },
+  "overflow_wrap=\"anywhere\"": {
+   "generated": "position:relative;display:flex;overflow-wrap:anywhere;",
+   "same": true
+  },
+  "border_style_top=\"none\"": {
+   "generated": "position:relative;display:flex;border-top-style:none;",
+   "same": true
+  },
+  "border_style_top=\"hidden\"": {
+   "generated": "position:relative;display:flex;border-top-style:hidden;",
+   "same": true
+  },
+  "border_style_top=\"solid\"": {
+   "generated": "position:relative;display:flex;border-top-style:solid;",
+   "same": true
+  },
+  "border_style_top=\"inset\"": {
+   "generated": "position:relative;display:flex;border-top-style:inset;",
+   "same": true
+  },
+  "border_style_top=\"dotted\"": {
+   "generated": "position:relative;display:flex;border-top-style:dotted;",
+   "same": true
+  },
+  "border_style_top=\"dashed\"": {
+   "generated": "position:relative;display:flex;border-top-style:dashed;",
+   "same": true
+  },
+  "border_style_right=\"none\"": {
+   "generated": "position:relative;display:flex;border-right-style:none;",
+   "same": true
+  },
+  "border_style_right=\"hidden\"": {
+   "generated": "position:relative;display:flex;border-right-style:hidden;",
+   "same": true
+  },
+  "border_style_right=\"solid\"": {
+   "generated": "position:relative;display:flex;border-right-style:solid;",
+   "same": true
+  },
+  "border_style_right=\"inset\"": {
+   "generated": "position:relative;display:flex;border-right-style:inset;",
+   "same": true
+  },
+  "border_style_right=\"dotted\"": {
+   "generated": "position:relative;display:flex;border-right-style:dotted;",
+   "same": true
+  },
+  "border_style_right=\"dashed\"": {
+   "generated": "position:relative;display:flex;border-right-style:dashed;",
+   "same": true
+  },
+  "border_style_bottom=\"none\"": {
+   "generated": "position:relative;display:flex;border-bottom-style:none;",
+   "same": true
+  },
+  "border_style_bottom=\"hidden\"": {
+   "generated": "position:relative;display:flex;border-bottom-style:hidden;",
+   "same": true
+  },
+  "border_style_bottom=\"solid\"": {
+   "generated": "position:relative;display:flex;border-bottom-style:solid;",
+   "same": true
+  },
+  "border_style_bottom=\"inset\"": {
+   "generated": "position:relative;display:flex;border-bottom-style:inset;",
+   "same": true
+  },
+  "border_style_bottom=\"dotted\"": {
+   "generated": "position:relative;display:flex;border-bottom-style:dotted;",
+   "same": true
+  },
+  "border_style_bottom=\"dashed\"": {
+   "generated": "position:relative;display:flex;border-bottom-style:dashed;",
+   "same": true
+  },
+  "border_style_left=\"none\"": {
+   "generated": "position:relative;display:flex;border-left-style:none;",
+   "same": true
+  },
+  "border_style_left=\"hidden\"": {
+   "generated": "position:relative;display:flex;border-left-style:hidden;",
+   "same": true
+  },
+  "border_style_left=\"solid\"": {
+   "generated": "position:relative;display:flex;border-left-style:solid;",
+   "same": true
+  },
+  "border_style_left=\"inset\"": {
+   "generated": "position:relative;display:flex;border-left-style:inset;",
+   "same": true
+  },
+  "border_style_left=\"dotted\"": {
+   "generated": "position:relative;display:flex;border-left-style:dotted;",
+   "same": true
+  },
+  "border_style_left=\"dashed\"": {
+   "generated": "position:relative;display:flex;border-left-style:dashed;",
+   "same": true
+  },
+  "accent_color=\"#ff0000\"": {
+   "generated": "position:relative;display:flex;accent-color:#ff0000ff;",
+   "same": true
+  },
+  "accent_color=\"rgb(0 128 0 / 50%)\"": {
+   "generated": "position:relative;display:flex;accent-color:#00800080;",
+   "same": true
+  },
+  "accent_color=\"auto\"": {
+   "generated": "position:relative;display:flex;accent-color:auto;",
+   "same": true
+  },
+  "appearance=\"auto\"": {
+   "generated": "position:relative;display:flex;appearance:auto;",
+   "same": true
+  },
+  "appearance=\"none\"": {
+   "generated": "position:relative;display:flex;appearance:none;",
+   "same": true
+  },
+  "corner_shape=\"squircle\"": {
+   "generated": "position:relative;display:flex;corner-shape:squircle;",
+   "same": true
+  },
+  "corner_shape=\"bevel round\"": {
+   "generated": "position:relative;display:flex;corner-shape:bevel round bevel round;",
+   "same": true
+  },
+  "corner_shape=\"superellipse(3)\"": {
+   "generated": "position:relative;display:flex;corner-shape:superellipse(3);",
+   "same": true
+  },
+  "hyphens=\"none\"": {
+   "generated": "position:relative;display:flex;hyphens:none;",
+   "same": true
+  },
+  "hyphens=\"manual\"": {
+   "generated": "position:relative;display:flex;hyphens:manual;",
+   "same": true
+  },
+  "hyphens=\"auto\"": {
+   "generated": "position:relative;display:flex;hyphens:auto;",
+   "same": true
+  },
+  "color_scheme=\"light\"": {
+   "generated": "position:relative;display:flex;color-scheme:light;",
+   "same": true
+  },
+  "color_scheme=\"dark\"": {
+   "generated": "position:relative;display:flex;color-scheme:dark;",
+   "same": true
+  }
+ }
+}

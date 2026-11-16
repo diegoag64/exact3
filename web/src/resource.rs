@@ -326,10 +326,12 @@ pub(crate) fn children(
             let b = plan.binding(id);
             let value = expr(plan, b.expr)?;
             if b.kind == BindingKind::Style {
-                let (.., name, unit) = crate::projection::STYLES
+                if !crate::projection::STYLES
                     .iter()
-                    .find(|(s, ..)| *s as u16 == b.id)
-                    .ok_or_else(||format!("resource style {} projection",b.id))?;
+                    .any(|(s, ..)| *s as u16 == b.id)
+                {
+                    return Err(format!("resource style {} projection", b.id));
+                }
                 let value = match crate::lowering::lower(plan, b.expr)?.value {
                     crate::lowering::Expr::Number(n) => exact_plan::Value::Number(n),
                     crate::lowering::Expr::Text(s) => exact_plan::Value::str(&s),
@@ -343,10 +345,8 @@ pub(crate) fn children(
                 if !names.is_empty() {
                     tokens.insert(id.name(), value.text().to_string());
                 }
-                styles.push(quote(&format!(
-                    "{name}:{};",
-                    crate::projection::style_value(&style, id, unit)?
-                )));
+                let css = crate::projection::styles::declaration(&style, id, plan)?;
+                styles.push(quote(&css));
             } else if b.kind == BindingKind::Prop {
                 match b.id {
                     n if n == PropId::NavigationKey as u16 && !outlet.is_empty() && !node.bindings.iter().any(|b| plan.binding(b).id == PropId::NavigationBack as u16) => inert = format!(",inert:{value}!=={outlet}"),

@@ -6,6 +6,11 @@ use exact_diag::{Diagnostic, Range};
 use exact_kernel::{Kernel, NodeRef, NodeType, PropId, RowValue, StyleId};
 use exact_runner::Runner;
 use std::{collections::BTreeMap, path::Path};
+#[path = "styles.rs"]
+pub(crate) mod styles;
+#[cfg(test)]
+#[path = "styles_tests.rs"]
+mod styles_tests;
 const ELEMENTS: &[(NodeType, &str)] = &[
     (NodeType::TextInput, "input"),
     (NodeType::Control, "button"),
@@ -125,7 +130,9 @@ fn emit(
     let heading = heading_tag(&node.props).map_err(|e| unsupported(e).range(range.clone()))?;
     let tag = heading.as_deref().unwrap_or_else(|| if crate::routes::joined(runner.plan()) { node.props.str(PropId::SemanticTag).unwrap_or(tag) } else { tag });
     let pressable = node.node_type == NodeType::Pressable && tag == "button";
-    let css = styles(&node, site.0, census).map(|css| if pressable { format!("{RESET}{css}") } else { css })
+    let reset = if pressable { RESET } else { "" };
+    let css = styles(&node, site.0, runner.plan(), census)
+        .map(|css| format!("{reset}{css}"))
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
     let mut attrs = if *live { format!(" data-k=\"n{}\"", site.0) } else { String::new() } + if pressable { " type=\"button\"" } else { "" };
     for (id, value) in node.props.iter() {
@@ -251,87 +258,22 @@ fn unsupported(message: impl Into<String>) -> Diagnostic {
 /// declarations remove the user agent's button box and type, and keep its focus and keys.
 pub(crate) const RESET: &str = "background:none;border:0;padding:0;font:inherit;color:inherit;";
 
-// Units and names come from the kernel vocabulary; this table admits the thin static slice.
-pub(crate) const STYLES: &[(StyleId, &str, &str)] = &[
-    (StyleId::TextAlign, "text-align", ""),
-    (StyleId::TextColor, "color", ""),
-    (StyleId::PositionType, "position", ""),
-    (StyleId::Top, "top", "px"),
-    (StyleId::Right, "right", "px"),
-    (StyleId::Bottom, "bottom", "px"),
-    (StyleId::Left, "left", "px"),
-    (StyleId::RowGap, "row-gap", "px"),
-    (StyleId::ColumnGap, "column-gap", "px"),
-    (StyleId::BoxSizing, "box-sizing", ""),
-    (StyleId::Appearance, "appearance", ""),
-    (StyleId::Display, "display", ""),
-    (StyleId::FlexDirection, "flex-direction", ""),
-    (StyleId::Width, "width", ""),
-    (StyleId::Height, "height", ""),
-    (StyleId::PaddingTop, "padding-top", "px"),
-    (StyleId::PaddingRight, "padding-right", "px"),
-    (StyleId::PaddingBottom, "padding-bottom", "px"),
-    (StyleId::PaddingLeft, "padding-left", "px"),
-    (StyleId::FontSize, "font-size", "px"),
-    (StyleId::FontWeight, "font-weight", ""),
-    (StyleId::LineHeight, "line-height", ""),
-];
+pub(crate) use styles::STYLES;
 
 fn styles(
     node: &NodeRef<'_>,
     site: u32,
+    plan: &exact_plan::Plan,
     census: &mut crate::census::Census,
 ) -> Result<String, String> {
     let mut css = String::new();
     for id in node.style.mask.union(node.style.written).iter() {
         let key = format!("style {site}:{}", id.name());
         census.want(key.clone());
-        let (_, name, unit) = STYLES
-            .iter()
-            .find(|(row, ..)| *row == id)
-            .ok_or_else(|| format!("style {} projection", id.name()))?;
-        let value = style_value(node.style, id, unit)?;
-        css.push_str(&format!("{name}:{value};"));
+        css.push_str(&styles::declaration(node.style, id, plan)?);
         census.record(key, "markup");
     }
     Ok(css)
-}
-
-pub(crate) fn style_value(
-    style: &exact_kernel::StyleProps,
-    id: StyleId,
-    unit: &str,
-) -> Result<String, String> {
-    Ok(if !style.mask.has(id) {
-        "unset".into()
-    } else if let Some((relative, value)) = style.relative.get(id) {
-        use exact_kernel::style::relative::Unit;
-        match relative {
-            Unit::Rem => format!("{value}rem"),
-            Unit::Em => format!("{value}em"),
-            Unit::Viewport(unit) => format!("{value}{}", unit.name()),
-            Unit::TextStyle(_) => {
-                let medium = exact_kernel::style::relative::MEDIUM;
-                let rem = relative.px(value, medium, medium, 1., &Default::default()) / medium;
-                format!("{rem}rem")
-            }
-            _ => return Err(format!("relative style {} projection", id.name())),
-        }
-    } else {
-        match style.get(id) {
-            RowValue::Enum(value) => value.into(),
-            RowValue::Number(value) => format!("{value}{unit}"),
-            RowValue::Dimension(value) => match value {
-                exact_kernel::Dimension::Auto => "auto".into(),
-                exact_kernel::Dimension::Points(value) => format!("{value}px"),
-                exact_kernel::Dimension::Percent(value) => format!("{value}%"),
-                _ => return Err(format!("dimension {} projection", id.name())),
-            },
-            RowValue::LineHeight(value) => value.css(),
-            RowValue::ColorValue(value) => { let mut css=String::new();exact_kernel::gradient::color_css(&mut css,value);css },
-            _ => return Err(format!("style {} value projection", id.name())),
-        }
-    })
 }
 
 pub(crate) fn boot(plan: exact_plan::Plan, route: &str) -> Result<Runner<()>, Box<Diagnostic>> {

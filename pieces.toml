@@ -76,7 +76,11 @@ interface = "web/src/lib.rs"
 # launched and accepted source beside its design, the development page rebuilt from an
 # edited source in memory, and the refusal of an edit whose page scripts differ beyond
 # their style and site tables (tokens.rs). Release publications retain their bytes.
-ceiling = 3544
+# 3544 -> 3707 (+163, 10 of them the repository formatter) buys the style table (styles.rs): a disposition for each of the
+# 248 rows, checked exhaustive at compile time, and 68 printed rows through nine printers
+# (46 census styles and viewport lengths added). The hand-written list and its value
+# arms are deleted; CSS names are read from Contract's. Release publications retain their bytes.
+ceiling = 3707
 
 [[piece]]
 path = "cli"

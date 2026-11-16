@@ -12,6 +12,7 @@
 #[path = "../../../web/src/routes.rs"] mod routes;
 #[path = "../../../web/src/snapshot.rs"] mod snapshot;
 #[path = "../../../web/src/url_inputs.rs"] mod url_inputs;
+#[cfg(test)] use exact_static_web::{build, Build};
 use exact_engine_api::{Engine, Platform, Metrics};
 use exact_engine_interim::{Interim, DEFAULT_VIEWPORT};
 use serde_json::{json, Value};
