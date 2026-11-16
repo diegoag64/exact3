@@ -1,5 +1,6 @@
 use exact_kernel::{AxisOffer, Kernel, NodeType, Offer, Op, PropId, PropValue, StyleId, StyleProps, StyleValue};
 use layout_contract::counts::{self, Ev};
+use layout_contract::contract::{Available, Length};
 use layout_contract::*;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -161,9 +162,13 @@ fn runs(name: &str, build: &dyn Fn() -> Kernel) {
     bare.compute_layout(r, phone(390.0)).unwrap();
     let cost = counts::cost(&mut bare, r, phone(430.0));
     let (solver, a) = (wrap::KernelSolver::new(bare, 1, 0), counts::instructions());
-    let fragments = (solver.fragment(r), counts::instructions() - a).1;
+    let space = wrap::root_space(Available::Definite(Length::solved(430.0)), Available::Definite(Length::solved(844.0)), 0);
+    let fragments = (solver.fragments(r, &space, None), counts::instructions() - a).1;
+    let a = counts::instructions();
+    let digest = (solver.inputs(r, &mut HashMap::new()), counts::instructions() - a).1;
     println!("{name}: {} nodes, {} independent formatting contexts, {} rows; one reading costs {floor} instructions; \
-              the resize unobserved {cost}; its fragments from the publication {fragments}", k.live_count(), ifc.len(), rows.len());
+              the resize unobserved {cost}; its fragments from the publication {fragments}, of which the inputs digest {digest}",
+              k.live_count(), ifc.len(), rows.len());
     for (policy, points, every) in [("root", HashSet::new(), false), ("formatting contexts", ifc, false), ("rows", rows, false), ("every question", HashSet::new(), true)] {
         let mut k = build();
         let r = root(&k);
@@ -179,22 +184,53 @@ fn runs(name: &str, build: &dyn Fn() -> Kernel) {
     }
 }
 
+/// Every corpus tree under every change; prints a line per kind and returns every difference.
+fn changes(all: &[Case], fault: wrap::Fault) -> Vec<String> {
+    let tallies = change::run(all, fault);
+    tallies.iter().for_each(|t| println!("{t}"));
+    let (pairs, nodes) = tallies.iter().fold((0, 0), |s, t| (s.0 + t.pairs, s.1 + t.nodes));
+    let diffs: Vec<String> = tallies.into_iter().flat_map(|t| t.differences).collect();
+    println!("after a change: {pairs} tree and change pairs, {nodes} fragments, {} differences", diffs.len());
+    diffs
+}
+
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_default();
     let src = |s: String| move || corpus::source(&s);
     match arg.as_str() {
         "check" | "seed" => {
             let (mut diffs, mut nodes, mut cases) = (Vec::new(), 0, 0);
-            for c in corpus(&repo()).unwrap_or_else(|e| panic!("{e}")) {
+            let all = corpus(&repo()).unwrap_or_else(|e| panic!("{e}"));
+            for c in &all {
+                let c = case(c.name.clone(), c.kernel.rehydrate(Box::new(exact_kernel::MonospaceMeasurer::default())), c.width, c.height);
                 let (d, n) = check(c, arg == "seed");
                 diffs.extend(d);
                 nodes += n;
                 cases += 1;
             }
-            for d in diffs.iter().take(10) {
+            println!("first layouts: {cases} trees, {nodes} fragments compared, {} differences", diffs.len());
+            if arg == "check" {
+                let (differential, rest) = all.split_at(1536);
+                println!("after a change, the differential trees:");
+                diffs.extend(changes(differential, wrap::Fault::None));
+                println!("after a change, the lists and apps:");
+                diffs.extend(changes(rest, wrap::Fault::None));
+            }
+            for d in &diffs {
                 eprintln!("{d}");
             }
-            println!("{cases} trees, {nodes} fragments compared, {} differences", diffs.len());
+            std::process::exit(i32::from(!diffs.is_empty()));
+        }
+        "seed-inputs" | "seed-offsets" | "seed-moved" => {
+            let fault = match arg.as_str() {
+                "seed-inputs" => wrap::Fault::StaleInputs,
+                "seed-offsets" => wrap::Fault::StaleOffsets,
+                _ => wrap::Fault::Moved,
+            };
+            let diffs = changes(&corpus(&repo()).unwrap_or_else(|e| panic!("{e}")), fault);
+            for d in diffs.iter().take(20) {
+                eprintln!("{d}");
+            }
             std::process::exit(i32::from(!diffs.is_empty()));
         }
         "questions" => {
@@ -231,6 +267,6 @@ fn main() {
                 println!("{what}: {fails} of 1,000,000 pairs to 1/1000 px do not compose back exactly in f32");
             }
         }
-        _ => eprintln!("usage: layout-contract check | seed | questions | reuse | runs | roundtrip"),
+        _ => eprintln!("usage: layout-contract check | seed | seed-inputs | seed-offsets | seed-moved | questions | reuse | runs | roundtrip"),
     }
 }

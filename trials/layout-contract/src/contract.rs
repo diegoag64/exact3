@@ -73,8 +73,10 @@ pub struct Fragmentainer {
     pub each: Length,
 }
 
-/// What a parent asks a child to be laid out in. Two spaces that compare equal give the same
-/// fragment, for the same node at the same change stamp.
+/// What a parent asks a child to be laid out in. Everything a fragment depends on from outside
+/// its own subtree is here: what a sibling or an ancestor contributes (a stretched size, a
+/// percentage basis, exclusions, margins it collapses with) reaches the child only through
+/// its space. Two equal spaces give the same fragment for the same node and `Inputs`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Space {
     pub inline: Available,
@@ -90,15 +92,25 @@ pub struct Space {
     pub content_only: bool,
     /// Percentage bases, inline then block (CSS Values 4 §4.3); `None` is indefinite.
     pub percent: [Option<Length>; 2],
-    /// Whether the child's block-start margin may collapse with its parent's (CSS 2 §8.3.1).
-    pub collapse_margins: bool,
+    /// Whether the child's block-start and block-end margins may collapse through it with its
+    /// parent's (CSS 2 §8.3.1). The solver asks each end separately.
+    pub collapse_margins: [bool; 2],
     /// Exclusions inherited from an enclosing context; empty for an independent one.
     pub exclusions: Rc<[Exclusion]>,
     pub fragmentainer: Option<Fragmentainer>,
-    /// The region's environment (viewport, safe area, root font size, text scale, direction
-    /// defaults; LLP 1172.004 E2), by revision.
+    /// The region's environment (safe area, root font size, text scale, direction defaults;
+    /// LLP 1172.004 E2), by revision. Not the viewport: a viewport unit resolves into the
+    /// computed style of the node that has one, so it is in that node's `Inputs`, and a
+    /// rotation leaves every box that has none reusable.
     pub environment: u64,
 }
+
+/// A digest of everything in a node's subtree that its fragment depends on besides its
+/// space: each box's computed style (inherited values and viewport units resolved), its
+/// content (text, an intrinsic size) and its children, in order. A change anywhere inside
+/// changes it; a change outside reaches the node only through its space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Inputs(pub u64);
 
 /// A node's identity, generation-checked: a fragment never answers for a reused slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -115,10 +127,16 @@ pub struct Placed {
 }
 
 /// The result of laying a node out under one space. Immutable; shared by `Rc` wherever an
-/// unchanged subtree is reused.
+/// unchanged subtree is reused. Its position is not in it: an offset belongs to the parent's
+/// `Placed`, so a reused fragment is placed afresh by a parent that was laid out again.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fragment {
     pub node: NodeKey,
+    /// The space it was laid out under and its subtree's inputs then. A solver may hand it back
+    /// unchanged for `node` only while both are equal to the node's current ones. `None`: no
+    /// space of its own (a box inside a hidden one), so it is never handed back.
+    pub space: Option<Space>,
+    pub inputs: Inputs,
     /// Border box.
     pub size: Size,
     /// Scrollable overflow in the box's own space (what a scroll container's document is sized
@@ -169,7 +187,10 @@ pub enum Step {
 
 /// A solver behind the interface.
 pub trait Solver {
-    fn start(&mut self, node: NodeKey, space: &Space, budget: Budget) -> Step;
+    /// Lay `node` out under `space`. `previous` is the fragment tree of its last layout, offered
+    /// for reuse: a fragment in it whose node, space and inputs still hold may come back
+    /// unchanged, the same `Rc`.
+    fn start(&mut self, node: NodeKey, space: &Space, previous: Option<&Rc<Fragment>>, budget: Budget) -> Step;
     fn resume(&mut self, job: JobId, budget: Budget) -> Step;
     /// Drop a job's partial state. A later `resume` of it is refused.
     fn cancel(&mut self, job: JobId);

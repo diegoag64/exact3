@@ -136,6 +136,16 @@ paths = ["trials/scene-comparison", "engine", "apps/notes"]
 reason = "A standalone trial with its own workspace and target; its simulator comparison is run by hand (its README)."
 
 [[unit]]
+check = "cargo test --release --locked --manifest-path trials/layout-contract/Cargo.toml"
+prepare = "trials/layout-contract/prepare"
+gate = false
+paths = ["trials/layout-contract", "kernel", "vendor/taffy", "textflow", "runner", "plan", "contract/cli", "apps/hello", "apps/notes", "apps/web-fixture"]
+measured_ms = 9819
+budget_ms = 19700
+# Processor readings_ms = [8728, 9819, 8763, 8698, 8972]
+reason = "The layout contract's equality check (LLP 1177.018): fragments equal the copied kernel's publication on 1,545 first layouts and on 10,798 layouts after a change, fresh and reused, and its four seeds are refused. It builds its own release workspace against the patched copy of vendor/taffy that prepare makes; the kernel's paths already select 24607 of the 27000 ms margin."
+
+[[unit]]
 check = "cargo test -p exact-data-host"
 gate = true
 budget_ms = 2600

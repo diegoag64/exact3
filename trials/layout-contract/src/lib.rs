@@ -1,5 +1,6 @@
 //! The layout contract trial (LLP 1177.018): the constraint-to-fragment interface as types, the
 //! copied kernel wrapped behind it, and readings of the questions it asks and how long it runs.
+pub mod change;
 pub mod contract;
 pub mod corpus;
 pub mod counts;
@@ -51,7 +52,7 @@ pub fn check(c: Case, perturb: bool) -> (Vec<String>, usize) {
     let (mut diffs, mut nodes) = (Vec::new(), 0);
     for root in roots {
         let generation = solver.kernel.node(root).unwrap().key.generation;
-        match solver.start(NodeKey { id: root, generation }, &space, Budget(u32::MAX)) {
+        match solver.start(NodeKey { id: root, generation }, &space, None, Budget(u32::MAX)) {
             Step::Done { fragment, .. } => {
                 let mut f = (*fragment).clone();
                 if perturb {
