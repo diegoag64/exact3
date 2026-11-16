@@ -64,8 +64,9 @@ script_brotli = 1953
 # and idle assignment settlement add 442 raw / 94 Brotli document bytes.
 # Other pages keep their existing bytes.
 # An unhandled input and its guarded door add 221 raw / 38 Brotli document bytes.
+# A refused reply reuses its own apply with a failure answer: document -333 raw / -24 Brotli, script -333 / -23.
 [saves]
-raw = 21332
-brotli = 5136
-script = 18231
-script_brotli = 4690
+raw = 20999
+brotli = 5112
+script = 17898
+script_brotli = 4667

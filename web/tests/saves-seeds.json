@@ -87,8 +87,8 @@
     "automatic": false,
     "edits": [
       {
-        "to": "if(false){const error=turn.error;",
-        "from": "if(result==='CommitRefused'){const error=turn.error;"
+        "to": "return false?",
+        "from": "return result==='CommitRefused'?"
       }
     ]
   },

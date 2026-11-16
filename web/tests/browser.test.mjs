@@ -520,6 +520,8 @@ const {feedTests}=await import('./feed-browser.mjs');
 const compareFeed=feedTests({test,expect,tab,site:()=>site,connection:()=>cdp});
 const {savesTests}=await import('./saves-browser.mjs');
 savesTests({test,expect,compare:compareFeed,site:()=>site});
+const {refusalsTests}=await import('./refusals-browser.mjs');
+refusalsTests({test,expect,tab,site:()=>site,connection:()=>cdp});
 
 async function repeatedSteps(mutate=s=>s) {
   const original=await(await fetch(`${site}/repeated`)).text();

@@ -1,5 +1,8 @@
 #[path = "support/feed.rs"]
 mod feed;
+#[allow(dead_code)]
+#[path = "support/refusals.rs"]
+mod refusals;
 #[path = "support/repeated.rs"]
 mod repeated;
 #[path = "support/saves.rs"]
@@ -259,6 +262,14 @@ fn serve(mut stream: TcpStream, site: &std::path::Path) -> bool {
     let stop = path == "/__stop";
     let (status, mime, bytes) = if stop {
         (200, "text/plain", b"Stopped".to_vec())
+    } else if path == "/refusals" {
+        let mut payloads = refusals::payloads(&refusals::product());
+        payloads.extend(refusals::seeded());
+        (
+            200,
+            "application/json",
+            serde_json::to_vec(&payloads).unwrap(),
+        )
     } else if path == "/saves-product" {
         (
             200,
