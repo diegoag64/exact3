@@ -659,8 +659,17 @@ The paired phone reading is recorded in `apple/launch-link.toml`, alongside
 this launch registry. On iPhone Duo (iPhone19,4), iOS 27.1, five fresh alternating
 Home Screen pairs read unlinked/linked median in-process totals of
 94.857/57.417 ms, with 37.130 ms median paired saving. Images at main → first
-commit are 650 → 1,093 unlinked and 1,251 → 1,257 linked. On every new OS
-version or device, re-read otherwise identical linked/unlinked products under
+commit are 650 → 1,093 unlinked and 1,251 → 1,257 linked. Reading 9 records
+ten tool launches each of exact3 hello with the default link and opted out,
+exact2 hello, and the UIKit reference with and without the link. On their shared
+display-grid estimator, exact3 hello is 24.739 ms ahead of exact2 paired; the
+opt-out is 37.445 ms behind the default. These are observation links; exact2
+is re-signed, not rebuilt, and neither the estimator nor the commit witness
+proves physical presentation. The unmodified release lacked `LC_UUID` and
+dyld refused it. With `-no_uuid` removed at `da21f726`, unmodified hello and
+notes releases each launch three times out of three and remain running for
+five seconds; this confirmation supplies no timing. On every new OS version
+or device, re-read otherwise identical linked/unlinked products under
 the same conditions, retaining pre-main time, both accessibility bundle flags,
 main/commit images and physical footprint. Withdraw the default if the median
 paired saving is under 15 ms, linked first-commit images grow more than 5% over
