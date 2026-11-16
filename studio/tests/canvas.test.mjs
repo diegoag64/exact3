@@ -23,19 +23,26 @@ import { chromium } from 'playwright-core';
 const root = resolve(import.meta.dir, '../..');
 const target = process.env.CARGO_TARGET_DIR ?? join(root, 'target');
 const origin = 'http://127.0.0.1:4740';
-const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const COLOUR = '#B91C1C', PRESENTED = '#b91c1cff';
 
 // Each awaited claim, and what it waits for.
-const AWAITED = {
-  'refusal-body': "a refusal's message and fix: a failed reply's body as a declared shape",
-};
+const AWAITED = {};
 
 function run(argv, cwd = root) {
   const child = Bun.spawnSync(argv, { cwd, stdout: 'pipe', stderr: 'pipe', env: { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? '8' } });
   if (child.exitCode !== 0) throw new Error(`${argv.join(' ')}: ${child.stderr}${child.stdout}`);
   return child.stdout.toString();
 }
+
+// Every source hook names exactly one place, including under seeded anchor drift.
+function replaceOnce(source, anchor, value) {
+  const hits = typeof anchor === 'string' ? source.split(anchor).length - 1
+    : [...source.matchAll(new RegExp(anchor.source, 'g'))].length;
+  if (hits !== 1) throw new Error(`canvas hook has ${hits} matches; restore its single anchor`);
+  return source.replace(anchor, value);
+}
+
 
 let built = false;
 // The canvas built for release from `apps/studio`, with `edit` applied to its source.
@@ -85,7 +92,7 @@ async function server(dir, siteDir) {
 
 // The board, and what the server counted.
 async function board() {
-  const answer = await fetch(`${origin}/board`);
+  const answer = await fetch(`${origin}/board`, { keepalive: false });
   const counts = { launches: +answer.headers.get('exact-launches'), ticks: +answer.headers.get('exact-ticks') };
   return { ...(await answer.json()), ...counts };
 }
@@ -103,7 +110,7 @@ const colourOf = c => c.preview?.preview.seen.find(s => s.style)?.style.value;
 const settled = b => b.cards.every(c => c.current && !c.refreshing);
 
 // Every claim of the check on the canvas at `siteDir`: which held, and why each other failed.
-async function check(siteDir) {
+async function check(siteDir, transportSeed = false) {
   // A short path: a launched host's socket lives under it.
   const dir = mkdtempSync('/tmp/exc-');
   const failed = new Map(), held = new Set();
@@ -112,7 +119,7 @@ async function check(siteDir) {
     if (ok) held.add(id);
   };
   const child = await server(dir, siteDir);
-  const browser = await chromium.launch({ executablePath: existsSync(chrome) ? chrome : undefined, headless: true });
+  const browser = await chromium.launch({ executablePath: existsSync(chrome) ? chrome : undefined, headless: true, args: process.env.CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : [] });
   try {
     const page = await browser.newPage();
     const testId = id => page.locator(`[data-testid="${id}"]`);
@@ -131,6 +138,16 @@ async function check(siteDir) {
 
     // 1. Five cards, none live.
     let b = await until(board, settled);
+    const read = await fetch(`${origin}/read`, { method: 'POST', keepalive: false });
+    const readOutcome = await read.json();
+    claim('accepted-outcome', read.status === 200 && readOutcome.accepted === true && readOutcome.refused === null,
+      () => `read status ${read.status}, accepted ${readOutcome.accepted}`);
+    const malformed = await fetch(`${origin}/select`, { method: 'POST', keepalive: false, body: '{' });
+    await malformed.text();
+    const unknown = await fetch(`${origin}/no-such-operation`, { method: 'POST', keepalive: false });
+    await unknown.text();
+    claim('request-refused', malformed.status === 400 && unknown.status === 400,
+      () => `malformed ${malformed.status}, unknown ${unknown.status}`);
     const names = b.cards.map(c => c.name);
     // One controlled stale reply exercises currency independently of refresh speed.
     // The following full board walk uses the real server's replies.
@@ -197,7 +214,10 @@ async function check(siteDir) {
     // 4. A third select is refused by name, launches nothing, and is shown.
     const bound = later.launches;
     await testId('select-missing').click({ timeout: 2000 }).catch(() => {});
-    const refusal = (await (await fetch(`${origin}/select/missing`, { method: 'POST' })).json()).refused;
+    const reply = await fetch(`${origin}/select/missing`, { method: 'POST', keepalive: false });
+    const outcome = await reply.json(), refusal = outcome.refused;
+    claim('operation-outcome', reply.status === 200 && outcome.accepted === false && outcome.said === null,
+      () => `status ${reply.status}, accepted ${outcome.accepted}`);
     b = await board();
     claim('bound-refused', refusal?.code === 'live-bound' && b.launches === bound && live(b) === 'detail,list',
       () => `refused ${refusal?.code}, ${b.launches - bound} launches, live ${live(b)}`);
@@ -206,6 +226,35 @@ async function check(siteDir) {
     const message = await shows('refused-message', s => s === refusal?.message, 500);
     const fix = await shows('refused-fix', s => s === refusal?.fix, 500);
     claim('refusal-body', message === refusal?.message && fix === refusal?.fix, () => `the page shows "${message}" / "${fix}"`);
+    if (transportSeed) {
+      // First show the real refusal above, then replay the server defect over transport.
+      await page.route('**/select/missing', async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, status: 409 });
+      });
+      await testId('select-missing').click();
+      const generic = await shows('refused-message', s => s?.includes('HTTP 409'), 2000);
+      const cleared = await shows('refused-fix', s => s === '', 1000);
+      claim('transport-failure', generic?.includes('HTTP 409') && cleared === '',
+        () => `transport shows ${generic} / ${cleared}`);
+      claim('refusal-body', false, () => 'non-2xx loses the structured refusal');
+    }
+    if (transportSeed) {
+      // The real server first delivered the refusal above. Replay the transport defect
+      // over the same operation, so an old structured refusal must not hide its failure.
+      await page.route('**/select/missing', async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, status: 409 });
+      });
+      await testId('select-missing').click();
+      const generic = await shows('refused-message', s => !!s && s !== refusal.message);
+      const noFix = await shows('refused-fix', s => s === '');
+      claim('transport-failure', !!generic && generic.includes('HTTP 409') && noFix === '',
+        () => `transport failure shows ${generic} / ${noFix}`);
+      claim('refusal-body', generic === refusal.message && noFix === refusal.fix,
+        () => `non-2xx loses the structured refusal: ${generic} / ${noFix}`);
+    }
+
   } finally {
     await browser.close();
     child.kill();
@@ -237,20 +286,34 @@ test('the canvas over the notes board', async () => {
 }, 120000);
 
 test('seeded: a select that launches another scenario', async () => {
-  const seeded = site(scratch(), s => s.replace('send picked = select(name)', 'send picked = select("failed")'));
+  const seeded = site(scratch(), s => replaceOnce(s, 'send picked = select(name)', 'send picked = select("failed")'));
   const found = await check(seeded);
   expect(found.failed.get('two-live')).toContain('live: failed');
 }, 120000);
 
 test('seeded: a canvas that swallows a refusal', async () => {
-  const seeded = site(scratch(), s => s.replace(/(case some\(f\)\n\s+column role="alert" testId="refused"\n)[\s\S]*?(\n\s+case none)/,
-    '$1            text "" testId="refused-message"$2'));
+  const seeded = site(scratch(), s => replaceOnce(s,
+    /(case some\(r\)\n\s+column role="alert" testId="refused"\n)[\s\S]*?(\n\s+case none)/,
+    '$1                    text "" testId="refused-message"$2'));
   const found = await check(seeded);
   expect(found.failed.get('refusal-shown')).toBe('the page shows no refusal');
 }, 120000);
 
  test('seeded: a stale card shown as current', async () => {
-  const seeded = site(scratch(), s => s.replace('text c.current ? "current" : "stale"', 'text "current"'));
+  const seeded = site(scratch(), s => replaceOnce(s, 'text c.current ? "current" : "stale"', 'text "current"'));
   const found = await check(seeded);
   expect(found.failed.has('stale-shown')).toBe(true);
 }, 120000);
+
+
+test('seeded: a refusal sent as non-2xx loses its body and clears the old message', async () => {
+  const found = await check(site(scratch(), site.unchanged), true);
+  expect(found.failed.get('refusal-body')).toContain('non-2xx loses the structured refusal');
+  expect(found.held.has('transport-failure')).toBe(true);
+  expect([...found.failed.keys()]).toEqual(['refusal-body']);
+}, 120000);
+
+test('seeded: an absent or repeated canvas hook is refused', () => {
+  expect(() => replaceOnce('no hook', 'hook point', '')).toThrow('0 matches');
+  expect(() => replaceOnce('hook point hook point', 'hook point', '')).toThrow('2 matches');
+});

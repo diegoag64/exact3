@@ -24,6 +24,7 @@ Verbs:
   requests         List the work the app released that is not yet answered.
   answer           Answer one outstanding request with a response file or a failure.
   wait             Wait until a node shows a text or a request settles.
+  provenance       Look up the compiler nodes at a source place or test id.
   inspect          Print where a node was declared and the tokens its style read.
   set-token        Set a design token's value in the app's design.
   set-style        Set a number the app's source authors on a test id's element.
@@ -1592,6 +1593,101 @@ Its result, when it passes:
 }
 ```
 
+## `provenance`
+
+```text
+exact provenance: Look up the compiler nodes at a source place or test id.
+
+Usage: exact provenance [host] <place-or-test-id>
+
+A file:line:col answers the smallest declarations containing the position,
+including their inner lines. A rendered test id answers its declaration through
+inspect's side table. Node numbers are plan sites; repeated instances share one.
+A place producing nothing is refused as session.no-target.
+
+Hosts: web, ios; or none, for the session's engine.
+Target: <place-or-test-id>, required. A file:line:col or test id.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.no-target, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "type": "string"
+    },
+    "nodes": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "node": {
+            "type": "integer"
+          },
+          "place": {
+            "additionalProperties": false,
+            "properties": {
+              "col": {
+                "type": "integer"
+              },
+              "end": {
+                "type": "integer"
+              },
+              "end_col": {
+                "type": "integer"
+              },
+              "end_line": {
+                "type": "integer"
+              },
+              "file": {
+                "type": "string"
+              },
+              "line": {
+                "type": "integer"
+              },
+              "start": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "file",
+              "start",
+              "end",
+              "line",
+              "col",
+              "end_line",
+              "end_col"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "node",
+          "place"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "subject": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "subject",
+    "nodes"
+  ],
+  "type": "object"
+}
+```
+
 ## `inspect`
 
 ```text
@@ -1600,7 +1696,8 @@ exact inspect: Print where a node was declared and the tokens its style read.
 Usage: exact inspect [host] <test-id>
 
 The declaration's file and text, and each style property with the design token
-it resolved through.
+it resolved through. The style observations text_color and row_gap include their
+presented value and literal or token origin, with the token's design place.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <test-id>, required. The node's test id.
@@ -1623,6 +1720,106 @@ Its result, when it passes:
     },
     "file": {
       "type": "string"
+    },
+    "place": {
+      "additionalProperties": false,
+      "properties": {
+        "col": {
+          "type": "integer"
+        },
+        "end": {
+          "type": "integer"
+        },
+        "end_col": {
+          "type": "integer"
+        },
+        "end_line": {
+          "type": "integer"
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer"
+        },
+        "start": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file",
+        "start",
+        "end",
+        "line",
+        "col",
+        "end_line",
+        "end_col"
+      ],
+      "type": "object"
+    },
+    "styles": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "origin": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "token",
+                  "literal",
+                  "rule"
+                ],
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "place": {
+                "properties": {
+                  "col": {
+                    "type": "integer"
+                  },
+                  "end_col": {
+                    "type": "integer"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": "integer"
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "place"
+            ],
+            "type": "object"
+          },
+          "property": {
+            "type": "string"
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "property",
+          "value",
+          "origin"
+        ],
+        "type": "object"
+      },
+      "type": "array"
     },
     "target": {
       "type": "string"
@@ -1656,7 +1853,9 @@ Its result, when it passes:
     "target",
     "file",
     "text",
-    "tokens"
+    "tokens",
+    "place",
+    "styles"
   ],
   "type": "object"
 }

@@ -41,27 +41,27 @@ shape Board
   bounds: Bounds
   cards: Card[]
 
-shape Said
-  board: Board
+shape Refused
+  code: string
+  message: string
+  fix: string
 
-shape Edited
-  design: string
-
-shape EditSaid
-  edited: Edited
+shape Outcome
+  accepted: bool
+  refused: option<Refused>
 
 source board() as shape Board
   url "http://127.0.0.1:4740/board"
 
-source select(name: string) as shape Said
+source select(name: string) as shape Outcome
   url "http://127.0.0.1:4740/select/{name}"
   method "POST"
 
-source deselect(name: string) as shape Said
+source deselect(name: string) as shape Outcome
   url "http://127.0.0.1:4740/deselect/{name}"
   method "POST"
 
-source edit(token: string, value: string) as shape EditSaid
+source edit(token: string, value: string) as shape Outcome
   url "http://127.0.0.1:4740/edit"
   method "POST"
   body json
@@ -70,8 +70,8 @@ component Studio
   state colour = ""
   state reads = 0
   resource shown = board() as shape Board
-  mutation picked as shape Said refreshes shown
-  mutation edited as shape EditSaid refreshes shown
+  mutation picked as shape Outcome refreshes shown
+  mutation edited as shape Outcome refreshes shown
   // A card waits for a refresh while it is stale, not live and not refused.
   derive waiting = shown.cards.filter(c => not c.current and not c.live and match c.refused { case some(r) => false, case none => true }).length > 0
   action pick(name: string)
@@ -103,12 +103,32 @@ component Studio
             text f.message testId="refused-message"
             text f.reason testId="refused-fix"
         case none
-          text "" testId="refused"
+          match picked
+            case some(answer)
+              match answer.refused
+                case some(r)
+                  column role="alert" testId="refused"
+                    text r.message testId="refused-message"
+                    text r.fix testId="refused-fix"
+                case none
+                  text "" testId="refused"
+            case none
+              text "" testId="refused"
       match failure(edited)
         case some(f)
           text f.message role="alert" testId="edit-refused"
         case none
-          text "" testId="edit-refused"
+          match edited
+            case some(answer)
+              match answer.refused
+                case some(r)
+                  column role="alert" testId="edit-refused"
+                    text r.message testId="edit-refused-message"
+                    text r.fix testId="edit-refused-fix"
+                case none
+                  text "" testId="edit-refused"
+            case none
+              text "" testId="edit-refused"
       row flex-wrap="wrap" gap=12 testId="cards"
         for c in shown.cards key=c.name
           column gap=4 width="16rem" testId=`card-${c.name}`

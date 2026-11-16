@@ -204,10 +204,9 @@ interface = "session/api/src/lib.rs"
 # (cli.rs, +40); `row_gap` read from the scene (lib.rs, +10); the records' carriage
 # (api, +22). Counted after the repository formatter.
 # +138 buys scroll and virtual-clock CLI inputs and their source-mapped record forms.
-# +8 buys a socket name short enough for an app at any path, drawn from the session's
-# canonical directory (lib.rs, +3), and a token edit without a design refused naming the
-# verb, the token and the file to add (hosts.rs, +5).
-ceiling = 3206 # +247 (including four formatter lines): one typed board record, journal replay, safe named copies, and command handlers; measured below the +600 budget.
+# Source lookup and inspected origins add 155 to the session's 3206 accepted lines.
+# The socket name and missing-design refusal account for the other eight lines.
+ceiling = 3361
 
 [[piece]]
 path = "session/host"

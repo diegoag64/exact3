@@ -7,6 +7,8 @@
 //! node presents is read with `exact style`; [`close`] then ends the session.
 // Each carrier's walk uses the steps its hosts reach.
 #![allow(dead_code)]
+#[path = "interfaces.rs"]
+pub mod interfaces;
 use super::exact;
 use serde_json::{json, Value};
 use std::{cell::Cell, path::Path};

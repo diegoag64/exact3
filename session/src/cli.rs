@@ -15,6 +15,10 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[path = "lookup.rs"]
+mod lookup;
+pub use lookup::provenance;
+
 type Done = Result<Outcome, Diagnostic>;
 
 /// Attach to the app's session and act; any refusal is the outcome's one finding.
@@ -566,30 +570,17 @@ pub fn wait(request: &Request) -> Outcome {
 
 pub fn inspect(request: &Request) -> Outcome {
     run(request, |r, client| {
-        let (file, site) = match r.host {
-            Some(host) => match on(client, host, Record::Inspect(target(r).into()))? {
-                Hosted::Inspected { file, site } => (file, site),
-                answered => return Err(other(answered)),
-            },
-            None => {
-                let node = find(client, target(r))?;
-                let Answered::Site(site) = sync(client, Question::Site { node })? else {
-                    return Err(internal("a site of another kind"));
-                };
-                let files = texts(sync(client, Question::Sources)?)?;
-                let file = files.get(site.source.file as usize).cloned();
-                (file.unwrap_or_default(), site)
-            }
-        };
+        let (file, site) = lookup::site(r, client)?;
         let source = std::fs::read_to_string(r.cwd.join(&file)).unwrap_or_default();
         let range = site.source.start as usize..site.source.end as usize;
         let text = source.get(range).unwrap_or_default();
         let token = |(p, t): &(String, String)| json!({ "property": p, "token": t });
         let tokens: Vec<Value> = site.tokens.iter().map(token).collect();
+        let (place, styles) = lookup::inspection(r, client, &file, &site)?;
         let shown = format!("{file}: {text}\n{:?}\n", site.tokens);
         let (checkpoint, target) = (client.checkpoint(), target(r));
         let result = json!({
-            "checkpoint": checkpoint, "target": target, "file": file, "text": text, "tokens": tokens,
+            "checkpoint": checkpoint, "target": target, "file": file, "text": text, "tokens": tokens, "place": place, "styles": styles,
         });
         Ok(Outcome::new(result, shown))
     })

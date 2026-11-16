@@ -88,7 +88,7 @@ fn a_host_the_session_cannot_hold_is_refused_by_name() {
 fn session_rows_take_the_hosts_they_list() {
     let session_rows = exact_cli::table::OPERATIONS.iter().filter(|o| o.engine);
     let listed: Vec<(&str, usize)> = session_rows.map(|o| (o.verb, o.hosts.len())).collect();
-    assert_eq!(listed.len(), 18, "{listed:?}");
+    assert_eq!(listed.len(), 19, "{listed:?}");
     let engine_only = |v: &str| ["record", "why"].contains(&v);
     let expected = |&(v, n): &(&str, usize)| n == if engine_only(v) { 0 } else { 2 };
     assert!(listed.iter().all(expected), "{listed:?}");

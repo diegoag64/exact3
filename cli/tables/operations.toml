@@ -77,9 +77,10 @@ refusals = [
 # Raised by the typed edit (LLP 1172.025 A2a, LLP 1172.020 E3): one verb, `set-style`,
 # its page and its line in the list, and `style`'s page naming `row_gap`, to 15,967 bytes.
 [budget]
-verbs = 32
+verbs = 33
 # +1428 buys scroll and clock: two input pages, arguments, named refusals and list entries.
-help_bytes = 22841 # +5446: measured board operations, their refusals and checkpoint.
+help_bytes = 23841 # +1000 reserves the provenance page and inspection fields.
+# +5446: measured board operations, their refusals and checkpoint.
 
 [[flag]]
 name = "json"
@@ -819,11 +820,101 @@ output = '''
 '''
 
 [[operation]]
+verb = "provenance"
+summary = "Look up the compiler nodes at a source place or test id."
+description = """
+A file:line:col answers the smallest declarations containing the position,
+including their inner lines. A rendered test id answers its declaration through
+inspect's side table. Node numbers are plan sites; repeated instances share one.
+A place producing nothing is refused as session.no-target."""
+handler = "exact_session::cli::provenance"
+hosts = ["web", "ios"]
+engine = true
+target = { name = "place-or-test-id", required = true, help = "A file:line:col or test id." }
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.no-target", "session.refused"]
+refused = '{ "type": "object", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "checkpoint",
+    "subject",
+    "nodes"
+  ],
+  "properties": {
+    "checkpoint": {
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "node",
+          "place"
+        ],
+        "properties": {
+          "node": {
+            "type": "integer"
+          },
+          "place": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "file",
+              "start",
+              "end",
+              "line",
+              "col",
+              "end_line",
+              "end_col"
+            ],
+            "properties": {
+              "file": {
+                "type": "string"
+              },
+              "start": {
+                "type": "integer"
+              },
+              "end": {
+                "type": "integer"
+              },
+              "line": {
+                "type": "integer"
+              },
+              "col": {
+                "type": "integer"
+              },
+              "end_line": {
+                "type": "integer"
+              },
+              "end_col": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+'''
+
+[[operation]]
 verb = "inspect"
 summary = "Print where a node was declared and the tokens its style read."
 description = """
 The declaration's file and text, and each style property with the design token
-it resolved through."""
+it resolved through. The style observations text_color and row_gap include their
+presented value and literal or token origin, with the token's design place."""
 handler = "exact_session::cli::inspect"
 hosts = ["web", "ios"]
 engine = true
@@ -837,19 +928,147 @@ output = '''
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["checkpoint", "target", "file", "text", "tokens"],
+  "required": [
+    "checkpoint",
+    "target",
+    "file",
+    "text",
+    "tokens",
+    "place",
+    "styles"
+  ],
   "properties": {
-    "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
-    "target": { "type": "string" },
-    "file": { "type": "string" },
-    "text": { "type": "string", "description": "The declaration's source text." },
+    "place": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "start",
+        "end",
+        "line",
+        "col",
+        "end_line",
+        "end_col"
+      ],
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "start": {
+          "type": "integer"
+        },
+        "end": {
+          "type": "integer"
+        },
+        "line": {
+          "type": "integer"
+        },
+        "col": {
+          "type": "integer"
+        },
+        "end_line": {
+          "type": "integer"
+        },
+        "end_col": {
+          "type": "integer"
+        }
+      }
+    },
+    "styles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "property",
+          "value",
+          "origin"
+        ],
+        "properties": {
+          "property": {
+            "type": "string"
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "origin": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "place"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "token",
+                  "literal",
+                  "rule"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "place": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": "integer"
+                  },
+                  "col": {
+                    "type": "integer"
+                  },
+                  "end_col": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "checkpoint": {
+      "type": "string",
+      "description": "`<turns>.<digest>`: what `exact reopen` takes."
+    },
+    "target": {
+      "type": "string"
+    },
+    "file": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string",
+      "description": "The declaration's source text."
+    },
     "tokens": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["property", "token"],
-        "properties": { "property": { "type": "string" }, "token": { "type": "string" } }
+        "required": [
+          "property",
+          "token"
+        ],
+        "properties": {
+          "property": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        }
       }
     }
   }

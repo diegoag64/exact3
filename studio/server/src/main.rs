@@ -5,7 +5,8 @@
 //! - `POST /<op>` is one [`Op`] by its variant's name. The body is the variant's content as
 //!   the interface serializes it; a variant that carries one string may take it as the last
 //!   path segment instead (`POST /select/list`), and a unit variant takes neither.
-//! - An operation answers `200` with the [`Said`], or `409` with `{"refused": Refused}`.
+//! - An understood operation answers `200` with `{accepted, said, refused}`.
+//!   A refusal carries its message and fix in that outcome record.
 //!   A body that is not an operation answers `400` with the reason serde gives.
 //! - Every answer carries `Exact-Launches` (hosts launched) and `Exact-Ticks` (scheduler
 //!   ticks), so a client can count what the board did.
@@ -20,7 +21,7 @@ use exact_studio::{Board, Hosts};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -249,14 +250,14 @@ impl Server {
         let said = state.board.call(op);
         state.busy = true;
         self.wake.notify_one();
-        let (status, said) = match said {
-            Ok(said) => (200, serde_json::to_vec(&said)),
-            Err(refused) => (409, serde_json::to_vec(&json!({ "refused": refused }))),
+        let outcome = match said {
+            Ok(said) => json!({"accepted":true,"said":said,"refused":null}),
+            Err(refused) => json!({"accepted":false,"said":null,"refused":refused}),
         };
         (
-            status,
+            200,
             "application/json",
-            said.expect("an answer serializes"),
+            serde_json::to_vec(&outcome).expect("an outcome serializes"),
         )
     }
 

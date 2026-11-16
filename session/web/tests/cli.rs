@@ -195,3 +195,51 @@ fn seeded_unregistered_web_is_refused_by_the_walk() {
         wrong.1
     );
 }
+
+#[test]
+fn feed_four_rows_web() {
+    four_rows("feed");
+}
+
+#[test]
+fn notes_four_rows_web() {
+    four_rows("notes");
+}
+
+fn four_rows(name: &str) {
+    assert!(Command::new(env!("CARGO"))
+        .args(["build", "--quiet", "-p", "exact-cli", "--bins"])
+        .status()
+        .unwrap()
+        .success());
+    let scratch = tempfile::Builder::new()
+        .prefix("ex-four-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let app = scratch.path().join("app");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let spec = if name == "feed" {
+        walk::interfaces::feed(&app, &repo.join("apps/web-fixture/feed"));
+        &walk::interfaces::FEED
+    } else {
+        copy(&repo.join("apps/notes"), &app);
+        walk::interfaces::notes(&app);
+        &walk::interfaces::NOTES
+    };
+    let dir = exact_session::default_dir(&app).unwrap();
+    let _cleanup = Cleanup(vec![dir.clone()]);
+    let result = walk::interfaces::run_walk(&app, Some("web"), spec);
+    eprintln!("{name} Chrome four rows: {result:?}");
+    if name == "feed" {
+        let (step, refusal) = result.expect_err("feed now exposes the development surface; remove the awaited refusal and run all four rows");
+        assert_eq!(step, "open the entry");
+        assert!(
+            refusal.contains("This app has no session development surface"),
+            "{refusal}"
+        );
+        exact(&app, &["close"]).unwrap();
+    } else {
+        assert_eq!(result, Ok(16));
+        walk::close(&app, &dir, &["web"]).unwrap();
+    }
+}

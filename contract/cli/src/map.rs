@@ -529,6 +529,28 @@ impl DevelopmentTable {
     pub fn get(&self, kind: u8, id: u64) -> Option<&DevelopmentLocation> {
         self.0.get(&(kind, id))
     }
+    /// Nodes whose complete compiler extent contains this one-based source position.
+    /// The smallest containing extent wins; an enclosing view is not the producer
+    /// of a declaration's inner line. Expanded copies at that same extent all stay.
+    pub fn nodes_at(&self, path: &str, line: u32, col: u32) -> Vec<(u64, &DevelopmentLocation)> {
+        let matches: Vec<_> = self
+            .0
+            .iter()
+            .filter_map(|(&(kind, id), site)| {
+                let [first, left, last, right] = site.position;
+                (kind == 0
+                    && site.path == path
+                    && (first, left) <= (line, col)
+                    && (line, col) < (last, right))
+                    .then_some((id, site))
+            })
+            .collect();
+        let width = matches.iter().map(|(_, s)| s.range[1] - s.range[0]).min();
+        matches
+            .into_iter()
+            .filter(|(_, s)| Some(s.range[1] - s.range[0]) == width)
+            .collect()
+    }
 }
 fn public_path(path: &str) -> bool {
     let path = path.strip_prefix("exact:").unwrap_or(path);

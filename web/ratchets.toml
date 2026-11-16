@@ -121,9 +121,8 @@ script_brotli = 7418
 # mutations that refresh it, and a text input. Set at the first measured size.
 # The `main` landmark and the expression and node tables' printing: raw falls, Brotli +8 / +10.
 [studio]
-# +4549 raw / +899 Brotli buys typed fields, nested previews, record refresh and
-# one-shot refresh learning, with validation and spent internal turn failures.
-raw = 20407
-brotli = 5479
-script = 19360
-script_brotli = 5209
+# The operation outcome and message/fix views carry refusals over successful transport.
+raw = 20626
+brotli = 5549
+script = 19578
+script_brotli = 5302
