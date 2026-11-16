@@ -106,8 +106,9 @@ check = "cargo test -p exact-apple-session -p exact-apple-tool"
 seeded = "cargo test -p exact-apple-tool --test simulator -- --ignored notes"
 interface = "engine/api/src/lib.rs"
 # The resident listener, shared input, request bridge and session-keyed simulator build buy 496 lines.
+# Token rebuild/replay, UIKit colour readback and pinned formatting replace the refusal path and buy 191 lines.
 # The build-time player remains an oracle for presentation checks.
-ceiling = 3880
+ceiling = 4071
 
 [[piece]]
 path = "apple/transport"

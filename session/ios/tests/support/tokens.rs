@@ -1,0 +1,184 @@
+use super::*;
+use exact_session_host::{Applied, Completion};
+use serde_json::json;
+fn send(host: &mut Ios, record: Record) -> Answered {
+    let answer = host.send(record.clone());
+    eprintln!(
+        "{} => {}",
+        serde_json::to_string(&record).unwrap(),
+        serde_json::to_string(&answer).unwrap()
+    );
+    answer.result.unwrap()
+}
+fn styles(host: &mut Ios) -> Vec<Option<String>> {
+    ["title-1", "title-2", "title", "save"]
+        .into_iter()
+        .map(|id| {
+            match send(
+                host,
+                Record::Style {
+                    test_id: id.into(),
+                    property: "text_color".into(),
+                },
+            ) {
+                Answered::Style(value) => value,
+                answer => panic!("Style answered {answer:?}"),
+            }
+        })
+        .collect()
+}
+fn state(host: &mut Ios) -> Value {
+    let url = serde_json::to_value(send(host, Record::Url)).unwrap();
+    let text = serde_json::to_value(send(host, Record::Texts("title".into()))).unwrap();
+    let mut work = serde_json::to_value(send(host, Record::Requests)).unwrap();
+    for w in work["requests"].as_array_mut().unwrap() {
+        w.as_object_mut().unwrap().remove("capability");
+    }
+    json!([url, text, work])
+}
+fn reply(host: &mut Ios, file: &str) {
+    let Answered::Requests(work) = send(host, Record::Requests) else {
+        panic!("no requests")
+    };
+    let capability = work[0].capability.clone();
+    let body = fs::read(exact_apple_tool::root().join("apps/notes/data").join(file)).unwrap();
+    send(
+        host,
+        Record::Reply {
+            capability,
+            reply: Completion::Response {
+                status: 200,
+                headers: vec![],
+                body,
+            },
+        },
+    );
+}
+fn setup(seed: &str) -> (Ios, PathBuf, String) {
+    let name = format!("token-{seed}-{}", std::process::id());
+    let root = std::env::temp_dir().join(&name);
+    let app = exact_apple_tool::root().join("apps/notes");
+    let mut host = Ios::launch(&name, &app, &root).unwrap();
+    host.seed = seed.into();
+    if !seed.is_empty() {
+        host.device.as_mut().unwrap().stop(host.pid).unwrap();
+        host.stream = None;
+        fs::remove_file(&host.socket).unwrap();
+        host.start_with(seed).unwrap();
+    }
+    send(&mut host, Record::Open("/".into()));
+    reply(&mut host, "notes.json");
+    send(&mut host, Record::Press("row-2".into()));
+    reply(&mut host, "note-2.json");
+    send(
+        &mut host,
+        Record::Type {
+            test_id: "title".into(),
+            text: "The typed draft".into(),
+        },
+    );
+    send(&mut host, Record::Press("save".into()));
+    (host, root, name)
+}
+fn edit(host: &mut Ios, value: &str) -> Answered {
+    send(
+        host,
+        Record::SetToken {
+            name: "note.ink".into(),
+            value: value.into(),
+        },
+    )
+}
+#[test]
+#[ignore = "creates and deletes its own iOS simulator"]
+fn token_product_round_trip_and_three_seeds() {
+    let app = exact_apple_tool::root().join("apps/notes/app.forma");
+    let launched = fs::read(&app).unwrap();
+    for seed in ["", "stale-ink", "drops-draft", "scene-style"] {
+        let (mut host, root, name) = setup(seed);
+        if seed == "scene-style" {
+            let answer = host.send(Record::Style {
+                test_id: "title-1".into(),
+                property: "text_color".into(),
+            });
+            assert!(answer
+                .result
+                .unwrap_err()
+                .message
+                .contains("platform-colour"));
+            eprintln!("seed scene-style refused: platform-colour");
+        } else {
+            let before = styles(&mut host);
+            assert_eq!(before[0].as_deref(), Some("#1d4ed8ff"));
+            let held = state(&mut host);
+            if seed == "drops-draft" {
+                host.product
+                    .journal
+                    .retain(|r| !matches!(r, Record::Type { .. }));
+            }
+            let start = Instant::now();
+            let mut answer = edit(&mut host, "#B91C1C");
+            if seed == "drops-draft" {
+                answer = Answered::TokenSet(Applied::Kept);
+            }
+            let after = styles(&mut host);
+            eprintln!(
+                "iOS command to presented colour ({seed:?}, first edit): {:.3}s",
+                start.elapsed().as_secs_f64()
+            );
+            let kept = state(&mut host) == held;
+            if seed == "stale-ink" {
+                assert_ne!(after[0].as_deref(), Some("#b91c1cff"));
+                eprintln!("seed stale-ink refused: UIKit colour differs from the edited product");
+            } else if seed == "drops-draft" {
+                assert!(!kept && matches!(answer, Answered::TokenSet(Applied::Kept)));
+                eprintln!("seed drops-draft refused: Kept lost the typed draft and changed the pending body");
+            } else {
+                assert!(matches!(answer, Answered::TokenSet(Applied::Replayed)));
+                assert!(kept);
+                assert_eq!(after[0].as_deref(), Some("#b91c1cff"));
+                let revision = host.at;
+                for (name, value) in [("note.nowhere", "#000000"), ("note.ink", "12px")] {
+                    let answer = host.send(Record::SetToken {
+                        name: name.into(),
+                        value: value.into(),
+                    });
+                    let error = answer.result.unwrap_err();
+                    assert_eq!(error.id, "session.refused");
+                    assert!(error.message.contains(name));
+                    assert_eq!(host.at, revision);
+                    assert_eq!(state(&mut host), held);
+                    assert_eq!(styles(&mut host), after);
+                }
+                let product = build::build_resident_from(
+                    &name,
+                    &root.join("comparison"),
+                    &root.join(&name).join("source/app.contract"),
+                )
+                .unwrap();
+                host.restart(Some(product)).unwrap();
+                let journal = host.product.journal.clone();
+                replay(&journal, |r| host.exchange(r)).unwrap();
+                assert_eq!(styles(&mut host), after);
+                assert_eq!(state(&mut host), held);
+                eprintln!("independently built edited product: all four UIKit values match");
+                let start = Instant::now();
+                edit(&mut host, "#1d4ed8");
+                assert_eq!(styles(&mut host), before);
+                assert_eq!(state(&mut host), held);
+                eprintln!(
+                    "iOS command to presented colour (warm edit): {:.3}s",
+                    start.elapsed().as_secs_f64()
+                );
+                send(&mut host, Record::Relaunch);
+                send(&mut host, Record::Open("/".into()));
+                reply(&mut host, "notes.json");
+                assert_eq!(styles(&mut host)[0].as_deref(), Some("#1d4ed8ff"));
+            }
+        }
+        assert_eq!(fs::read(&app).unwrap(), launched);
+        send(&mut host, Record::Close);
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

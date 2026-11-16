@@ -2,7 +2,7 @@
 use exact_apple_session::Session;
 use exact_engine_api::{Answered as Asked, Engine, Question};
 use exact_loader::Exchange;
-use exact_session_host::{Answered, Record, Through, Ticket, Verdict, Work};
+use exact_session_host::{Answered, Applied, Record, Through, Ticket, Verdict, Work};
 use serde_json::{json, Value};
 use std::{ffi::c_void, slice};
 #[derive(Default)]
@@ -32,12 +32,7 @@ impl Listener {
             v => Err(format!("target lookup: {v:?}; inspect the test id")),
         }
     }
-    fn act(
-        &mut self,
-        s: &mut Session,
-        texts: Vec<String>,
-        platform: bool,
-    ) -> Result<Answered, String> {
+    fn act(&mut self, s: &mut Session, shown: Value, platform: bool) -> Result<Answered, String> {
         self.work.extend(s.engine()?.take_work());
         let cancelled = s.engine()?.take_cancelled();
         self.ended.extend(cancelled.iter().copied());
@@ -58,7 +53,9 @@ impl Listener {
                 };
                 Answered::Input { verdict, through }
             }
-            Record::Texts(_) => Answered::Texts(texts),
+            Record::Texts(_) => {
+                Answered::Texts(serde_json::from_value(shown).map_err(|e| e.to_string())?)
+            }
             Record::Url => Answered::Url(s.engine()?.url()),
             Record::Requests => {
                 let work = self
@@ -103,9 +100,11 @@ impl Listener {
             }
             Record::Revisions => Answered::Revisions,
             Record::Close => Answered::Closed,
-            Record::Relaunch | Record::SetToken { .. } | Record::Style { .. } => {
-                return Err("the carrier relaunches, and refuses set-token here".into())
+            Record::SetToken { .. } => Answered::TokenSet(Applied::Replayed),
+            Record::Style { .. } => {
+                Answered::Style(serde_json::from_value(shown).map_err(|e| e.to_string())?)
             }
+            Record::Relaunch => return Err("the carrier relaunches".into()),
         })
     }
     fn output(&mut self, value: Value, count: *mut usize) -> *const u8 {
@@ -136,6 +135,13 @@ pub unsafe extern "C" fn exact_host_begin(
             }
             Record::Texts(id) => json!({"texts":Listener::node(s,id.clone())?}),
             Record::Back => json!({"back":true}),
+            Record::SetToken { .. } => json!({"edited":true}),
+            Record::Style { test_id, property } if property == "text_color" => {
+                json!({"style": Listener::node(s, test_id.clone())?})
+            }
+            Record::Style { property, .. } => {
+                return Err(format!("no property `{property}`; read `text_color`"))
+            }
             _ => json!({}),
         };
         l.record = Some(record);

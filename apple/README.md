@@ -644,3 +644,62 @@ Neither cache nor device pooling is added here. The host-only build reading adds
 154,784 development executable bytes and 155,952 development bundle bytes, with
 unchanged device release totals and no new release code group. The current merged
 runner has the unqualified device reading stated above.
+
+## Token edits on the resident host
+
+A token record is rebuilt on the Mac and answered `Replayed`. The carrier keeps
+an app source snapshot from launch, checks edits there with the same compiler
+transaction as the session, and builds an edited plan, development sites, link
+registry and Swift product. It terminates the app, uninstalls it, installs that
+product, then replays inputs and completions through the listener. Replies are
+mapped to the new app's capabilities. Cancellation reads are replayed too, so old
+cancellations do not appear as new ones. The session alone writes the authored
+design file. Relaunch reinstalls the launched product and resets the snapshot.
+
+`Style` reads a UILabel, UITextField or UIButton label's resolved UIColor in
+that object's current traits and normalises it to `#rrggbbaa`. A separate read
+of the object at answer time refuses a scene-derived answer when UIKit differs.
+The listener and colour reader are selected only by the resident development
+link; release has no new code or bytes.
+
+The delivered-plan engine has no public design-plan replacement entry.
+`Interim::from_plan` leaves its source editor unavailable; that editor's running
+plan publication is eight lines in `engine/interim/src/build.rs`, inside a
+compiler-bound operation. A checked entry taking encoded plan and site bytes
+would let the development listener reach the existing runner replacement and
+answer `Kept`. No engine subsystem is ported here.
+
+`cargo test -p exact-session-ios --lib token_product_round_trip_and_three_seeds -- --ignored --nocapture`
+checks real UIKit colours, URL, typed text and every outstanding request field
+apart from its reminted capability; refused edits change none of them. A second
+build from the edited source is installed and replayed separately, and the four
+sampled objects must present the same colours. Seeds retain the old UIKit ink,
+drop typed text while claiming `Kept`, and read the scene over a different
+UIKit colour. Each is refused by the same observations as the control.
+
+The generic conformance check reaches the whole round trip, relaunch and
+replay. Its remaining failure is the edit's revision delta: a rebuilt app
+publishes its own revisions and does not publish a synthetic extra revision for
+the token receipt. The shared command walk requires `Kept` at its first token
+edit, so it stops after a passing `set-token ios` answer of `Replayed`. These
+checks need to accept the record's documented replayed outcome before this
+carrier can pass them whole. The CLI has no Style operation; the readback check
+uses the host's typed Style record directly.
+
+Device release specimens have identical executable hashes and sizes to the
+launched baseline: hello 4,201,072 executable / 4,202,826 bundle bytes, and notes
+4,587,800 / 4,593,641. Their existing ceilings remain exceeded; this edit does
+not raise them. The Apple piece grows from 3,880 to 4,071 counted source lines;
+`session/ios` grows from 243 to its 250-line ceiling. Unsupported-record routing and launch-stage logging
+are removed; the build-time player stays because other presentation checks use it.
+
+The built-command check `cargo test -p exact-session-ios --test cli notes_cli_token_colour -- --ignored --nocapture`
+measures from starting the CLI process through its passing token answer and the
+UIKit Style readback. One cold edit with the edited product's module cache
+removed took 8.936 s; its warm inverse took 6.244 s. Both reported `Replayed` and
+the inverse restored the design file. These are simulator object readbacks,
+not a physical pixel timestamp. The direct-host product check measured Mac
+rebuilds of 8.948 s cold and 5.532 s warm, including design admission, product
+plan compilation, site and registry generation, Swift compilation and linking.
+An edit runs no Rust compiler. All four older carrier seeds remain refused;
+their clean control has the same single conformance revision failure.

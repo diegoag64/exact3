@@ -29,6 +29,18 @@ impl Host for Audited {
     fn send(&mut self, record: Record) -> Answer {
         let closing = record == Record::Close;
         let restarting = record == Record::Relaunch;
+        if restarting {
+            let documents = self
+                .host
+                .device
+                .as_ref()
+                .unwrap()
+                .documents(&self.host.product)
+                .unwrap();
+            fs::create_dir_all(&documents).unwrap();
+            self.marker = documents.join("container-sentinel");
+            fs::write(&self.marker, "the launched container").unwrap();
+        }
         let id = self.host.device_id().unwrap_or("").to_string();
         let answer = if self.seed == Seed::KeepsContainer && restarting {
             let device = self.host.device.as_mut().unwrap();
@@ -137,6 +149,7 @@ fn qualify(seed: Seed) -> (Vec<String>, Vec<&'static str>) {
 #[test]
 #[ignore = "creates and deletes its own iOS simulator"]
 fn carrier_lifecycle_control_and_four_seeds() {
+    let mut control = None;
     for seed in [
         Seed::None,
         Seed::EngineInput,
@@ -150,10 +163,7 @@ fn carrier_lifecycle_control_and_four_seeds() {
             failures.len()
         );
         match seed {
-            Seed::None => assert!(
-                failures.is_empty() && faults.is_empty(),
-                "{failures:?} {faults:?}"
-            ),
+            Seed::None => control = Some((failures, faults)),
             Seed::EngineInput => assert!(
                 failures.iter().any(|f| f.contains(": witness:")),
                 "{failures:?}"
@@ -166,4 +176,12 @@ fn carrier_lifecycle_control_and_four_seeds() {
             Seed::LeavesDevice => assert!(faults.contains(&"device survives close")),
         }
     }
+    let (failures, faults) = control.unwrap();
+    assert!(
+        failures.is_empty() && faults.is_empty(),
+        "{failures:?} {faults:?}"
+    );
 }
+
+#[path = "tokens.rs"]
+mod tokens;

@@ -3,11 +3,14 @@ use serde_json::Value;
 use std::{path::Path, process::Command, time::Instant};
 #[path = "../../tests/support/walk.rs"]
 mod walk;
-struct Closing(std::path::PathBuf);
+struct Closing(std::path::PathBuf, std::path::PathBuf, Vec<u8>);
 impl Drop for Closing {
     fn drop(&mut self) {
         if exact_session::socket(&self.0).exists() {
             exact_session::close(&self.0).expect("close the session this check started");
+        }
+        if std::fs::read(&self.1).ok().as_ref() != Some(&self.2) {
+            std::fs::write(&self.1, &self.2).expect("restore the design this walk edited");
         }
     }
 }
@@ -43,7 +46,11 @@ fn notes_cli_ios() {
         !exact_session::socket(&dir).exists(),
         "a session already runs; close it first"
     );
-    let _closing = Closing(dir.clone());
+    let _closing = Closing(
+        dir.clone(),
+        app.join("app.forma"),
+        std::fs::read(app.join("app.forma")).unwrap(),
+    );
     let transcript = exact_apple_tool::root().join("target/ios-cli-transcript.jsonl");
     std::fs::write(&transcript, "").unwrap();
     let started = Instant::now();
@@ -114,4 +121,69 @@ fn failed_launch_releases_device_and_lease() {
         .unwrap();
     assert!(!String::from_utf8_lossy(&devices.stdout).contains(&format!("exact3-{name}")));
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "creates and deletes its own iOS simulator"]
+fn notes_cli_token_colour() {
+    use exact_session::api::{Answer, Op};
+    let built = Command::new(env!("CARGO"))
+        .args(["build", "-p", "exact-cli", "--bins"])
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let app = exact_apple_tool::root().join("apps/notes");
+    let dir = exact_session::default_dir(&app).unwrap();
+    assert!(!exact_session::socket(&dir).exists());
+    let design = app.join("app.forma");
+    let original = std::fs::read(&design).unwrap();
+    let _closing = Closing(dir.clone(), design.clone(), original.clone());
+    for words in [
+        vec!["open", "/"],
+        vec!["open", "ios", "/"],
+        vec!["answer", "ios", "1", "--body", "data/notes.json"],
+    ] {
+        assert_eq!(exact(&app, &words).unwrap()["verdict"], "pass");
+    }
+    let client = exact_session::client::Client::connect(&dir).unwrap();
+    let style = || {
+        let record = serde_json::json!({"style":{"test_id":"title-1","property":"text_color"}});
+        let Answer::Host(answer) = client
+            .call(Op::Host {
+                host: "ios".into(),
+                record: record.clone(),
+            })
+            .unwrap()
+        else {
+            panic!("no host answer")
+        };
+        eprintln!("record {record} => {answer}");
+        answer["result"]["Ok"]["style"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(style(), "#1d4ed8ff");
+    let module_cache = dir
+        .join("ios")
+        .join(exact_session::id(&dir).unwrap())
+        .join("edited/swift-cache");
+    if module_cache.exists() {
+        std::fs::remove_dir_all(&module_cache).unwrap();
+    }
+    for (cache, value, colour) in [
+        ("cold", "#B91C1C", "#b91c1cff"),
+        ("warm", "#1d4ed8", "#1d4ed8ff"),
+    ] {
+        let start = Instant::now();
+        let words = ["set-token", "ios", "note.ink", "--value", value];
+        let answer = exact(&app, &words).unwrap();
+        assert_eq!(answer["verdict"], "pass");
+        assert_eq!(answer["result"]["applied"], "replayed");
+        assert_eq!(style(), colour);
+        assert!(module_cache.is_dir());
+        eprintln!(
+            "exact {} --json => {answer}; {cache} command to UIKit colour {:.3}s",
+            words.join(" "),
+            start.elapsed().as_secs_f64()
+        );
+    }
+    assert_eq!(std::fs::read(design).unwrap(), original);
 }

@@ -65,7 +65,11 @@ pub fn build(options: Options) -> Result<Product> {
 pub fn build_app(options: Options, app: &str) -> Result<Product> {
     app_product(options, app, true, false)
 }
+pub mod resident;
 pub fn build_resident(session: &str, out: &Path) -> Result<Product> {
+    build_resident_from(session, out, &root().join("apps/notes/app.contract"))
+}
+pub fn build_resident_from(session: &str, out: &Path, source: &Path) -> Result<Product> {
     app_product_at(
         Options {
             simulator: true,
@@ -75,7 +79,7 @@ pub fn build_resident(session: &str, out: &Path) -> Result<Product> {
         "notes",
         false,
         false,
-        Some((session, out)),
+        Some((session, out, source)),
     )
 }
 fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Result<Product> {
@@ -86,7 +90,7 @@ fn app_product_at(
     app: &str,
     transport: bool,
     unused: bool,
-    resident: Option<(&str, &Path)>,
+    resident: Option<(&str, &Path, &Path)>,
 ) -> Result<Product> {
     let Options {
         simulator,
@@ -97,7 +101,7 @@ fn app_product_at(
     let flavor = if development { "development" } else { "release" };
     let app = if reference { "reference" } else { app };
     let out = resident
-        .map(|(_, out)| out.to_path_buf())
+        .map(|(_, out, _)| out.to_path_buf())
         .unwrap_or_else(|| root().join(format!("target/skelios/{platform}-{app}-{flavor}")));
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let bundle = out.join("Hello.app");
@@ -109,7 +113,9 @@ fn app_product_at(
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
     let identifier = format!(
         "org.exact.skeleton.{app}.{flavor}{}",
-        resident.map(|(id, _)| format!(".{id}")).unwrap_or_default()
+        resident
+            .map(|(id, _, _)| format!(".{id}"))
+            .unwrap_or_default()
     );
     let executable = bundle.join("Hello");
     let (mut navigation, mut appearance, mut heading, mut button, mut field, mut scroll) =
@@ -118,14 +124,26 @@ fn app_product_at(
     if reference {
         sources.push(root().join("apple/swift/Reference.swift"));
     } else {
-        let (plan, map) =
-            contract::compile_path_mapped(&root().join(format!("apps/{app}/app.contract")))
-                .map_err(|e| {
-                    Failure::finding(
-                        format!("hello compilation refused: {e:?}"),
-                        &["cargo", "run", "-p", "exact-apple-tool", "--", "build", "simulator", "development"],
-                    )
-                })?;
+        let (plan, map) = contract::compile_path_mapped(
+            resident
+                .map(|(_, _, source)| source)
+                .unwrap_or(&root().join(format!("apps/{app}/app.contract"))),
+        )
+        .map_err(|e| {
+            Failure::finding(
+                format!("hello compilation refused: {e:?}"),
+                &[
+                    "cargo",
+                    "run",
+                    "-p",
+                    "exact-apple-tool",
+                    "--",
+                    "build",
+                    "simulator",
+                    "development",
+                ],
+            )
+        })?;
         let bytes = plan.encode();
         let (header, registry) = crate::selection::swift(&bytes)?;
         navigation = header.contains("exact_links_router(");
@@ -145,7 +163,16 @@ fn app_product_at(
         fs::write(out.join("Links.swift"), registry).map_err(|e| e.to_string())?;
         sources.push(out.join("Links.swift"));
         if development {
-            fs::write(bundle.join("hello.sites"), map.development_table(&bytes, &root())?).map_err(|e| e.to_string())?;
+            fs::write(
+                bundle.join("hello.sites"),
+                map.development_table(
+                    &bytes,
+                    resident
+                        .map(|(_, _, source)| source.parent().unwrap())
+                        .unwrap_or(&root()),
+                )?,
+            )
+            .map_err(|e| e.to_string())?;
         }
         fs::write(bundle.join("hello.plan"), bytes).map_err(|e| e.to_string())?;
         if app == "notes" { fs::write(bundle.join("fixtures.json"), "[]").map_err(|e| e.to_string())?; }
@@ -194,7 +221,14 @@ fn app_product_at(
     for directory in [out.clone(), root().join("apple/include")] {
         args.extend(["-I".into(), directory.display().to_string()]);
     }
-    args.extend(["-module-cache-path".into(), root().join("target/skelios/swift-cache").display().to_string()]);
+    args.extend([
+        "-module-cache-path".into(),
+        resident
+            .map(|(_, out, _)| out.join("swift-cache"))
+            .unwrap_or_else(|| root().join("target/skelios/swift-cache"))
+            .display()
+            .to_string(),
+    ]);
     if !development {
         args.extend(strings(&["-Xfrontend", "-disable-reflection-metadata", "-Xlinker", "-no_function_starts"]));
     }

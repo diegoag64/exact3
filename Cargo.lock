@@ -537,6 +537,7 @@ dependencies = [
  "exact-op",
  "exact-plan",
  "exact-scene",
+ "exact-session-host",
  "libc",
  "png",
  "serde",

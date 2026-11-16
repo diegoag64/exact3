@@ -1,7 +1,10 @@
 //! One development notes app on a simulator created for one session (LLP 1172.025 A2a, A7).
 #![forbid(unsafe_code)]
 use exact_apple_tool::{
-    build::{self, Product},
+    build::{
+        self,
+        resident::{replay, Resident as Product},
+    },
     simulator::Simulator,
 };
 use exact_diag::{ids, Applicability, Fix};
@@ -23,6 +26,7 @@ pub struct Ios {
     socket: PathBuf,
     lease: PathBuf,
     at: Revisions,
+    seed: String,
 }
 fn refused(message: impl Into<String>) -> Box<Diagnostic> {
     Box::new(
@@ -39,34 +43,15 @@ fn checked<T>(r: exact_apple_tool::Result<T>) -> Result<T, String> {
 impl Ios {
     /// Launch the repository's notes app. Output and the lease live under `root/session`.
     pub fn launch(session: &str, app: &Path, root: &Path) -> Result<Self, String> {
-        if session.is_empty()
-            || session.len() > 40
-            || !session
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
-            return Err("session id needs 1..40 ASCII letters, digits or hyphens".into());
-        }
-        if app.canonicalize().map_err(|e| e.to_string())?
-            != exact_apple_tool::root().join("apps/notes")
-        {
-            return Err("the iOS carrier builds apps/notes only; pass its directory".into());
-        }
+        checked(Product::check(session, app))?;
         let out = root.join(session);
         fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         let lease = out.join("lease.json");
         let _held = exact_apple_tool::simulator::claim_lease(&lease, session)?;
-        let mut stage = Instant::now();
-        let mut mark = |name| {
-            eprintln!("iOS {name}: {:.3}s", stage.elapsed().as_secs_f64());
-            stage = Instant::now();
-        };
         let result = (|| {
             checked(build::prebuild_resident())?;
-            let product = checked(build::build_resident(session, &out))?;
-            mark("build");
+            let product = checked(Product::launch(session, &out, app))?;
             let device = checked(Simulator::named(session))?;
-            mark("device");
             exact_apple_tool::simulator::record_lease(&lease, session, Some(&device.id))?;
             let socket = PathBuf::from(format!("/tmp/ex3-ios-{session}.sock"));
             if socket.exists() {
@@ -76,12 +61,11 @@ impl Ios {
                 ));
             }
             checked(device.install(&product))?;
-            mark("install");
             let mut host = Self {
                 about: About {
                     host: "ios".into(),
                     platform: Some("ios".into()),
-                    refuses: vec!["set-token".into()],
+                    refuses: vec![],
                 },
                 device: Some(device),
                 product,
@@ -90,9 +74,9 @@ impl Ios {
                 socket,
                 lease: lease.clone(),
                 at: Revisions::default(),
+                seed: String::new(),
             };
             host.start()?;
-            mark("launch");
             Ok(host)
         })();
         if result.is_err() {
@@ -101,9 +85,10 @@ impl Ios {
         result
     }
     fn start(&mut self) -> Result<(), String> {
-        self.start_with("")
+        self.start_with(&self.seed.clone())
     }
     fn start_with(&mut self, seed: &str) -> Result<(), String> {
+        self.seed = seed.into();
         self.pid = checked(
             self.device.as_mut().ok_or("device closed")?.start(
                 &self.product,
@@ -169,9 +154,13 @@ impl Ios {
         {
             return Err(refused("platform-tree: texts bypassed the platform tree"));
         }
+        if matches!(&answer, Answered::Style(style) if serde_json::to_value(style).ok().as_ref() != Some(&value["platformStyle"]))
+        {
+            return Err(refused("platform-colour: Style bypassed the UIKit object"));
+        }
         Ok(answer)
     }
-    fn relaunch(&mut self) -> Result<Answered, String> {
+    fn restart(&mut self, edited: Option<build::Product>) -> Result<Answered, String> {
         let device = self.device.as_mut().ok_or("device closed")?;
         checked(device.stop(self.pid))?;
         self.pid = 0;
@@ -186,10 +175,25 @@ impl Ios {
                 &self.product.identifier,
             ]),
         ))?;
-        checked(device.install(&self.product))?;
+        checked(device.install(edited.as_ref().unwrap_or(&self.product)))?;
         self.start()?;
         self.at = Revisions::default();
         Ok(Answered::Relaunched)
+    }
+    fn edit(&mut self, name: &str, value: &str) -> Result<Answered, Box<Diagnostic>> {
+        let product = self.product.edit(name, value).map_err(|e| {
+            Box::new(Diagnostic::new(
+                ids::SESSION_REFUSED,
+                format!("token `{name}`: {e}"),
+            ))
+        })?;
+        self.restart(Some(product)).map_err(refused)?;
+        let journal = self.product.journal.clone();
+        replay(&journal, |r| self.exchange(r))?;
+        self.exchange(&Record::SetToken {
+            name: name.into(),
+            value: value.into(),
+        })
     }
     fn close(&mut self) -> Result<Answered, String> {
         self.stream = None;
@@ -198,7 +202,6 @@ impl Ios {
         fs::remove_file(&self.lease).map_err(|e| e.to_string())?;
         let _ = fs::remove_file(&self.socket);
         self.device = None;
-        self.pid = 0;
         Ok(Answered::Closed)
     }
     pub fn device_id(&self) -> Option<&str> {
@@ -210,18 +213,22 @@ impl Host for Ios {
         &self.about
     }
     fn send(&mut self, record: Record) -> Answer {
-        let refuses = record
-            .verb()
-            .filter(|v| self.about.refuses.iter().any(|r| r == v));
         let result = if self.device.is_none() {
             Err(refused("iOS host is closed; launch a new host"))
-        } else if let Some(verb) = refuses {
-            Err(Box::new(self.about.refusal(verb)))
         } else {
             match record {
-                Record::Relaunch => self.relaunch().map_err(refused),
+                Record::Relaunch => checked(self.product.reset())
+                    .and_then(|_| self.restart(None))
+                    .map_err(refused),
+                Record::SetToken { name, value } => self.edit(&name, &value),
                 Record::Close => self.close().map_err(refused),
-                _ => self.exchange(&record),
+                _ => {
+                    let answer = self.exchange(&record);
+                    if let Ok(a) = &answer {
+                        self.product.record(record, a);
+                    }
+                    answer
+                }
             }
         };
         Answer {

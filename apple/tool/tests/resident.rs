@@ -31,3 +31,27 @@ fn resident_development_bytes() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "links the device release byte specimens"]
+fn token_edits_link_no_device_release_bytes() -> Result<()> {
+    build::prebuild(false)?;
+    let (hello, _, _, notes) = build::byte_specimens(Options {
+        simulator: false,
+        development: false,
+        reference: false,
+    })?;
+    let value = serde_json::json!({"hello":hello,"notes":notes});
+    std::fs::write(
+        root().join("target/ios-token-release-after.json"),
+        serde_json::to_vec_pretty(&value).unwrap(),
+    )
+    .unwrap();
+    assert!(hello.executable_bytes <= 4_201_072 && hello.bundle_bytes <= 4_202_826);
+    assert!(notes.executable_bytes <= 4_587_800 && notes.bundle_bytes <= 4_593_641);
+    eprintln!(
+        "device release executable/bundle: hello {}/{}, notes {}/{}",
+        hello.executable_bytes, hello.bundle_bytes, notes.executable_bytes, notes.bundle_bytes
+    );
+    Ok(())
+}

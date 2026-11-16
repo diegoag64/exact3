@@ -59,7 +59,7 @@ final class HostListener {
             let action = try JSONSerialization.jsonObject(with: Data(actionText.utf8)) as! [String: Any]
             if let error = action["error"] as? String { throw NSError(domain: error, code: 1) }
             if (try? JSONSerialization.jsonObject(with: record) as? [String: Any])?["open"] != nil { host.hostStarted = true }
-            var texts: [String] = [], tree: [String] = [], platform = false
+            var shown: Any = [String](), tree: [String] = [], platform = false
             if let node = action["press"] as? NSNumber {
                 guard let control = host.views[node.uint32Value] as? UIControl, let window = host.window else { throw NSError(domain: "press needs a mounted control", code: 1) }
                 if seed == "engine-input" {
@@ -79,11 +79,18 @@ final class HostListener {
                     if let label = root as? UILabel { label.text = "platform text sentinel" }
                 }
                 tree = platformTexts(root, host)
-                if seed == "scene-texts" { texts = host.snapshot!.subtree([node.uint32Value]).map { host.snapshot!.text($0) }.filter { !$0.isEmpty } }
-                else { texts = tree }
+                if seed == "scene-texts" { shown = host.snapshot!.subtree([node.uint32Value]).map { host.snapshot!.text($0) }.filter { !$0.isEmpty } }
+                else { shown = tree }
+            }
+            if let node = action["style"] as? NSNumber, seed == "scene-style" {
+                (host.views[node.uint32Value] as? UILabel)?.textColor = .magenta
+                let colour: ExactSceneTextColour? = host.snapshot?.row(node.uint32Value, .textcolour)
+                shown = colour.map { String(format: "#%08x", host.traitCollection.userInterfaceStyle == .dark ? $0.dark : $0.light) }.map { $0 as Any } ?? NSNull()
+            } else if action.keys.contains("style") {
+                shown = (action["style"] as? NSNumber).flatMap { platformColour(host.views[$0.uint32Value]) }.map { $0 as Any } ?? NSNull()
             }
             settled { [self] in
-                let data = try! JSONSerialization.data(withJSONObject: texts)
+                let data = try! JSONSerialization.data(withJSONObject: shown, options: [.fragmentsAllowed])
                 let answer = data.withUnsafeBytes { b in stringBytes { exact_host_end(state, host.session!, b.bindMemory(to: UInt8.self).baseAddress, b.count, platform, $0) } }
                 settled { [self] in
                     do {
@@ -94,6 +101,10 @@ final class HostListener {
                         if seed == "engine-input", var result = value["result"] as? [String: Any], var ok = result["Ok"] as? [String: Any], var input = ok["input"] as? [String: Any] {
                             input["through"] = "platform"; ok["input"] = input; result["Ok"] = ok; value["result"] = result
                         }
+                        if action["edited"] as? Bool == true, seed == "stale-ink" {
+                            for view in host.views.values { (view as? UILabel)?.textColor = UIColor(red: 29/255, green: 78/255, blue: 216/255, alpha: 1) }
+                        }
+                        if action.keys.contains("style") { value["platformStyle"] = (action["style"] as? NSNumber).flatMap { platformColour(host.views[$0.uint32Value]) }.map { $0 as Any } ?? NSNull() }
                         send(value)
                     } catch { send(["error": String(describing: error)]) }
                 }
@@ -111,4 +122,17 @@ func platformTexts(_ root: UIView, _ host: SessionView) -> [String] {
     if let field = root as? UITextField { return [field.text ?? ""] }
     if let label = root as? UILabel, host.views[UInt32(clamping: root.tag)] === root { return [label.text ?? ""].filter { !$0.isEmpty } }
     return root.subviews.flatMap { platformTexts($0, host) }
+}
+
+func platformColour(_ view: UIView?) -> String? {
+    guard let view = view else { return nil }
+    let colour: UIColor?
+    if let label = view as? UILabel { colour = label.textColor }
+    else if let field = view as? UITextField { colour = field.textColor }
+    else if let button = view as? UIButton { colour = button.titleLabel?.textColor }
+    else { return nil }
+    guard let colour = colour?.resolvedColor(with: view.traitCollection) else { return nil }
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+    guard colour.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
+    return "#" + [r,g,b,a].map { String(format: "%02x", Int((max(0, min(1, $0))*255).rounded())) }.joined()
 }
