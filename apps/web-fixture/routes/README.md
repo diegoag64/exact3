@@ -8,7 +8,9 @@ refuses a parameterized route; `patterns` admits it.
 The fixture moves through actions. Its input chooses a destination, and Press
 runs push, replace, go or open. The lowered visits determine history entries;
 platform Back and Forward return through the same transaction boundary. A
-refused destination keeps the accepted address. Requests whose route inputs
+refused destination keeps the accepted address. An unstyled, disabled pressable
+(`unavailable`) is the keyboard comparison's disabled subject: Tab skips it and
+Enter and Space do not activate it. Requests whose route inputs
 change are aborted; their late completions cannot change the current view.
 Returning follows the engine's retained answer and request policy.
 

@@ -609,8 +609,8 @@ gate = true
 package = "exact-web-routes-check"
 paths = ["web", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner", "apple/tool/tests/simulator/notes.rs"]
 reason = "Route generators and exact awaited publication refusals block; emitted movement and seed acceptance require publication."
-budget_ms = 15400
-measured_ms = 7671
+budget_ms = 17700
+measured_ms = 8804
 # Processor readings_ms = [2087, 1706, 2095, 1826, 2143]
 
 [[unit]]

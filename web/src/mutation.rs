@@ -252,7 +252,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
         .0;
     js.push_str("function each(");
     js.push_str(each);
-    js.push_str(include_str!("mutation-dom.js"));
+    js.push_str(&include_str!("mutation-dom.js").replace("node._press=row.press;", if crate::routes::joined(plan) { "node._press=row.press;node.inert=!!row.inert;" } else { "node._press=row.press;" }));
     if development {
         js.push_str(include_str!("mutation-dev.js"));
     }

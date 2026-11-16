@@ -1100,6 +1100,7 @@ dependencies = [
  "exact-plan",
  "exact-route",
  "exact-runner",
+ "exact-scene",
  "exact-static-web",
  "proc-macro2",
  "serde",

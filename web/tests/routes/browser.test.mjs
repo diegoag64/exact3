@@ -2,7 +2,7 @@ import {test, beforeAll, afterAll} from 'bun:test';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {emittedTests} from '../routes-publication.mjs';
+import {emittedTests} from '../routes-publication.mjs';import {keyboardTests} from '../keyboard-browser.mjs';
 let chrome, profile, socket, serial=0;
 const pending=new Map(),listeners=new Set(),errors=new Map();
 function call(method,params={},sessionId) {
@@ -48,7 +48,7 @@ async function tab() {
     close:()=>call('Target.closeTarget',{targetId}),
   };
 }
-emittedTests({test,tab});
+emittedTests({test,tab});keyboardTests({test,tab});
 if(process.env.EXACT_ROUTES_SHELL)test('routes shell binds the requested URL before activation',async()=>{
   const {publication}=await import('../routes-publication.mjs'),{siteFor}=await import('../routes-browser.mjs');
   const server=publication(process.env.EXACT_ROUTES_SHELL);

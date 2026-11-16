@@ -57,6 +57,8 @@ component Routes
         text "Go"
       button press=openTo(destination) testId="open"
         text "Open"
+      button press=increment appearance="none" disabled=true testId="unavailable"
+        text "Unavailable"
       if entry.name == "home"
         text "Home" testId="heading"
       if entry.name == "about"

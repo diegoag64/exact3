@@ -243,23 +243,27 @@ pub(crate) fn children(
     census: &mut Census,
 ) -> Checked<String> {
     let mut rows = vec![];
+    // A covered entry is inert, as the scene reads it: its navigation key is not its outlet's.
+    let key = |n: &exact_plan::NodesRow, id: PropId| n.bindings.iter().map(|b| plan.binding(b)).find(|b| b.kind == BindingKind::Prop && b.id == id as u16);
+    let outlet = plan.nodes.iter().find(|n| key(n, PropId::NavigationBack).is_some()).and_then(|n| key(&n, PropId::NavigationKey)).map_or(Ok(String::new()), |b| expr(plan, b.expr))?;
     for (id, node) in plan
         .nodes
         .iter()
         .enumerate()
         .filter(|(_, n)| n.parent == parent && n.arm == arm)
     {
+        let pressable = node.node_type == NodeType::Pressable as u8;
         let tag = match node.node_type {
             n if n == NodeType::View as u8 || n == NodeType::Text as u8 => "div",
-            n if n == NodeType::Control as u8 => "button",
-            n if n == NodeType::Pressable as u8 && crate::routes::enabled(plan) => "a",
+            n if n == NodeType::Control as u8 || pressable => "button",
             n if n == NodeType::TextInput as u8 => "input",
             _ => return Err("resource node projection".into()),
         };
         let heading=heading_tag(plan,&node)?;
         let semantic=node.bindings.iter().map(|id|plan.binding(id)).find(|b|b.kind==BindingKind::Prop && b.id==PropId::SemanticTag as u16).map(|b|expr(plan,b.expr)).transpose()?;
         let tag=heading.as_deref().unwrap_or_else(|| if semantic.as_deref()==Some("\"main\""){ "main" }else{tag});
-        let (mut attrs, mut styles, mut text, mut press) = (vec![], vec![], None, "null".to_string());
+        let (mut attrs, mut styles, mut text, mut press, mut inert) = (vec![], vec![], None, "null".to_string(), String::new());
+        if pressable { attrs.push("type:\"button\"".into()); styles.push(quote(crate::projection::RESET)); }
         for id in node.bindings.iter() {
             let b = plan.binding(id);
             let value = expr(plan, b.expr)?;
@@ -282,6 +286,9 @@ pub(crate) fn children(
                 )));
             } else if b.kind == BindingKind::Prop {
                 match b.id {
+                    n if n == PropId::NavigationKey as u16 && !outlet.is_empty() && !node.bindings.iter().any(|b| plan.binding(b).id == PropId::NavigationBack as u16) => inert = format!(",inert:{value}!=={outlet}"),
+                    n if n == PropId::AccessibilityRole as u16 && pressable && value == "\"button\"" => {},
+                    n if n == PropId::Disabled as u16 && ["true", "false"].contains(&value.as_str()) => if value == "true" { attrs.push("disabled:\"\"".into()) },
                     n if crate::routes::joined(plan) && [PropId::SemanticTag as u16,PropId::NavigationKey as u16,PropId::NavigationBack as u16].contains(&n) => {},
                     n if heading.is_some() && [PropId::AccessibilityRole as u16,PropId::AccessibilityHeadingLevel as u16,PropId::FontShorthand as u16].contains(&n) => {},
                     n if n == PropId::Text as u16 => text = Some(value),
@@ -344,7 +351,7 @@ pub(crate) fn children(
         rows.push((
             node.order,
             format!(
-                "{{tag:'{tag}',key:'n{id}'+k,attrs:{{{}}},{content}{interaction}}}",
+                "{{tag:'{tag}',key:'n{id}'+k,attrs:{{{}}},{content}{interaction}{inert}}}",
                 attrs.join(",")
             ),
         ));

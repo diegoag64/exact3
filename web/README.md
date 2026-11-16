@@ -66,7 +66,7 @@ contains no table; its page bytes equal the development page bytes.
 | `web.static-required`: URL inputs | Declare finite web.url_states for query bindings; fragment reads remain refused. Direct location fields are conservatively refused by their plan field positions in routed plans, including aliases and list items. |
 | `web.static-required`: inline runs | Remove nested text runs or add inline run projection. |
 | `web.static-required`: percentage-height roots | Use a definite or automatic root height, or add a containing-block chain for the document or mount. |
-| `web.static-required`: element projection | Use a view, text node, document link, button or text input. Text, test ids, accessibility labels and the button's type and role are projected. Add a row for every other node kind or property. |
+| `web.static-required`: element projection | Use a view, text node, document link, button, pressable or text input. Text, test ids, accessibility labels, a constant `disabled` and the button's type and role are projected. Add a row for every other node kind or property. |
 | `web.static-required`: style projection | Use display, flex-direction, box-sizing, appearance, width, height, padding sides, font-size, font-weight or line-height. Relative values support em, rem and viewport units; dimensions support auto, points and percentages. Other styles, relative units, dimension forms and value kinds need projection rows. |
 | `web.static-required`: settlement and provenance | Repair a runner settlement failure or restore a node's plan site and compiler source range before projection. |
 | `web.static-required`: route enumeration | Declare literal paths with render=build and no pages source. An authored not-found route also needs render=build and no pages source. |
@@ -494,7 +494,7 @@ remain awaited, as does the separate gates subject.
 
 `web/tests/notes-refusals.json` records the build refusals encountered in order.
 `web/tests/notes-bytes.json` bounds each production document in raw and Brotli
-bytes. Every document has the same 24,431-byte script (7,068 Brotli bytes).
+bytes. Every document has the same 24,674-byte script (7,122 Brotli bytes).
 The authored not-found document answers 404 (LLP 1172.011 E3) and opens the
 runner's state for its location, the not-found visit beneath the root.
 Hello, counter, products, draft, feed, saves and routes retain byte-identical
@@ -512,3 +512,29 @@ Cancelled. A literal route segment is printed in the spelling of the engine's
 path serializer. A stateless routed document ships script only where its URL
 can differ from the one the build settled. A resource holds its declared
 placeholder until its reply. A link in a routed page is refused at its href.
+
+## Pressables and the keyboard
+
+A pressable is the platform's button (LLP 1172.023.000 §1: Pressable, role
+`button`, pressable and focusable). Both the static projection and the live
+templates emit `<button type="button">`; one with a destination stays an
+anchor. `appearance="none"` removes the look, not the behaviour: the 62-byte
+reset `background:none;border:0;padding:0;font:inherit;color:inherit;` precedes
+the authored styles, so Tab, Enter, Space, focus and the button role are the
+browser's. A constant `disabled` is the `disabled` attribute; a computed one is
+refused. A covered entry's content is `inert`, as the scene reads it: its
+navigation key differs from its outlet's. Only documents with entries carry the
+patch's `inert` assignment.
+
+`web/tests/routes/keyboard.rs` judges every pressable in the notes publication
+and the routes and saves fixtures, in six states. The runner and the scene give
+the focus order, role, name, disabled flag and inertness. Hostless
+(`keyboard-hostless.mjs`, blocking), HTML's focus and activation rules judge the
+emitted elements. In Chrome (`keyboard-browser.mjs`, hourly), a plain page with
+one native element per scene node records Tab order, Enter, Space and the
+accessibility tree; the emitted page must record the same, and the plain page's
+order must be the scene's. Four seeds are refused by both carriers: a pressable
+that is not focusable, a `tabindex` that reorders focus, a click handler without
+keys on an anchor, and a disabled pressable that activates. Notes' documents
+grow 243 raw bytes (48 to 55 Brotli); screenshots of the list, detail and
+not-found states at 390 and 1200 wide are byte-identical before and after.

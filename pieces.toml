@@ -48,7 +48,9 @@ interface = "web/src/lib.rs"
 # serializer, per-document script with its census rule, the declared
 # placeholder and option nesting by value; the zero printer, the abort
 # discard and the href arm are deleted.
-ceiling = 3086
+# +7 buys a pressable as the platform's button (type, look reset, constant disabled) on
+# both paths, and a covered entry's content made inert by its outlet's navigation key.
+ceiling = 3093
 
 [[piece]]
 path = "cli"

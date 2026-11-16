@@ -5,6 +5,7 @@ mod routes;
 use serde_json::{json, Value};
 #[path = "awaited.rs"]
 mod awaited;
+mod keyboard;
 #[test]
 fn routes_publication_awaits_named_lowering() {
     let rows: Vec<Value> = serde_json::from_str(include_str!("../routes-awaited.json")).unwrap();

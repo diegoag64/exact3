@@ -1,0 +1,77 @@
+// The keyboard comparison without a browser: the emitted elements and attributes against the
+// scene's role, focus order and disabled flag. What Tab, Enter and Space do to an element is
+// HTML's rule for that element; a key handled only by script is not the platform's control.
+import vm from 'node:vm';
+import {readFileSync,existsSync} from 'node:fs';
+import {join} from 'node:path';
+import {Node} from './saves-hostless.mjs';
+import {compareFrame,comparisons} from './comparison.mjs';
+import {documentFor} from './routes-publication.mjs';
+import awaited from './keyboard-awaited.json';
+export const dimensions={hostless:['element','order'],chrome:['tab','enter','space','accessibility']};
+export function documentOf(site,entry){
+  const table=join(site,'routes.json');return existsSync(table)?documentFor(JSON.parse(readFileSync(table)),entry).document:'index.html';
+}
+// HTML's sequential focus navigation and activation behaviour, read from the element and its ancestors.
+const control=n=>['button','input','select','textarea'].includes(n.tagName);
+const inert=n=>!!n&&(n.getAttribute('inert')!==null||inert(n.parentElement));
+const disabled=n=>control(n)&&n.getAttribute('disabled')!==null;
+const index=n=>n.getAttribute('tabindex')===null?(control(n)||n.tagName==='a'&&n.getAttribute('href')!==null?0:null):Number(n.getAttribute('tabindex'));
+const focusable=n=>!inert(n)&&!disabled(n)&&index(n)!==null&&index(n)>=0;
+const role=n=>n.getAttribute('role')??({button:'button',input:'textbox'})[n.tagName]??(n.tagName==='a'&&n.getAttribute('href')!==null?'link':'none');
+function activation(n){
+  if(inert(n)||disabled(n))return 'none';
+  if(n.tagName==='button')return 'native';
+  if(n.tagName==='a'&&n.getAttribute('href')!==null)return 'link';
+  return n.onkeydown||n.onkeyup?'script':n.onclick?'pointer':'none';
+}
+export function order(root){
+  const all=[];const visit=n=>{if(n!==root&&focusable(n))all.push(n);n.children.forEach(visit);};visit(root);
+  const positive=all.filter(n=>index(n)>0).sort((a,b)=>index(a)-index(b));
+  return [...positive,...all.filter(n=>index(n)===0)].map(n=>n.dataset.testid??n.tagName);
+}
+// The record the scene asks for: what a native element of the node's role gives.
+export const wanted=c=>c.nodes.map(n=>({id:n.id,role:n.role,focusable:c.focus.includes(n.id),disabled:n.disabled,activation:n.pressable&&!n.disabled&&!n.inert?'native':'none'}));
+class Element extends Node{
+  removeAttribute(k){delete this.attrs[k];if(k.startsWith('data-'))delete this.dataset[k.slice(5)];}
+  get inert(){return this.getAttribute('inert')!==null;}
+  set inert(v){v?this.setAttribute('inert',''):this.removeAttribute('inert');}
+  get disabled(){return this.getAttribute('disabled')!==null;}
+  set disabled(v){v?this.setAttribute('disabled',''):this.removeAttribute('disabled');}
+}
+async function open(c,site){
+  const html=readFileSync(join(site,documentOf(site,c.entry)),'utf8');
+  const document={title:'',createElement(tag){return new Element(tag,this)},activeElement:null};
+  const root=document.body=new Element('body',document);document.currentScript={parentElement:root};
+  const location=new URL('https://keyboard.invalid'+c.entry),entries=[];let at=-1;
+  const move=url=>{location.href=new URL(url,location).href;};
+  const history={get state(){return entries[at]?.state},replaceState(state,_,url){move(url);entries[at<0?at=0:at]={state};},pushState(state,_,url){move(url);entries.length=++at;entries.push({state});},go(){}};
+  const context=vm.createContext({document,location,history,console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,Response,
+    exactClockNow:()=>0,addEventListener(){},
+    fetch(url){const body=c.replies[url];return body===undefined?new Promise(()=>{}):Promise.resolve(new Response(JSON.stringify(body),{status:200}));},
+  });
+  const script=html.split('<script>')[1]?.split('</script>')[0];if(!script)throw Error(`${c.name}: the document has no script`);
+  vm.runInContext(script,context);
+  for(let n=0;n<20;n++){await new Promise(r=>setTimeout(r,0));}
+  return root;
+}
+export async function compareHostless(c,site,dimension){
+  const root=await open(c,site),find=id=>root.querySelector(`[data-testid=${id}]`);
+  if(dimension==='order')compareFrame(order(root),c.focus,`${c.name} order`,'order');
+  else compareFrame(c.nodes.map(n=>{const e=find(n.id);if(!e)throw Error(`${c.name}: ${n.id} is not emitted`);
+    return {id:n.id,role:role(e),focusable:order(root).includes(n.id),disabled:disabled(e),activation:activation(e)};}),wanted(c),`${c.name} element`,'element');
+  return 1;
+}
+export const rows=(input,kind)=>input.cases.flatMap(c=>dimensions[kind].map(d=>({name:`${c.name} ${d}`,c,d})));
+export const listed=kind=>awaited.filter(w=>dimensions[kind].includes(w.check.split(' ').at(-1)));
+if(import.meta.main){
+  const input=JSON.parse(readFileSync(process.argv[2])),start=performance.now();
+  const checks=await comparisons(rows(input,'hostless'),r=>compareHostless(r.c,r.c.site,r.d),listed('hostless'));
+  for(const [seed,{case:name,site}]of Object.entries(input.seeds)){
+    const c=input.cases.find(c=>c.name===name),results=[];
+    for(const d of dimensions.hostless)try{await compareHostless(c,site,d);results.push(null);}catch(e){if(!e.comparison)throw e;results.push(d);}
+    if(results.every(r=>r===null))throw Error(`hostless seed ${seed} was not refused`);
+    console.info(`hostless seed refused: ${seed} (${results.filter(Boolean).join(', ')})`);
+  }
+  console.info(JSON.stringify({keyboard:'hostless',cases:input.cases.length,checks,ms:Math.round(performance.now()-start)}));
+}

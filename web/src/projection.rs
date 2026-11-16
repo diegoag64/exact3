@@ -10,6 +10,7 @@ const ELEMENTS: &[(NodeType, &str)] = &[
     (NodeType::TextInput, "input"),
     (NodeType::Control, "button"),
     (NodeType::Pressable, "a"),
+    (NodeType::Pressable, "button"),
     (NodeType::View, "div"),
     (NodeType::Text, "div"),
 ];
@@ -106,9 +107,9 @@ fn emit(
     }
     let (_, tag) = ELEMENTS
         .iter()
-        .find(|(kind, _)| {
+        .find(|(kind, tag)| {
             *kind == node.node_type
-                && (*kind != NodeType::Pressable || node.props.str(PropId::Href).is_some())
+                && (*kind != NodeType::Pressable || node.props.str(PropId::Href).is_some() == (*tag == "a"))
                 && (*kind != NodeType::Control || node.props.str(PropId::Type) == Some("button"))
         })
         .ok_or_else(|| {
@@ -120,13 +121,10 @@ fn emit(
         })?;
     let heading = heading_tag(&node.props).map_err(|e| unsupported(e).range(range.clone()))?;
     let tag = heading.as_deref().unwrap_or_else(|| if crate::routes::joined(runner.plan()) { node.props.str(PropId::SemanticTag).unwrap_or(tag) } else { tag });
-    let css = styles(&node, site.0, census)
+    let pressable = node.node_type == NodeType::Pressable && tag == "button";
+    let css = styles(&node, site.0, census).map(|css| if pressable { format!("{RESET}{css}") } else { css })
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
-    let mut attrs = if *live {
-        format!(" data-k=\"n{}\"", site.0)
-    } else {
-        String::new()
-    };
+    let mut attrs = if *live { format!(" data-k=\"n{}\"", site.0) } else { String::new() } + if pressable { " type=\"button\"" } else { "" };
     for (id, value) in node.props.iter() {
         let key = format!("property {}:{}", site.0, id.name());
         census.want(key.clone());
@@ -165,7 +163,9 @@ fn emit(
                 attrs.push_str(&format!(" href=\"{}\"", escape(&href)));
             }
             PropId::AccessibilityRole
-                if node.node_type == NodeType::Pressable && value.as_str() == Some("link") => {}
+                if node.node_type == NodeType::Pressable && value.as_str() == Some(if pressable { "button" } else { "link" }) => {}
+            PropId::Disabled if value.as_bool() == Some(true) => attrs.push_str(" disabled"),
+            PropId::Disabled if value.as_bool() == Some(false) => {}
             PropId::Type if node.node_type == NodeType::Control => {
                 attrs.push_str(" type=\"button\"")
             }
@@ -243,6 +243,10 @@ fn unsupported(message: impl Into<String>) -> Diagnostic {
         "Remove the named feature, or add its static projection to the element table",
     )
 }
+
+/// A pressable is the platform's button without its look (LLP 1172.023.000 §1): these
+/// declarations remove the user agent's button box and type, and keep its focus and keys.
+pub(crate) const RESET: &str = "background:none;border:0;padding:0;font:inherit;color:inherit;";
 
 // Units and names come from the kernel vocabulary; this table admits the thin static slice.
 pub(crate) const STYLES: &[(StyleId, &str, &str)] = &[
