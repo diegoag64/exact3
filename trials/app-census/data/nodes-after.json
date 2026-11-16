@@ -116,22 +116,6 @@
             }
           ]
         },
-        "resource property navigationBar projection": {
-          "count": 2,
-          "example": "apps/caltrain/app.contract:219:11",
-          "sites": [
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/caltrain/app.contract:219:11",
-              "site": "binding:74"
-            },
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/caltrain/app.contract:232:11",
-              "site": "binding:164"
-            }
-          ]
-        },
         "resource property sandbox projection": {
           "count": 2,
           "example": "apps/caltrain/app.contract:228:17",
@@ -179,52 +163,6 @@
     },
     "duo-lab": {
       "classes": {
-        "resource property alertPart projection": {
-          "count": 8,
-          "example": "apps/duo-lab/arrangement.contract:104:9",
-          "sites": [
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/arrangement.contract:104:9",
-              "site": "binding:1278"
-            },
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/arrangement.contract:104:9",
-              "site": "binding:1284"
-            },
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/arrangement.contract:104:9",
-              "site": "binding:1388"
-            },
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/arrangement.contract:104:9",
-              "site": "binding:1394"
-            },
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/arrangement.contract:104:9",
-              "site": "binding:1627"
-            },
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/arrangement.contract:104:9",
-              "site": "binding:1633"
-            },
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/arrangement.contract:104:9",
-              "site": "binding:1737"
-            },
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/arrangement.contract:104:9",
-              "site": "binding:1743"
-            }
-          ]
-        },
         "resource property dataset projection": {
           "count": 5,
           "example": "apps/duo-lab/app.contract:201:17",
@@ -279,17 +217,6 @@
               "evidence": "refusal-table audit; all plan sites, including unmounted arms",
               "location": "apps/duo-lab/arrangement.contract:108:11",
               "site": "binding:1760"
-            }
-          ]
-        },
-        "resource property estimatedItemHeight projection": {
-          "count": 1,
-          "example": "apps/duo-lab/app.contract:285:19",
-          "sites": [
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/app.contract:285:19",
-              "site": "binding:961"
             }
           ]
         },
@@ -551,48 +478,6 @@
             }
           ]
         },
-        "resource property navigationBar projection": {
-          "count": 3,
-          "example": "apps/duo-lab/arrangement.contract:28:5",
-          "sites": [
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/arrangement.contract:28:5",
-              "site": "binding:1082"
-            },
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/arrangement.contract:28:5",
-              "site": "binding:1431"
-            },
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/app.contract:312:17",
-              "site": "binding:2161"
-            }
-          ]
-        },
-        "resource property navigationScroll projection": {
-          "count": 3,
-          "example": "apps/duo-lab/app.contract:201:17",
-          "sites": [
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/app.contract:201:17",
-              "site": "binding:98"
-            },
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/app.contract:281:17",
-              "site": "binding:942"
-            },
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/app.contract:291:17",
-              "site": "binding:1004"
-            }
-          ]
-        },
         "resource property retainFocus projection": {
           "count": 3,
           "example": "apps/duo-lab/app.contract:205:23",
@@ -622,17 +507,6 @@
               "evidence": "refusal-table audit; all plan sites, including unmounted arms",
               "location": "apps/duo-lab/app.contract:195:5",
               "site": "binding:4"
-            }
-          ]
-        },
-        "resource property virtualized projection": {
-          "count": 1,
-          "example": "apps/duo-lab/app.contract:285:19",
-          "sites": [
-            {
-              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-              "location": "apps/duo-lab/app.contract:285:19",
-              "site": "binding:960"
             }
           ]
         }
@@ -671,6 +545,9 @@
     "web-fixture/draft": {
       "classes": {}
     },
+    "web-fixture/events": {
+      "classes": {}
+    },
     "web-fixture/expr": {
       "classes": {}
     },
@@ -686,14 +563,67 @@
     "web-fixture/products": {
       "classes": {}
     },
+    "web-fixture/reach": {
+      "classes": {}
+    },
+    "web-fixture/requests": {
+      "classes": {}
+    },
     "web-fixture/routes": {
       "classes": {}
     },
     "web-fixture/routes/gates": {
       "classes": {}
     },
+    "web-fixture/routes/links": {
+      "classes": {
+        "resource property href projection": {
+          "count": 2,
+          "example": "apps/web-fixture/routes/links/app.contract:14:7",
+          "sites": [
+            {
+              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+              "location": "apps/web-fixture/routes/links/app.contract:14:7",
+              "site": "binding:10"
+            },
+            {
+              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+              "location": "apps/web-fixture/routes/links/app.contract:16:7",
+              "site": "binding:15"
+            }
+          ]
+        }
+      }
+    },
     "web-fixture/saves": {
       "classes": {}
+    },
+    "web-fixture/sources": {
+      "classes": {}
+    },
+    "web-fixture/src3-constructors": {
+      "classes": {}
+    },
+    "web-fixture/src3-items": {
+      "classes": {}
+    },
+    "web-fixture/tabs": {
+      "classes": {}
+    },
+    "web-fixture/wprops": {
+      "classes": {
+        "resource property viewportFit projection": {
+          "count": 1,
+          "example": "apps/web-fixture/wprops/app.contract:17:7",
+          "sites": [
+            {
+              "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+              "location": "apps/web-fixture/wprops/app.contract:17:7",
+              "site": "binding:3"
+            }
+          ]
+        }
+      }
     }
   },
   "classes": {
@@ -811,22 +741,6 @@
         }
       ]
     },
-    "caltrain/resource property navigationBar projection": {
-      "count": 2,
-      "example": "apps/caltrain/app.contract:219:11",
-      "sites": [
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/caltrain/app.contract:219:11",
-          "site": "binding:74"
-        },
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/caltrain/app.contract:232:11",
-          "site": "binding:164"
-        }
-      ]
-    },
     "caltrain/resource property sandbox projection": {
       "count": 2,
       "example": "apps/caltrain/app.contract:228:17",
@@ -867,52 +781,6 @@
           "evidence": "refusal-table audit; all plan sites, including unmounted arms",
           "location": "apps/caltrain/app.contract:216:5",
           "site": "binding:5"
-        }
-      ]
-    },
-    "duo-lab/resource property alertPart projection": {
-      "count": 8,
-      "example": "apps/duo-lab/arrangement.contract:104:9",
-      "sites": [
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/arrangement.contract:104:9",
-          "site": "binding:1278"
-        },
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/arrangement.contract:104:9",
-          "site": "binding:1284"
-        },
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/arrangement.contract:104:9",
-          "site": "binding:1388"
-        },
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/arrangement.contract:104:9",
-          "site": "binding:1394"
-        },
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/arrangement.contract:104:9",
-          "site": "binding:1627"
-        },
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/arrangement.contract:104:9",
-          "site": "binding:1633"
-        },
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/arrangement.contract:104:9",
-          "site": "binding:1737"
-        },
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/arrangement.contract:104:9",
-          "site": "binding:1743"
         }
       ]
     },
@@ -970,17 +838,6 @@
           "evidence": "refusal-table audit; all plan sites, including unmounted arms",
           "location": "apps/duo-lab/arrangement.contract:108:11",
           "site": "binding:1760"
-        }
-      ]
-    },
-    "duo-lab/resource property estimatedItemHeight projection": {
-      "count": 1,
-      "example": "apps/duo-lab/app.contract:285:19",
-      "sites": [
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/app.contract:285:19",
-          "site": "binding:961"
         }
       ]
     },
@@ -1242,48 +1099,6 @@
         }
       ]
     },
-    "duo-lab/resource property navigationBar projection": {
-      "count": 3,
-      "example": "apps/duo-lab/arrangement.contract:28:5",
-      "sites": [
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/arrangement.contract:28:5",
-          "site": "binding:1082"
-        },
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/arrangement.contract:28:5",
-          "site": "binding:1431"
-        },
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/app.contract:312:17",
-          "site": "binding:2161"
-        }
-      ]
-    },
-    "duo-lab/resource property navigationScroll projection": {
-      "count": 3,
-      "example": "apps/duo-lab/app.contract:201:17",
-      "sites": [
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/app.contract:201:17",
-          "site": "binding:98"
-        },
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/app.contract:281:17",
-          "site": "binding:942"
-        },
-        {
-          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/app.contract:291:17",
-          "site": "binding:1004"
-        }
-      ]
-    },
     "duo-lab/resource property retainFocus projection": {
       "count": 3,
       "example": "apps/duo-lab/app.contract:205:23",
@@ -1316,14 +1131,30 @@
         }
       ]
     },
-    "duo-lab/resource property virtualized projection": {
-      "count": 1,
-      "example": "apps/duo-lab/app.contract:285:19",
+    "web-fixture/routes/links/resource property href projection": {
+      "count": 2,
+      "example": "apps/web-fixture/routes/links/app.contract:14:7",
       "sites": [
         {
           "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-          "location": "apps/duo-lab/app.contract:285:19",
-          "site": "binding:960"
+          "location": "apps/web-fixture/routes/links/app.contract:14:7",
+          "site": "binding:10"
+        },
+        {
+          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+          "location": "apps/web-fixture/routes/links/app.contract:16:7",
+          "site": "binding:15"
+        }
+      ]
+    },
+    "web-fixture/wprops/resource property viewportFit projection": {
+      "count": 1,
+      "example": "apps/web-fixture/wprops/app.contract:17:7",
+      "sites": [
+        {
+          "evidence": "refusal-table audit; all plan sites, including unmounted arms",
+          "location": "apps/web-fixture/wprops/app.contract:17:7",
+          "site": "binding:3"
         }
       ]
     }

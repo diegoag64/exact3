@@ -22,6 +22,9 @@ exact-route = { path = "../../route" }
 caltrain = { path = "../../apps/caltrain" }
 [dev-dependencies]
 tempfile = "3"
+toml = "0.8"
+exact-op = { path = "../../cli/op" }
+brotli = "8"
 
 [patch.crates-io]
 taffy = { path = "../../vendor/taffy" }

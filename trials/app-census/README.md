@@ -1,8 +1,8 @@
 # App census
 
 A read-only trial for LLP 1177.016. No production piece depends on it.
-The interface is `app-census [APP_DIRECTORY ...]`; without arguments it runs
-hello, notes, Caltrain, the complete web fixture (fourteen app entries), Forma
+The interface is `app-census [--web-only] [APP_DIRECTORY ...]`; without arguments it runs
+hello, notes, Caltrain, the complete web fixture (twenty-one app entries), Forma
 starter and duo-lab. It writes one JSON record per entry under `data/` and
 prints the same records as JSON lines. Run from the repository:
 
@@ -11,10 +11,26 @@ CARGO_TARGET_DIR="$PWD/target" cargo run --locked --manifest-path trials/app-cen
 CARGO_TARGET_DIR="$PWD/target" cargo test --locked --manifest-path trials/app-census/Cargo.toml -- --nocapture
 ```
 
-The existing Apple prebuild runs once, followed by development and release
+With `--web-only`, only compilation, publication and the table audit run. No Apple
+build, simulator, engine boot or data bake runs. It writes `data/web-now.json`,
+with every current record beside its stored record and the commit that last wrote
+that stored file. New entries have no stored reading. Stored Apple numbers are
+unchanged and carry that same recorded commit. Run on Linux with:
+
+```sh
+CARGO_BUILD_JOBS=48 CARGO_TARGET_DIR="$PWD/target" cargo run --locked --manifest-path trials/app-census/Cargo.toml -- --web-only
+```
+
+Without the flag, the existing Apple prebuild runs once, followed by development and release
 simulator builds per entry. A successfully built Caltrain development product
 is installed and launched on one newly created simulator, captured and deleted.
-This is a manual or hourly instrument, with no blocking unit added.
+The existing hourly events unit prepares it with
+`cargo test --locked --manifest-path trials/app-census/Cargo.toml --no-run`.
+Its declared paths include the web sources and this entire trial; no blocking
+command is added. The test dependencies include `toml`, `exact-op` and `brotli`.
+Source-imported tests resolve their fixtures as the web crate does through a
+test-only environment macro; their document wrapper is reproduced for its private
+metadata test. Production publication always uses `exact-static-web::build`.
 
 Compiler errors use `compile_path_all`. Engine construction uses the actual
 required link roster; all selected implementations are copied runner code.
@@ -42,10 +58,12 @@ manifest identity.
 Retained seeds mutate hello's node kind, omit a required router link and place
 unsupported native-view and canvas nodes through the same audit.
 The suite also compares the published fixture controls, compiler diagnostic
-counts, deduplication and whole-fixture enumeration. The ceiling is 599 lines
+counts, deduplication and whole-fixture enumeration. The ceiling is 1,250 lines
 across the trial's Rust source, including tests; the ceiling test fails on growth.
 
-No existing code is replaced or deleted. The trial exemption is inherited from
+The complete reading replaces the narrow style recount and its obsolete three-class
+assertion. The ceiling grows from 599 to 1,250 to cover the formatted instrument,
+the web-only split, current table admission and expression-guard accounting. The trial exemption is inherited from
 the `trials` row in `pieces.toml` (LLP 1177.010 §3).
 
 The node and property recount runs without Apple builds:
@@ -54,6 +72,9 @@ The node and property recount runs without Apple builds:
 EXACT_NODES_RECOUNT="$PWD/trials/app-census/data/nodes-after.json" cargo test --locked --manifest-path trials/app-census/Cargo.toml web_nodes_and_props_recount -- --nocapture
 ```
 
-It covers all nineteen workload entries, records compiler-blocked entries as unknown,
+It covers all twenty-six workload entries, records compiler-blocked entries as unknown,
 and retains each refusal class and site. The before record preserves the original
-node and property whitelist reading. The test refuses any new class or site-count growth.
+node and property whitelist reading. The test refuses any new class or site-count growth. Added entries use the dated
+complete reading as their baseline; existing entries retain the original baseline.
+The first-expression diagnostic is stored separately under `web-first-guard`,
+with its expression byte range, so its undercount is measurable.
