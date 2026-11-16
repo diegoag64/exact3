@@ -88,11 +88,13 @@ script = 18458
 script_brotli = 3962
 
 # Deadline scheduling is linked only by timer plans.
-# +10 raw bytes refuse a deadline after its mount is detached; Brotli remains under 350.
+# +10 raw bytes refuse a deadline after its mount is detached.
+# +14 raw and +2 Brotli over the row (+6 over 346) bind the default clock's setTimeout and
+# clearTimeout, which throw when called as methods of another object.
 [clock]
 helper_lines = 60
-helper_raw = 581
-helper_brotli = 350
+helper_raw = 595
+helper_brotli = 352
 
 # Exact Studio's canvas (apps/studio): the board's cards from a live list resource, two
 # mutations that refresh it, and a text input. Set at the first measured size.

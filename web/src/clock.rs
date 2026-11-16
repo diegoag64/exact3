@@ -57,7 +57,7 @@ pub(crate) fn wire(plan: &Plan, runtime: String) -> Result<String, String> {
         )
         .replace(
             "release();scan(true);",
-            "release();tick(timing);scan(true);",
+            "tick(timing);release();scan(true);",
         )
         .replace("hidden=true;", "hidden=true;c.clear(h);");
     Ok(format!(

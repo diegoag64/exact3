@@ -157,7 +157,7 @@ fn check_clock_cost(bytes: &[u8], lines: usize) {
 #[test]
 fn seeded_clock_cost_refuses_growth() {
     check_clock_cost(b"", 0);
-    assert!(std::panic::catch_unwind(|| check_clock_cost(&vec![b'x'; 582], 0)).is_err());
+    assert!(std::panic::catch_unwind(|| check_clock_cost(&vec![b'x'; 596], 0)).is_err());
     assert!(std::panic::catch_unwind(|| check_clock_cost(b"", 61)).is_err());
     let mut random = 17u32;
     let noise: Vec<_> = (0..571)

@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
@@ -48,5 +48,81 @@ test('clock browser deadlines match the runner and refuse behavioral seeds',asyn
     await expect(compare(detached,'mount'),'detached owner').rejects.toThrow();
     console.info('clock seed refused: detached owner');
     console.info('clock web/runner: '+JSON.stringify(actual));
+  }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
+},120000);
+
+// Real time, no injected clock: the default clock is the page's own setTimeout and clearTimeout. The
+// instrument counts setTimeout calls with `this` passed through (so a mis-bound call still throws),
+// stamps each input, intercepts the source's requests, and pauses on every exception, caught or not,
+// so a turn the runtime refuses is seen as well as one that escapes.
+const instrument=`const native=setTimeout;globalThis.timers=0;globalThis.setTimeout=function(...a){timers++;return native.apply(this,a);};addEventListener('input',()=>globalThis.typed=performance.now(),true);`;
+const throwingSet=`globalThis.exactClock={now:()=>performance.now(),set(){throw Error('seeded set failure');},clear(){}};`;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+test('clock on real time: no turn throws, one request after its delay, a closed gate stays still',async()=>{
+  const dir=mkdtempSync(resolve(tmpdir(),'exact-clock-real-'));let browser,server,html;
+  try {
+    const fixture=resolve(root,'apps/web-fixture/clock'),source=readFileSync(resolve(fixture,'app.contract'),'utf8');
+    async function build(name,edit=s=>s){const app=resolve(dir,name);mkdirSync(app);writeFileSync(resolve(app,'app.json'),readFileSync(resolve(fixture,'app.json')));const text=edit(source);expect(text===source,name).toBe(name==='debounce');writeFileSync(resolve(app,'app.contract'),text);
+      await command(['cargo','run','-q','-p','exact-static-web','--','build',app,'--out',resolve(app,'site'),'--json']);return readFileSync(resolve(app,'site/index.html'),'utf8');}
+    const pages={
+      debounce:await build('debounce'),
+      // The resource reads at mount and the timer's gate stays closed.
+      closed:await build('closed',s=>s.replace('when query != ""','when query == ""')),
+      // The resource reads at mount and the timer arms at mount, in one turn.
+      armed:await build('armed',s=>s.replace('when query != ""','when query == ""').replace('state draft = ""','state draft = "x"')),
+    };
+    server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
+    browser=await cdpBrowser();
+    async function open(page,inject=''){html=page;const {targetId,sessionId}=await browser.page(),call=(m,p)=>browser.cdp.send(m,p,sessionId),requests=[],exceptions=[];
+      const listener=m=>{if(m.sessionId!==sessionId)return;
+        if(m.method==='Runtime.exceptionThrown')exceptions.push(m.params.exceptionDetails.exception?.description??m.params.exceptionDetails.text);
+        else if(m.method==='Debugger.paused'){exceptions.push(m.params.data?.description??m.params.reason);call('Debugger.resume').catch(()=>{});}
+        else if(m.method==='Fetch.requestPaused'){requests.push(decodeURIComponent(new URL(m.params.request.url).pathname.split('/').at(-1)));
+          call('Fetch.fulfillRequest',{requestId:m.params.requestId,responseCode:200,responseHeaders:[{name:'content-type',value:'application/json'},{name:'access-control-allow-origin',value:'*'}],body:btoa('[]')}).catch(()=>{});}};
+      browser.cdp.listeners.push(listener);
+      const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
+      const close=async()=>{browser.cdp.listeners.splice(browser.cdp.listeners.indexOf(listener),1);await browser.cdp.send('Target.closeTarget',{targetId});};
+      try{await call('Page.enable');await call('Runtime.enable');await call('Debugger.enable');await call('Debugger.setPauseOnExceptions',{state:'all'});
+        await call('Fetch.enable',{patterns:[{urlPattern:'https://clock.example/*'}]});
+        await call('Page.addScriptToEvaluateOnNewDocument',{source:instrument+inject});await call('Page.navigate',{url:server.url.href});
+        for(let n=0;n<100&&!await evaluate("!!document.querySelector('[data-testid=search]')?.oninput");n++)await sleep(10);
+      }catch(error){await close();throw error;}
+      return {call,evaluate,requests,exceptions,close};}
+    const summary=p=>`${p.requests.length} requests, ${p.exceptions.length} exceptions${p.exceptions.length?' (first: '+String(p.exceptions[0]).split('\n')[0]+')':''}`;
+
+    // Each leg returns every way it failed, so one run reports them all.
+    const want=(failures,label,actual,expected)=>{if(JSON.stringify(actual)!==JSON.stringify(expected))failures.push(`${label}: ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`);};
+    // The debounced request leaves once, after its real 300 ms, and not before.
+    async function debounce(page){const p=await open(page),f=[];
+      try{await sleep(100);want(f,'mount',summary(p),'0 requests, 0 exceptions');
+        await p.evaluate("document.querySelector('[data-testid=search]').focus()");
+        for(const text of 'abc'){await p.call('Input.insertText',{text});await sleep(50);}
+        await sleep(150);want(f,'before the delay',p.requests,[]);
+        for(let n=0;n<200&&!p.requests.length;n++)await sleep(10);await sleep(300);
+        want(f,'after the delay',summary(p),'1 requests, 0 exceptions');want(f,'request',p.requests.slice(0,3),['abc']);
+        const [starts,typed]=await p.evaluate("[performance.getEntriesByType('resource').filter(e=>e.name.startsWith('https://clock.example/')).map(e=>e.startTime),typed]");
+        want(f,'request after its 300 ms delay',starts.length===1&&starts[0]-typed>=299,true);
+        await p.evaluate("document.querySelector('[data-testid=leave]').click()");const timers=await p.evaluate('timers');await sleep(300);
+        want(f,'after leaving',summary(p),'1 requests, 0 exceptions');want(f,'timers after leaving',await p.evaluate('timers')-timers,0);
+        return f;
+      }finally{await p.close();}}
+    // A page whose timer's gate is closed reads once at mount and then nothing, over 600 ms.
+    async function closed(page){const p=await open(page),f=[];
+      try{await sleep(600);want(f,'closed gate over 600 ms',summary(p),'1 requests, 0 exceptions');want(f,'timers scheduled',await p.evaluate('timers'),0);return f;}finally{await p.close();}}
+    // A clock whose set throws refuses the turn that armed it once, before any request leaves.
+    async function refused(page){const p=await open(page,throwingSet),f=[];
+      try{await sleep(600);want(f,'set throws, over 600 ms',summary(p),'0 requests, 1 exceptions (first: Error: seeded set failure)');return f;}finally{await p.close();}}
+
+    const failures=[];
+    for(const [leg,page]of [[debounce,pages.debounce],[closed,pages.closed],[refused,pages.armed]])failures.push(...(await leg(page)).map(x=>leg.name+': '+x));
+    expect(failures.join('\n')).toBe('');
+    const seeds=[
+      ['unbound default clock',s=>s.replace(/set:[^}]*\}/,'set:setTimeout,clear:clearTimeout}'),[[debounce,pages.debounce],[closed,pages.closed]]],
+      ['request before the timer arms',s=>s.replace('tick(timing);release();','release();tick(timing);'),[[refused,pages.armed]]],
+    ];
+    for(const [name,mutate,legs]of seeds)for(const [leg,page]of legs){expect(mutate(page),name+' must mutate emitted code').not.toBe(page);
+      const refusal=await leg(mutate(page));expect(refusal.length,`${name} must be refused by ${leg.name}`).toBeGreaterThan(0);
+      console.info(`clock real seed refused: ${name} (${leg.name}): ${refusal.join('; ')}`);}
   }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
 },120000);
