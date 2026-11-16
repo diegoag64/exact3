@@ -5,7 +5,7 @@ use crate::key::{self, Observed};
 use crate::world::World;
 use crate::Options;
 use exact_engine_api::{Engine, Event, Verdict};
-use exact_session::{Carries, Resolved};
+use exact_session::{Carries, Provenance, Resolved};
 use exact_session_verify_api::{Merge, Walked};
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt::{self, Display, Formatter};
@@ -42,6 +42,8 @@ pub struct Walk {
     pub refused: Vec<(String, String)>,
     /// Each input sequence on which the engine panicked, with its message.
     pub panicked: Vec<(Vec<Input>, String)>,
+    /// Each input sequence whose last input the engine refused, with why.
+    pub declined: Vec<(Vec<Input>, String)>,
     pub walked: Walked,
 }
 
@@ -50,6 +52,7 @@ struct Found {
     states: Vec<Seen>,
     refused: Vec<(String, String)>,
     panicked: Vec<(Vec<Input>, String)>,
+    declined: Vec<(Vec<Input>, String)>,
     queue: VecDeque<usize>,
     seen: BTreeSet<u64>,
     events: u64,
@@ -70,7 +73,7 @@ impl Found {
         router: &str,
     ) -> Result<Ran, String>
     where
-        E: Engine + Carries + Resolved,
+        E: Engine + Carries + Resolved + Provenance,
         M: Fn() -> Result<E, String>,
     {
         let ran = catch_unwind(AssertUnwindSafe(|| run(make, world, &path, router)));
@@ -115,7 +118,7 @@ pub fn walk<E, M>(
     options: &Options,
 ) -> Result<Walk, String>
 where
-    E: Engine + Carries + Resolved,
+    E: Engine + Carries + Resolved + Provenance,
     M: Fn() -> Result<E, String>,
 {
     let start = Instant::now();
@@ -140,12 +143,14 @@ where
             let mut path = found.states[at].path.clone();
             path.push(input);
             // An input the engine did not accept changed nothing, so it reaches no state.
-            if let Some(Ok((path, observed))) = found.run(make, world, path, router)? {
-                found.visit(path, observed, options);
+            match found.run(make, world, path.clone(), router)? {
+                Some(Ok((path, observed))) => found.visit(path, observed, options),
+                Some(Err(why)) => found.declined.push((path, why)),
+                None => {}
             }
         }
     }
-    let Found { states, refused, panicked, events, mut cut, .. } = found;
+    let Found { states, refused, panicked, declined, events, mut cut, .. } = found;
     if options.seed == Some(crate::Seed::CutClaimsWhole) {
         cut = 0;
     }
@@ -167,7 +172,7 @@ where
         fixed: world.fixed(),
         elapsed_ms: start.elapsed().as_millis() as u64,
     };
-    Ok(Walk { states, refused, panicked, walked })
+    Ok(Walk { states, refused, panicked, declined, walked })
 }
 
 /// Build a fresh engine and replay `path`: the state it reaches, or why its last input
@@ -180,7 +185,7 @@ pub fn run<E, M>(
     router: &str,
 ) -> Result<Result<Observed, String>, String>
 where
-    E: Engine + Carries + Resolved,
+    E: Engine + Carries + Resolved + Provenance,
     M: Fn() -> Result<E, String>,
 {
     let mut engine = make()?;
@@ -195,10 +200,14 @@ where
             Input::Press(node) => post(&mut engine, Event::Press { node: *node }),
             Input::Back => post(&mut engine, Event::Back),
         };
-        let turned = engine.turns(before as u64).first().map(|t| t.verdict);
+        let turn = engine.turns(before as u64).first().map(|t| (t.index, t.verdict));
+        let turned = turn.map(|t| t.1);
         world.settle(&mut engine, &mut work)?;
         if verdict != Verdict::Accepted || turned != Some(Verdict::Accepted) {
-            let why = format!("`{input}` was not accepted: {verdict:?}, turn {turned:?}");
+            let refusal = turn.and_then(|(index, _)| engine.detail(index)?.refusal);
+            let why = refusal
+                .map_or(format!("{verdict:?}, turn {turned:?}"), |r| format!("{turned:?}, {r}"));
+            let why = format!("`{input}` was not accepted: {why}");
             match i + 1 == path.len() {
                 true => return Ok(Err(why)),
                 false => return Err(format!("the replay diverged: {why}")),

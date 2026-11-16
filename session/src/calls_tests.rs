@@ -240,7 +240,7 @@ fn opened(
     let dir = std::env::temp_dir().join(format!("exact-calls-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let hosts = crate::Hosts::default();
-    let started = crate::start_chosen(&dir, app, hosts, carrying, calls).unwrap();
+    let started = crate::start_chosen(&dir, app, (hosts, None), carrying, calls).unwrap();
     assert!(matches!(started, crate::Started::New(_)));
     let client = crate::client::Client::connect(&dir).unwrap();
     let opened = client.call(Op::Open("/".into())).unwrap();

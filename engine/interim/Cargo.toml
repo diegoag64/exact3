@@ -14,6 +14,7 @@ exact-model = { path = "../../model" }
 exact-scene = { path = "../../scene" }
 exact-location = { path = "../../location" }
 exact-runner = { path = "../../runner" }
+exact-route = { path = "../../route" }
 exact-kernel = { path = "../../kernel" }
 exact-plan = { path = "../../plan" }
 contract-syntax = { path = "../../contract/syntax" }

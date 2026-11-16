@@ -1,13 +1,15 @@
 //! Interim [`Engine`] over the copied runner, retired by the shell (README).
 #![forbid(unsafe_code)]
 mod build;
+mod checked;
+pub use checked::checked as checked_router;
 mod input;
 pub use input::Selected;
 mod record;
 pub use record::{Declaration, Detail, Place};
 #[cfg(test)]
 mod token_tests;
-pub use build::DEFAULT_VIEWPORT;
+pub use build::{Compiled, DEFAULT_VIEWPORT};
 #[path = "host.rs"]
 mod layout;
 use exact_engine_api::*;
@@ -133,6 +135,10 @@ impl<S: Answering> Calling<S> {
     /// Construct from an app directory's source, as [`Interim::new`] does.
     pub fn from_app(app: &Path, session: u64) -> Result<Self, String> {
         Interim::new(app, session).map(Self)
+    }
+    /// Construct from an app compiled once, as [`Interim::compiled`] does.
+    pub fn compiled(app: &Compiled, session: u64) -> Result<Self, String> {
+        Interim::compiled(app, session).map(Self)
     }
     /// The data source, once the app is open.
     pub fn source(&self) -> Option<&S> {
@@ -481,6 +487,10 @@ impl<S: Answering> Interim<S> {
                             |entry| entry(&self.plan, Some(&change.location())),
                         )
                         .unwrap_or_else(|e| {
+                            // Cannot happen where the router is `checked_router`, which the
+                            // development engine links: the commit that made this change checked
+                            // its URL with the same entry and was refused there. A host whose
+                            // registry selects the runner's own router still meets it.
                             panic!("router URL `{}` is refused: {e}", change.location())
                         }),
                     change.top,

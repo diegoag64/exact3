@@ -1,31 +1,67 @@
 use super::*;
+use std::rc::Rc;
 pub const DEFAULT_VIEWPORT: Viewport = Viewport {
     width: 390.,
     height: 844.,
     font: 17.,
 };
-impl<S: Answering> Interim<S> {
-    pub fn new(app: &Path, session: u64) -> Result<Self, String> {
+/// An app compiled once: its plan and its development source map, from which
+/// [`Interim::compiled`] builds each engine without compiling, as a walk's forks are
+/// (LLP 1172.025 A8).
+pub struct Compiled {
+    directory: PathBuf,
+    plan: Plan,
+    sites: Rc<Sites>,
+    declarations: record::Declarations,
+}
+impl Compiled {
+    /// Compile `app`, an app's `app.contract`, with its development source map.
+    pub fn new(app: &Path) -> Result<Self, String> {
         let (plan, map) = contract::compile_path_mapped(app).map_err(|e| e.to_string())?;
-        let mut engine = Self::planned(
-            plan,
-            session,
-            Box::new(|| Box::new(exact_kernel::MonospaceMeasurer::default())),
-            DEFAULT_VIEWPORT,
-            Links::ALL.into(),
-            Self::input,
-        )?;
         let directory = app
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."))
             .canonicalize()
             .map_err(|e| e.to_string())?;
-        engine.app = directory.clone();
-        let json = map.json(&engine.plan.encode());
-        engine.declarations = record::declarations(&json, &directory);
-        let table = map.development_table(&engine.plan.encode(), &directory)?;
-        engine.development_sites(&table)?;
+        let bytes = plan.encode();
+        let declarations = record::declarations(&map.json(&bytes), &directory);
+        let table = map.development_table(&bytes, &directory)?;
+        let table = contract::SourceMap::read_development_table(&table, &bytes)?;
+        let sites = shared(sites!(table));
+        Ok(Self {
+            directory,
+            plan,
+            sites,
+            declarations,
+        })
+    }
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+}
+impl<S: Answering> Interim<S> {
+    pub fn new(app: &Path, session: u64) -> Result<Self, String> {
+        Self::compiled(&Compiled::new(app)?, session)
+    }
+    /// Construct from an app compiled once, as [`Interim::new`] does from its source.
+    pub fn compiled(app: &Compiled, session: u64) -> Result<Self, String> {
+        let mut engine = Self::planned(
+            app.plan.clone(),
+            session,
+            Box::new(|| Box::new(exact_kernel::MonospaceMeasurer::default())),
+            DEFAULT_VIEWPORT,
+            Links::ALL.into(),
+            Self::input,
+        )?;
+        // The router checked by the location table in each commit (`checked_router`).
+        if engine.canonical.is_some() {
+            engine.links.router = Some(super::checked::checked);
+        }
+        engine.app = app.directory.clone();
+        engine.declarations = app.declarations.clone();
+        let sites = app.sites.clone();
+        engine.map = Some(Box::new(move |at, files| sites(at, files)));
         engine.edit = Some(edit::<S>);
         Ok(engine)
     }
@@ -44,12 +80,22 @@ impl<S: Answering> Interim<S> {
     /// Install the delivered plan's development table; release callers omit this operation.
     pub fn development_sites(&mut self, bytes: &[u8]) -> Result<(), String> {
         let table = contract::SourceMap::read_development_table(bytes, &self.plan.encode())?;
-        self.map = Some(Box::new(move |at, files| {
+        self.map = Some(Box::new(sites!(table)));
+        Ok(())
+    }
+}
+/// The lookup of a development table: each site's file, numbered in the order first asked. A
+/// macro, since the compiler's table type has no public name; it expands to the closure
+/// `development_sites` installs, token for token, so a host that links that builds what it
+/// built.
+macro_rules! sites {
+    ($table:ident) => {
+        move |at, files| {
             let (kind, id) = match at {
                 At::Write(pc) => (1, pc),
                 At::Node(node) => (0, node as u64),
             };
-            let site = table.get(kind, id)?;
+            let site = $table.get(kind, id)?;
             let file = PathBuf::from(&site.path);
             let index = files.iter().position(|f| f == &file).unwrap_or(files.len());
             if index == files.len() {
@@ -60,9 +106,13 @@ impl<S: Answering> Interim<S> {
                 start: site.range[0],
                 end: site.range[1],
             })
-        }));
-        Ok(())
-    }
+        }
+    };
+}
+use sites;
+/// A lookup shared by every engine built from one [`Compiled`].
+fn shared(sites: impl Fn(At, &mut Vec<PathBuf>) -> Option<Source> + 'static) -> Rc<Sites> {
+    Rc::new(sites)
 }
 fn edit<S: Answering>(
     me: &mut Interim<S>,

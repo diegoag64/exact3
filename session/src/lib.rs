@@ -29,6 +29,12 @@ mod state;
 
 pub use carried::{built as built_carrier, Carrying, Starts};
 pub use hosts::Hosts;
+/// What serves `verify` (LLP 1172.025 A8): given the app's directory and the walk's depth and
+/// states, the receipt as a handle's verdict. It
+/// is given nothing of the session's own state, so a walk cannot move its checkpoint.
+/// `exact-session` links the walk; a session started without one refuses `verify` by name.
+pub type Verifier = Arc<dyn Fn(&Path, Option<u32>, Option<u64>) -> api::OpenVerdict + Send + Sync>;
+
 /// A carrier bound to one app; `Hosts::carrier` uses the shared host launch type.
 pub type Launch = Box<dyn Fn(&Path) -> Result<Box<dyn exact_session_host::Host>, String> + Send>;
 
@@ -270,21 +276,32 @@ pub fn start_app(
     hosts: Hosts,
     carrying: Carrying,
 ) -> Result<Started, String> {
-    start_chosen(dir, app, hosts, carrying, |plain, _| {
-        !plain.own_app_sources().is_empty()
-    })
+    start_app_verifying(dir, app, hosts, carrying, None)
+}
+
+/// [`start_app`], serving `verify` with `verifier`.
+pub fn start_app_verifying(
+    dir: &Path,
+    app: &Path,
+    hosts: Hosts,
+    carrying: Carrying,
+    verifier: Option<Verifier>,
+) -> Result<Started, String> {
+    let calls = |plain: &Interim, _: &Path| !plain.own_app_sources().is_empty();
+    start_chosen(dir, app, (hosts, verifier), carrying, calls)
 }
 
 /// [`start_app`], building the calling engine where `calls` says.
 fn start_chosen(
     dir: &Path,
     app: &Path,
-    hosts: Hosts,
+    (hosts, verifier): (Hosts, Option<Verifier>),
     carrying: Carrying,
     calls: fn(&Interim, &Path) -> bool,
 ) -> Result<Started, String> {
     let (app, from) = (app.to_path_buf(), app.to_path_buf());
-    begin(Some(&from.clone()), dir, hosts, move |begun, ready| {
+    begin(Some(&from.clone()), dir, hosts, move |mut begun, ready| {
+        begun.verifier = verifier;
         let plain = match interim(&app) {
             Ok(engine) => engine,
             Err(e) => return ready.send(Err(e)).unwrap_or(()),
@@ -308,6 +325,7 @@ fn start_chosen(
 /// What a session's thread starts with, before it has an engine.
 struct Begun {
     app: Option<PathBuf>,
+    verifier: Option<Verifier>,
     dir: PathBuf,
     hosts: Hosts,
     inbox: mpsc::Receiver<Msg>,
@@ -324,6 +342,7 @@ impl Begun {
     ) {
         let Begun {
             app,
+            verifier,
             dir,
             hosts,
             inbox,
@@ -341,7 +360,7 @@ impl Begun {
         state.board_config = Some(board_config);
         let closing = serve(
             state,
-            hosts,
+            (hosts, verifier),
             inbox,
             worker_calls,
             carried.unwrap_or_else(none),
@@ -380,6 +399,7 @@ fn begin(
     let closed = Arc::new(AtomicBool::new(false));
     let begun = Begun {
         app,
+        verifier: None,
         dir: dir.to_path_buf(),
         hosts,
         inbox,
@@ -433,6 +453,8 @@ impl Drop for Ending {
 
 enum Msg {
     Opened(String, Box<hosts::Running>, api::OpenVerdict, Instant),
+    /// A verify's handle, and its receipt as the handle's verdict.
+    Verified(String, api::OpenVerdict, Instant),
     Call(u64, Result<Op, Refused>, mpsc::Sender<Reply>),
     Attach(usize, UnixStream),
     Detach(usize),
@@ -534,7 +556,7 @@ struct Held {
 /// Returns the reply to the request that closed it, to give once the socket is gone.
 fn serve<E: Carries + Resolved + Provenance>(
     mut state: state::State<E>,
-    mut hosts: hosts::Running,
+    (mut hosts, verifier): (hosts::Running, Option<Verifier>),
     inbox: mpsc::Receiver<Msg>,
     calls: mpsc::Sender<Msg>,
     mut carried: carried::Carried,
@@ -559,7 +581,26 @@ fn serve<E: Carries + Resolved + Provenance>(
         };
         match msg {
             Ok(Msg::Opened(handle, task, verdict, finished)) => {
-                handles.finish(&handle, *task, verdict, finished, &mut hosts)
+                hosts.adopt(*task);
+                handles.finish(&handle, verdict, finished)
+            }
+            Ok(Msg::Verified(handle, verdict, finished)) => {
+                handles.finish(&handle, verdict, finished)
+            }
+            Ok(Msg::Call(seq, Ok(Op::StartVerify { depth, states }), tell)) => {
+                let app = state.app.as_deref();
+                let verify = handles::Verify {
+                    app,
+                    dir: hosts.dir(),
+                    depth,
+                    states,
+                };
+                let result = handles.verify(verifier.as_ref(), verify, calls.clone());
+                let _ = tell.send(reply(
+                    state.checkpoint(),
+                    seq,
+                    result.map(api::Answer::Handle),
+                ));
             }
             Ok(Msg::Call(seq, Ok(op), tell)) if handles.blocked(&op).is_some() => {
                 let _ = tell.send(reply(
@@ -689,8 +730,13 @@ fn serve<E: Carries + Resolved + Provenance>(
     }
     handles.join();
     for msg in inbox.try_iter() {
-        if let Msg::Opened(handle, task, verdict, finished) = msg {
-            handles.finish(&handle, *task, verdict, finished, &mut hosts);
+        match msg {
+            Msg::Opened(handle, task, verdict, finished) => {
+                hosts.adopt(*task);
+                handles.finish(&handle, verdict, finished);
+            }
+            Msg::Verified(handle, verdict, finished) => handles.finish(&handle, verdict, finished),
+            _ => {}
         }
     }
     drop(state.board.take());

@@ -153,3 +153,40 @@ fn a_reopen_is_refused_when_the_design_file_changed_outside_the_session() {
         Ok(Answer::Url(_))
     ));
 }
+
+/// A refused input moves nothing (LLP 1172.005 E12): the session stands at the checkpoint
+/// before it, shows the same scene, and takes the next input. The routed fixture's `refused`
+/// pushes a URL with a query parameter no route declares.
+#[test]
+fn a_refused_input_leaves_the_session_at_its_checkpoint() {
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/routes");
+    let made = app.join("app.contract");
+    let make = move || exact_engine_interim::Interim::new(&made, 7);
+    let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
+    state.handle(Op::Open("/items/1".into())).unwrap();
+    let press = |state: &mut State<_>, id: &str| {
+        let Ok(Answer::Answered(Answered::Node(Some(node)))) =
+            state.handle(Op::Sync(Question::Find { test_id: id.into() }))
+        else {
+            panic!("no node `{id}`");
+        };
+        match state.handle(Op::Input(Event::Press { node })) {
+            Ok(Answer::Verdict(v)) => v,
+            other => panic!("{other:?}"),
+        }
+    };
+    let (before, scene) = (state.checkpoint(), state.engine.walk().unwrap());
+    assert_eq!(press(&mut state, "refused"), Verdict::CommitRefused);
+    assert_eq!(state.checkpoint(), before);
+    assert!(
+        state.engine.walk().unwrap() == scene,
+        "the refused turn changed the scene"
+    );
+    assert_eq!(press(&mut state, "increment"), Verdict::Accepted);
+    assert_ne!(state.checkpoint(), before);
+    assert!(matches!(
+        state.handle(Op::Reopen(before.clone())),
+        Ok(Answer::Url(_))
+    ));
+    assert_eq!(state.checkpoint(), before);
+}

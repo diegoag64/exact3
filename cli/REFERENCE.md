@@ -2946,26 +2946,30 @@ Its result, when it passes:
 ```text
 exact verify: Check the facts every app gets, hostless, and print a receipt of their evidence.
 
-Usage: exact verify [--depth <integer>] [--states <integer>]
+Usage: exact verify [--depth <integer>] [--states <integer>] [--handle]
 
-Walks the directory's app on the session's own engine, with no host: each
-declared route's URL opened from launch, then in every state a press on each
-control and Back, to the depth and states given. Controls (a role and a
-non-empty name) and reachability are decided over the states reached; the
-other facts are unknown, each naming what would decide it. Every claim states
-its evidence: tested on the states visited, or exhaustive within the depth when
+The app's session, started if none runs, walks the directory's app on its own
+engine, with no host and apart from its own state: each declared route's URL
+opened from launch, then in every state a press on each control and Back, to
+the depth and states given. No runtime error, controls (a role and a non-empty
+name) and reachability are decided over the states reached; the other facts
+are unknown, each naming what would decide it. Every claim states its
+evidence: tested on the states visited, or exhaustive within the depth when
 nothing was merged or cut. A false claim carries inputs a fresh session
-replayed to the same state, and the checkpoint they reach.
+replayed to the same state, and the checkpoint they reach. A walk longer than
+a few seconds answers with its handle; exact wait takes the receipt.
 
 Hosts: none; it takes no host.
 Target: none.
 Arguments:
   --depth <integer>  optional. Inputs after an open, at most (default 6).
   --states <integer>  optional. States visited, at most (default 400).
+Flags:
+  --handle  Return the walk's handle immediately; take its receipt with exact wait.
 Global flags: --json, --strict, --help.
-Side effects: spawns.
+Side effects: writes-files, spawns.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, verify.false, and the parser's.
+Refusals: session.no-app, session.refused, verify.false, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -3061,9 +3065,30 @@ Its result, when it passes:
     }
   },
   "additionalProperties": false,
-  "description": "One claim per fact, each with its verdict and the evidence it rests on.",
+  "anyOf": [
+    {
+      "required": [
+        "app",
+        "scope",
+        "verdict",
+        "world",
+        "claims"
+      ]
+    },
+    {
+      "required": [
+        "checkpoint",
+        "handle"
+      ]
+    }
+  ],
+  "description": "One claim per fact, each with its verdict and the evidence it rests on; or the walk's handle.",
   "properties": {
     "app": {
+      "type": "string"
+    },
+    "checkpoint": {
+      "description": "Where the session stands; the walk does not move it.",
       "type": "string"
     },
     "claims": {
@@ -3071,6 +3096,9 @@ Its result, when it passes:
         "$ref": "#/$defs/claim"
       },
       "type": "array"
+    },
+    "handle": {
+      "type": "object"
     },
     "scope": {
       "enum": [
@@ -3088,13 +3116,6 @@ Its result, when it passes:
       "type": "array"
     }
   },
-  "required": [
-    "app",
-    "scope",
-    "verdict",
-    "world",
-    "claims"
-  ],
   "type": "object"
 }
 ```

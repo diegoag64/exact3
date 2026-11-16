@@ -1570,31 +1570,37 @@ refused = '{"type":"object","required":["checkpoint"],"additionalProperties":fal
 verb = "verify"
 summary = "Check the facts every app gets, hostless, and print a receipt of their evidence."
 description = """
-Walks the directory's app on the session's own engine, with no host: each
-declared route's URL opened from launch, then in every state a press on each
-control and Back, to the depth and states given. Controls (a role and a
-non-empty name) and reachability are decided over the states reached; the
-other facts are unknown, each naming what would decide it. Every claim states
-its evidence: tested on the states visited, or exhaustive within the depth when
+The app's session, started if none runs, walks the directory's app on its own
+engine, with no host and apart from its own state: each declared route's URL
+opened from launch, then in every state a press on each control and Back, to
+the depth and states given. No runtime error, controls (a role and a non-empty
+name) and reachability are decided over the states reached; the other facts
+are unknown, each naming what would decide it. Every claim states its
+evidence: tested on the states visited, or exhaustive within the depth when
 nothing was merged or cut. A false claim carries inputs a fresh session
-replayed to the same state, and the checkpoint they reach."""
-handler = "exact_session_verify::cli::run"
+replayed to the same state, and the checkpoint they reach. A walk longer than
+a few seconds answers with its handle; exact wait takes the receipt."""
+handler = "exact_session::cli::verify"
+flags = [{ name = "handle", help = "Return the walk's handle immediately; take its receipt with exact wait." }]
 hosts = []
 args = [
     { name = "depth", type = "integer", required = false, min = 0, max = 32, help = "Inputs after an open, at most (default 6)." },
     { name = "states", type = "integer", required = false, min = 1, max = 100000, help = "States visited, at most (default 400)." },
 ]
-side_effects = ["spawns"]
+side_effects = ["writes-files", "spawns"]
 progress = "none"
 cancellation = "instant"
-refusals = ["session.no-app", "verify.false"]
+refusals = ["session.no-app", "session.refused", "verify.false"]
+refused = '{ "type": "object", "description": "Refused once the session answered: the checkpoint it stands at.", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
 output = '''
 {
   "type": "object",
-  "description": "One claim per fact, each with its verdict and the evidence it rests on.",
+  "description": "One claim per fact, each with its verdict and the evidence it rests on; or the walk's handle.",
   "additionalProperties": false,
-  "required": ["app", "scope", "verdict", "world", "claims"],
+  "anyOf": [{"required":["app","scope","verdict","world","claims"]},{"required":["checkpoint","handle"]}],
   "properties": {
+    "handle": { "type": "object" },
+    "checkpoint": { "type": "string", "description": "Where the session stands; the walk does not move it." },
     "app": { "type": "string" },
     "scope": { "enum": ["hostless"] },
     "verdict": { "type": "string", "description": "`verified (hostless)` unless a claim is false, with the counts." },

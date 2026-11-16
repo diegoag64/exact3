@@ -1,0 +1,85 @@
+//! The engine with its panic restored, for the check that a panic makes no-runtime-error
+//! false with a counterexample a fresh session replays (LLP 1177.010 W1): the interim, which
+//! panics where the location table refuses a pushed URL, as it did before the router's check
+//! moved into the commit.
+use exact_engine_api::*;
+use exact_engine_interim::{Capability, Declaration, Detail, Interim};
+use exact_scene::Tables;
+
+pub struct Panics(pub Interim);
+
+impl Engine for Panics {
+    type Capability = Capability;
+    fn info(capability: &Capability) -> CapabilityInfo {
+        Interim::info(capability)
+    }
+    fn post(&mut self, event: Event) -> Verdict {
+        self.0.post(event)
+    }
+    fn run(&mut self) -> Verdict {
+        let verdict = self.0.run();
+        let turn = self.0.turns(0).last().map(|t| t.index);
+        let refusal = turn.and_then(|t| self.0.detail(t)).and_then(|d| d.refusal.clone());
+        match refusal.filter(|r| r.contains("the location table refuses")) {
+            Some(why) => panic!("router URL is refused: {why}"),
+            None => verdict,
+        }
+    }
+    fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
+        self.0.sync(question)
+    }
+    fn deliver(&mut self, capability: &Capability, reply: Reply) -> Verdict {
+        self.0.deliver(capability, reply)
+    }
+    fn take_work(&mut self) -> Vec<Work<Capability>> {
+        self.0.take_work()
+    }
+    fn take_cancelled(&mut self) -> Vec<Ticket> {
+        self.0.take_cancelled()
+    }
+    fn resize(&mut self, viewport: Viewport) -> Verdict {
+        self.0.resize(viewport)
+    }
+    fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {
+        self.0.acknowledge(shown)
+    }
+    fn refuse(&mut self, shown: Acknowledgement) -> Verdict {
+        self.0.refuse(shown)
+    }
+    fn take_revision(&mut self) -> Result<Option<Revision>, String> {
+        self.0.take_revision()
+    }
+    fn open(&mut self, url: &str) -> Result<String, Refusal> {
+        self.0.open(url)
+    }
+    fn url(&self) -> String {
+        self.0.url()
+    }
+    fn turns(&self, from: u64) -> Vec<Turn> {
+        self.0.turns(from)
+    }
+}
+
+impl exact_session::Carries for Panics {
+    fn take_calls(&mut self) -> Vec<Call<Capability>> {
+        vec![]
+    }
+}
+
+impl exact_session::Resolved for Panics {
+    fn resolved(&self) -> Result<Option<Tables>, String> {
+        self.0.walk()
+    }
+}
+
+impl exact_session::Provenance for Panics {
+    fn detail(&self, turn: u64) -> Option<Detail> {
+        self.0.detail(turn).cloned()
+    }
+    fn declared(&self, kind: Declaration, name: &str) -> Option<String> {
+        self.0.declared(kind, name).map(|p| p.to_string())
+    }
+    fn place(&self, source: Source) -> Option<String> {
+        self.0.place(source).map(|p| p.to_string())
+    }
+}

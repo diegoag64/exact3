@@ -48,16 +48,14 @@ fn said(r: &Receipt, fact: Fact) -> (String, Vec<String>, String) {
     (claim["verdict"].as_str().unwrap().to_string(), inputs, checkpoint)
 }
 
-/// Every fact once, in V4's order, the five the walk does not decide unknown, and the
+/// Every fact once, in V4's order, the four the walk does not decide unknown, and the
 /// scope hostless.
 fn states_every_fact(r: &Receipt) -> Result<(), String> {
     let facts: Vec<Fact> = r.claims().iter().map(|c| c.fact()).collect();
     if facts != Fact::ALL {
         return Err(format!("the receipt states {facts:?}"));
     }
-    for fact in
-        [Fact::NoRuntimeError, Fact::Termination, Fact::Urls, Fact::Requests, Fact::SingleResults]
-    {
+    for fact in [Fact::Termination, Fact::Urls, Fact::Requests, Fact::SingleResults] {
         if r.claim(fact).verdict() != "unknown" {
             return Err(format!(
                 "{fact:?} is {}, which the walk does not decide",
@@ -104,7 +102,7 @@ fn false_and_replayed(r: &Receipt, fact: Fact, inputs: &[&str]) -> Result<String
 fn hello_holds_controls_and_reachability_and_states_the_rest_unknown() {
     let r = receipt(&tree().join("apps/hello"), &Options::default());
     states_every_fact(&r).unwrap();
-    assert_eq!(r.verdict(), "verified (hostless): 2 held, 0 false, 5 unknown");
+    assert_eq!(r.verdict(), "verified (hostless): 3 held, 0 false, 4 unknown");
     assert_eq!(walk(&r, Fact::Controls).unwrap().states, 1);
 }
 
@@ -112,7 +110,7 @@ fn hello_holds_controls_and_reachability_and_states_the_rest_unknown() {
 fn notes_reaches_each_route_and_names_each_control() {
     let r = receipt(&tree().join("apps/notes"), &Options::default());
     states_every_fact(&r).unwrap();
-    assert_eq!(r.verdict(), "verified (hostless): 2 held, 0 false, 5 unknown");
+    assert_eq!(r.verdict(), "verified (hostless): 3 held, 0 false, 4 unknown");
     let line = r.claim(Fact::Reachability).to_string();
     for route in [
         "notes by `open /`",
@@ -126,14 +124,22 @@ fn notes_reaches_each_route_and_names_each_control() {
 }
 
 /// The routes fixture's destination field has no accessible name; and one of its presses
-/// panics the engine, which the walk keeps and the receipt names.
+/// pushes a URL the location table refuses, a turn the engine refuses by name: no input the
+/// walk tries panics the engine.
 fn routed(options: &Options) -> Receipt {
     let r = receipt(&tree().join("apps/web-fixture/routes"), options);
     states_every_fact(&r).unwrap();
     false_and_replayed(&r, Fact::Controls, &["open /"]).unwrap();
     let controls = r.claim(Fact::Controls).to_string();
     assert!(controls.contains("(textbox) at / has the name \"\""), "{controls}");
-    assert!(r.claim(Fact::NoRuntimeError).to_string().contains("the engine panicked"));
+    let line = r.claim(Fact::NoRuntimeError).to_string();
+    let held = [
+        "held, tested",
+        "no input the walk tried panicked the engine",
+        "were refused by name, first `open /items/1; press node 26`",
+        "the location table refuses `/items/b?unread=1` (route `item`)",
+    ];
+    assert!(held.iter().all(|h| line.contains(h)), "{line}");
     assert_eq!(r.claim(Fact::Reachability).verdict(), "held");
     r
 }
@@ -274,6 +280,18 @@ fn seeded_a_cut_walk_says_tested() {
     assert!(cut_walk_says_tested(&receipt(&notes, &hidden), 2).is_err());
 }
 
+/// The engine's panic on a refused URL, restored, makes no-runtime-error false: a fresh
+/// session replays the inputs before it to the walk's state, and the last ends that session.
+#[test]
+fn seeded_a_restored_panic_is_false_and_replays() {
+    let app = tree().join("apps/web-fixture/routes");
+    let options = Options { depth: 2, ..seeded(Seed::RestoresPanic) };
+    let r = receipt(&app, &options);
+    false_and_replayed(&r, Fact::NoRuntimeError, &["open /items/1", "press node 26"]).unwrap();
+    let line = r.claim(Fact::NoRuntimeError).to_string();
+    assert!(line.contains("the engine panicked on 5 input sequences, first on `open /items/1; press node 26`: router URL is refused"), "{line}");
+}
+
 /// A counterexample that does not replay leaves the claim unknown, naming why.
 #[test]
 fn seeded_a_counterexample_that_does_not_replay_is_refused() {
@@ -305,5 +323,6 @@ fn the_receipt_serializes_each_claim_with_its_evidence() {
         (Some("controls"), Some("false"))
     );
     assert_eq!(controls["evidence"]["kind"], "tested");
-    assert_eq!(json["claims"][0]["verdict"], "unknown");
+    assert_eq!(json["claims"][0]["verdict"], "held");
+    assert_eq!(json["claims"][1]["verdict"], "unknown");
 }

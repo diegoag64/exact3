@@ -33,7 +33,9 @@ fn main() {
                 Ok(Box::new(exact_session_ios::Ios::launch_at(app, dir)?))
             }),
         );
-    let started = exact_session::start_app(dir, &app, hosts, exact_session::built_carrier());
+    let verifier: exact_session::Verifier = std::sync::Arc::new(exact_session_verify::served);
+    let carrier = exact_session::built_carrier();
+    let started = exact_session::start_app_verifying(dir, &app, hosts, carrier, Some(verifier));
     let (line, handle) = match started {
         Ok(exact_session::Started::New(handle)) => ("ready".to_string(), Some(handle)),
         Ok(exact_session::Started::Attached) => ("attached".to_string(), None),

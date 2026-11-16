@@ -2,7 +2,7 @@
 use crate::{
     api::{Answer, Code, Op, OpenVerdict, Refused, Reply, WorkHandle},
     hosts::Running,
-    Msg,
+    Msg, Verifier,
 };
 use exact_session_host::{lease::now_ms, stage};
 use std::{
@@ -13,6 +13,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// What a verify walks: the session's app, to a depth and a count of states.
+pub(crate) struct Verify<'a> {
+    pub app: Option<&'a std::path::Path>,
+    /// The session's directory.
+    pub dir: &'a std::path::Path,
+    pub depth: Option<u32>,
+    pub states: Option<u64>,
+}
 struct Work {
     info: WorkHandle,
     dir: PathBuf,
@@ -124,15 +132,7 @@ impl Handles {
         self.workers.push(worker);
         Ok(info)
     }
-    pub fn finish(
-        &mut self,
-        handle: &str,
-        task: Running,
-        verdict: OpenVerdict,
-        finished: Instant,
-        hosts: &mut Running,
-    ) {
-        hosts.adopt(task);
+    pub fn finish(&mut self, handle: &str, verdict: OpenVerdict, finished: Instant) {
         let work = self.work.get_mut(handle).expect("session minted handle");
         work.info.state = if verdict.findings.is_empty() {
             "passed"
@@ -147,6 +147,56 @@ impl Handles {
             work.info.stage_elapsed_ms = now_ms().saturating_sub(stage.started_at_ms);
         }
         stage::remove(&work.dir);
+    }
+    /// Start a walk on a worker thread of its own, from launch, over the app's source as it is
+    /// now: it holds nothing of the session's state, so the checkpoint stands while it runs.
+    pub fn verify(
+        &mut self,
+        verifier: Option<&Verifier>,
+        Verify {
+            app,
+            dir: session,
+            depth,
+            states,
+        }: Verify,
+        calls: Sender<Msg>,
+    ) -> Result<WorkHandle, Refused> {
+        let verifier = verifier.cloned().ok_or_else(|| {
+            Refused::new(
+                Code::NoHost,
+                "this session serves no verify: start it with exact open",
+            )
+        })?;
+        let app = app.ok_or_else(|| Refused::new(Code::Malformed, "the session has no app"))?;
+        let n = self.work.len() + 1;
+        let dir = session.join(format!("verify-{n}"));
+        stage::write(&dir, "walk").map_err(|e| Refused::new(Code::Malformed, e))?;
+        let name = session.file_name().unwrap_or_default().to_string_lossy();
+        let handle = format!("{name}/verify-{n}");
+        let info = WorkHandle {
+            handle: handle.clone(),
+            kind: "verify".into(),
+            host: "hostless".into(),
+            url: format!("depth {depth:?}, states {states:?}"),
+            started_at_ms: now_ms(),
+            state: "running".into(),
+            stage: "walk".into(),
+            stage_elapsed_ms: 0,
+            verdict: None,
+        };
+        let work = Work {
+            info: info.clone(),
+            dir: dir.clone(),
+            finished: None,
+        };
+        self.work.insert(handle.clone(), work);
+        let app = app.to_path_buf();
+        let worker = std::thread::spawn(move || {
+            let done = verifier(&app, depth, states);
+            let _ = calls.send(Msg::Verified(handle, done, Instant::now()));
+        });
+        self.workers.push(worker);
+        Ok(info)
     }
     pub fn list(&self) -> Result<Vec<WorkHandle>, Refused> {
         self.work

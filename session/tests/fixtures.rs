@@ -79,7 +79,10 @@ fn exact_cli_row(verb: &str) -> Vec<String> {
 
 #[test]
 fn every_session_id_is_produced_by_its_fixture() {
-    let session = ENTRIES.iter().filter(|e| e.layer == "session");
+    // `verify` is served by the session, so its ids are produced here too.
+    let session = ENTRIES
+        .iter()
+        .filter(|e| matches!(e.layer, "session" | "verify"));
     let failures: Vec<String> = session
         .filter_map(|e| check(e).err().map(|why| format!("{}: {why}", e.id.name)))
         .collect();

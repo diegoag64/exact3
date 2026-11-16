@@ -53,6 +53,13 @@ pub enum Op {
         within_ms: u64,
     },
     Handles,
+    /// Walk the session's app from launch with no host (LLP 1172.025 A8), to `depth` inputs
+    /// after each open and `states` states (the walk's own bound where none), on a worker of
+    /// its own: a handle at once, whose verdict is the receipt.
+    StartVerify {
+        depth: Option<u32>,
+        states: Option<u64>,
+    },
     Url,
     Turns(u64),
     /// Post one input and run it, before the session takes another request: the posted
@@ -121,7 +128,8 @@ pub enum Until {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Reply {
     pub seq: u64,
-    /// `<turns>.<digest>`: the journal's first `turns` entries, and their digest.
+    /// `<turns>.<digest>`: the journal's turns that moved the session (a refused input moves
+    /// nothing), and their digest.
     pub checkpoint: String,
     pub result: Result<Answer, Refused>,
 }
@@ -220,7 +228,8 @@ pub enum Code {
     Busy,
 }
 
-/// The id of a checkpoint: `turns` journal entries whose digest is `digest`.
+/// The id of a checkpoint: `turns` journal entries that moved the session, whose digest is
+/// `digest`.
 pub fn checkpoint(turns: u64, digest: u64) -> String {
     format!("{turns}.{digest:016x}")
 }

@@ -1,0 +1,114 @@
+//! The router the runner links, with one more check in each commit: a change whose URL the
+//! location table refuses refuses the commit that made it. The runner then puts back the
+//! commit's state and effects, and the session stands where it was (LLP 1172.005 E12), where
+//! a check after the commit could only panic. The development engine
+//! ([`crate::Interim::compiled`]) links it; a host's registry selects it as its router link,
+//! so an app whose registry selects no router links none of it.
+use exact_plan::{Plan, Stdlib, Value};
+use exact_route::Router;
+use exact_runner::runner::router::{routing, RouterChange, Routing};
+use exact_runner::runner::RunnerError;
+use exact_runner::share_in::Claims;
+use std::cell::RefMut;
+
+pub fn checked(plan: &Plan) -> Result<Option<Box<dyn Routing>>, RunnerError> {
+    let Some(inner) = routing(plan)? else {
+        return Ok(None);
+    };
+    Ok(Some(Box::new(Checked {
+        inner,
+        plan: plan.clone(),
+    })))
+}
+
+struct Checked {
+    inner: Box<dyn Routing>,
+    plan: Plan,
+}
+
+impl Checked {
+    /// The declared route whose pattern the change's top matched.
+    fn route(&self, change: &RouterChange) -> &str {
+        let plan = &self.plan;
+        let row = plan
+            .routes
+            .iter()
+            .find(|r| plan.str(r.pattern) == change.pattern);
+        row.map_or("no declared route", |r| plan.str(r.name))
+    }
+}
+
+impl Routing for Checked {
+    fn change(&self, value: &Value) -> Result<Option<RouterChange>, RunnerError> {
+        let change = self.inner.change(value)?;
+        if let Some(c) = &change {
+            let url = c.location();
+            if let Err(e) = exact_engine_host::canonical_url(&self.plan, Some(&url)) {
+                let route = self.route(c);
+                let why = format!("the location table refuses `{url}` (route `{route}`): {e}");
+                return Err(RunnerError::Router(why));
+            }
+        }
+        Ok(change)
+    }
+    fn slot(&self) -> exact_plan::SlotsId {
+        self.inner.slot()
+    }
+    fn call(&self, plan: &Plan, f: Stdlib, args: &[Value]) -> Option<Value> {
+        self.inner.call(plan, f, args)
+    }
+    fn refuse(&self, intent: &str, message: &str) {
+        self.inner.refuse(intent, message)
+    }
+    fn initial(&self, carried: Option<&Router>, launch: &str) -> Result<Value, RunnerError> {
+        self.inner.initial(carried, launch)
+    }
+    fn read(&self, value: &Value) -> Option<Router> {
+        self.inner.read(value)
+    }
+    fn back_to(&self, value: &Value, source: u64, destination: u64) -> Option<Value> {
+        self.inner.back_to(value, source, destination)
+    }
+    fn root(&self, value: &Value, location: &str) -> Option<Value> {
+        self.inner.root(value, location)
+    }
+    fn commit(&mut self, value: Value, change: Option<RouterChange>) {
+        self.inner.commit(value, change)
+    }
+    fn take_refusals(&self) -> Vec<String> {
+        self.inner.take_refusals()
+    }
+    fn take_change(&mut self) -> Option<RouterChange> {
+        self.inner.take_change()
+    }
+    fn ahead(&self) -> Option<&str> {
+        self.inner.ahead()
+    }
+    fn set_forward(&mut self, forward: bool) {
+        self.inner.set_forward(forward)
+    }
+    fn matches_pattern(&self, location: &str) -> bool {
+        self.inner.matches_pattern(location)
+    }
+    fn one_location(&self) -> bool {
+        self.inner.one_location()
+    }
+    fn share(&self, token: &str, files: Value) -> bool {
+        self.inner.share(token, files)
+    }
+    fn claims(&self, seed: f64) -> RefMut<'_, Claims> {
+        self.inner.claims(seed)
+    }
+    fn fragment_due(&self) -> bool {
+        self.inner.fragment_due()
+    }
+    fn take_fragment(&mut self) -> Option<(u64, String, u64)> {
+        self.inner.take_fragment()
+    }
+    fn activated(&self) -> bool {
+        self.inner.activated()
+    }
+    fn forget_activation(&self) {
+        self.inner.forget_activation()
+    }
+}

@@ -133,8 +133,10 @@ pub(crate) struct State<E: Engine> {
     source: Option<(Vec<u8>, Vec<u8>)>,
     #[cfg(test)]
     ignore_cursor: bool,
-    /// `digests[n]` is the digest of the journal's first `n` entries.
-    digests: Vec<u64>,
+    /// `digests[n]`: of the journal's first `n` entries, how many moved the session, and
+    /// their digest. A refused input is journaled, so that replay meets the same turns, but
+    /// moves nothing (LLP 1172.005 E12): its checkpoint is the one before it.
+    digests: Vec<(u64, u64)>,
     books: Books<E::Capability>,
     /// Released and cancelled since an engine client's last take.
     work: Vec<Seen>,
@@ -159,7 +161,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         app: Option<&Path>,
         name: String,
     ) -> Self {
-        let (journal, digests, books) = (vec![], vec![crate::digest(0, b"")], Books::new());
+        let (journal, books) = (vec![], Books::new());
+        let digests = vec![(0, crate::digest(0, b""))];
         let (work, cancelled) = (vec![], vec![]);
         Self {
             board: None,
@@ -195,16 +198,15 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         self.checkpoint_at(self.journal.len(), self.between.len())
     }
     fn checkpoint_at(&self, n: usize, cursor: usize) -> String {
+        let (moved, at) = self.digests[n];
         let digest = self.between[..cursor]
             .iter()
-            .fold(self.digests[n], |d, op| {
-                crate::digest(d, format!("{op:?}").as_bytes())
-            });
+            .fold(at, |d, op| crate::digest(d, format!("{op:?}").as_bytes()));
         let boards = self.between[..cursor]
             .iter()
             .filter(|(_, op)| matches!(op, Op::Studio { .. }))
             .count();
-        api::checkpoint((n + boards) as u64, digest)
+        api::checkpoint(moved + boards as u64, digest)
     }
     pub fn handle(&mut self, op: Op) -> Result<Answer, Refused> {
         use Op::{Acknowledge, Refuse, Resize, TakeRevision};
@@ -277,6 +279,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             | Op::StartOpen { .. }
             | Op::WaitHandle { .. }
             | Op::Handles
+            | Op::StartVerify { .. }
             | Op::Close
             | Op::Host { .. }
             | Op::ReopenHost { .. }
@@ -307,15 +310,22 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     /// Journal the turns the last request caused, and take the work they released.
     fn absorb(&mut self, mut reply: Option<Reply>) {
         for turn in self.engine.turns(self.turns()) {
+            let refused = turn.verdict == Verdict::CommitRefused;
+            let input = matches!(turn.cause, Cause::Event(_));
             let entry = match turn.cause {
                 Cause::Open(url) => Entry::Open(url),
                 Cause::Event(event) => Entry::Event(event),
                 Cause::Deliver(ticket) => Entry::Deliver(ticket, reply.take()),
                 Cause::Edit(_) => Entry::Edit,
             };
-            let at = self.digests[self.journal.len()];
-            self.digests
-                .push(crate::digest(at, format!("{entry:?}").as_bytes()));
+            let (moved, at) = self.digests[self.journal.len()];
+            self.digests.push(match refused && input {
+                true => (moved, at),
+                false => (
+                    moved + 1,
+                    crate::digest(at, format!("{entry:?}").as_bytes()),
+                ),
+            });
             self.journal.push(entry);
             self.revisions.push(self.seen);
         }

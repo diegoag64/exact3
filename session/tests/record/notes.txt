@@ -69,20 +69,20 @@ turn 8 at 9.8c20a37ae7cb9821
   commit accepted
   url /notes/2
   revisions engine 0 applied absent presented 0
-turn 9 at 10.3195d73d0df676fc
+turn 9 at 9.8c20a37ae7cb9821
   input type save "x"
   handler absent
   commit refused: InvalidEvent { event: "input" }; nothing changed
   url /notes/2
   revisions engine 0 applied absent presented 0
-turn 10 at 11.43af1e5697bcdc66
+turn 10 at 10.f98de41a7aab64f9
   input press save
   handler save at app.contract:42:3
   issued 4 PATCH https://notes.example/notes/2 for saved
   commit accepted
   url /notes/2
   revisions engine 0 applied absent presented 0
-turn 11 at 12.78d88f5d2e25a02b
+turn 11 at 11.ada6b7529b991b7e
   input deliver 4 response 200
   handler lands saved at app.contract:34:3
   write saved null -> [2,"Ideas, sorted"] at absent

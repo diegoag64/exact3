@@ -157,19 +157,17 @@ fn check_entry(entry: &Entry, emitted: &mut BTreeSet<(String, String)>) -> Vec<S
 fn every_cli_id_is_produced_by_its_fixture() {
     let mut failures = Vec::new();
     let mut emitted = BTreeSet::new();
-    for entry in ENTRIES
-        .iter()
-        .filter(|e| matches!(e.layer, "cli" | "verify"))
-    {
+    for entry in ENTRIES.iter().filter(|e| e.layer == "cli") {
         failures.extend(check_entry(entry, &mut emitted));
     }
-    // The session's ids are produced through the built binary by the session's tests.
+    // The session's ids, `verify`'s among them, are produced through the built binary by the
+    // session's tests.
     for op in exact_cli::table::OPERATIONS {
-        for id in op
-            .refusals
-            .iter()
-            .filter(|id| !id.name.starts_with("session.") && !id.name.starts_with("studio."))
-        {
+        for id in op.refusals.iter().filter(|id| {
+            !["session.", "studio.", "verify."]
+                .iter()
+                .any(|p| id.name.starts_with(p))
+        }) {
             if !emitted.contains(&(op.verb.to_string(), id.name.to_string())) {
                 failures.push(format!(
                     "`{}` lists {} but no fixture of that verb emits it",

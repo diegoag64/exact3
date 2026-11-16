@@ -714,6 +714,7 @@ dependencies = [
  "exact-location",
  "exact-model",
  "exact-plan",
+ "exact-route",
  "exact-runner",
  "exact-scene",
  "serde_json",
@@ -1120,12 +1121,11 @@ name = "exact-session-verify"
 version = "0.1.0"
 dependencies = [
  "caltrain-data",
- "contract",
  "exact-diag",
  "exact-engine-api",
+ "exact-engine-calls",
  "exact-engine-carrier",
  "exact-engine-interim",
- "exact-op",
  "exact-plan",
  "exact-scene",
  "exact-session",

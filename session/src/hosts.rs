@@ -440,6 +440,10 @@ impl Running {
         }
         (task, self.dir.join(name))
     }
+    /// The session's directory, which each host's and each verify's own is under.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
     pub(crate) fn adopt(&mut self, mut task: Self) {
         self.held.append(&mut task.held);
         self.sent += task.sent;

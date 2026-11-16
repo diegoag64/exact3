@@ -18,7 +18,8 @@ const EXPECTED: &str = "tests/record/notes.txt";
 
 /// What a walk leaves for the checks after it: the checkpoints it read, by turns.
 struct Walked {
-    /// `at[n]` is the checkpoint after `n` turns.
+    /// `at[n]` is the checkpoint after `n` turns that moved the session: a refused input
+    /// stands at the checkpoint before it (LLP 1172.005 E12).
     at: Vec<String>,
 }
 
@@ -81,13 +82,10 @@ fn walk(app: &Path) -> Result<Walked, Wrong> {
     }
     let name = "type into the button: refused";
     let e = run(app, name, &["type", "save", "--text", "x"])?;
-    refused(name, &e, "session.refused", 10)?;
-    at.push(
-        e["result"]["checkpoint"]
-            .as_str()
-            .unwrap_or_default()
-            .into(),
-    );
+    refused(name, &e, "session.refused", 9)?;
+    if e["result"]["checkpoint"] != at[9] {
+        return Err((format!("{name}: moved the checkpoint"), e.to_string()));
+    }
     step(app, at, "press save", &["press", "save"], |_| true)?;
     let name = "the save lands";
     step(
@@ -134,7 +132,7 @@ fn whole(app: &Path, w: &Walked) -> Result<String, Wrong> {
 /// The checks on a walked session: the record's reads and `why`.
 fn checks(app: &Path, w: &Walked) -> Result<String, Wrong> {
     let last = w.at.last().unwrap().clone();
-    let refused_turn = ["record", &w.at[10]];
+    let refused_turn = ["record", "--since", &w.at[9]];
     let name = "the refused turn's record";
     let holds = [
         "turn 9 ",
@@ -206,10 +204,10 @@ fn checks(app: &Path, w: &Walked) -> Result<String, Wrong> {
     reads(app, name, &["why", "saved"], &last, &holds)?;
     let name = "record a checkpoint not on the journal";
     let e = run(app, name, &["record", "99.0000000000000000"])?;
-    refused(name, &e, "session.unknown-checkpoint", 12)?;
+    refused(name, &e, "session.unknown-checkpoint", 11)?;
     let name = "why a subject the record does not answer";
     let e = run(app, name, &["why", "list"])?;
-    refused(name, &e, "session.why-unanswered", 12)?;
+    refused(name, &e, "session.why-unanswered", 11)?;
     Ok(walked)
 }
 
@@ -237,7 +235,7 @@ fn record_cli() {
         let theirs = exact_session::id(&two).unwrap();
         let name = "why another session's ticket";
         let e = run(&one, name, &["why", &format!("{theirs}/2")])?;
-        refused(name, &e, "session.why-unanswered", 12)?;
+        refused(name, &e, "session.why-unanswered", 11)?;
         let message = e["findings"][0]["message"].as_str().unwrap_or_default();
         let named = message.contains(&format!("session {theirs}"));
         named.then_some(()).ok_or((name.to_string(), e.to_string()))

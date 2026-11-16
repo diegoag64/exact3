@@ -853,6 +853,66 @@ pub fn leases(_: &Request) -> Outcome {
     }
 }
 
+/// How long `verify` waits for its receipt before it answers with the walk's handle.
+const VERIFY_WAIT_MS: u64 = 5_000;
+
+/// The receipt for the app in the current directory, which its session walks with no host
+/// (LLP 1172.025 A8), attaching or starting it; a walk that outlasts a short wait, or one
+/// asked with `--handle`, answers with its handle, and `exact wait` takes the receipt.
+pub fn verify(request: &Request) -> Outcome {
+    acted(app(request).and_then(|app| start(&app)), |client| {
+        let depth = request.integer("depth").map(|d| d as u32);
+        let states = request.integer("states").map(|n| n as u64);
+        let op = Op::StartVerify { depth, states };
+        let info = ask(client, op, pick!(Answer::Handle, h => h))?;
+        let at_once = request.flags.get("handle").copied().unwrap_or(false);
+        let within_ms = if at_once { 0 } else { VERIFY_WAIT_MS };
+        match wait_handle(client, info.handle.clone(), within_ms) {
+            Err(d) if d.id == ids::SESSION_WAIT_MISSED.name => {
+                let handles = ask(client, Op::Handles, pick!(Answer::Handles, h => h))?;
+                let now = handles.into_iter().find(|h| h.handle == info.handle);
+                Ok(handle_outcome(now.unwrap_or(info), client.checkpoint()))
+            }
+            done => done,
+        }
+    })
+}
+
+/// The commands that replay each false claim of a receipt from launch: each input its
+/// counterexample names by test id is a command; one named by node is not, and stops them.
+fn replays(result: &Value) -> Vec<exact_op::Next> {
+    let claims = result["claims"].as_array().into_iter().flatten();
+    let mut next = vec![];
+    for claim in claims.filter(|c| c["verdict"] == "false") {
+        let inputs = claim["counterexample"]["inputs"]
+            .as_array()
+            .into_iter()
+            .flatten();
+        let commands: Option<Vec<Vec<String>>> = (inputs.filter_map(Value::as_str))
+            .map(|i| match i.split_whitespace().collect::<Vec<_>>()[..] {
+                ["open", url] => Some(vec!["exact".into(), "open".into(), url.into()]),
+                ["press", "node", _] => None,
+                ["press", id] => Some(vec!["exact".into(), "press".into(), id.into()]),
+                ["back"] => Some(vec!["exact".into(), "back".into()]),
+                _ => None,
+            })
+            .collect();
+        let fact = claim["fact"].as_str().unwrap_or_default();
+        let why = format!(
+            "replays the {fact} counterexample from launch, in a session with no other journal"
+        );
+        for argv in commands.into_iter().flatten() {
+            let why = why.clone();
+            next.push(exact_op::Next {
+                argv,
+                why,
+                applicability: Applicability::None,
+            });
+        }
+    }
+    next
+}
+
 fn handle_outcome(info: crate::api::WorkHandle, checkpoint: String) -> Outcome {
     let text = format!(
         "{}: {} {} {} ({} ms)\n",
@@ -867,8 +927,14 @@ fn wait_handle(client: &Client, handle: String, within_ms: u64) -> Done {
         Op::WaitHandle { handle, within_ms },
         pick!(Answer::OpenDone, d => d),
     )?;
+    let refused = done.result.is_null() && !done.findings.is_empty();
+    let result = match refused {
+        true => json!({ "checkpoint": client.checkpoint() }),
+        false => done.result,
+    };
     Ok(Outcome {
-        result: done.result,
+        next: replays(&result),
+        result,
         text: done.text,
         findings: done.findings,
         ..Outcome::default()

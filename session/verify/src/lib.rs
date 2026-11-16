@@ -6,18 +6,21 @@
 //! reachability; the other five are unknown, each naming what would decide it. A false
 //! claim's counterexample is replayed by a fresh session before it is reported.
 #![forbid(unsafe_code)]
-pub mod cli;
 mod facts;
 mod key;
 mod replay;
+mod seed;
+mod served;
 mod walk;
 mod world;
 
 pub use exact_session_verify_api as api;
+pub use served::{receipt, served};
 pub use world::{Answers, Process};
 
 use api::{Merge, Receipt};
-use exact_engine_interim::Interim;
+use exact_engine_calls::AppSources;
+use exact_engine_interim::{Calling, Compiled, Interim};
 use exact_session::Carrying;
 use facts::{Route, PARAMETER, UNMATCHED};
 use std::path::Path;
@@ -58,6 +61,9 @@ pub enum Seed {
     OmitsFact,
     /// The not-found route is opened at a URL of one segment, which a pattern can match.
     ShortUnmatched,
+    /// The engine panics where the location table refuses a pushed URL, in the walk and in
+    /// the session that replays it.
+    RestoresPanic,
 }
 
 /// Why no receipt was made.
@@ -78,18 +84,22 @@ pub fn verify(
     carrying: Carrying,
     answers: Option<Box<dyn Answers>>,
 ) -> Result<Receipt, Refusal> {
-    let plan = contract::compile_path(&app.join("app.contract"));
-    let plan = plan.map_err(|e| Refusal::NoApp(e.to_string()))?;
-    walked(app, plan, options, carrying, answers).map_err(Refusal::Failed)
+    let compiled = Compiled::new(&app.join("app.contract")).map_err(Refusal::NoApp)?;
+    walked(app, &compiled, options, carrying, answers).map_err(Refusal::Failed)
 }
 
+/// The capability identity of the walk's engines: none of them meets another session's work.
+const SESSION: u64 = 1;
+
+/// The walk over engines built from the app compiled once: a fork is an open and a replay.
 fn walked(
     app: &Path,
-    plan: exact_plan::Plan,
+    compiled: &Compiled,
     options: &Options,
     carrying: Carrying,
     answers: Option<Box<dyn Answers>>,
 ) -> Result<Receipt, String> {
+    let plan = compiled.plan();
     let router = plan.router.map(|s| plan.str(plan.slot(s).name).to_string());
     let router = router.unwrap_or_default();
     // A URL with more segments than any pattern, so that no pattern matches it.
@@ -124,11 +134,23 @@ fn walked(
         (true, Some(answers)) => World::new(Some(answers)),
         (true, None) => World::new(Some(Box::new(Process::start(carrying(app)?())?))),
     };
-    let walk = match calls {
-        false => walk::walk(&|| exact_session::interim(app), &mut world, &roots, &router, options)?,
-        true => walk::walk(&|| exact_session::calling(app), &mut world, &roots, &router, options)?,
+    let walk = match (calls, options.seed) {
+        (false, Some(Seed::RestoresPanic)) => {
+            let make = || Interim::compiled(compiled, SESSION).map(seed::Panics);
+            walk::walk(&make, &mut world, &roots, &router, options)?
+        }
+        (false, _) => {
+            let make = || Interim::compiled(compiled, SESSION);
+            walk::walk(&make, &mut world, &roots, &router, options)?
+        }
+        (true, _) => {
+            let make = || Calling::<AppSources>::compiled(compiled, SESSION);
+            walk::walk(&make, &mut world, &roots, &router, options)?
+        }
     };
-    let replay = |path: &[walk::Input]| replay::replay(app, carrying.clone(), path, &router);
+    let replay = |path: &[walk::Input], panics| {
+        replay::replay(app, carrying.clone(), (path, panics), &router, options.seed)
+    };
     let claims = facts::claims(&walk, &routes, &replay, options);
     let mut world = vec![
         "the session's own engine, with no host, at a 390 x 844 viewport, text measured monospace"
