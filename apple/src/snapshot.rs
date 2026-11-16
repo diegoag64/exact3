@@ -21,7 +21,12 @@ pub unsafe extern "C" fn exact_snapshot_create() -> *mut c_void {
 #[no_mangle]
 pub unsafe extern "C" fn exact_snapshot_apply(raw: *mut c_void, revision: *const c_void) -> bool {
     let h = &mut *raw.cast::<Held>();
-    match h.scene.apply(&*revision.cast::<Revision>()) {
+    let r = &*revision.cast::<Revision>();
+    if let Err(e) = r.presentable(exact_scene::Host::Uikit) {
+        h.error = e;
+        return false;
+    }
+    match h.scene.apply(r) {
         Ok(()) => {
             h.order = h.scene.reading_order();
             h.all.clear();

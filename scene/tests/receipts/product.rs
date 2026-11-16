@@ -59,7 +59,8 @@ fn shape(case: &str, first: usize, second: usize, flight: bool) -> Result<usize,
     let mut q = reference::Producer::new(1, 1)?;
     let site_a = |id| Some(id);
     let site_b = |id| Some(id + 100);
-    let mut facts = Facts { visits: &[], site: (case == "sites").then_some(&site_a) };
+    let mut facts =
+        Facts { visits: &[], site: (case == "sites").then_some(&site_a), ..Facts::default() };
     if case.contains('-') && !matches!(case, "same-origin" | "hidden-origin") {
         let _ = k.apply(0, k.epoch() + 1, &mutation(first));
         let table_first = case.starts_with("next") || case.starts_with("offer");

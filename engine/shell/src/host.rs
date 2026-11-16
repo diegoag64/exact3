@@ -68,6 +68,7 @@ impl Shell {
     pub(crate) fn facts(&self) -> Facts<'_> {
         Facts {
             visits: &self.visits,
+            routes: &self.routes,
             ..Facts::default()
         }
     }
@@ -103,6 +104,7 @@ impl Shell {
             Event::Observed { record, value } => {
                 let facts = Facts {
                     visits: &self.visits,
+                    routes: &self.routes,
                     ..Facts::default()
                 };
                 self.host.observed(record, &value, &self.kernel, &facts)
@@ -147,6 +149,7 @@ impl Shell {
         self.layout()?;
         let facts = Facts {
             visits: &self.visits,
+            routes: &self.routes,
             ..Facts::default()
         };
         self.host.next(&self.kernel, &facts)

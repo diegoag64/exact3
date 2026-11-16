@@ -656,3 +656,58 @@ fn a_pushed_url_the_location_table_refuses_is_a_refused_turn_on_a_device_host() 
     assert_eq!(pressed(&mut s, "next"), Verdict::Accepted);
     assert_eq!(s.engine().unwrap().url(), "/items/b?q=second");
 }
+
+/// UIKit refuses, by name, a scene kind or authored role it does not present, and changes
+/// nothing; one it presents applies. Seeded (LLP 1177.010 W1): a canvas and a list item.
+#[test]
+fn a_kind_or_role_uikit_does_not_present_is_refused_by_name() {
+    use exact_scene::{Authored, Item, Kind, Node, Role, Tables};
+    let revision = |kind: Kind, role: Option<Role>| {
+        let mut t = Tables {
+            roots: vec![1],
+            ..Default::default()
+        };
+        let node = Node {
+            node: 1,
+            generation: 1,
+            kind: kind as u32,
+            ..Default::default()
+        };
+        t.items.push(Item {
+            node,
+            children: vec![],
+        });
+        if let Some(role) = role {
+            t.sides
+                .roles
+                .insert(1, (Authored::new(1, role as u32), String::new()));
+        }
+        exact_scene::Producer::new(1, 1)
+            .unwrap()
+            .walked(t)
+            .unwrap()
+            .unwrap()
+    };
+    let applied = |r: &Revision| unsafe {
+        let raw = exact_snapshot_create();
+        let ok = exact_snapshot_apply(raw, (r as *const Revision).cast());
+        let mut len = 0;
+        let at = exact_snapshot_error(raw, &mut len);
+        let error = String::from_utf8_lossy(std::slice::from_raw_parts(at, len)).into_owned();
+        let held = (*raw.cast::<Held>()).scene.item(1).is_some();
+        exact_snapshot_free(raw);
+        (ok, error, held)
+    };
+    let (ok, error, held) = applied(&revision(Kind::Canvas, None));
+    assert!(!ok && !held, "a canvas is refused and nothing is applied");
+    assert!(
+        error.contains("does not present Canvas (node 1)"),
+        "{error}"
+    );
+    let (ok, error, _) = applied(&revision(Kind::Box, Some(Role::Listitem)));
+    assert!(
+        !ok && error.contains("does not present listitem (node 1)"),
+        "{error}"
+    );
+    assert_eq!(applied(&revision(Kind::Box, Some(Role::Heading))).0, true);
+}

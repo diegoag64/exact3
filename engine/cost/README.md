@@ -111,8 +111,8 @@ intermediate scenes, geometry, URLs, each request field, and cancellations.
 Awaiting other paths:
 
 - The shell refuses virtualized lists at construction. The interim constructs the
-  fixture but its first scene publication refuses the generated `listitem` role.
-  The blocking suite requires these precise refusals. In-window and outside-window
+  fixture and publishes its rows with their generated `listitem` role. The
+  blocking suite requires the shell's refusal and the interim's publication. In-window and outside-window
   edits need a flat residual after decoding; a one-row scroll needs flat action,
   acknowledgement and per-changed-node publication at the fixed window size.
   Those cost cells await a representable scene, then shell collection support.

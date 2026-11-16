@@ -279,7 +279,7 @@ fn layout_only_multiple_roots_navigation_and_history_expiry_equal_the_walk() {
     .unwrap();
     let visits = [(7, "/detail".into()), (8, "/pending".into())];
     for v in [&visits[..], &visits[..1], &visits[..0]] {
-        let facts = Facts { visits: v, site: None };
+        let facts = Facts { visits: v, ..Facts::default() };
         let a = d.actual.publish(&k, &facts).unwrap();
         let b = d.reference.publish(&k, &facts).unwrap();
         assert!(bytes(&a) == bytes(&b));
@@ -333,7 +333,7 @@ fn a_refused_record_keeps_coverage_and_an_outlet_can_gain_existing_keys() {
     {
         k.apply(0, batch as u64 + 4, &[op]).unwrap();
         let visits = [(7, "/detail".into())];
-        let facts = Facts { visits: &visits, site: None };
+        let facts = Facts { visits: &visits, ..Facts::default() };
         let a = d.actual.publish(&k, &facts).unwrap();
         let b = d.reference.publish(&k, &facts).unwrap();
         assert_eq!(bytes(&a), bytes(&b));

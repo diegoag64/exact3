@@ -3,15 +3,44 @@
 //! them (tier, name, hit region, inertness).
 use crate::*;
 use exact_kernel::generated::StyleId;
-use exact_kernel::{Kernel, NodeRef, PropId, StyleMask, TextAlign};
+use exact_kernel::{ControlKind, Kernel, NodeRef, PropId, StyleMask, TextAlign};
 
 /// What the engine knows beside the kernel.
 #[derive(Default)]
 pub struct Facts<'a> {
     /// The router's retained visits in stack order, each with its canonical URL.
     pub visits: &'a [(u64, String)],
+    /// The route each retained visit names, by visit: its position in the plan's routes table
+    /// plus one, as the router names it.
+    pub routes: &'a [(u64, u32)],
     /// Development builds: the plan site a node came from.
     pub site: Option<&'a dyn Fn(u32) -> Option<u32>>,
+}
+
+impl Facts<'_> {
+    /// The route `visit` names, or 0 when the engine gave none.
+    pub(crate) fn route(&self, visit: u64) -> u32 {
+        self.routes.iter().find(|(v, _)| *v == visit).map_or(0, |(_, r)| *r)
+    }
+}
+
+impl Role {
+    /// The role an authored `role` value names: its first token the table names, compared
+    /// ASCII case-insensitively and with ARIA's other spellings (WAI-ARIA 1.2 §7.1, role
+    /// fallback); none for an empty value, which names no role.
+    pub fn authored(value: &str) -> Refused<Option<Role>> {
+        if value.trim().is_empty() {
+            return Ok(None);
+        }
+        let named = |token: &str| {
+            let alias = ROLE_ALIASES.iter().find(|(a, _)| a.eq_ignore_ascii_case(token));
+            Role::named(token).or(alias.map(|(_, r)| *r))
+        };
+        match value.split_ascii_whitespace().find_map(named) {
+            Some(role) => Ok(Some(role)),
+            None => Err(format!("role `{value}` is not in scene/tables/scene.json; add it there")),
+        }
+    }
 }
 
 /// Where a walk puts what it finds.
@@ -34,8 +63,10 @@ pub(crate) fn row<S: Sink, R: Side>(
     text: impl FnOnce() -> String,
 ) -> Refusal {
     if !takes::<S, R>() {
-        let (key, table) = (row.key(), R::TABLE);
-        return Err(format!("{key} has a {table:?} row, which these tables leave out; publish it through a producer"));
+        let (key, table) = (row.key(), R::TABLE.name());
+        return Err(format!(
+            "{key} has a {table} row, which these tables leave out; publish it through a producer"
+        ));
     }
     row.validate()?;
     sink.row(row, text())
@@ -62,14 +93,15 @@ pub(crate) fn record<S: Sink>(
     facts: &Facts,
     sink: &mut S,
 ) -> Refused<Item> {
-    let (control, node, props) = (n.props.str(PropId::Type), n.id, &n.props);
+    let (node, props) = (n.id, &n.props);
+    let control = ControlKind::of(n.node_type, props);
     let kind = kind_of(n.node_type, control);
     let text_kind = matches!(kind, Some(Kind::Text | Kind::Field));
     let (authored, alignment) =
         if text_kind { text_authors(kernel, n) } else { (StyleMask::EMPTY, TextAlign::Start) };
     crate::paint::record(kernel, n, sink, text_kind && authored.has(StyleId::TextColor))?;
     let kind = kind.ok_or_else(|| {
-        let what = format!("{:?} {}", n.node_type, control.unwrap_or_default());
+        let what = format!("{:?}", n.node_type);
         format!("the scene has no kind for {what}; add its row to scene/tables/scene.json")
     })?;
     let mut flags = kind.flags();
@@ -81,11 +113,8 @@ pub(crate) fn record<S: Sink>(
     if props.bool(PropId::Disabled) == Some(true) {
         flags |= flag::DISABLED;
     }
-    if let Some(r) = props.str(PropId::AccessibilityRole) {
-        let fix = "add it to scene/tables/scene.json";
-        let role =
-            Role::named(r).ok_or_else(|| format!("role {r} is not in the scene's table; {fix}"))?;
-        if role != kind.role() {
+    if let Some(role) = props.str(PropId::AccessibilityRole).map(Role::authored).transpose()? {
+        if let Some(role) = role.filter(|&r| r != kind.role()) {
             row(sink, Authored::new(node, role as u32), String::new)?;
         }
     }
@@ -211,7 +240,8 @@ pub(crate) fn walk_into<S: Sink>(kernel: &Kernel, facts: &Facts, sink: &mut S) -
     for (order, (visit, url)) in facts.visits.iter().enumerate() {
         let bound = realised.as_ref().and_then(|r| r.get(visit).copied());
         let (node, outlet, p) = bound.unwrap_or((0, 0, Presentation::Push));
-        let entry = Entry::new(*visit, node, outlet, len32(order)?, p as u32);
+        let route = facts.route(*visit);
+        let entry = Entry::new(*visit, node, outlet, len32(order)?, p as u32, route);
         row(sink, entry, || url.clone())?;
     }
     Ok(())

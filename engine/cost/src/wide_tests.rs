@@ -706,15 +706,19 @@ fn widened_shapes() {
     .err()
     .unwrap()
     .contains(pending["construction"]["window.shell"].as_str().unwrap()));
-    check("window interim publication refusal".into(), &mut || {
+    // The interim publishes the virtualized fixture: its rows carry `listitem`, which the
+    // scene now has a row for. Its cost cells await the shell's collection support.
+    check("window interim publication".into(), &mut || {
         let mut e = interim(&virtualized);
         e.open("/").unwrap();
         let c = work(&mut e, "GET", "/notes");
         accepted(e.deliver(&c, response(&bodies(10, false))));
-        assert!(e
-            .take_revision()
-            .unwrap_err()
-            .contains(pending["construction"]["window.interim"].as_str().unwrap()));
+        let r = e.take_revision().unwrap().unwrap();
+        let items = r
+            .roles
+            .iter()
+            .filter(|a| a.role == exact_scene::Role::Listitem as u32);
+        assert!(items.count() > 0, "the rows publish their listitem role");
     });
     rows_case(shell(&clock_plan()), 10, 0, "clock");
     finish(errors);

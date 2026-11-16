@@ -131,7 +131,11 @@ pub fn check_gates(
         }
         let reachable = entry.is_none() || entry == top;
         let n = k.node(a.node).unwrap();
-        let kind = exact_scene::kind_of(n.node_type, n.props.str(PropId::Type)).unwrap();
+        let kind = exact_scene::kind_of(
+            n.node_type,
+            exact_kernel::ControlKind::of(n.node_type, &n.props),
+        )
+        .unwrap();
         let input = reachable
             && n.props.bool(PropId::Disabled) != Some(true)
             && kind.flags() & (exact_scene::flag::PRESSABLE | exact_scene::flag::EDITABLE) != 0;

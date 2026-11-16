@@ -26,6 +26,20 @@ pub type Rows<R> = BTreeMap<u64, (R, String)>;
 pub(crate) type Refused<T> = Result<T, String>;
 /// Done, or a refusal that names its fix.
 pub(crate) type Refusal = Refused<()>;
+/// The `index`th of the space-separated spellings `all`, or empty.
+#[inline(never)]
+pub(crate) fn spelling(all: &'static str, index: u32) -> &'static str {
+    let mut words = all.split(' ');
+    words.nth(index as usize).unwrap_or_default()
+}
+
+/// The position of `name` among the space-separated spellings `all`, ASCII case-insensitively.
+#[inline(never)]
+pub(crate) fn spelled(all: &str, name: &str) -> Option<u32> {
+    let position = all.split(' ').position(|s| s.eq_ignore_ascii_case(name))?;
+    u32::try_from(position).ok()
+}
+
 /// A set of node ids.
 type Ids = std::collections::BTreeSet<u32>;
 
@@ -141,6 +155,27 @@ fn encode(
 }
 
 impl Revision {
+    /// Refuse, by name, the first kind or authored role in this revision that `host` does not
+    /// present, so that a host never shows a node it would draw or expose wrongly.
+    pub fn presentable(&self, host: Host) -> Refusal {
+        let kinds = self
+            .nodes
+            .iter()
+            .map(|n| (Kind::of(n.kind).map(|k| (k.presented(host), k.name())), n.node));
+        let roles = self
+            .roles
+            .iter()
+            .map(|r| (Role::of(r.role).map(|r| (r.presented(host), r.name())), r.node));
+        match kinds.chain(roles).find(|(r, _)| !matches!(r, Some((true, _)))) {
+            None => Ok(()),
+            Some((r, node)) => Err(format!(
+                "{} does not present {} (node {node}); see scene/tables/scene.json",
+                host.name(),
+                r.map_or("a value outside the scene's table", |r| r.1)
+            )),
+        }
+    }
+
     /// A whole snapshot of the settled kernel that follows revision `base` (0 for the first),
     /// in generation 1, carrying the core tables only. A [`Producer`] sends changes.
     pub fn after(kernel: &exact_kernel::Kernel, session: u64, base: u64) -> Refused<Self> {

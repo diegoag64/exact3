@@ -39,7 +39,7 @@ fn headings_keep_each_level_and_the_resolved_default_text_style() {
         let runner = start(level);
         agrees(&runner, &revision(&runner)).unwrap();
     }
-    assert!(SWIFT.contains("case .heading: return .header"));
+    assert!(SWIFT.contains("case .`heading`: return .header"));
 }
 #[test]
 fn seeded_heading_level_style_and_role_changes_are_refused() {

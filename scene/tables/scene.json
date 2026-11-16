@@ -1,13 +1,15 @@
 {
-  "version": 7,
+  "version": 8,
   "hosts": [
     {
       "name": "uikit",
-      "focusable": "View"
+      "focusable": "View",
+      "roles": "uikit"
     },
     {
       "name": "painted",
-      "focusable": "Nothing"
+      "focusable": "Nothing",
+      "roles": "every"
     }
   ],
   "tiers": [
@@ -25,39 +27,603 @@
   "roles": [
     {
       "name": "none",
+      "aliases": [
+        "presentation"
+      ],
       "uikit": "",
-      "content": false
+      "name_from": "prohibited",
+      "control": false
     },
     {
       "name": "text",
       "uikit": "staticText",
-      "content": true
+      "name_from": "content",
+      "control": false
     },
     {
       "name": "heading",
       "uikit": "header",
-      "content": true
+      "name_from": "content",
+      "control": false
     },
     {
       "name": "button",
       "uikit": "button",
-      "content": true
+      "name_from": "content",
+      "control": true
     },
     {
       "name": "textbox",
       "uikit": "",
-      "content": false
+      "name_from": "author",
+      "control": true
     },
     {
       "name": "list",
       "uikit": "",
-      "content": false
+      "name_from": "author",
+      "control": false,
+      "contains": [
+        "listitem"
+      ]
     },
     {
       "name": "image",
+      "aliases": [
+        "img"
+      ],
       "uikit": "image",
-      "content": false,
+      "name_from": "author",
+      "control": false,
       "feature": "images"
+    },
+    {
+      "name": "alert",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "alertdialog",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "application",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "article",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "banner",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "blockquote",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "caption",
+      "uikit": null,
+      "name_from": "prohibited",
+      "control": false
+    },
+    {
+      "name": "cell",
+      "uikit": null,
+      "name_from": "content",
+      "control": false
+    },
+    {
+      "name": "checkbox",
+      "uikit": null,
+      "name_from": "content",
+      "control": true
+    },
+    {
+      "name": "code",
+      "uikit": null,
+      "name_from": "prohibited",
+      "control": false
+    },
+    {
+      "name": "columnheader",
+      "uikit": null,
+      "name_from": "content",
+      "control": false
+    },
+    {
+      "name": "combobox",
+      "uikit": null,
+      "name_from": "author",
+      "control": true
+    },
+    {
+      "name": "comment",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "complementary",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "contentinfo",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "definition",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "deletion",
+      "uikit": null,
+      "name_from": "prohibited",
+      "control": false
+    },
+    {
+      "name": "dialog",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "directory",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "document",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "emphasis",
+      "uikit": null,
+      "name_from": "prohibited",
+      "control": false
+    },
+    {
+      "name": "feed",
+      "uikit": null,
+      "name_from": "author",
+      "control": false,
+      "contains": [
+        "article"
+      ]
+    },
+    {
+      "name": "figure",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "form",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "generic",
+      "uikit": null,
+      "name_from": "prohibited",
+      "control": false
+    },
+    {
+      "name": "graphics-document",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "graphics-object",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "graphics-symbol",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "grid",
+      "uikit": null,
+      "name_from": "author",
+      "control": false,
+      "contains": [
+        "row",
+        "rowgroup"
+      ]
+    },
+    {
+      "name": "gridcell",
+      "uikit": null,
+      "name_from": "content",
+      "control": true
+    },
+    {
+      "name": "group",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "insertion",
+      "uikit": null,
+      "name_from": "prohibited",
+      "control": false
+    },
+    {
+      "name": "link",
+      "uikit": null,
+      "name_from": "content",
+      "control": true
+    },
+    {
+      "name": "listbox",
+      "uikit": null,
+      "name_from": "author",
+      "control": false,
+      "contains": [
+        "group",
+        "option"
+      ]
+    },
+    {
+      "name": "listitem",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "log",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "main",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "mark",
+      "uikit": null,
+      "name_from": "prohibited",
+      "control": false
+    },
+    {
+      "name": "marquee",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "math",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "menu",
+      "uikit": null,
+      "name_from": "author",
+      "control": false,
+      "contains": [
+        "group",
+        "menuitem",
+        "menuitemcheckbox",
+        "menuitemradio"
+      ]
+    },
+    {
+      "name": "menubar",
+      "uikit": null,
+      "name_from": "author",
+      "control": false,
+      "contains": [
+        "group",
+        "menuitem",
+        "menuitemcheckbox",
+        "menuitemradio"
+      ]
+    },
+    {
+      "name": "menuitem",
+      "uikit": null,
+      "name_from": "content",
+      "control": true
+    },
+    {
+      "name": "menuitemcheckbox",
+      "uikit": null,
+      "name_from": "content",
+      "control": true
+    },
+    {
+      "name": "menuitemradio",
+      "uikit": null,
+      "name_from": "content",
+      "control": true
+    },
+    {
+      "name": "meter",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "navigation",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "note",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "option",
+      "uikit": null,
+      "name_from": "content",
+      "control": true
+    },
+    {
+      "name": "paragraph",
+      "uikit": null,
+      "name_from": "prohibited",
+      "control": false
+    },
+    {
+      "name": "progressbar",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "radio",
+      "uikit": null,
+      "name_from": "content",
+      "control": true
+    },
+    {
+      "name": "radiogroup",
+      "uikit": null,
+      "name_from": "author",
+      "control": false,
+      "contains": [
+        "radio"
+      ]
+    },
+    {
+      "name": "region",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "row",
+      "uikit": null,
+      "name_from": "content",
+      "control": false,
+      "contains": [
+        "cell",
+        "columnheader",
+        "gridcell",
+        "rowheader"
+      ]
+    },
+    {
+      "name": "rowgroup",
+      "uikit": null,
+      "name_from": "author",
+      "control": false,
+      "contains": [
+        "row"
+      ]
+    },
+    {
+      "name": "rowheader",
+      "uikit": null,
+      "name_from": "content",
+      "control": false
+    },
+    {
+      "name": "scrollbar",
+      "uikit": null,
+      "name_from": "author",
+      "control": true
+    },
+    {
+      "name": "search",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "searchbox",
+      "uikit": null,
+      "name_from": "author",
+      "control": true
+    },
+    {
+      "name": "sectionfooter",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "sectionheader",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "separator",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "slider",
+      "uikit": null,
+      "name_from": "author",
+      "control": true
+    },
+    {
+      "name": "spinbutton",
+      "uikit": null,
+      "name_from": "author",
+      "control": true
+    },
+    {
+      "name": "status",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "strong",
+      "uikit": null,
+      "name_from": "prohibited",
+      "control": false
+    },
+    {
+      "name": "subscript",
+      "uikit": null,
+      "name_from": "prohibited",
+      "control": false
+    },
+    {
+      "name": "suggestion",
+      "uikit": null,
+      "name_from": "prohibited",
+      "control": false
+    },
+    {
+      "name": "superscript",
+      "uikit": null,
+      "name_from": "prohibited",
+      "control": false
+    },
+    {
+      "name": "switch",
+      "uikit": null,
+      "name_from": "content",
+      "control": true
+    },
+    {
+      "name": "tab",
+      "uikit": null,
+      "name_from": "content",
+      "control": true
+    },
+    {
+      "name": "table",
+      "uikit": null,
+      "name_from": "author",
+      "control": false,
+      "contains": [
+        "row",
+        "rowgroup"
+      ]
+    },
+    {
+      "name": "tablist",
+      "uikit": null,
+      "name_from": "author",
+      "control": false,
+      "contains": [
+        "tab"
+      ]
+    },
+    {
+      "name": "tabpanel",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "term",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "time",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "timer",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "toolbar",
+      "uikit": null,
+      "name_from": "author",
+      "control": false
+    },
+    {
+      "name": "tooltip",
+      "uikit": null,
+      "name_from": "content",
+      "control": false
+    },
+    {
+      "name": "tree",
+      "uikit": null,
+      "name_from": "author",
+      "control": false,
+      "contains": [
+        "group",
+        "treeitem"
+      ]
+    },
+    {
+      "name": "treegrid",
+      "uikit": null,
+      "name_from": "author",
+      "control": false,
+      "contains": [
+        "row",
+        "rowgroup"
+      ]
+    },
+    {
+      "name": "treeitem",
+      "uikit": null,
+      "name_from": "content",
+      "control": true
     }
   ],
   "presentations": [
@@ -102,7 +668,11 @@
       "tier": {
         "uikit": "Nothing",
         "painted": "Nothing"
-      }
+      },
+      "presented": [
+        "uikit",
+        "painted"
+      ]
     },
     {
       "name": "Text",
@@ -114,7 +684,11 @@
       "tier": {
         "uikit": "View",
         "painted": "Layer"
-      }
+      },
+      "presented": [
+        "uikit",
+        "painted"
+      ]
     },
     {
       "name": "Pressable",
@@ -129,12 +703,16 @@
       "tier": {
         "uikit": "View",
         "painted": "Nothing"
-      }
+      },
+      "presented": [
+        "uikit",
+        "painted"
+      ]
     },
     {
       "name": "Button",
       "from": [
-        "Control:button"
+        "Control:Button"
       ],
       "role": "button",
       "drawn_by_role": true,
@@ -145,7 +723,11 @@
       "tier": {
         "uikit": "View",
         "painted": "Layer"
-      }
+      },
+      "presented": [
+        "uikit",
+        "painted"
+      ]
     },
     {
       "name": "Field",
@@ -161,7 +743,11 @@
       "tier": {
         "uikit": "View",
         "painted": "View"
-      }
+      },
+      "presented": [
+        "uikit",
+        "painted"
+      ]
     },
     {
       "name": "Scroll",
@@ -176,7 +762,11 @@
       "tier": {
         "uikit": "View",
         "painted": "Layer"
-      }
+      },
+      "presented": [
+        "uikit",
+        "painted"
+      ]
     },
     {
       "name": "Image",
@@ -189,7 +779,291 @@
         "uikit": "View",
         "painted": "Layer"
       },
-      "feature": "images"
+      "feature": "images",
+      "presented": [
+        "uikit"
+      ]
+    },
+    {
+      "name": "Svg",
+      "from": [
+        "Svg"
+      ],
+      "role": "graphics-document",
+      "flags": [],
+      "tier": {
+        "uikit": "View",
+        "painted": "Layer"
+      },
+      "presented": []
+    },
+    {
+      "name": "SvgPart",
+      "from": [
+        "SvgGroup",
+        "SvgPath",
+        "SvgPolyline",
+        "SvgPolygon",
+        "SvgCircle",
+        "SvgLine",
+        "SvgRect",
+        "SvgEllipse",
+        "SvgViewport",
+        "SvgDefs",
+        "SvgLinearGradient",
+        "SvgRadialGradient",
+        "SvgStop",
+        "SvgUse",
+        "SvgSymbol",
+        "SvgClipPath",
+        "SvgText",
+        "SvgTSpan",
+        "SvgMarker",
+        "SvgMask",
+        "SvgPattern",
+        "SvgForeignObject",
+        "SvgFilter",
+        "SvgFe"
+      ],
+      "role": "none",
+      "flags": [],
+      "tier": {
+        "uikit": "Nothing",
+        "painted": "Nothing"
+      },
+      "presented": []
+    },
+    {
+      "name": "Checkbox",
+      "from": [
+        "Control:Checkbox"
+      ],
+      "role": "checkbox",
+      "drawn_by_role": true,
+      "flags": [
+        "pressable",
+        "focusable"
+      ],
+      "tier": {
+        "uikit": "View",
+        "painted": "View"
+      },
+      "presented": []
+    },
+    {
+      "name": "Switch",
+      "from": [
+        "Control:Switch"
+      ],
+      "role": "switch",
+      "drawn_by_role": true,
+      "flags": [
+        "pressable",
+        "focusable"
+      ],
+      "tier": {
+        "uikit": "View",
+        "painted": "View"
+      },
+      "presented": []
+    },
+    {
+      "name": "Radio",
+      "from": [
+        "Control:Radio"
+      ],
+      "role": "radio",
+      "drawn_by_role": true,
+      "flags": [
+        "pressable",
+        "focusable"
+      ],
+      "tier": {
+        "uikit": "View",
+        "painted": "View"
+      },
+      "presented": []
+    },
+    {
+      "name": "Select",
+      "from": [
+        "Control:Select"
+      ],
+      "role": "combobox",
+      "drawn_by_role": true,
+      "flags": [
+        "pressable",
+        "focusable"
+      ],
+      "tier": {
+        "uikit": "View",
+        "painted": "View"
+      },
+      "presented": []
+    },
+    {
+      "name": "Range",
+      "from": [
+        "Control:Range"
+      ],
+      "role": "slider",
+      "drawn_by_role": true,
+      "flags": [
+        "focusable"
+      ],
+      "tier": {
+        "uikit": "View",
+        "painted": "View"
+      },
+      "presented": []
+    },
+    {
+      "name": "File",
+      "from": [
+        "Control:File"
+      ],
+      "role": "none",
+      "drawn_by_role": true,
+      "flags": [
+        "pressable",
+        "focusable"
+      ],
+      "tier": {
+        "uikit": "View",
+        "painted": "View"
+      },
+      "presented": []
+    },
+    {
+      "name": "Date",
+      "from": [
+        "Control:Date"
+      ],
+      "role": "none",
+      "drawn_by_role": true,
+      "flags": [
+        "pressable",
+        "focusable"
+      ],
+      "tier": {
+        "uikit": "View",
+        "painted": "View"
+      },
+      "presented": []
+    },
+    {
+      "name": "Time",
+      "from": [
+        "Control:Time"
+      ],
+      "role": "none",
+      "drawn_by_role": true,
+      "flags": [
+        "pressable",
+        "focusable"
+      ],
+      "tier": {
+        "uikit": "View",
+        "painted": "View"
+      },
+      "presented": []
+    },
+    {
+      "name": "DateTimeLocal",
+      "from": [
+        "Control:DateTimeLocal"
+      ],
+      "role": "none",
+      "drawn_by_role": true,
+      "flags": [
+        "pressable",
+        "focusable"
+      ],
+      "tier": {
+        "uikit": "View",
+        "painted": "View"
+      },
+      "presented": []
+    },
+    {
+      "name": "Progress",
+      "from": [
+        "Control:Progress",
+        "Control:ProgressBar"
+      ],
+      "role": "progressbar",
+      "drawn_by_role": true,
+      "flags": [],
+      "tier": {
+        "uikit": "View",
+        "painted": "View"
+      },
+      "presented": []
+    },
+    {
+      "name": "NativeView",
+      "from": [
+        "NativeView"
+      ],
+      "role": "none",
+      "flags": [],
+      "tier": {
+        "uikit": "View",
+        "painted": "View"
+      },
+      "presented": []
+    },
+    {
+      "name": "Canvas",
+      "from": [
+        "Canvas"
+      ],
+      "role": "none",
+      "flags": [],
+      "tier": {
+        "uikit": "View",
+        "painted": "Layer"
+      },
+      "presented": []
+    },
+    {
+      "name": "WebView",
+      "from": [
+        "WebView"
+      ],
+      "role": "none",
+      "flags": [],
+      "tier": {
+        "uikit": "View",
+        "painted": "View"
+      },
+      "presented": []
+    },
+    {
+      "name": "Video",
+      "from": [
+        "Video"
+      ],
+      "role": "none",
+      "flags": [],
+      "tier": {
+        "uikit": "View",
+        "painted": "Layer"
+      },
+      "presented": []
+    },
+    {
+      "name": "Head",
+      "from": [
+        "Head"
+      ],
+      "role": "none",
+      "flags": [],
+      "tier": {
+        "uikit": "Nothing",
+        "painted": "Nothing"
+      },
+      "presented": []
     }
   ],
   "tables": [
@@ -371,6 +1245,10 @@
         [
           "url",
           "str"
+        ],
+        [
+          "route",
+          "u32"
         ]
       ]
     },
@@ -1079,5 +1957,5 @@
       ]
     }
   ],
-  "core_version": 6
+  "core_version": 7
 }

@@ -33,11 +33,11 @@ impl Visit for Decode<'_> {
             let bytes = range(&self.0.utf8, offset, count).map(<[u8]>::to_vec);
             let text = bytes
                 .and_then(|b| String::from_utf8(b).map_err(|_| "a string is not UTF-8".into()));
-            let (mut r, table) = (*row, R::TABLE);
+            let (mut r, table) = (*row, R::TABLE.name());
             r.set_text((0, 0));
             match text.map(|t| R::of_mut(&mut self.1).insert(r.key(), (r, t))) {
                 Ok(None) => {}
-                Ok(Some(_)) => self.2 = Err(format!("{table:?} {} has two rows", r.key())),
+                Ok(Some(_)) => self.2 = Err(format!("{table} {} has two rows", r.key())),
                 Err(e) => self.2 = Err(e),
             }
         }
@@ -99,14 +99,14 @@ pub(crate) struct Apply<'a> {
 impl Visit for Apply<'_> {
     fn side<R: Side>(&mut self) {
         let removals = self.removals.iter().filter(|r| r.table == R::TABLE as u32);
-        let (held, table) = (R::of_mut(self.held), R::TABLE);
+        let (held, table) = (R::of_mut(self.held), R::TABLE.name());
         let wiped = |k: u64| R::BY_NODE && self.gone.contains(&(k as u32));
         let stale = removals.clone().map(|r| r.key).find(|&k| !held.contains_key(&k) || wiped(k));
         let orphan = R::of(self.rows).keys().find(|k| R::BY_NODE && !(self.after)(**k as u32));
         if let Some(k) = stale {
-            return self.result = Err(format!("removes {table:?} {k}, not held; republish whole"));
+            return self.result = Err(format!("removes {table} {k}, not held; republish whole"));
         } else if let Some(k) = orphan {
-            return self.result = Err(format!("{table:?} row of {k} has no node; publish it"));
+            return self.result = Err(format!("{table} row of {k} has no node; publish it"));
         }
         if R::BY_NODE {
             self.gone.iter().for_each(|&g| _ = held.remove(&u64::from(g)));

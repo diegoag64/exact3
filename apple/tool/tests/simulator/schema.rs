@@ -292,6 +292,7 @@ pub fn operations() -> Vec<Operation> {
         presentation: _,
         url_offset: _,
         url_count: _,
+        route: _,
     } = Entry::default();
     for action in [
         "push", "pop", "replace", "same-url", "pending", "realise", "inherit", "outlet", "order",
@@ -651,11 +652,36 @@ fn every_published_field_has_operations_or_a_named_reason() {
             }
         }
     }
-    assert_eq!(
-        schema["kinds"].as_array().unwrap().len(),
-        ops.iter().filter(|op| op.field == "Node.kind").count(),
-        "add operations for the new scene kind"
-    );
+    // Each kind UIKit presents has an operation; each it does not is refused by name before
+    // the applier reads it, so no new row is silently dropped. The same for authored roles. A
+    // feature's rows are the feature's scene's, which tests/images checks.
+    let core = |r: &&Value| r["feature"].is_null();
+    for kind in schema["kinds"].as_array().unwrap().iter().filter(core) {
+        let kind_name = kind["name"].as_str().unwrap();
+        let k = Kind::named(kind_name).unwrap();
+        let operated = ops
+            .iter()
+            .any(|op| op.field == "Node.kind" && op.action.eq_ignore_ascii_case(kind_name));
+        let refused = refused_by_uikit(k, None);
+        match (k.presented(Host::Uikit), operated, refused) {
+            (true, true, None) => {}
+            (false, _, Some(why)) if why.contains(&format!("does not present {} (", k.name())) => {
+                eprintln!("Node.kind {kind_name}\trefused: {why}")
+            }
+            other => panic!("kind {kind_name}: presented, operated, refused = {other:?}; add an operation for a presented kind, or refuse it by name"),
+        }
+    }
+    for role in schema["roles"].as_array().unwrap().iter().filter(core) {
+        let r = Role::named(role["name"].as_str().unwrap()).unwrap();
+        match (
+            r.presented(Host::Uikit),
+            refused_by_uikit(Kind::Box, Some(r)),
+        ) {
+            (true, None) => {}
+            (false, Some(why)) if why.contains(&format!("does not present {} (", r.name())) => {}
+            other => panic!("role {}: presented, refused = {other:?}", role["name"]),
+        }
+    }
     assert_eq!(
         schema["flags"].as_array().unwrap().len(),
         5,
@@ -665,6 +691,31 @@ fn every_published_field_has_operations_or_a_named_reason() {
         "field table: {fields} fields, {} operations, {reasons} named reasons",
         ops.len()
     );
+}
+
+/// Why UIKit refuses a revision of one node of `kind`, with `role` authored, if it does.
+fn refused_by_uikit(kind: Kind, role: Option<Role>) -> Option<String> {
+    let mut t = Tables {
+        roots: vec![1],
+        ..Default::default()
+    };
+    let node = Node {
+        node: 1,
+        generation: 1,
+        kind: kind as u32,
+        ..Default::default()
+    };
+    t.items.push(Item {
+        node,
+        children: vec![],
+    });
+    if let Some(role) = role.filter(|&r| r != kind.role()) {
+        t.sides
+            .roles
+            .insert(1, (Authored::new(1, role as u32), String::new()));
+    }
+    let revision = Producer::new(1, 1).unwrap().walked(t).unwrap().unwrap();
+    revision.presentable(Host::Uikit).err()
 }
 
 pub fn simulator_cases() -> Vec<Value> {

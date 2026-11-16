@@ -192,3 +192,53 @@ fn session_binary() {
         append
     );
 }
+
+/// Each app's walk and what it read of each state's scene: the states, how deep the walk
+/// went, and the controls and reachability claims as the receipt states them. `cargo test -p
+/// exact-session-verify --release --test readings -- --ignored --nocapture scenes`.
+#[test]
+#[ignore = "a reading"]
+fn scenes() {
+    let apps = [
+        "apps/hello",
+        "apps/notes",
+        "apps/web-fixture/routes",
+        "apps/caltrain",
+        "apps/duo-lab",
+        "apps/web-fixture/products",
+        "apps/web-fixture/feed",
+        "apps/web-fixture/pages",
+        "apps/web-fixture/events",
+        "session/tests/scroll",
+        "session/verify/tests/apps/edge",
+    ];
+    for name in apps {
+        let app = tree().join(name);
+        let answers: Option<Box<dyn Answers>> = (name == "apps/caltrain").then(|| {
+            let mut adapter = exact_engine_carrier::Adapter(caltrain_data::Caltrain);
+            Box::new(move |s: &str, a: &[u8]| adapter.answer(s, a)) as Box<dyn Answers>
+        });
+        let r = match verify(&app, &Options::default(), exact_session::built_carrier(), answers) {
+            Ok(r) => r,
+            Err(e) => {
+                println!("{name}: no receipt: {e:?}");
+                continue;
+            }
+        };
+        let walked = r.claims().iter().find_map(|c| match c.outcome() {
+            Outcome::Held { evidence } | Outcome::False { evidence, .. } => match evidence {
+                Evidence::Tested(w) | Evidence::Exhaustive(w) => Some(w.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+        let walked = walked.map_or("no walk evidence".into(), |w| {
+            format!("{} states, deepest {} of {}, {} cut", w.states, w.deepest, w.depth, w.cut)
+        });
+        println!("{name}: {walked}");
+        for fact in [Fact::Controls, Fact::Reachability] {
+            let claim = serde_json::to_value(r.claim(fact)).unwrap();
+            println!("  {claim}");
+        }
+    }
+}

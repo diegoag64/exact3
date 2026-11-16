@@ -156,7 +156,11 @@ fn check_covered(k: &Kernel, output: &Read, covered: &[u32]) -> Result<(), Strin
                     && h.weight == u32::from(n.text_style().font_weight) => {}
             _ => return Err("heading text style differs".into()),
         }
-        let kind = kind_of(n.node_type, n.props.str(PropId::Type)).unwrap();
+        let kind = kind_of(
+            n.node_type,
+            exact_kernel::ControlKind::of(n.node_type, &n.props),
+        )
+        .unwrap();
         let textual = matches!(kind, Kind::Text | Kind::Field);
         let mut at = Some(n);
         let mut colour_authored = false;
@@ -244,11 +248,15 @@ fn check_roles(k: &Kernel, output: &Read) -> Result<(), String> {
 fn names(k: &Kernel, nodes: &[Accessible]) -> Result<(), String> {
     for a in nodes {
         let n = k.node(a.node).unwrap();
-        let kind = kind_of(n.node_type, n.props.str(PropId::Type)).unwrap();
+        let kind = kind_of(
+            n.node_type,
+            exact_kernel::ControlKind::of(n.node_type, &n.props),
+        )
+        .unwrap();
         let role = n
             .props
             .str(PropId::AccessibilityRole)
-            .map(|r| Role::named(r).unwrap())
+            .map(|r| Role::authored(r).unwrap().unwrap())
             .unwrap_or(kind.role());
         if a.level.map(i64::from) != n.props.heading() {
             return Err("heading level differs".into());
@@ -488,7 +496,7 @@ fn covered_button_entry_keeps_its_content_name() {
     let node = t.roots[0];
     t.sides
         .entries
-        .insert(1, (Entry::new(1, node, node, 0, 0), "/".into()));
+        .insert(1, (Entry::new(1, node, node, 0, 0, 0), "/".into()));
     let mut p = Producer::new(1, 1).unwrap();
     let mut s = Snapshot::default();
     s.apply(&p.next(t.clone()).unwrap().unwrap()).unwrap();
@@ -499,7 +507,7 @@ fn covered_button_entry_keeps_its_content_name() {
         .unwrap();
     t.sides
         .entries
-        .insert(2, (Entry::new(2, 0, 0, 1, 0), "/next".into()));
+        .insert(2, (Entry::new(2, 0, 0, 1, 0, 0), "/next".into()));
     s.apply(&p.next(t).unwrap().unwrap()).unwrap();
     let covered = exact_painted::read(&s).unwrap();
     assert!(
@@ -773,10 +781,10 @@ fn seeded_covered_content_drawn_without_a_transition_is_refused() {
     let node = t.roots[0];
     t.sides
         .entries
-        .insert(1, (Entry::new(1, node, node, 0, 0), "/".into()));
+        .insert(1, (Entry::new(1, node, node, 0, 0, 0), "/".into()));
     t.sides
         .entries
-        .insert(2, (Entry::new(2, 0, 0, 1, 0), "/next".into()));
+        .insert(2, (Entry::new(2, 0, 0, 1, 0, 0), "/next".into()));
     let mut s = Snapshot::default();
     s.apply(&Producer::new(1, 1).unwrap().next(t).unwrap().unwrap())
         .unwrap();

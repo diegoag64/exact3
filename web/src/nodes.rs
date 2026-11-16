@@ -72,7 +72,10 @@ pub(crate) fn element(kind: NodeType, props: &PropList) -> Result<(&str, &str), 
         return match props.str(PropId::Type) {
             Some("button") => Ok(("button", HTML)),
             Some("progress") => Ok(("progress", HTML)),
-            _ => Err("control projection needs button or progress; other controls need their native element cases".into()),
+            _ => Err(format!(
+                "control projection of {} needs its native element case; the web projects button and progress",
+                exact_kernel::ControlKind::of(kind, props).map_or(String::new(), |c| format!("{c:?}"))
+            )),
         };
     }
     if kind == NodeType::Pressable && props.str(PropId::Href).is_some() {

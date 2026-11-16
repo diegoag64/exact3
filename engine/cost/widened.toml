@@ -1,6 +1,5 @@
 [construction]
 "window.shell" = "shell does not implement windowed lists"
-"window.interim" = "role listitem is not in the scene's table"
 [unmeasured]
 "clock.interim" = "The engine interface and interim expose no clock advance."
 [laws]

@@ -19,7 +19,10 @@ impl Subject {
         for root in self.runner.roots() {
             self.runner.kernel_mut().compute_layout(root, Offer::definite(390., 844.)).unwrap();
         }
-        let facts = Facts { visits: &self.visits, site: None };
+        let facts = Facts {
+            visits: &self.visits,
+            ..Facts::default()
+        };
         for _ in 0..2 {
             let a = self.actual.publish(self.runner.kernel(), &facts).unwrap();
             let b = self.expected.publish(self.runner.kernel(), &facts).unwrap();

@@ -303,10 +303,9 @@ impl Receipts {
                 .min_by_key(|(id, _)| path(**id));
             let (node, outlet, p) =
                 binding.map_or((0, 0, Presentation::Push), |(&id, &(_, o, p))| (id, o, p));
-            sides.entries.insert(
-                *visit,
-                (Entry::new(*visit, node, outlet, len32(order)?, p as u32), url.clone()),
-            );
+            let route = facts.route(*visit);
+            let entry = Entry::new(*visit, node, outlet, len32(order)?, p as u32, route);
+            sides.entries.insert(*visit, (entry, url.clone()));
         }
         delta.sides = sides;
         let mut old = Sides::default();

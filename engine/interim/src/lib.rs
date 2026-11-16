@@ -214,6 +214,7 @@ struct Ledger {
     url: String,
     top: u64,
     visits: Vec<(u64, String)>,
+    routes: Vec<(u64, u32)>,
     /// Beside `turns`, where the development source map is installed.
     details: Vec<Detail>,
     /// The runner's cause for the turn in progress, if it refused it.
@@ -397,6 +398,7 @@ impl<S: Answering> Interim<S> {
     pub fn walk(&self) -> Result<Option<Tables>, String> {
         let facts = Facts {
             visits: &self.at.visits,
+            routes: &self.at.routes,
             ..Facts::default()
         };
         let Some(runner) = &self.runner else {
@@ -492,7 +494,7 @@ impl<S: Answering> Interim<S> {
             // commit was admitted with.
             if let Some(change) = runner.take_router_change() {
                 (at.url, at.top) = (change.location(), change.top);
-                at.visits = change.visits;
+                (at.visits, at.routes) = (change.visits, change.routes);
             }
             for out in runner.take_requests() {
                 let ticket = out.ticket;
@@ -598,6 +600,7 @@ macro_rules! engine {
         self.turn(Cause::Event(event.clone()), |me| {
             let facts = Facts {
                 visits: &me.at.visits,
+                routes: &me.at.routes,
                 ..Facts::default()
             };
             let event = match event {
@@ -735,6 +738,7 @@ macro_rules! engine {
         let me = self.interim();
         let facts = Facts {
             visits: &me.at.visits,
+            routes: &me.at.routes,
             ..Facts::default()
         };
         me.runner

@@ -5,10 +5,12 @@ use crate::walk::{Input, Walk};
 use crate::{Options, Seed};
 use exact_session_verify_api::{Claim, Counterexample, Evidence, Fact};
 
-/// A declared route: its name, and the URL that opens it from launch.
+/// A declared route: its name, the URL that opens it from launch, and its number in the
+/// scene's entries (its position in the plan's routes table plus one).
 pub struct Route {
     pub name: String,
     pub url: String,
+    pub number: u32,
 }
 
 /// The value each route parameter takes: the walk does not vary data.
@@ -140,13 +142,21 @@ fn controls(walk: &Walk, refute: &Refute) -> Claim {
         let detail = format!("{n} of {} states have no scene the walk can read", walk.states.len());
         return Claim::unknown(Fact::Controls, obligation, detail);
     }
+    let unread_n = walk.states.iter().filter(|s| s.observed.unread.is_some()).count();
+    let unread_note = unread.map_or(String::new(), |(state, why)| {
+        format!(
+            "; {unread_n} of {} states have no scene the walk can read, first at {} ({why})",
+            walk.states.len(),
+            state.observed.url
+        )
+    });
     let Some((state, control)) = unnamed else {
         let n: usize = walk.states.iter().map(|s| s.observed.controls.len()).sum();
         let detail = format!("{n} controls across {} states each have a role and a non-empty name; the compiler refuses a control with no name it can see (LLP 1172.024 V11), so what the walk adds is each name bound to state, read in the states it reached", walk.states.len());
         return Claim::held(Fact::Controls, Evidence::of(walk.walked.clone()), detail, assumes);
     };
     let detail = format!(
-        "node {} ({}) at {} has the name {:?}",
+        "node {} ({}) at {} has the name {:?}{unread_note}",
         control.node, control.role, state.observed.url, control.name
     );
     let at = (&state.path[..], state.observed.key);
@@ -156,11 +166,10 @@ fn controls(walk: &Walk, refute: &Refute) -> Claim {
 fn reachability(walk: &Walk, routes: &[Route], refute: &Refute) -> Claim {
     let assumes = vec![
         format!("each route parameter takes the value `{PARAMETER}`"),
-        "the router's value names the route on top of the selected stack".into(),
+        "the scene's entry at a state's URL names the route on top of the selected stack".into(),
         RUNNER.into(),
     ];
-    let reached =
-        |r: &Route| walk.states.iter().find(|s| s.observed.route.as_deref() == Some(&r.name));
+    let reached = |r: &Route| walk.states.iter().find(|s| s.observed.route == Some(r.number));
     let unreached: Vec<&Route> = routes.iter().filter(|r| reached(r).is_none()).collect();
     let Some(first) = unreached.first() else {
         let how = routes.iter().filter_map(|r| {
@@ -182,10 +191,19 @@ fn reachability(walk: &Walk, routes: &[Route], refute: &Refute) -> Claim {
             format!("a counterexample that replays (opening `{}` is refused: {why})", first.url);
         return Claim::unknown(Fact::Reachability, obligation, detail);
     };
+    // The route is read from the state's scene: one the walk cannot read names none.
+    if let Some(why) = &state.observed.unread {
+        let obligation = format!("a scene at `{}` the walk can read ({why})", first.url);
+        return Claim::unknown(Fact::Reachability, obligation, detail);
+    }
     let detail = format!(
         "{detail}; `{}` opens {} instead",
         first.url,
-        state.observed.route.as_deref().unwrap_or("no route")
+        state
+            .observed
+            .route
+            .and_then(|n| routes.iter().find(|r| r.number == n))
+            .map_or("no route", |r| r.name.as_str())
     );
     let at = (&state.path[..], state.observed.key);
     refute.claim(Fact::Reachability, at, detail, assumes)

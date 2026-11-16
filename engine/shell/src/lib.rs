@@ -69,6 +69,7 @@ pub struct Shell {
     router_link: exact_runner::RouterLink,
     canonical: Option<exact_engine_host::Url>,
     visits: Vec<(u64, String)>,
+    routes: Vec<(u64, u32)>,
     #[cfg(test)]
     seed: Option<acceptance::Seed>,
     #[cfg(test)]
@@ -178,6 +179,7 @@ impl Shell {
             router_link,
             canonical,
             visits: vec![],
+            routes: vec![],
             #[cfg(test)]
             seed: None,
             #[cfg(test)]
@@ -668,11 +670,11 @@ impl Shell {
                 tree,
                 self.ids.candidate(),
             )?;
-            let mut visits = vec![];
+            let (mut visits, mut routes) = (vec![], vec![]);
             let url = if let Some(r) = router.as_deref() {
                 let value = &candidate.slots[r.slot().0 as usize];
                 let change = r.change(value).map_err(|e| format!("{e:?}"))?;
-                visits = change.map_or_else(Vec::new, |c| c.visits);
+                (visits, routes) = change.map_or_else(Default::default, |c| (c.visits, c.routes));
                 r.read(value)
                     .and_then(|v| exact_route::top(&v).map(|e| e.location()))
                     .ok_or("the router value is invalid")?
@@ -688,7 +690,7 @@ impl Shell {
             self.release(&candidate, &mut released, &mut cancelled);
             ids.retain(|v| self.kernel.node(v).is_some());
             self.ids = ids;
-            self.visits = visits;
+            (self.visits, self.routes) = (visits, routes);
             self.tree = Some(tree);
             self.url = url;
             self.host.retain(&self.kernel);

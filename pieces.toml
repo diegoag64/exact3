@@ -149,9 +149,10 @@ interface = "web/src/lib.rs"
 # adds 575 for URL values, selected portable glyphs, references and explicit dispositions.
 # Constant-only image and unconditional-only reference paths are deleted. Data-derived
 # ids retain their authored values without reference helpers; unused pages retain bytes.
+# +3 (scene lane): a control the web cannot project is refused naming its control kind.
 # The integrated tree counts 6694 accepted property lines plus 178 item-resource
 # and constructor lines; the two accepted changes meet without new growth.
-ceiling = 6872
+ceiling = 6875
 
 [[piece]]
 path = "cli"
@@ -186,7 +187,10 @@ interface = "scene/src/lib.rs"
 # Receipt publication retains sparse rows, tree order and acknowledgement coverage (+600 lines).
 # A host names its publisher, from receipts or by walking, so an app that selects neither links no producer (+4).
 # +83 applies the repository formatter to changed hunks; behaviour unchanged.
-ceiling = 1977 # +107 buys image-only records and checked sharing under the scene formatter.
+# +94 (scene lane; 1,977 -> 2,071 counted after merging main, 6 of them the formatter) buys a row for every role and
+# kind the compiler lowers: role columns and kinds read by the kernel's control kind (build.rs); an authored role read by ARIA's fallback
+# (walk.rs); the entry's route; spellings read by position and a host's refusal (lib.rs).
+ceiling = 2071 # +107 buys image-only records and checked sharing under the scene formatter.
 
 [[piece]]
 path = "apple"
@@ -203,8 +207,9 @@ interface = "engine/api/src/lib.rs"
 # weight, alignment, inheritance and kernel width are checked separately.
 # +1 refuses the typed edit's record, which the iOS host refuses by name before it is sent.
 # +311 applies the repository formatter to changed hunks; behaviour unchanged.
+# +5 (scene lane): the UIKit session refuses a kind or role the scene table does not mark presented.
 # 4849 incoming host lines plus 879 image catalogue and observation lines.
-ceiling = 5759 # Main 5732 + 26 ledger/check lines + 1 resident image-flag refusal line.
+ceiling = 5764 # Main 5732 + 26 ledger/check lines + 1 resident image-flag refusal line.
 
 
 [[piece]]
@@ -295,7 +300,9 @@ interface = "session/verify/api/src/lib.rs"
 # (lib.rs, +25); and a scroll to the end of each list and scroll view as an input, read from
 # the engine where the scene cannot be (walk.rs, +30; key.rs, +4; seed.rs, +5). A child's
 # replay directories under its parent's, which removes them (replay.rs, +4).
-ceiling = 1507
+# 1,507 -> 1,520 (+13): the route on top read from the scene's entries, not the router's
+# value; reachability unknown where a scene is unread; the unread count beside a false claim.
+ceiling = 1520
 
 [[piece]]
 path = "session/host"
@@ -347,8 +354,9 @@ interface = "engine/api/src/lib.rs"
 # its commit (engine/interim/src/checked.rs, 103, of which 80 delegate), which the
 # development engine links and a host's registry selects; and an engine built from an app
 # compiled once, so a walk's fork does not compile (build.rs, +40 with the shared lookup).
+# +9 (scene lane): each visit's route passed to the scene by the interim and the shell.
 # 5071 incoming engine lines plus 243 image observation and publication lines.
-ceiling = 5314 # Includes the previously counted 21-line merge difference.
+ceiling = 5323 # Includes the previously counted 21-line merge difference.
 
 interim = "engine/interim"
 

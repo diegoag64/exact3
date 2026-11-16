@@ -37,6 +37,9 @@ pub struct RouterChange {
     pub removed: Vec<u64>,
     /// Every retained visit's canonical location, in tab/stack order.
     pub visits: Vec<(u64, String)>,
+    /// Every retained visit's route, in the order of `visits`: its position in the plan's
+    /// routes table plus one.
+    pub routes: Vec<(u64, u32)>,
     /// The top's route pattern (`/post/:id`), which navigation metrics group
     /// by. Empty when the table has no such route.
     pub pattern: String,
@@ -187,6 +190,16 @@ fn invalid(message: impl Into<String>) -> RunnerError {
 impl RouterContext {
     /// The top's route pattern (`/post/:id`) and its bound parameters, in
     /// the table's order: what navigation metrics group a change by.
+    /// `e`'s route: its position in the plan's routes table plus one, or 0 for none.
+    fn route_number(&self, e: &Entry) -> u32 {
+        let at = self
+            .table
+            .routes
+            .iter()
+            .position(|route| route.name == e.name);
+        at.and_then(|i| u32::try_from(i + 1).ok()).unwrap_or(0)
+    }
+
     fn route_facts(&self, top: &Entry) -> (String, Vec<(String, String)>) {
         let pattern = self
             .table
@@ -763,6 +776,9 @@ impl Routing for RouterContext {
                 .flat_map(|t| &t.stack)
                 .map(|e| (e.id, e.url.clone()))
                 .collect(),
+            routes: (r.tabs.iter().flat_map(|t| &t.stack))
+                .map(|e| (e.id, self.route_number(e)))
+                .collect(),
             pattern,
             params,
         }))
@@ -797,6 +813,9 @@ impl Routing for RouterContext {
                 removed: Vec::new(),
                 visits: (r.tabs.iter().flat_map(|t| &t.stack))
                     .map(|e| (e.id, e.url.clone()))
+                    .collect(),
+                routes: (r.tabs.iter().flat_map(|t| &t.stack))
+                    .map(|e| (e.id, self.route_number(e)))
                     .collect(),
                 pattern,
                 params,

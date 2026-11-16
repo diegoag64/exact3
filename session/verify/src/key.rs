@@ -26,8 +26,9 @@ pub struct Control {
 pub struct Observed {
     pub key: u64,
     pub url: String,
-    /// The route the router's top entry names, read from its own value.
-    pub route: Option<String>,
+    /// The route the scene's entry at the state's URL names, the router's top: its position in
+    /// the plan's routes table plus one.
+    pub route: Option<u32>,
     pub controls: Vec<Control>,
     /// The controls a press reaches: pressable, enabled and not covered.
     pub presses: Vec<u32>,
@@ -68,12 +69,20 @@ pub fn observe(
         Err(why) => (Snapshot::default(), Some(why)),
     };
     text += &format!("unread {}\n", unread.is_some());
-    for (entry, url) in shown.entries() {
-        text += &format!("entry {} {} {url}\n", entry.order, entry.presentation);
+    let at = url.split('#').next().unwrap_or_default();
+    let mut route = None;
+    for (entry, shown_url) in shown.entries() {
+        let (order, presentation) = (entry.order, entry.presentation);
+        text += &format!("entry {order} {presentation} {shown_url} {}\n", entry.route);
+        if shown_url == at && entry.route != 0 {
+            route = Some(entry.route);
+        }
     }
+    // The router's value names visits by id, which the key does not depend on: the entries
+    // above stand for it.
     let mut state = BTreeMap::new();
     state.extend(writes);
-    let route = state.remove(router).map(|v| top(&v)).transpose()?;
+    state.remove(router);
     for (slot, value) in &state {
         text += &format!("write {slot} = {value}\n");
     }
@@ -110,16 +119,4 @@ pub fn observe(
     }
     let key = digest(text.as_bytes());
     Ok(Observed { key, url, route, controls, presses, scrolls, unread })
-}
-
-/// The route the router's value selects: the top entry of the selected tab's stack. The
-/// value prints as `[tab, [[tab, [[id, route, url, …], …]], …], next]`.
-fn top(value: &str) -> Result<String, String> {
-    let unread = || format!("the router's value `{value}` is not a stack the walk reads");
-    let v: serde_json::Value = serde_json::from_str(value).map_err(|_| unread())?;
-    let tab = v.get(0).ok_or_else(unread)?;
-    let tabs = v.get(1).and_then(|t| t.as_array()).ok_or_else(unread)?;
-    let stack = tabs.iter().find(|t| t.get(0) == Some(tab));
-    let top = stack.and_then(|s| s.get(1)?.as_array()?.last()?.get(1)?.as_str());
-    top.map(String::from).ok_or_else(unread)
 }

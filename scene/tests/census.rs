@@ -1,4 +1,5 @@
 //! Hourly inventory of route-produced facts outside the scene vocabulary.
+use exact_kernel::ControlKind;
 use exact_kernel::{generated::StyleId, Kernel, Offer, PropId};
 use exact_plan::Plan;
 use exact_runner::Runner;
@@ -33,7 +34,7 @@ fn facts(kernel: &Kernel) -> Missing {
         let mut add = |category: &str, fact: String| {
             missing.insert((category.into(), fact));
         };
-        if kind_of(n.node_type, n.props.str(PropId::Type)).is_none() {
+        if kind_of(n.node_type, ControlKind::of(n.node_type, &n.props)).is_none() {
             add(
                 "kind",
                 format!("{} {}", n.node_type.name(), n.props.str(PropId::Type).unwrap_or_default())
@@ -42,7 +43,7 @@ fn facts(kernel: &Kernel) -> Missing {
             );
         }
         if let Some(role) = n.props.str(PropId::AccessibilityRole) {
-            if Role::named(role).is_none() {
+            if Role::authored(role).is_err() {
                 add("role", role.into());
             }
         }
@@ -203,9 +204,9 @@ impl exact_runner::DataSource for Shapes {
     }
 }
 fn requires(missing: &Missing) -> Result<(), String> {
-    for (category, name) in
-        [("role", "link"), ("side record", "link destination / navigation binding")]
-    {
+    // Every role and kind has a scene row (scene/tests/vocabulary.rs): a link's destination is
+    // the fact this inventory still finds.
+    for (category, name) in [("side record", "link destination / navigation binding")] {
         let fact = (category.into(), name.into());
         if !missing.contains(&fact) {
             return Err(format!("fallback census omitted {fact:?}"));

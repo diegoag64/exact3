@@ -9,9 +9,20 @@ macro_rules! w {
     };
 }
 
+/// A table's spelling as a Rust type or variant: each `-`-separated word capitalised
+/// (`doc-abstract` is `DocAbstract`).
 fn camel(name: &str) -> String {
-    let mut c = name.chars();
-    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+    let word = |w: &str| {
+        let mut c = w.chars();
+        c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect::<String>())
+    };
+    name.split('-').map(word).collect()
+}
+
+/// A table's spelling as a Swift case: lower case without `-`, quoted, since some (`switch`)
+/// are Swift keywords.
+fn swift_case(name: &str) -> String {
+    format!("`{}`", name.replace('-', "").to_lowercase())
 }
 
 fn list(v: &Value) -> &Vec<Value> {
@@ -41,16 +52,19 @@ fn stored(field: &Value) -> Vec<(String, &str)> {
 fn enumeration(rust: &mut String, swift: &mut String, name: &str, values: &[Value]) {
     let values: Vec<(usize, &str)> = values.iter().map(s).enumerate().collect();
     let cases = lines(&values, |(i, v)| format!("{} = {i},", camel(v)));
-    let named = lines(&values, |(_, v)| format!("{v:?} => Some(Self::{}),", camel(v)));
+    // One string of every spelling, read by position: smaller than a match over each.
+    let spellings = values.iter().map(|(_, v)| *v).collect::<Vec<_>>().join(" ");
     let of = lines(&values, |(i, v)| format!("{i} => Some(Self::{}),", camel(v)));
     let derive = "Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize";
     w!(
         rust,
         "#[derive({derive})]\n#[repr(u32)]\npub enum {name} {{\n{cases}}}\nimpl {name} {{\n\
-         /// The table's spelling.\npub fn named(name: &str) -> Option<Self> {{ match name {{\n{named}_ => None }} }}\n\
+         /// Every spelling, in the order of the values.\npub const SPELLINGS: &'static str = {spellings:?};\n\
+         /// The table's spelling, compared ASCII case-insensitively.\npub fn named(name: &str) -> Option<Self> {{ Self::of(crate::spelled(Self::SPELLINGS, name)?) }}\n\
+         /// This value's spelling in the table.\npub fn name(self) -> &'static str {{ crate::spelling(Self::SPELLINGS, self as u32) }}\n\
          /// The value a record carries.\npub fn of(value: u32) -> Option<Self> {{ match value {{\n{of}_ => None }} }}\n}}\n"
     );
-    let cases = lines(&values, |(i, v)| format!("case {} = {i}", v.to_lowercase()));
+    let cases = lines(&values, |(i, v)| format!("case {} = {i}", swift_case(v)));
     w!(swift, "enum Scene{name}: UInt32 {{\n{cases}}}\n");
 }
 
@@ -97,9 +111,14 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
         lines(pairs, |(k, h, t)| format!("(Self::{k}, Host::{}) => Tier::{},", camel(h), s(&t[h])));
     let from = kinds.iter().flat_map(|k| list(&k["from"]).iter().map(move |f| (s(k), s(f))));
     let from = lines(from, |(k, f)| {
-        let guard = |(t, c)| (t, format!("Some({c:?})"));
-        let (node_type, guard) = f.split_once(':').map_or((f, "None | Some(_)".into()), guard);
+        let guard = |(t, c)| (t, format!("Some(ControlKind::{c})"));
+        let (node_type, guard) = f.split_once(':').map_or((f, "_".into()), guard);
         format!("(NodeType::{node_type}, {guard}) => Some(Kind::{k}),")
+    });
+    let presented = kinds.iter().flat_map(|k| hosts.iter().map(move |h| (k, s(h))));
+    let presented = lines(presented, |(k, h)| {
+        let on = list(&k["presented"]).iter().any(|p| s(p) == h);
+        format!("(Self::{}, Host::{}) => {on},", s(k), camel(h))
     });
     let floor = |h: &Value| format!("Host::{} => Tier::{},", camel(s(h)), s(&h["focusable"]));
     let floor = lines(hosts, floor);
@@ -113,13 +132,18 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
          /// the host, raised to what the host's responder needs for a focusable node.\n\
          pub fn tier(self, host: Host, flags: u32) -> Tier {{\nlet t = match (self, host) {{\n{tier}}};\n\
          let floor = match host {{\n{floor}}};\n\
-         if flags & flag::FOCUSABLE != 0 && (floor as u32) > (t as u32) {{ floor }} else {{ t }}\n}}\n}}\n\
-         /// The kind a kernel node presents as, or none when the table has no row for it.\n\
-         pub fn kind_of(node_type: exact_kernel::NodeType, control: Option<&str>) -> Option<Kind> {{\n\
-         use exact_kernel::NodeType;\nmatch (node_type, control) {{\n{from}_ => None,\n}}\n}}\n"
+         if flags & flag::FOCUSABLE != 0 && (floor as u32) > (t as u32) {{ floor }} else {{ t }}\n}}\n\
+         /// Whether `host` presents a node of this kind; one that does not refuses it by name.\n\
+         pub fn presented(self, host: Host) -> bool {{ match (self, host) {{\n{presented}}} }}\n}}\n\
+         /// The kind a kernel node presents as, given the control kind the kernel reads from its\n\
+         /// props (`ControlKind::of`), or none when the table has no row for it.\n\
+         pub fn kind_of(node_type: exact_kernel::NodeType, control: Option<exact_kernel::ControlKind>) -> Option<Kind> {{\n\
+         use exact_kernel::{{ControlKind, NodeType}};\nmatch (node_type, control) {{\n{from}_ => None,\n}}\n}}\n"
     );
     let low = |v: &Value| s(v).to_lowercase();
-    let uikit = lines(kinds, |k| format!("case .{}: t = .{}", low(k), low(&k["tier"]["uikit"])));
+    let uikit = lines(kinds, |k| {
+        format!("case .{}: t = .{}", swift_case(s(k)), swift_case(s(&k["tier"]["uikit"])))
+    });
     let floor = low(&table["hosts"][0]["focusable"]);
     w!(
         swift,
@@ -152,7 +176,9 @@ fn raises(table: &Value, rust: &mut String, swift: &mut String) {
 /// The side tables' generic access.
 fn side(t: &Value) -> String {
     let (name, plural, key) = (s(t), s(&t["rows"]), s(&list(&t["key"])[0]));
-    let text = list(&t["fields"]).iter().find(|f| f[1] == "str").map(|f| s(&f[0]));
+    let mut strs = list(&t["fields"]).iter().filter(|f| f[1] == "str").map(|f| s(&f[0]));
+    let text = strs.next();
+    assert!(strs.next().is_none(), "{name}: a side table holds at most one string");
     let range = text.map(|f| format!("(self.{f}_offset, self.{f}_count)"));
     let (get, set) = range
         .map_or(("(0, 0)".into(), "let _ = at;".into()), |r| (r.clone(), format!("{r} = at;")));
@@ -317,7 +343,30 @@ fn generate(table: &Value, suffix: &str) {
     w!(swift, "enum SceneFlag {{\n{bits}}}\n");
     kinds(&table, &mut rust, &mut swift);
     let roles = list(&table["roles"]);
-    let content = lines(roles, |r| format!("Self::{} => {},", camel(s(r)), r["content"]));
+    let role = |r: &Value| camel(s(r));
+    let name_from = |r: &Value| s(&r["name_from"]).to_string();
+    let content = lines(roles, |r| format!("Self::{} => {},", role(r), name_from(r) == "content"));
+    let takes = lines(roles, |r| format!("Self::{} => {},", role(r), name_from(r) != "prohibited"));
+    let control = lines(roles, |r| format!("Self::{} => {},", role(r), r["control"] == true));
+    let contains = lines(roles, |r| {
+        let owned = r["contains"].as_array().map_or(&[][..], |c| c.as_slice()).iter();
+        let owned = owned.map(|c| format!("Role::{}", camel(s(c)))).collect::<Vec<_>>().join(", ");
+        format!("Self::{} => &[{owned}],", role(r))
+    });
+    let aliases = roles.iter().flat_map(|r| {
+        let of = r["aliases"].as_array().map_or(&[][..], |a| a.as_slice()).iter();
+        of.map(move |a| format!("({:?}, Role::{}), ", s(a), role(r)))
+    });
+    let aliases = aliases.collect::<String>();
+    let hosts = list(&table["hosts"]);
+    let presented = roles.iter().flat_map(|r| hosts.iter().map(move |h| (r, h)));
+    let presented = lines(presented, |(r, h)| {
+        let on = match s(&h["roles"]) {
+            "every" => true,
+            column => !r[column].is_null(),
+        };
+        format!("(Self::{}, Host::{}) => {on},", role(r), camel(s(h)))
+    });
     let from = |p: &Value| {
         list(&p["from"]).iter().map(|f| format!("{:?}", s(f))).collect::<Vec<_>>().join(" | ")
     };
@@ -327,14 +376,27 @@ fn generate(table: &Value, suffix: &str) {
     w!(
         rust,
         "impl Role {{\n/// Whether a node of this role is named by its text content when its author gave no label.\n\
-         pub fn from_content(self) -> bool {{ match self {{\n{content}}} }}\n}}\n\
+         pub fn from_content(self) -> bool {{ match self {{\n{content}}} }}\n\
+         /// Whether a node of this role takes an accessible name (WAI-ARIA 1.2 §5.2.8.6 lists those\n\
+         /// that cannot be named).\n\
+         pub fn takes_name(self) -> bool {{ match self {{\n{takes}}} }}\n\
+         /// Whether a person operates a node of this role: a widget role (WAI-ARIA 1.2 §5.3.2).\n\
+         pub fn control(self) -> bool {{ match self {{\n{control}}} }}\n\
+         /// The roles a node of this role owns (WAI-ARIA 1.2's required owned elements).\n\
+         pub fn contains(self) -> &'static [Role] {{ match self {{\n{contains}}} }}\n\
+         /// Whether `host` presents a node of this role; one that does not refuses it by name.\n\
+         pub fn presented(self, host: Host) -> bool {{ match (self, host) {{\n{presented}}} }}\n}}\n\
+         /// Another spelling ARIA gives a role, and the role it names.\n\
+         pub const ROLE_ALIASES: &[(&str, Role)] = &[{aliases}];\n\
          impl Presentation {{\n/// The presentation the kernel's spelling names.\n\
          pub fn from_kernel(name: &str) -> Option<Self> {{ match name {{\n{kernel}_ => None }} }}\n}}\n"
     );
+    // A role UIKit does not present has no trait: the host refuses it before it is read.
     let trait_of = |r: &Value| {
-        Some(s(&r["uikit"])).filter(|t| !t.is_empty()).map_or("[]".into(), |t| format!(".{t}"))
+        r["uikit"].as_str().filter(|t| !t.is_empty()).map_or("[]".into(), |t| format!(".{t}"))
     };
-    let traits = lines(roles, |r| format!("        case .{}: return {}", s(r), trait_of(r)));
+    let traits =
+        lines(roles, |r| format!("        case .{}: return {}", swift_case(s(r)), trait_of(r)));
     w!(
         swift,
         "#if canImport(UIKit)\nimport UIKit\nextension SceneRole {{\n    var traits: UIAccessibilityTraits {{\n        \

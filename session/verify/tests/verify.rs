@@ -175,8 +175,10 @@ fn hourly_the_routed_fixture_at_the_default_bound() {
     assert_eq!(walk(&r, Fact::Controls).unwrap().states, 293);
 }
 
-/// Caltrain reaches Home with its calls answered in one fixed world; its scene holds a node
-/// the scene has no kind for, so its controls are unknown, naming that.
+/// Caltrain opens each route with its calls answered in one fixed world. Its scene has a row
+/// for every kind, but the walk reads the core scene, whose kinds leave out the images
+/// feature's, so no state has a scene the walk can read: its controls are unknown, and so are
+/// its routes, which the walk reads from the scene's entries, each naming that.
 #[test]
 fn caltrain_reaches_home_through_its_answers() {
     let mut adapter = exact_engine_carrier::Adapter(caltrain_data::Caltrain);
@@ -185,15 +187,17 @@ fn caltrain_reaches_home_through_its_answers() {
     let r =
         verify(&app, &Options::default(), exact_session::built_carrier(), Some(answers)).unwrap();
     states_every_fact(&r).unwrap();
-    assert!(r.claim(Fact::Reachability).to_string().contains("home by `open /`"), "{r}");
     assert!(r.to_string().contains("app call answers ("), "{r}");
-    let controls = r.claim(Fact::Controls).to_string();
+    let unread = "the scene has no kind for Image";
+    let reachability = r.claim(Fact::Reachability).to_string();
     assert!(
-        controls.contains(
-            "unknown; needs a scene for every reached state (the scene has no kind for Canvas"
-        ),
-        "{controls}"
+        reachability.contains("unknown; needs a scene at `/` the walk can read"),
+        "{reachability}"
     );
+    assert!(reachability.contains(unread), "{reachability}");
+    let controls = r.claim(Fact::Controls).to_string();
+    let needs = format!("unknown; needs a scene for every reached state ({unread}");
+    assert!(controls.contains(&needs), "{controls}");
 }
 
 /// A copy of Caltrain, whose `data` is the tree's data crate: building its carrier writes

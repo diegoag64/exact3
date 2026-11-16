@@ -130,8 +130,8 @@ fn walked(
     if options.seed == Some(Seed::ShortUnmatched) {
         unmatched = UNMATCHED.into();
     }
-    let routes: Vec<Route> = (plan.routes.iter())
-        .map(|r| {
+    let routes: Vec<Route> = (plan.routes.iter().zip(1..))
+        .map(|(r, number)| {
             let pattern = plan.str(r.pattern);
             let segments = pattern.split('/').map(|s| match s.starts_with(':') {
                 true => PARAMETER,
@@ -140,7 +140,7 @@ fn walked(
             let url = segments.collect::<Vec<_>>().join("/");
             let url = if r.notfound { unmatched.clone() } else { url };
             let name = plan.str(r.name).to_string();
-            Route { name, url }
+            Route { name, url, number }
         })
         .collect();
     let mut roots = vec!["/".to_string()];

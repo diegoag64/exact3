@@ -80,6 +80,7 @@ fn cases() -> Vec<(&'static str, String)> {
                     activation: 3,
                     removed: vec![],
                     visits: vec![(1, "/".into()), (5, "/tag/\"x\"?q=1".into())],
+                    routes: vec![],
                     pattern: String::new(),
                     params: vec![],
                 })
@@ -96,6 +97,7 @@ fn cases() -> Vec<(&'static str, String)> {
                     activation: 0,
                     removed: vec![1, 22, 333],
                     visits: vec![(18_446_744_073_709_551_615, "/".into())],
+                    routes: vec![],
                     pattern: String::new(),
                     params: vec![],
                 })

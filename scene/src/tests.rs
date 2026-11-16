@@ -59,13 +59,29 @@ fn schema_owns_tiering_roles_and_debug_fields() {
     assert_eq!(Presentation::from_kernel("modal"), Some(Presentation::Sheet));
     assert_eq!(Presentation::from_kernel(""), Some(Presentation::Push));
     assert_eq!(Presentation::from_kernel("fullscreen"), None);
-    assert_eq!(kind_of(exact_kernel::NodeType::Control, Some("button")), Some(Kind::Button));
-    assert_eq!(kind_of(exact_kernel::NodeType::Control, Some("switch")), None);
+    use exact_kernel::{ControlKind, NodeType};
+    assert_eq!(kind_of(NodeType::Control, Some(ControlKind::Button)), Some(Kind::Button));
+    assert_eq!(kind_of(NodeType::Control, Some(ControlKind::Switch)), Some(Kind::Switch));
+    assert_eq!(kind_of(NodeType::SvgPath, None), Some(Kind::SvgPart));
+    assert_eq!(kind_of(NodeType::Control, None), None);
+    assert!(Role::Tab.control() && Role::Tab.from_content() && !Role::Tabpanel.control());
+    assert!(!Role::Generic.takes_name() && Role::Region.takes_name());
+    assert_eq!(Role::List.contains(), &[Role::Listitem]);
+    assert_eq!(Role::authored("Presentation"), Ok(Some(Role::None)));
+    assert_eq!(Role::authored("nonsense tab link"), Ok(Some(Role::Tab)));
+    assert!(Role::authored("doc-noteref").unwrap_err().contains("doc-noteref"), "an excluded role");
+    assert_eq!(Role::authored(" "), Ok(None));
+    assert!(Role::authored("nonsense").is_err());
+    assert!(Role::Heading.presented(Host::Uikit) && !Role::Link.presented(Host::Uikit));
+    assert!(Role::Listitem.presented(Host::Painted));
+    assert!(Kind::Scroll.presented(Host::Uikit) && !Kind::Canvas.presented(Host::Uikit));
     assert_eq!(serde_json::to_value(Node { node: 7, ..Node::default() }).unwrap()["node"], 7);
     assert!(C_HEADER.contains("uint64_t session;") && C_HEADER.contains("uint32_t text_offset;"));
     assert!(SWIFT.contains("var texts: UnsafeBufferPointer<ExactSceneText>"));
-    assert!(SWIFT.contains("case .button: return .button"));
-    assert!(SWIFT.contains("case .box: t = .nothing"));
+    assert!(SWIFT.contains("case .`button`: return .button"));
+    assert!(SWIFT.contains("case .`switch`: return []"));
+    assert!(SWIFT.contains("case `graphicsdocument` = "));
+    assert!(SWIFT.contains("case .`box`: t = .`nothing`"));
 }
 
 #[test]

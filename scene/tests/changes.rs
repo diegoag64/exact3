@@ -313,7 +313,8 @@ fn the_notes_slice_publishes_entries_names_and_roles() {
     assert!(node.flags & flag::PRESSABLE != 0 && node.height > 0.);
     let entries = list.entries();
     assert_eq!(entries.len(), 1, "the list alone");
-    assert_eq!((entries[0].0.node != 0, entries[0].1.as_str()), (true, "/"));
+    // Notes declares its routes in the order notes, note: each entry names its own.
+    assert_eq!((entries[0].0.node != 0, entries[0].1.as_str(), entries[0].0.route), (true, "/", 1));
     let detail = held.iter().find(|s| named(s, "Title").is_some()).expect("the detail was applied");
     let field = named(detail, "Title").unwrap();
     assert_eq!(
@@ -323,11 +324,12 @@ fn the_notes_slice_publishes_entries_names_and_roles() {
     let entries: Vec<_> = detail
         .entries()
         .into_iter()
-        .map(|(e, url)| (e.outlet, e.order, url.clone(), e.presentation))
+        .map(|(e, url)| (e.outlet, e.order, url.clone(), e.presentation, e.route))
         .collect();
     assert_eq!(entries.len(), 2, "the list and its pushed detail");
     assert!(entries[0].0 == entries[1].0 && entries[1].1 == 1);
     assert!(entries[1].2.starts_with("/notes/") && entries[1].3 == Presentation::Push as u32);
+    assert_eq!((entries[0].4, entries[1].4), (1, 2), "each entry names its route");
 }
 
 fn refused(check: Check, by: &str) {
