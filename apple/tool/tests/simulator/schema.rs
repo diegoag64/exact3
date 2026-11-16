@@ -215,7 +215,7 @@ pub fn operations() -> Vec<Operation> {
     }
     rows!(ops, Font, fonts, 2, {size:17.}, {});
     rows!(ops, TextStyle, typography, 2, {weight:400,alignment:1}, {own_weight:"see scene table"});
-    rows!(ops, Authored, roles, 1, {role:1}, {});
+    rows!(ops, Authored, roles, 1, {role:1, state:1, value:250000}, {});
     rows!(ops, Site, sites, 2, {site:1}, {});
     rows!(ops, Slop, slops, 1, {top:12.,right:12.,bottom:12.,left:12.}, {});
     rows!(ops, TextColour, colours, 2, {light:0x112233ffu32,dark:0x334455ffu32}, {});
@@ -712,7 +712,7 @@ fn refused_by_uikit(kind: Kind, role: Option<Role>) -> Option<String> {
     if let Some(role) = role.filter(|&r| r != kind.role()) {
         t.sides
             .roles
-            .insert(1, (Authored::new(1, role as u32), String::new()));
+            .insert(1, (Authored::new(1, role as u32, 0, 0), String::new()));
     }
     let revision = Producer::new(1, 1).unwrap().walked(t).unwrap().unwrap();
     revision.presentable(Host::Uikit).err()

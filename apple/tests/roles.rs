@@ -1,0 +1,179 @@
+//! The product screen's roles and states reach the Apple consumer, and change in place.
+use exact_apple_session::*;
+use exact_engine_api::{Acknowledgement, Engine, Event, Metrics, Platform, Verdict};
+use exact_scene::{state, Authored, Revision, Role, Snapshot};
+extern "C" {
+    fn exact_links_create() -> *mut std::ffi::c_void;
+}
+struct Measured;
+impl Platform for Measured {
+    fn measure(&self, text: &str, size: f32, width: f32) -> Metrics {
+        let w = (text.chars().count() as f32 * size * 0.5).min(width);
+        Metrics {
+            width: w,
+            height: size,
+            baseline: size * 0.8,
+        }
+    }
+}
+/// The fixture, booted with the selection its generated registry makes: walk, with state.
+fn boot(select: Option<unsafe extern "C" fn(*mut std::ffi::c_void)>) -> Session {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../apps/product-tabs/app.contract"
+    );
+    let plan = contract::compile_path(std::path::Path::new(path)).unwrap();
+    let links = unsafe {
+        let raw = exact_links_create();
+        if let Some(select) = select {
+            select(raw);
+        }
+        *Box::from_raw(raw.cast::<exact_engine_interim::Linked>())
+    };
+    Session::boot::<true>(
+        &plan.encode(),
+        1,
+        390.,
+        800.,
+        17.,
+        Box::new(Measured),
+        links,
+    )
+    .unwrap()
+}
+/// The next revision, applied by the Apple consumer and acknowledged as presented.
+fn presented(s: &mut Session, held: &mut Snapshot) -> Revision {
+    let r = s
+        .engine()
+        .unwrap()
+        .take_revision()
+        .unwrap()
+        .expect("a revision");
+    unsafe {
+        let raw = exact_snapshot_create();
+        let ok = exact_snapshot_apply(raw, (&r as *const Revision).cast());
+        let mut len = 0;
+        let at = exact_snapshot_error(raw, &mut len);
+        let error = String::from_utf8_lossy(std::slice::from_raw_parts(at, len)).into_owned();
+        exact_snapshot_free(raw);
+        // A change needs the consumer that holds its base; the scene's own consumer checks it.
+        assert!(ok || r.header.whole == 0, "{error}");
+    }
+    held.apply(&r).unwrap();
+    r.presentable(exact_scene::Host::Uikit).unwrap();
+    let h = r.header;
+    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(s.engine().unwrap().acknowledge(ack), Verdict::Accepted);
+    r
+}
+fn named(held: &Snapshot, name: &str) -> u32 {
+    let found = held
+        .reading_order()
+        .into_iter()
+        .filter(|&n| held.name(n).as_deref() == Some(name));
+    let found: Vec<u32> = found
+        .filter(|&n| held.role(n) != Some(Role::Text))
+        .collect();
+    assert_eq!(found.len(), 1, "one element named {name}: {found:?}");
+    found[0]
+}
+fn row(held: &Snapshot, node: u32) -> (Authored, String) {
+    held.row::<Authored>(node).cloned().unwrap_or_default()
+}
+fn press(s: &mut Session, held: &mut Snapshot, name: &str) -> Revision {
+    let node = named(held, name);
+    let generation = held.item(node).unwrap().node.generation;
+    let revision = held.header.revision;
+    let input = Box::new(Event::Press { node });
+    assert_eq!(
+        s.engine().unwrap().post(Event::Shown {
+            revision,
+            generation,
+            input
+        }),
+        Verdict::Queued
+    );
+    assert_eq!(s.engine().unwrap().run(), Verdict::Accepted);
+    presented(s, held)
+}
+#[test]
+fn the_product_screen_presents_its_roles_and_states_and_changes_them_in_place() {
+    screen(accessibility::exact_links_accessibility_walk);
+}
+#[test]
+fn receipts_carry_the_same_states_and_changes() {
+    screen(accessibility::exact_links_accessibility_receipts);
+}
+fn screen(selection: unsafe extern "C" fn(*mut std::ffi::c_void)) {
+    let (mut s, mut held) = (boot(Some(selection)), Snapshot::default());
+    presented(&mut s, &mut held);
+    let role = |held: &Snapshot, name| held.role(named(held, name));
+    assert_eq!(role(&held, "Sections"), Some(Role::Tablist));
+    assert_eq!(role(&held, "Details"), Some(Role::Tab));
+    assert_eq!(role(&held, "Filter"), Some(Role::Radiogroup));
+    assert_eq!(role(&held, "All"), Some(Role::Radio));
+    assert_eq!(role(&held, "Options"), Some(Role::Group));
+    assert_eq!(role(&held, "Return policy"), Some(Role::Link));
+    assert_eq!(role(&held, "Upload"), Some(Role::Progressbar));
+    let state = |held: &Snapshot, name| row(held, named(held, name)).0.state;
+    assert_eq!(state(&held, "Details"), state::SELECTED);
+    assert_eq!(state(&held, "Reviews"), 0);
+    assert_eq!(state(&held, "All"), state::CHECKED);
+    assert_eq!(state(&held, "Sort by price"), 0);
+    assert_eq!(state(&held, "Loading reviews"), state::BUSY);
+    let upload = row(&held, named(&held, "Upload")).0;
+    assert_eq!((upload.state, upload.value), (state::VALUED, 400_000));
+    let panel = held
+        .reading_order()
+        .into_iter()
+        .find(|&n| held.role(n) == Some(Role::Tabpanel));
+    assert_eq!(row(&held, panel.unwrap()).0.state, state::BUSY);
+    // Each state change is an upsert of the nodes' rows; no node is replaced.
+    let changes: [(&str, &[(&str, u32)]); 4] = [
+        ("Reviews", &[("Details", 0), ("Reviews", state::SELECTED)]),
+        ("Open", &[("All", 0), ("Open", state::CHECKED)]),
+        ("Sort by price", &[("Sort by price", state::PRESSED)]),
+        ("Reload", &[]),
+    ];
+    for (target, expected) in changes {
+        let generations: Vec<_> = held
+            .all_reading_order()
+            .iter()
+            .map(|&n| held.item(n).unwrap().node)
+            .collect();
+        let r = press(&mut s, &mut held, target);
+        assert_eq!(r.header.whole, 0, "{target}: a change");
+        for n in &r.nodes {
+            let old = generations.iter().find(|o| o.node == n.node);
+            assert!(
+                old.is_none_or(|o| o.generation == n.generation),
+                "{target} replaced {}",
+                n.node
+            );
+        }
+        for (name, bits) in expected {
+            assert_eq!(state(&held, name), *bits, "{name} after {target}");
+        }
+    }
+    assert_eq!(row(&held, panel.unwrap()).0.state, 0, "busy off");
+    press(&mut s, &mut held, "Upload more");
+    assert_eq!(row(&held, named(&held, "Upload")).0.value, 800_000);
+    press(&mut s, &mut held, "Hide promo");
+    let promo = held.parent(
+        held.reading_order()
+            .into_iter()
+            .find(|&n| held.name(n).as_deref() == Some("Free shipping this week"))
+            .unwrap(),
+    );
+    assert_eq!(row(&held, promo.unwrap()).0.state, state::HIDDEN);
+    press(&mut s, &mut held, "Delete item");
+    assert_eq!(role(&held, "Delete item?"), Some(Role::Alertdialog));
+}
+/// Seed: without the selection the reader of state is not linked, and no state is carried.
+#[test]
+fn seeded_an_app_without_the_selection_carries_no_state() {
+    let (mut s, mut held) = (boot(None), Snapshot::default());
+    presented(&mut s, &mut held);
+    assert_eq!(row(&held, named(&held, "Details")).0.state, 0);
+    assert_eq!(held.role(named(&held, "Details")), Some(Role::Tab));
+}

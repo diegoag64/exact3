@@ -72,7 +72,8 @@ fn schema_owns_tiering_roles_and_debug_fields() {
     assert!(Role::authored("doc-noteref").unwrap_err().contains("doc-noteref"), "an excluded role");
     assert_eq!(Role::authored(" "), Ok(None));
     assert!(Role::authored("nonsense").is_err());
-    assert!(Role::Heading.presented(Host::Uikit) && !Role::Link.presented(Host::Uikit));
+    assert!(Role::Heading.presented(Host::Uikit) && !Role::Listitem.presented(Host::Uikit));
+    assert!(Role::Link.presented(Host::Uikit) && Kind::Progress.presented(Host::Uikit));
     assert!(Role::Listitem.presented(Host::Painted));
     assert!(Kind::Scroll.presented(Host::Uikit) && !Kind::Canvas.presented(Host::Uikit));
     assert_eq!(serde_json::to_value(Node { node: 7, ..Node::default() }).unwrap()["node"], 7);

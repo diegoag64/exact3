@@ -17,7 +17,7 @@ fn hello_links_core_and_notes_links_only_its_admitted_capabilities() {
 }
 #[test]
 fn unknown_admission_name_refuses_generation() {
-    assert!(emit(&["unrecognised"]).is_err());
+    assert!(emit(&["unrecognised"], false).is_err());
 }
 
 #[test]
@@ -26,7 +26,7 @@ fn all_links_seed_is_refused_by_hello_selection() {
         .unwrap()
         .0;
     let (_, expected) = swift(&plan.encode()).unwrap();
-    let (_, seeded) = emit(NAMES).unwrap();
+    let (_, seeded) = emit(NAMES, false).unwrap();
     assert_ne!(
         seeded, expected,
         "linking every capability must fail the same generated-source comparison"
@@ -117,4 +117,39 @@ fn a_heading_class_selects_styled_measurement() {
     )
     .unwrap();
     assert!(text_styles(&plan));
+}
+
+#[test]
+fn an_accessibility_role_or_state_selects_its_presenter_and_hello_and_notes_select_none() {
+    let app = |name: &str| {
+        contract::compile_path_mapped(&crate::root().join(format!("apps/{name}/app.contract")))
+            .unwrap()
+            .0
+    };
+    assert!(!accessibility(&app("hello")) && !accessibility(&app("notes")));
+    assert!(accessibility(&app("product-tabs")));
+    let (_, registry) = swift(&app("product-tabs").encode()).unwrap();
+    assert!(
+        registry.contains("exact_links_accessibility_walk(links)"),
+        "{registry}"
+    );
+    let view = |body: &str| {
+        let source = format!("component C\n  state on = false\n  view\n    column\n{body}");
+        contract::compile(&source).unwrap()
+    };
+    // Seeds: a core role and a relation it does not carry are no use; a role in a condition and
+    // a state each are.
+    assert!(!accessibility(&view(
+        "      button aria-label=\"Go\"\n        text \"Go\"\n"
+    )));
+    assert!(!accessibility(&view(
+        "      button aria-controls=\"x\" aria-label=\"Go\"\n        text \"Go\"\n"
+    )));
+    for body in [
+        "      row role=(on ? \"tablist\" : \"list\")\n",
+        "      button aria-selected=on aria-label=\"Go\"\n        text \"Go\"\n",
+        "      progress aria-label=\"Busy\"\n",
+    ] {
+        assert!(accessibility(&view(body)), "{body}");
+    }
 }

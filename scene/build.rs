@@ -248,6 +248,78 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
     );
 }
 
+/// The accessibility state an `Authored` row carries, read from the kernel's
+/// props by the publisher an app's registry selects; and the UIKit presentation of the roles
+/// and states the accessibility source presents, compiled only into an app that uses one.
+fn access(table: &Value, rust: &mut String) -> String {
+    let states = list(&table["states"]);
+    let bits = lines(states.iter().enumerate(), |(i, st)| {
+        format!("pub const {}: u32 = 1 << {i};", s(st).to_uppercase())
+    });
+    let prop = |name: &str| format!("exact_kernel::PropId::{}", camel_lower(name));
+    let read = lines(states.iter().filter(|st| st["prop"].is_string()), |st| {
+        let id = prop(s(&st["prop"]));
+        let set = format!("s |= state::{};", s(st).to_uppercase());
+        match st["word"].as_str() {
+            Some(word) => format!("if props.str({id}) == Some({word:?}) {{ {set} }}"),
+            None => format!("if props.bool({id}) == Some(true) {{ {set} }}"),
+        }
+    });
+    w!(
+        rust,
+        "/// Accessibility state an `Authored` row carries, one bit each.\npub mod state {{\n{bits}}}\n\
+         /// The state bits a node's props author.\npub fn authored_state(props: &exact_kernel::PropList) -> u32 {{\nlet mut s = 0;\n{read}s\n}}\n"
+    );
+    let mut swift = String::from("// Generated from scene/tables/scene.json.\nimport UIKit\n");
+    let bits = lines(states.iter().enumerate(), |(i, st)| {
+        format!("    static let {}: UInt32 = 1 << {i}", s(st))
+    });
+    w!(swift, "enum SceneState {{\n{bits}}}\n");
+    let traits = |v: &Value| {
+        let t = v.as_array().map_or(vec![], |t| t.iter().map(|t| format!(".{}", s(t))).collect());
+        format!("[{}]", t.join(", "))
+    };
+    let roles = list(&table["roles"]);
+    let mapped = roles.iter().filter(|r| r["uikit"]["feature"] == "accessibility");
+    let access = lines(mapped, |r| {
+        let u = &r["uikit"];
+        let flag = |k: &str| u[k].as_bool().unwrap_or(false);
+        format!(
+            "        case .{}: return SceneAccess(element: {}, traits: {}, container: .{}, named: {}, modal: {}, percent: {})",
+            swift_case(s(r)),
+            flag("element"),
+            traits(&u["traits"]),
+            u["container"].as_str().unwrap_or("none"),
+            flag("named"),
+            flag("modal"),
+            u["value"] == "percent"
+        )
+    });
+    let control =
+        roles.iter().filter(|r| r["control"] == true).map(|r| format!(".{}", swift_case(s(r))));
+    let control = control.collect::<Vec<_>>().join(", ");
+    let selected = states
+        .iter()
+        .filter(|st| st["uikit"] == "selected")
+        .map(|st| format!("SceneState.{}", s(st)));
+    let selected = selected.collect::<Vec<_>>().join(" | ");
+    w!(
+        swift,
+        "/// A role's UIKit presentation: an element with traits, or a container that is no element.\n\
+         struct SceneAccess {{ let element: Bool; let traits: UIAccessibilityTraits; let container: UIAccessibilityContainerType; let named: Bool; let modal: Bool; let percent: Bool }}\n\
+         extension SceneRole {{\n    /// The accessibility source's presentation, or nil for a role the core applier presents.\n    var access: SceneAccess? {{\n        switch self {{\n{access}        default: return nil\n        }}\n    }}\n    \
+         /// A role a person operates: its content names it and is not read apart.\n    var control: Bool {{ [{control}].contains(self) }}\n}}\n\
+         /// The traits a node's state adds to its role's.\nfunc stateTraits(_ state: UInt32) -> UIAccessibilityTraits {{ state & ({selected}) != 0 ? .selected : [] }}\n"
+    );
+    swift
+}
+
+/// A kernel prop's name as its `PropId` variant (`accessibilitySelected` is `AccessibilitySelected`).
+fn camel_lower(name: &str) -> String {
+    let mut c = name.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
 #[path = "image_body.rs"]
 mod image_body;
 fn input(path: &str) {
@@ -405,6 +477,7 @@ fn generate(table: &Value, suffix: &str) {
     for r in list(&table["records"]).iter().chain(list(&table["tables"])) {
         record(&mut rust, &mut c, s(r), list(&r["fields"]));
     }
+    let access = access(table, &mut rust);
     revision(&table, &mut rust, &mut swift);
     raises(&table, &mut rust, &mut swift);
     swift.push_str(
@@ -419,6 +492,7 @@ extension ExactSceneNode {
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     for (name, text) in [
+        (format!("SceneAccessibility{suffix}.swift"), access),
         (format!("scene{suffix}.rs"), rust),
         (format!("Scene{suffix}.h"), c),
         (format!("Scene{suffix}.swift"), swift),

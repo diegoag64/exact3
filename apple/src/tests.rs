@@ -680,7 +680,7 @@ fn a_kind_or_role_uikit_does_not_present_is_refused_by_name() {
         if let Some(role) = role {
             t.sides
                 .roles
-                .insert(1, (Authored::new(1, role as u32), String::new()));
+                .insert(1, (Authored::new(1, role as u32, 0, 0), String::new()));
         }
         exact_scene::Producer::new(1, 1)
             .unwrap()

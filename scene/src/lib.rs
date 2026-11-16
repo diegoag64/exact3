@@ -6,7 +6,12 @@ use std::collections::BTreeMap;
 include!(concat!(env!("OUT_DIR"), "/scene.rs"));
 pub const C_HEADER: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene.h"));
 pub const SWIFT: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene.swift"));
+/// The UIKit presentation of the accessibility roles and states, compiled into an app that
+/// uses one.
+pub const ACCESSIBILITY_SWIFT: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/SceneAccessibility.swift"));
 
+pub mod access;
 mod paint;
 mod producer;
 mod receipts;
@@ -17,7 +22,7 @@ pub mod text;
 mod walk;
 pub use producer::Producer;
 pub use snapshot::Snapshot;
-pub use walk::{walk, Facts};
+pub use walk::{walk, Access, Facts};
 use walk::{walk_into, Sink};
 
 /// A side table's rows by key, each with its string (the record's string range is empty).

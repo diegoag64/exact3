@@ -191,7 +191,9 @@ interface = "scene/src/lib.rs"
 # +94 (scene lane; 1,977 -> 2,071 counted after merging main, 6 of them the formatter) buys a row for every role and
 # kind the compiler lowers: role columns and kinds read by the kernel's control kind (build.rs); an authored role read by ARIA's fallback
 # (walk.rs); the entry's route; spellings read by position and a host's refusal (lib.rs).
-ceiling = 2071 # +107 buys image-only records and checked sharing under the scene formatter.
+# +110 (aacc1; 2,071 -> 2,181 counted, formatted) buys accessibility state in the Authored row: the generated state bits,
+# prop readers and UIKit role mapping (build.rs), the reader a publisher hands the walk (access.rs, walk.rs).
+ceiling = 2181 # +107 buys image-only records and checked sharing under the scene formatter.
 
 [[piece]]
 path = "apple"
@@ -211,7 +213,10 @@ interface = "engine/api/src/lib.rs"
 # +5 (scene lane): the UIKit session refuses a kind or role the scene table does not mark presented.
 # 4849 incoming host lines plus 879 image catalogue and observation lines.
 # +1 answers the lookup row's host record on iOS from the interim engine (LLP 1172.025 A4).
-ceiling = 5780 # Main 5772 plus 7 lines for numeric heading mapping and its seed; +1 for the lookup record.
+# +318 (aacc1; main 5,780 -> 6,098 counted, formatted) buys the accessibility presenter, linked only by use:
+# Accessibility.swift and its Applier hooks (157), the build's selection from the plan's role and state bindings
+# and its sources (128), the publisher (33).
+ceiling = 6098 # Main 5772 plus 7 lines for numeric heading mapping and its seed; +1 for the lookup record.
 
 
 [[piece]]

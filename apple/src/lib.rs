@@ -6,6 +6,7 @@ use exact_scene::{Array, Header, Metrics, Revision, Target};
 use std::{collections::BTreeMap, ffi::c_void, ptr, slice};
 mod text;
 pub use text::*;
+pub mod accessibility;
 mod drive;
 mod links;
 mod revision;

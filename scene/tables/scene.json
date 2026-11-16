@@ -1,5 +1,5 @@
 {
-  "version": 8,
+  "version": 9,
   "hosts": [
     {
       "name": "uikit",
@@ -85,7 +85,13 @@
     },
     {
       "name": "alertdialog",
-      "uikit": null,
+      "uikit": {
+        "feature": "accessibility",
+        "element": false,
+        "container": "semanticGroup",
+        "modal": true,
+        "source": "UIAlertController's view: a named container with accessibilityViewIsModal, so the screen behind it is not reachable; VoiceOver's focus is moved into it by UIAccessibility.Notification.screenChanged"
+      },
       "name_from": "author",
       "control": false
     },
@@ -266,7 +272,13 @@
     },
     {
       "name": "group",
-      "uikit": null,
+      "uikit": {
+        "feature": "accessibility",
+        "element": false,
+        "container": "semanticGroup",
+        "named": true,
+        "source": "A labelled grouping: UIAccessibilityContainerType.semanticGroup with the group's name; unnamed, a plain view, read in place"
+      },
       "name_from": "author",
       "control": false
     },
@@ -278,7 +290,14 @@
     },
     {
       "name": "link",
-      "uikit": null,
+      "uikit": {
+        "feature": "accessibility",
+        "element": true,
+        "traits": [
+          "link"
+        ],
+        "source": "A text link in UITextView: UIAccessibilityTraits.link alone"
+      },
       "name_from": "content",
       "control": true
     },
@@ -402,19 +421,40 @@
     },
     {
       "name": "progressbar",
-      "uikit": null,
+      "uikit": {
+        "feature": "accessibility",
+        "element": true,
+        "traits": [
+          "updatesFrequently"
+        ],
+        "value": "percent",
+        "source": "UIProgressView: its value as a percentage and UIAccessibilityTraits.updatesFrequently; without a value, UIActivityIndicatorView: value 1 while it animates, and no trait"
+      },
       "name_from": "author",
       "control": false
     },
     {
       "name": "radio",
-      "uikit": null,
+      "uikit": {
+        "feature": "accessibility",
+        "element": true,
+        "traits": [
+          "button"
+        ],
+        "source": "UIKit has no radio trait. A single-choice list is UISegmentedControl's segments or checkmarked rows: button, and selected while chosen (UIAccessibilityTraits.button, .selected)"
+      },
       "name_from": "content",
       "control": true
     },
     {
       "name": "radiogroup",
-      "uikit": null,
+      "uikit": {
+        "feature": "accessibility",
+        "element": false,
+        "container": "semanticGroup",
+        "named": true,
+        "source": "A labelled grouping: UIAccessibilityContainerType.semanticGroup with the group's name, which VoiceOver reads on entering it"
+      },
       "name_from": "author",
       "control": false,
       "contains": [
@@ -540,7 +580,14 @@
     },
     {
       "name": "tab",
-      "uikit": null,
+      "uikit": {
+        "feature": "accessibility",
+        "element": true,
+        "traits": [
+          "button"
+        ],
+        "source": "A segment of UISegmentedControl and a button of a container with the tabBar trait: button, and selected while chosen (UIAccessibilityTraits.button, .selected); the container's tabBar trait makes VoiceOver read each as a tab with its position"
+      },
       "name_from": "content",
       "control": true
     },
@@ -556,7 +603,14 @@
     },
     {
       "name": "tablist",
-      "uikit": null,
+      "uikit": {
+        "feature": "accessibility",
+        "element": false,
+        "traits": [
+          "tabBar"
+        ],
+        "source": "A custom tab bar: a container that is no element, with UIAccessibilityTraits.tabBar, holding its tabs"
+      },
       "name_from": "author",
       "control": false,
       "contains": [
@@ -565,7 +619,11 @@
     },
     {
       "name": "tabpanel",
-      "uikit": null,
+      "uikit": {
+        "feature": "accessibility",
+        "element": false,
+        "source": "The content view below a tab bar: no trait and no container type, so its children are read in place"
+      },
       "name_from": "author",
       "control": false
     },
@@ -624,6 +682,53 @@
       "uikit": null,
       "name_from": "content",
       "control": true
+    }
+  ],
+  "states": [
+    {
+      "name": "selected",
+      "prop": "accessibilitySelected",
+      "uikit": "selected",
+      "source": "aria-selected: UIAccessibilityTraits.selected, as a chosen segment or tab bar button"
+    },
+    {
+      "name": "checked",
+      "prop": "accessibilityChecked",
+      "uikit": "selected",
+      "source": "aria-checked on a radio: UIAccessibilityTraits.selected, as a chosen segment or a checkmarked row"
+    },
+    {
+      "name": "pressed",
+      "prop": "accessibilityPressed",
+      "word": "true",
+      "uikit": "selected",
+      "source": "aria-pressed: a UIButton that changes its selection as its primary action reports UIAccessibilityTraits.selected while on"
+    },
+    {
+      "name": "busy",
+      "prop": "accessibilityBusy",
+      "uikit": "",
+      "source": "aria-busy: carried and not presented. UIKit has no busy property; what a hand-built screen tells VoiceOver while content loads is its activity indicator's own element, which an indeterminate progress presents"
+    },
+    {
+      "name": "hidden",
+      "prop": "accessibilityElementsHidden",
+      "uikit": "hidden",
+      "source": "aria-hidden: the subtree leaves the accessibility tree and stays on screen (accessibilityElementsHidden)"
+    },
+    {
+      "name": "valued",
+      "uikit": "value",
+      "source": "A progress bar's value, in millionths of its range, in the row's value field: HTML's value over max, or ARIA's valuenow within valuemin and valuemax"
+    }
+  ],
+  "relations": [
+    {
+      "name": "controls",
+      "prop": "accessibilityControls",
+      "uikit": "",
+      "carried": false,
+      "source": "aria-controls: UIKit has no slot for it, so it is not presented. Not carried yet: a string in the Authored row cost hello a 16 KiB page (416 bytes of __TEXT growth against 320 free, measured), so it waits for a relation table an app's registry selects by use"
     }
   ],
   "presentations": [
@@ -998,7 +1103,10 @@
         "uikit": "View",
         "painted": "View"
       },
-      "presented": []
+      "feature": "accessibility",
+      "presented": [
+        "uikit"
+      ]
     },
     {
       "name": "NativeView",
@@ -1163,6 +1271,14 @@
         ],
         [
           "role",
+          "u32"
+        ],
+        [
+          "state",
+          "u32"
+        ],
+        [
+          "value",
           "u32"
         ]
       ]
@@ -1957,5 +2073,5 @@
       ]
     }
   ],
-  "core_version": 7
+  "core_version": 8
 }

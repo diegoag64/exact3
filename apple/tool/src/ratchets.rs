@@ -212,6 +212,7 @@ pub fn check(evidence: &mut Value) -> Result<()> {
             "Reference.swift",
             "ImageView.swift",
             "ImageLoader.swift",
+            "Accessibility.swift",
         ])
         .collect();
     for (name, files, limit) in [

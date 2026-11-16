@@ -5,8 +5,12 @@ use crate::*;
 use exact_kernel::generated::StyleId;
 use exact_kernel::{ControlKind, Kernel, NodeRef, PropId, StyleMask, TextAlign};
 
+/// A node's accessibility state and its progress value, read from its props by
+/// [`crate::access::read`] for an app whose registry selects it (R11).
+pub type Access = fn(&exact_kernel::PropList, Kind) -> Refused<(u32, u32)>;
+
 /// What the engine knows beside the kernel.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Facts<'a> {
     /// The router's retained visits in stack order, each with its canonical URL.
     pub visits: &'a [(u64, String)],
@@ -15,6 +19,9 @@ pub struct Facts<'a> {
     pub routes: &'a [(u64, u32)],
     /// Development builds: the plan site a node came from.
     pub site: Option<&'a dyn Fn(u32) -> Option<u32>>,
+    /// The reader of accessibility state, for an app that presents it; without it no node's
+    /// state is read, and its `Authored` row carries only an authored role.
+    pub access: Option<Access>,
 }
 
 impl Facts<'_> {
@@ -113,10 +120,18 @@ pub(crate) fn record<S: Sink>(
     if props.bool(PropId::Disabled) == Some(true) {
         flags |= flag::DISABLED;
     }
-    if let Some(role) = props.str(PropId::AccessibilityRole).map(Role::authored).transpose()? {
-        if let Some(role) = role.filter(|&r| r != kind.role()) {
-            row(sink, Authored::new(node, role as u32), String::new)?;
+    let role = props.str(PropId::AccessibilityRole).map(Role::authored).transpose()?.flatten();
+    let mut authored_role =
+        role.filter(|&r| r != kind.role()).map(|r| Authored::new(node, r as u32, 0, 0));
+    if let Some(read) = facts.access {
+        let (state, value) = read(props, kind)?;
+        if authored_role.is_some() || state != 0 {
+            let role = authored_role.map_or(kind.role() as u32, |a| a.role);
+            authored_role = Some(Authored::new(node, role, state, value));
         }
+    }
+    if let Some(r) = authored_role {
+        row(sink, r, String::new)?;
     }
     if let Some(default) = props.heading() {
         let level = match props.get(PropId::AccessibilityHeadingLevel) {

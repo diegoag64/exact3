@@ -142,7 +142,10 @@ fn app_product_at(
         mut scroll,
         mut text_styles,
         mut images,
-    ) = (false, false, false, false, false, false, false, false);
+        mut accessibility,
+    ) = (
+        false, false, false, false, false, false, false, false, false,
+    );
     let mut sources = vec![root().join("apple/swift/App.swift")];
     if reference {
         sources.push(root().join("apple/swift/Reference.swift"));
@@ -164,6 +167,10 @@ fn app_product_at(
         images = crate::selection::native(&plan, "Image");
         if images && resident.is_some() {
             return Err("the resident image host needs the image catalogue and ImageScene companion; include them in the prebuilt development host before opening images".into());
+        }
+        accessibility = resident.is_some() || crate::selection::accessibility(&plan);
+        if images && accessibility {
+            return Err("the image catalogue does not carry accessibility state; present an app's images or its accessibility roles and states, not both, until the image scene reads state".into());
         }
         let refusals = crate::selection::style_refusals(&plan);
         if !refusals.is_empty() {
@@ -275,6 +282,23 @@ fn app_product_at(
         if heading {
             sources.push(root().join("apple/swift/Heading.swift"));
         }
+        if accessibility {
+            fs::write(
+                out.join("SceneAccessibility.swift"),
+                exact_scene::ACCESSIBILITY_SWIFT,
+            )
+            .map_err(|e| e.to_string())?;
+            sources.extend([
+                out.join("SceneAccessibility.swift"),
+                root().join("apple/swift/Accessibility.swift"),
+            ]);
+            if development && app == "product-tabs" && resident.is_none() {
+                sources.extend(
+                    ["Checks", "Reference"]
+                        .map(|n| root().join(format!("apple/tool/tests/accessibility/{n}.swift"))),
+                );
+            }
+        }
         fs::write(out.join("Links.h"), header).map_err(|e| e.to_string())?;
         fs::write(out.join("Links.swift"), registry).map_err(|e| e.to_string())?;
         sources.push(out.join("Links.swift"));
@@ -384,6 +408,11 @@ fn app_product_at(
         (appearance, "APPEARANCE"),
         (text_styles, "TEXT_STYLES"),
         (images, "IMAGES"),
+        (accessibility, "ACCESSIBILITY"),
+        (
+            accessibility && development && app == "product-tabs",
+            "ACCESSIBILITY_ACCEPTANCE",
+        ),
         (
             images && development && app == "apple-images",
             "IMAGE_ACCEPTANCE",
@@ -393,7 +422,10 @@ fn app_product_at(
         (development, "DEVELOPMENT"),
     ] {
         let resident_feature = resident.is_some()
-            && !matches!(flag, "NOTES" | "TRANSPORT" | "IMAGES" | "IMAGE_ACCEPTANCE");
+            && !matches!(
+                flag,
+                "NOTES" | "TRANSPORT" | "IMAGES" | "IMAGE_ACCEPTANCE" | "ACCESSIBILITY_ACCEPTANCE"
+            );
         if needed || resident_feature {
             args.extend(strings(&["-D", flag]));
         }

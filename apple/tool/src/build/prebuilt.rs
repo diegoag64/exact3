@@ -12,6 +12,9 @@ pub(super) fn links() -> (String, String) {
             let mut swift = "import UIKit\nfunc appLinks() -> UnsafeMutableRawPointer {\n let links = exact_links_create()!\n".to_string();
             $(header += concat!("void exact_links_", stringify!($name), "(void *);\n");
               swift += concat!(" exact_links_", stringify!($name), "(links)\n");)*
+            // The resident host presents every app, so it reads accessibility state too.
+            header += "void exact_links_accessibility_receipts(void *);\n";
+            swift += " exact_links_accessibility_receipts(links)\n";
             swift += " return links\n}\n";
             (header, swift)
         }};

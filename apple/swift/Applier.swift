@@ -114,6 +114,17 @@ final class SessionView: UIView {
     var imageAcceptance: ImageProductChecks?
 #endif
 #endif
+#if ACCESSIBILITY
+    var accessObjects: [UInt32: (UInt32, UIAccessibilityElement)] = [:]
+    var presentedStates: [UInt32: UInt32] = [:]
+    var openModal: UInt32?
+#if DEVELOPMENT
+    var announcements: [[String: Any]] = []
+#endif
+#if ACCESSIBILITY_ACCEPTANCE
+    var accessibilityAcceptance: AccessibilityChecks?
+#endif
+#endif
     deinit { dispose() }
     var contentRect: CGRect {
 #if NAVIGATION
@@ -162,6 +173,9 @@ final class SessionView: UIView {
     func take() {
 #if IMAGE_ACCEPTANCE
         if imageAcceptance == nil && CommandLine.arguments.contains("--image-suite") { imageAcceptance = ImageProductChecks(self) }
+#endif
+#if ACCESSIBILITY_ACCEPTANCE
+        if accessibilityAcceptance == nil && CommandLine.arguments.contains("--accessibility-suite") { accessibilityAcceptance = AccessibilityChecks(self) }
 #endif
 #if RESIDENT
         guard hostStarted else { return }
@@ -357,7 +371,13 @@ final class SessionView: UIView {
 #endif
             view.accessibilityElementsHidden = snapshot.inert(id); view.accessibilityLabel = snapshot.name(id)
             view.accessibilityTraits = snapshot.role(id).traits.union(n.flags & SceneFlag.disabled != 0 && !seeded("drops-disabled-trait") ? .notEnabled : [])
+#if ACCESSIBILITY
+            presentAccess(view, id)
+#endif
         }
+#if ACCESSIBILITY
+        announceModal()
+#endif
     }
     override var accessibilityElements: [Any]? {
         get {
@@ -372,6 +392,9 @@ final class SessionView: UIView {
         set { super.accessibilityElements = newValue }
     }
     func accessibleContent(_ root: UInt32?) -> [Any] {
+#if ACCESSIBILITY
+        return accessibleTree(root)
+#else
         guard let snapshot = snapshot else { return [] }
         return snapshot.order.compactMap { id -> Any? in
             guard snapshot.role(id) != .none else { return nil }
@@ -387,6 +410,7 @@ final class SessionView: UIView {
             element.accessibilityTraits = snapshot.role(id).traits; element.accessibilityFrameInContainerSpace = frame
             return element
         }
+#endif
     }
     func refresh(_ scroll: UIScrollView) {
         if seeded("keeps-scroll-extent") { return }
@@ -409,6 +433,9 @@ final class SessionView: UIView {
 #endif
 #if FIELD
         if seeded("field-keeps-destroyed"), let field = views[id] as? UITextField { addSubview(field); field.becomeFirstResponder(); return }
+#endif
+#if ACCESSIBILITY
+        accessObjects.removeValue(forKey: id); presentedStates.removeValue(forKey: id)
 #endif
         if views[id] != nil { worked("removed", id) }
         views.removeValue(forKey: id)?.removeFromSuperview()
@@ -450,6 +477,10 @@ final class SessionView: UIView {
 #if BUTTON
             if n.kind == SceneKind.button.rawValue { type = SceneButton.self }
 #endif
+#if ACCESSIBILITY
+            if let progress = progressType(n) { type = progress }
+            if recreatesOnState(id) { remove(id) }
+#endif
             if let held = views[id], Swift.type(of: held) != type && !seeded("keeps-class") { remove(id) }
 #if APPEARANCE
             if layers[id] != nil && views[id] == nil { remove(id) }
@@ -482,6 +513,9 @@ final class SessionView: UIView {
             view.accessibilityLabel = snapshot.name(id)
             view.accessibilityTraits = snapshot.role(id).traits.union(n.flags & SceneFlag.disabled != 0 && !seeded("drops-disabled-trait") ? .notEnabled : [])
             view.isAccessibilityElement = snapshot.role(id) != .none
+#if ACCESSIBILITY
+            presentAccess(view, id)
+#endif
         }
         style(id)
         controlFace(id)

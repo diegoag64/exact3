@@ -2,7 +2,11 @@
 include!(concat!(env!("OUT_DIR"), "/scene-images.rs"));
 pub const C_HEADER: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene-images.h"));
 pub const SWIFT: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene-images.swift"));
+pub const ACCESSIBILITY_SWIFT: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/SceneAccessibility-images.swift"));
 use std::collections::BTreeMap;
+#[path = "access.rs"]
+pub mod access;
 #[path = "image.rs"]
 mod image;
 mod native_paint {
@@ -22,7 +26,7 @@ mod snapshot;
 mod walk;
 pub use producer::Producer;
 pub use snapshot::Snapshot;
-pub use walk::{walk, Facts};
+pub use walk::{walk, Access, Facts};
 use walk::{walk_into, Sink};
 include!(concat!(env!("OUT_DIR"), "/body-images.rs"));
 mod paint {

@@ -11,9 +11,12 @@ pub fn swift(bytes: &[u8]) -> Result<(String, String)> {
         ($($name:ident => $field:ident),*) => { vec![$(if required.$field.is_some() { Some(stringify!($name)) } else { None }),*] };
     }
     let selected: Vec<_> = apple_links!(select).into_iter().flatten().collect();
-    emit(&selected)
+    emit(
+        &selected,
+        accessibility(&exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?),
+    )
 }
-fn emit(selected: &[&str]) -> Result<(String, String)> {
+fn emit(selected: &[&str], accessible: bool) -> Result<(String, String)> {
     let mut header = "void *exact_links_create(void);\n".to_string();
     let mut swift =
         "import UIKit\nfunc appLinks() -> UnsafeMutableRawPointer {\n    let links = exact_links_create()!\n"
@@ -24,6 +27,16 @@ fn emit(selected: &[&str]) -> Result<(String, String)> {
         }
         header += &format!("void exact_links_{name}(void *);\n");
         swift += &format!("    exact_links_{name}(links)\n");
+    }
+    if accessible {
+        // After the optional links, which choose receipts over the core's walk.
+        let publisher = if selected.is_empty() {
+            "walk"
+        } else {
+            "receipts"
+        };
+        header += &format!("void exact_links_accessibility_{publisher}(void *);\n");
+        swift += &format!("    exact_links_accessibility_{publisher}(links)\n");
     }
     swift += "    return links\n}\n";
     if !selected.contains(&"router") {
@@ -109,4 +122,93 @@ pub fn image_roots(symbols: &str) -> Vec<&'static str> {
     .into_iter()
     .filter(|name| symbols.contains(name))
     .collect()
+}
+
+/// An accessibility role or state selects the accessibility presenter and the reader of state
+/// (LLP 1172.023.000 R11): a binding of a state prop, or a role binding whose code
+/// names a role the table presents with that source. A role computed from data, which the
+/// build cannot read, selects it too.
+pub fn accessibility(plan: &exact_plan::Plan) -> bool {
+    let scene: serde_json::Value =
+        serde_json::from_str(include_str!("../../../scene/tables/scene.json"))
+            .expect("scene schema");
+    let kernel: serde_json::Value =
+        serde_json::from_str(include_str!("../../../kernel/tables/schema.json"))
+            .expect("kernel schema");
+    let id = |name: &str| {
+        kernel["props"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .and_then(|p| p["id"].as_u64())
+    };
+    let rows = |key: &str| scene[key].as_array().unwrap().clone();
+    let props: Vec<u64> = rows("states")
+        .iter()
+        .filter_map(|s| s["prop"].as_str().and_then(id))
+        .collect();
+    let role = id("accessibilityRole").expect("role property");
+    let mut names = vec![];
+    for r in rows("roles")
+        .iter()
+        .filter(|r| r["uikit"]["feature"] == "accessibility")
+    {
+        names.push(r["name"].as_str().unwrap().to_string());
+        names.extend(
+            r["aliases"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| a.as_str().unwrap().to_string()),
+        );
+    }
+    plan.bindings
+        .iter()
+        .filter(|b| b.kind == exact_plan::BindingKind::Prop)
+        .any(|b| {
+            props.contains(&u64::from(b.id))
+                || (u64::from(b.id) == role && names_role(plan, b.expr, &names))
+        })
+}
+
+/// Whether a role binding's code can name one of `roles`: a string it pushes has one as a
+/// token, or it reads anything but constants.
+fn names_role(plan: &exact_plan::Plan, code: exact_plan::Code, roles: &[String]) -> bool {
+    use exact_plan::{Opcode, Operand};
+    let bytes = &plan.code[code.offset as usize..(code.offset + code.len) as usize];
+    let mut at = 0;
+    while at < bytes.len() {
+        let Some(op) = Opcode::from_wire(bytes[at]) else {
+            return true;
+        };
+        at += 1;
+        for operand in op.operands() {
+            let width = match operand {
+                Operand::U8 | Operand::Enum(_) => 1,
+                Operand::U16 => 2,
+                Operand::U32 | Operand::Str | Operand::Idx(_) => 4,
+                Operand::F64 => 8,
+            };
+            if let (Operand::Str, Some(word)) = (operand, bytes.get(at..at + 4)) {
+                let text = plan.str(exact_plan::StrId(u32::from_le_bytes(
+                    word.try_into().unwrap(),
+                )));
+                if text
+                    .split_ascii_whitespace()
+                    .any(|t| roles.iter().any(|r| r.eq_ignore_ascii_case(t)))
+                {
+                    return true;
+                }
+            }
+            at += width;
+        }
+        if !matches!(
+            op,
+            Opcode::Str | Opcode::Number | Opcode::Bool | Opcode::Return
+        ) {
+            return true;
+        }
+    }
+    false
 }

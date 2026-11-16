@@ -205,6 +205,7 @@ fn programs() -> Vec<Value> {
             exact_scene::Authored {
                 node: 100,
                 role: exact_scene::Role::List as u32,
+                ..Default::default()
             },
             String::new(),
         ),

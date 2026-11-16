@@ -64,9 +64,10 @@ pub fn cases() -> Vec<Value> {
                 "label" => {
                     if remove {
                         t.sides.labels.clear();
-                        t.sides
-                            .roles
-                            .insert(1, (Authored::new(1, Role::None as u32), String::new()));
+                        t.sides.roles.insert(
+                            1,
+                            (Authored::new(1, Role::None as u32, 0, 0), String::new()),
+                        );
                     } else {
                         t.sides.labels.get_mut(&1).unwrap().1 =
                             if change { "Changed" } else { "Set" }.into();
