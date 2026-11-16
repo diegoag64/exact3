@@ -224,7 +224,14 @@ fn prepare_recorded(
         None => false,
         Some(v) if v == "exact-path" => true,
         Some(v) if v == "patterns" => false,
-        Some(_) => return Err(refusal(INPUT, "Unknown web_host capability", "Set web_host to patterns or exact-path").into()),
+        Some(_) => {
+            return Err(refusal(
+                INPUT,
+                "Unknown web_host capability",
+                "Set web_host to patterns or exact-path",
+            )
+            .into())
+        }
     };
     let routed = routes::enabled(&plan) && snapshot.is_none();
     let (mut routes, route_table) = if routed {
@@ -286,13 +293,29 @@ fn prepare_recorded(
                 d
             })?;
         let html = match &options.fragment {
-            None => document(title, lang, &page.html),
+            None => projection::props::document(&plan, document(title, lang, &page.html)).map_err(
+                |why| {
+                    refusal(
+                        diagnostic::STATIC,
+                        why,
+                        "Give the standalone document one constant viewport-fit",
+                    )
+                },
+            )?,
             Some(root) => format!(
                 "<style>@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif}}}}</style>{}",
                 page.html
             ),
         };
-        let html = if routes::joined(&plan) { html.replacen("<style>body{margin:0", "<style>html,body{height:100%}body{margin:0",1) } else { html };
+        let html = if routes::joined(&plan) {
+            html.replacen(
+                "<style>body{margin:0",
+                "<style>html,body{height:100%}body{margin:0",
+                1,
+            )
+        } else {
+            html
+        };
         for (path, range) in page.elements {
             elements.insert(format!("{url}#{path}"), range);
         }

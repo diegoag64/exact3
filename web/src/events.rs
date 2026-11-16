@@ -7,6 +7,7 @@ pub(crate) enum Carried {
     Control,
     Key,
     Scroll,
+    Location,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Attachment {
@@ -14,6 +15,7 @@ pub(crate) enum Attachment {
     Capture,
     Frame,
     Edge,
+    Navigation,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Lowered {
@@ -25,10 +27,6 @@ pub(crate) struct Lowered {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Disposition {
     Lowered(Lowered),
-    Elsewhere {
-        owner: &'static str,
-        check: &'static str,
-    },
     Refused(&'static str),
 }
 #[rustfmt::skip]
@@ -49,7 +47,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Dblclick => Disposition::Refused("dblclick needs its own web delivery mechanism"),
         E::Swiperight => Disposition::Refused("swiperight needs its own web delivery mechanism"),
         E::Scroll => Disposition::Lowered(Lowered { dom: "scroll", inline: false, carried: Carried::Scroll, attachment: Attachment::Frame }),
-        E::Navigate => Disposition::Elsewhere { owner: "routes: navigate carries a location string; its authored action needs navigation-argument lowering", check: "cargo test -p exact-web-routes-check" },
+        E::Navigate => Disposition::Lowered(Lowered { dom: "navigate", inline: false, carried: Carried::Location, attachment: Attachment::Navigation }),
         E::Heightrelease => Disposition::Refused("heightrelease needs its own web delivery mechanism"),
         E::Transformgeometry => Disposition::Refused("transformgeometry needs its own web delivery mechanism"),
         E::Transformrelease => Disposition::Refused("transformrelease needs its own web delivery mechanism"),
@@ -127,9 +125,6 @@ pub(crate) fn admit(kind: EventKind) -> Result<Lowered, String> {
     match disposition(kind) {
         Disposition::Lowered(row) => Ok(row),
         Disposition::Refused(reason) => Err(reason.into()),
-        Disposition::Elsewhere { owner, check } => Err(format!(
-            "{kind:?} handler belongs to {owner}; check {check}; add routed href projection before exposing its DOM input"
-        )),
     }
 }
 pub(crate) fn extended(kind: EventKind) -> bool {
@@ -155,6 +150,7 @@ pub(crate) fn replace_once(
 pub(crate) fn arguments(row: Lowered, count: usize) -> Result<Vec<&'static str>, String> {
     let values: &[&str] = match row.carried {
         Carried::None => &[],
+        Carried::Location => &["e.location"],
         Carried::Text => &["e.target.value"],
         Carried::Control => &[
             "e.target.type==='checkbox'?e.target.checked:e.target.type==='range'?Number(e.target.value):e.target.value",
@@ -193,6 +189,12 @@ pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
         return String::new();
     }
     let mut out = "function attachEvent(n,row){n._eventRun=row.press;".to_string();
+    if rows
+        .iter()
+        .any(|row| row.attachment == Attachment::Navigation)
+    {
+        out.push_str("if(row.event[1]==='Navigation'){n._navigateRun=row.press;n.setAttribute('data-route-navigate','');return;}");
+    }
     if rows.iter().any(|row| row.attachment == Attachment::Edge) {
         out = reach::RUNTIME.to_string() + &out;
         out.push_str("if(row.event[1]==='Edge'){listEdge(n,row);return;}");

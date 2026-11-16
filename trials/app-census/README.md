@@ -2,7 +2,7 @@
 
 A read-only trial for LLP 1177.016. No production piece depends on it.
 The interface is `app-census [--web-only] [APP_DIRECTORY ...]`; without arguments it runs
-hello, notes, Caltrain, the complete web fixture (twenty-one app entries), Forma
+hello, notes, Caltrain, the complete web fixture (twenty-two app entries), Forma
 starter and duo-lab. It writes one JSON record per entry under `data/` and
 prints the same records as JSON lines. Run from the repository:
 
@@ -47,7 +47,8 @@ Apple counts distinguish absent scene kinds, fields the scene does not carry,
 input events with no carrier, absent app crates and manifest surfaces. A style
 with text effects needs a carried text fact even when it also changes layout.
 These are plan-site counts including unmounted arms, not counts of pixels on
-Home. Each class stores all its site identities, a count and an example source
+Home. The Apple kind audit uses the kernel control classifier and the scene’s UIKit
+presentation flag; a declared row alone does not qualify it. Each class stores all its site identities, a count and an example source
 location. A declaration whose source map has no range has an explicit `plan:`
 location. Source implementation locations identify plan-wide assumptions.
 
@@ -72,7 +73,7 @@ The node and property recount runs without Apple builds:
 EXACT_NODES_RECOUNT="$PWD/trials/app-census/data/nodes-after.json" cargo test --locked --manifest-path trials/app-census/Cargo.toml web_nodes_and_props_recount -- --nocapture
 ```
 
-It covers all twenty-six workload entries, records compiler-blocked entries as unknown,
+It covers all twenty-seven workload entries, records compiler-blocked entries as unknown,
 and retains each refusal class and site. The before record preserves the original
 node and property whitelist reading. The test refuses any new class or site-count growth. Added entries use the dated
 complete reading as their baseline; existing entries retain the original baseline.

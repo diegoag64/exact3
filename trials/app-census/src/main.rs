@@ -432,29 +432,28 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
     for (i, n) in p.nodes.iter().enumerate() {
         let at = node_loc(map, i);
         let name = node_name(n.node_type);
-        let control = n
-            .bindings
-            .iter()
-            .map(|b| p.binding(b))
-            .find(|b| b.kind == B::Prop && b.id == P::Type as u16)
-            .and_then(|b| lowering::lower(p, b.expr).ok())
-            .and_then(|b| {
-                if let lowering::Expr::Text(t) = b.value {
-                    Some(t)
-                } else {
-                    None
-                }
-            });
-        let has_kind = scene["kinds"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|r| r["from"].as_array().unwrap())
-            .any(|r| {
-                let mut parts = r.as_str().unwrap().split(':');
-                parts.next() == Some(&name)
-                    && parts.next().is_none_or(|v| control.as_deref() == Some(v))
-            });
+        let control = projection::props::literal(p, i, P::Type);
+        let mut kind_props = exact_kernel::PropList::default();
+        for prop in [P::Type, P::AccessibilityRole] {
+            if let Some(value) = projection::props::literal(p, i, prop) {
+                kind_props.set(prop, exact_kernel::PropValue::Str(value.into()));
+            }
+        }
+        for prop in [P::Value, P::Start] {
+            if n.bindings
+                .iter()
+                .map(|b| p.binding(b))
+                .any(|b| b.kind == B::Prop && b.id == prop as u16)
+            {
+                kind_props.set(prop, exact_kernel::PropValue::Float(0.));
+            }
+        }
+        let node_type = N::from_wire(n.node_type).unwrap();
+        let has_kind = exact_scene_images::kind_of(
+            node_type,
+            exact_kernel::ControlKind::of(node_type, &kind_props),
+        )
+        .is_some_and(|kind| kind.presented(exact_scene_images::Host::Uikit));
         if !has_kind {
             add(
                 &mut f,
@@ -542,7 +541,11 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                     });
                     if let Some(Err(e)) = checked {
                         add(&mut f, "web", e, site.clone(), at.clone());
-                    } else if checked.is_none() && live {
+                    } else if checked.is_none()
+                        && live
+                        && !projection::nodes::plan_element(p, &n)
+                            .is_ok_and(|(tag, _)| resource::link_color(p, &b, &tag))
+                    {
                         add(
                             &mut f,
                             "web",
@@ -578,13 +581,7 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                             | projection::props::Disposition::Element
                             | projection::props::Disposition::Route
                             | projection::props::Disposition::Typography
-                    ) && !(b.id == P::Href as u16
-                        && live
-                        && routes::enabled(p)
-                        && matches!(
-                            projection::nodes::disposition(N::from_wire(n.node_type).unwrap()),
-                            projection::nodes::Disposition::Element(_, projection::nodes::HTML)
-                        ));
+                    );
                 if !accepted {
                     add(
                         &mut f,

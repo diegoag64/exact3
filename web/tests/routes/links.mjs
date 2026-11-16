@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {publication} from '../routes-publication.mjs';
 import {siteFor} from '../routes-browser.mjs';
 const settle=p=>p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
@@ -9,15 +12,30 @@ async function click(p,id,button='left',modifiers=0){
   await settle(p);
 }
 export function linksTests({test,tab}){
-  if(!process.env.EXACT_LINKS)return;
   test('routed links and visit state use browser entries',async()=>{
-    const sites=JSON.parse(process.env.EXACT_LINKS);
-    if(sites.links)await linkCheck(sites.links,tab);
+    const temporary=mkdtempSync(join(tmpdir(),'exact-links-'));let sites;
+    try{
+    if(process.env.EXACT_LINKS)sites=JSON.parse(process.env.EXACT_LINKS);
+    else{
+      const output=join(temporary,'cases.json');
+      const child=Bun.spawn(['cargo','test','-q','-p','exact-web-routes-check','links_browser_acceptance','--','--ignored'],{env:{...process.env,EXACT_LINKS_CASES:output},stdout:'inherit',stderr:'inherit'});
+      assert.equal(await child.exited,0,'link fixture publication');sites=await Bun.file(output).json();
+    }
+    if(sites.links){await linkCheck(sites.links,tab);await linkJourney(sites.links,tab);}
+    for(const [name,site]of Object.entries(sites.linkSeeds||{})){
+      await assert.rejects(async()=>{await linkCheck(site,tab);await linkJourney(site,tab);},e=>e.code==='ERR_ASSERTION');
+      console.info('link seed refused: '+name);
+    }
+    if(sites.navigate)await navigateCheck(sites.navigate,tab);
+    for(const [name,site]of Object.entries(sites.navigateSeeds||{})){
+      await assert.rejects(()=>navigateCheck(site,tab),e=>e.code==='ERR_ASSERTION');console.info('navigate seed refused: '+name);
+    }
     if(sites.state)await stateCheck(sites.state,tab);
     for(const [name,site]of Object.entries(sites.seeds||{})){
       await assert.rejects(()=>stateCheck(site,tab),e=>e.code==='ERR_ASSERTION');
       console.info('visit state seed refused: '+name);
     }
+    }finally{if(sites?.temporary)rmSync(sites.temporary,{recursive:true,force:true});rmSync(temporary,{recursive:true,force:true});}
   },120000);
 }
 export async function linkCheck(site,tab){
@@ -32,19 +50,30 @@ export async function linkCheck(site,tab){
       assert.equal(await p.evaluate('self.linkDocument'),token,'plain click retains the document');
       assert.equal(server.documents.length,documents,'zero document navigate/reload requests');
       assert.equal((await read(p)).url,'/items/a');assert.equal((await read(p)).heading,'Item');
-      for(const [button,modifiers]of [['left',4],['middle',0]]){
+      for(const [button,modifiers]of [['left',process.platform==='darwin'?4:2],['middle',0]]){
         await p.evaluate(`self.modifiedCaptured=false;addEventListener('click',e=>{if(e.metaKey||e.ctrlKey)modifiedCaptured=e.defaultPrevented},{once:true})`);
         await click(p,'about-link',button,modifiers);
         assert.equal((await read(p)).url,'/items/a','modified click stays in the current page');
         assert.equal(await p.evaluate('modifiedCaptured'),false,'modified click is left to the browser');
       }
+      for(const attribute of ['target','download']){
+        await p.evaluate(`(()=>{self.guardedCapture=null;const a=document.querySelector('[data-testid=about-link]');a.setAttribute(${JSON.stringify(attribute)},${JSON.stringify(attribute==='target'?'_blank':'page.html')});addEventListener('click',e=>guardedCapture=e.defaultPrevented,{once:true})})()`);
+        await click(p,'about-link');assert.equal((await read(p)).url,'/items/a',attribute+' stays with the browser');assert.equal(await p.evaluate('guardedCapture'),false);
+        await p.evaluate(`document.querySelector('[data-testid=about-link]').removeAttribute(${JSON.stringify(attribute)})`);
+      }
+      const outside=Bun.serve({port:0,hostname:'127.0.0.1',fetch:()=>new Response('<h1>Outside</h1>',{headers:{'content-type':'text/html'}})});
+      try{
+        await p.evaluate(`document.querySelector('[data-testid=about-link]').href=${JSON.stringify(outside.url.href)}`);await click(p,'about-link');
+        assert.equal(await p.evaluate('location.origin'),outside.url.origin,'another origin uses a document navigation');
+        await p.navigate(origin+'/items/a');await settle(p);
+      }finally{outside.stop(true);}
       const noScript=await tab();try{
         await noScript.call('Emulation.setScriptExecutionDisabled',{value:true});
         await noScript.navigate(origin+'/items/a');
         assert.equal((await read(noScript)).heading,'Item','no-script target document has the same page');
       }finally{await noScript.close();}
       await p.evaluate('scrollTo(0,400)');await settle(p);const scroll=(await read(p)).scroll;
-      await click(p,'about-link');await p.evaluate('navigation.back().finished');await settle(p);
+      await p.evaluate(`document.querySelector('[data-testid=about-link]').click()`);await settle(p);await p.evaluate('navigation.back().finished');await settle(p);
       assert.equal((await read(p)).url,'/items/a');assert.equal((await read(p)).scroll,scroll,'Back restores browser scroll');
       assert.equal((await read(p)).focus,'BODY','Back uses document arrival focus');
       assert.deepEqual(p.errors(),[]);
@@ -70,6 +99,57 @@ export async function stateCheck(site,tab){
       assert.equal(await p.evaluate(`navigation.entries().some(e=>e.key===${JSON.stringify(dropped)})`),false,'push after Back drops the unreachable state entry');
       assert.equal(await p.evaluate(`navigation.entries().some(e=>e.getState()?.visitState?.at(-1)===2)`),false,'unreachable visit state is released');
       assert.deepEqual(p.errors(),[]);
+    }finally{await p.close();}
+  });
+}
+
+export async function linkJourney(site,tab) {
+  const trace=await Bun.file(site+'/links-trace.json').json(),server=publication(site);
+  let observations=0;
+  return siteFor(server.handler,async origin=>{
+    const p=await tab();try {
+      await p.navigate(origin+'/');await settle(p);
+      const token=await p.evaluate('self.journeyDocument=crypto.randomUUID()'),loads=server.documents.length;
+      for(let i=0;i<trace.expected.length;i++){
+        const step=trace.steps[i-1];
+        if(step){await click(p,step.id);}
+        const actual=await p.evaluate(`(()=>{const f=document.body.routeCheck.frame();return {url:location.pathname+location.search,visits:f.visits,painted:[...new Set([...document.querySelectorAll('[data-k]')].filter(n=>!n.children.length&&n.textContent).map(n=>n.textContent))].sort(),links:Object.fromEntries([...document.querySelectorAll('a[data-testid]')].map(n=>[n.dataset.testid,n.getAttribute('href')]))}})()`);
+        const expected=trace.expected[i];
+        assert.deepEqual(actual,{url:expected.url,visits:expected.visits,painted:expected.painted,links:expected.links},'runner location, stack, scene and exact url addresses at '+i);observations+=4;
+        assert.equal(await p.evaluate('journeyDocument'),token,'journey retains its document');observations++;
+        if(step?.op==='link'){assert.equal((await read(p)).focus,'BODY','navigation arrival focus');observations++;}
+        for(const href of new Set(Object.values(expected.links))){
+          const cold=await tab();try{
+            await cold.navigate(origin+href);await settle(cold);
+            assert.equal((await read(cold)).url,href,'cold href opens the named state');
+            assert.equal((await read(cold)).heading,href==='/'?'Home':href==='/about'?'About':'Item');
+            assert.equal(await cold.evaluate('document.body.routeCheck.frame().url'),href,'cold engine location equals its address');observations+=3;
+          }finally{await cold.close();}
+        }
+      }
+      // Cold opens above are the only further document requests.
+      assert.equal(await p.evaluate('journeyDocument'),token);assert.deepEqual(p.errors(),[]);
+      console.info(`LINK_JOURNEY=${trace.expected.length} frames ${observations} observations`);
+    }finally{await p.close();}
+  });
+}
+
+export async function navigateCheck(site,tab){
+  const server=publication(site);
+  return siteFor(server.handler,async origin=>{
+    const p=await tab();try{
+      await p.navigate(origin+'/');await settle(p);
+      const token=await p.evaluate('self.navigateDocument=crypto.randomUUID()');
+      const trace=await Bun.file(site+'/navigate-trace.json').json();let observations=0;
+      for(let i=0;i<trace.expected.length;i++){
+        if(i){await p.evaluate(`Promise.allSettled(Object.values(navigation.navigate(${JSON.stringify(trace.steps[i-1].url)})))`);await settle(p);}
+        const actual=await p.evaluate(`({url:location.pathname+location.search,visits:document.body.routeCheck.frame().visits,painted:[...document.querySelectorAll('[data-k]')].filter(n=>!n.children.length&&n.textContent).map(n=>n.textContent).sort(),verdict:document.body.exact.verdict})`);
+        const expected=trace.expected[i];assert.deepEqual(actual,{url:expected.url,visits:expected.visits,painted:expected.painted,verdict:expected.verdict},'development runner navigate frame '+i);observations+=4;
+        assert.equal(await p.evaluate('navigateDocument'),token);assert.equal((await read(p)).focus,'BODY');observations+=2;
+      }
+      assert.deepEqual(p.errors(),[]);
+      console.info(`NAVIGATE_JOURNEY=${trace.expected.length} frames ${observations} observations`);
+      console.info('NAVIGATE=2 accepted locations, 1 refused turn, zero reloads');
     }finally{await p.close();}
   });
 }

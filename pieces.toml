@@ -149,12 +149,11 @@ interface = "web/src/lib.rs"
 # adds 575 for URL values, selected portable glyphs, references and explicit dispositions.
 # Constant-only image and unconditional-only reference paths are deleted. Data-derived
 # ids retain their authored values without reference helpers; unused pages retain bytes.
-# +3 (scene lane): a control the web cannot project is refused naming its control kind.
-# The integrated tree counts 6694 accepted property lines plus 178 item-resource
-# and constructor lines; the two accepted changes meet without new growth.
-# +13 buys authored image hint projection, acceptance wiring and pinned formatting; unsaid pages retain bytes.
-# The merged tree combines main's 6875 lines with these 13 accepted image-hint lines.
-ceiling = 6888
+# +4 publishes constant viewport metadata and safe-area CSS environment lengths.
+# Routed input owns canonical anchors, selected navigation, its byte checks and frame seeds.
+# The integrated source also owns image hints and the shared development surface.
+# +7 retains reactive link ink beside the editable development style table.
+ceiling = 7149 # Counted after integrating image hints, the development surface and routed input.
 
 [[piece]]
 path = "cli"

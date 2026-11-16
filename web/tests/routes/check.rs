@@ -303,6 +303,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/links.rs",
         "web/tests/routes/links.mjs",
         "apps/web-fixture/routes/links/app.contract",
+        "apps/web-fixture/routes/navigate/app.contract",
         "apps/web-fixture/routes/gates/boolean.contract",
         "web/tests/routes/awaited.rs",
         "web/src/route_tests.rs",
@@ -331,7 +332,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         })
         .sum();
     ceiling(lines);
-    println!("routes check: {lines}/3731");
+    println!("routes check: {lines}/4045");
 }
 #[test]
 fn seeded_routes_source_rows_cannot_disappear() {
@@ -350,12 +351,12 @@ fn seeded_routes_source_rows_cannot_disappear() {
 #[test]
 fn seeded_routes_ceiling_refuses_growth() {
     ceiling(0);
-    ceiling(3731);
-    assert!(std::panic::catch_unwind(|| ceiling(3732)).is_err());
+    ceiling(4045);
+    assert!(std::panic::catch_unwind(|| ceiling(4046)).is_err());
 }
 // The ceiling includes routed-link acceptance, visit state, retained seeds and their fixtures.
 fn ceiling(lines: usize) {
-    assert!(lines <= 3731, "routes check: {lines}/3731");
+    assert!(lines <= 4045, "routes check: {lines}/4045");
 }
 #[test]
 fn reference_server_refuses_the_seeded_root_fallback() {
@@ -748,7 +749,9 @@ fn routes_build_shapes() {
         ("link stateless", "routes nav\n  home \"/\"\n    about \"/about\"\n    item \"/items/:id\"\ncomponent S\n  view\n    column\n      text top(nav).url\n      link role=\"link\" href=\"/about\" testId=\"link\"\n        text \"About\"\n".to_owned()),
         ("link stateful", stateful),
     ] {
-        if build(name, &source).0.exit_code == 0 { observed.push((name.into(), "lowered to an anchor while links are awaited".into())); }
+        let (built,out)=build(name,&source);
+        assert_eq!(built.exit_code,0,"{name}: {:?}",built.findings);
+        assert!(std::fs::read_to_string(out.join("index.html")).unwrap().contains("href=\"/about\""));
     }
     let rows: Vec<Value> =
         serde_json::from_str(include_str!("../routes-disagreements.json")).unwrap();

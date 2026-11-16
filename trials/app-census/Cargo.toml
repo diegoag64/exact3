@@ -5,6 +5,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 [dependencies]
+exact-location = { path = "../../location" }
 exact-scene-images = { path = "../../scene/images" }
 exact-engine-images = { path = "../../engine/images" }
 contract = { path = "../../contract/cli" }

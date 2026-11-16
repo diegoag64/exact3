@@ -156,7 +156,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::FontShorthand => Typography,
         P::HeadCanonical | P::HeadDescription | P::HeadEdited | P::HeadImage | P::HeadRobots |
         P::HeadStatus | P::HeadTitle | P::InteractiveWidget => Metadata("document metadata needs a head-output seam"),
-        P::ViewportFit => Metadata("document viewport metadata awaits the publication head call"),
+        P::ViewportFit => Elsewhere("the standalone document owns viewport metadata"),
         P::AlertPart => Elsewhere("alert parts supply the dialog label and description"),
         P::NavigationBar => Inert("the browser presents the author's header, not a platform navigation bar"),
         P::NavigationScroll => Inert("the browser scrolls the author's document; no platform bar follows this scroller"),
@@ -327,7 +327,15 @@ pub(crate) fn expression(
         return Ok("...{}".into());
     }
     if id == PropId::Href && namespace == super::nodes::HTML && crate::routes::enabled(plan) {
-        return Err("routed href needs engine navigation input; use a route action until links are projected".into());
+        let value = match serde_json::from_str::<String>(value) {
+            Ok(raw) => crate::resource::quote(&if raw.starts_with('/') && !raw.starts_with("//") {
+                crate::routes::address(plan, &raw)?
+            } else {
+                raw
+            }),
+            Err(_) => format!("routeHref({value})"),
+        };
+        return Ok(format!("href:{value}"));
     }
     let (name, printer) = row(id, tag, namespace)?;
     if matches!(printer, Printer::Reference | Printer::References) {
@@ -640,7 +648,6 @@ fn alert_targets(
     Ok(out)
 }
 /// Document metadata is evaluated at build, never replayed as a DOM attribute.
-#[cfg(test)]
 pub(crate) fn document(plan: &exact_plan::Plan, mut html: String) -> Result<String, String> {
     let mut fit = None;
     for b in plan

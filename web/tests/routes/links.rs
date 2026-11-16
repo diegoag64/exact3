@@ -2,7 +2,7 @@ use super::generate;
 use serde_json::json;
 
 #[test]
-fn links_publication_has_named_dependency() {
+fn links_publish_canonical_anchors() {
     let dir = tempfile::tempdir().unwrap();
     let result = exact_static_web::build(&exact_static_web::Build {
         app: generate::root().join("apps/web-fixture/routes/links"),
@@ -10,9 +10,146 @@ fn links_publication_has_named_dependency() {
         development: false,
         fragment: None,
     });
-    assert_eq!(result.exit_code, 1);
-    assert_eq!(result.findings[0].message, "Unreachable link /items/%61");
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(dir.path().join("site/index.html")).unwrap();
+    assert!(html.contains("href=\"/items/a\""), "{html}");
 }
+#[test]
+fn routed_input_publications_hold_their_byte_ceiling() {
+    let limits: toml::Value = toml::from_str(include_str!("../../ratchets.toml")).unwrap();
+    let mut failures = vec![];
+    for name in ["links", "navigate"] {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("site");
+        let built = exact_static_web::build(&exact_static_web::Build {
+            app: generate::root().join(format!("apps/web-fixture/routes/{name}")),
+            out: out.clone(),
+            development: false,
+            fragment: None,
+        });
+        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        let files = built.result["files"].as_array().unwrap();
+        assert!(files.len() >= 5);
+        for file in files {
+            assert_eq!(
+                std::fs::metadata(out.join(file["file"].as_str().unwrap()))
+                    .unwrap()
+                    .len(),
+                file["raw"].as_u64().unwrap()
+            );
+            for key in ["raw", "brotli"] {
+                let limit = limits["routed_input_pages"][key].as_integer().unwrap() as u64;
+                let accepts = |size| size <= limit;
+                if !accepts(file[key].as_u64().unwrap()) {
+                    failures.push(format!(
+                        "{name}/{} {key}: {}/{limit}",
+                        file["file"], file[key]
+                    ));
+                }
+                assert!(!accepts(limit + 1));
+                assert!(accepts(0));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn link_trace(case: &generate::Case) -> serde_json::Value {
+    use exact_kernel::{Kernel, PropId};
+    let plan =
+        contract::compile_path(&generate::root().join(&case.subject).join("app.contract")).unwrap();
+    let links = exact_runner::RunnerLinks {
+        router: Some(exact_engine_interim::checked_router),
+        ..exact_runner::RunnerLinks::ALL
+    };
+    let mut runner = exact_runner::Runner::boot_with_delivery_linked(
+        links,
+        plan,
+        (),
+        Kernel::with_monospace(),
+        None,
+        vec![],
+        Default::default(),
+        Default::default(),
+        &case.entry,
+    )
+    .unwrap();
+    let mut frames = vec![];
+    let mut url = String::new();
+    let mut visits = vec![];
+    for step in std::iter::once(None).chain(case.steps.iter().map(Some)) {
+        let mut verdict = "Accepted";
+        if let Some(step) = step {
+            let key = runner
+                .kernel()
+                .find_first_by_test_id(step["id"].as_str().unwrap())
+                .unwrap();
+            let node = runner.kernel().node_by_key(key).unwrap();
+            if step["op"] == "link" {
+                let href =
+                    exact_engine_host::canonical_url(runner.plan(), node.props.str(PropId::Href))
+                        .unwrap();
+                runner.host_go(&href).unwrap();
+            } else if step["op"] == "navigate" {
+                let id = node.id;
+                verdict = if runner
+                    .dispatch(
+                        id,
+                        exact_runner::Event::Navigate(step["url"].as_str().unwrap().into()),
+                    )
+                    .is_ok()
+                {
+                    "Accepted"
+                } else {
+                    "CommitRefused"
+                };
+            } else {
+                let id = node.id;
+                runner.dispatch(id, exact_runner::Event::Press).unwrap();
+            }
+        }
+        if let Some(change) = runner.take_router_change() {
+            url = change.location();
+            visits = change.visits;
+        }
+        fn read(
+            node: exact_kernel::NodeRef<'_>,
+            plan: &exact_plan::Plan,
+            texts: &mut std::collections::BTreeSet<String>,
+            links: &mut std::collections::BTreeMap<String, String>,
+        ) {
+            if let Some(text) = node.props.str(PropId::Text).filter(|s| !s.is_empty()) {
+                texts.insert(text.into());
+            }
+            if let (Some(id), Some(href)) =
+                (node.props.str(PropId::TestId), node.props.str(PropId::Href))
+            {
+                links.insert(
+                    id.into(),
+                    exact_engine_host::canonical_url(plan, Some(href)).unwrap(),
+                );
+            }
+            for child in node.child_nodes() {
+                read(child, plan, texts, links);
+            }
+        }
+        let mut texts = Default::default();
+        let mut links = Default::default();
+        for root in runner.kernel().roots() {
+            read(
+                runner.kernel().node(root).unwrap(),
+                runner.plan(),
+                &mut texts,
+                &mut links,
+            );
+        }
+        frames.push(
+            json!({"url":url,"visits":visits,"painted":texts,"links":links,"verdict":verdict}),
+        );
+    }
+    json!({"steps":case.steps,"expected":frames})
+}
+
 #[test]
 fn visit_state_publishes() {
     let dir = tempfile::tempdir().unwrap();
@@ -28,7 +165,10 @@ fn visit_state_publishes() {
 #[test]
 #[ignore = "Chrome links and browser history state run hourly"]
 fn links_browser_acceptance() {
-    browser(&[("links", "apps/web-fixture/routes/links")]);
+    browser(&[
+        ("links", "apps/web-fixture/routes/links"),
+        ("navigate", "apps/web-fixture/routes/navigate"),
+    ]);
 }
 
 #[test]
@@ -45,7 +185,7 @@ fn browser(apps: &[(&str, &str)]) {
         let result = exact_static_web::build(&exact_static_web::Build {
             app: generate::root().join(app),
             out: site.clone(),
-            development: false,
+            development: name == "links" || name == "navigate",
             fragment: None,
         });
         assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
@@ -85,7 +225,108 @@ fn browser(apps: &[(&str, &str)]) {
             }
             sites["seeds"] = seeds;
         }
+        if name == "navigate" {
+            let case = generate::case(
+                "navigate",
+                app,
+                "/",
+                json!([
+                    {"op":"navigate","id":"navigator","url":"/about"},
+                    {"op":"navigate","id":"navigator","url":"/items/a"},
+                    {"op":"navigate","id":"navigator","url":"/items/%2F"}
+                ]),
+                &[],
+            );
+            let trace = link_trace(&case);
+            assert_eq!(trace["expected"][3]["verdict"], "CommitRefused", "{trace}");
+            std::fs::write(
+                site.join("navigate-trace.json"),
+                serde_json::to_vec(&trace).unwrap(),
+            )
+            .unwrap();
+            let mut seeds = json!({});
+            for (seed, from, to) in [
+                (
+                    "wrong-location",
+                    "const p0=e.location;",
+                    "const p0='/about';",
+                ),
+                (
+                    "ignored-action",
+                    "n._navigateRun=row.press;",
+                    "n._navigateRun=()=>{};",
+                ),
+            ] {
+                let mutant = dir.path().join(seed);
+                let mut applied = 0;
+                for artifact in &result.artifacts {
+                    let path = std::path::Path::new(&artifact.path);
+                    let file = path.strip_prefix(&site).unwrap();
+                    let original = std::fs::read_to_string(path).unwrap();
+                    let count = original.matches(from).count();
+                    assert!(count <= 1);
+                    applied += count;
+                    let target = mutant.join(file);
+                    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                    std::fs::write(target, original.replacen(from, to, 1)).unwrap();
+                }
+                assert!(applied > 0, "{seed}: missing anchor");
+                std::fs::write(
+                    mutant.join("navigate-trace.json"),
+                    serde_json::to_vec(&trace).unwrap(),
+                )
+                .unwrap();
+                seeds[seed] = json!(mutant);
+            }
+            sites["navigateSeeds"] = seeds;
+        }
+        if name == "links" {
+            let case = generate::case(
+                "links",
+                app,
+                "/",
+                json!([
+                    {"op":"link","id":"item-link"},
+                    {"op":"press","id":"change"},
+                    {"op":"link","id":"state-link"},
+                    {"op":"press","id":"change"},
+                    {"op":"link","id":"row-c"}
+                ]),
+                &[],
+            );
+            let trace = link_trace(&case);
+            std::fs::write(
+                site.join("links-trace.json"),
+                serde_json::to_vec(&trace).unwrap(),
+            )
+            .unwrap();
+            let mut seeds = json!({});
+            for (seed,from,to) in [
+                ("stale-href", "function routeHref(raw){", "const seedHrefs=new Map();function routeHref(raw){const key=raw.slice(0,-1);raw=seedHrefs.get(key)||raw;seedHrefs.set(key,raw);"),
+                ("document-reload", "event.intercept({handler()", "return;event.intercept({handler()"),
+                ("modified-intercepted", "navigation.addEventListener('navigate',event=>{", "r.addEventListener('click',e=>{if(e.ctrlKey||e.metaKey){e.preventDefault();navigation.navigate(e.target.closest('a').href);}});navigation.addEventListener('navigate',event=>{"),
+                ("noncanonical-href", "href:\"/items/a\"", "href:\"/items/%61\"")
+            ] {
+                let mutant=dir.path().join(seed);let mut applied=0;
+                for artifact in &result.artifacts {
+                    let path=std::path::Path::new(&artifact.path);
+                    let file=path.strip_prefix(&site).unwrap();
+                    let original=std::fs::read_to_string(path).unwrap();
+                    let count=original.matches(from).count();assert!(count<=1,"{seed}: duplicate anchor in {file:?}");applied+=count;
+                    let target=mutant.join(file);std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                    std::fs::write(target,original.replacen(from,to,1)).unwrap();
+                }
+                assert!(applied>0,"{seed}: missing anchor");
+                std::fs::write(mutant.join("links-trace.json"),serde_json::to_vec(&trace).unwrap()).unwrap();seeds[seed]=json!(mutant);
+            }
+            sites["linkSeeds"] = seeds;
+        }
         sites[name] = json!(site);
+    }
+    if let Some(output) = std::env::var_os("EXACT_LINKS_CASES") {
+        sites["temporary"] = json!(dir.keep());
+        std::fs::write(output, serde_json::to_vec(&sites).unwrap()).unwrap();
+        return;
     }
     assert!(std::process::Command::new("bun")
         .args([

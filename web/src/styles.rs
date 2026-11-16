@@ -261,6 +261,14 @@ fn value(
             Dimension::Points(n) => format!("{n}px"),
             Dimension::Percent(n) => format!("{n}%"),
             Dimension::Viewport(unit, n) => format!("{n}{}", unit.name()),
+            Dimension::Env(edge, plus) => {
+                let value = format!("env(safe-area-inset-{})", edge.name());
+                if plus == 0.0 {
+                    value
+                } else {
+                    format!("calc({value} + {plus}px)")
+                }
+            }
             _ => return Err(format!("dimension {} projection", id.name())),
         },
         (Printer::LineHeight, RowValue::LineHeight(line)) => line.css(),

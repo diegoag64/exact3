@@ -120,7 +120,7 @@ helper_brotli = 352
 # +2: a page with a timer takes the route runtime (the one-shot deadline's two conditions).
 [routes_source]
 # +1 formats the timer guard: a timer input already owns its transaction.
-lines = 652 # +6 buys development-owned turns, general surfaces and their pinned Rust formatting; release bytes do not grow.
+lines = 843 # Canonical input, development-owned turns and their combined transaction guard.
 
 # Tabs pay for root selection and retained scalar frames; unused pages keep their exact bytes.
 # Browser-entry focus restoration adds 126 raw / 19 Brotli script bytes.
@@ -254,6 +254,19 @@ script_brotli = 4691
 raw = 952
 brotli = 453
 
+# The Navigation API input is selected only by routed links or navigate.
+[routed_link_input]
+raw = 882
+brotli = 383
+[navigate_input]
+raw = 965
+brotli = 416
+[navigate_attachment]
+raw = 351
+brotli = 176
+[routed_href]
+raw = 98
+brotli = 85
 # Item families link membership reconciliation into the existing transaction.
 [src3_items]
 raw = 15118
@@ -267,3 +280,13 @@ brotli = 732
 [src3_constructors]
 raw = 12158
 brotli = 3906
+
+# Dynamic default link ink accepts only the compiler's LinkText/inherit values.
+[routed_link_ink]
+raw = 204
+brotli = 129
+
+# The full selected closure, including the existing transaction and router.
+[routed_input_pages]
+raw = 23887
+brotli = 7027

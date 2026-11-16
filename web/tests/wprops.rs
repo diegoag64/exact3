@@ -342,3 +342,18 @@ fn wprops_literal_marker_text_does_not_link_image_code() {
         );
     }
 }
+
+#[test]
+fn viewport_fit_publishes_safe_area_environment_lengths() {
+    let source = "component SafeArea\n  view\n    column viewport-fit=\"cover\" padding-top=\"env(safe-area-inset-top)\" padding-right=\"env(safe-area-inset-right)\" padding-bottom=\"env(safe-area-inset-bottom)\" padding-left=\"env(safe-area-inset-left)\"\n      text \"Safe\"\n";
+    let (temp, result) = build(source);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+    assert_eq!(html.matches("viewport-fit=cover").count(), 1);
+    for edge in ["top", "right", "bottom", "left"] {
+        assert!(
+            html.contains(&format!("padding-{edge}:env(safe-area-inset-{edge})")),
+            "{html}"
+        );
+    }
+}

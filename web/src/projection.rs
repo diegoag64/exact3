@@ -127,7 +127,8 @@ fn emit(
     let range = provenance::range(map, site.0 as usize, app).map_err(unsupported)?;
     let requirement = if node.is_inline_run() {
         Some("inline run projection")
-    } else if node.is_root && !crate::routes::joined(runner.plan())
+    } else if node.is_root
+        && !crate::routes::joined(runner.plan())
         && matches!(
             node.style.get(StyleId::Height),
             RowValue::Dimension(exact_kernel::Dimension::Percent(_))
@@ -151,7 +152,11 @@ fn emit(
     let css = styles(&node, site.0, runner.plan(), census)
         .map(|css| format!("{reset}{css}"))
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
-    let mut attrs = if *live { format!(" data-k=\"n{}\"", site.0) } else { String::new() } + if pressable { " type=\"button\"" } else { "" };
+    let mut attrs = if *live {
+        format!(" data-k=\"n{}\"", site.0)
+    } else {
+        String::new()
+    } + if pressable { " type=\"button\"" } else { "" };
     for (id, value) in node.props.iter() {
         let key = format!("property {}:{}", site.0, id.name());
         census.want(key.clone());
@@ -181,8 +186,21 @@ fn emit(
                         .range(range.clone())
                         .into());
                 }
-                let href = exact_route::canonical(raw);
-                if !runner.route_matches(&href) || !routes.iter().any(|(url, _)| *url == href) {
+                let href = if runner.plan().router.is_some()
+                    && raw.starts_with('/')
+                    && !raw.starts_with("//")
+                {
+                    crate::routes::address(runner.plan(), raw).map_err(|why| {
+                        unsupported(format!("Unreachable link {raw}: {why}")).range(range.clone())
+                    })?
+                } else {
+                    exact_route::canonical(raw)
+                };
+                if href.starts_with('/')
+                    && !href.starts_with("//")
+                    && (!runner.route_matches(&href)
+                        || (!*live && !routes.iter().any(|(url, _)| url == &href)))
+                {
                     return Err(unsupported(format!("Unreachable link {href}"))
                         .range(range.clone())
                         .into());
@@ -313,8 +331,10 @@ pub(crate) fn boot(plan: exact_plan::Plan, route: &str) -> Result<Runner<()>, Bo
     .map_err(|e| unsupported(format!("Static settlement failed: {e:?}")).into())
 }
 
-pub(crate) fn heading_tag(props:&exact_kernel::PropList)->Result<Option<String>,String>{
-    let level=props.heading();
-    if level.is_some_and(|n|!(1..=6).contains(&n)){return Err("Heading level must be 1 to 6".into());}
-    Ok(level.map(|n|format!("h{n}")))
+pub(crate) fn heading_tag(props: &exact_kernel::PropList) -> Result<Option<String>, String> {
+    let level = props.heading();
+    if level.is_some_and(|n| !(1..=6).contains(&n)) {
+        return Err("Heading level must be 1 to 6".into());
+    }
+    Ok(level.map(|n| format!("h{n}")))
 }

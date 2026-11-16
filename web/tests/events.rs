@@ -13,10 +13,6 @@ fn every_generated_event_has_one_disposition() {
         let kind = E::from_wire(wire as u8).unwrap();
         match disposition(kind) {
             Disposition::Lowered(row) => assert!(!row.dom.is_empty()),
-            Disposition::Elsewhere { owner, check } => {
-                assert!(!owner.is_empty());
-                assert!(!check.is_empty());
-            }
             Disposition::Refused(reason) => assert!(
                 reason.to_lowercase().contains(name.as_str().unwrap()),
                 "{kind:?}: {reason}"
@@ -33,7 +29,12 @@ fn event_payloads_and_attachments_follow_the_runner() {
     assert_eq!(admit(E::Scroll).unwrap().carried, Carried::Scroll);
     assert_eq!(admit(E::Scroll).unwrap().attachment, Attachment::Frame);
     assert_eq!(admit(E::Reachend).unwrap().attachment, Attachment::Edge);
-    for kind in [E::Navigate, E::Submit] {
+    assert_eq!(admit(E::Navigate).unwrap().carried, Carried::Location);
+    assert_eq!(
+        admit(E::Navigate).unwrap().attachment,
+        Attachment::Navigation
+    );
+    for kind in [E::Submit] {
         assert!(admit(kind).is_err());
     }
 }
@@ -265,6 +266,15 @@ fn cases() -> serde_json::Value {
             .handlers
             .iter()
             .map(|h| format!("{:?}", h.event)),
+    );
+    actual.extend(
+        contract::compile(include_str!(
+            "../../apps/web-fixture/routes/navigate/app.contract"
+        ))
+        .unwrap()
+        .handlers
+        .iter()
+        .map(|h| format!("{:?}", h.event)),
     );
     let expected: std::collections::BTreeSet<_> = (0..85)
         .filter_map(E::from_wire)
@@ -519,7 +529,7 @@ fn events_recorded_app_census() {
     let kinds = schema["enums"]["EventKind"].as_array().unwrap();
     let mut before = 0;
     let mut after = 0;
-    let mut elsewhere = 0;
+    let elsewhere = 0;
     let mut apps = 0;
     for file in std::fs::read_dir(root().join("trials/app-census/data")).unwrap() {
         let file = file.unwrap().path();
@@ -549,7 +559,6 @@ fn events_recorded_app_census() {
             was += count;
             match disposition(E::from_wire(wire as u8).unwrap()) {
                 Disposition::Lowered(_) => {}
-                Disposition::Elsewhere { .. } => elsewhere += count,
                 Disposition::Refused(_) => now += count,
             }
         }

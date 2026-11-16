@@ -1,25 +1,8 @@
 [
   {
     "check": "routes-behaviour/apps/web-fixture/routes",
-    "reason": "link awaits an engine navigation input; page lifecycle awaits comparison",
+    "reason": "page lifecycle awaits comparison",
     "awaits": [
-      {
-        "op": "click",
-        "reason": "link awaits an engine navigation input",
-        "dimensions": [
-          "same URL",
-          "root",
-          "literal route",
-          "parameter route",
-          "query and fragment",
-          "reserved query refusal",
-          "external origin",
-          "modified click",
-          "target",
-          "download",
-          "focus and scroll"
-        ]
-      },
       {
         "op": "pagehide",
         "reason": "page lifecycle pagehide awaits comparison"

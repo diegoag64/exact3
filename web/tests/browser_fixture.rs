@@ -222,7 +222,11 @@ fn std_site() {
     )
     .unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    println!("SITE_URL=http://{}", listener.local_addr().unwrap());
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    if let Some(file) = std::env::var_os("EXACT_WEB_READY") {
+        std::fs::write(file, &address).unwrap();
+    }
+    println!("SITE_URL={address}");
     std::io::stdout().flush().unwrap();
     let stopping = Arc::new(AtomicBool::new(false));
     let mut connections = Vec::new();
@@ -250,7 +254,9 @@ fn serve(mut stream: TcpStream, site: &std::path::Path) -> bool {
     let mut request = Vec::new();
     let mut chunk = [0u8; 1024];
     while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-        let n = stream.read(&mut chunk).unwrap();
+        let Some(n) = connected(stream.read(&mut chunk)) else {
+            return false;
+        };
         if n == 0 {
             return false;
         }
@@ -262,6 +268,10 @@ fn serve(mut stream: TcpStream, site: &std::path::Path) -> bool {
     let stop = path == "/__stop";
     let (status, mime, bytes) = if stop {
         (200, "text/plain", b"Stopped".to_vec())
+    } else if path == "/__stdout" {
+        println!("FIXTURE_OUTPUT");
+        std::io::stdout().flush().unwrap();
+        (200, "text/plain", b"Output remains open".to_vec())
     } else if path == "/refusals" {
         let mut payloads = refusals::payloads(&refusals::product());
         payloads.extend(refusals::seeded());
@@ -396,10 +406,69 @@ fn serve(mut stream: TcpStream, site: &std::path::Path) -> bool {
             std::fs::read(site.join(name)).unwrap(),
         )
     };
-    write!(stream, "HTTP/1.1 {status} {}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        if status == 200 {"OK"} else {"Not Found"}, bytes.len()).unwrap();
-    stream.write_all(&bytes).unwrap();
+    let sent = (|| -> std::io::Result<()> {
+        write!(stream, "HTTP/1.1 {status} {}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        if status == 200 {"OK"} else {"Not Found"}, bytes.len())?;
+        stream.write_all(&bytes)
+    })();
+    connected(sent);
     stop
+}
+
+fn connected<T>(result: std::io::Result<T>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+            ) =>
+        {
+            None
+        }
+        Err(error) => panic!("fixture connection: {error}"),
+    }
+}
+
+#[test]
+fn seeded_client_hangup_keeps_the_next_request_alive() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("index.html"), vec![b'x'; 16 * 1024 * 1024]).unwrap();
+    std::fs::create_dir(temp.path().join("products-site")).unwrap();
+    std::fs::write(temp.path().join("products-site/routes.json"), "{}").unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let site = temp.path().to_owned();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            assert!(!serve(listener.accept().unwrap().0, &site));
+        }
+    });
+    let mut abandoned = TcpStream::connect(address).unwrap();
+    abandoned
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    let mut prefix = [0; 128];
+    assert!(abandoned.read(&mut prefix).unwrap() > 0);
+    abandoned.shutdown(std::net::Shutdown::Both).unwrap();
+    drop(abandoned);
+    let mut next = TcpStream::connect(address).unwrap();
+    next.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    next.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    let mut response = Vec::new();
+    let answered = next.read_to_end(&mut response);
+    let alive = server.join();
+    assert!(
+        alive.is_ok(),
+        "a closed client must not end the fixture server"
+    );
+    answered.unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 200 OK"));
+    assert!(response.ends_with(&vec![b'x'; 16 * 1024 * 1024]));
 }
 
 #[test]

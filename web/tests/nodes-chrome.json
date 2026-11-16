@@ -79,7 +79,7 @@
   },
   {
    "property": "viewportFit",
-   "reason": "document viewport metadata awaits the publication head call"
+   "reason": "the standalone document owns viewport metadata"
   },
   {
    "property": "interactiveWidget",

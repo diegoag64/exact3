@@ -366,6 +366,8 @@ fn routes_tabs_script_cost() {
         "route-url.js",
         "route-instances.js",
         "route-dev.js",
+        "route-links.js",
+        "route-href.js",
     ]
     .iter()
     .map(|p| {

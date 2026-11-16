@@ -7,9 +7,118 @@ use crate::{
 use exact_plan::Plan;
 use serde_json::json;
 
+pub(crate) fn input(plan: &Plan) -> bool {
+    plan.router.is_some()
+        && (plan
+            .handlers
+            .iter()
+            .any(|h| h.event == exact_plan::EventKind::Navigate)
+            || plan.bindings.iter().any(|b| {
+                b.kind == exact_plan::BindingKind::Prop && b.id == exact_kernel::PropId::Href as u16
+            }))
+}
+pub(crate) fn address(plan: &Plan, raw: &str) -> Result<String, String> {
+    use exact_location::{Kind, Param, Place, Presentation, Route, Routes};
+    let params: Vec<Vec<_>> = plan
+        .routes
+        .iter()
+        .map(|r| {
+            plan.str(r.pattern)
+                .split('/')
+                .filter_map(|s| s.strip_prefix(':').map(|n| (n, true)))
+                .chain(plan.query_params.iter().map(|q| (plan.str(q.name), false)))
+                .map(|(name, required)| Param {
+                    name,
+                    kind: Kind::Text,
+                    required,
+                })
+                .collect()
+        })
+        .collect();
+    let rows: Vec<_> = plan
+        .routes
+        .iter()
+        .zip(&params)
+        .filter(|(r, _)| !r.notfound)
+        .map(|(r, params)| Route {
+            name: plan.str(r.name),
+            pattern: plan.str(r.pattern),
+            params,
+            places: &[Place::Main],
+            contexts: &[],
+            default_context: None,
+            outlets: &[],
+            parent: r.parent.map(|p| plan.str(plan.routes[p.0 as usize].name)),
+            presentation: Presentation::Column,
+        })
+        .collect();
+    let table = Routes::new(&rows).map_err(|e| e.to_string())?;
+    match table.open(raw) {
+        Ok(value) => table.url(&value).map_err(|e| e.to_string()),
+        Err(error)
+            if error.reason == exact_location::Reason::UnknownRoute
+                && plan.routes.iter().any(|r| r.notfound) =>
+        {
+            table.unmatched_url(raw).map_err(|e| e.to_string())
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+fn navigation_helpers(plan: &Plan) -> Result<String, String> {
+    let authored = plan
+        .handlers
+        .iter()
+        .any(|h| h.event == exact_plan::EventKind::Navigate);
+    let mut js = checked_route_hooks(
+        include_str!("route-links.js").into(),
+        &[
+            (
+                "/*action*/",
+                if authored {
+                    "if(owner){owner._navigateRun({location:raw,stopPropagation(){}});return;}"
+                } else {
+                    ""
+                },
+            ),
+            (
+                "/*owner*/",
+                if authored {
+                    "let owner=anchor;while(owner&&!owner._navigateRun)owner=owner.parentElement;owner??=r.querySelector('[data-route-navigate]');"
+                } else {
+                    "const owner=null;"
+                },
+            ),
+        ],
+    )?;
+    if plan.bindings.iter().any(|b| {
+        b.kind == exact_plan::BindingKind::Prop
+            && b.id == exact_kernel::PropId::Href as u16
+            && crate::resource::expr(plan, b.expr)
+                .ok()
+                .is_none_or(|js| serde_json::from_str::<String>(&js).is_err())
+    }) {
+        js = include_str!("route-href.js").to_owned() + &js;
+    }
+    Ok(js)
+}
+#[test]
+fn seeded_navigation_hooks_refuse_missing_and_duplicate_anchors() {
+    let original = include_str!("route-links.js").to_owned() + "})();</script>";
+    for anchor in ["/*action*/", "/*owner*/", "})();</script>"] {
+        for replacement in [String::new(), anchor.repeat(2)] {
+            let source = original.replacen(anchor, &replacement, 1);
+            assert!(checked_route_hooks(source, &[(anchor, "")]).is_err());
+        }
+    }
+}
+
 pub(crate) fn enabled(plan: &Plan) -> bool {
     plan.router.is_some()
-        && (expanded(plan) && client(plan)
+        && (plan
+            .handlers
+            .iter()
+            .any(|h| h.event == exact_plan::EventKind::Navigate)
+            || expanded(plan) && client(plan)
             || crate::admission::clock::enabled(plan)
             || plan
                 .routes
@@ -147,7 +256,8 @@ pub(crate) fn varies(plan: &Plan, sample: &str) -> bool {
         || crate::url_inputs::needed(plan)
 }
 pub(crate) fn stateful(plan: &Plan) -> bool {
-    visit_state(plan)
+    (input(plan) && enabled(plan))
+        || visit_state(plan)
         || (expanded(plan) && client(plan) && retained(plan) && !plan.handlers.is_empty())
         || crate::admission::clock::enabled(plan)
         || joined(plan)
@@ -255,10 +365,21 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             script = instances(&lowered, plan, script, census)?;
         }
         if visit_state(plan) {
-            if !census.development && !crate::resource::guarded(plan, None) {
+            if !census.development
+                && !crate::resource::guarded(plan, None)
+                && !crate::resource::transactional(plan)
+            {
                 script = checked_route_hooks(script, VISIT_ACTION_HOOKS)?;
             }
             script = visit_script(script)?;
+        }
+        if input(plan) {
+            let end = "})();</script>";
+            script = crate::active::events::replace_once(
+                &script,
+                end,
+                &format!("{}{}", navigation_helpers(plan)?, end),
+            )?;
         }
         page.html.push_str(&script);
         return Ok(());
@@ -577,4 +698,63 @@ fn seeded_visit_hooks_refuse_absent_and_duplicate_anchors() {
             assert!(checked_route_hooks(source.clone() + anchor, hooks).is_err());
         }
     }
+}
+
+#[test]
+fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
+    use std::io::Write;
+    let links = contract::compile(include_str!(
+        "../../apps/web-fixture/routes/links/app.contract"
+    ))
+    .unwrap();
+    let navigate = contract::compile(include_str!(
+        "../../apps/web-fixture/routes/navigate/app.contract"
+    ))
+    .unwrap();
+    let view = crate::resource::children(&links, None, None, &mut Census::default()).unwrap();
+    let ink = view
+        .split_once("((v)=>{if(v==='inherit')")
+        .map(|(_, tail)| {
+            [
+                "((v)=>{if(v==='inherit')",
+                tail.split_once("})(").unwrap().0,
+                "})",
+            ]
+            .concat()
+        })
+        .unwrap_or_default();
+    let helpers = [
+        ("routed_link_ink", ink),
+        ("routed_link_input", navigation_helpers(&links).unwrap()),
+        ("navigate_input", navigation_helpers(&navigate).unwrap()),
+        (
+            "navigate_attachment",
+            crate::active::events::runtime(&navigate, false),
+        ),
+        ("routed_href", include_str!("route-href.js").into()),
+    ];
+    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let mut failures = vec![];
+    for (name, source) in helpers {
+        let mut compressed = vec![];
+        {
+            let mut encoder = brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22);
+            encoder.write_all(source.as_bytes()).unwrap();
+        }
+        println!(
+            "HELPER_BYTES {name} {}/{} raw/Brotli",
+            source.len(),
+            compressed.len()
+        );
+        for (key, size) in [("raw", source.len()), ("brotli", compressed.len())] {
+            let limit = limits[name][key].as_integer().unwrap() as usize;
+            let accepts = |size| size <= limit;
+            if !accepts(size) {
+                failures.push(format!("{name}.{key}: {size}/{limit}"));
+            }
+            assert!(!accepts(limit + 1), "growth seed");
+            assert!(accepts(0), "shrinkage");
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

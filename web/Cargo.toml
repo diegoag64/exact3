@@ -6,6 +6,7 @@ license.workspace = true
 description = "Static Contract routes as documents and scoped fragments"
 
 [dependencies]
+exact-location = { path = "../location" }
 contract = { path = "../contract/cli" }
 contract-lower = { path = "../contract/lower" }
 exact-forma = { path = "../forma" }
@@ -22,7 +23,6 @@ brotlic = "0.8.4"
 
 [dev-dependencies]
 brotli = "8"
-exact-location = { path = "../location" }
 exact-engine-api = { path = "../engine/api" }
 exact-engine-interim = { path = "../engine/interim" }
 exact-engine-slice = { path = "../engine/slice" }

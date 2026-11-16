@@ -7,7 +7,7 @@ import {fixtureReady, fixtureDeadlineMs} from './support/browser.mjs';
 
 setDefaultTimeout(fixtureDeadlineMs * 3);
 const root = resolve(import.meta.dir, '../..');
-let server, browser, cdp, site;
+let server, browser, cdp, site, fixtureTemp, fixtureExecutable, serverResult;
 
 // The browser comparison cannot begin until this public build path admits pages.
 // Run explicitly while the location and publication prerequisites are unresolved.
@@ -22,26 +22,40 @@ test.skipIf(!process.env.EXACT_WEB_PAGES_ACCEPTANCE)('pages publication prerequi
   } finally { rmSync(temp, {recursive: true, force: true}); }
 }, 30000);
 
-async function lineMatch(stream, pattern) {
-  const reader = stream.getReader();
-  let text = '', timer;
-  const reading = (async () => {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) throw new Error(`Process stopped before readiness: ${text}`);
-      text += new TextDecoder().decode(value);
-      const found = pattern.exec(text);
-      if (found) {
-        // Continue draining owned output so a child never waits for a full pipe.
-        (async () => { while (!(await reader.read()).done) {} })().catch(() => {});
-        return found[1];
-      }
+async function fixtureBinary(){
+  if(process.env.EXACT_WEB_TEST_BINARY)return process.env.EXACT_WEB_TEST_BINARY;
+  const build=Bun.spawn(['cargo','test','-p','exact-static-web','--test','browser_fixture','--no-run','--message-format=json'],{cwd:root,stdout:'pipe',stderr:'inherit'});
+  const output=await new Response(build.stdout).text();
+  expect(await build.exited,output).toBe(0);
+  const artifact=output.trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.reason==='compiler-artifact'&&row.target.name==='browser_fixture'&&row.executable);
+  if(!artifact)throw Error('browser_fixture build supplied no executable');
+  return artifact.executable;
+}
+
+async function fixtureAddress(file,child) {
+  let timer,active=true;
+  const reading=(async()=>{
+    while(active){
+      try{return (await Bun.file(file).text()).trim();}
+      catch(error){if(error.code!=='ENOENT')throw error;}
+      if(child.exitCode!==null)throw Error(`browser_fixture exited before readiness: ${child.exitCode}`);
+      await new Promise(resolve=>setTimeout(resolve,10));
     }
   })();
-  try { return await Promise.race([reading, new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`browser_fixture did not become ready within ${fixtureDeadlineMs} ms: ${text}`)), fixtureDeadlineMs);
-  })]); } finally { clearTimeout(timer); }
+  try{return await Promise.race([reading,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(`browser_fixture did not become ready within ${fixtureDeadlineMs} ms`)),fixtureDeadlineMs)})]);}
+  finally{active=false;clearTimeout(timer);}
 }
+
+test('a client hangs up mid-response and the next request is answered',async()=>{
+  const seed=Bun.spawn([fixtureExecutable,'--exact','seeded_client_hangup_keeps_the_next_request_alive','--nocapture'],{cwd:root,stdout:'pipe',stderr:'inherit'});
+  const output=await new Response(seed.stdout).text();expect(await seed.exited,output).toBe(0);expect(output).toContain('1 passed');
+});
+
+test('fixture stdout stays owned after readiness and garbage collection',async()=>{
+  Bun.gc(true);
+  expect(await(await fetch(`${site}/__stdout`)).text()).toBe('Output remains open');
+  expect((await fetch(site)).status).toBe(200);
+});
 
 class DevTools {
   constructor(browser) {
@@ -66,9 +80,13 @@ class DevTools {
 }
 
 beforeAll(async () => {
-  server = Bun.spawn(process.env.EXACT_WEB_TEST_BINARY ? [process.env.EXACT_WEB_TEST_BINARY, 'std_site', '--ignored', '--nocapture'] : ['cargo', 'test', '-p', 'exact-static-web', '--test', 'browser_fixture', 'std_site', '--', '--ignored', '--nocapture'],
-    { cwd: root, stdout: 'pipe', stderr: 'inherit' });
-  site = await lineMatch(server.stdout, /SITE_URL=(http:\/\/[^\s]+)/);
+  fixtureTemp=mkdtempSync(resolve(tmpdir(),'exact-fixture-ready-'));
+  const ready=resolve(fixtureTemp,'address');
+  fixtureExecutable=await fixtureBinary();
+  server = Bun.spawn([fixtureExecutable, 'std_site', '--ignored', '--nocapture'],
+    { cwd: root, env:{...process.env,EXACT_WEB_READY:ready}, stdout:'inherit', stderr:'inherit',
+      onExit(_child,code,signal,error){serverResult={code,signal,error};} });
+  site = await fixtureAddress(ready,server);
   browser = await cdpBrowser();
   cdp = new DevTools(browser);
 }, fixtureDeadlineMs * 3);
@@ -80,10 +98,17 @@ afterAll(async () => {
       await browser.close();
     }
   } finally {
-    if (site) await fetch(`${site}/__stop`).catch(() => {});
+    if (site) await fetch(`${site}/__stop`,{signal:AbortSignal.timeout(5000)}).then(response=>response.body?.cancel()).catch(()=>{});
     if (server) {
-      const deadline = setTimeout(() => server.kill(), 5000);
-      try { expect(await server.exited).toBe(0); } finally { clearTimeout(deadline); }
+      try {
+        const deadline=performance.now()+5000;
+        while(!serverResult){
+          if(performance.now()>=deadline){server.kill('SIGKILL');throw Error('browser_fixture did not exit after its stop request');}
+          await new Promise(resolve=>setTimeout(resolve,10));
+        }
+        if(serverResult.error)throw serverResult.error;
+        expect(serverResult.code).toBe(0);
+      }finally{if(fixtureTemp)rmSync(fixtureTemp,{recursive:true,force:true});}
     }
   }
 });
