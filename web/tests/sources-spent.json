@@ -1,0 +1,155 @@
+{
+  "apps/notes/404.html": {
+    "after_brotli": 7318,
+    "after_raw": 24887,
+    "after_script": 23776,
+    "after_script_brotli": 7074,
+    "after_sha256": "c830c1715121775427c6be772515c2c5a69848028f6f2711e033eebc69ccabc3",
+    "before_brotli": 7339,
+    "before_raw": 24928
+  },
+  "apps/notes/index.html": {
+    "after_brotli": 7216,
+    "after_raw": 24296,
+    "after_script": 23776,
+    "after_script_brotli": 7074,
+    "after_sha256": "56476c81146f47a758e5b7c40cc1e96933a81661659a11b26b355a1331ca60b8",
+    "before_brotli": 7233,
+    "before_raw": 24337
+  },
+  "apps/notes/routes/1.html": {
+    "after_brotli": 7280,
+    "after_raw": 24662,
+    "after_script": 23776,
+    "after_script_brotli": 7074,
+    "after_sha256": "d51b2a76129044eeac7a057f759a9ca13f04e4be2a2e53a18fdb38609c6722de",
+    "before_brotli": 7302,
+    "before_raw": 24703
+  },
+  "apps/web-fixture/clock/404.html": {
+    "after_brotli": 6712,
+    "after_raw": 20921,
+    "after_script": 20573,
+    "after_script_brotli": 6610,
+    "after_sha256": "1fe01f13d0d1ffec5b4b2438c24b7736e18cf85d786868878662e35347f4ecf3",
+    "before_brotli": 6732,
+    "before_raw": 20962
+  },
+  "apps/web-fixture/clock/away/index.html": {
+    "after_brotli": 6723,
+    "after_raw": 20967,
+    "after_script": 20573,
+    "after_script_brotli": 6610,
+    "after_sha256": "3432b2b217b9198e132a4cbf47a883dd41b471402ba3bbd600840debdb4e6c79",
+    "before_brotli": 6746,
+    "before_raw": 21008
+  },
+  "apps/web-fixture/clock/index.html": {
+    "after_brotli": 6784,
+    "after_raw": 21341,
+    "after_script": 20573,
+    "after_script_brotli": 6610,
+    "after_sha256": "ba51d971965eca232b2999b87ae53a9a68d36e17ef9514313bc5f2a4dede693d",
+    "before_brotli": 6807,
+    "before_raw": 21382
+  },
+  "apps/web-fixture/routes/about/index.html": {
+    "after_brotli": 7358,
+    "after_raw": 26815,
+    "after_script": 25014,
+    "after_script_brotli": 7006,
+    "after_sha256": "b29c22c8e5e1ed911e8dbefd6607da8a40d15d752dfa3d7d17de60948c19a6e5",
+    "before_brotli": 7362,
+    "before_raw": 26856
+  },
+  "apps/web-fixture/routes/index.html": {
+    "after_brotli": 7328,
+    "after_raw": 26809,
+    "after_script": 25014,
+    "after_script_brotli": 7006,
+    "after_sha256": "fb51e562c822cb6d124b3093c6e53bfbbed2827a9daef4a73696d4ca0ac4d3cd",
+    "before_brotli": 7363,
+    "before_raw": 26850
+  },
+  "apps/web-fixture/routes/routes/2.html": {
+    "after_brotli": 7398,
+    "after_raw": 27611,
+    "after_script": 25014,
+    "after_script_brotli": 7006,
+    "after_sha256": "a4c0edf0a4ffd6d9c0e5b989beb0224485b219deb715a1ce88eb38d2f1dd953d",
+    "before_brotli": 7448,
+    "before_raw": 27652
+  },
+  "apps/web-fixture/routes/routes/3.html": {
+    "after_brotli": 7330,
+    "after_raw": 26838,
+    "after_script": 25014,
+    "after_script_brotli": 7006,
+    "after_sha256": "93101c53596fea8bcf96ea70b07a753fa82f268f212d2af554abf14e106de7a3",
+    "before_brotli": 7356,
+    "before_raw": 26879
+  },
+  "apps/web-fixture/saves/index.html": {
+    "after_brotli": 5161,
+    "after_raw": 21169,
+    "after_script": 18068,
+    "after_script_brotli": 4707,
+    "after_sha256": "3219dfd1289c8e56f40e305bc2f1d3b6cc92d2c5d90c785be3a45be53da7f230",
+    "before_brotli": 5110,
+    "before_raw": 20999
+  },
+  "apps/web-fixture/tabs/404.html": {
+    "after_brotli": 7689,
+    "after_raw": 27578,
+    "after_script": 25433,
+    "after_script_brotli": 7383,
+    "after_sha256": "7012fc4e15b789bc82d5b13d07530131ca34600607fa07f4b5ae40031e08396d",
+    "before_brotli": 7709,
+    "before_raw": 27619
+  },
+  "apps/web-fixture/tabs/cart/index.html": {
+    "after_brotli": 7680,
+    "after_raw": 27464,
+    "after_script": 25433,
+    "after_script_brotli": 7383,
+    "after_sha256": "17d1bd7985cc43737a7b48e99d6c8ed0dba9d94571fdf0df75eba62e483d91b6",
+    "before_brotli": 7697,
+    "before_raw": 27505
+  },
+  "apps/web-fixture/tabs/index.html": {
+    "after_brotli": 7677,
+    "after_raw": 27464,
+    "after_script": 25433,
+    "after_script_brotli": 7383,
+    "after_sha256": "cbdc71a905c9736e1063294dca5834d95a42edbdb0b36a4cc5b1e9565b08157f",
+    "before_brotli": 7697,
+    "before_raw": 27505
+  },
+  "apps/web-fixture/tabs/routes/1.html": {
+    "after_brotli": 7680,
+    "after_raw": 27556,
+    "after_script": 25433,
+    "after_script_brotli": 7383,
+    "after_sha256": "36399eb56e384ba4d883250e04bfb0a4e3e53936a147ddc0a9cc52715b0f09f2",
+    "before_brotli": 7700,
+    "before_raw": 27597
+  },
+  "apps/web-fixture/tabs/routes/2.html": {
+    "after_brotli": 7702,
+    "after_raw": 27620,
+    "after_script": 25433,
+    "after_script_brotli": 7383,
+    "after_sha256": "5b49b17d091e073a50ce3f46d506f3c8d9dac03f58b36d703dd8bbfeb8abfdbd",
+    "before_brotli": 7722,
+    "before_raw": 27661
+  },
+  "apps/web-fixture/tabs/search/index.html": {
+    "after_brotli": 7680,
+    "after_raw": 27466,
+    "after_script": 25433,
+    "after_script_brotli": 7383,
+    "after_sha256": "259d1fdd7c9c44ec087a980d30b16cd645badbeb8b7988c92869fcbd0350224e",
+    "before_brotli": 7695,
+    "before_raw": 27507
+  }
+}

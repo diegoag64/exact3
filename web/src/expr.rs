@@ -57,7 +57,7 @@ pub(crate) const fn opcode(op: Opcode) -> Disposition {
         O::Gt => Lowered("({0}>{1})"),
         O::Ge => Lowered("({0}>={1})"),
         O::Not => Lowered("(!{0})"),
-        O::Jump | O::JumpIfFalse | O::JumpIfNone => Lowered("(c?{0}:{1})"),
+        O::Jump | O::JumpIfFalse | O::JumpIfNone => Lowered("a conditional expression or statements, with equal arm stack shapes"),
         O::Unwrap | O::Pop | O::BindLocal | O::DropLocal | O::Return => Lowered("the stack discipline it states"),
         O::LoadLocal => Lowered("the local, by its index from the first"),
         O::Call => Lowered("by the function's own disposition"),
@@ -149,6 +149,26 @@ pub(crate) fn helpers(html: String) -> String {
         return html;
     }
     html.replacen("<script>(()=>{", &format!("<script>(()=>{{{needed}"), 1)
+}
+
+/// Each region is a frame, including branches that bind no row index.
+pub(crate) fn indexed(plan: &Plan) -> bool {
+    crate::active::walk(
+        plan,
+        plan.bindings
+            .iter()
+            .map(|b| b.expr)
+            .chain(plan.regions.iter().flat_map(|r| [r.subject, r.key]))
+            .chain(
+                plan.handlers
+                    .iter()
+                    .flat_map(|h| h.args.iter().map(move |a| plan.arg(a).expr)),
+            )
+            .chain(plan.handlers.iter().map(|h| plan.action(h.action).body))
+            .collect(),
+    )
+    .iter()
+    .any(|i| i.op == Opcode::LoadIndex)
 }
 
 /// The names the rows and arms around an expression bind, outermost first,
@@ -272,7 +292,7 @@ pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
     let (mut stack, mut locals, mut choices) = (Vec::<Entry>::new(), Vec::<Entry>::new(), vec![]);
     let mut statements = String::new();
     // Conditionals awaiting their join, innermost last, with the callbacks open at each.
-    let mut joins: Vec<(usize, usize, String, Entry)> = vec![];
+    let mut joins: Vec<(usize, usize, String, Option<Entry>, String, usize, usize)> = vec![];
     // Open callbacks: where each ends, its caller's stack, its list and whether it filters.
     let mut callbacks: Vec<(usize, Vec<Entry>, String, bool)> = vec![];
     let (reached, joined) = (slots(plan), crate::routes::joined(plan));
@@ -284,10 +304,30 @@ pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
                 .last()
                 .is_some_and(|j| j.0 == i.pc && j.1 == callbacks.len())
             {
-                let (_, _, condition, yes) = joins.pop().unwrap();
-                let no = pop(&mut stack)?;
-                let js = format!("({condition}?{}:{})", yes.js, no.js);
-                stack.push(entry(js, yes.scalar && no.scalar));
+                let (_, _, condition, yes, yes_statements, prefix, base) = joins.pop().unwrap();
+                let no_statements = statements.split_off(prefix);
+                match yes {
+                    Some(yes) => {
+                        if stack.len() != base + 1 {
+                            return Err("resource branch result shape".into());
+                        }
+                        let no = pop(&mut stack)?;
+                        let js = if yes_statements.is_empty() && no_statements.is_empty() {
+                            format!("({condition}?{}:{})", yes.js, no.js)
+                        } else {
+                            format!("(()=>{{if({condition}){{{yes_statements}return {};}}else{{{no_statements}return {};}}}})()",yes.js,no.js)
+                        };
+                        stack.push(entry(js, yes.scalar && no.scalar));
+                    }
+                    None => {
+                        if stack.len() != base {
+                            return Err("resource statement branch leaves a value".into());
+                        }
+                        statements.push_str(&format!(
+                            "if({condition}){{{yes_statements}}}else{{{no_statements}}}"
+                        ));
+                    }
+                }
             } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
                 let (_, caller, list, filter) = callbacks.pop().unwrap();
                 let body = pop(&mut stack)?;
@@ -326,12 +366,24 @@ pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
             Opcode::LoadLocal => Some(locals.get(id as usize).ok_or("resource local")?.clone()),
             Opcode::JumpIfFalse => {
                 let condition = pop(&mut stack)?.js;
-                choices.push((condition, locals.clone(), stack.clone()));
+                choices.push((
+                    condition,
+                    locals.clone(),
+                    stack.clone(),
+                    statements.len(),
+                    stack.len(),
+                ));
                 None
             }
             Opcode::JumpIfNone => {
                 let top = &stack.last().ok_or("option match")?.js;
-                choices.push((format!("({top}!==null)"), locals.clone(), stack.clone()));
+                choices.push((
+                    format!("({top}!==null)"),
+                    locals.clone(),
+                    stack.clone(),
+                    statements.len(),
+                    stack.len() - 1,
+                ));
                 None
             }
             Opcode::Unwrap => Some(Entry {
@@ -341,8 +393,23 @@ pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
             }),
             Opcode::Pop => pop(&mut stack).map(|_| None)?,
             Opcode::Jump => {
-                let (condition, saved, saved_stack) = choices.pop().ok_or("resource branch")?;
-                joins.push((id as usize, callbacks.len(), condition, pop(&mut stack)?));
+                let (condition, saved, saved_stack, prefix, base) =
+                    choices.pop().ok_or("resource branch")?;
+                let yes = match stack.len().checked_sub(base) {
+                    Some(0) => None,
+                    Some(1) => Some(pop(&mut stack)?),
+                    _ => return Err("resource branch stack shape".into()),
+                };
+                let yes_statements = statements.split_off(prefix);
+                joins.push((
+                    id as usize,
+                    callbacks.len(),
+                    condition,
+                    yes,
+                    yes_statements,
+                    prefix,
+                    base,
+                ));
                 (locals, stack) = (saved, saved_stack);
                 None
             }
@@ -436,6 +503,7 @@ pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
                 frame.and_then(|f| f.0.clone()).ok_or_else(unlowered)?,
                 false,
             )),
+            Opcode::LoadIndex if joined => Some(entry(format!("indices[{id}]"), true)),
             Opcode::LoadIndex => Some(entry(
                 frame.and_then(|f| f.1.clone()).ok_or_else(unlowered)?,
                 true,

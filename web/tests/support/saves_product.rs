@@ -409,8 +409,6 @@ pub fn refusal(s: &Scenario) -> Option<&'static str> {
         && s.case.rsplit('-').next().unwrap().parse::<usize>().unwrap() >= 1
     {
         Some("`option<option<?>>` holds")
-    } else if ["head-refused", "derive-stall"].contains(&s.case.as_str()) {
-        Some("mutation status derives are not generated;")
     } else if s.case.is_empty() && s.assign && s.count * s.sends > 1 {
         Some("mutation actions cannot mix sends and mutation assignments;")
     } else {

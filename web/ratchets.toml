@@ -69,11 +69,12 @@ script_brotli = 1953
 # A refused reply reuses its own apply with a failure answer: document -333 raw / -24 Brotli, script -333 / -23.
 # Synchronous default continuation delivery returns its refusal; unchanged scalar wording
 # and checks selected by numeric arguments/keys keep raw bytes flat; document -2 Brotli, script +4.
+# Refused continuations rearm queued sends: +23 raw/+14 Brotli document, +23 raw script.
 [saves]
-raw = 20999
-brotli = 5110
-script = 17898
-script_brotli = 4671
+raw = 21169
+brotli = 5161
+script = 18068
+script_brotli = 4707
 
 # The expression fixture (apps/web-fixture/expr): every lowered expression row's
 # cases in one page, with each helper it reaches once. A page that reaches no
@@ -94,8 +95,8 @@ script_brotli = 3962
 [clock]
 # The expression-table lowering shares the timer turn: 23661/7324 -> 21368/6804 document bytes.
 # +14 raw / +3 Brotli: the bound default clock.
-raw = 21382
-brotli = 6807
+raw = 21529
+brotli = 6847
 helper_lines = 4
 helper_raw = 595
 helper_brotli = 352
@@ -114,8 +115,9 @@ lines = 646 # +98 buys browser-entry scalar state, checked action hooks and unsu
 # Browser-entry focus restoration adds 126 raw / 19 Brotli script bytes.
 [tabs]
 # Merged node/property runtime adds 10 raw / 7 Brotli bytes for element namespaces.
-script = 25286
-script_brotli = 7355
+# The merged navigation and spent-once source changes compose in this script.
+script = 25433
+script_brotli = 7383
 
 # Exact Studio's canvas (apps/studio): the board's cards from a live list resource, two
 # mutations that refresh it, and a text input. Set at the first measured size.
@@ -148,9 +150,53 @@ brotli = 228
 raw = 10320
 brotli = 2972
 
+# POST reads and writes, two constant headers, ordered nested JSON, reply pointers,
+# constant record state and mutation status derives. Other documents retain their bytes.
+[requests]
+raw = 15296
+brotli = 4664
+
+# Request helper: UTF-8 template expansion, finite float spelling and header validation.
+[requests_wire]
+raw = 478
+brotli = 289
+# Both source closures on the request fixture; these include sorted recursive argument encoders.
+[requests_arguments]
+raw = 1144
+brotli = 261
+# The record/list/filled-option initializer in the request fixture.
+[requests_state]
+raw = 49
+brotli = 53
+# Pending, failed and failure reads through the expression table.
+[requests_status]
+raw = 109
+brotli = 77
+
+# Conditional action arms retain their effects and the statements after their join.
+[requests_branches]
+raw = 14429
+brotli = 4523
+# A row index survives the routed visit and a conditional frame.
+[requests_index]
+raw = 25060
+brotli = 7316
+
+# A standalone POST resource uses the same carriers, row decoder and constant state.
+[requests_resource]
+raw = 7065
+brotli = 2489
+
+# An internal source delivery consumes its turn once, reusing its existing failure application.
+# The pre-feature baselines in sources-spent.json retain the source byte ceiling.
+# Against merged main, routed documents add 147 raw bytes and up to 68 Brotli bytes.
+[source_turn]
+max_brotli_growth = 59
 # Visit-owned scalar state lives in browser entry state, with no page history cache.
 [routed_state]
-raw = 22500
-brotli = 6718
-script = 21318
-script_brotli = 6491
+# The merged spent-once source delivery adds 147 raw / 33 Brotli document bytes
+# and 147 raw / 34 Brotli script bytes to the accepted route-state fixture.
+raw = 22647
+brotli = 6751
+script = 21465
+script_brotli = 6525

@@ -7,32 +7,24 @@ use crate::{
 use exact_plan::{Opcode, Plan, TypeKind};
 use exact_runner::vm::instructions;
 type Checked<T> = Result<T, String>;
-pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, development: bool) -> Checked<()> {
+pub(crate) fn script(
+    plan: &Plan,
+    page: &mut Page,
+    census: &mut Census,
+    development: bool,
+) -> Checked<()> {
     if plan.router.is_some() && !crate::routes::stateful(plan) {
         return Err("mutation routes".into());
-    }
-    if plan.derives.iter().any(|d| {
-        instructions(plan.code(d.body)).any(|i| {
-            i.is_ok_and(|i| {
-                matches!(
-                    i.op,
-                    Opcode::PendingMutation | Opcode::FailedMutation | Opcode::FailureMutation
-                )
-            })
-        })
-    }) {
-        return Err(
-            "mutation status derives are not generated; read mutation status directly in the view or gate".into(),
-        );
     }
     for action in &plan.actions {
         let ops = instructions(plan.code(action.body))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("{e:?}"))?;
         if ops.iter().any(|i| i.op == Opcode::Send)
-            && ops
-                .iter()
-                .any(|i| i.op == Opcode::StoreSlot && plan.mutations.iter().any(|m| m.slot.0 == i.args[0] as u32))
+            && ops.iter().any(|i| {
+                i.op == Opcode::StoreSlot
+                    && plan.mutations.iter().any(|m| m.slot.0 == i.args[0] as u32)
+            })
         {
             return Err(
                 "mutation actions cannot mix sends and mutation assignments; put the assignment in a separate action"
@@ -50,18 +42,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
     }
     for (i, id) in reached.iter().enumerate() {
         let slot = &plan.slots[*id as usize];
-        if slot.persist
-            || !instructions(plan.code(slot.init)).all(|i| {
-                i.is_ok_and(|i| {
-                    matches!(
-                        i.op,
-                        Opcode::Bool | Opcode::Number | Opcode::Str | Opcode::None | Opcode::Return
-                    )
-                })
-            })
-        {
-            return Err("mutation state needs a nonpersisted scalar or empty option literal".into());
-        }
+        crate::resource::sources::state(plan, slot)?;
         js.push_str(&format!("let s{i}={};", expr(plan, slot.init)?));
     }
     let values = (0..reached.len())
@@ -81,33 +62,19 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
             .join(",")
     ));
     if crate::resource::sources::extended(plan) {
-        js.push_str(crate::resource::sources::helpers(plan));
+        js.push_str(&crate::resource::sources::helpers(plan));
     }
     js.push_str("function applyWrite(i,v){const a=read();a[i]=v;restore(a);if(writes[i]>=0){const m=mutations[writes[i]];m.failure=null;if(m.mode==='newest'){if(m.active.length)ended.add(writes[i]);m.active=[];}}}const sources=[");
     for f in &plan.fetches {
-        if !f.headers.is_empty()
-            || (!plan.str(f.body).is_empty() && plan.str(f.body) != "json")
-        {
-            return Err("mutation source needs plain JSON without headers".into());
+        if crate::resource::sources::carried(plan, f) {
+            js.push_str(&crate::resource::sources::request(plan, f)?);
+            js.push(',');
+            continue;
         }
-        let params = plan.fetch_parts(f.params).map(|(name, _)| name).collect::<Vec<_>>();
-        let signature = &plan.sources[f.source.0 as usize];
-        if signature.params.iter().any(|p| {
-            !matches!(
-                plan.type_(plan.source_params[p.0 as usize].ty).kind,
-                TypeKind::String | TypeKind::Number | TypeKind::Bool
-            )
-        }) {
-            return Err(
-                "mutation source arguments need scalar types; flatten the record into scalar parameters".into(),
-            );
-        }
-        if plan.str(f.body) == "json" && params.windows(2).any(|w| w[0] > w[1]) {
-            return Err(
-                "mutation JSON parameters need lexical declaration order; reorder the source parameters and its calls"
-                    .into(),
-            );
-        }
+        let params = plan
+            .fetch_parts(f.params)
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
         let body = if plan.str(f.body).is_empty() {
             "''".into()
         } else {
@@ -140,39 +107,19 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
     }
     js.push_str("],resources=[");
     for (i, row) in plan.resources.iter().enumerate() {
-        if !row.each.is_empty()
-            || row.keep
-            || row.reader
-            || row.placeholder.is_some()
-            || row.initial.len != 0
-            || (!routed
-                && plan.type_(row.ty).kind != TypeKind::Record
-                && row.placeholder_value.len != 0
-                && !matches!(exact_plan::Value::from_bytes(plan.bytes(row.placeholder_value)),Ok(exact_plan::Value::List(items)) if items.is_empty()))
-            || (!routed && !matches!(plan.type_(row.ty).kind, TypeKind::List | TypeKind::Record))
-        {
-            return Err("mutation refresh needs an unseeded list or record resource".into());
-        }
+        let initial = crate::resource::sources::resource(plan, row)?;
         let source = plan
             .fetches
             .iter()
             .position(|f| plan.str(plan.sources[f.source.0 as usize].name) == plan.str(row.source))
             .ok_or("mutation refresh needs a declared source")?;
-        let args = row
-            .args
-            .iter()
-            .map(|a| if routed {expr(plan, plan.arg(a).expr)} else {match crate::lowering::lower(plan, plan.arg(a).expr)?.value {
-                crate::lowering::Expr::Text(text) => Ok(quote(&text)),
-                _ => Err("mutation refresh needs constant string source arguments".into()),
-            }})
-            .collect::<Checked<Vec<_>>>()?
-            .join(",");
+        let args = crate::resource::sources::arguments(plan, row)?;
         let gates = row
             .gate
             .iter()
             .map(|a| expr(plan, plan.arg(a).expr))
             .collect::<Checked<Vec<_>>>()?;
-        js.push_str(&format!("{{value:{},pending:false,failed:false,failure:null,active:null,gate:()=>{},request:()=>requestFor({source},[{args}]),decode:v=>{},source:{},origin:{}}},",if routed { placeholder(plan,row.placeholder_value)? } else if plan.type_(row.ty).kind == TypeKind::Record { value(&exact_runner::runner::resource_placeholder(plan,row,&[],false).ok_or("record resource needs a placeholder")?)? } else { "[]".into() },gates.first().map_or("true",String::as_str),decode(plan,row.ty,&crate::resource::sources::selected(plan,plan.fetches[source].pointer,"v"))?,quote(plan.str(row.source)),quote(plan.str(plan.fetches[source].origin))));
+        js.push_str(&format!("{{value:{},pending:false,failed:false,failure:null,active:null,gate:()=>{},request:()=>requestFor({source},[{args}]),decode:v=>{},source:{},origin:{}}},",initial,gates.first().map_or("true",String::as_str),decode(plan,row.ty,&crate::resource::sources::selected(plan,plan.fetches[source].pointer,"v"))?,quote(plan.str(row.source)),quote(plan.str(plan.fetches[source].origin))));
         let key = format!("resource {i}");
         if !census.drops(&key) {
             census.record(key, "script");
@@ -180,12 +127,22 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
     }
     js.push_str("],mutations=[");
     for row in &plan.mutations {
-        let slot = reached.binary_search(&row.slot.0).map_err(|_| "mutation slot")?;
-        let refresh =
-            &plan.mutation_refreshes[row.refreshes.start as usize..(row.refreshes.start + row.refreshes.len) as usize];
+        let slot = reached
+            .binary_search(&row.slot.0)
+            .map_err(|_| "mutation slot")?;
+        let refresh = &plan.mutation_refreshes
+            [row.refreshes.start as usize..(row.refreshes.start + row.refreshes.len) as usize];
         js.push_str(&format!("{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{},pending:false,failure:null,active:[],waiting:[],then:{},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{}],decode:v=>{}}},",quote(match row.mode {exact_plan::MutationMode::Newest=>"newest",exact_plan::MutationMode::Queue=>"queue",_=>"parallel"}),row.then.map(|id|expr(plan,plan.action(id).body).map(|b|format!("()=>{{{b}}}"))).transpose()?.unwrap_or("null".into()),refresh.iter().map(|r|r.resource.0.to_string()).collect::<Vec<_>>().join(","),decode(plan,row.ty,"v")?));
     }
-    if crate::routes::joined(plan) { js.push_str("];const k='';const items=[];const view=()=>"); } else { js.push_str("];const k='';const view=()=>"); }
+    if crate::routes::joined(plan) {
+        js.push_str(if crate::expr::indexed(plan) {
+            "];const k='';const items=[];const indices=[];const view=()=>"
+        } else {
+            "];const k='';const items=[];const view=()=>"
+        });
+    } else {
+        js.push_str("];const k='';const view=()=>");
+    }
     js.push_str(&children(plan, None, None, census)?);
     js.push(';');
     js.push_str(&format!(
@@ -279,7 +236,9 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
     if development {
         js.push_str(include_str!("mutation-dev.js"));
     }
-    if routed && development { js.push_str(include_str!("route-dev.js")); }
+    if routed && development {
+        js.push_str(include_str!("route-dev.js"));
+    }
     if crate::routes::joined(plan) && development {
         let detail = plan
             .resources
@@ -321,29 +280,4 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
     page.html.push_str(&js);
     Ok(())
-}
-
-/// The resource's declared placeholder, as the page holds it until the reply.
-fn placeholder(plan: &Plan, bytes: exact_plan::Bytes) -> Checked<String> {
-    value(
-        &exact_plan::Value::from_bytes(plan.bytes(bytes))
-            .map_err(|_| "route resource needs a declared placeholder")?,
-    )
-}
-fn value(v: &exact_plan::Value) -> Checked<String> {
-    use exact_plan::Value::*;
-    Ok(match v {
-        Number(n) => serde_json::to_string(n).map_err(|e| e.to_string())?,
-        Bool(b) => b.to_string(),
-        Option(None) => "null".into(),
-        List(items) | Record(items) => format!(
-            "[{}]",
-            items
-                .iter()
-                .map(value)
-                .collect::<Checked<Vec<_>>>()?
-                .join(",")
-        ),
-        v => quote(v.as_str().ok_or("route placeholder needs scalar records")?),
-    })
 }

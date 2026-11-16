@@ -1,15 +1,15 @@
 [
   {
-    "brotli": 7339,
+    "brotli": 7377,
     "file": "404.html",
-    "raw": 24928,
-    "reason": "Browser-owned visits and focus, with inactive paint suppressed where used: +53 measured Brotli bytes; raw bytes shrink."
+    "raw": 25075,
+    "reason": "Browser-owned visits and focus, with inactive paint suppressed where used: +53 measured Brotli bytes; raw bytes shrink. Spent-once source delivery adds 147 raw bytes and 38 Brotli bytes."
   },
   {
-    "brotli": 7233,
+    "brotli": 7271,
     "file": "index.html",
-    "raw": 24337,
-    "reason": "Browser-owned visits and focus, with inactive paint suppressed where used: +49 measured Brotli bytes; raw bytes shrink."
+    "raw": 24484,
+    "reason": "Browser-owned visits and focus, with inactive paint suppressed where used: +49 measured Brotli bytes; raw bytes shrink. Spent-once source delivery adds 147 raw bytes and 38 Brotli bytes."
   },
   {
     "brotli": 71,
@@ -17,9 +17,9 @@
     "raw": 93
   },
   {
-    "brotli": 7302,
+    "brotli": 7343,
     "file": "routes/1.html",
-    "raw": 24703,
-    "reason": "Browser-owned visits and focus, with inactive paint suppressed where used: +50 measured Brotli bytes; raw bytes shrink."
+    "raw": 24850,
+    "reason": "Browser-owned visits and focus, with inactive paint suppressed where used: +50 measured Brotli bytes; raw bytes shrink. Spent-once source delivery adds 147 raw bytes and 41 Brotli bytes."
   }
 ]

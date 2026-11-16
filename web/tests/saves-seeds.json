@@ -26,8 +26,8 @@
     "fixture": "then-state",
     "edits": [
       {
-        "from": "commitView();release();",
-        "to": "release();commitView();"
+        "from": "commitView();scan(true);schedule();release();",
+        "to": "release();commitView();scan(true);schedule();"
       }
     ],
     "browser": true

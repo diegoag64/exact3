@@ -39,12 +39,14 @@ pub(crate) fn extended(plan: &Plan) -> bool {
             _ => false,
         }
     }
-    plan.resources.iter().any(|r| {
-        rich(plan, r.ty)
-            || (transactional(plan)
-                && !crate::routes::enabled(plan)
-                && plan.type_(r.ty).kind == TypeKind::Record)
-    }) || plan.mutations.iter().any(|m| rich(plan, m.ty))
+    request_helpers(plan)
+        || plan.resources.iter().any(|r| {
+            rich(plan, r.ty)
+                || (transactional(plan)
+                    && !crate::routes::enabled(plan)
+                    && plan.type_(r.ty).kind == TypeKind::Record)
+        })
+        || plan.mutations.iter().any(|m| rich(plan, m.ty))
         || plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty())
 }
 pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str) -> Checked<String> {
@@ -115,38 +117,81 @@ pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> 
 }
 const HELPERS:&str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',number:'a number',string:'a string',object:'an object'})[typeof v]}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}function $record(v,fields){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return fields.map(([n,f,o])=>{if(!Object.hasOwn(v,n)){if(o)return null;throw Error('field `'+n+'` is missing')}try{return f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}function $pointer(v,p){for(const t of p.slice(1).split('/')){const k=t.replaceAll('~1','/').replaceAll('~0','~');if(v===null||typeof v!=='object'||!Object.hasOwn(v,k)||(Array.isArray(v)&&! /^(0|[1-9][0-9]*)$/.test(k)))throw Error('the reply has nothing at `'+p+'`');v=v[k]}return v}";
 
-pub(crate) fn helpers(plan: &Plan) -> &'static str {
-    if plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty()) {
+pub(crate) fn helpers(plan: &Plan) -> String {
+    let requests = if request_helpers(plan) {
+        REQUEST_HELPERS
+    } else {
+        ""
+    };
+    let decode = if plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty()) {
         HELPERS
     } else {
         HELPERS.split_once("function $pointer").unwrap().0
-    }
+    };
+    format!("{decode}{requests}")
 }
 
+const APPLY_FAILURE: &str = "function failedTurn(apply){apply({failure:['error',turn.error.message,'']})();sync();try{gates();prepared=view();commitView();release()}catch(cause){console.error(cause)}return verdict='Accepted'}";
+
 /// Hooks must still name the runtime they extend; a missing hook refuses the build.
-pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Checked<String> {
-    if !extended(plan) {
-        return Ok(runtime);
-    }
-    for (from, to) in [
+fn spent(plan: &Plan, mut runtime: String, reuse: bool) -> Checked<String> {
+    let release = if crate::admission::clock::enabled(plan) && reuse {
+        (
+            "tick(timing);release();scan(true);verdict='Accepted';",
+            "scan(true);schedule();tick(timing);release();verdict='Accepted';",
+        )
+    } else {
         (
             "release();scan(true);verdict='Accepted';",
             "scan(true);schedule();release();verdict='Accepted';",
-        ),
+        )
+    };
+    for (from, to) in [
+        release,
         (
             "forced.clear();scan(false);verdict=",
-            "forced.clear();verdict=",
+            if plan
+                .mutations
+                .iter()
+                .any(|m| m.mode == exact_plan::MutationMode::Queue && m.then.is_some())
+            {
+                "forced.clear();scan(false);schedule();verdict="
+            } else {
+                "forced.clear();verdict="
+            },
         ),
         ("}schedule();return verdict;", "}return verdict;"),
         (
             "turn(apply({failure:['error',turn.error.message,'']}))",
-            "failedTurn(entry,turn.error)",
+            if reuse {
+                "failedTurn(apply)"
+            } else {
+                "failedTurn(entry,turn.error)"
+            },
         ),
     ] {
-        if !runtime.contains(from) {
-            return Err(format!("source runtime hook absent: {from}"));
+        if runtime.matches(from).count() != 1 {
+            return Err(format!(
+                "source runtime hook must match exactly once: {from}"
+            ));
         }
         runtime = runtime.replace(from, to);
+    }
+    runtime.push_str(if reuse {APPLY_FAILURE}else{"function failedTurn(entry,error){const row=entry.mutation===undefined?resources[entry.resource]:mutations[entry.mutation];if(entry.mutation===undefined){row.active=null;row.failed=true}else row.active=row.active.filter(e=>e!==entry);row.pending=!!row.active?.length;row.failure=['error',error.message,''];try{prepared=view();commitView()}catch(cause){console.error(cause)}return verdict='CommitRefused'}"});
+    Ok(runtime)
+}
+
+pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Checked<String> {
+    if !extended(plan) {
+        return spent(plan, runtime, true);
+    }
+    runtime = spent(plan, runtime, request_helpers(plan))?;
+    for anchor in ["function scalar(", "function snapshot("] {
+        if runtime.matches(anchor).count() != 1 {
+            return Err(format!(
+                "source runtime hook must match exactly once: {anchor}"
+            ));
+        }
     }
     let start = runtime
         .find("function scalar(")
@@ -158,11 +203,11 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Checked<String> {
     // A transport handles transport errors. A delivery defect is never recast as a network reply.
     let from=".then(async response=>complete(capability,{status:response.status,body:await response.text()})).catch(error=>complete(capability,{kind:error.name==='AbortError'?'Refused':error.name==='TimeoutError'?'Timeout':'Network',message:error.message}));";
     let to=".then(async response=>({status:response.status,body:await response.text()})).catch(error=>({kind:error.name==='AbortError'?'Refused':error.name==='TimeoutError'?'Timeout':'Network',message:error.message})).then(reply=>complete(capability,reply));";
-    if !runtime.contains(from) {
-        return Err("source transport delivery hook absent".into());
+    if runtime.matches(from).count() != 1 {
+        return Err("source transport delivery hook must match exactly once".into());
     }
     runtime = runtime.replace(from, to);
-    runtime.push_str("function failedTurn(entry,error){const row=entry.mutation===undefined?resources[entry.resource]:mutations[entry.mutation];if(entry.mutation===undefined){row.active=null;row.failed=true}else row.active=row.active.filter(e=>e!==entry);row.pending=!!row.active?.length;row.failure=['error',error.message,''];try{prepared=view();commitView()}catch(cause){console.error(cause)}return verdict='CommitRefused'}");
+
     if plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty()) {
         let pointers = plan
             .fetches
@@ -172,8 +217,8 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Checked<String> {
             .join(",");
         runtime = format!("const sourcePointers=[{pointers}];{runtime}");
         let from = "row.decode(parsed)";
-        if !runtime.contains(from) {
-            return Err("source pointer reply hook absent".into());
+        if runtime.matches(from).count() != 1 {
+            return Err("source pointer reply hook must match exactly once".into());
         }
         runtime=runtime.replace(from,"row.decode(entry.mutation===undefined||!sourcePointers[entry.source]?parsed:$pointer(parsed,sourcePointers[entry.source]))");
     }
@@ -204,4 +249,309 @@ mod tests {
             );
         }
     }
+}
+
+/// Every request carrier has one admission row. Secrets require a session store.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Carrier {
+    Method,
+    ConstantHeader,
+    ArgumentHeader,
+    SecretHeader,
+    EmptyBody,
+    JsonBody,
+    GraphqlBody,
+    Pointer,
+}
+pub(crate) fn carrier(row: Carrier) -> Result<(), &'static str> {
+    match row {
+        Carrier::Method | Carrier::ConstantHeader | Carrier::ArgumentHeader | Carrier::EmptyBody
+        | Carrier::JsonBody | Carrier::Pointer => Ok(()),
+        Carrier::SecretHeader => Err("source secret header needs a session secret store; use a public header or a server endpoint"),
+        Carrier::GraphqlBody => Err("source GraphQL body needs its error-envelope decoder; use body json with a declared query argument"),
+    }
+}
+/// Established scalar string/bool requests keep their delivered closure.
+pub(crate) fn carried(plan: &Plan, f: &exact_plan::FetchesRow) -> bool {
+    let params: Vec<_> = plan.fetch_parts(f.params).map(|(n, _)| n).collect();
+    !f.headers.is_empty()
+        || !plan.str(f.pointer).is_empty()
+        || !matches!(plan.str(f.body), "" | "json")
+        || (!plan.str(f.body).is_empty()
+            && (params.windows(2).any(|w| w[0] > w[1])
+                || plan.sources[f.source.0 as usize].params.iter().any(|p| {
+                    !matches!(
+                        plan.type_(plan.source_params[p.0 as usize].ty).kind,
+                        TypeKind::String | TypeKind::Bool
+                    )
+                })))
+}
+fn request_helpers(plan: &Plan) -> bool {
+    plan.fetches
+        .iter()
+        .any(|f| carried(plan, f) || (!transactional(plan) && !plan.str(f.body).is_empty()))
+}
+fn template(text: &str, names: &[&str], url: bool) -> Checked<String> {
+    let mut rest = text;
+    let mut parts = vec![];
+    while let Some(at) = rest.find('{') {
+        parts.push(quote(&rest[..at]));
+        let end = rest[at..]
+            .find('}')
+            .ok_or("source template closing brace")?
+            + at;
+        let name = &rest[at + 1..end];
+        if name.starts_with("secret:") {
+            carrier(Carrier::SecretHeader)?;
+        }
+        let i = names
+            .iter()
+            .position(|n| *n == name)
+            .ok_or("source template parameter")?;
+        parts.push(format!(
+            "{}(args[{i}])",
+            if url { "$encode" } else { "String" }
+        ));
+        rest = &rest[end + 1..];
+    }
+    parts.push(quote(rest));
+    Ok(parts.join("+"))
+}
+fn member(name: &str) -> String {
+    quote(&(serde_json::to_string(name).unwrap() + ":"))
+}
+
+/// JSON text, rather than an intermediate object: sorted keys also stay sorted
+/// for integer-looking names, and every engine number remains a float on the wire.
+fn encode(plan: &Plan, ty: TypesId, v: &str, depth: usize) -> Checked<String> {
+    if depth > 64 {
+        return Err("source argument shape nests deeper than 64".into());
+    }
+    let row = plan.type_(ty);
+    Ok(match form(row.kind) {
+        Form::Scalar("number") => format!("$jsonNumber({v})"),
+        Form::Scalar("string") => format!("JSON.stringify({v})"),
+        Form::Scalar(_) => format!("String({v})"),
+        Form::Option => {
+            let elem = row.elem.ok_or("option element")?;
+            if plan.type_(elem).kind == TypeKind::Option {
+                return Err("source nested option needs a tagged representation".into());
+            }
+            format!("({v}==null?'null':{})", encode(plan, elem, v, depth + 1)?)
+        }
+        Form::List => format!(
+            "'['+{v}.map(v=>{}).join(',')+']'",
+            encode(plan, row.elem.ok_or("list element")?, "v", depth + 1)?
+        ),
+        Form::Record => {
+            let mut fields: Vec<_> = row
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(i, id)| {
+                    (
+                        plan.str(plan.fields[id.0 as usize].name),
+                        i,
+                        plan.fields[id.0 as usize].ty,
+                    )
+                })
+                .collect();
+            fields.sort_by_key(|(n, ..)| *n);
+            let fields = fields
+                .into_iter()
+                .map(|(n, i, t)| {
+                    Ok(format!(
+                        "{}+{}",
+                        member(n),
+                        encode(plan, t, &format!("{v}[{i}]"), depth + 1)?
+                    ))
+                })
+                .collect::<Checked<Vec<_>>>()?;
+            format!(
+                "'{{'+{}+'}}'",
+                if fields.is_empty() {
+                    "''".into()
+                } else {
+                    fields.join("+','+")
+                }
+            )
+        }
+        Form::Refused(why) => return Err(why.into()),
+    })
+}
+const REQUEST_HELPERS: &str = "const $encode=v=>encodeURIComponent(String(v)).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());function $jsonNumber(n){if(!Number.isFinite(n))throw Error('source argument is not finite');if(Object.is(n,-0))return '-0.0';const a=Math.abs(n),s=a!==0&&(a<1e-5||a>=1e16)?n.toExponential():String(n);return /[.e]/.test(s)?s:s+'.0'}function $headers(h){for(const [n,v]of h)if(/[\\r\\n\\0]/.test(v))throw Error('the header `'+n+'` would have a line break');return h}";
+
+pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String> {
+    let exact_plan::FetchesRow {
+        source,
+        method,
+        url,
+        origin: _,
+        params,
+        headers,
+        body,
+        document: _,
+        pointer,
+    } = *f;
+    carrier(Carrier::Method)?;
+    carrier(Carrier::Pointer)?;
+    let names: Vec<_> = plan.fetch_parts(params).map(|(n, _)| n).collect();
+    let body_kind = match plan.str(body) {
+        "" => Carrier::EmptyBody,
+        "json" => Carrier::JsonBody,
+        "graphql" => Carrier::GraphqlBody,
+        _ => return Err("source body kind is unknown; use json".into()),
+    };
+    carrier(body_kind)?;
+    let _ = pointer;
+    let mut hs = vec![];
+    for (n, v) in plan.fetch_parts(headers) {
+        carrier(if v.contains("{secret:") {
+            Carrier::SecretHeader
+        } else if v.contains('{') {
+            Carrier::ArgumentHeader
+        } else {
+            Carrier::ConstantHeader
+        })?;
+        hs.push((n.to_string(), template(v, &names, false)?));
+    }
+    if !hs.iter().any(|(n, _)| n.eq_ignore_ascii_case("accept")) {
+        hs.push(("Accept".into(), quote("application/json")));
+    }
+    if !plan.str(body).is_empty()
+        && !hs
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case("content-type"))
+    {
+        hs.push(("Content-Type".into(), quote("application/json")));
+    }
+    let headers = hs
+        .into_iter()
+        .map(|(n, v)| format!("[{},{}]", quote(&n), v))
+        .collect::<Vec<_>>()
+        .join(",");
+    let signature = &plan.sources[source.0 as usize];
+    let mut fields = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (*n, i))
+        .collect::<Vec<_>>();
+    fields.sort_by_key(|(n, _)| *n);
+    let body = if plan.str(body).is_empty() {
+        "''".into()
+    } else {
+        let fields = fields
+            .into_iter()
+            .map(|(n, i)| {
+                Ok(format!(
+                    "{}+{}",
+                    member(n),
+                    encode(
+                        plan,
+                        plan.source_params[signature.params.start as usize + i].ty,
+                        &format!("args[{i}]"),
+                        0
+                    )?
+                ))
+            })
+            .collect::<Checked<Vec<_>>>()?;
+        format!(
+            "'{{'+{}+'}}'",
+            if fields.is_empty() {
+                "''".into()
+            } else {
+                fields.join("+','+")
+            }
+        )
+    };
+    Ok(format!(
+        "args=>({{method:{},url:{},body:{body},headers:$headers([{headers}])}})",
+        quote(plan.str(method)),
+        template(plan.str(url), &names, true)?
+    ))
+}
+
+pub(crate) fn state(plan: &Plan, slot: &exact_plan::SlotsRow) -> Checked<()> {
+    use exact_plan::Opcode::*;
+    if slot.persist {
+        return Err(
+            "source persisted state needs a session persistence carrier; remove persist".into(),
+        );
+    }
+    if !exact_runner::vm::instructions(plan.code(slot.init)).all(|i| {
+        i.is_ok_and(|i| {
+            matches!(
+                i.op,
+                Bool | Number | Str | None | Some | List | Record | Unit | Return
+            )
+        })
+    }) {
+        return Err("source state initializer needs a constant value; use a literal, list, record or option".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod request_tests {
+    include!("../tests/sources-carriers/mod.rs");
+}
+
+/// Outside a route's existing input mechanism, changing request arguments
+/// still needs an input identity; immutable state is a constant argument here.
+pub(crate) fn arguments(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {
+    if !crate::routes::enabled(plan) {
+        let written = crate::active::writable(plan);
+        for arg in row.args.iter() {
+            if crate::active::access(plan, plan.arg(arg).expr, exact_plan::Opcode::LoadSlot)
+                .iter()
+                .any(|s| written.contains(s))
+            {
+                return Err("resource changing arguments need request input identity; use a constant argument or a routed resource".into());
+            }
+        }
+    }
+    row.args
+        .iter()
+        .map(|a| crate::expr::expr(plan, plan.arg(a).expr))
+        .collect::<Checked<Vec<_>>>()
+        .map(|v| v.join(","))
+}
+
+/// Admission is independent for each resource feature; the row type and a
+/// constant placeholder already have the source table's representation.
+pub(crate) fn resource(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {
+    for (unsupported,why) in [
+        (!row.each.is_empty(),"resource each needs per-item request identities; use one declared request"),
+        (row.placeholder.is_some(),"resource placeholder source needs synchronous placeholder delivery; use a constant else empty value"),
+        (row.reader,"resource reader needs streaming delivery; use a one-shot source"),
+        (row.keep,"resource keep needs a session kept-answer store; remove keep"),
+        (row.initial.len!=0,"resource initial needs baked-answer argument identity; use a constant else empty value"),
+    ] {if unsupported{return Err(why.into());}}
+    value(
+        &exact_runner::runner::resource_placeholder(plan, row, &[], false)
+            .ok_or("resource placeholder has no source value representation")?,
+    )
+}
+fn value(v: &exact_plan::Value) -> Checked<String> {
+    use exact_plan::Value::*;
+    Ok(match v {
+        Number(n) if n.is_finite() => serde_json::to_string(n).map_err(|e| e.to_string())?,
+        Number(_) => return Err("resource placeholder needs finite numbers".into()),
+        Bool(b) => b.to_string(),
+        Unit => "undefined".into(),
+        Option(None) => "null".into(),
+        Option(Some(v)) => value(v)?,
+        List(items) | Record(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(value)
+                .collect::<Checked<Vec<_>>>()?
+                .join(",")
+        ),
+        v => quote(
+            v.as_str()
+                .ok_or("resource placeholder has no source value representation")?,
+        ),
+    })
 }

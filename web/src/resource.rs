@@ -3,9 +3,7 @@ pub(crate) use crate::expr::expr;
 use crate::expr::{lower, Scope};
 use crate::{active, census::Census, projection::Page};
 use exact_kernel::{NodeType, PropId};
-use exact_plan::{ArmsId, BindingKind, Code, NodesId, Opcode, Plan, RegionKind, TypeKind};
-use exact_runner::vm::instructions;
-use Opcode::{Bool, Number, Return, Str};
+use exact_plan::{ArmsId, BindingKind, Code, NodesId, Opcode, Plan, RegionKind};
 type Checked<T> = Result<T, String>;
 pub(crate) fn quote(s: &str) -> String {
     serde_json::to_string(s).unwrap().replace('<', "\\u003c")
@@ -287,18 +285,8 @@ fn nested(
         // Each arm is one frame; a row binds its item (and its index, where the plan reads one), a match's first arm its value.
         let joined = crate::routes::joined(plan);
         let v = scope.next(joined);
-        // The joined form binds no index, so an index read there is refused by the translator.
-        let index = !joined
-            && active::walk(
-                plan,
-                plan.bindings
-                    .iter()
-                    .map(|b| b.expr)
-                    .chain(plan.regions.iter().flat_map(|r| [r.subject, r.key]))
-                    .collect(),
-            )
-            .iter()
-            .any(|i| i.op == Opcode::LoadIndex);
+        let indexed = joined && crate::expr::indexed(plan);
+        let index = crate::expr::indexed(plan);
         let index = index.then(|| format!("x{}", v.trim_start_matches('v')));
         let (subject, row) = match &index {
             Some(x) if region.kind == RegionKind::Each => {
@@ -329,13 +317,18 @@ fn nested(
             )
         };
         let value = match (region.kind, arms.as_slice()) {
+            (RegionKind::When, [a]) if indexed => format!("...({subject}?((items,indices)=>{a})([undefined,...items],[undefined,...indices]):[])"),
             (RegionKind::When, [a]) if joined => format!("...({subject}?((items)=>{a})([undefined,...items]):[])"),
             (RegionKind::When, [a]) => format!("...({subject}?{a}:[])"),
+            (RegionKind::When, [a,b]) if indexed => format!("...({subject}?((items,indices)=>{a})([undefined,...items],[undefined,...indices]):((items,indices)=>{b})([undefined,...items],[undefined,...indices]))"),
             (RegionKind::When, [a,b]) if joined => format!("...({subject}?((items)=>{a})([undefined,...items]):((items)=>{b})([undefined,...items]))"),
             (RegionKind::When, [a,b]) => format!("...({subject}?{a}:{b})"),
+            (RegionKind::Each, [a]) if indexed => format!(
+                "...each({subject},([v,x])=>((items,indices)=>{})([v,...items],[x,...indices]),([v,x],key)=>((items,indices)=>{{const k='r{id}:'+key;return {a}}})([v,...items],[x,...indices]))",key()?),
             (RegionKind::Each, [a]) if joined => format!(
                 "...each({subject},v=>((items)=>{})([v,...items]),(v,key)=>((items)=>{{const k='r{id}:'+key;return {a}}})([v,...items]))", key()?),
             (RegionKind::Each, [a]) => format!("...each({subject},{}=>{},({row},key)=>{{const k='r{id}:'+key;return {a}}})", if index.is_some() { format!("({row})") } else { row.clone() }, key()?),
+            (RegionKind::Match, [a,b]) if indexed => format!("...(({v})=>((items,indices)=>{v}===null?{b}:{a})([{v},...items],[undefined,...indices]))({subject})"),
             (RegionKind::Match, [a, b]) => format!("...(({v})=>{v}===null?{b}:{a})({subject})"),
             _ => return Err("resource region beyond keyed each and option match".into()),
         };
@@ -385,61 +378,56 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     let mut js = "<script>(()=>{const r=document.currentScript.parentElement;".to_string();
     for (id, index) in slots(plan).iter().enumerate() {
         let slot = &plan.slots[*index as usize];
-        if slot.persist
-            || !instructions(plan.code(slot.init))
-                .all(|i| i.is_ok_and(|i| matches!(i.op, Bool | Number | Str | Return)))
-        {
-            return Err("resource state needs a nonpersisted scalar literal".into());
-        }
+        sources::state(plan, slot)?;
         js.push_str(&format!("let s{id}={};", expr(plan, slot.init)?));
     }
     if sources::extended(plan) {
-        js.push_str(sources::helpers(plan));
+        js.push_str(&sources::helpers(plan));
     }
     js.push_str("function scalar(v,t){if(typeof v!==t||(t==='number'&&!Number.isFinite(v)))throw Error('shape');return v}function array(v){if(!Array.isArray(v))throw Error('shape');return v}const resources=[");
     for (id, r) in plan.resources.iter().enumerate() {
-        if !r.each.is_empty()
-            || r.placeholder.is_some()
-            || r.reader
-            || r.keep
-            || r.initial.len != 0
-            || (r.placeholder_value.len != 0
-                && !matches!(exact_plan::Value::from_bytes(plan.bytes(r.placeholder_value)), Ok(exact_plan::Value::List(items)) if items.is_empty()))
-            || plan.type_(r.ty).kind != TypeKind::List
-        {
-            return Err("resource beyond an unseeded list with empty placeholder".into());
-        }
+        let initial = sources::resource(plan, r)?;
         let fetch = plan
             .fetches
             .iter()
             .find(|f| plan.str(plan.sources[f.source.0 as usize].name) == plan.str(r.source))
             .ok_or("resource needs a declared source")?;
-        if !fetch.headers.is_empty() || !plan.str(fetch.body).is_empty() {
-            return Err("resource declared headers, body or pointer".into());
-        }
-        let mut url = plan.str(fetch.url).to_string();
-        if fetch.params.len != r.args.len {
-            return Err("resource source argument count".into());
-        }
-        for (part, arg) in fetch.params.iter().zip(r.args.iter()) {
-            let arg = crate::lowering::lower(plan, plan.arg(arg).expr)?;
-            let crate::lowering::Expr::Text(value) = arg.value else {
-                return Err("resource request needs constant string arguments".into());
-            };
-            let encoded = value.bytes().fold(String::new(), |mut out, b| {
-                use std::fmt::Write;
-                if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-                    out.push(b as char);
-                } else {
-                    write!(out, "%{b:02X}").unwrap();
-                }
-                out
-            });
-            url = url.replace(
-                &format!("{{{}}}", plan.str(plan.fetch_parts[part.0 as usize].name)),
-                &encoded,
-            );
-        }
+        let request = if sources::carried(plan, fetch) || !plan.str(fetch.body).is_empty() {
+            if fetch.params.len != r.args.len {
+                return Err("resource source argument count".into());
+            }
+            let args = sources::arguments(plan, r)?;
+            format!("({})([{args}])", sources::request(plan, fetch)?)
+        } else {
+            let mut url = plan.str(fetch.url).to_string();
+            if fetch.params.len != r.args.len {
+                return Err("resource source argument count".into());
+            }
+            for (part, arg) in fetch.params.iter().zip(r.args.iter()) {
+                let arg = crate::lowering::lower(plan, plan.arg(arg).expr)?;
+                let crate::lowering::Expr::Text(value) = arg.value else {
+                    return Err("resource request needs constant string arguments".into());
+                };
+                let encoded = value.bytes().fold(String::new(), |mut out, b| {
+                    use std::fmt::Write;
+                    if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                        out.push(b as char);
+                    } else {
+                        write!(out, "%{b:02X}").unwrap();
+                    }
+                    out
+                });
+                url = url.replace(
+                    &format!("{{{}}}", plan.str(plan.fetch_parts[part.0 as usize].name)),
+                    &encoded,
+                );
+            }
+            format!(
+                "({{method:{},url:{},body:'',headers:[]}})",
+                quote(plan.str(fetch.method)),
+                quote(&url)
+            )
+        };
         let gate = r
             .gate
             .iter()
@@ -451,7 +439,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         } else {
             String::new()
         };
-        js.push_str(&format!("{{{source}value:[],pending:false,failed:false,failure:null,gate:()=>{},decode:v=>{},request:()=>({{method:{},url:{},body:'',headers:[]}})}},",gate.first().map(String::as_str).unwrap_or("true"),decode(plan,r.ty,&sources::selected(plan,fetch.pointer,"v"))?,quote(plan.str(fetch.method)),quote(&url)));
+        js.push_str(&format!("{{{source}value:{initial},pending:false,failed:false,failure:null,gate:()=>{},decode:v=>{},request:()=>{request}}},",gate.first().map(String::as_str).unwrap_or("true"),decode(plan,r.ty,&sources::selected(plan,fetch.pointer,"v"))?));
         let key = format!("resource {id}");
         if !census.drops(&key) {
             census.record(key, "script");
@@ -534,4 +522,16 @@ fn heading_tag(plan:&Plan,node:&exact_plan::NodesRow)->Checked<Option<String>>{
 mod sources_tests {
     use crate as exact_static_web;
     include!("../tests/sources.rs");
+}
+
+#[cfg(test)]
+mod requests_tests {
+    use crate as exact_static_web;
+    include!("../tests/sources-requests.rs");
+}
+
+#[cfg(test)]
+mod status_tests {
+    use crate as exact_static_web;
+    include!("../tests/sources-status.rs");
 }

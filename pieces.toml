@@ -109,16 +109,34 @@ interface = "web/src/lib.rs"
 # This lane adds 210 lines, under the proposed +220, for typed source rows,
 # record refresh, pointers and spent failed turns; 44 apply the formatter.
 # The merge combines main's 5024 accepted lines with those 210 source lines.
+# +246 buys the request carrier table, recursive sorted JSON encoding, constant
+# source state and mutation status derives. Scalar/order admission lists are deleted.
+# +60 buys equal-stack branch joins (including zero-result statements) and
+# a frame-aligned index stack only in joined pages that read a row index.
+# The shared resource admission and placeholder printer replace both broad
+# refusals and the route-only placeholder printer, reducing the count by one.
+# +5 selects the existing failure application for scalar source deliveries,
+# spending a refused internal turn once. Seventeen documents stay below +60 Brotli.
+# +6 keeps the timer arming hook adjacent to request release for the apply
+# path; preflight still runs first. Existing rich-source documents retain bytes.
+# +3 distinguishes JSON member escaping from the JavaScript literal that
+# carries it; public field and parameter names retain their wire bytes.
+# +6 includes handler arguments and reached action bodies in index reachability;
+# a handler-only index fixture and its shifted-index seed cover this consumer.
 # 278 lines buy exhaustive unique event dispositions, table-selected inline/listener
 # attachment, composition and one-frame scroll, replacing two admission whitelists.
 # 60 style printer lines buy SVG, layout and text printers, keyword translation and
 # clamp companions; unused publications keep their bytes.
 # +3 lets the clock's retained hook seed find its fixture from both the web crate
 # and the app census that imports it; this is test-only and ships no bytes.
+# Main qualifies 5573 lines. The integrated source work adds 320;
+# the shared event attachment removes five overlapping formatted lines.
+# +13 restores the refused-turn queue scan for plans with queued continuations
+# and includes its engine comparison and behavioral seed in the blocking library.
 # +97 measured route lines buy browser-entry scalar state, checked action and state
 # hooks, their seeds and unsupported-owner admission; saved-control focus is deleted.
-ceiling = 5670 # 5573 accepted on main plus 97 route lines, including scalar-refresh preflight.
-
+# The merge combines 5670 route-qualified lines and 333 source lines.
+ceiling = 6003
 
 [[piece]]
 path = "cli"
