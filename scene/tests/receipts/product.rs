@@ -134,31 +134,48 @@ fn shape(case: &str, first: usize, second: usize, flight: bool) -> Result<usize,
     }
     Ok(9)
 }
-#[test]
-fn generated_receipt_shapes_match_the_walk_or_the_declared_refusal() {
+/// The blocking row's sample: in each named shape, the 30 of its 450 words ranked first under seed 7086.
+const SAMPLE: (u64, usize) = (7086, 30);
+fn rank(case: usize, word: usize) -> u64 {
+    let x = SAMPLE.0 ^ (case as u64) << 32 ^ word as u64;
+    let x = (x ^ x >> 30).wrapping_mul(0xbf58476d1ce4e5b9);
+    (x ^ x >> 27).wrapping_mul(0x94d049bb133111eb)
+}
+fn product(sampled: bool) {
     let known: Vec<_> = include_str!("known.txt").lines().filter(|s| !s.is_empty()).collect();
     let mut failures = vec![];
     let mut words = 0;
-    for &case in CASES {
+    for (index, &case) in CASES.iter().enumerate() {
         let mut found = None;
-        for first in 0..15 {
-            for second in 0..15 {
-                for flight in [false, true] {
-                    words += 1;
-                    if let Err(e) = shape(case, first, second, flight) {
-                        found.get_or_insert_with(|| format!("{case}/{first}/{second}/flight={flight}: {e}"));
-                    }
-                }
+        let mut order: Vec<usize> = (0..450).collect();
+        if sampled {
+            order.sort_by_key(|&word| rank(index, word));
+            order.truncate(SAMPLE.1);
+        }
+        for word in order {
+            let (first, second, flight) = (word / 30, word / 2 % 15, word % 2 == 1);
+            words += 1;
+            if let Err(e) = shape(case, first, second, flight) {
+                found.get_or_insert_with(|| format!("{case}/{first}/{second}/flight={flight}: {e}"));
             }
         }
         println!("{case}: {}", found.as_deref().unwrap_or("holds"));
         match (known.contains(&case), found) {
             (false, Some(e)) => failures.push(e),
-            (true, None) => failures.push(format!("{case} passes while listed; remove its known failure")),
+            // A sample can miss a listed case's failing word; only the whole product retires it.
+            (true, None) if !sampled => failures.push(format!("{case} passes while listed; remove its known failure")),
             _ => {}
         }
     }
     for entry in known { assert!(CASES.contains(&entry), "unknown failure {entry}"); }
     println!("{words} generated shape words");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+#[test]
+fn generated_receipt_shapes_match_the_walk_or_the_declared_refusal() {
+    product(false)
+}
+#[test]
+fn sampled_receipt_shapes_match_the_walk_or_the_declared_refusal() {
+    product(true)
 }

@@ -94,14 +94,25 @@ pub(crate) struct Units {
     pub(crate) inputs: BTreeMap<String, BTreeSet<String>>,
 }
 
+/// The `loop` path's rule: the blocking rows it selects that not every path selects (its own
+/// correctness rows) sum to at most `measured_ms` plus `headroom_percent`; the rows every path
+/// selects keep the ordinary bound.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BudgetException {
     pub(crate) name: String,
-    pub(crate) budget_ms: u64,
+    /// The loop's own rows' sum when the bound was stated.
     pub(crate) measured_ms: u64,
+    pub(crate) headroom_percent: u64,
     pub(crate) reason: String,
 }
+impl BudgetException {
+    pub(crate) fn bound_ms(&self) -> u64 {
+        (self.measured_ms * (100 + self.headroom_percent)).div_ceil(100)
+    }
+}
+/// A row every path selects may measure a tenth of the per-path bound: every change pays it.
+const EVERY_PATH_MS: u64 = 3000;
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
@@ -181,9 +192,9 @@ impl Units {
             e.name.trim().is_empty()
                 || e.reason.trim().is_empty()
                 || e.measured_ms <= 30000
-                || e.budget_ms < e.measured_ms
+                || !(1..=25).contains(&e.headroom_percent)
         }) {
-            return Err(format!("{UNITS}: settings need a named, measured loop exception with reason and sufficient budget"));
+            return Err(format!("{UNITS}: settings need a named loop exception with reason, measured_ms over 30000 and headroom_percent within 1..=25"));
         }
         for (index, row) in rows.unit.iter().enumerate() {
             let at = format!("unit[{index}]");
@@ -277,20 +288,26 @@ impl Units {
             .chain(self.units.iter().flat_map(|u| u.paths.clone()))
             .filter(|p| ![".", "owners.toml", "pieces.toml"].contains(&p.as_str()) && !crate::receipt::partial(p))
             .collect();
+        let selections: Vec<_> = paths.into_iter().map(|p| (self.select(&[p.clone()].into(), |_| false, false, None), p)).filter(|(s, _)| s.widened.is_none()).collect();
+        // The rows every path selects: by `"."`, by a package input or through dependencies.
+        let everywhere = selections.iter().map(|(s, _)| s.gate.iter().copied().collect::<BTreeSet<_>>()).reduce(|a, b| &a & &b).unwrap_or_default();
+        for (u, ms) in everywhere.iter().map(|&i| &self.units[i]).filter_map(|u| Some(u).zip(u.measured_ms.filter(|&ms| ms > EVERY_PATH_MS))) {
+            errors.push(format!("{} {:?}: every path selects it and it measures {ms} ms, over {EVERY_PATH_MS} ms; declare it gate = false and its blocking subset as its own row", u.id, u.check));
+        }
         let mut cases = Vec::new();
-        for path in paths {
-            let selected = self.select(&[path.clone()].into(), |_| false, false, None);
-            if selected.widened.is_some() {
-                continue;
+        for (selected, path) in selections {
+            let rule = self.exception.as_ref().filter(|_| path == "loop");
+            let (own, every): (Vec<usize>, Vec<usize>) = selected.gate.iter().partition(|&i| rule.is_some() && !everywhere.contains(i));
+            let own_ms = self.budget_sum(&own);
+            if let Some(e) = rule.filter(|e| own_ms > e.bound_ms()) {
+                errors.push(format!("loop: its own rows sum to {own_ms} ms; bound {} ms ({} ms + {}%); move a partition hourly, or restate measured_ms with a reason", e.bound_ms(), e.measured_ms, e.headroom_percent));
             }
-            let sum = self.budget_sum(&selected.gate);
-            let bound =
-                self.exception.as_ref().filter(|_| path == "loop").map_or(30000, |e| e.measured_ms);
-            if sum > bound {
-                let units: Vec<_> = selected.gate.iter().map(|&i| &self.units[i].check).collect();
-                errors.push(format!("{path}: blocking measurements sum to {sum} ms; ceiling {bound} ms; units: {units:?}; move dependent checks hourly or split the blocking subset"));
+            let sum = self.budget_sum(&every);
+            if sum > 30000 {
+                let units: Vec<_> = every.iter().map(|&i| &self.units[i].check).collect();
+                errors.push(format!("{path}: blocking measurements sum to {sum} ms; ceiling 30000 ms; units: {units:?}; move dependent checks hourly or split the blocking subset"));
             }
-            cases.push((path, sum));
+            cases.push((path, sum + own_ms));
         }
         for u in self.units.iter().filter(|u| u.source.is_some()) {
             let selected = self

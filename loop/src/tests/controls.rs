@@ -71,7 +71,7 @@ fn workspace_dependency_entry_selects_its_users_and_their_closure() {
 fn profile_and_global_setting_changes_refuse_every_old_receipt() {
     for (path, text) in [
         ("Cargo.toml", "[workspace]\nmembers = ['leaf', 'app', 'spare']\nresolver = '2'\n[profile.test]\nopt-level = 1\n".to_string()),
-        ("loop/tables/units.toml", format!("[settings.loop_exception]\nname = 'fixture'\nbudget_ms = 32000\nmeasured_ms = 31000\nreason = 'The fixture exercises global settings.'\n{TABLE}")),
+        ("loop/tables/units.toml", format!("[settings.loop_exception]\nname = 'fixture'\nmeasured_ms = 31000\nheadroom_percent = 15\nreason = 'The fixture exercises global settings.'\n{TABLE}")),
     ] {
         let repo = fixture();
         repo.write(path, &text);
@@ -120,10 +120,14 @@ fn copied_rows_and_explicit_control_readers_keep_unrelated_receipts() {
     assert!(result.passed_units.iter().any(|p| p.command == "true # copy" && p.reused));
 }
 
+/// The loop exception as the table states it; the fixture's two loop rows measure 31000 ms.
+const LOOP_EXCEPTION: &str = "[settings.loop_exception]\nname = 'loop-fixture'\nmeasured_ms = 31000\nheadroom_percent = 15\nreason = 'Required correctness partitions exceed the ordinary bound.'\n";
+const LOOP_ROWS: &str = "[[unit]]\ncheck = 'true # first'\ngate = true\nbudget_ms = 32000\nmeasured_ms = 16000\npaths = ['loop']\n[[unit]]\ncheck = 'true # second'\ngate = true\nbudget_ms = 30000\nmeasured_ms = 15000\npaths = ['loop']\n";
+
 #[test]
 fn a_loop_exception_is_named_on_reuse_and_never_bounds_another_path() {
     let repo = Repo::new();
-    let table = "[settings.loop_exception]\nname = 'loop-fixture'\nbudget_ms = 32000\nmeasured_ms = 31000\nreason = 'Required correctness partitions exceed the ordinary bound.'\n[[unit]]\ncheck = 'true # first'\ngate = true\nbudget_ms = 16000\npaths = ['loop']\n[[unit]]\ncheck = 'true # second'\ngate = true\nbudget_ms = 15000\npaths = ['loop']\n";
+    let table = &format!("{LOOP_EXCEPTION}{LOOP_ROWS}");
     repo.write("loop/tables/units.toml", table);
     let mut options = repo.options();
     options.budget = Duration::from_secs(30);
@@ -131,75 +135,40 @@ fn a_loop_exception_is_named_on_reuse_and_never_bounds_another_path() {
         let result = gate(&options);
         assert!(result.passed, "{result:?}");
         assert_eq!(result.exceptions, ["loop-fixture"]);
-        assert_eq!(result.budget_ms, 32000);
+        assert_eq!(result.budget_ms, 131300);
     }
     repo.write("data/value", "input");
     repo.write("loop/tables/units.toml", &table.replace("['loop']", "['data']"));
-    assert!(repo
-        .units()
-        .budget_report()
-        .1
-        .iter()
-        .any(|e| e.starts_with("data: blocking measurements sum to 31000 ms; ceiling 30000 ms")));
-    repo.write("loop/tables/units.toml", &table.replace("32000", "30000"));
-    assert!(Units::load(repo.directory.path(), None).is_err());
+    let errors = repo.units().budget_report().1;
+    assert!(errors.iter().any(|e| e.starts_with("data: blocking measurements sum to 31000 ms; ceiling 30000 ms")));
+    for frozen in ["headroom_percent = 0", "headroom_percent = 26"] {
+        repo.write("loop/tables/units.toml", &table.replace("headroom_percent = 15", frozen));
+        assert!(Units::load(repo.directory.path(), None).is_err(), "{frozen}");
+    }
 }
 
 #[test]
-#[ignore = "budget replay of the fixed twenty landings; executes no unit"]
-fn replay_twenty_landings() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let units = Units::load(root, None).unwrap();
-    let owners =
-        crate::owners::Owners::parse(&fs::read_to_string(root.join("owners.toml")).unwrap())
-            .unwrap();
-    let prose = |p: &str| p.ends_with(".md") || owners.row(p).is_ok_and(|r| r.prose);
-    for (commit, before_ms) in [
-        ("159bf46", 9400),
-        ("2f3f64a", 29100),
-        ("5602a45", 21700),
-        ("169809a", 18800),
-        ("8c69dd0", 140600),
-        ("e120ca3", 140600),
-        ("265dc6c", 140600),
-        ("ac03e59", 28000),
-        ("2cb75eb", 140600),
-        ("354c90b", 140600),
-        ("5205a6f", 140600),
-        ("98922a6", 140600),
-        ("f361a15", 140600),
-        ("d0d63f2", 140600),
-        ("f097c2d", 140600),
-        ("d3a39cc", 30400),
-        ("87c5d35", 140600),
-        ("86c8111", 29400),
-        ("1329b06", 140600),
-        ("ff0627e", 33200),
-    ] {
-        let parent = format!("{commit}^");
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let inputs =
-            crate::receipt::Inputs::load(root, &(commit.into(), commit.into()), deadline, &parent)
-                .unwrap();
-        let controls = inputs.changed_readers(&units);
-        let paths = crate::process::capture(
-            root,
-            &["git", "diff", "--name-only", "--no-renames", &parent, commit],
-            &[],
-            Some(deadline),
-        )
-        .unwrap();
-        let selected = units.select(
-            &paths.lines().map(str::to_string).collect(),
-            prose,
-            false,
-            Some(&controls),
-        );
-        println!(
-            "REPLAY {}",
-            serde_json::json!({"commit":commit,"before_ms":before_ms,"after_ms":units.budget_sum(&selected.gate),"widened":selected.widened,"units":selected.gate.iter().map(|&i| units.units[i].check.clone()).collect::<Vec<_>>() })
-        );
-    }
+fn a_measurement_rising_within_the_loop_bound_lands() {
+    let repo = Repo::new();
+    let remeasured = |ms: u64| LOOP_ROWS.replace("30000\nmeasured_ms = 15000", &format!("{}\nmeasured_ms = {ms}", (ms * 2).div_ceil(100) * 100));
+    repo.write("loop/tables/units.toml", &format!("{LOOP_EXCEPTION}{}", remeasured(15500)));
+    assert_eq!(repo.units().budget_report().1, Vec::<String>::new(), "a true reading within the bound");
+    repo.write("loop/tables/units.toml", &format!("{LOOP_EXCEPTION}{}", remeasured(25000)));
+    assert!(repo.units().budget_report().1.iter().any(|e| e.starts_with("loop: ")), "a rise past the bound");
+}
+
+#[test]
+fn a_row_every_path_runs_takes_at_most_a_tenth_of_the_path_bound() {
+    let repo = Repo::new();
+    let row = |ms: u64| format!("[[unit]]\ncheck = 'true # everywhere'\ngate = true\nbudget_ms = {}\nmeasured_ms = {ms}\npaths = ['.']\n", ms * 2);
+    repo.write("loop/tables/units.toml", &row(3000));
+    assert_eq!(repo.units().budget_report().1, Vec::<String>::new());
+    repo.write("loop/tables/units.toml", &row(24000));
+    let errors = repo.units().budget_report().1;
+    assert!(errors.iter().any(|e| e.contains("true # everywhere") && e.contains("3000 ms")), "{errors:?}");
+    let split = "[[unit]]\ncheck = 'true # whole'\ngate = false\npaths = ['.']\n";
+    repo.write("loop/tables/units.toml", &format!("{split}{}", row(1000)));
+    assert_eq!(repo.units().budget_report().1, Vec::<String>::new(), "an hourly whole with a blocking subset");
 }
 
 #[test]

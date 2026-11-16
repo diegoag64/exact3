@@ -72,11 +72,17 @@ The loop's core, receipt reuse and refusal, queue correctness and regressions,
 revision checks, operation formatting and queue CLI receipts block. The hourly
 no-receipt audit, configured commit identity and signal cleanup run hourly.
 Owner coverage has a separate blocking command because it reads tracked names
-and `owners.toml`. The table names the loop's measured processor-time exception;
-no other path has an exception. The Apple session's full library blocks. Forma,
+and `owners.toml`. The table's `[settings.loop_exception]` is a rule for the
+`loop` path alone: the blocking rows it selects that not every path selects (its
+own correctness partitions) sum to at most `measured_ms`, their sum when stated,
+plus `headroom_percent` (1 to 25; the reason states it), and the rows every path
+selects keep the ordinary bound. A sum past it fails until a person moves a
+partition hourly or restates `measured_ms`. The Apple session's full library blocks. Forma,
 painted-reader, bounded shell and web browser-fixture partitions stay hourly
 where their shared inputs would push a single path over 30 s; the kernel library,
 scene, interim, worker and web library/binaries retain blocking checks.
+The whole scene suite is hourly; its blocking subset runs every test but the whole
+receipt shape product, and a seeded sample of that product's words.
 The full host suite is hourly because kernel inputs exceed the measured bound.
 The full CLI suite is hourly because kernel/tables/schema.json otherwise selects
 31221 measured ms; the notes CLI slice and loop operation formatting block.
@@ -122,8 +128,8 @@ package without `block_on_dependency_change`, are listed in the verdict's
 
 Selected units run one at a time, cheapest first by declared `measured_ms`.
 A unit passes when `prepare` and `check` each exit 0 within the hard bounds.
-A landing using the loop exception prints its name in `exceptions` and uses its
-declared run allowance. A larger caller allowance remains in effect.
+A landing using the loop exception prints its name in `exceptions` and runs
+within twice its bound plus twice the ordinary bound. A larger caller allowance remains in effect.
 A processor reading over `budget_ms` is a recorded miss, not a failure. The
 verdict's `budget_misses` carries one row per executed overrun: `unit`,
 `observed_ms`, `measured_ms`, `budget_ms` and `deps_files`, the entry count of
@@ -136,7 +142,11 @@ Cargo preparation retains its build allowance; prepare/check execution shares
 the unit's 120 s wall limit. Later units still run within the whole-run allowance. The table check applies `Units::select`
 to every package and non-package unit path, without widening, and refuses each
 selection whose unique prepare/check measurements sum above 30000 ms, naming the path,
-sum and units. Its JSON reports the largest five, median, path count and wide cost.
+sum and units. A blocking row every path selects (by `"."`, a package input or
+a dependency) is paid by every change, so it may measure at most 3000 ms, a
+tenth of that bound; past it the check names the row, to be declared hourly
+with a blocking subset.
+Its JSON reports the largest five, median, path count and wide cost.
 Control files the lock rule cannot narrow and paths with no declared reader widen
 to every blocking unit; their wide cost is reported but is outside this bound.
 Each copied declaration bounds the commands reading its projection, including

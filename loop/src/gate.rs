@@ -207,7 +207,8 @@ fn run(
     {
         if let Some(e) = &units.exception {
             verdict.exceptions.push(e.name.clone());
-            budget = budget.max(Duration::from_millis(e.budget_ms));
+            // Twice the loop's bound and the ordinary bound, as a row's budget is twice its reading.
+            budget = budget.max(Duration::from_millis(2 * (e.bound_ms() + 30000)));
             verdict.budget_ms = budget.as_millis() as u64;
         }
     }
