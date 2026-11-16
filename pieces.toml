@@ -113,7 +113,8 @@ interface = "engine/api/src/lib.rs"
 # Token rebuild/replay, UIKit colour readback and pinned formatting replace the refusal path and buy 191 lines.
 # The build-time player remains an oracle for presentation checks.
 # +22 buys delivered-plan receipt handling and an all-node UIKit presentation witness.
-ceiling = 4093
+# +21 buys the manifest launch-link choice, its validated source path and the retained iOS link.
+ceiling = 4114
 
 [[piece]]
 path = "apple/transport"

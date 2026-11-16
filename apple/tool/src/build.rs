@@ -79,19 +79,31 @@ pub fn build_resident_from(session: &str, out: &Path, source: &Path) -> Result<P
         "notes",
         false,
         false,
-        Some((session, out, source)),
+        Some((session, out)),
+        source,
     )
 }
 fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Result<Product> {
-    app_product_at(options, app, transport, unused, None)
+    let source = root().join(format!("apps/{app}/app.contract"));
+    app_product_at(options, app, transport, unused, None, &source)
+}
+/// Build an app source and the manifest beside it with the same selected archives.
+pub fn build_app_from(options: Options, app: &str, source: &Path) -> Result<Product> {
+    app_product_at(options, app, true, false, None, source)
 }
 fn app_product_at(
     options: Options,
     app: &str,
     transport: bool,
     unused: bool,
-    resident: Option<(&str, &Path, &Path)>,
+    resident: Option<(&str, &Path)>,
+    source: &Path,
 ) -> Result<Product> {
+    let app_dir = source
+        .parent()
+        .ok_or("app source needs a parent directory")?;
+    let manifest = contract::Manifest::read(app_dir)?;
+    let launch_link = launch_link(&manifest.json)?;
     let Options {
         simulator,
         development,
@@ -101,7 +113,7 @@ fn app_product_at(
     let flavor = if development { "development" } else { "release" };
     let app = if reference { "reference" } else { app };
     let out = resident
-        .map(|(_, out, _)| out.to_path_buf())
+        .map(|(_, out)| out.to_path_buf())
         .unwrap_or_else(|| root().join(format!("target/skelios/{platform}-{app}-{flavor}")));
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let bundle = out.join("Hello.app");
@@ -113,9 +125,7 @@ fn app_product_at(
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
     let identifier = format!(
         "org.exact.skeleton.{app}.{flavor}{}",
-        resident
-            .map(|(id, _, _)| format!(".{id}"))
-            .unwrap_or_default()
+        resident.map(|(id, _)| format!(".{id}")).unwrap_or_default()
     );
     let executable = bundle.join("Hello");
     let (mut navigation, mut appearance, mut heading, mut button, mut field, mut scroll) =
@@ -124,14 +134,9 @@ fn app_product_at(
     if reference {
         sources.push(root().join("apple/swift/Reference.swift"));
     } else {
-        let (plan, map) = contract::compile_path_mapped(
-            resident
-                .map(|(_, _, source)| source)
-                .unwrap_or(&root().join(format!("apps/{app}/app.contract"))),
-        )
-        .map_err(|e| {
+        let (plan, map) = contract::compile_path_mapped(source).map_err(|e| {
             Failure::finding(
-                format!("hello compilation refused: {e:?}"),
+                format!("app compilation refused: {e:?}"),
                 &[
                     "cargo",
                     "run",
@@ -139,8 +144,7 @@ fn app_product_at(
                     "exact-apple-tool",
                     "--",
                     "build",
-                    "simulator",
-                    "development",
+                    platform,
                 ],
             )
         })?;
@@ -165,12 +169,7 @@ fn app_product_at(
         if development {
             fs::write(
                 bundle.join("hello.sites"),
-                map.development_table(
-                    &bytes,
-                    resident
-                        .map(|(_, _, source)| source.parent().unwrap())
-                        .unwrap_or(&root()),
-                )?,
+                map.development_table(&bytes, resident.map(|_| app_dir).unwrap_or(&root()))?,
             )
             .map_err(|e| e.to_string())?;
         }
@@ -224,7 +223,7 @@ fn app_product_at(
     args.extend([
         "-module-cache-path".into(),
         resident
-            .map(|(_, out, _)| out.join("swift-cache"))
+            .map(|(_, out)| out.join("swift-cache"))
             .unwrap_or_else(|| root().join("target/skelios/swift-cache"))
             .display()
             .to_string(),
@@ -293,6 +292,16 @@ fn app_product_at(
     }
     args.extend(strings(&[
         "-framework", "UIKit", "-framework", "QuartzCore", "-framework", "Security", "-liconv",
+    ]));
+    // LLP 1177.013: re-read on a new OS/device; withdraw below 15 ms paired saving,
+    // above 5% unexplained first-commit image growth, or on changed byte/memory cost.
+    // Other Apple platforms get no argument: the reading is an iPhone's.
+    if launch_link {
+        for argument in ["-needed_framework", "SafariServices"] {
+            args.extend(strings(&["-Xlinker", argument]));
+        }
+    }
+    args.extend(strings(&[
         "-Xlinker", "-dead_strip", "-Xlinker", "-no_adhoc_codesign", "-Xlinker", "-map", "-Xlinker",
     ]));
     args.push(out.join("link.map").display().to_string());
@@ -419,3 +428,21 @@ fn plist(identifier: &str) -> String {
 
 #[path = "../../transport/build.rs"] mod transport;
 pub use transport::byte_specimens;
+
+fn launch_link(manifest: &serde_json::Value) -> Result<bool> {
+    let Some(apple) = manifest.get("apple") else {
+        return Ok(true);
+    };
+    let apple = apple
+        .as_object()
+        .ok_or("apple must be an object; use {\"launchLink\": false} to opt out")?;
+    apple.get("launchLink").map_or(Ok(true), |value| {
+        value
+            .as_bool()
+            .ok_or_else(|| "apple.launchLink must be true or false; use false to opt out".into())
+    })
+}
+
+#[cfg(test)]
+#[path = "launch_link_tests.rs"]
+mod launch_link_tests;

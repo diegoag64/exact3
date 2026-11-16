@@ -166,6 +166,8 @@ fn carrier_comparison() {
 #[test]
 #[ignore = "links unsigned device size specimens"]
 fn carrier_device_bytes() {
+    let _build_lock = byte_build_lock();
+    fs::create_dir_all(root().join("target/carrier")).unwrap();
     use exact_apple_tool::build::{self, Options};
     build::prebuild(false).unwrap();
     let options = Options {
@@ -189,4 +191,21 @@ fn carrier_device_bytes() {
     )
     .unwrap();
     eprintln!("device bytes {reading}");
+}
+
+#[path = "carrier/launch_link.rs"]
+mod launch_link;
+
+fn byte_build_lock() -> fs::File {
+    use std::os::fd::AsRawFd;
+    fs::create_dir_all(root().join("target/skelios")).unwrap();
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(root().join("target/skelios/byte-build.lock"))
+        .unwrap();
+    assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0);
+    file
 }

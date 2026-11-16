@@ -1,0 +1,131 @@
+use exact_apple_tool::{
+    build::{self, Options},
+    root, run, strings, Result,
+};
+use serde_json::json;
+use std::{fs, path::Path};
+
+fn observe(path: &Path, linked: bool, bytes: u64) -> Result<Vec<String>> {
+    let commands = run("xcrun", &strings(&["otool", "-L", path.to_str().unwrap()]))?;
+    let found = commands.contains("/SafariServices.framework/SafariServices ");
+    let mut failures = Vec::new();
+    if found != linked {
+        failures.push(format!("SafariServices load command: expected {linked}, found {found}; correct apple.launchLink"));
+    }
+    let now = fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if now > bytes {
+        failures.push(format!(
+            "executable grew by {} bytes; remove the launch link's file-byte cost",
+            now - bytes
+        ));
+    }
+    Ok(failures)
+}
+fn command_bytes(bytes: &[u8]) -> u32 {
+    assert_eq!(
+        &bytes[..4],
+        &[0xcf, 0xfa, 0xed, 0xfe],
+        "expected arm64 Mach-O"
+    );
+    u32::from_le_bytes(bytes[20..24].try_into().unwrap())
+}
+
+#[test]
+#[ignore = "links device and simulator products; runs with the hourly carrier byte checks"]
+fn launch_link_products() -> Result<()> {
+    let _build_lock = super::byte_build_lock();
+    let out = root().join("target/launch-link");
+    fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let mut failures = Vec::new();
+    let mut readings = Vec::new();
+    for simulator in [false, true] {
+        build::prebuild(simulator)?;
+        for app in ["hello", "notes"] {
+            let options = Options {
+                simulator,
+                development: false,
+                reference: false,
+            };
+            let name = format!("{}-{app}", if simulator { "simulator" } else { "device" });
+            let linked = build::build_app(options, app)?;
+            let linked_bytes = fs::read(&linked.executable).map_err(|e| e.to_string())?;
+            let linked_path = out.join(format!("{name}.linked"));
+            fs::write(&linked_path, &linked_bytes).map_err(|e| e.to_string())?;
+            let fixture = out.join(format!("fixture-{app}"));
+            fs::create_dir_all(&fixture).map_err(|e| e.to_string())?;
+            run(
+                "/bin/cp",
+                &strings(&[
+                    "-R",
+                    root().join(format!("apps/{app}/.")).to_str().unwrap(),
+                    fixture.to_str().unwrap(),
+                ]),
+            )?;
+            let manifest_path = fixture.join("app.json");
+            let mut manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(&manifest_path).map_err(|e| e.to_string())?)
+                    .unwrap();
+            manifest["apple"] = json!({"launchLink": false});
+            fs::write(&manifest_path, manifest.to_string()).map_err(|e| e.to_string())?;
+            let plain = build::build_app_from(options, app, &fixture.join("app.contract"))?;
+            assert_eq!(
+                linked.ledger, plain.ledger,
+                "{name}: the launch link changes attributed code or resources"
+            );
+            let plain_bytes = fs::read(&plain.executable).map_err(|e| e.to_string())?;
+            let plain_path = out.join(format!("{name}.opted-out"));
+            fs::write(&plain_path, &plain_bytes).map_err(|e| e.to_string())?;
+            for error in observe(&linked_path, true, plain.executable_bytes)?
+                .into_iter()
+                .chain(observe(&plain_path, false, plain.executable_bytes)?)
+            {
+                failures.push(format!("{name}: {error}"));
+            }
+            let header_delta =
+                command_bytes(&linked_bytes) as i64 - command_bytes(&plain_bytes) as i64;
+            if header_delta != 96 {
+                failures.push(format!(
+                    "{name}: load-command bytes changed by {header_delta}, expected 96"
+                ));
+            }
+            // The opted-out executable is a real omitted-default mutation, read by the same check.
+            assert!(observe(&plain_path, true, plain.executable_bytes)?
+                .iter()
+                .any(|e| e.contains("load command")));
+            assert!(observe(&linked_path, false, linked.executable_bytes)?
+                .iter()
+                .any(|e| e.contains("load command")));
+            let seed = out.join(format!("{name}.one-byte-seed"));
+            let mut growth = linked_bytes.clone();
+            growth.resize(plain_bytes.len() + 1, 0);
+            fs::write(&seed, growth).map_err(|e| e.to_string())?;
+            assert!(observe(&seed, true, plain.executable_bytes)?
+                .iter()
+                .any(|e| e.contains("grew by 1 bytes")));
+            manifest["apple"]["launchLink"] = true.into();
+            fs::write(&manifest_path, manifest.to_string()).map_err(|e| e.to_string())?;
+            let explicit = build::build_app_from(options, app, &fixture.join("app.contract"))?;
+            assert_eq!(
+                fs::read(&explicit.executable).map_err(|e| e.to_string())?,
+                linked_bytes,
+                "{name}: explicit true differs from the default"
+            );
+            let reading = json!({"product":name,"linked":linked.executable_bytes,"opted_out":plain.executable_bytes,
+                "file_delta":linked.executable_bytes as i64 - plain.executable_bytes as i64,"load_command_delta":header_delta,"linked_ledger":linked.ledger,"opted_out_ledger":plain.ledger});
+            eprintln!(
+                "{name}: linked {}, opted out {}, load commands +{header_delta}, file bytes {:+}",
+                linked.executable_bytes,
+                plain.executable_bytes,
+                linked.executable_bytes as i64 - plain.executable_bytes as i64
+            );
+            readings.push(reading);
+        }
+    }
+    fs::write(
+        out.join("readings.json"),
+        serde_json::to_vec_pretty(&readings).unwrap(),
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}

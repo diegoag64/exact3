@@ -614,17 +614,53 @@ process per app is excluded. The link costs zero executable file bytes,
 about 2–3 ms before main and no measured added physical footprint in the
 controls; three hello pairs save 40.251 ms. MessageUI is the smallest of eight
 tested roots within a 10 ms tolerance of SafariServices, without proving a
-minimum. Recommend retaining `-needed_framework SafariServices` by default
-for iOS builds, provisionally qualified by this OS and policy reading. Withdraw
-or requalify it if paired in-process totals lose the saving, first-commit image
-growth is unexplained or the byte/memory tradeoff changes. Other OS versions,
-a policy-disabled phone and the smallest sufficient link remain unmeasured.
-The client load is conditional on Guided Access policy and bundle identity.
-No shipping link declaration changes here. Both test apps are removed and the
-test-prefix inventory is empty.
+minimum. The iOS build now retains SafariServices by default, provisionally
+qualified by this OS and policy reading. The client load is conditional on
+Guided Access policy and bundle identity. Other OS versions, a policy-disabled
+phone and the smallest sufficient link remain unmeasured.
 [LLP 1177.013](../llp/1177.013-why-linking-safariservices-shortens-uikits-start.research.md)
-records the caller chain, individual Home Screen and control totals, memory,
-withdrawal conditions and limits.
+records the caller chain, Home Screen and control totals, memory and limits.
+
+After its existing framework arguments, `xcrun swiftc` receives
+`-Xlinker -needed_framework -Xlinker SafariServices`. The linker retains the
+load command without a symbol reference. No app source changes. Other Apple
+platforms receive no change because the reading is an iPhone's; this tool
+currently builds only iOS device and simulator products.
+
+An app opts out in `app.json` with `"apple": {"launchLink": false}`. Missing
+`apple` or `launchLink` means true. The build reads the manifest beside the
+Contract source through `Manifest::read`, including its resolved-manifest
+precedence; the resident source copy carries the same field. The Apple schema
+is `apple/app.schema.json`. A non-boolean refuses before SDK work with
+`apple.launchLink must be true or false; use false to opt out`.
+An app may opt out because it links nothing of the browser's and wants its
+executable to say so, because of a platform policy, or because an OS changed.
+
+`cargo test -p exact-apple-tool --test carrier launch_link_products -- --ignored --nocapture`
+is part of the existing hourly carrier unit. Without a phone it links release
+hello and notes for device and simulator, reads load commands with
+`xcrun otool -L`, checks the default and explicit true, and checks the opt-out.
+All four products add exactly 96 load-command bytes and zero executable file
+bytes: alignment absorbs the command. Device hello remains 4,201,072 bytes;
+notes 4,587,800; simulator hello 4,197,472; notes 4,600,640. Opted-out products
+were byte-identical to the pre-change products on the same toolchain. The
+device ledger and total ceilings remain unchanged for that reason.
+The check retains omitted-default, ignored-opt-out and one-byte-growth
+mutations, all refused through the same executable observations. Manifest
+validation and the existing one-byte device ceiling seeds block in the host suite.
+
+The paired phone reading is recorded in `apple/launch-link.toml`, alongside
+this launch registry. On iPhone Duo (iPhone19,4), iOS 27.1, five fresh alternating
+Home Screen pairs read unlinked/linked median in-process totals of
+94.857/57.417 ms, with 37.130 ms median paired saving. Images at main → first
+commit are 650 → 1,093 unlinked and 1,251 → 1,257 linked. On every new OS
+version or device, re-read otherwise identical linked/unlinked products under
+the same conditions, retaining pre-main time, both accessibility bundle flags,
+main/commit images and physical footprint. Withdraw the default if the median
+paired saving is under 15 ms, linked first-commit images grow more than 5% over
+1,257 without a recorded reason, or the byte or memory cost changes. A smaller
+UIKit phase alone never qualifies it. The tree has no device-reading expiry or
+awaited-reading form; this rule also sits beside the linker argument.
 
 ## Session-held iOS host
 
@@ -713,3 +749,8 @@ rebuilds of 8.948 s cold and 5.532 s warm, including design admission, product
 plan compilation, site and registry generation, Swift compilation and linking.
 An edit runs no Rust compiler. All four older carrier seeds remain refused;
 their clean control has the same single conformance revision failure.
+
+The launch-link pass removes duplicate source resolution and records the validated
+manifest choice and retained linker argument within a 4,092-line Apple ceiling
+(previously 4,071). The byte-building carrier checks hold a file lock so hourly
+checks cannot overwrite one another’s products.

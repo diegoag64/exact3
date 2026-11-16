@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Apple build fields in app.json",
+  "type": "object",
+  "properties": {
+    "apple": {
+      "type": "object",
+      "properties": {
+        "launchLink": {
+          "type": "boolean",
+          "default": true,
+          "description": "Retain SafariServices as an iOS launch link (LLP 1177.013). False opts out for an executable without browser dependencies, platform policy or a changed OS."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

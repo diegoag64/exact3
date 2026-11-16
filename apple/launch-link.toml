@@ -1,0 +1,19 @@
+# LLP 1177.013 Reading 8; in-process kernel-start-to-after-commit, not presentation.
+# No device-reading expiry or awaited-reading form exists in this tree.
+# Re-read fresh alternating pairs on each new OS version or device.
+# Withdraw the default below 15 ms median paired saving, above 5% unexplained
+# growth over 1,257 linked first-commit images, or on a changed byte/memory cost.
+device = "iPhone Duo (iPhone19,4)"
+os = "iOS 27.1"
+read_utc = "2026-11-16"
+activation = "Home Screen"
+unlinked_total_ms = [108.911, 97.491, 94.857, 94.547, 93.630]
+linked_total_ms = [51.961, 56.172, 57.992, 57.417, 61.426]
+median_paired_saving_ms = 37.130
+unlinked_images_main = 650
+unlinked_images_commit = 1093
+linked_images_main = 1251
+linked_images_commit = 1257
+minimum_paired_saving_ms = 15.0
+maximum_unexplained_image_growth_percent = 5
+# The policy-enabled reading does not qualify a policy-disabled phone.
