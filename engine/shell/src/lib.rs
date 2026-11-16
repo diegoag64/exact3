@@ -28,6 +28,7 @@ use exact_kernel::{Kernel, PropId};
 use exact_location::Reason;
 use exact_plan::{EventKind, Plan, Stdlib, Value};
 use exact_runner::{
+    failure::Failure,
     instance::Tree,
     runner::{router::routing, Routing},
     vm::{self, Env, Frame, Strings},
@@ -775,6 +776,28 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// A reply whose commit was refused is spent (LLP 1172.005 E12): the
+    /// carrier delivers once, so left queued it would be pending for ever.
+    /// It is consumed and its target marked failed with the refusal's cause,
+    /// never asked again. That is bookkeeping, as finishing stale transport
+    /// is; showing it is a commit of its own, which may refuse in turn.
+    fn spend(&mut self, ticket: Ticket, target: &Target) {
+        let why = self
+            .last_refusal
+            .clone()
+            .expect("a refused turn names its cause");
+        let mut state = self.state.clone();
+        state.issued.get_mut(&ticket).unwrap().1 = Verdict::Consumed;
+        self.settle_target(&mut state, target, Err(Failure::error(why)))
+            .expect("a failure always settles its target");
+        #[cfg(test)]
+        acceptance::spend_seed(self, &mut state);
+        self.state = state;
+        self.turn(Cause::Deliver(ticket), |_, _, _, _| Ok(()));
+    }
+}
+
 fn json(value: &Value) -> String {
     let mut out = String::new();
     exact_runner::agent::untyped_json(value, &mut out);
@@ -865,6 +888,9 @@ impl Engine for Shell {
             }
             Ok(())
         });
+        if verdict != Verdict::Accepted {
+            self.spend(c.0.ticket, &target);
+        }
         if let Target::Mutation(m, _, _) = target {
             if let Some(action) = exact_runner::runner::mutation_then(
                 verdict == Verdict::Accepted,

@@ -103,17 +103,6 @@ impl<S: Subject> RunnerSubject<S> {
             .as_mut()
             .map_or_else(Vec::new, |r| r.take_cancelled())
     }
-    pub(crate) fn bound_name(&self, ticket: Ticket) -> Option<String> {
-        let RawWork::Request(real) = self.bindings.get(&ticket)? else {
-            return None;
-        };
-        self.runner
-            .as_ref()?
-            .pending()
-            .into_iter()
-            .find(|(_, t)| t == real)
-            .map(|(n, _)| n)
-    }
     pub fn actual_subject(&self) -> Option<&S> {
         self.runner.as_ref()
     }
@@ -413,16 +402,18 @@ impl<S: Subject> DoorSubject for RunnerSubject<S> {
                             Verdict::Accepted
                         };
                     }
+                    // The witness spends a refused completion; a runner that
+                    // still holds it left it deliverable, which the law refuses.
+                    let find = |o: &Observation| {
+                        o.capabilities
+                            .iter()
+                            .position(|v| v.work.identity.ticket == *ticket)
+                    };
                     if refused
-                        && let Some(view) = response
-                            .observation
-                            .capabilities
-                            .iter_mut()
-                            .find(|v| v.work.identity.ticket == *ticket)
-                        && !raw.held(r)
+                        && raw.held(r)
+                        && let (Some(i), Some(j)) = (find(&response.observation), find(&before))
                     {
-                        view.status = Status::Consumed;
-                        view.transport_pending = false;
+                        response.observation.capabilities[i] = before.capabilities[j].clone();
                     }
                 }
             }

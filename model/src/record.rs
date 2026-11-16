@@ -440,6 +440,7 @@ pub fn request_text(requests: &[RequestRecord]) -> String {
         match r.outcome {
             Outcome::Pending => text.push_str(" pending\n"),
             Outcome::Unknown => text.push_str(" unknown\n"),
+            Outcome::Refused(cause) => writeln!(text, " refused {cause:?}").expect("string"),
             Outcome::Landed(answer) => writeln!(
                 text,
                 " landed {}",
@@ -475,7 +476,8 @@ pub fn parse_requests(text: &str) -> Result<Vec<RequestRecord>, String> {
                 "pending" => Outcome::Pending,
                 "unknown" => Outcome::Unknown,
                 "landed" => Outcome::Landed(completion(&mut t)?.answer),
-                _ => return Err("Unknown outcome; use pending, unknown or landed.".into()),
+                "refused" => Outcome::Refused(named(t.word()?, Verdict::ALL)?),
+                _ => return Err("Unknown outcome; use pending, unknown, landed or refused.".into()),
             };
             t.end()?;
             Ok(RequestRecord {

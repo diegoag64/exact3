@@ -102,7 +102,6 @@ component App
                     p.shell.0.state.resources[i].failed.is_some().to_string(),
                 )]),
                 &c.name,
-                &[],
             );
         }
         let projection = p.shell.0.observation_state();
@@ -116,7 +115,6 @@ component App
                 format!("{:?}", p.runner.queue_observation()),
             )]),
             &c.name,
-            &[],
         );
         let turns = &p.shell.0.turns[from..];
         // Effects observed at the door must be in an accepted turn's record.
@@ -130,14 +128,12 @@ component App
             &Snapshot::from([("cancellation-record".into(), format!("{escaped:?}"))]),
             &Snapshot::from([("cancellation-record".into(), format!("{recorded:?}"))]),
             &c.name,
-            &[],
         );
         if turns.iter().all(|t| t.verdict != Verdict::Accepted) {
             c.report.compare(
                 &Snapshot::from([("refused-cancellations".into(), format!("{escaped:?}"))]),
                 &Snapshot::from([("refused-cancellations".into(), "[]".into())]),
                 &c.name,
-                &[],
             );
         }
         p.act("repair", &mut c.report);

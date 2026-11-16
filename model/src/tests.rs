@@ -90,15 +90,178 @@ fn refused_commit_preserves_state_capabilities_and_outbox() {
     assert_eq!(before.outbox, after.outbox);
 }
 
+fn deliver_value(ticket: Ticket, sequence: u64, value: i64) -> Command {
+    Command::Deliver {
+        ticket,
+        completion: Completion {
+            sequence,
+            answer: Answer::Value(value),
+        },
+    }
+}
+
+/// A completion the door admits and whose commit is refused is spent (LLP
+/// 1172.005 E12): a second delivery is refused as a duplicate, the target is
+/// failed with the cause, state and effects are as before the turn, and the
+/// next input steps normally.
 #[test]
-fn refused_reply_does_not_consume_capability_or_sequence() {
-    for app in [Fixture::RetiredReply, Fixture::Subscription] {
-        law(app, vec![Command::RefuseNext, deliver(1, 0), deliver(1, 0)]);
+fn refused_commit_spends_its_completion() {
+    // A one-shot reply and a durable reply: consumed, reported, never reissued.
+    for app in [Fixture::RetiredReply, Fixture::Durable] {
+        law(
+            app,
+            vec![Command::RefuseNext, deliver(1, 0), deliver(1, 0), action(0)],
+        );
         let mut model = setup(app);
         model.step(Command::RefuseNext);
+        let before = model.observe();
         assert_eq!(model.step(deliver(1, 0)).verdict, Verdict::CommitRefused);
+        let after = model.observe();
+        assert_eq!(
+            (&before.state, before.revision),
+            (&after.state, after.revision)
+        );
+        assert_eq!((&before.outbox, &before.held), (&after.outbox, &after.held));
+        let view = &after.capabilities[0];
+        assert_eq!(
+            (&view.status, view.transport_pending),
+            (&Status::Consumed, false)
+        );
+        assert_eq!(
+            after.requests[0].outcome,
+            Outcome::Refused(Verdict::CommitRefused)
+        );
+        assert!(after.requests[0].accepted.is_empty());
+        assert_eq!(model.step(deliver(1, 0)).verdict, Verdict::Consumed);
+        assert_eq!(model.observe(), after);
+        model.step(action(0));
+        assert_eq!(model.step(Command::Drain).verdict, Verdict::Accepted);
+        assert_eq!(model.observe().outbox.len(), 2);
+    }
+    let mut model = setup(Fixture::Durable);
+    model.step(Command::RefuseNext);
+    model.step(deliver(1, 0));
+    model.step(Command::End);
+    model.step(Command::Restore);
+    assert_eq!(
+        model.observe().outbox.len(),
+        1,
+        "a spent operation is not reissued"
+    );
+
+    // A subscription element ends its subscription: a later element would
+    // land past the gap, so none is accepted until the app asks again.
+    law(
+        Fixture::Subscription,
+        vec![Command::RefuseNext, deliver(1, 0), deliver(1, 1), action(0)],
+    );
+    let mut model = setup(Fixture::Subscription);
+    model.step(Command::RefuseNext);
+    assert_eq!(model.step(deliver(1, 0)).verdict, Verdict::CommitRefused);
+    assert_eq!(model.step(deliver(1, 0)).verdict, Verdict::Consumed);
+    assert_eq!(model.step(deliver(1, 1)).verdict, Verdict::Consumed);
+
+    // A handler that traps is a refused commit too, with its own cause.
+    let mut model = setup(Fixture::Subscription);
+    model.step(deliver_value(1, 0, i64::MAX));
+    let before = model.observe();
+    assert_eq!(
+        model.step(deliver_value(1, 1, 1)).verdict,
+        Verdict::AppRefused
+    );
+    let after = model.observe();
+    assert_eq!(after.state, before.state);
+    assert_eq!(after.capabilities[0].status, Status::Consumed);
+    assert_eq!(
+        after.requests[0].outcome,
+        Outcome::Refused(Verdict::AppRefused)
+    );
+    assert_eq!(after.requests[0].accepted, before.requests[0].accepted);
+
+    // Work an earlier commit held behind the spent send is released; nothing
+    // the refused turn proposed is.
+    law(
+        Fixture::MutationRefetch,
+        vec![
+            action(1),
+            Command::Drain,
+            Command::RefuseNext,
+            deliver(1, 0),
+        ],
+    );
+    let mut model = setup(Fixture::MutationRefetch);
+    model.step(action(1));
+    model.step(Command::Drain);
+    assert_eq!(model.observe().held.len(), 1);
+    model.step(Command::RefuseNext);
+    let before = model.observe();
+    assert_eq!(model.step(deliver(1, 0)).verdict, Verdict::CommitRefused);
+    let after = model.observe();
+    assert_eq!(after.state, before.state);
+    assert!(after.held.is_empty());
+    assert_eq!(after.outbox.len(), 2);
+    assert_eq!(after.outbox[1].intent, before.held[0].intent);
+}
+
+/// A refusal at the door comes before any commit and consumes nothing: the
+/// carrier keeps the completion and its next delivery is admitted (LLP
+/// 1172.005 E11). Only a commit's refusal spends it.
+#[test]
+fn refusal_at_the_door_consumes_nothing() {
+    let life = |life| Command::Life { owner: 3, life };
+    let foreign = Command::ForeignDelivery {
+        session: 7,
+        ticket: 1,
+        completion: Completion {
+            sequence: 0,
+            answer: Answer::Value(1),
+        },
+    };
+    let cases = [
+        (
+            vec![Command::Suspend],
+            Verdict::Suspended,
+            vec![Command::Resume],
+        ),
+        (
+            vec![life(Life::HiddenPaused)],
+            Verdict::OwnerPaused,
+            vec![life(Life::Active)],
+        ),
+        (vec![], Verdict::WrongSession, vec![]),
+        (vec![], Verdict::UnknownCapability, vec![]),
+        (vec![], Verdict::OutOfOrder, vec![]),
+    ];
+    for (before, refusal, after) in cases {
+        let mut commands = before.clone();
+        commands.push(match refusal {
+            Verdict::WrongSession => foreign.clone(),
+            Verdict::UnknownCapability => deliver(9, 0),
+            Verdict::OutOfOrder => deliver(1, 1),
+            _ => deliver(1, 0),
+        });
+        commands.extend(after.clone());
+        commands.push(deliver(1, 0));
+        law(Fixture::Subscription, commands.clone());
+        let mut model = setup(Fixture::Subscription);
+        for command in &before {
+            model.step(command.clone());
+        }
+        let held = model.observe();
+        let refused = commands[before.len()].clone();
+        assert_eq!(model.step(refused).verdict, refusal);
+        assert_eq!(model.observe(), held);
+        for command in after {
+            model.step(command);
+        }
         assert_eq!(model.step(deliver(1, 0)).verdict, Verdict::Accepted);
     }
+    // A duplicate is refused at the door too, and changes nothing.
+    let mut model = setup(Fixture::RetiredReply);
+    model.step(deliver(1, 0));
+    let landed = model.observe();
+    assert_eq!(model.step(deliver(1, 0)).verdict, Verdict::Consumed);
+    assert_eq!(model.observe(), landed);
 }
 
 #[test]
@@ -693,6 +856,23 @@ fn mutants_are_found_with_minimal_schedules() {
             Fault::ReloadCancellationRecord,
             Fixture::MutationRefetch,
             Law::ReloadCancellation,
+        ),
+        // A refused commit that leaves its completion deliverable; one that
+        // spends it and reports nothing; one that spends at the door.
+        (
+            Fault::RefusedKeeps,
+            Fixture::RetiredReply,
+            Law::RefusedCheckpoint,
+        ),
+        (
+            Fault::SilentSpend,
+            Fixture::RetiredReply,
+            Law::RefusedCheckpoint,
+        ),
+        (
+            Fault::DoorSpends,
+            Fixture::RetiredReply,
+            Law::RefusedCheckpoint,
         ),
     ];
     let count = cases.len();

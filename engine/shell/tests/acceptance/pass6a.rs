@@ -219,7 +219,6 @@ fn demand_seed(cases: &mut Vec<Case>, seed: Option<Seed>) {
                     &observations[1],
                     &observations[0],
                     &format!("{}\n{operation}", c.name),
-                    &[],
                 );
             }
             assert!(caps[0].len() > 2, "repair must release stalled work");
@@ -248,7 +247,6 @@ fn empty_commit(cases: &mut Vec<Case>) {
         )]),
         &Snapshot::from([("seed-detected".into(), "true".into())]),
         &c.name,
-        &[],
     );
     let mut clean = Shell::new(&app("reply"), 1).unwrap();
     clean.open("/").unwrap();

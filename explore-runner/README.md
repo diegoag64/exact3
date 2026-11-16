@@ -67,11 +67,12 @@ is a one-shot and updates the same sequence accumulator as the model.
 Both primary and secondary replies participate in the refusal derive. A flag
 in the carrier alone is never evidence of refusal. A one-shot reply can return
 success from `fulfill` after cleanup of its refused commit; new runner journal
-entries expose that refusal. Ticket consumption is separately read with
-`holds`. Timer consumption checks the deadline and task serial, so a no-op
+entries expose that refusal. A completion whose commit is refused is spent
+(LLP 1172.005 E12): the witness consumes it, and a runner that still `holds`
+it is shown as leaving it deliverable, which `RefusedCheckpoint` refuses.
+Timer consumption checks the deadline and task serial, so a no-op
 cannot duplicate timer issuance and a replacement at the same deadline cannot
-revive an older instance. A one-shot firing really is consumed before a refused
-action in this copy; that is retained as a finding with a passing control.
+revive an older instance.
 
 RequestOut is admission to an inert host queue. The carrier holds work behind
 the witness's ordering barriers without transmitting it. A missing release or
@@ -127,12 +128,11 @@ complete command schedule and law against the catalogue, ignoring only seed.
 It permits two exact schedules for the named `durable-operation-recovery` gap.
 An unrelated failure with an already catalogued law fails the test.
 
-The catalogue has nine runner rows under the discarding host: seven refused
-reply or timer consumptions and two skipped/repeated stream sequences. Four
-interface hazards require the keeping host: two reload ticket aliases, a
-restored request alias and a restored timer-instance alias. Each row has a
-passing nearest control: deliver current work, omit the refusal, or deliver the
-next stream sequence. Every hazard also passes under the discarding host.
+The catalogue has two runner rows under the discarding host, a skipped and a
+repeated stream sequence. Four interface hazards require the keeping host: two
+reload ticket aliases, a restored request alias and a restored timer-instance
+alias. Each row has a passing nearest control: deliver current work or deliver
+the next stream sequence. Every hazard also passes under the discarding host.
 `fulfill` accepts a bare ticket and has no boot generation; timer delivery here
 matches deadline and serial, which can repeat after a fresh boot. Correctness
 across replacement therefore rests on the host. These hazards do not establish

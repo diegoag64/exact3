@@ -226,7 +226,7 @@ impl Pair {
         }
         super::record::compare(&self.shell.0, report, &self.history);
         report.steps += 1;
-        report.compare(&left, &right, &self.history, &[]);
+        report.compare(&left, &right, &self.history);
     }
     pub(super) fn start(report: &mut Report) -> Self {
         let mut pair = Self::boot();
@@ -272,7 +272,6 @@ impl Pair {
                 refusal(error.as_ref().map(|e| format!("{e:?}")).as_deref()),
             )]),
             &self.history,
-            &[],
         );
         self.check(report, a, b, vec![], None);
     }
@@ -687,23 +686,6 @@ fn generated_schedules_refuse_each_shell_transition_mutation() {
     ] {
         assert!(!resource_report(Some(seed)).clean());
     }
-}
-
-#[test]
-fn an_unrelated_snapshot_mutation_on_a_law_exempted_schedule_fails() {
-    let row = exact_explore_runner::known_findings()
-        .unwrap()
-        .into_iter()
-        .find(|r| r.name == "refused-reply-consumed")
-        .unwrap();
-    let app = Fixture::from_id(row.schedule.scenario).unwrap();
-    let p = Prepared::compile(app)
-        .unwrap()
-        .with_plan(diff::probes(Prepared::source(app)).unwrap());
-    let mut report = Report::default();
-    diff::replay::<ShellSubject<4>>(&p, &row.schedule, &mut report);
-    assert!(!report.allowed.is_empty());
-    assert!(report.defects.contains_key("unrelated/record"));
 }
 
 #[test]

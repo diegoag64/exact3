@@ -108,23 +108,28 @@ fn secondary_reply_refusal_is_observed_at_the_runner() {
     assert_eq!(response.observation.state[&0], 0);
 }
 
+/// The runner spends a timer firing whose commit is refused, and the law
+/// asks exactly that (LLP 1172.005 E12).
 #[test]
-fn a_refused_timer_reports_the_consumption_observed_in_the_runner() {
+fn a_refused_timer_is_spent_in_the_runner_and_keeps_the_law() {
     let app = Fixture::Timer;
     let prepared = Prepared::compile(app).unwrap();
     let mut subject = prepared.subject(PressMode::Posted);
     for command in schedule(app, "refuse\ndeliver 1 0 value 1\n").commands {
         subject.step(command);
     }
-    assert_eq!(subject.observe().capabilities[0].status, Status::Consumed);
+    let observed = subject.observe();
+    assert_eq!(observed.capabilities[0].status, Status::Consumed);
+    assert_eq!(
+        observed.requests[0].outcome,
+        Outcome::Refused(Verdict::CommitRefused)
+    );
     assert_eq!(
         replay(
             &|mode| prepared.subject(mode),
-            &schedule(app, "refuse\ndeliver 1 0 value 1\n")
-        )
-        .unwrap()
-        .law,
-        Law::RefusedCheckpoint
+            &schedule(app, "refuse\ndeliver 1 0 value 1\ndeliver 1 0 value 1\n")
+        ),
+        None
     );
 }
 

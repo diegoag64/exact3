@@ -6,25 +6,25 @@
   "warm_command": "target/debug/exact-explore-runner run",
   "warm_runs": [
     {
-      "wall_seconds": 4.418728499999999,
+      "wall_seconds": 6.826519966125488,
       "exit_status": 1,
-      "wall_ms": 3560.755667,
-      "states": 1616,
-      "transitions": 2175
+      "wall_ms": 6187.445792,
+      "states": 3870,
+      "transitions": 4448
     },
     {
-      "wall_seconds": 3.8130827500000004,
+      "wall_seconds": 6.155941963195801,
       "exit_status": 1,
-      "wall_ms": 3808.639333,
-      "states": 1616,
-      "transitions": 2175
+      "wall_ms": 6151.797208,
+      "states": 3870,
+      "transitions": 4448
     },
     {
-      "wall_seconds": 3.608633749999999,
+      "wall_seconds": 6.14980411529541,
       "exit_status": 1,
-      "wall_ms": 3604.045041,
-      "states": 1616,
-      "transitions": 2175
+      "wall_ms": 6145.677874999999,
+      "states": 3870,
+      "transitions": 4448
     }
   ],
   "search": {
@@ -84,6 +84,10 @@
         "app": "RetiredReply",
         "cannot_take": [
           {
+            "lacks": "the native task or mutation supersedes its pending instance; the fixture asks for independent work",
+            "transition": "drain"
+          },
+          {
             "lacks": "the runner has no owner-pause input",
             "transition": "life 3 HiddenPaused"
           },
@@ -111,14 +115,9 @@
         "exhaustive": {
           "bound_reached": 2,
           "empty_reason": null,
-          "finding": {
-            "detail": "A refused commit changed its checkpoint.",
-            "law": "RefusedCheckpoint",
-            "schedule": "exact-schedule 2 1 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
-            "seed": 0
-          },
-          "states": 88,
-          "transitions": 88
+          "finding": null,
+          "states": 345,
+          "transitions": 344
         },
         "root_findings": [],
         "scenario": 1,
@@ -132,6 +131,10 @@
         "app": "MutationRefetch",
         "cannot_take": [
           {
+            "lacks": "the native task or mutation supersedes its pending instance; the fixture asks for independent work",
+            "transition": "drain"
+          },
+          {
             "lacks": "the runner has no owner-pause input",
             "transition": "life 3 HiddenPaused"
           },
@@ -159,14 +162,9 @@
         "exhaustive": {
           "bound_reached": 2,
           "empty_reason": null,
-          "finding": {
-            "detail": "A refused commit changed its checkpoint.",
-            "law": "RefusedCheckpoint",
-            "schedule": "exact-schedule 2 2 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
-            "seed": 0
-          },
-          "states": 113,
-          "transitions": 112
+          "finding": null,
+          "states": 790,
+          "transitions": 788
         },
         "root_findings": [],
         "scenario": 2,
@@ -180,6 +178,10 @@
         "app": "Overlap",
         "cannot_take": [
           {
+            "lacks": "the native task or mutation supersedes its pending instance; the fixture asks for independent work",
+            "transition": "drain"
+          },
+          {
             "lacks": "the runner has no owner-pause input",
             "transition": "life 3 HiddenPaused"
           },
@@ -207,14 +209,9 @@
         "exhaustive": {
           "bound_reached": 2,
           "empty_reason": null,
-          "finding": {
-            "detail": "A refused commit changed its checkpoint.",
-            "law": "RefusedCheckpoint",
-            "schedule": "exact-schedule 2 3 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
-            "seed": 0
-          },
-          "states": 104,
-          "transitions": 104
+          "finding": null,
+          "states": 509,
+          "transitions": 508
         },
         "root_findings": [],
         "scenario": 3,
@@ -281,6 +278,10 @@
         "app": "Timer",
         "cannot_take": [
           {
+            "lacks": "the native task or mutation supersedes its pending instance; the fixture asks for independent work",
+            "transition": "drain"
+          },
+          {
             "lacks": "the runner has no owner-pause input",
             "transition": "life 1 HiddenPaused"
           },
@@ -312,14 +313,9 @@
         "exhaustive": {
           "bound_reached": 2,
           "empty_reason": null,
-          "finding": {
-            "detail": "A refused commit changed its checkpoint.",
-            "law": "RefusedCheckpoint",
-            "schedule": "exact-schedule 2 5 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
-            "seed": 0
-          },
-          "states": 106,
-          "transitions": 110
+          "finding": null,
+          "states": 767,
+          "transitions": 794
         },
         "root_findings": [],
         "scenario": 5,
@@ -369,13 +365,13 @@
           "bound_reached": 2,
           "empty_reason": null,
           "finding": {
-            "detail": "A refused commit changed its checkpoint.",
-            "law": "RefusedCheckpoint",
-            "schedule": "exact-schedule 2 6 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
+            "detail": "Input 6: runner has no work for tickets [2].",
+            "law": "DurableOnceOrUnknown",
+            "schedule": "exact-schedule 2 6 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nend\nrestore\n",
             "seed": 0
           },
-          "states": 66,
-          "transitions": 66
+          "states": 73,
+          "transitions": 73
         },
         "root_findings": [
           {
@@ -439,6 +435,10 @@
         "app": "Unrecoverable",
         "cannot_take": [
           {
+            "lacks": "the native task or mutation supersedes its pending instance; the fixture asks for independent work",
+            "transition": "drain"
+          },
+          {
             "lacks": "the runner has no owner-pause input",
             "transition": "life 3 HiddenPaused"
           },
@@ -470,14 +470,9 @@
         "exhaustive": {
           "bound_reached": 2,
           "empty_reason": null,
-          "finding": {
-            "detail": "A refused commit changed its checkpoint.",
-            "law": "RefusedCheckpoint",
-            "schedule": "exact-schedule 2 8 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
-            "seed": 0
-          },
-          "states": 66,
-          "transitions": 66
+          "finding": null,
+          "states": 313,
+          "transitions": 312
         },
         "root_findings": [],
         "scenario": 8,
@@ -544,25 +539,50 @@
     "host": "discard",
     "scope": "finite-fixture-history-domains-until-first-edge-failure",
     "seed": 4660,
-    "states": 1616,
+    "states": 3870,
     "steps_requested": 80,
-    "transitions": 2175,
+    "transitions": 4448,
     "verdict": "fail",
-    "wall_ms": 3604.045041
+    "wall_ms": 6145.677874999999
   },
   "keeping_host_search": {
-    "bound_requested": 2,
-    "host": "keep",
-    "scope": "finite-fixture-history-domains-until-first-edge-failure",
-    "seed": 4660,
-    "states": 1540,
-    "steps_requested": 80,
-    "transitions": 2099,
-    "verdict": "fail",
-    "wall_ms": 3684.33025,
     "apps": [
       {
         "app": "Counter",
+        "cannot_take": [
+          {
+            "lacks": "the shared press-equivalence probe requires an unavailable resume input",
+            "transition": "call Press 3 0"
+          },
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 1 HiddenPaused"
+          },
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 2 HiddenPaused"
+          },
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 3 HiddenPaused"
+          },
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 4 HiddenPaused"
+          },
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 5 HiddenPaused"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "resume"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "suspend"
+          }
+        ],
         "exhaustive": {
           "bound_reached": 2,
           "empty_reason": null,
@@ -580,17 +600,42 @@
       },
       {
         "app": "RetiredReply",
+        "cannot_take": [
+          {
+            "lacks": "the native task or mutation supersedes its pending instance; the fixture asks for independent work",
+            "transition": "drain"
+          },
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 3 HiddenPaused"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "life 3 Inactive"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "resume"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 1"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 3"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "suspend"
+          }
+        ],
         "exhaustive": {
           "bound_reached": 2,
           "empty_reason": null,
-          "finding": {
-            "detail": "A refused commit changed its checkpoint.",
-            "law": "RefusedCheckpoint",
-            "schedule": "exact-schedule 2 1 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
-            "seed": 0
-          },
-          "states": 88,
-          "transitions": 88
+          "finding": null,
+          "states": 345,
+          "transitions": 344
         },
         "root_findings": [],
         "scenario": 1,
@@ -602,6 +647,32 @@
       },
       {
         "app": "MutationRefetch",
+        "cannot_take": [
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 3 HiddenPaused"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "life 3 Inactive"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "resume"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 1"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 3"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "suspend"
+          }
+        ],
         "exhaustive": {
           "bound_reached": 1,
           "empty_reason": null,
@@ -624,17 +695,42 @@
       },
       {
         "app": "Overlap",
+        "cannot_take": [
+          {
+            "lacks": "the native task or mutation supersedes its pending instance; the fixture asks for independent work",
+            "transition": "drain"
+          },
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 3 HiddenPaused"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "life 3 Inactive"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "resume"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 1"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 3"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "suspend"
+          }
+        ],
         "exhaustive": {
           "bound_reached": 2,
           "empty_reason": null,
-          "finding": {
-            "detail": "A refused commit changed its checkpoint.",
-            "law": "RefusedCheckpoint",
-            "schedule": "exact-schedule 2 3 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
-            "seed": 0
-          },
-          "states": 104,
-          "transitions": 104
+          "finding": null,
+          "states": 509,
+          "transitions": 508
         },
         "root_findings": [],
         "scenario": 3,
@@ -646,6 +742,32 @@
       },
       {
         "app": "Subscription",
+        "cannot_take": [
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 3 HiddenPaused"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "life 3 Inactive"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "resume"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 1"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 3"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "suspend"
+          }
+        ],
         "exhaustive": {
           "bound_reached": 1,
           "empty_reason": null,
@@ -673,17 +795,46 @@
       },
       {
         "app": "Timer",
+        "cannot_take": [
+          {
+            "lacks": "the native task or mutation supersedes its pending instance; the fixture asks for independent work",
+            "transition": "drain"
+          },
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 1 HiddenPaused"
+          },
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 2 HiddenPaused"
+          },
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 3 HiddenPaused"
+          },
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 4 HiddenPaused"
+          },
+          {
+            "lacks": "boot re-arms the root task from carried state; no UI-generation timer cancellation input exists",
+            "transition": "reload"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "resume"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "suspend"
+          }
+        ],
         "exhaustive": {
           "bound_reached": 2,
           "empty_reason": null,
-          "finding": {
-            "detail": "A refused commit changed its checkpoint.",
-            "law": "RefusedCheckpoint",
-            "schedule": "exact-schedule 2 5 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
-            "seed": 0
-          },
-          "states": 106,
-          "transitions": 110
+          "finding": null,
+          "states": 767,
+          "transitions": 794
         },
         "root_findings": [],
         "scenario": 5,
@@ -695,17 +846,51 @@
       },
       {
         "app": "Durable",
+        "cannot_take": [
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 3 HiddenPaused"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "life 3 Inactive"
+          },
+          {
+            "lacks": "the runner has no durable-operation class to preserve an in-flight operation across reload",
+            "transition": "reload"
+          },
+          {
+            "lacks": "the runner cannot import a durable-operation checkpoint",
+            "transition": "restore-from 65786163742d64757261626c65203220313030203220320a302030203220300a3331323033313330333032303330323033313230373036353665363436393665363732303330323033313230333032303331323033303230373236353633366637363635373232303330323036393665363436353730363536653634363536653734323033303230333132303330323033310a363537383631363337343264373236353731373536353733373437333230333230613331323033343230333132303330323033313230333132303331323033303230373036353665363436393665363730610a"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "resume"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 1"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 3"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "suspend"
+          }
+        ],
         "exhaustive": {
           "bound_reached": 2,
           "empty_reason": null,
           "finding": {
-            "detail": "A refused commit changed its checkpoint.",
-            "law": "RefusedCheckpoint",
-            "schedule": "exact-schedule 2 6 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
+            "detail": "Input 6: runner has no work for tickets [2].",
+            "law": "DurableOnceOrUnknown",
+            "schedule": "exact-schedule 2 6 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nend\nrestore\n",
             "seed": 0
           },
-          "states": 66,
-          "transitions": 66
+          "states": 73,
+          "transitions": 73
         },
         "root_findings": [
           {
@@ -724,6 +909,32 @@
       },
       {
         "app": "RefusedCommit",
+        "cannot_take": [
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 3 HiddenPaused"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "life 3 Inactive"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "resume"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 1"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 3"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "suspend"
+          }
+        ],
         "exhaustive": {
           "bound_reached": 2,
           "empty_reason": null,
@@ -741,17 +952,46 @@
       },
       {
         "app": "Unrecoverable",
+        "cannot_take": [
+          {
+            "lacks": "the native task or mutation supersedes its pending instance; the fixture asks for independent work",
+            "transition": "drain"
+          },
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 3 HiddenPaused"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "life 3 Inactive"
+          },
+          {
+            "lacks": "the runner has no durable-operation class to preserve an in-flight operation across reload",
+            "transition": "reload"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "resume"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 1"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 3"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "suspend"
+          }
+        ],
         "exhaustive": {
           "bound_reached": 2,
           "empty_reason": null,
-          "finding": {
-            "detail": "A refused commit changed its checkpoint.",
-            "law": "RefusedCheckpoint",
-            "schedule": "exact-schedule 2 8 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
-            "seed": 0
-          },
-          "states": 66,
-          "transitions": 66
+          "finding": null,
+          "states": 313,
+          "transitions": 312
         },
         "root_findings": [],
         "scenario": 8,
@@ -763,6 +1003,36 @@
       },
       {
         "app": "DurableOrdered",
+        "cannot_take": [
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 3 HiddenPaused"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "life 3 Inactive"
+          },
+          {
+            "lacks": "the runner has no durable-operation class to preserve an in-flight operation across reload",
+            "transition": "reload"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "resume"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 1"
+          },
+          {
+            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
+            "transition": "retire 3"
+          },
+          {
+            "lacks": "the runner has no session-suspension input",
+            "transition": "suspend"
+          }
+        ],
         "exhaustive": {
           "bound_reached": 1,
           "empty_reason": null,
@@ -783,12 +1053,21 @@
           "transitions": 80
         }
       }
-    ]
+    ],
+    "bound_requested": 2,
+    "host": "keep",
+    "scope": "finite-fixture-history-domains-until-first-edge-failure",
+    "seed": 4660,
+    "states": 3117,
+    "steps_requested": 80,
+    "transitions": 3696,
+    "verdict": "fail",
+    "wall_ms": 5184.739542
   },
   "known": {
     "classes": {
       "interface-hazard": 4,
-      "runner": 9
+      "runner": 2
     },
     "findings": [
       {
@@ -804,21 +1083,6 @@
         },
         "host": "keep",
         "name": "generation-ticket-alias",
-        "reproduced": true
-      },
-      {
-        "class": "runner",
-        "control_passes": true,
-        "discarding_host_passes": false,
-        "evidence": "runner/src/runner/reply.rs:163-184; runner/src/runner/admission.rs:342-350",
-        "finding": {
-          "detail": "A refused commit changed its checkpoint.",
-          "law": "RefusedCheckpoint",
-          "schedule": "exact-schedule 2 1 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
-          "seed": 0
-        },
-        "host": "discard",
-        "name": "refused-reply-consumed",
         "reproduced": true
       },
       {
@@ -867,66 +1131,6 @@
         "reproduced": true
       },
       {
-        "class": "runner",
-        "control_passes": true,
-        "discarding_host_passes": false,
-        "evidence": "runner/src/runner/reply.rs:163-184; runner/src/runner/admission.rs:342-350",
-        "finding": {
-          "detail": "A refused commit changed its checkpoint.",
-          "law": "RefusedCheckpoint",
-          "schedule": "exact-schedule 2 3 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
-          "seed": 0
-        },
-        "host": "discard",
-        "name": "overlap-refused-reply-consumed",
-        "reproduced": true
-      },
-      {
-        "class": "runner",
-        "control_passes": true,
-        "discarding_host_passes": false,
-        "evidence": "runner/src/runner/waits.rs:270-295",
-        "finding": {
-          "detail": "A refused commit changed its checkpoint.",
-          "law": "RefusedCheckpoint",
-          "schedule": "exact-schedule 2 5 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
-          "seed": 0
-        },
-        "host": "discard",
-        "name": "timer-refused-timer-consumed",
-        "reproduced": true
-      },
-      {
-        "class": "runner",
-        "control_passes": true,
-        "discarding_host_passes": false,
-        "evidence": "runner/src/runner/reply.rs:163-184; runner/src/runner/admission.rs:342-350",
-        "finding": {
-          "detail": "A refused commit changed its checkpoint.",
-          "law": "RefusedCheckpoint",
-          "schedule": "exact-schedule 2 8 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
-          "seed": 0
-        },
-        "host": "discard",
-        "name": "unrecoverable-refused-reply-consumed",
-        "reproduced": true
-      },
-      {
-        "class": "runner",
-        "control_passes": true,
-        "discarding_host_passes": false,
-        "evidence": "runner/src/runner/reply.rs:163-184; runner/src/runner/admission.rs:342-350",
-        "finding": {
-          "detail": "A refused commit changed its checkpoint.",
-          "law": "RefusedCheckpoint",
-          "schedule": "exact-schedule 2 3 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 2 0 value 1\n",
-          "seed": 0
-        },
-        "host": "discard",
-        "name": "overlap-secondary-refused-reply-consumed",
-        "reproduced": true
-      },
-      {
         "class": "interface-hazard",
         "control_passes": true,
         "discarding_host_passes": true,
@@ -955,46 +1159,16 @@
         "host": "keep",
         "name": "restored-timer-instance-alias",
         "reproduced": true
-      },
-      {
-        "class": "runner",
-        "control_passes": true,
-        "discarding_host_passes": false,
-        "evidence": "runner/src/runner/reply.rs:163-184; runner/src/runner/admission.rs:342-350",
-        "finding": {
-          "detail": "A refused commit changed its checkpoint.",
-          "law": "RefusedCheckpoint",
-          "schedule": "exact-schedule 2 2 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
-          "seed": 0
-        },
-        "host": "discard",
-        "name": "mutation-refetch-refused-reply-consumed",
-        "reproduced": true
-      },
-      {
-        "class": "runner",
-        "control_passes": true,
-        "discarding_host_passes": false,
-        "evidence": "runner/src/runner/reply.rs:163-184; runner/src/runner/admission.rs:342-350",
-        "finding": {
-          "detail": "A refused commit changed its checkpoint.",
-          "law": "RefusedCheckpoint",
-          "schedule": "exact-schedule 2 6 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nrefuse\ndeliver 1 0 value 1\n",
-          "seed": 0
-        },
-        "host": "discard",
-        "name": "durable-refused-reply-consumed",
-        "reproduced": true
       }
     ],
     "scope": "classified-runner-findings-and-interface-hazards",
     "verdict": "pass",
-    "wall_ms": 56.527750000000005
+    "wall_ms": 34.029917
   },
   "checks": [
     {
       "command": "cargo test -p exact-explore-runner",
-      "passed": 34,
+      "passed": 35,
       "failed": 0
     },
     {
@@ -1002,15 +1176,15 @@
       "exit_status": 0
     },
     {
-      "command": "cargo fmt --check",
+      "command": "rustfmt --edition 2024 --check <each tracked explore-runner .rs file>",
       "exit_status": 0
     },
     {
       "command": "target/debug/exact-explore-runner known",
       "exit_status": 0,
-      "runner_rows": 9,
+      "runner_rows": 2,
       "interface_hazard_rows": 4,
-      "passing_nearest_controls": 13,
+      "passing_nearest_controls": 6,
       "passing_discarding_host_hazard_controls": 4
     },
     {
@@ -1047,5 +1221,18 @@
     "max_file_lines": 1051,
     "diff_check": "pass"
   },
-  "hourly": "not run; outside this pass"
+  "hourly": "not run; outside this pass",
+  "retired": {
+    "rule": "LLP 1172.005 E12: a completion the door admitted whose commit is refused is spent and reported",
+    "rows": [
+      "refused-reply-consumed",
+      "overlap-refused-reply-consumed",
+      "overlap-secondary-refused-reply-consumed",
+      "timer-refused-timer-consumed",
+      "unrecoverable-refused-reply-consumed",
+      "mutation-refetch-refused-reply-consumed",
+      "durable-refused-reply-consumed"
+    ],
+    "reason": "each schedule now keeps RefusedCheckpoint: the runner spends and journals the refused completion, as the law asks"
+  }
 }

@@ -358,6 +358,9 @@ pub enum Outcome {
     Pending,
     Landed(Answer),
     Unknown,
+    /// The answer arrived and its commit was refused with this cause: spent,
+    /// never delivered or asked again (LLP 1172.005 E12).
+    Refused(Verdict),
 }
 
 /// Exactly one record per logical request, including recovery attempts.

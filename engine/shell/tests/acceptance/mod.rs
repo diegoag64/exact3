@@ -7,7 +7,8 @@ mod notes_fixture;
 pub(super) enum Seed {
     Eager,
     Omit,
-    Consume,
+    KeepRefused,
+    SilentSpend,
     Allocator,
     Released,
     Leak,
@@ -81,7 +82,12 @@ pub(super) fn finish(
     reads: &mut Vec<Read>,
 ) {
     let (state, verdict, writes, cause) = observation;
-    let _ = (writes, cause);
+    let _ = writes;
+    // A fault is injected into a delivery's own refused turn, not again into
+    // the turn that shows its spend (whose ticket is already consumed).
+    let showing_spend = matches!(cause, Cause::Deliver(t)
+        if shell.state.issued.get(t).is_some_and(|(_, v)| *v == Verdict::Consumed));
+    let refused = verdict == Verdict::CommitRefused && !showing_spend;
     shell
         .observed_reads
         .borrow_mut()
@@ -93,16 +99,16 @@ pub(super) fn finish(
         }));
     shell.observed_reads.borrow_mut().reads = state.memo.observed.borrow().clone();
     match shell.seed {
-        Some(Seed::KernelEmptyCommit) if verdict == Verdict::CommitRefused => {
+        Some(Seed::KernelEmptyCommit) if refused => {
             shell
                 .kernel
                 .begin_document_commit(0, 900, &[], None)
                 .unwrap();
         }
-        Some(Seed::KernelScale) if verdict == Verdict::CommitRefused => {
+        Some(Seed::KernelScale) if refused => {
             shell.kernel.set_display_scale(2.0).unwrap();
         }
-        Some(Seed::KernelSlot) if verdict == Verdict::CommitRefused => {
+        Some(Seed::KernelSlot) if refused => {
             shell
                 .kernel
                 .begin_document_commit(
@@ -126,15 +132,10 @@ pub(super) fn finish(
         Some(Seed::Omit) => {
             reads.pop();
         }
-        Some(Seed::Consume) if verdict == Verdict::CommitRefused => {
-            for (_, v) in shell.state.issued.values_mut() {
-                *v = Verdict::Consumed;
-            }
-        }
-        Some(Seed::Allocator) if verdict == Verdict::CommitRefused => {
+        Some(Seed::Allocator) if refused => {
             shell.state.next_ticket += 1;
         }
-        Some(Seed::Released) if verdict == Verdict::CommitRefused => {
+        Some(Seed::Released) if refused => {
             shell.work.push(Work {
                 capability: Capability(CapabilityInfo {
                     ticket: 1,
@@ -151,13 +152,23 @@ pub(super) fn finish(
                 forced: false,
             });
         }
-        Some(Seed::Leak) if verdict == Verdict::CommitRefused => {
-            shell.state.memo = state.memo.clone()
-        }
+        Some(Seed::Leak) if refused => shell.state.memo = state.memo.clone(),
         _ => {}
     }
 }
 
+/// What the spend rule must refuse: a refused reply left deliverable, and
+/// one consumed with its target left pending.
+pub(super) fn spend_seed(shell: &Shell, state: &mut State) {
+    match shell.seed {
+        Some(Seed::KeepRefused) => *state = shell.state.clone(),
+        Some(Seed::SilentSpend) => {
+            state.resources = shell.state.resources.clone();
+            state.failed_mutations = shell.state.failed_mutations.clone();
+        }
+        _ => {}
+    }
+}
 fn app(name: &str) -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/apps")
@@ -454,26 +465,38 @@ fn seeded_omitted_read_is_refused() {
         Err("read ledger differs".into())
     );
 }
+/// A reply whose commit is refused is spent: a second delivery is consumed,
+/// its resource keeps its value and is failed with the cause, and it is not
+/// asked again (LLP 1172.005 E12).
 #[test]
-fn refused_reply_is_retryable_and_seeded_consumption_is_refused() {
+fn refused_reply_is_spent_and_reported_and_seeded_keeping_or_silence_is_refused() {
     let mut p = Pair::fixture("reply");
     p.open("/").unwrap();
     let c = p.take_work().remove(0).capability;
-    let before = published(&p.candidate);
     assert_eq!(p.deliver(&c, reply(0)), Verdict::CommitRefused);
-    assert_eq!(published(&p.candidate), before);
-    assert_eq!(p.deliver(&c, reply(1)), Verdict::Accepted);
-    let mut p = Pair::fixture("reply");
-    p.open("/").unwrap();
-    let c = p.take_work().remove(0).capability;
-    p.candidate.seed = Some(Seed::Consume);
-    assert_eq!(p.candidate.deliver(&c.0, reply(0)), Verdict::CommitRefused);
-    assert_eq!(p.oracle.deliver(&c.1, reply(0)), Verdict::CommitRefused);
-    assert_eq!(
-        compare(&p.candidate, &p.oracle),
-        Err("published state differs".into())
-    );
-    assert_eq!(p.candidate.deliver(&c.0, reply(1)), Verdict::Consumed);
+    let r = &p.candidate.state.resources[0];
+    assert_eq!(r.ticket, None, "no longer pending");
+    let why = r
+        .failed
+        .as_ref()
+        .expect("the resource is failed with the cause");
+    assert_eq!(why.message, "a mounted reader loaded a trapping derive");
+    assert_eq!(p.deliver(&c, reply(1)), Verdict::Consumed);
+    assert!(p.take_work().is_empty(), "a spent reply is not asked again");
+    for seed in [Seed::KeepRefused, Seed::SilentSpend] {
+        let mut p = Pair::fixture("reply");
+        p.open("/").unwrap();
+        let c = p.take_work().remove(0).capability;
+        p.candidate.seed = Some(seed);
+        assert_eq!(p.candidate.deliver(&c.0, reply(0)), Verdict::CommitRefused);
+        assert_eq!(p.oracle.deliver(&c.1, reply(0)), Verdict::CommitRefused);
+        assert_eq!(
+            compare(&p.candidate, &p.oracle),
+            Err("published state differs".into()),
+            "seed {}",
+            seed as u8
+        );
+    }
 }
 #[test]
 fn seeded_refused_memo_leak_is_refused() {

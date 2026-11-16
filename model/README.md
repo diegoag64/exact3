@@ -19,9 +19,14 @@ The transport exposes constructible CapabilityInfo metadata; it carries no
 authority. Only the engine's issued-capability lookup returns a Capability.
 
 The door checks session, UI generation, end/suspension, owner, capability
-and protocol, in that order. Suspension and pause refuse
-without consuming; the carrier retains the completion and redelivers after
-resume. A refused commit consumes neither a reply nor a subscription sequence.
+and protocol, in that order. A refusal at the door consumes nothing: after
+suspension or pause the carrier retains the completion and redelivers after
+resume. A completion the door admitted whose commit is then refused (the
+refuse flag, an app refusal, an effect's owner refused) is spent: its
+capability is consumed, a subscription's included, its transport finishes, and
+its request's outcome is `refused <cause>`. A second delivery is `Consumed`.
+State and the turn's own effects are as before; work an earlier commit held
+behind the finished transport is released.
 The next-commit refusal flag is consumed by the attempted commit. Posted calls
 use an eight-entry FIFO and refuse overload with a drain instruction.
 A synchronous member drains earlier runnable posted input in FIFO order before
@@ -103,8 +108,8 @@ isolated model and never transmits effects.
 * Requests: header `exact-requests 2`, one logical request per line:
   `operation issued-turn file start end ticket-count tickets...
   completion-count completions... outcome`. Each completion has the delivery
-  sequence/answer form above. Outcome is `pending`, `unknown`, or
-  `landed 0 <answer>`. Recovery appends a ticket to the same request record.
+  sequence/answer form above. Outcome is `pending`, `unknown`,
+  `landed 0 <answer>` or `refused <verdict>`. Recovery appends a ticket to the same request record.
   A held request has zero tickets until issue. issued-turn names the containing
   causal input that released the latest ticket, including a release in that
   input's wait chain. Each new attempt updates it. Restore-from adopts existing

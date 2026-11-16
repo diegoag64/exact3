@@ -49,6 +49,9 @@ pub(crate) enum Fault {
     RestoreIssueTurn,
     DropVerdict,
     ReloadCancellationRecord,
+    RefusedKeeps,
+    SilentSpend,
+    DoorSpends,
 }
 
 macro_rules! faulty {
@@ -624,6 +627,9 @@ impl<A: App> Model<A> {
     ) -> Verdict {
         if let Err(verdict) = self.ticket_verdict(&cap, Some(completion)) {
             self.finish_refused_transport(&cap, verdict, record);
+            if faulty!(self, DoorSpends) && verdict == Verdict::Suspended {
+                self.spend(cap.ticket, verdict, record);
+            }
             return verdict;
         }
         let view = self
@@ -631,7 +637,7 @@ impl<A: App> Model<A> {
             .get(&cap.ticket)
             .expect("validated capability");
         let handler = view.work.intent.handler;
-        self.turn(
+        let verdict = self.turn(
             Input::Completion {
                 owner: cap.owner,
                 handler,
@@ -639,7 +645,34 @@ impl<A: App> Model<A> {
             },
             Some((cap.ticket, completion)),
             record,
-        )
+        );
+        if verdict != Verdict::Accepted && !faulty!(self, RefusedKeeps) {
+            self.spend(cap.ticket, verdict, record);
+        }
+        verdict
+    }
+
+    /// The door admitted this completion and its commit was refused: its
+    /// capability is spent, a subscription's included, since a later element
+    /// would land past a gap, and its request reports the cause (LLP 1172.005
+    /// E12). Finishing its transport releases work an earlier commit held
+    /// behind it; nothing the refused turn proposed is released.
+    fn spend(&mut self, ticket: Ticket, cause: Verdict, record: &mut Record) {
+        let silent = faulty!(self, SilentSpend);
+        let view = self
+            .capabilities
+            .get_mut(&ticket)
+            .expect("admitted capability");
+        view.status = Status::Consumed;
+        view.transport_pending = false;
+        if !silent {
+            let request = self
+                .requests
+                .get_mut(&view.work.operation)
+                .expect("issued request");
+            request.outcome = Outcome::Refused(cause);
+        }
+        self.release_ready(record);
     }
 
     /// Direct delivery has the same validation and recording as transport delivery.

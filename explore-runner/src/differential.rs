@@ -1,6 +1,6 @@
 //! Lockstep comparison of executed observations, separate from the law witness.
-use crate::{replay_checked, replay_checked_on, Carrier, Prepared, Subject};
-use exact_model::{fixtures::Fixture, Command, DoorSubject, PressMode, Schedule};
+use crate::{Carrier, Prepared, Subject};
+use exact_model::{DoorSubject, PressMode, Schedule, fixtures::Fixture};
 use exact_plan::{Plan, Value};
 use exact_runner::Runner;
 use std::collections::{BTreeMap, BTreeSet};
@@ -147,25 +147,14 @@ pub struct Report {
     pub schedules: usize,
     pub not_compared: BTreeMap<String, usize>,
     pub defects: BTreeMap<String, (usize, String)>,
-    pub allowed: BTreeMap<String, (usize, String)>,
 }
 impl Report {
-    pub fn compare(
-        &mut self,
-        left: &Snapshot,
-        right: &Snapshot,
-        schedule: &str,
-        allowed: &[String],
-    ) {
+    pub fn compare(&mut self, left: &Snapshot, right: &Snapshot, schedule: &str) {
         for key in left.keys().chain(right.keys()).collect::<BTreeSet<_>>() {
             if left.get(key) == right.get(key) {
                 continue;
             }
-            let rows = if allowed.contains(key) {
-                &mut self.allowed
-            } else {
-                &mut self.defects
-            };
+            let rows = &mut self.defects;
             let detail = format!(
                 "{schedule}\nshell={:?}; runner={:?}",
                 left.get(key),
@@ -181,46 +170,6 @@ impl Report {
     pub fn clean(&self) -> bool {
         self.defects.is_empty()
     }
-}
-
-fn explained_fields(f: &exact_explore::Failure, p: &Prepared) -> Vec<String> {
-    if f.law != exact_explore::Law::RefusedCheckpoint {
-        return vec![];
-    }
-    let Some(Command::Deliver { ticket, .. }) = f.schedule.commands.last() else {
-        return vec![];
-    };
-    let mut subject = p.subject(PressMode::Posted);
-    for c in &f.schedule.commands[..f.schedule.commands.len() - 1] {
-        if subject.try_step(c.clone()).is_err() {
-            return vec![];
-        }
-    }
-    let Some(name) = subject.bound_name(*ticket) else {
-        return vec![];
-    };
-    let kind = if p
-        .plan()
-        .mutations
-        .iter()
-        .any(|m| p.plan().str(m.name) == name)
-    {
-        "mutation"
-    } else {
-        "resource"
-    };
-    let mut fields = vec!["verdict".into()];
-    fields.extend(
-        [
-            "pending",
-            "failed",
-            "failure/code",
-            "failure/message",
-            "failure/reason",
-        ]
-        .map(|flag| format!("{kind}/{name}/{flag}")),
-    );
-    fields
 }
 
 /// Each schedule is replayed independently; every differing field is retained.
@@ -260,21 +209,11 @@ pub fn replay<S: Observed>(p: &Prepared, schedule: &Schedule, report: &mut Repor
                             &Snapshot::from([(kind.into(), "panicked".into())]),
                             &Snapshot::from([(kind.into(), "completed".into())]),
                             &prefix.to_text(),
-                            &[],
                         );
                     }
                 }
                 return;
             }
-        };
-        let allowed = if replay_checked_on::<S>(p, &prefix) == Ok(None) {
-            replay_checked(p, &prefix)
-                .ok()
-                .flatten()
-                .map(|f| explained_fields(&f, p))
-                .unwrap_or_default()
-        } else {
-            vec![]
         };
         let mut left = shell.actual_subject().unwrap().snapshot(p.plan());
         let mut right = runner.actual_subject().unwrap().snapshot(p.plan());
@@ -289,7 +228,7 @@ pub fn replay<S: Observed>(p: &Prepared, schedule: &Schedule, report: &mut Repor
             out.insert("cancelled".into(), format!("{cancelled:?}"));
         }
         report.steps += 1;
-        report.compare(&left, &right, &prefix.to_text(), &allowed);
+        report.compare(&left, &right, &prefix.to_text());
     }
 }
 

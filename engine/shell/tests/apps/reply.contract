@@ -4,6 +4,6 @@ source answer() as shape Answer
   url "https://example.test/answer"
 component App
   resource answer = answer() as shape Answer else empty()
-  derive value = pending(answer) ? 1 : 1 / answer.divisor
+  derive value = failed(answer) ? 0 : pending(answer) ? 1 : 1 / answer.divisor
   view
     text `${value}` testId="value"

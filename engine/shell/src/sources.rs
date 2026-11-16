@@ -325,6 +325,16 @@ impl Shell {
                 _ => unreachable!(),
             }
         };
+        self.settle_target(state, target, result)
+    }
+    /// What a reply or a spent completion does to its target: a resource takes
+    /// the value, or keeps its value marked failed; a mutation concludes.
+    pub(crate) fn settle_target(
+        &self,
+        state: &mut State,
+        target: &Target,
+        result: Result<Value, Failure>,
+    ) -> Result<bool, String> {
         let succeeded = result.is_ok();
         match target {
             Target::Resource(i) => {

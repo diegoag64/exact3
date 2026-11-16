@@ -8,14 +8,20 @@ path = "model"
 check = "cargo test -p exact-model"
 seeded = "cargo test -p exact-model mutants_are_found_with_minimal_schedules"
 interface = "model/src/protocol.rs"
-ceiling = 2948
+# 2,923 -> 2,953 (+30) buys spending a completion whose commit is refused and
+# reporting its cause on the request (LLP 1172.005 E12), with the outcome's text.
+ceiling = 2953
 
 [[piece]]
 path = "explore"
 check = "cargo test -p exact-explore -p exact-model"
 seeded = "cargo run -p exact-explore -- mutants"
 interface = "model/src/protocol.rs"
-ceiling = 1496
+# 1,490 -> 1,534 (+44) buys RefusedCheckpoint's two cases: a refusal at the
+# door consumes nothing; an admitted completion whose commit is refused is
+# spent, reports its cause and releases only work held behind its transport.
+# The old law's block is deleted.
+ceiling = 1534
 
 [[piece]]
 path = "explore-runner"
@@ -23,7 +29,8 @@ check = "cargo test -p exact-explore-runner"
 seeded = "cargo test -p exact-explore-runner --test conformance catalogue_rows_reproduce_under_their_named_host_and_are_single_deletion_minimal"
 interface = "model/src/protocol.rs"
 # Headers, branch witnesses and mounted observation probes join the comparison.
-ceiling = 1868
+# 1,868 -> 1,797: the exemption for a runner that consumed a refused reply is deleted.
+ceiling = 1797
 
 [[piece]]
 path = "location"
@@ -148,7 +155,10 @@ interface = "engine/api/src/lib.rs"
 # stall bases, accepted instance writes, and retained refusal settlement projections
 # share this code-line budget. The URL entry split contributes ten counted lines
 # on the joined tree for external URL admission.
-ceiling = 4108
+# 4,107 -> 4,135 (+28) buys spending a reply whose commit is refused (LLP
+# 1172.005 E12): consumed, its target failed with the cause, then shown; the
+# target settlement it shares with an answered reply is one helper.
+ceiling = 4135
 interim = "engine/interim"
 
 [[piece]]

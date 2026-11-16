@@ -182,7 +182,7 @@ pub(crate) fn finish(s: &mut Shell) {
 }
 pub(super) fn compare(s: &Shell, report: &mut Report, history: &str) {
     for (actual, expected) in s.observed_reads.borrow_mut().records.drain(..) {
-        report.compare(&actual, &expected, history, &[]);
+        report.compare(&actual, &expected, history);
     }
 }
 

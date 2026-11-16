@@ -14,7 +14,6 @@ fn compare_reads(shell: &Shell, name: &str, report: &mut Report) {
             format!("{:?}", shell.observed_reads.borrow().reads),
         )]),
         name,
-        &[],
     );
 }
 
@@ -115,24 +114,22 @@ fn checkpoint_product(seed: Option<Seed>) -> Report {
     let mut s = Shell::new(&app("reply"), 1).unwrap();
     s.open("/").unwrap();
     let work = s.take_work().remove(0);
-    let before = s.checkpoint_fingerprint().unwrap();
-    let exported = s.kernel.export(None).unwrap();
     s.seed = seed;
     assert_eq!(
         s.deliver(&work.capability, reply(0)),
         Verdict::CommitRefused
     );
-    assert_eq!(s.kernel.export(None).unwrap(), exported);
+    // A refused reply leaves the shell as spending it alone would.
+    let spent = super::transaction::spent_alone(&super::transaction::refusal(&s).unwrap());
     report.schedules += 1;
     report.steps += 1;
     report.compare(
         &Snapshot::from([(
             "checkpoint".into(),
-            (before == s.checkpoint_fingerprint().unwrap()).to_string(),
+            (spent == super::transaction::print(&s)).to_string(),
         )]),
         &Snapshot::from([("checkpoint".into(), "true".into())]),
         "retained-kernel/refused-reply",
-        &[],
     );
     report
 }

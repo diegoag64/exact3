@@ -295,7 +295,6 @@ fn commit_bodies(cases: &mut Vec<Case>) {
             &diff::Snapshot::from([(field.into(), changed.to_string())]),
             &diff::Snapshot::from([(field.into(), "true".into())]),
             &c.name,
-            &[],
         );
     }
     cases.push(c);
@@ -447,7 +446,7 @@ component App
                 ),
             );
             c.report.steps += 1;
-            c.report.compare(&left, &right, &c.name, &[]);
+            c.report.compare(&left, &right, &c.name);
         }
         cases.push(c);
     }

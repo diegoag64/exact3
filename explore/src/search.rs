@@ -348,9 +348,14 @@ fn check_turn(
                 || (!stale_transport
                     && (before.capabilities != after.capabilities
                         || before.outbox != after.outbox
-                        || before.held != after.held))
+                        || before.held != after.held
+                        || before.requests != after.requests))
             {
-                return fail(law, "A refused completion changed observable state.");
+                // RefusedCheckpoint's first case: a refusal at the door consumes nothing.
+                return fail(
+                    Law::RefusedCheckpoint,
+                    "A refusal at the door changed the session.",
+                );
             }
         }
     }
@@ -370,19 +375,62 @@ fn check_turn(
             "Drop did not close admitted transport without running a continuation.",
         );
     }
-    if response.verdict == Verdict::CommitRefused
-        && (before.state != after.state
-            || before.revision != after.revision
-            || before.capabilities != after.capabilities
-            || before.outbox != after.outbox
-            || before.requests != after.requests
-            || before.held != after.held
-            || !record.released.is_empty())
-    {
-        return fail(
-            Law::RefusedCheckpoint,
-            "A refused commit changed its checkpoint.",
-        );
+    // The second case (LLP 1172.005 E12): a completion the door admitted whose
+    // commit is refused is spent, a subscription's included, and its request
+    // reports the cause. Only work an earlier commit held behind its finished
+    // transport is released; the refused turn's own state and effects are not.
+    let spent = match command {
+        Command::Deliver { ticket, .. }
+            if delivery_admitted && response.verdict != Verdict::Accepted =>
+        {
+            Some(*ticket)
+        }
+        _ => None,
+    };
+    if spent.is_some() || response.verdict == Verdict::CommitRefused {
+        let released = after.outbox.get(before.outbox.len()..).unwrap_or_default();
+        let freed = |op: u64| spent.is_some() && released.iter().any(|w| w.operation == op);
+        let mut expected = before.clone();
+        let find = |o: &Observation| {
+            o.capabilities
+                .iter()
+                .position(|v| Some(v.work.identity.ticket()) == spent)
+        };
+        if let Some(i) = find(&expected) {
+            let v = &mut expected.capabilities[i];
+            (v.status, v.transport_pending) = (Status::Consumed, false);
+            if find(after).map(|j| &after.capabilities[j]) != Some(v) {
+                return fail(
+                    Law::RefusedCheckpoint,
+                    "A refused commit left its completion deliverable.",
+                );
+            }
+            let op = v.work.operation;
+            for r in expected.requests.iter_mut().filter(|r| r.operation == op) {
+                r.outcome = Outcome::Refused(response.verdict);
+            }
+        }
+        expected.held.retain(|h| !freed(h.operation));
+        let kept = |o: &Observation| {
+            let caps = o.capabilities.iter().filter(|v| !freed(v.work.operation));
+            let requests = o.requests.iter().filter(|r| !freed(r.operation));
+            (
+                caps.cloned().collect::<Vec<_>>(),
+                requests.cloned().collect::<Vec<_>>(),
+            )
+        };
+        if (&expected.state, expected.revision, &expected.held)
+            != (&after.state, after.revision, &after.held)
+            || kept(&expected) != kept(after)
+            || !after.outbox.starts_with(&before.outbox)
+            || released.iter().any(|w| !freed(w.operation))
+            || record.released.len() != released.len()
+        {
+            return fail(
+                Law::RefusedCheckpoint,
+                "A refused commit changed its checkpoint or hid its cause.",
+            );
+        }
     }
 
     let input = match command {
@@ -487,6 +535,7 @@ fn check_turn(
         }
     }
     if response.verdict != Verdict::Accepted
+        && spent.is_none()
         && !record.released.is_empty()
         && !matches!(
             response.verdict,
@@ -571,7 +620,7 @@ fn check_turn(
                 );
             }
             match old.outcome {
-                Outcome::Landed(_)
+                Outcome::Landed(_) | Outcome::Refused(_)
                     if old.outcome != request.outcome
                         || old.tickets != request.tickets
                         || old.accepted != request.accepted =>

@@ -30,7 +30,6 @@ impl Pair {
                 &diff::Snapshot::from([("mounted".into(), a.is_some().to_string())]),
                 &diff::Snapshot::from([("mounted".into(), b.is_some().to_string())]),
                 &self.history,
-                &[],
             );
             return;
         };
@@ -68,7 +67,6 @@ impl Pair {
                 &diff::Snapshot::from([("checkpoint".into(), kept.to_string())]),
                 &diff::Snapshot::from([("checkpoint".into(), "true".into())]),
                 &self.history,
-                &[],
             );
         }
         self.check(report, av, bv, vec![], None);
