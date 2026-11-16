@@ -153,7 +153,9 @@ interface = "web/src/lib.rs"
 # Routed input owns canonical anchors, selected navigation, its byte checks and frame seeds.
 # The integrated source also owns image hints and the shared development surface.
 # +7 retains reactive link ink beside the editable development style table.
-ceiling = 7149 # Counted after integrating image hints, the development surface and routed input.
+# +340 measured lines buy the supplemental value audit and expression-guard continuation.
+# The reservation was 400 lines; the measured ceiling lowers it by 60.
+ceiling = 7483 # Counted after the merged source reduces six lines.
 
 [[piece]]
 path = "cli"

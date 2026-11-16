@@ -3,6 +3,7 @@
 
 mod active;
 mod admission;
+pub mod audit;
 mod census;
 mod diagnostic;
 mod expr;

@@ -290,6 +290,25 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
 
 /// Code `code` as script inside `scope`.
 pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
+    lower_checked(plan, code, scope, None)
+}
+
+/// Continue past refused values while retaining their stack position. Compiled
+/// code supplies the stack discipline; refused statements produce no value.
+pub(crate) fn audit(plan: &Plan, code: Code, scope: &Scope) -> Vec<String> {
+    let mut errors = vec![];
+    if let Err(e) = lower_checked(plan, code, scope, Some(&mut errors)) {
+        errors.push(e);
+    }
+    errors
+}
+
+fn lower_checked(
+    plan: &Plan,
+    code: Code,
+    scope: &Scope,
+    mut errors: Option<&mut Vec<String>>,
+) -> Checked<String> {
     let (mut stack, mut locals, mut choices) = (Vec::<Entry>::new(), Vec::<Entry>::new(), vec![]);
     let mut statements = String::new();
     // Conditionals awaiting their join, innermost last, with the callbacks open at each.
@@ -352,258 +371,302 @@ pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
         let frame = scope.frame(i.args[0]);
         let typed =
             |ty: Option<TypesId>| ty.is_some_and(|t| plan.type_(t).kind == TypeKind::Option);
-        let next = match i.op {
-            Opcode::Str => known(Value::str(plan.str(exact_plan::StrId(id)))),
-            Opcode::Number => known(Value::Number(i.number)),
-            Opcode::Bool => known(Value::Bool(id != 0)),
-            Opcode::Unit => Some(entry("undefined".into(), true)),
-            Opcode::BindLocal => {
-                locals.push(pop(&mut stack)?);
-                None
-            }
-            Opcode::DropLocal => {
-                locals.pop().ok_or("resource local")?;
-                None
-            }
-            Opcode::LoadLocal => Some(locals.get(id as usize).ok_or("resource local")?.clone()),
-            Opcode::JumpIfFalse => {
-                let condition = pop(&mut stack)?.js;
-                choices.push((
-                    condition,
-                    locals.clone(),
-                    stack.clone(),
-                    statements.len(),
-                    stack.len(),
-                ));
-                None
-            }
-            Opcode::JumpIfNone => {
-                let top = &stack.last().ok_or("option match")?.js;
-                choices.push((
-                    format!("({top}!==null)"),
-                    locals.clone(),
-                    stack.clone(),
-                    statements.len(),
-                    stack.len() - 1,
-                ));
-                None
-            }
-            Opcode::Unwrap => Some(Entry {
-                value: None,
-                option: false,
-                ..pop(&mut stack)?
-            }),
-            Opcode::Pop => pop(&mut stack).map(|_| None)?,
-            Opcode::Jump => {
-                let (condition, saved, saved_stack, prefix, base) =
-                    choices.pop().ok_or("resource branch")?;
-                let yes = match stack.len().checked_sub(base) {
-                    Some(0) => None,
-                    Some(1) => Some(pop(&mut stack)?),
-                    _ => return Err("resource branch stack shape".into()),
-                };
-                let yes_statements = statements.split_off(prefix);
-                joins.push((
-                    id as usize,
-                    callbacks.len(),
-                    condition,
-                    yes,
-                    yes_statements,
-                    prefix,
-                    base,
-                ));
-                (locals, stack) = (saved, saved_stack);
-                None
-            }
-            Opcode::Map | Opcode::Filter => {
-                let (list, at) = (pop(&mut stack)?.js, locals.len());
-                locals.push(entry(format!("a{at}"), false));
-                locals.push(entry(format!("a{}", at + 1), true));
-                let filter = i.op == Opcode::Filter;
-                callbacks.push((id as usize, std::mem::take(&mut stack), list, filter));
-                None
-            }
-            Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => {
-                Some(entry("nav".into(), false))
-            }
-            Opcode::LoadSlot => {
-                let option = typed(plan.slots.get(id as usize).map(|s| s.ty));
-                Some(Entry {
-                    option,
-                    ..entry(format!("s{}", state()?), false)
-                })
-            }
-            Opcode::LoadDerive => {
-                let d = &plan.derives[id as usize];
-                let value = expr(plan, d.body)?;
-                let js = match guarded(plan, None) {
-                    true => format!("finite({value},{})", quote(plan.str(d.name))),
-                    false => value,
-                };
-                Some(Entry {
-                    option: typed(Some(d.ty)),
-                    ..entry(js, false)
-                })
-            }
-            Opcode::None => Some(Entry {
-                option: true,
-                ..entry("null".into(), false)
-            }),
-            Opcode::Some => {
-                let value = pop(&mut stack)?;
-                if value.option {
-                    return Err("nested option needs a record around its inner option".into());
+        let next = (|| -> Checked<Option<Entry>> {
+            Ok(match i.op {
+                Opcode::Str => known(Value::str(plan.str(exact_plan::StrId(id)))),
+                Opcode::Number => known(Value::Number(i.number)),
+                Opcode::Bool => known(Value::Bool(id != 0)),
+                Opcode::Unit => Some(entry("undefined".into(), true)),
+                Opcode::BindLocal => {
+                    locals.push(pop(&mut stack)?);
+                    None
                 }
-                Some(Entry {
-                    option: true,
+                Opcode::DropLocal => {
+                    locals.pop().ok_or("resource local")?;
+                    None
+                }
+                Opcode::LoadLocal => Some(locals.get(id as usize).ok_or("resource local")?.clone()),
+                Opcode::JumpIfFalse => {
+                    let condition = pop(&mut stack)?.js;
+                    choices.push((
+                        condition,
+                        locals.clone(),
+                        stack.clone(),
+                        statements.len(),
+                        stack.len(),
+                    ));
+                    None
+                }
+                Opcode::JumpIfNone => {
+                    let top = &stack.last().ok_or("option match")?.js;
+                    choices.push((
+                        format!("({top}!==null)"),
+                        locals.clone(),
+                        stack.clone(),
+                        statements.len(),
+                        stack.len() - 1,
+                    ));
+                    None
+                }
+                Opcode::Unwrap => Some(Entry {
                     value: None,
-                    ..value
-                })
-            }
-            Opcode::List | Opcode::Record => {
-                let n = match i.op {
-                    Opcode::List => id as usize,
-                    _ => plan.type_(TypesId(id)).fields.len as usize,
-                };
-                let values = stack.split_off(stack.len().checked_sub(n).ok_or("list items")?);
-                let items: Vec<_> = values.iter().map(|v| v.js.as_str()).collect();
-                Some(entry(format!("[{}]", items.join(",")), false))
-            }
-            Opcode::PendingMutation => Some(entry(format!("mutations[{id}].pending"), true)),
-            Opcode::FailedMutation => {
-                Some(entry(format!("(mutations[{id}].failure!==null)"), true))
-            }
-            Opcode::FailureMutation => Some(entry(format!("mutations[{id}].failure"), false)),
-            Opcode::Send => {
-                let n = stack
-                    .len()
-                    .checked_sub(i.args[2] as usize)
-                    .ok_or("send arguments")?;
-                let args: Vec<_> = stack.split_off(n).into_iter().map(|a| a.js).collect();
-                let name = plan.str(exact_plan::StrId(i.args[1] as u32));
-                let source = plan
-                    .fetches
-                    .iter()
-                    .position(|f| plan.str(plan.sources[f.source.0 as usize].name) == name)
-                    .ok_or("mutation needs a declared source")?;
-                statements.push_str(&format!("send({id},{source},[{}]);", args.join(",")));
-                None
-            }
-            Opcode::LoadResource => Some(entry(format!("resources[{id}].value"), false)),
-            Opcode::PendingResource => Some(entry(format!("resources[{id}].pending"), true)),
-            Opcode::FailedResource => Some(entry(format!("resources[{id}].failed"), true)),
-            Opcode::FailureResource => {
-                let js = format!("resources[{id}].failure");
-                Some(Entry {
-                    failure: true,
+                    option: false,
+                    ..pop(&mut stack)?
+                }),
+                Opcode::Pop => pop(&mut stack).map(|_| None)?,
+                Opcode::Jump => {
+                    let (condition, saved, saved_stack, prefix, base) =
+                        choices.pop().ok_or("resource branch")?;
+                    let yes = match stack.len().checked_sub(base) {
+                        Some(0) => None,
+                        Some(1) => Some(pop(&mut stack)?),
+                        _ => return Err("resource branch stack shape".into()),
+                    };
+                    let yes_statements = statements.split_off(prefix);
+                    joins.push((
+                        id as usize,
+                        callbacks.len(),
+                        condition,
+                        yes,
+                        yes_statements,
+                        prefix,
+                        base,
+                    ));
+                    (locals, stack) = (saved, saved_stack);
+                    None
+                }
+                Opcode::Map | Opcode::Filter => {
+                    let (list, at) = (pop(&mut stack)?.js, locals.len());
+                    locals.push(entry(format!("a{at}"), false));
+                    locals.push(entry(format!("a{}", at + 1), true));
+                    let filter = i.op == Opcode::Filter;
+                    callbacks.push((id as usize, std::mem::take(&mut stack), list, filter));
+                    None
+                }
+                Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => {
+                    Some(entry("nav".into(), false))
+                }
+                Opcode::LoadSlot => {
+                    let option = typed(plan.slots.get(id as usize).map(|s| s.ty));
+                    Some(Entry {
+                        option,
+                        ..entry(format!("s{}", state()?), false)
+                    })
+                }
+                Opcode::LoadDerive => {
+                    let d = &plan.derives[id as usize];
+                    let value = expr(plan, d.body)?;
+                    let js = match guarded(plan, None) {
+                        true => format!("finite({value},{})", quote(plan.str(d.name))),
+                        false => value,
+                    };
+                    Some(Entry {
+                        option: typed(Some(d.ty)),
+                        ..entry(js, false)
+                    })
+                }
+                Opcode::None => Some(Entry {
                     option: true,
-                    ..entry(js, false)
-                })
-            }
-            Opcode::LoadItem if joined => Some(entry(format!("items[{id}]"), false)),
-            Opcode::LoadItem => Some(entry(
-                frame.and_then(|f| f.0.clone()).ok_or_else(unlowered)?,
-                false,
-            )),
-            Opcode::LoadIndex if joined => Some(entry(format!("indices[{id}]"), true)),
-            Opcode::LoadIndex => Some(entry(
-                frame.and_then(|f| f.1.clone()).ok_or_else(unlowered)?,
-                true,
-            )),
-            Opcode::LoadParam => Some(entry(format!("p{id}"), false)),
-            Opcode::LoadBound if id == 0 && frame.is_none() && !plan.mutations.is_empty() => {
-                Some(entry("v".into(), false))
-            }
-            Opcode::LoadBound => {
-                let (name, _, failure) = frame.filter(|f| f.0.is_some()).ok_or_else(unlowered)?;
-                Some(Entry {
-                    failure: *failure,
-                    ..entry(name.clone().unwrap(), false)
-                })
-            }
-            Opcode::Eq | Opcode::Ne => {
-                let (b, a) = (pop(&mut stack)?, pop(&mut stack)?);
-                let not = if i.op == Opcode::Ne { "!" } else { "" };
-                Some(entry(
-                    if plan.mutations.is_empty() && (a.scalar || b.scalar) {
-                        let op = if i.op == Opcode::Ne { "!==" } else { "===" };
-                        format!("({}{op}{})", a.js, b.js)
-                    } else {
-                        format!("({not}equal({},{}))", a.js, b.js)
-                    },
+                    ..entry("null".into(), false)
+                }),
+                Opcode::Some => {
+                    let value = pop(&mut stack)?;
+                    if value.option {
+                        return Err("nested option needs a record around its inner option".into());
+                    }
+                    Some(Entry {
+                        option: true,
+                        value: None,
+                        ..value
+                    })
+                }
+                Opcode::List | Opcode::Record => {
+                    let n = match i.op {
+                        Opcode::List => id as usize,
+                        _ => plan.type_(TypesId(id)).fields.len as usize,
+                    };
+                    let values = stack.split_off(stack.len().checked_sub(n).ok_or("list items")?);
+                    let items: Vec<_> = values.iter().map(|v| v.js.as_str()).collect();
+                    Some(entry(format!("[{}]", items.join(",")), false))
+                }
+                Opcode::PendingMutation => Some(entry(format!("mutations[{id}].pending"), true)),
+                Opcode::FailedMutation => {
+                    Some(entry(format!("(mutations[{id}].failure!==null)"), true))
+                }
+                Opcode::FailureMutation => Some(entry(format!("mutations[{id}].failure"), false)),
+                Opcode::Send => {
+                    let n = stack
+                        .len()
+                        .checked_sub(i.args[2] as usize)
+                        .ok_or("send arguments")?;
+                    let args: Vec<_> = stack.split_off(n).into_iter().map(|a| a.js).collect();
+                    let name = plan.str(exact_plan::StrId(i.args[1] as u32));
+                    let source = plan
+                        .fetches
+                        .iter()
+                        .position(|f| plan.str(plan.sources[f.source.0 as usize].name) == name)
+                        .ok_or("mutation needs a declared source")?;
+                    statements.push_str(&format!("send({id},{source},[{}]);", args.join(",")));
+                    None
+                }
+                Opcode::LoadResource => Some(entry(format!("resources[{id}].value"), false)),
+                Opcode::PendingResource => Some(entry(format!("resources[{id}].pending"), true)),
+                Opcode::FailedResource => Some(entry(format!("resources[{id}].failed"), true)),
+                Opcode::FailureResource => {
+                    let js = format!("resources[{id}].failure");
+                    Some(Entry {
+                        failure: true,
+                        option: true,
+                        ..entry(js, false)
+                    })
+                }
+                Opcode::LoadItem if joined => Some(entry(format!("items[{id}]"), false)),
+                Opcode::LoadItem => Some(entry(
+                    frame.and_then(|f| f.0.clone()).ok_or_else(unlowered)?,
+                    false,
+                )),
+                Opcode::LoadIndex if joined => Some(entry(format!("indices[{id}]"), true)),
+                Opcode::LoadIndex => Some(entry(
+                    frame.and_then(|f| f.1.clone()).ok_or_else(unlowered)?,
                     true,
-                ))
-            }
-            Opcode::Add
-            | Opcode::Concat
-            | Opcode::Sub
-            | Opcode::Mul
-            | Opcode::Div
-            | Opcode::Rem
-            | Opcode::Lt
-            | Opcode::Le
-            | Opcode::Gt
-            | Opcode::Ge
-            | Opcode::Neg
-            | Opcode::Not => {
-                let Disposition::Lowered(form) = opcode(i.op) else {
-                    unreachable!()
-                };
-                let n = if matches!(i.op, Opcode::Neg | Opcode::Not) {
-                    1
-                } else {
-                    2
-                };
-                let args = stack.split_off(stack.len().checked_sub(n).ok_or("operands")?);
-                Some(entry(print(form, &args), true))
-            }
-            Opcode::Field => {
-                let record = pop(&mut stack)?;
-                if record.failure && id != 0 && plan.mutations.is_empty() {
-                    return Err(
+                )),
+                Opcode::LoadParam => Some(entry(format!("p{id}"), false)),
+                Opcode::LoadBound if id == 0 && frame.is_none() && !plan.mutations.is_empty() => {
+                    Some(entry("v".into(), false))
+                }
+                Opcode::LoadBound => {
+                    let (name, _, failure) =
+                        frame.filter(|f| f.0.is_some()).ok_or_else(unlowered)?;
+                    Some(Entry {
+                        failure: *failure,
+                        ..entry(name.clone().unwrap(), false)
+                    })
+                }
+                Opcode::Eq | Opcode::Ne => {
+                    let (b, a) = (pop(&mut stack)?, pop(&mut stack)?);
+                    let not = if i.op == Opcode::Ne { "!" } else { "" };
+                    Some(entry(
+                        if plan.mutations.is_empty() && (a.scalar || b.scalar) {
+                            let op = if i.op == Opcode::Ne { "!==" } else { "===" };
+                            format!("({}{op}{})", a.js, b.js)
+                        } else {
+                            format!("({not}equal({},{}))", a.js, b.js)
+                        },
+                        true,
+                    ))
+                }
+                Opcode::Add
+                | Opcode::Concat
+                | Opcode::Sub
+                | Opcode::Mul
+                | Opcode::Div
+                | Opcode::Rem
+                | Opcode::Lt
+                | Opcode::Le
+                | Opcode::Gt
+                | Opcode::Ge
+                | Opcode::Neg
+                | Opcode::Not => {
+                    let Disposition::Lowered(form) = opcode(i.op) else {
+                        unreachable!()
+                    };
+                    let n = if matches!(i.op, Opcode::Neg | Opcode::Not) {
+                        1
+                    } else {
+                        2
+                    };
+                    let args = stack.split_off(stack.len().checked_sub(n).ok_or("operands")?);
+                    Some(entry(print(form, &args), true))
+                }
+                Opcode::Field => {
+                    let record = pop(&mut stack)?;
+                    if record.failure && id != 0 && plan.mutations.is_empty() {
+                        return Err(
                         "resource failure projection beyond code: its message is the host's text"
                             .into(),
                     );
-                }
-                Some(entry(format!("{}[{id}]", record.js), false))
-            }
-            Opcode::Call => Some(call(plan, &mut stack, id)?),
-            Opcode::Refresh => {
-                let effect = match (transactional, guarded(plan, None)) {
-                    (true, _) => format!("forced.add({id});"),
-                    _ if !statements.is_empty() => {
-                        return Err("resource action has several effects".into())
                     }
-                    (false, true) => format!("refresh({id},true);"),
-                    (false, false) => format!("ask({id},true);"),
-                };
-                statements.push_str(&effect);
-                None
-            }
-            Opcode::StoreSlot if plan.router.is_some_and(|r| r.0 == id) => {
-                statements.push_str(&format!("nav={};", pop(&mut stack)?.js));
-                None
-            }
-            Opcode::StoreSlot => {
-                let value = pop(&mut stack)?.js;
-                let value = match guarded(plan, None) {
-                    true => format!(
-                        "finite({value},{})",
-                        quote(plan.str(plan.slots[id as usize].name))
-                    ),
-                    false => value,
-                };
-                if !transactional && !statements.is_empty() {
-                    return Err("resource action has several writes".into());
+                    Some(entry(format!("{}[{id}]", record.js), false))
                 }
-                statements.push_str(&match transactional {
-                    false => format!("s{}={value};", state()?),
-                    true => format!("write({},{value});", state()?),
-                });
-                None
-            }
-            Opcode::Return => None,
-            _ => return Err(unlowered()),
+                Opcode::Call => Some(call(plan, &mut stack, id)?),
+                Opcode::Refresh => {
+                    let effect = match (transactional, guarded(plan, None)) {
+                        (true, _) => format!("forced.add({id});"),
+                        _ if !statements.is_empty() => {
+                            return Err("resource action has several effects".into())
+                        }
+                        (false, true) => format!("refresh({id},true);"),
+                        (false, false) => format!("ask({id},true);"),
+                    };
+                    statements.push_str(&effect);
+                    None
+                }
+                Opcode::StoreSlot if plan.router.is_some_and(|r| r.0 == id) => {
+                    statements.push_str(&format!("nav={};", pop(&mut stack)?.js));
+                    None
+                }
+                Opcode::StoreSlot => {
+                    let value = pop(&mut stack)?.js;
+                    let value = match guarded(plan, None) {
+                        true => format!(
+                            "finite({value},{})",
+                            quote(plan.str(plan.slots[id as usize].name))
+                        ),
+                        false => value,
+                    };
+                    if !transactional && !statements.is_empty() {
+                        return Err("resource action has several writes".into());
+                    }
+                    statements.push_str(&match transactional {
+                        false => format!("s{}={value};", state()?),
+                        true => format!("write({},{value});", state()?),
+                    });
+                    None
+                }
+                Opcode::Return => None,
+                Opcode::Command | Opcode::NativeProps if errors.is_some() => {
+                    let n = if i.op == Opcode::Command {
+                        i.args[1] as usize
+                    } else {
+                        id as usize * 2
+                    };
+                    stack.truncate(
+                        stack
+                            .len()
+                            .checked_sub(n)
+                            .ok_or("refused operation arguments")?,
+                    );
+                    errors.as_mut().unwrap().push(unlowered());
+                    if i.op == Opcode::Command {
+                        statements.push(';');
+                        None
+                    } else {
+                        Some(entry("undefined".into(), true))
+                    }
+                }
+                _ => return Err(unlowered()),
+            })
+        })();
+        let next = match next {
+            Ok(next) => next,
+            Err(e) => match errors.as_mut() {
+                None => return Err(e),
+                Some(errors) => {
+                    errors.push(e);
+                    match i.op {
+                        Opcode::StoreSlot | Opcode::Refresh | Opcode::Send => {
+                            statements.push(';');
+                            None
+                        }
+                        _ => Some(Entry {
+                            option: i.op == Opcode::Some
+                                || i.op == Opcode::Call
+                                    && Stdlib::from_wire(id as u8).is_some_and(optional_result),
+                            ..entry("undefined".into(), false)
+                        }),
+                    }
+                }
+            },
         };
         if let Some(next) = next {
             stack.push(next);
@@ -636,7 +699,7 @@ fn call(plan: &Plan, stack: &mut Vec<Entry>, id: u32) -> Checked<Entry> {
     }
     let scalarless = [".value", ".failure"]
         .iter()
-        .any(|s| args[0].js.ends_with(s));
+        .any(|s| args.first().is_some_and(|arg| arg.js.ends_with(s)));
     let lists = [
         Stdlib::Concat,
         Stdlib::Flat,

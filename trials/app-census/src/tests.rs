@@ -83,6 +83,7 @@ fn counts_and_whole_fixture_membership_are_not_truncated() {
     for site in ["a", "b", "a"] {
         f.add("s", "c", site, "fixture:1".into(), "table");
     }
+    f.add("s", "c", "a", "other:2".into(), "another validator");
     let v = f.value();
     assert_eq!(v["s"]["c"]["count"], 2);
     assert_eq!(v["s"]["c"]["sites"].as_array().unwrap().len(), 2);
@@ -248,12 +249,12 @@ fn web_expression_classes() {
         };
         let web = audit(&p, &map.unwrap(), &app)["web"].clone();
         for (class, v) in web.as_object().into_iter().flatten() {
-            for s in v["sites"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|s| s["evidence"].as_str().unwrap().starts_with("existing expr"))
-            {
+            for s in v["sites"].as_array().unwrap().iter().filter(|s| {
+                s["evidence"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("shared emitter expression")
+            }) {
                 let e = total.entry(class.clone()).or_default();
                 e.0 += 1;
                 e.1.insert(s["location"].as_str().unwrap().to_string());
@@ -276,5 +277,21 @@ fn web_expression_classes() {
             .flat_map(|v| v.1.iter())
             .collect::<std::collections::BTreeSet<_>>()
             .len()
+    );
+}
+
+#[test]
+fn default_workloads_include_every_tracked_app_entry() {
+    let expected: std::collections::BTreeSet<_> = git(&["ls-files", "apps"])
+        .lines()
+        .filter_map(|p| p.strip_suffix("/app.contract"))
+        .map(|p| root().join(p))
+        .collect();
+    let actual: std::collections::BTreeSet<_> = workloads(&[]).into_iter().collect();
+    assert_eq!(actual, expected);
+    assert!(actual.len() >= 30);
+    assert_eq!(
+        workloads(&["apps/hello".into(), "apps/hello".into()]).len(),
+        1
     );
 }

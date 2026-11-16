@@ -2,8 +2,8 @@
 
 A read-only trial for LLP 1177.016. No production piece depends on it.
 The interface is `app-census [--web-only] [APP_DIRECTORY ...]`; without arguments it runs
-hello, notes, Caltrain, the complete web fixture (twenty-two app entries), Forma
-starter and duo-lab. It writes one JSON record per entry under `data/` and
+every app entry under `apps/`, including the complete web fixture, the Apple
+fixtures and the Studio entry. It writes one JSON record per entry under `data/` and
 prints the same records as JSON lines. Run from the repository:
 
 ```sh
@@ -29,8 +29,8 @@ The existing hourly events unit prepares it with
 Its declared paths include the web sources and this entire trial; no blocking
 command is added. The test dependencies include `toml`, `exact-op` and `brotli`.
 Source-imported tests resolve their fixtures as the web crate does through a
-test-only environment macro; their document wrapper is reproduced for its private
-metadata test. Production publication always uses `exact-static-web::build`.
+test-only environment macro; their document wrapper and fixture builder are
+reproduced for the metadata and provenance tests. Production publication always uses `exact-static-web::build`.
 
 Compiler errors use `compile_path_all`. Engine construction uses the actual
 required link roster; all selected implementations are copied runner code.
@@ -39,9 +39,14 @@ an absent scene kind. The actual web publication retains its first refusal;
 the accompanying audit walks every plan node, binding, handler, resource and
 region against the emitter's tables. Existing web modules are compiled directly
 from their source paths, rather than copied into this trial. The opcode roster
-is read from the emitter's expression implementation. Dynamic value guards
-still have only their first diagnostic per expression; the research records
-that limit and does not claim exhaustive execution of every state.
+is read from the emitter's expression implementation. The shared web value audit also checks property printers, reached slot
+initializers and timer expressions. Its expression collector continues past a
+refused value using the compiled stack discipline, retaining later guards in
+the same expression. Findings deduplicate by class and owner, independently of
+the validator or source location that supplied the evidence. The collector
+also checks handler arguments and state initializers that the first-expression
+scanner did not visit. A source inventory proving every emitter refusal has an
+audit rule is still absent; this is additional coverage, not a total census.
 
 Apple counts distinguish absent scene kinds, fields the scene does not carry,
 input events with no carrier, absent app crates and manifest surfaces. A style

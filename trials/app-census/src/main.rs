@@ -39,6 +39,27 @@ pub(crate) fn document(title: &str, lang: &str, content: &str) -> String {
     format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><style>body{{margin:0;font:1rem system-ui,sans-serif}}</style></head><body>{content}</body></html>",
         projection::escape(lang), projection::escape(title))
 }
+#[cfg(test)]
+mod regressions_tests {
+    pub(crate) fn fixture(source: &str) -> (tempfile::TempDir, super::Build) {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(
+            app.join("app.json"),
+            r#"{"name":"Test","app":{"id":"dev.exact.test","name":"Test"}}"#,
+        )
+        .unwrap();
+        std::fs::write(app.join("app.contract"), source).unwrap();
+        let request = super::Build {
+            app,
+            out: temp.path().join("site"),
+            development: true,
+            fragment: None,
+        };
+        (temp, request)
+    }
+}
 use exact_engine_api::{Engine, Metrics, Platform};
 use exact_engine_interim::{Interim, DEFAULT_VIEWPORT};
 #[cfg(test)]
@@ -259,36 +280,31 @@ fn discover(app: &Path, found: &mut Vec<PathBuf>) {
         discover(&p, found);
     }
 }
+fn workloads(args: &[String]) -> Vec<PathBuf> {
+    let mut found = vec![];
+    if args.is_empty() {
+        discover(&root().join("apps"), &mut found);
+    } else {
+        for app in args {
+            let p = root().join(app);
+            if p == root().join("apps/web-fixture") {
+                discover(&p, &mut found);
+            } else {
+                found.push(p);
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
 fn main() {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     let web_only = args.first().is_some_and(|a| a == "--web-only");
     if web_only {
         args.remove(0);
     }
-    let apps = if args.is_empty() {
-        vec![
-            "hello",
-            "notes",
-            "caltrain",
-            "web-fixture",
-            "forma-starter",
-            "duo-lab",
-        ]
-        .into_iter()
-        .map(|a| format!("apps/{a}"))
-        .collect()
-    } else {
-        args
-    };
-    let mut found = vec![];
-    for app in apps {
-        let p = root().join(app);
-        if p == root().join("apps/web-fixture") {
-            discover(&p, &mut found);
-        } else {
-            found.push(p);
-        }
-    }
+    let found = workloads(&args);
     let prebuild = if web_only {
         Ok(())
     } else {
@@ -359,7 +375,10 @@ impl Findings {
             .entry(class.into())
             .or_default();
         let value = json!({"site":site.into(),"location":location,"evidence":evidence});
-        if !sites.contains(&value) {
+        if !sites
+            .iter()
+            .any(|existing| existing["site"] == value["site"])
+        {
             sites.push(value);
         }
     }
@@ -631,9 +650,7 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                     }
                 }
             }
-            if live {
-                expressions(p, b.expr, &mut f, &site, &at);
-            } else if active::reads_state(p, b.expr) {
+            if !live && active::reads_state(p, b.expr) {
                 if b.kind != B::Prop || ![P::Text as u16, P::Value as u16].contains(&b.id) {
                     add(
                         &mut f,
@@ -650,7 +667,6 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
         }
         for id in n.handlers.iter() {
             let h = p.handler(id);
-            let action = p.action(h.action);
             let site = format!("handler:{}", id.0);
             let event = format!("{:?}", h.event);
             if !["Press", "Input"].contains(&event.as_str()) && !(event == "Navigate" && !live) {
@@ -672,9 +688,6 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                     site.clone(),
                     at.clone(),
                 );
-            }
-            if live {
-                expressions(p, action.body, &mut f, &site, &at);
             }
         }
     }
@@ -720,9 +733,6 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                 }
             }
         }
-        for code in active::resource_inputs(p, r) {
-            expressions(p, code, &mut f, &site, &at);
-        }
     }
     for (i, r) in p.regions.iter().enumerate() {
         let at = p
@@ -735,13 +745,10 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
             .map(|n| node_loc(map, n))
             .unwrap_or_else(|| "plan:region".into());
         let site = format!("region:{i}");
-        if live {
-            for code in [r.subject, r.key] {
-                expressions(p, code, &mut f, &site, &at);
-            }
-        } else if [r.subject, r.key]
-            .iter()
-            .any(|c| active::reads_state(p, *c))
+        if !live
+            && [r.subject, r.key]
+                .iter()
+                .any(|c| active::reads_state(p, *c))
         {
             add(
                 &mut f,
@@ -871,63 +878,32 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
             );
         }
     }
-    f.value()
-}
-// The expression table's refusals (web/src/expr.rs) over every instruction, beside the translator's first error.
-fn expressions(
-    p: &exact_plan::Plan,
-    code: exact_plan::Code,
-    f: &mut Findings,
-    site: &str,
-    at: &str,
-) {
-    use exact_plan::{Opcode as O, Stdlib};
-    use expr::Disposition as D;
-    let mut classes = std::collections::BTreeSet::new();
-    for i in active::walk(p, vec![code]) {
-        if matches!(expr::opcode(i.op), D::Refused(_)) {
-            classes.insert(format!("resource {:?} lowering", i.op));
-        }
-        if i.op == O::Call {
-            let fun = Stdlib::from_wire(i.args[0] as u8).unwrap();
-            let lowered = match expr::function(fun) {
-                D::Lowered(_) => true,
-                D::Elsewhere(_) => {
-                    routes::enabled(p) && routes::call(p, fun, &mut vec!["v".into(); 16]).is_ok()
-                }
-                D::Refused(_) => false,
-            };
-            if !lowered {
-                classes.insert(format!("resource standard function:{fun:?}"));
-            }
-        }
-    }
-    let scope = (0..16).fold(expr::Scope::default(), |s, depth| {
-        s.with(Some(format!("v{depth}")), Some(format!("x{depth}")), false)
-    });
-    if let Err(e) = expr::lower(p, code, &scope) {
-        f.add(
-            "web-first-guard",
-            e.clone(),
-            format!("{site}:expr:{}:{}", code.offset, code.len),
-            at.into(),
-            "one diagnostic per expression; later guards unknown",
-        );
-        if !e.starts_with("route ") && (classes.is_empty() || !e.starts_with("resource ")) {
-            classes.insert(e);
-        }
-    }
-    for class in classes {
+    for finding in exact_static_web::audit::plan(p, snapshot) {
+        let at = finding
+            .site
+            .strip_prefix("binding:")
+            .and_then(|s| s.parse::<u32>().ok())
+            .and_then(|id| {
+                p.nodes
+                    .iter()
+                    .position(|n| n.bindings.iter().any(|b| b.0 == id))
+            })
+            .map(|id| node_loc(map, id))
+            .unwrap_or_else(|| format!("plan:{}", finding.site));
         f.add(
             "web",
-            class,
-            site,
-            at.into(),
-            "existing expr plus opcode refusal table; one site per expression owner",
+            finding.class,
+            finding.site,
+            at,
+            if finding.rule == "expression" {
+                "shared emitter expression audit"
+            } else {
+                "shared emitter value audit"
+            },
         );
     }
+    f.value()
 }
-
 fn launch(product: &exact_apple_tool::build::Product) -> Value {
     use exact_apple_tool::simulator::Simulator;
     let mut device = match Simulator::named(&format!("census-{}", std::process::id())) {
