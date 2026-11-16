@@ -10,7 +10,8 @@ use exact_kernel::Kernel;
 pub struct Producer {
     session: u64,
     receipts: Option<Box<crate::receipts::Receipts>>,
-    empty: Snapshot,
+    /// The revision [`Producer::walked`] took last.
+    walked: Snapshot,
     generation: u32,
     revision: u64,
     acknowledged: Option<(u64, Tables)>,
@@ -35,7 +36,7 @@ impl Producer {
             out,
             pending,
             receipts: None,
-            empty: Snapshot::default(),
+            walked: Snapshot::default(),
         })
     }
 
@@ -60,9 +61,17 @@ impl Producer {
         state.publish(kernel, facts, composing)
     }
 
-    /// The immutable snapshot of the latest receipt publication, including one in flight.
+    /// The immutable snapshot of the latest publication or walked revision, including one in
+    /// flight.
     pub fn snapshot(&self) -> &Snapshot {
-        self.receipts.as_ref().map_or(&self.empty, |r| &r.snapshot)
+        self.receipts.as_ref().map_or(&self.walked, |r| &r.snapshot)
+    }
+
+    /// [`Producer::next`], holding what it takes as [`Producer::snapshot`].
+    pub fn walked(&mut self, tables: Tables) -> Refused<Option<Revision>> {
+        let revision = self.next(tables)?;
+        revision.iter().try_for_each(|r| self.walked.apply(r))?;
+        Ok(revision)
     }
 
     /// Offer a fresh walk and take what that publishes, for a caller that hands each revision

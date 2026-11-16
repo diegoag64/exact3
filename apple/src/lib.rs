@@ -40,7 +40,7 @@ impl Session {
         height: f32,
         font: f32,
         measure: Box<dyn Platform>,
-        links: exact_engine_interim::Links,
+        links: impl Into<exact_engine_interim::Linked>,
     ) -> Result<Self, String> {
         let mut engine = Loaded::new(
             Interim::from_plan(
@@ -147,7 +147,7 @@ pub unsafe extern "C" fn exact_session_create(
     measure: Option<Measure>,
     links: *mut c_void,
 ) -> *mut c_void {
-    let links = *Box::from_raw(links.cast::<exact_engine_interim::Links>());
+    let links = *Box::from_raw(links.cast::<exact_engine_interim::Linked>());
     let result = if bytes.is_null() || len == 0 {
         Err("empty plan; embed a compiled plan".into())
     } else if let Some(m) = measure {

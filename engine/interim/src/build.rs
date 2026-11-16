@@ -12,7 +12,7 @@ impl Interim {
             session,
             Box::new(|| Box::new(exact_kernel::MonospaceMeasurer::default())),
             DEFAULT_VIEWPORT,
-            Links::ALL,
+            Links::ALL.into(),
         )?;
         let directory = app
             .parent()

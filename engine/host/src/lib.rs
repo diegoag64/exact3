@@ -3,7 +3,7 @@
 mod web_entry;
 use exact_engine_api::*;
 use exact_kernel::{AxisOffer, Kernel, TextMeasureRequest, TextMeasurer, TextMetrics};
-use exact_scene::{Facts, Observed, Phase, Producer, Snapshot, Tables, Target, Text};
+use exact_scene::{Facts, Observed, Phase, Producer, Revision, Snapshot, Tables, Target, Text};
 use std::{collections::BTreeMap, rc::Rc};
 pub use web_entry::web_entry_url;
 
@@ -30,18 +30,29 @@ impl TextMeasurer for Measure {
         }
     }
 }
+/// How a host makes its next revision. Each is linked only where it is named, so an app pays
+/// for the one its registry selects (LLP 1172.023.000 R11).
+pub type Publish = fn(&mut Host, &Kernel, &Facts) -> Result<Option<Revision>, String>;
+/// From the kernel's change receipts, at a cost that follows the change (R7).
+pub const RECEIPTS: Publish = |h, k, f| h.scene.publish_keeping(k, f, &h.composing);
+/// The settled kernel's walk, compared with what the consumer acknowledged (R6): the same
+/// revisions, at a cost that follows the screen.
+pub const WALK: Publish = |h, k, f| h.walk(k, f).and_then(|t| h.scene.walked(t));
 #[derive(Debug)]
 pub struct Host {
     session: u64,
     scene: Producer,
+    publish: Publish,
     flight: bool,
     composing: BTreeMap<Node, (u32, u32, String)>,
 }
 impl Host {
-    pub fn new(session: u64) -> Result<Self, String> {
+    pub fn new(session: u64) -> Result<Self, String> { Self::publishing(session, RECEIPTS) }
+    pub fn publishing(session: u64, publish: Publish) -> Result<Self, String> {
         Ok(Self {
             session,
             scene: Producer::new(session, 1)?,
+            publish,
             flight: false,
             composing: BTreeMap::new(),
         })
@@ -204,7 +215,7 @@ impl Host {
         if self.flight {
             return Ok(None);
         }
-        let revision = self.scene.publish_keeping(kernel, facts, &self.composing)?;
+        let revision = (self.publish)(self, kernel, facts)?;
         if revision.is_some() {
             self.flight = true;
         }

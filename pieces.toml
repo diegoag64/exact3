@@ -67,7 +67,8 @@ check = "cargo test -p exact-scene"
 seeded = "cargo test -p exact-scene --test changes seeded_"
 interface = "scene/src/lib.rs"
 # Receipt publication retains sparse rows, tree order and acknowledgement coverage (+600 lines).
-ceiling = 1756
+# A host names its publisher, from receipts or by walking, so an app that selects neither links no producer (+4).
+ceiling = 1760
 
 [[piece]]
 path = "apple"

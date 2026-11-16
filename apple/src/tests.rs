@@ -1,4 +1,5 @@
 use super::*;
+use exact_engine_interim::{Linked, Links};
 struct Measured;
 impl Platform for Measured {
     fn measure(&self, text: &str, size: f32, width: f32) -> Metrics {
@@ -38,9 +39,53 @@ fn hello_at(id: u64, width: f32, height: f32, font: f32) -> Session {
         height,
         font,
         Box::new(Measured),
-        exact_engine_interim::Links::ALL,
+        registry(),
     )
     .unwrap()
+}
+
+/// The selection the generated registry starts every app with, and hello keeps.
+fn registry() -> Linked {
+    unsafe { *Box::from_raw(crate::links::exact_links_create().cast::<Linked>()) }
+}
+
+/// What a counter publishes over its boot, two presses, a resize, and a refusal's whole resend.
+fn published(links: impl Into<Linked>) -> Vec<Revision> {
+    let source = "component Counter\n  state count = 0\n  action increment\n    count = count + 1\n  view\n    column\n      text \"Hello world\"\n      button press=increment\n        text `${count}`\n";
+    let plan = contract::compile(source).unwrap();
+    let mut s = Session::boot(&plan.encode(), 5, 390., 700., 17., Box::new(Measured), links);
+    let s = s.as_mut().unwrap();
+    let mut out = vec![presented(s)];
+    let pressable = |r: &Revision| r.nodes.iter().find(|n| n.flags & exact_scene::flag::PRESSABLE != 0).map(|n| (n.node, n.generation));
+    let (node, generation) = pressable(&out[0]).unwrap();
+    for _ in 0..2 {
+        let revision = out.last().unwrap().header.revision;
+        assert!(s.post(Event::Shown { revision, generation, input: Box::new(Event::Press { node }) }));
+        assert_eq!(s.engine().unwrap().run(), Verdict::Accepted);
+        out.push(presented(s));
+    }
+    s.resize(60., 500., 17.).unwrap();
+    let refused = s.take().unwrap_or_else(|| panic!("{}", s.error));
+    let h = refused.header;
+    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(s.engine().unwrap().refuse(ack), Verdict::Accepted);
+    out.extend([refused, presented(s)]);
+    out
+}
+
+#[test]
+fn the_registrys_core_selection_publishes_what_receipts_publish() {
+    assert_eq!(published(registry()), published(Links::ALL));
+}
+
+#[test]
+fn seeded_a_publisher_whose_revisions_differ_is_refused() {
+    let seeded: exact_engine_interim::Publish = |h, kernel, facts| {
+        let mut r = exact_engine_interim::RECEIPTS(h, kernel, facts)?;
+        r.iter_mut().flat_map(|r| r.nodes.first_mut()).for_each(|n| n.x += 1.);
+        Ok(r)
+    };
+    assert_ne!(published(Linked(Links::CORE, seeded)), published(Links::ALL), "a differing publisher escaped");
 }
 
 fn frames(revision: &Revision) -> Vec<[f32; 4]> {

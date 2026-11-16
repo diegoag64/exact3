@@ -13,6 +13,7 @@ use exact_location::Reason;
 use exact_plan::{Plan, Value};
 use exact_runner::runner::{ControlValue, Event as Raw, RunnerError};
 pub use exact_runner::RunnerLinks as Links;
+pub use host::{Publish, RECEIPTS, WALK};
 use exact_runner::{
     agent, DataError, DataSource, FailureKind as RunnerFailure, Outcome, Response, Runner,
 };
@@ -20,6 +21,13 @@ use exact_scene::{Facts, Tables};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+/// The links and publisher a host's registry selected; links alone publish from receipts.
+pub struct Linked(pub Links, pub Publish);
+impl From<Links> for Linked {
+    fn from(links: Links) -> Self {
+        Self(links, RECEIPTS)
+    }
+}
 pub struct Declared;
 impl DataSource for Declared {
     fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
@@ -70,17 +78,16 @@ impl Interim {
         session: u64,
         host: Box<dyn Platform>,
         viewport: Viewport,
-        links: Links,
+        links: impl Into<Linked>,
     ) -> Result<Self, String> {
         let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
-        links.check(&plan)?;
         let host: std::rc::Rc<dyn Platform> = host.into();
         Self::planned(
             plan,
             session,
             Box::new(move || Box::new(host::Measure(host.clone()))),
             viewport,
-            links,
+            links.into(),
         )
     }
     fn planned(
@@ -88,8 +95,9 @@ impl Interim {
         session: u64,
         measure: Box<dyn Fn() -> Box<dyn exact_kernel::TextMeasurer>>,
         viewport: Viewport,
-        links: Links,
+        Linked(links, publish): Linked,
     ) -> Result<Self, String> {
+        links.check(&plan)?;
         if !host::valid(viewport) {
             return Err("supply a positive finite viewport and font".into());
         }
@@ -112,7 +120,7 @@ impl Interim {
             viewport,
             runner: None,
             at: Ledger::default(),
-            scene: host::Host::new(session)?,
+            scene: host::Host::publishing(session, publish)?,
         })
     }
     pub fn walk(&self) -> Result<Option<Tables>, String> {
