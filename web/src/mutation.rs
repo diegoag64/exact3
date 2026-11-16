@@ -35,7 +35,7 @@ fn decode(plan: &Plan, ty: TypesId, value: &str) -> Checked<String> {
     })
 }
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, development: bool) -> Checked<()> {
-    if plan.router.is_some() {
+    if plan.router.is_some() && !crate::routes::stateful(plan) {
         return Err("mutation routes".into());
     }
     if plan.derives.iter().any(|d| {
@@ -68,7 +68,13 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
         }
     }
     let reached = slots(plan);
+    let emitted_start = census.emitted_handlers;
     let mut js = "<script>(()=>{const r=document.currentScript.parentElement;".to_owned();
+    let routed = plan.router.is_some();
+    if routed {
+        js.push_str(&crate::routes::prelude(plan));
+        js.push_str(include_str!("route-session.js"));
+    }
     for (i, id) in reached.iter().enumerate() {
         let slot = &plan.slots[*id as usize];
         if slot.persist
@@ -164,9 +170,9 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
             || row.reader
             || row.placeholder.is_some()
             || row.initial.len != 0
-            || (row.placeholder_value.len != 0
+            || (!routed && row.placeholder_value.len != 0
                 && !matches!(exact_plan::Value::from_bytes(plan.bytes(row.placeholder_value)),Ok(exact_plan::Value::List(items)) if items.is_empty()))
-            || plan.type_(row.ty).kind != TypeKind::List
+            || (!routed && plan.type_(row.ty).kind != TypeKind::List)
         {
             return Err("mutation refresh needs an unseeded list resource".into());
         }
@@ -178,10 +184,10 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
         let args = row
             .args
             .iter()
-            .map(|a| match crate::lowering::lower(plan, plan.arg(a).expr)?.value {
+            .map(|a| if routed {expr(plan, plan.arg(a).expr)} else {match crate::lowering::lower(plan, plan.arg(a).expr)?.value {
                 crate::lowering::Expr::Text(text) => Ok(quote(&text)),
                 _ => Err("mutation refresh needs constant string source arguments".into()),
-            })
+            }})
             .collect::<Checked<Vec<_>>>()?
             .join(",");
         let gates = row
@@ -189,7 +195,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
             .iter()
             .map(|a| expr(plan, plan.arg(a).expr))
             .collect::<Checked<Vec<_>>>()?;
-        js.push_str(&format!("{{value:[],pending:false,failed:false,failure:null,active:null,gate:()=>{},request:()=>requestFor({source},[{args}]),decode:v=>{},source:{},origin:{}}},",gates.first().map_or("true",String::as_str),decode(plan,row.ty,"v")?,quote(plan.str(row.source)),quote(plan.str(plan.fetches[source].origin))));
+        js.push_str(&format!("{{value:{},pending:false,failed:false,failure:null,active:null,gate:()=>{},request:()=>requestFor({source},[{args}]),decode:v=>{},source:{},origin:{}}},",if routed { empty(plan,row.ty)? } else { "[]".into() },gates.first().map_or("true",String::as_str),decode(plan,row.ty,"v")?,quote(plan.str(row.source)),quote(plan.str(plan.fetches[source].origin))));
         let key = format!("resource {i}");
         if !census.drops(&key) {
             census.record(key, "script");
@@ -230,6 +236,13 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
             .replace("function complete(capability,reply){const result=deliver(capability,reply);return result;}", "const complete=deliver;")
             .replace("defer=false,", "").replace("hidden||defer||pumping", "hidden||pumping")
     };
+    let runtime = if routed { runtime
+        .replace("sync();gates();", "sync();routeGates();")
+        .replace(".catch(error=>complete(capability,", ".catch(error=>error.name==='AbortError'?undefined:complete(capability,")
+        .replace("return {slots:read(),", "return {navigation:nav,slots:read(),")
+        .replace("restore(saved.slots);", "restore(saved.slots);nav=saved.navigation;")
+        .replace("function commitView(){patch(r,prepared);}", "function commitView(){patch(r,prepared);routeCommit();}")
+    } else {runtime};
     js.push_str(&runtime);
     let each = include_str!("resource.js")
         .split_once("function each(")
@@ -244,8 +257,19 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
     if development {
         js.push_str(include_str!("mutation-dev.js"));
     }
+    if routed && development { js.push_str(include_str!("route-dev.js")); }
     js.push_str("adopt(r,view());turn(()=>{});})();</script>");
-    census.handler_count(plan, census.emitted_handlers)?;
+    census.handler_count(plan, census.emitted_handlers - emitted_start)?;
     page.html.push_str(&js);
     Ok(())
+}
+
+fn empty(plan: &Plan, ty: TypesId) -> Checked<String> {
+    let row = plan.type_(ty);
+    Ok(match row.kind {
+        TypeKind::String => "''".into(), TypeKind::Number => "0".into(), TypeKind::Bool => "false".into(),
+        TypeKind::List => "[]".into(), TypeKind::Option => "null".into(),
+        TypeKind::Record => format!("[{}]", row.fields.iter().map(|f| empty(plan,plan.fields[f.0 as usize].ty)).collect::<Checked<Vec<_>>>()?.join(",")),
+        _ => return Err("route placeholder needs scalar records".into()),
+    })
 }

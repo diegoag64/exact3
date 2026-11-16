@@ -42,6 +42,11 @@ pub const NEW_CASES: &[&str] = &[
     "json-word",
     "json-trailing",
     "json-top",
+    "equal-depth-0",
+    "equal-depth-1",
+    "equal-depth-2",
+    "equal-depth-3",
+    "unhandled-input",
 ];
 pub const CASES: &[&str] = &[
     "action-status",
@@ -342,6 +347,12 @@ pub fn source(s: &Scenario) -> String {
         let value = match s.case.as_str() {
             "equal-record" => "Note(id=\"a\", title=\"Assigned\") == Note(id=\"a\", title=\"Assigned\")",
             "equal-list" => "[Note(id=\"a\", title=\"Assigned\")] == [Note(id=\"a\", title=\"Assigned\")]",
+            name if name.starts_with("equal-depth-") => {
+                let depth: usize = name.rsplit('-').next().unwrap().parse().unwrap();
+                let value = (0..depth).fold("none".to_owned(), |v, _| format!("some({v})"));
+                return source.replace("  view", &format!("  derive witness = [{value}] == [none]\n  view"))
+                    .replace("      text `${landed}`", "      text `${witness}` testId=\"witness\"\n      text `${landed}`");
+            }
             _ => "saved0 == some(Note(id=\"a\", title=\"Assigned\"))",
         };
         source = source
@@ -370,7 +381,9 @@ pub fn source(s: &Scenario) -> String {
 
 #[allow(dead_code)]
 pub fn refusal(s: &Scenario) -> Option<&'static str> {
-    if ["head-refused", "derive-stall"].contains(&s.case.as_str()) {
+    if s.case.starts_with("equal-depth-") && s.case.rsplit('-').next().unwrap().parse::<usize>().unwrap() >= 1 {
+        Some("`option<option<?>>` holds")
+    } else if ["head-refused", "derive-stall"].contains(&s.case.as_str()) {
         Some("mutation status derives are not generated;")
     } else if s.case.is_empty() && s.assign && s.count * s.sends > 1 {
         Some("mutation actions cannot mix sends and mutation assignments;")

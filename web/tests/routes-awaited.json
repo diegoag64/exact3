@@ -5,9 +5,39 @@
     "reason": "Routed state needs visit-owned history and retirement lowering"
   },
   {
-    "check": "routes-publication/apps/web-fixture/routes",
-    "id": "web.static-required",
-    "reason": "Routed state needs visit-owned history and retirement lowering"
+    "check": "routes-behaviour/apps/web-fixture/routes",
+    "reason": "link awaits an engine navigation input; page lifecycle awaits comparison",
+    "awaits": [
+      {
+        "op": "click",
+        "reason": "link awaits an engine navigation input",
+        "dimensions": [
+          "same URL",
+          "root",
+          "literal route",
+          "parameter route",
+          "query and fragment",
+          "reserved query refusal",
+          "external origin",
+          "modified click",
+          "target",
+          "download",
+          "focus and scroll"
+        ]
+      },
+      {
+        "op": "reload",
+        "reason": "page lifecycle reload awaits comparison"
+      },
+      {
+        "op": "pagehide",
+        "reason": "page lifecycle pagehide awaits comparison"
+      },
+      {
+        "op": "pageshow",
+        "reason": "page lifecycle pageshow awaits comparison"
+      }
+    ]
   },
   {
     "check": "routes-publication/apps/web-fixture/routes/gates",

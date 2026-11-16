@@ -470,12 +470,17 @@ impl Trace {
 }
 fn cases(t: &mut Trace, s: &Scenario) {
     match s.case.as_str() {
+        "unhandled-input" => {
+            t.steps.push(json!({"action":"unhandled","value":"Typed freely"}));
+            t.focus = Some("unhandled".into());
+            t.frame("Accepted", None);
+        }
         "send-order" | "parameter-order" => {
             t.act("save");
             t.answer("PATCH", 200);
             t.land();
         }
-        "equal-record" | "equal-list" | "equal-option" => {
+        name if name.starts_with("equal-") => {
             t.act("assign0");
         }
         "derive-stall" => {

@@ -113,8 +113,12 @@ pub(crate) fn prelude(plan: &Plan) -> String {
     )
 }
 
+pub(crate) fn stateful(plan: &Plan) -> bool {
+    !plan.handlers.is_empty() && plan.resources.len() == 1 && plan.mutations.len() == 1
+        && plan.type_(plan.resources[0].ty).kind == exact_plan::TypeKind::Record
+}
 pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
-    if !plan.resources.is_empty() || !plan.mutations.is_empty() || !plan.handlers.is_empty() || plan.slots.len() != 1 {
+    if !stateful(plan) && (!plan.resources.is_empty() || !plan.mutations.is_empty() || !plan.handlers.is_empty() || plan.slots.len() != 1) {
         return Err(refusal(
             STATIC,
             "Routed state needs visit-owned history and retirement lowering",
@@ -140,6 +144,7 @@ pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
 }
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Result<(), String> {
     admit(plan).map_err(|d| d.message.clone())?;
+    if stateful(plan) { return crate::mutation::script(plan, page, census, census.development); }
     let mut js = format!(
         "<script>(()=>{{const r=document.currentScript.parentElement;{}",
         prelude(plan)
@@ -177,6 +182,10 @@ pub(crate) fn call(
             let name = pop(stack)?;
             let entry = pop(stack)?;
             format!("(new Map({entry}[2].split('?')[1]?.split('&').map(p=>p.split('=').map(decodeURIComponent))||[]).get({name})||'')")
+        }
+        Push | Replace | Go | Open => {
+            let url = pop(stack)?;let nav = pop(stack)?;
+            format!("routeMove({}, {nav}, {url})", crate::resource::quote(match f {Push=>"push",Replace=>"replace",Go=>"go",_=>"open"}))
         }
         Fragment => format!("{}[5]", pop(stack)?),
         _ => {

@@ -3,7 +3,6 @@ use exact_kernel::{Kernel, PropId};
 use exact_runner::{Runner, Value as Vm};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-
 pub fn admission(plan: &exact_plan::Plan, raw: &str) -> Value {
     match exact_engine_host::web_entry_url(plan, raw) {
         Ok(url) => json!({"status":200,"url":url}),
@@ -25,6 +24,9 @@ struct Trace {
     frames: Vec<Value>,
     entry: Value,
     title: String,
+    history_position: i64,
+    history_entries: usize,
+    forward: bool,
 }
 impl Trace {
     fn frame(&mut self) {
@@ -32,6 +34,15 @@ impl Trace {
         if let Some(c) = self.runner.take_router_change() {
             self.url = c.location();
             self.top = c.top;
+            let old: Vec<(u64,String)> = serde_json::from_value(self.visits.clone()).unwrap();
+            let new = &c.visits;
+            let same = |a: &[(u64,String)], b: &[(u64,String)]| a.iter().map(|e|e.0).eq(b.iter().map(|e|e.0));
+            if old.is_empty() { self.history_position = new.len() as i64 - 1; self.history_entries = new.len(); }
+            else if new.len() < old.len() && same(new,&old[..new.len()]) { self.history_position -= (old.len()-new.len()) as i64; }
+            else if new.len() > old.len() && same(&old,&new[..old.len()]) {
+                self.history_position += (new.len()-old.len()) as i64;
+                if !self.forward { self.history_entries = self.history_position as usize + 1; }
+            }
             self.visits = json!(c.visits);
             removed = c.removed;
         }
@@ -68,10 +79,11 @@ impl Trace {
         };
         self.frames.push(json!({"entry":self.entry,"url":self.url,"visits":self.visits,"visit":self.top,"removed":removed,
             "heading":read("heading",PropId::Text),"pending":read("pending",PropId::Text),"failed":read("failed",PropId::Text),"title":self.title,"count":read("count",PropId::Text),"value":read("title",PropId::Value),"visible":visible,
-            "requests":self.requests,"cancelled":self.retired,"deliveries":self.deliveries}));
+            "historyPosition":self.history_position,"historyEntries":self.history_entries,"requests":self.requests,"cancelled":self.retired,"deliveries":self.deliveries}));
     }
     fn step(&mut self, step: &Value, notes: bool) -> Result<(), String> {
         let op = step["op"].as_str().unwrap();
+        self.forward = op == "forward";
         let raw = step["url"].as_str().unwrap_or("");
         match op {
             "reply" => {
@@ -167,9 +179,10 @@ impl Trace {
                             return Err(format!("notes has no {op} action"));
                         }
                     } else {
-                        self.runner
-                            .act(&format!("{op}To"), vec![Vm::str(&url)])
-                            .map_err(|e| format!("{e:?}"))?;
+                        self.runner.act("choose", vec![Vm::str(&url)]).map_err(|e|format!("{e:?}"))?;
+                        let key=self.runner.kernel().find_first_by_test_id(if op=="replace" {"replaceTo"} else {op}).ok_or("missing action control")?;
+                        let view=self.runner.kernel().node_by_key(key).unwrap().id;
+                        self.runner.dispatch(view,exact_runner::Event::Press).map_err(|e|format!("{e:?}"))?;
                     }
                 }
             }
@@ -205,7 +218,7 @@ pub fn trace(c: &Case) -> Value {
         deliveries: vec![],
         frames: vec![],
         entry,
-        title,
+        title,history_position:0,history_entries:0,forward:false,
     };
     t.frame();
     let mut refusal = None;

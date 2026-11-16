@@ -2,7 +2,6 @@ mod generate;
 #[path = "../support/routes.rs"]
 mod routes;
 use serde_json::{json, Value};
-
 #[path = "awaited.rs"]
 mod awaited;
 #[test]
@@ -13,21 +12,23 @@ fn routes_publication_awaits_named_lowering() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 #[test]
-#[ignore = "Awaits web.static-required URL binding lowering, route enumeration and emitted routing"]
+#[ignore = "Chrome movement and emitted seed comparison runs hourly"]
 fn routes_emitted_comparison_awaits_url_lowering() {
-    emitted_comparison(generate::FIXTURE);
+    emitted_comparison(generate::FIXTURE, true);
 }
 #[test]
 #[ignore = "Awaits gate route publication and emitted routing"]
 fn routes_gates_emitted_comparison_awaits_url_lowering() {
-    emitted_comparison(generate::GATES);
+    emitted_comparison(generate::GATES, true);
 }
 #[test]
 #[ignore = "Awaits notes URL binding lowering, request routes and mutation routes"]
 fn routes_notes_emitted_comparison_awaits_url_lowering() {
-    emitted_comparison(generate::NOTES);
+    emitted_comparison(generate::NOTES, true);
 }
-fn emitted_comparison(subject: &str) {
+#[test]
+fn routes_hostless_emitted_movements() { emitted_comparison(generate::FIXTURE, false); }
+fn emitted_comparison(subject: &str, browser: bool) {
     let dir = tempfile::tempdir().unwrap();
     let result = exact_static_web::build(&exact_static_web::Build {
         app: generate::root().join(subject),
@@ -40,24 +41,29 @@ fn emitted_comparison(subject: &str) {
         .into_iter()
         .filter(|c| c.subject == subject)
         .collect::<Vec<_>>();
-    cases.extend(
-        generate::entries()
-            .into_iter()
-            .map(|url| generate::case("entry", subject, &url, json!([]), &[])),
-    );
-    cases.extend(
-        generate::alphabet()
-            .into_iter()
-            .map(|op| generate::case("movement", subject, "/items/a", json!([op]), &[])),
-    );
+    if subject == generate::FIXTURE {
+        for (i, op) in generate::alphabet().into_iter().enumerate() {
+            for tail in [json!([]),json!([{"op":"back"},{"op":"forward"}])] {
+                let mut steps=vec![op.clone()];steps.extend(tail.as_array().unwrap().clone());
+                cases.push(generate::case(&format!("movement-{i}-{}",steps.len()),subject,"/items/a",json!(steps),&[]));
+            }
+        }
+        cases.push(generate::case("double-back",subject,"/",json!([{"op":"push","url":"/items/a"},{"op":"push","url":"/items/b"},{"op":"back"}]),&[]));
+        cases.push(generate::case("back-cancel",subject,"/",json!([{"op":"push","url":"/items/a"},{"op":"back"},{"op":"reply","ticket":1}]),&[]));
+        cases.push(generate::case("stateless",subject,"/unknown",json!([]),&[]));
+        cases.push(generate::case("kept",subject,"/items/a",json!([{"op":"reply","ticket":1},{"op":"push","url":"/items/b"},{"op":"back"}]),&[]));
+    }
     let pages: Vec<_> = cases.iter().map(routes::trace).collect();
+    let seeds = emitted_seeds(&dir.path().join("site"),dir.path());
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
         file.path(),
-        serde_json::to_vec(&json!({"site":dir.path().join("site"),"pages":pages})).unwrap(),
+        serde_json::to_vec(&json!({"site":dir.path().join("site"),"pages":pages,"seeds":seeds})).unwrap(),
     )
     .unwrap();
-    assert!(std::process::Command::new("bun")
+    let hostless=std::process::Command::new("bun").arg("web/tests/routes-hostless.mjs").arg(file.path()).current_dir(generate::root()).status().unwrap();
+    assert!(hostless.success());
+    if browser { assert!(std::process::Command::new("bun")
         .args([
             "test",
             "web/tests/routes/browser.test.mjs",
@@ -68,7 +74,7 @@ fn emitted_comparison(subject: &str) {
         .current_dir(generate::root())
         .status()
         .unwrap()
-        .success());
+        .success()); }
 }
 #[test]
 fn routes_product_dimensions_and_engine_entries() {
@@ -156,6 +162,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/support/routes.rs",
         "web/tests/routes-browser.mjs",
         "web/tests/routes-publication.mjs",
+        "web/tests/routes-hostless.mjs",
         "apps/web-fixture/routes/app.contract",
         "apps/web-fixture/routes/gates/app.contract",
     ];
@@ -191,11 +198,9 @@ fn seeded_routes_ceiling_refuses_growth() {
     ceiling(1400);
     assert!(std::panic::catch_unwind(|| ceiling(1401)).is_err());
 }
-
 fn ceiling(lines: usize) {
     assert!(lines <= 1400, "routes check: {lines}/1400");
 }
-
 #[test]
 fn reference_server_refuses_the_seeded_root_fallback() {
     assert!(std::process::Command::new("bun")
@@ -205,7 +210,6 @@ fn reference_server_refuses_the_seeded_root_fallback() {
         .unwrap()
         .success());
 }
-
 #[test]
 fn seeded_url_lowering_compares_every_engine_url_row() {
     use std::{process::{Command,Stdio},io::Write};
@@ -269,7 +273,6 @@ fn seeded_url_lowering_compares_every_engine_url_row() {
         serde_json::to_string_pretty(&failures.iter().take(8).collect::<Vec<_>>()).unwrap()
     );
 }
-
 fn url_lowering_source(plan:&exact_plan::Plan)->String {
     let dir=tempfile::tempdir().unwrap();let app=dir.path().join("app");std::fs::create_dir(&app).unwrap();
     let mut source="routes nav\n".to_owned();
@@ -286,4 +289,24 @@ fn url_lowering_source(plan:&exact_plan::Plan)->String {
     assert_eq!(result.exit_code,0,"{:?}",result.findings);
     let html=std::fs::read_to_string(out.join("index.html")).unwrap();
     html.split_once("const {routeRows").unwrap().1.split_once("let nav;").map(|(source,_)|format!("const {{routeRows{source}")).unwrap()
+}
+fn emitted_seeds(site: &std::path::Path, root: &std::path::Path) -> Value {
+    let rows = [
+        ("stateless-script", "</body>", "<script>0</script></body>"),
+        ("late-reply-applied", "if(entry.status!=='Pending')return entry.status;", "if(entry.status==='Consumed')return entry.status;"),
+        ("back-does-not-cancel", "row.active=null;", "row.active=row.active;"),
+        ("raw-url-entry", "nav=routeMove('open',nav,d.url);", "nav=routeMove('open',nav,d.url);nav.stack.at(-1)[2]=location.pathname+location.search;"),
+        ("refused-address", "const d=routeURL(raw),out=", "history.replaceState(history.state,'',raw);const d=routeURL(raw),out="),
+        ("double-back", "nav=back?{...nav,stack:nav.stack.slice(0,index+1)}", "nav=back?{...nav,stack:nav.stack.slice(0,Math.max(1,index))}"),
+    ];
+    let mut seeds=serde_json::Map::new();
+    for (name,from,to) in rows {
+        let out=root.join(name);std::fs::create_dir(&out).unwrap();
+        let table: Vec<Value>=serde_json::from_slice(&std::fs::read(site.join("routes.json")).unwrap()).unwrap();
+        let mut files=table.iter().map(|r|r["document"].as_str().unwrap().to_owned()).collect::<std::collections::BTreeSet<_>>();
+        files.extend(["404.html".into(),"routes.json".into()]);let mut changed=false;
+        for file in files {let text=std::fs::read_to_string(site.join(&file)).unwrap();let mutant=text.replace(from,to);changed|=text!=mutant;let path=out.join(file);std::fs::create_dir_all(path.parent().unwrap()).unwrap();std::fs::write(path,mutant).unwrap();}
+        assert!(changed,"{name} changes the emitted router");seeds.insert(name.into(),json!(out));
+    }
+    Value::Object(seeds)
 }

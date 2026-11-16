@@ -50,6 +50,7 @@ component App
     column
       text "Saved notes" testId="heading"
       text "Edit the title, then save it to the list." testId="help"
+      input value="" aria-label="Unhandled input" testId="unhandled"
       input value=title input=edit aria-label="Note title" testId="title"
       button press=save testId="save"
         text "Save" testId="save-label"

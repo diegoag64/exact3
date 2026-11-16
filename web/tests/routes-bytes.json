@@ -1,0 +1,32 @@
+[
+  {
+    "brotli": 122,
+    "file": "404.html",
+    "raw": 286
+  },
+  {
+    "brotli": 7132,
+    "file": "about/index.html",
+    "raw": 26336
+  },
+  {
+    "brotli": 7124,
+    "file": "index.html",
+    "raw": 26330
+  },
+  {
+    "brotli": 117,
+    "file": "routes.json",
+    "raw": 295
+  },
+  {
+    "brotli": 7245,
+    "file": "routes/2.html",
+    "raw": 27132
+  },
+  {
+    "brotli": 7132,
+    "file": "routes/3.html",
+    "raw": 26359
+  }
+]

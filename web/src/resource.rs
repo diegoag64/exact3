@@ -78,7 +78,11 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
                 }
             }
             Opcode::None => "null".into(),
-            Opcode::Some => pop(&mut stack)?,
+            Opcode::Some => {
+                let value = pop(&mut stack)?;
+                if value == "null" { return Err("nested option needs a record around its inner option".into()); }
+                value
+            },
             Opcode::List if !plan.mutations.is_empty() => {
                 let values = stack.split_off(stack.len().checked_sub(id as usize).ok_or("list items")?);
                 format!("[{}]", values.join(","))
@@ -171,6 +175,9 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
                 }
                 statements.push_str(&format!("ask({id},true);"));
                 continue;
+            }
+            Opcode::StoreSlot if plan.router.is_some_and(|r| r.0 == id) => {
+                statements.push_str(&format!("nav={};", pop(&mut stack)?));continue;
             }
             Opcode::StoreSlot => {
                 if plan.mutations.is_empty() {
@@ -376,7 +383,7 @@ pub(crate) fn slots(plan: &Plan) -> Vec<u32> {
     for code in codes {
         reached.extend(active::access(plan, code, Opcode::LoadSlot));
     }
-    reached.into_iter().collect()
+    reached.into_iter().filter(|id| plan.router != Some(exact_plan::SlotsId(*id))).collect()
 }
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Checked<()> {
     if crate::routes::enabled(plan) { return crate::routes::script(plan,page,census); }

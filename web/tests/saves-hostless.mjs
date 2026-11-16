@@ -57,6 +57,7 @@ export async function compare(payload,mutate=s=>s){
   await check('Accepted');
   for(const step of payload.steps){let verdict;
     if(step.action==='press'){root.querySelector(`[data-testid=${step.id}]`).click();verdict=x.verdict;}
+    else if(step.action==='unhandled'){const n=root.querySelector('[data-testid=unhandled]');n.focus();n.value=step.value;n.dispatchEvent({type:'input'});assert.equal(n.value,step.value);verdict=x.verdict;}
     else if(step.action==='input'){const n=root.querySelector('[data-testid=title]');n.focus();n.value=step.value;n.setSelectionRange(...step.selection);n.dispatchEvent({type:'beforeinput'});n.dispatchEvent({type:'input'});verdict=x.verdict;}
     else if(step.action==='composition'){const n=root.querySelector('[data-testid=title]');n.focus();if(step.event==='marked'){n.value=step.value;n.dispatchEvent({type:'input',isComposing:true});}else if(step.event==='trailing')n.dispatchEvent({type:'input'});else{if(step.event==='compositionend')n.value=step.value;n.dispatchEvent({type:step.event,data:step.cancelled?'':step.value});}verdict=x.verdict;}
     else if(step.action==='hold'){held=root.querySelector(`[data-testid=${step.id}]`).onclick;verdict='Accepted';}

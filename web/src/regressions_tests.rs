@@ -276,3 +276,17 @@ fn a_url_shell_refuses_local_slots_without_handlers() {
     let (_temp,request)=fixture("routes nav\n  home \"/\" render=build\ncomponent App\n  state count = 0\n  view\n    column\n      text top(nav).url\n      text `${count}`\n");
     refused(&request,"Routed state needs visit-owned history and retirement lowering");
 }
+
+#[test]
+fn nested_option_lowering_refuses_each_generated_depth() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder, Opcode};
+    for depth in 1..=3 {
+        let mut builder = PlanBuilder::new(0, 1);
+        let mut asm = Asm::new();asm.op(Opcode::None, &[]);
+        for _ in 0..depth { asm.op(Opcode::Some, &[]); }
+        asm.op(Opcode::Return, &[]);
+        let code = builder.code(asm);
+        let plan = builder.finish().unwrap();
+        assert!(resource::expr(&plan, code).is_err_and(|e| e.contains("nested option")), "depth {depth}");
+    }
+}

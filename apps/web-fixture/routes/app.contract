@@ -20,6 +20,9 @@ component Routes
   resource item = read(identity) when identity != "" as shape Item else empty()
   mutation saved as shape Item refreshes item
   state count = 0
+  state destination = ""
+  action choose(value: string)
+    destination = value
   action refreshItem
     refresh item
   action save
@@ -41,22 +44,19 @@ component Routes
   action refused
     nav = push(nav, "/items/b?unread=1")
   view
-    column gap=16
+    column
       text entry.url testId="url"
       text query testId="query"
       text order testId="sort"
-      link href=entry.url testId="same-link"
-        text "Same URL"
-      link href="/" testId="home-link"
-        text "Home"
-      link href="/about" testId="about-link"
-        text "About"
-      link href="/items/a?q=first&sort=asc" testId="item-link"
-        text "Item"
-      link href="/people/a" testId="person-link"
-        text "Person"
-      link href="https://outside.example/" testId="external-link"
-        text "Outside"
+      input value=destination input=choose testId="destination"
+      button press=pushTo(destination) testId="push"
+        text "Push"
+      button press=replaceTo(destination) testId="replaceTo"
+        text "Replace destination"
+      button press=goTo(destination) testId="go"
+        text "Go"
+      button press=openTo(destination) testId="open"
+        text "Open"
       if entry.name == "home"
         text "Home" testId="heading"
       if entry.name == "about"

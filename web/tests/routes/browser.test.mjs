@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {emittedTests} from '../routes-publication.mjs';
 let chrome, profile, socket, serial=0;
-const pending=new Map(),listeners=new Set();
+const pending=new Map(),listeners=new Set(),errors=new Map();
 function call(method,params={},sessionId) {
   const id=++serial;return new Promise((resolve,reject)=>{
     const timeout=setTimeout(()=>{pending.delete(id);reject(Error(`${method} deadline`));},10000);
@@ -29,7 +29,7 @@ beforeAll(async()=>{
   socket=new WebSocket(endpoint);await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});
   socket.onmessage=({data})=>{
     const m=JSON.parse(data);if(m.id){const p=pending.get(m.id);if(p){pending.delete(m.id);clearTimeout(p.timeout);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}}
-    else for(const f of listeners)f(m);
+    else {if(m.method==='Runtime.exceptionThrown'){if(!errors.has(m.sessionId))errors.set(m.sessionId,[]);errors.get(m.sessionId).push(m.params);}for(const f of listeners)f(m);}
   };
 },30000);
 afterAll(async()=>{
@@ -42,7 +42,7 @@ async function tab() {
   const {sessionId}=await call('Target.attachToTarget',{targetId,flatten:true});
   const send=(method,params)=>call(method,params,sessionId);
   await send('Page.enable');await send('Runtime.enable');
-  return {sessionId,call:send,
+  return {sessionId,call:send,errors:()=>errors.get(sessionId)||[],
     async navigate(url){const loaded=event('Page.loadEventFired',sessionId);await send('Page.navigate',{url});await loaded;},
     async evaluate(expression){const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;},
     close:()=>call('Target.closeTarget',{targetId}),

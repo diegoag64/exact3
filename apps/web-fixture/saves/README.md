@@ -31,7 +31,7 @@ histories; disposal; and grouped or separate admission at 63, 64 and 65 sends.
 Every accepted bounded queue is drained. Every refused program is checked for
 its named build refusal before any page comparison.
 
-The candidate census has 39,281 rows. `histories.json` selects 30,123 distinct
+The candidate census has 39,291 rows. `histories.json` selects 30,133 distinct
 (program, resolved events, expected observations) histories. Its ranges remove 9,158 equivalent coordinates and form an
 observation corpus, not a runtime table. The exhaustive hourly census recomputes
 every candidate's runner trace, checks the first representative of every history

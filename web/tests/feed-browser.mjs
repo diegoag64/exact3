@@ -19,7 +19,7 @@ export function feedTests({test,expect,tab,site,connection}) {
     const scenario=Array.isArray(schedule)?null:schedule;
     const saves=scenario?.kind==='saves';
     const payload=scenario?await(await fetch(`${site()}/${saves?'__saves':'__product'}?${Buffer.from(JSON.stringify(scenario)).toString('hex')}`)).json():null;
-    if(scenario){if(saves&&( ['derive-stall','head-refused'].includes(scenario.case)||(scenario.case===''&&scenario.assign&&scenario.count*scenario.sends>1))){expect(payload.html).toBeNull();expect(payload.findings[0].id).toBe('web.static-required');expect(payload.findings[0].message).toStartWith(['derive-stall','head-refused'].includes(scenario.case)?'mutation status derives are not generated;':'mutation actions cannot mix sends and mutation assignments;');return;}if(!saves&&scenario.nesting===1){expect(payload.html).toBeNull();expect(payload.findings[0].id).toBe('web.static-required');expect(payload.findings[0].message).toBe('resource LoadItem lowering');return;}expect(payload.findings,scenario.name).toEqual([]);schedule=payload.steps??scenario.steps;}
+    if(scenario){if(saves&&scenario.case.startsWith('equal-depth-')&&Number(scenario.case.split('-').at(-1))>=1){expect(payload.html).toBeNull();expect(payload.findings[0].id).toBe('web.input-invalid');expect(payload.findings[0].message).toStartWith('`option<option<?>>` holds');return;}if(saves&&( ['derive-stall','head-refused'].includes(scenario.case)||(scenario.case===''&&scenario.assign&&scenario.count*scenario.sends>1))){expect(payload.html).toBeNull();expect(payload.findings[0].id).toBe('web.static-required');expect(payload.findings[0].message).toStartWith(['derive-stall','head-refused'].includes(scenario.case)?'mutation status derives are not generated;':'mutation actions cannot mix sends and mutation assignments;');return;}if(!saves&&scenario.nesting===1){expect(payload.html).toBeNull();expect(payload.findings[0].id).toBe('web.static-required');expect(payload.findings[0].message).toBe('resource LoadItem lowering');return;}expect(payload.findings,scenario.name).toEqual([]);schedule=payload.steps??scenario.steps;}
     const expected=payload?.expected??await(await fetch(`${site()}/__feed?${Buffer.from(JSON.stringify(schedule)).toString('hex')}`)).json();
     const original=payload?.html??await(await fetch(`${site()}/feed`)).text();
     timing.program+=performance.now()-started;const prepared=performance.now();
@@ -57,7 +57,7 @@ export function feedTests({test,expect,tab,site,connection}) {
     function equal(actual,expected,label){if(sorted(actual)!==sorted(expected))differences.push(`${label}: actual=${JSON.stringify(actual)} expected=${JSON.stringify(expected)}`);}
 
     const listener=async m=>{
-      if(m.sessionId!==page.sessionId||m.method!=='Fetch.requestPaused')return;
+      if(m.sessionId!==page.sessionId)return;if(m.method==='Runtime.exceptionThrown'){differences.push(JSON.stringify(m.params));return;}if(m.method!=='Fetch.requestPaused')return;
       const {requestId}=m.params;
       const key=saves?Number(m.params.request.headers['X-Exact-Test-Ticket']??m.params.request.headers['x-exact-test-ticket']):m.params.request.url;const fail=failNetwork.delete(key);
       await page.call(fail?'Fetch.failRequest':'Fetch.continueRequest',fail?{requestId,errorReason:'ConnectionFailed'}:{requestId});
@@ -109,6 +109,9 @@ export function feedTests({test,expect,tab,site,connection}) {
         let verdict='Accepted';
         if(saves&&step.action==='press'){
           verdict=await page.evaluate(`(()=>{document.querySelector('[data-testid=${step.id}]').click();return document.body.exact.verdict})()`);
+        } else if(saves&&step.action==='unhandled'){
+          await page.evaluate(`document.querySelector('[data-testid=unhandled]').focus()`);await page.call('Input.insertText',{text:step.value});
+          expect(await page.evaluate(`document.querySelector('[data-testid=unhandled]').value`)).toBe(step.value);
         } else if(saves&&step.action==='input'){
           verdict=await page.evaluate(`(()=>{const n=document.querySelector('[data-testid=title]');n.focus();n.value=${JSON.stringify(step.value)};n.setSelectionRange(...${JSON.stringify(step.selection)});n.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,inputType:'insertText'}));n.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));return document.body.exact.verdict;})()`);
         } else if(saves&&step.action==='composition'){

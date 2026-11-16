@@ -47,7 +47,6 @@ pub fn literals(source: &str) -> Vec<(usize, String)> {
     tokens(source.parse().expect("parse engine table tokens"), &mut out);
     out
 }
-
 fn domain(marker: &str) -> Vec<String> {
     let source = std::fs::read_to_string(root().join("engine/host/tests/url_tables.rs")).unwrap();
     let tail = source
@@ -261,125 +260,34 @@ pub fn sequences() -> Vec<Vec<Value>> {
 }
 pub fn witnesses() -> Vec<Case> {
     vec![
-        case(
-            "repeated-push",
-            FIXTURE,
-            "/",
-            json!([{"op":"push","url":"/items/a"},{"op":"push","url":"/"}]),
-            &["visits"],
-        ),
-        case(
-            "replace-tail",
-            FIXTURE,
-            "/",
-            json!([{"op":"push","url":"/items/a"},{"op":"push","url":"/items/b"},{"op":"back"},{"op":"replace","url":"/about"},{"op":"forward"}]),
-            &["visits", "url"],
-        ),
-        case(
-            "counter-back",
-            FIXTURE,
-            "/items/a",
-            json!([{"op":"increment"},{"op":"push","url":"/about"},{"op":"back"}]),
-            &["count"],
-        ),
+        case("repeated-push",FIXTURE,"/",json!([{"op":"push","url":"/items/a"},{"op":"push","url":"/"}]),&["visits"],),
+        case("replace-tail",FIXTURE,"/",json!([{"op":"push","url":"/items/a"},{"op":"push","url":"/items/b"},{"op":"back"},{"op":"replace","url":"/about"},{"op":"forward"}]),&["visits", "url"],),
+        case("counter-back",FIXTURE,"/items/a",json!([{"op":"increment"},{"op":"push","url":"/about"},{"op":"back"}]),&["count"],),
         case("plus", FIXTURE, "/?q=a+b", json!([]), &["url"]),
         case("reserved", FIXTURE, "/?_campaign=1", json!([]), &["entry"]),
-        case(
-            "return-A-old-first",
-            FIXTURE,
-            "/items/a",
-            json!([{"op":"push","url":"/items/b"},{"op":"go","url":"/items/a"},{"op":"reply","ticket":1},{"op":"reply","ticket":3}]),
-            &["deliveries"],
-        ),
-        case(
-            "refused-live",
-            FIXTURE,
-            "/items/a",
-            json!([{"op":"increment"},{"op":"open","url":"/items/a?q=%ZZ"},{"op":"reply","ticket":1}]),
-            &["url", "count", "deliveries"],
-        ),
-        case(
-            "gate-delivery",
-            GATES,
-            "/items/a",
-            json!([{"op":"reply","ticket":1}]),
-            &["requests", "cancelled"],
-        ),
-        case(
-            "closed-refresh",
-            FIXTURE,
-            "/items/a",
-            json!([{"op":"push","url":"/"},{"op":"refresh"},{"op":"go","url":"/items/a"}]),
-            &["requests"],
-        ),
-        case(
-            "newest-save",
-            NOTES,
-            "/notes/2",
-            json!([{"op":"save"},{"op":"save"},{"op":"reply","ticket":3},{"op":"land"}]),
-            &["requests"],
-        ),
-        case(
-            "notes-draft",
-            NOTES,
-            "/notes/1",
-            json!([{"op":"edit","value":"Draft one"},{"op":"push","url":"/notes/2"},{"op":"back"}]),
-            &["value"],
-        ),
-        case(
-            "overlay",
-            FIXTURE,
-            "/",
-            json!([{"op":"push","url":"/about"}]),
-            &["visible", "title"],
-        ),
+        case("return-A-old-first",FIXTURE,"/items/a",json!([{"op":"push","url":"/items/b"},{"op":"go","url":"/items/a"},{"op":"reply","ticket":1},{"op":"reply","ticket":3}]),&["deliveries"],),
+        case("refused-live",FIXTURE,"/items/a",json!([{"op":"increment"},{"op":"open","url":"/items/a?q=%ZZ"},{"op":"reply","ticket":1}]),&["url", "count", "deliveries"],),
+        case("gate-delivery",GATES,"/items/a",json!([{"op":"reply","ticket":1}]),&["requests", "cancelled"],),
+        case("closed-refresh",FIXTURE,"/items/a",json!([{"op":"push","url":"/"},{"op":"refresh"},{"op":"go","url":"/items/a"}]),&["requests"],),
+        case("newest-save",NOTES,"/notes/2",json!([{"op":"save"},{"op":"save"},{"op":"reply","ticket":3},{"op":"land"}]),&["requests"],),
+        case("notes-draft",NOTES,"/notes/1",json!([{"op":"edit","value":"Draft one"},{"op":"push","url":"/notes/2"},{"op":"back"}]),&["value"],),
+        case("overlay",FIXTURE,"/",json!([{"op":"push","url":"/about"}]),&["visible", "title"],),
     ]
 }
 pub fn programs() -> Vec<Case> {
     let mut out = witnesses();
     for (name, subject, steps) in [
-        (
-            "return-A-new-first",
-            FIXTURE,
-            json!([{"op":"push","url":"/items/b"},{"op":"go","url":"/items/a"},{"op":"reply","ticket":3},{"op":"reply","ticket":1}]),
-        ),
-        (
-            "nearest-copy",
-            FIXTURE,
-            json!([{"op":"push","url":"/items/b"},{"op":"push","url":"/items/a"},{"op":"push","url":"/about"},{"op":"go","url":"/items/a"}]),
-        ),
-        (
-            "mutation-left",
-            FIXTURE,
-            json!([{"op":"save"},{"op":"push","url":"/"},{"op":"reply","ticket":2},{"op":"land"},{"op":"go","url":"/items/a"}]),
-        ),
+        ("return-A-new-first",FIXTURE,json!([{"op":"push","url":"/items/b"},{"op":"go","url":"/items/a"},{"op":"reply","ticket":3},{"op":"reply","ticket":1}]),),
+        ("nearest-copy",FIXTURE,json!([{"op":"push","url":"/items/b"},{"op":"push","url":"/items/a"},{"op":"push","url":"/about"},{"op":"go","url":"/items/a"}]),),
+        ("mutation-left",FIXTURE,json!([{"op":"save"},{"op":"push","url":"/"},{"op":"reply","ticket":2},{"op":"land"},{"op":"go","url":"/items/a"}]),),
         ("gate-cancel", GATES, json!([{"op":"cancelPrerequisite"}])),
-        (
-            "save-list-overlap",
-            NOTES,
-            json!([{"op":"save"},{"op":"reply","ticket":3},{"op":"land"},{"op":"reply","ticket":1}]),
-        ),
-        (
-            "save-new-first",
-            NOTES,
-            json!([{"op":"save"},{"op":"save"},{"op":"reply","ticket":4},{"op":"land"},{"op":"reply","ticket":3}]),
-        ),
+        ("save-list-overlap",NOTES,json!([{"op":"save"},{"op":"reply","ticket":3},{"op":"land"},{"op":"reply","ticket":1}]),),
+        ("save-new-first",NOTES,json!([{"op":"save"},{"op":"save"},{"op":"reply","ticket":4},{"op":"land"},{"op":"reply","ticket":3}]),),
     ] {
-        out.push(case(
-            name,
-            subject,
-            if subject == NOTES {
-                "/notes/2"
-            } else {
-                "/items/a"
-            },
-            steps,
-            &[],
-        ));
+        out.push(case(name, subject, if subject == NOTES {"/notes/2"} else {"/items/a"}, steps, &[]));
     }
     out
 }
-
 const fn operations_classified(source: &[u8]) -> bool {
     let mut i = 0;
     while i + 7 < source.len() {

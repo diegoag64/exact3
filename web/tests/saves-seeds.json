@@ -402,7 +402,7 @@
     "edits": [
       {
         "to": "true?",
-        "from": "r.contains(node)?"
+        "from": "r.contains(node)&&node._press?"
       }
     ]
   },
@@ -413,6 +413,17 @@
       {
         "from": "if(m.active.length)ended.add(writes[i]);",
         "to": "ended.add(writes[i]);"
+      }
+    ]
+  },
+  {
+    "name": "unhandled-input",
+    "fixture": "unhandled-input",
+    "browser": true,
+    "edits": [
+      {
+        "from": "r.contains(node)&&node._press?node._press(e)",
+        "to": "r.contains(node)?node._press(e)"
       }
     ]
   }
