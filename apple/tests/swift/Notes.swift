@@ -9,6 +9,7 @@ final class NotesDrive {
     var current: [String: Any] = [:]
     var finishing = false
     var presses: [[String: Any]] = []
+    lazy var wire: WireNotes? = argument("--transport-origin").map { WireNotes(host, $0) }
     init(_ host: SessionView) { self.host = host }
     func start() {
         do {
@@ -57,13 +58,21 @@ final class NotesDrive {
     }
     func finish() {
         host.afterPresentation = nil
-        do {
-            let result = try drive(current)
+        if let wire=wire {
+            wire.drive(current, at) { [self] result in
+                do { try finished(result) } catch { write(["error": String(describing:error), "notes": records]) }
+            }
+            return
+        }
+        do { try finished(drive(current)) }
+        catch { write(["error": String(describing: error), "notes": records]) }
+    }
+    func finished(_ result: [String:Any]) throws {
+            if let error=result["error"] { throw NSError(domain:String(describing:error),code:1) }
             nodes = (result["nodes"] as? [String: NSNumber] ?? [:]).mapValues { $0.uint32Value }
             host.take()
             if host.acknowledgement != nil { host.afterPresentation = { [weak self] in self?.capture(result) } }
             else { capture(result) }
-        } catch { write(["error": String(describing: error), "notes": records]) }
     }
     func capture(_ result: [String: Any]) {
         host.afterPresentation = nil
@@ -90,7 +99,7 @@ final class NotesDrive {
         }
         records.append(["step":at+1,"delivery": result["delivery"] ?? NSNull(), "cancelled": result["cancelled"] ?? [], "name": current["name"] ?? "", "texts": texts, "url": result["url"] ?? "",
             "accessibility": a11y, "expectedAccessibility": expected, "windowAccessibility": external, "pushed": host.navigation.values.contains { $0.viewControllers.count > 1 }, "turns": result["turns"] ?? [],
-            "presses": presses, "checks": checks + host.workFailures, "work": host.workHistory, "trace": host.navigationTrace, "objects": host.views.keys.sorted(), "refusal": result["refusal"] as? String ?? "", "presenterFailure": host.failure?.text ?? "", "refusedChanges": host.refusedChanges])
+            "wireDeliveries": result["wireDeliveries"] ?? NSNull(), "presses": presses, "checks": checks + host.workFailures, "work": host.workHistory, "trace": host.navigationTrace, "objects": host.views.keys.sorted(), "refusal": result["refusal"] as? String ?? "", "presenterFailure": host.failure?.text ?? "", "refusedChanges": host.refusedChanges])
         at += 1; finishing = false; host.afterPresentation = nil
         if at == 7 && CommandLine.arguments.contains("--native-field-suite") {
             fieldAcceptance(host, nodes["title"]!) { [self] failures in write(["fields": failures]) }; return

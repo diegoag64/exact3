@@ -11,6 +11,7 @@ mod snapshot;
 pub use drive::*;
 pub use revision::*;
 pub use snapshot::*;
+pub const BODY_CEILING: usize = 1_048_576;
 pub type Measure = unsafe extern "C" fn(*const u8, usize, f32, f32, *mut Metrics);
 struct PlatformMeasure(Measure);
 impl Platform for PlatformMeasure {
@@ -33,6 +34,8 @@ pub struct Session {
     settle: fn(&mut Loaded<Interim>),
 }
 impl Session {
+    /// A platform adapter lends its reply bytes until the next session output.
+    pub fn output(&mut self, value: String) -> &[u8] { self.output = value; self.output.as_bytes() }
     pub fn boot(
         bytes: &[u8],
         id: u64,
@@ -55,7 +58,7 @@ impl Session {
                 links,
             )?,
             Faults::default(),
-            1_048_576,
+            BODY_CEILING,
         );
         engine.open("/").map_err(|e| format!("{e:?}"))?;
         Ok(Self {
@@ -66,7 +69,8 @@ impl Session {
             settle: |_| {},
         })
     }
-    fn engine(&mut self) -> Result<&mut Loaded<Interim>, String> {
+    /// Borrow the session engine exclusively for one platform turn.
+    pub fn engine(&mut self) -> Result<&mut Loaded<Interim>, String> {
         self.engine
             .as_mut()
             .ok_or("session did not boot; recreate it with a valid plan".into())

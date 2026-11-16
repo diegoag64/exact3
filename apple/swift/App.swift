@@ -82,6 +82,9 @@ func argument(_ name: String) -> String? {
 final class ScreenController: UIViewController {
     var location = "exact3:///"
     var sessions: [SessionView] = []
+#if TRANSPORT
+    var carriers: [TransportOwner] = []
+#endif
     private var count = 1
 #if OBSERVATION
     var observer: FrameObserver?
@@ -104,6 +107,9 @@ final class ScreenController: UIViewController {
             sessions.append(session)
             view.addSubview(session)
             session.open(location)
+#if TRANSPORT
+            if !CommandLine.arguments.contains("--notes-suite") { carriers.append(TransportOwner(session)) }
+#endif
         }
         handled(location)
 #if NOTES && DEVELOPMENT

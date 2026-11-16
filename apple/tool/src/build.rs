@@ -42,7 +42,7 @@ pub fn prebuild(simulator: bool) -> Result<()> {
             format!("profile.release.package.{package}.opt-level=3"),
         ]);
     }
-    run("cargo", &args)?;
+    transport::prebuild(args)?;
     Ok(())
 }
 
@@ -51,7 +51,8 @@ pub fn build(options: Options) -> Result<Product> {
     build_app(options, "hello")
 }
 
-pub fn build_app(options: Options, app: &str) -> Result<Product> {
+pub fn build_app(options: Options, app: &str) -> Result<Product> { app_product(options, app, true, false) }
+fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Result<Product> {
     let Options {
         simulator,
         development,
@@ -117,18 +118,7 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
             fs::write(bundle.join("hello.sites"), map.development_table(&bytes, &root())?).map_err(|e| e.to_string())?;
         }
         fs::write(bundle.join("hello.plan"), bytes).map_err(|e| e.to_string())?;
-        if app == "notes" {
-            let table: toml::Value =
-                toml::from_str(include_str!("../../fixtures.toml")).map_err(|e| e.to_string())?;
-            let mut rows = serde_json::to_value(&table["reply"]).map_err(|e| e.to_string())?;
-            for row in rows.as_array_mut().ok_or("fixture replies must be rows")? {
-                let body = row["body"].as_str().ok_or("fixture needs a body path")?;
-                row["body"] =
-                    serde_json::json!(fs::read_to_string(root().join("apps/notes").join(body))
-                        .map_err(|e| e.to_string())?);
-            }
-            fs::write(bundle.join("fixtures.json"), rows.to_string()).map_err(|e| e.to_string())?;
-        }
+        if app == "notes" { fs::write(bundle.join("fixtures.json"), "[]").map_err(|e| e.to_string())?; }
         fs::write(out.join("Scene.h"), exact_scene::C_HEADER).map_err(|e| e.to_string())?;
         fs::write(out.join("Scene.swift"), exact_scene::SWIFT).map_err(|e| e.to_string())?;
         sources.extend([
@@ -136,11 +126,12 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
             root().join("apple/swift/Applier.swift"),
             root().join("apple/swift/Snapshot.swift"),
         ]);
+        if transport { transport::select(&plan, &out, &sdk, triple, development, &mut sources)?; }
         if navigation {
             sources.push(root().join("apple/swift/Navigation.swift"));
         }
         if development && app == "notes" {
-            sources.extend(["Notes", "Comparison", "Fixtures", "Drawing", "SceneChecks", "Buttons", "Fields", "Timing", "Back"].map(|name| root().join(format!("apple/tests/swift/{name}.swift"))));
+            sources.extend(["Notes", "Comparison", "Fixtures", "Drawing", "SceneChecks", "Buttons", "Fields", "Timing", "Back", "WireNotes"].map(|name| root().join(format!("apple/tests/swift/{name}.swift"))));
         }
     }
     let bridge = if reference {
@@ -162,7 +153,7 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
     if !development {
         args.extend(strings(&["-Xfrontend", "-disable-reflection-metadata", "-Xlinker", "-no_function_starts"]));
     }
-    for (needed, flag) in [(scroll,"SCROLL"), (heading,"HEADING"), (button,"BUTTON"), (field,"FIELD"), (appearance,"APPEARANCE"), (navigation,"NAVIGATION"), (app == "notes","NOTES"), (development,"DEVELOPMENT")] {
+    for (needed, flag) in [(scroll,"SCROLL"), (sources.iter().any(|p| p.ends_with("TransportHost.swift")),"TRANSPORT"), (heading,"HEADING"), (button,"BUTTON"), (field,"FIELD"), (appearance,"APPEARANCE"), (navigation,"NAVIGATION"), (app == "notes","NOTES"), (development,"DEVELOPMENT")] {
         if needed { args.extend(strings(&["-D", flag])); }
     }
     if simulator {
@@ -187,8 +178,9 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
         } else {
             "aarch64-apple-ios"
         };
+        let piece = if sources.iter().any(|p| p.ends_with("TransportHost.swift")) { "transport" } else { "session" };
         let archive = root().join(format!(
-            "target/skelios/rust/{target}/release/libexact_apple_session.a"
+            "target/skelios/rust/{target}/release/libexact_apple_{piece}.a"
         ));
         if !archive.is_file() {
             return Err(Failure::environment(format!(
@@ -196,6 +188,7 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
             )));
         }
         args.push(archive.display().to_string());
+        if unused { args.extend([transport::archive(&out, &sdk, triple, development)?, archive.with_file_name("libexact_apple_transport.a")].iter().map(|p| p.display().to_string())); }
     }
     args.extend(strings(&[
         "-framework", "UIKit", "-framework", "QuartzCore", "-framework", "Security", "-liconv",
@@ -301,3 +294,6 @@ fn plist(identifier: &str) -> String {
 "#
     )
 }
+
+#[path = "../../transport/build.rs"] mod transport;
+pub use transport::byte_specimens;

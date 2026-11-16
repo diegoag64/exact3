@@ -430,3 +430,6 @@ fn notes_delivery_and_cancellation_mutations_are_refused() {
     record["notes"][0]["cancelled"]=json!(["other"]);assert!(compare(&record,&expected).is_err());
     expected[0]["cancelled"]=json!(["other"]);assert!(compare(&record,&expected).is_ok());
 }
+
+#[path = "wire.rs"]
+mod wire;

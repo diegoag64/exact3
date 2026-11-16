@@ -525,11 +525,22 @@ dependencies = [
  "exact-op",
  "exact-plan",
  "exact-scene",
+ "libc",
  "png",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "exact-apple-transport"
+version = "0.1.0"
+dependencies = [
+ "exact-apple-session",
+ "exact-engine-api",
+ "exact-loader",
+ "serde_json",
 ]
 
 [[package]]

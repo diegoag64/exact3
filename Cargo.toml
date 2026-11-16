@@ -2,6 +2,7 @@
 members = [
     "apple",
     "apple/tool",
+    "apple/transport",
     "apps/caltrain",
     "apps/caltrain/data",
     "apps/caltrain/logic",

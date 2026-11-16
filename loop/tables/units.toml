@@ -722,3 +722,19 @@ measured_ms = 13439
 # Processor readings_ms = [13439, 12563, 12363, 12006, 12390]
 paths = ["apple", "scene"]
 reason = "Every single operation and ordered pair compares the Apple C reader with the scene Snapshot. This hostless product executes table revisions without compiling apps, evaluating kernel layout or running the engine."
+
+[[unit]]
+check = "cargo test -p exact-apple-tool --test carrier -- --ignored"
+gate = false
+package = "exact-apple-tool"
+paths = ["apple", "engine", "scene", "loader", "apps/notes"]
+reason = "URLSession and scripted delivery agree over controlled loopback sockets; all six mutations are refused and unused transport leaves hello's device bytes unchanged."
+
+
+[[unit]]
+check = "cargo test -p exact-apple-transport"
+gate = true
+package = "exact-apple-transport"
+reason = "The selected transport archive retains its independent Rust boundary."
+measured_ms = 78
+budget_ms = 200

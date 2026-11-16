@@ -159,7 +159,9 @@ animation can continue beyond the app's own display callbacks. The unchanged
 pixel check still refuses an incorrect settled image.
 
 The applier, snapshot reader, navigation, appearance and native control sources share a 916-line ceiling;
-all Swift production sources share 1,219. The Apple piece ceiling is recorded in `pieces.toml` for
+the counted Swift production sources share 1,225, including six transport host selection lines.
+The separately selected transport is counted once under its own 250-line piece ceiling.
+The Apple piece ceiling is recorded in `pieces.toml` for
 the engine adapter, snapshot calls and navigation. Hello records its M0 executable ceiling as `owed` while the engine uses its interim.
 The measured interim ceiling carries the copied plan boot, adapter and general presenter;
 the M0 ceiling returns when the shell replaces the interim. Every ratchet run prints the debt.
@@ -217,9 +219,25 @@ next output, so a later quiet take cannot report it as a failed apply.
   opening and reopening `/` use the engine directly.
 - Core-only hello still links runner collection/reorder and canvas paths. Their
   link isolation is outside the Apple adapter's ownership.
-- The loader has no native transport, incremental body admission, clock/wake
-  integration or persistent cache. Fixture replies use its real `deliver`
-  path. Pass 3 needs a separately linked carrier and bounded body streaming.
+- Plans with declared HTTP sources select `transport/Carrier.swift` and its Rust
+  boundary from their own archives. The core session names neither. URLSession receives engine-released
+  work, cancels retired tasks and posts replies to the existing loader door on
+  the engine queue. Its delegate admits at most 1,048,576 body bytes before each
+  append, the session loader's bound. `body-ceiling` names an excess. Redirects
+  are refused as `redirect-admission` until the engine can admit each hop
+  (LLP 1172.000 E18). The transport keeps no application state.
+  `cargo test -p exact-apple-tool --test carrier -- --ignored` compares it with
+  scripted engine deliveries, records server requests and aborts, refuses six
+  mutations and checks the unused transport costs hello zero device bytes.
+  The byte check holds totals and every ledger group equal with both transport
+  archives absent and present but unused for hello,
+  and notes with the transport absent and selected, in the same working tree.
+  `cargo test -p exact-apple-tool --test simulator notes_transport -- --ignored`
+  drives eleven notes checkpoints and wrong-base recovery through loopback on
+  its own simulator. Retired and duplicate arrivals are ignored by the carrier,
+  so those checkpoints record `Ignored` without invoking the engine.
+  Persistent cache, background transfer, upload progress, authentication
+  challenges and clock/wake integration remain separate work.
 - Pass 2 needs a native field adapter for value/selection, composition began,
   changed/completed/cancelled observations coalesced per platform turn, through
   the API's posted `Event::Observed` record and value arena.

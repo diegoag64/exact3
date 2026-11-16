@@ -85,7 +85,17 @@ path = "apple"
 check = "cargo test -p exact-apple-session -p exact-apple-tool"
 seeded = "cargo test -p exact-apple-tool --test simulator -- --ignored notes"
 interface = "engine/api/src/lib.rs"
-ceiling = 3381 # Generated tier read and retiering for Paint row changes; Swift limits stay fixed.
+# The merged transport registration adds 3 source lines beside the native controls.
+ceiling = 3384
+
+[[piece]]
+path = "apple/transport"
+check = "cargo test -p exact-apple-tool --test carrier carrier_comparison -- --ignored"
+seeded = "cargo test -p exact-apple-tool --test carrier carrier_comparison -- --ignored"
+interface = "apple/transport/Carrier.h"
+# The draft counts 221 lines (128 Swift, 70 Rust, 23 header), rounded to 250.
+# Buys bounded URLSession streaming, cancellation, posted delivery and selected linking.
+ceiling = 250
 
 [[piece]]
 path = "session"

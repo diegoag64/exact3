@@ -1,0 +1,18 @@
+[package]
+name = "exact-apple-transport"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+build = false
+autotests = false
+
+[lib]
+path = "carrier.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+exact-apple-session = { path = ".." }
+exact-engine-api = { path = "../../engine/api" }
+exact-loader = { path = "../../loader" }
+serde_json = "1"
