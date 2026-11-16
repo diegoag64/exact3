@@ -72,6 +72,8 @@ members = [
     "semantics/difftest",
     "svg-filter",
     "textflow",
+    "toolchain",
+    "toolchain/api",
     "web",
     "web/tests/routes",
 ]

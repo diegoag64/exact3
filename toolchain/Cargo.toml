@@ -1,0 +1,16 @@
+[package]
+name = "exact-toolchain"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+[dependencies]
+exact-toolchain-api = { path = "api" }
+serde_json = "1"
+sha2 = "0.10"
+flate2 = "1"
+tar = "0.4"
+ureq = { version = "3", default-features = false }
+[[bin]]
+name = "exact-bootstrap"
+path = "src/main.rs"

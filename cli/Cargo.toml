@@ -5,6 +5,7 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 publish = false
+default-run = "exact"
 
 [[bin]]
 name = "exact"

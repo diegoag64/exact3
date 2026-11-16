@@ -1128,3 +1128,35 @@ measured_ms = 85
 budget_ms = 200
 # Processor readings_ms = [84, 59, 85, 82, 78]
 
+[[unit]]
+check = "cargo test -p exact-toolchain"
+gate = true
+measured_ms = 164
+budget_ms = 400
+# Processor readings_ms = [161, 164, 161, 164, 156]
+package = "exact-toolchain"
+paths = ["toolchain"]
+reason = "Archive hashes, full manifests, cache reuse and retained refusal seeds use a real loopback origin; packaging and the empty-machine reading are hourly."
+
+[[unit]]
+check = "cargo test -p exact-toolchain-api"
+gate = false
+package = "exact-toolchain-api"
+paths = ["toolchain/api"]
+reason = "The interface is exercised by the blocking toolchain acceptance suite."
+
+[[unit]]
+check = "python3 toolchain/pack.py target/toolchain-origin && python3 toolchain/reading.py target/toolchain-origin packed"
+gate = false
+paths = ["toolchain", "cli", "session", "web", "tools/browser", "apps/hello", "apps/notes", "Cargo.lock"]
+requires = ["test $(uname -sm | tr ' ' '-') = Linux-x86_64", "command -v strace", "command -v bun", "rustup target list --installed | rg -q x86_64-unknown-linux-musl"]
+reason = "The clean-commit release pack is compared twice; fifteen cold and warm starts deny checkout access, trace descendant executions and report the web bar including any missing verification."
+
+[[unit]]
+check = "bun test ./toolchain/tests/pin.test.mjs"
+gate = true
+measured_ms = 63
+budget_ms = 200
+# Processor readings_ms = [62, 61, 63, 61, 61]
+paths = ["toolchain", "tools/browser/app.schema.json"]
+reason = "The app manifest's real validator admits lowercase content pins and refuses retained malformed-pin seeds."

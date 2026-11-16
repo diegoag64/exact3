@@ -1,0 +1,339 @@
+//! Local toolchain archive and verified cache (LLP 1172.025 A1).
+pub use exact_toolchain_api::*;
+use flate2::{read::MultiGzDecoder, Compression, GzBuilder};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{Read, Write},
+    path::Path,
+};
+
+const LIMIT: u64 = 512 * 1024 * 1024;
+pub const TARGET: &str = "x86_64-unknown-linux-gnu";
+type Files = BTreeMap<String, (Vec<u8>, bool)>;
+fn refuse(code: &'static str, reason: impl ToString) -> Refusal {
+    Refusal {
+        code,
+        reason: reason.to_string(),
+    }
+}
+fn io(e: impl ToString) -> Refusal {
+    refuse("toolchain.io", e)
+}
+pub fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn hex(s: &str, n: usize) -> bool {
+    s.len() == n
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn safe(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains(['\\', ':', '\0'])
+        && name
+            .split('/')
+            .all(|p| !p.is_empty() && p != "." && p != "..")
+}
+fn walk(root: &Path, dir: &Path, files: &mut Files) -> Result<()> {
+    for entry in fs::read_dir(dir).map_err(io)? {
+        let path = entry.map_err(io)?.path();
+        let meta = fs::symlink_metadata(&path).map_err(io)?;
+        if meta.is_dir() {
+            walk(root, &path, files)?;
+            continue;
+        }
+        let name = path
+            .strip_prefix(root)
+            .map_err(io)?
+            .to_str()
+            .ok_or_else(|| refuse("toolchain.unsafe-path", "use UTF-8 paths"))?
+            .to_string();
+        if !meta.is_file() || !safe(&name) || name == "manifest.json" {
+            return Err(refuse("toolchain.unsafe-path", name));
+        }
+        use std::os::unix::fs::PermissionsExt;
+        files.insert(
+            name,
+            (
+                fs::read(path).map_err(io)?,
+                meta.permissions().mode() & 0o111 != 0,
+            ),
+        );
+    }
+    Ok(())
+}
+fn gzip(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut g = GzBuilder::new()
+        .mtime(0)
+        .operating_system(255)
+        .write(Vec::new(), Compression::best());
+    g.write_all(bytes).map_err(io)?;
+    g.finish().map_err(io)
+}
+fn append(tar: &mut tar::Builder<Vec<u8>>, name: &str, bytes: &[u8], exec: bool) -> Result<()> {
+    let mut h = tar::Header::new_ustar();
+    h.set_size(bytes.len() as u64);
+    h.set_mode(if exec { 0o755 } else { 0o644 });
+    h.set_uid(0);
+    h.set_gid(0);
+    h.set_mtime(0);
+    h.set_cksum();
+    tar.append_data(&mut h, name, bytes).map_err(io)
+}
+pub fn pack(p: &Pack) -> Result<Packed> {
+    if !hex(&p.commit, 40) || p.target != TARGET {
+        return Err(refuse(
+            "toolchain.manifest-mismatch",
+            "use a full commit and supported target",
+        ));
+    }
+    let mut files = Files::new();
+    walk(&p.directory, &p.directory, &mut files)?;
+    if !files.contains_key("bin/exact") {
+        return Err(refuse(
+            "toolchain.manifest-mismatch",
+            "bin/exact is required",
+        ));
+    }
+    let manifest = Manifest {
+        version: 1,
+        commit: p.commit.clone(),
+        target: p.target.clone(),
+        files: files
+            .iter()
+            .map(|(n, (b, x))| {
+                (
+                    n.clone(),
+                    File {
+                        sha256: digest(b),
+                        bytes: b.len() as u64,
+                        executable: *x,
+                    },
+                )
+            })
+            .collect(),
+    };
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut sizes = BTreeMap::new();
+    let manifest_bytes = serde_json::to_vec(&manifest).map_err(io)?;
+    files.insert("manifest.json".into(), (manifest_bytes, false));
+    for (name, (bytes, exec)) in files {
+        sizes.insert(
+            name.clone(),
+            (bytes.len() as u64, gzip(&bytes)?.len() as u64),
+        );
+        append(&mut tar, &name, &bytes, exec)?;
+    }
+    let raw = tar.into_inner().map_err(io)?;
+    let bytes = gzip(&raw)?;
+    let hash = digest(&bytes);
+    fs::create_dir_all(&p.origin).map_err(io)?;
+    fs::write(p.origin.join(format!("{hash}.tar.gz")), &bytes).map_err(io)?;
+    Ok(Packed {
+        hash,
+        raw_bytes: raw.len() as u64,
+        archive_bytes: bytes.len() as u64,
+        files: sizes,
+    })
+}
+fn unpack(bytes: &[u8], expected: &str, target: &str) -> Result<(Manifest, Files)> {
+    if digest(bytes) != expected {
+        return Err(refuse(
+            "toolchain.hash-mismatch",
+            "archive bytes differ from app.json",
+        ));
+    }
+    let mut raw = Vec::new();
+    MultiGzDecoder::new(bytes)
+        .take(LIMIT + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| refuse("toolchain.archive-truncated", e))?;
+    if raw.len() as u64 > LIMIT
+        || raw.len() < 1024
+        || raw.len() % 512 != 0
+        || raw[raw.len() - 1024..].iter().any(|b| *b != 0)
+    {
+        return Err(refuse(
+            "toolchain.archive-truncated",
+            "expected a complete bounded tar archive",
+        ));
+    }
+    let mut tar = tar::Archive::new(&raw[..]);
+    let mut files = Files::new();
+    for entry in tar
+        .entries()
+        .map_err(|e| refuse("toolchain.archive-truncated", e))?
+    {
+        let mut entry = entry.map_err(|e| refuse("toolchain.archive-truncated", e))?;
+        let name = String::from_utf8(entry.path_bytes().to_vec())
+            .map_err(|e| refuse("toolchain.unsafe-path", e))?;
+        if !safe(&name) || !entry.header().entry_type().is_file() {
+            return Err(refuse("toolchain.unsafe-path", name));
+        }
+        let mode = entry.header().mode().map_err(io)?;
+        if ![0o644, 0o755].contains(&mode) {
+            return Err(refuse("toolchain.manifest-mismatch", "unexpected mode"));
+        }
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content).map_err(io)?;
+        if files.len() >= 4096 || files.insert(name, (content, mode == 0o755)).is_some() {
+            return Err(refuse(
+                "toolchain.manifest-mismatch",
+                "duplicate or excess entry",
+            ));
+        }
+    }
+    let (manifest, _) = files
+        .remove("manifest.json")
+        .ok_or_else(|| refuse("toolchain.manifest-mismatch", "missing manifest"))?;
+    let m: Manifest =
+        serde_json::from_slice(&manifest).map_err(|e| refuse("toolchain.manifest-mismatch", e))?;
+    if m.version != 1
+        || !hex(&m.commit, 40)
+        || m.target != target
+        || !m.files.contains_key("bin/exact")
+        || m.files.len() != files.len()
+    {
+        return Err(refuse(
+            "toolchain.manifest-mismatch",
+            "version, commit, target or file set differs",
+        ));
+    }
+    for (name, file) in &m.files {
+        let (b, x) = files
+            .get(name)
+            .ok_or_else(|| refuse("toolchain.manifest-mismatch", name))?;
+        if !safe(name)
+            || file.bytes != b.len() as u64
+            || file.sha256 != digest(b)
+            || file.executable != *x
+        {
+            return Err(refuse("toolchain.manifest-mismatch", name));
+        }
+    }
+    Ok((m, files))
+}
+fn check_tree(root: &Path, manifest: &Manifest) -> Result<()> {
+    let mut actual = Files::new();
+    walk(root, root, &mut actual)?;
+    if actual.len() != manifest.files.len() {
+        return Err(refuse(
+            "toolchain.manifest-mismatch",
+            "cached file set differs",
+        ));
+    }
+    for (name, file) in &manifest.files {
+        let (bytes, exec) = actual
+            .get(name)
+            .ok_or_else(|| refuse("toolchain.manifest-mismatch", name))?;
+        if digest(bytes) != file.sha256
+            || bytes.len() as u64 != file.bytes
+            || *exec != file.executable
+        {
+            return Err(refuse("toolchain.manifest-mismatch", name));
+        }
+    }
+    Ok(())
+}
+pub fn install(f: &Fetch) -> Result<Installed> {
+    if !hex(&f.hash, 64) {
+        return Err(refuse(
+            "toolchain.pin-invalid",
+            "expected sha256: followed by 64 lowercase hex digits",
+        ));
+    }
+    fs::create_dir_all(&f.cache).map_err(io)?;
+    let directory = f.cache.join(&f.hash);
+    let archive = f.cache.join(format!("{}.tar.gz", f.hash));
+    let cached = directory.try_exists().map_err(io)?;
+    let bytes = if cached {
+        fs::read(&archive).map_err(io)?
+    } else {
+        if !f.origin.starts_with("http://127.0.0.1:") {
+            return Err(refuse(
+                "toolchain.origin-invalid",
+                "this local origin must use http://127.0.0.1:PORT",
+            ));
+        }
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(60)))
+            .http_status_as_error(true)
+            .build()
+            .into();
+        let mut response = agent
+            .get(format!(
+                "{}/{}.tar.gz",
+                f.origin.trim_end_matches('/'),
+                f.hash
+            ))
+            .call()
+            .map_err(io)?;
+        let mut bytes = Vec::new();
+        response
+            .body_mut()
+            .as_reader()
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| refuse("toolchain.archive-truncated", e))?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(refuse(
+                "toolchain.archive-truncated",
+                "archive exceeds size limit",
+            ));
+        }
+        bytes
+    };
+    let (manifest, files) = unpack(&bytes, &f.hash, &f.target)?;
+    if cached {
+        check_tree(&directory, &manifest)?;
+        return Ok(Installed {
+            directory,
+            fetched_bytes: 0,
+        });
+    }
+    let stage = f.cache.join(format!(".{}-{}", f.hash, std::process::id()));
+    fs::create_dir(&stage).map_err(io)?;
+    let result = (|| {
+        for (name, (content, exec)) in files {
+            let path = stage.join(name);
+            fs::create_dir_all(path.parent().unwrap()).map_err(io)?;
+            fs::write(&path, content).map_err(io)?;
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(
+                path,
+                fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
+            )
+            .map_err(io)?;
+        }
+        let temp_archive = stage.with_extension("tar.gz");
+        fs::write(&temp_archive, &bytes).map_err(io)?;
+        fs::rename(temp_archive, archive).map_err(io)?;
+        fs::rename(&stage, &directory).map_err(io)?;
+        Ok(Installed {
+            directory,
+            fetched_bytes: bytes.len() as u64,
+        })
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(stage);
+    }
+    result
+}
+pub fn pin(app: &Path) -> Result<String> {
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(app.join("app.json")).map_err(io)?).map_err(io)?;
+    let hash = manifest
+        .get("toolchain")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.strip_prefix("sha256:"))
+        .filter(|h| hex(h, 64))
+        .ok_or_else(|| {
+            refuse(
+                "toolchain.pin-invalid",
+                "set app.json toolchain to sha256:<hash>",
+            )
+        })?;
+    Ok(hash.to_string())
+}

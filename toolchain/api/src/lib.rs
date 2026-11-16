@@ -1,0 +1,61 @@
+//! Content-addressed web toolchain records (LLP 1172.025 A1).
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::PathBuf};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct File {
+    pub sha256: String,
+    pub bytes: u64,
+    pub executable: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub version: u32,
+    pub commit: String,
+    pub target: String,
+    pub files: BTreeMap<String, File>,
+}
+#[derive(Clone, Debug)]
+pub struct Pack {
+    pub directory: PathBuf,
+    pub commit: String,
+    pub target: String,
+    pub origin: PathBuf,
+}
+#[derive(Clone, Debug)]
+pub struct Fetch {
+    pub hash: String,
+    pub origin: String,
+    pub cache: PathBuf,
+    pub target: String,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Packed {
+    pub hash: String,
+    pub raw_bytes: u64,
+    pub archive_bytes: u64,
+    pub files: BTreeMap<String, (u64, u64)>,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Installed {
+    pub directory: PathBuf,
+    pub fetched_bytes: u64,
+}
+#[derive(Debug)]
+pub struct Refusal {
+    pub code: &'static str,
+    pub reason: String,
+}
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: {}; repair the input or refetch the pinned archive",
+            self.code, self.reason
+        )
+    }
+}
+impl std::error::Error for Refusal {}
+pub type Result<T> = std::result::Result<T, Refusal>;

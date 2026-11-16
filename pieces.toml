@@ -666,3 +666,11 @@ interface = "studio/api/src/lib.rs"
 # and its two seeded canvases are `bun test studio/tests/canvas.test.mjs`, hourly.
 # Set at 350 before code; lowered to the first measured size.
 ceiling = 275
+
+[[piece]]
+path = "toolchain"
+check = "cargo test -p exact-toolchain"
+seeded = "cargo test -p exact-toolchain seeded_"
+interface = "toolchain/api/src/lib.rs"
+# Packing, manifest admission, verified cache and the native bootstrap, optional build tools.
+ceiling = 1400
