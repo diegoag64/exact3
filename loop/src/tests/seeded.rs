@@ -72,13 +72,28 @@ pub(crate) fn omissions(units: &Units, table: &str) -> Result<Vec<String>, Strin
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Row {
-        unit: String,
+        unit: Option<String>,
+        file: Option<String>,
+        check: Option<String>,
         reason: String,
     }
     let table: Table = toml::from_str(table).map_err(|e| e.to_string())?;
     let mut exempt = BTreeSet::new();
     for row in table.exemption {
-        if row.reason.trim().is_empty() || !exempt.insert(row.unit) {
+        // A row is named by what it runs, so rows inserted or removed around it do not move it.
+        let id = match (row.unit, row.file, row.check) {
+            (Some(unit), None, None) if unit.starts_with("default:") => unit,
+            (None, Some(file), Some(check)) => {
+                let file_of = |u: &&units::Unit| u.id.split_once('#').is_some_and(|(f, _)| f == file);
+                match units.units.iter().filter(file_of).filter(|u| u.check == check).collect::<Vec<_>>()[..] {
+                    [unit] => unit.id.clone(),
+                    [] => return Err(format!("stale seed exemption: no row of {file} runs {check:?}; correct its check or remove it")),
+                    _ => return Err(format!("seed exemption {check:?} matches more than one row of {file}; make the rows' commands distinct")),
+                }
+            }
+            _ => return Err("a seed exemption names a row by file and check, or a default unit by unit = \"default:<package>\"".into()),
+        };
+        if row.reason.trim().is_empty() || !exempt.insert(id) {
             return Err("seed exemptions need unique units and nonempty reasons".into());
         }
     }
@@ -115,6 +130,33 @@ fn unseedable_cargo_units_require_a_named_reason() {
     )
     .unwrap()
     .contains(&"loop/tables/units.toml#unit[0]".into()));
+}
+
+const DOC: &str = "check = 'cargo test -p app --doc'\ngate = true\nbudget_ms = 1000\nmeasured_ms = 500\npackage = 'app'\n";
+const EXEMPT_DOC: &str = "[[exemption]]\nfile = \"loop/tables/units.toml\"\ncheck = \"cargo test -p app --doc\"\nreason = \"Rustdoc.\"\n";
+
+#[test]
+fn an_exemption_survives_a_row_inserted_above_it() {
+    let repo = Repo::new();
+    repo.write("loop/tables/units.toml", &format!("[[unit]]\n{DOC}"));
+    assert_eq!(omissions(&repo.units(), EXEMPT_DOC).unwrap(), Vec::<String>::new());
+    let spare = DOC.replace("app", "spare");
+    repo.write("loop/tables/units.toml", &format!("[[unit]]\n{spare}[[unit]]\n{DOC}"));
+    assert_eq!(omissions(&repo.units(), EXEMPT_DOC).unwrap(), ["loop/tables/units.toml#unit[0]"]);
+}
+
+#[test]
+fn an_exemption_refuses_a_stale_an_ambiguous_or_a_positional_name() {
+    let repo = Repo::new();
+    repo.write("loop/tables/units.toml", &format!("[[unit]]\n{DOC}"));
+    let stale = EXEMPT_DOC.replace("--doc", "--doc --no-fail-fast");
+    assert!(omissions(&repo.units(), &stale).unwrap_err().starts_with("stale seed exemption"));
+    let elsewhere = EXEMPT_DOC.replace("loop/tables/units.toml", "copied/app.toml");
+    assert!(omissions(&repo.units(), &elsewhere).unwrap_err().starts_with("stale seed exemption"));
+    let positional = "[[exemption]]\nunit = \"loop/tables/units.toml#unit[0]\"\nreason = \"Rustdoc.\"\n";
+    assert!(omissions(&repo.units(), positional).unwrap_err().contains("by file and check"));
+    repo.write("loop/tables/units.toml", &format!("[[unit]]\n{DOC}[[unit]]\n{DOC}"));
+    assert!(omissions(&repo.units(), EXEMPT_DOC).unwrap_err().contains("more than one row"));
 }
 
 #[test]

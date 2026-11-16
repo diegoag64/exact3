@@ -1,24 +1,31 @@
 # Gate commands without a Cargo test harness must state their acceptance path.
+# A row is named by its control file and its exact check command; a default unit by `unit = "default:<package>"`.
 [[exemption]]
-unit = "copied/fixture.toml#copy[0]"
+file = "copied/fixture.toml"
+check = "cargo run --locked -p contract -- build apps/duo-lab/app.contract -o target/duo-lab.plan"
 reason = "Compiles a source fixture through cargo run; compiler rejection is its failure path."
 
 [[exemption]]
-unit = "copied/semantics.toml#check[6]"
+file = "copied/semantics.toml"
+check = "cargo run -p contract-difftest -- gate"
 reason = "Runs the recorded differential corpus through cargo run; expectation mismatches fail the command."
 
 [[exemption]]
-unit = "loop/tables/units.toml#unit[54]"
+file = "loop/tables/units.toml"
+check = "cargo test -p caltrain-logic"
 reason = "Its library declares test = false; no Cargo test harness executes a seeded test."
 
 [[exemption]]
-unit = "loop/tables/units.toml#unit[61]"
+file = "loop/tables/units.toml"
+check = "cargo test -p hello-data"
 reason = "Its library declares test = false; no Cargo test harness executes a seeded test."
 
 [[exemption]]
-unit = "loop/tables/units.toml#unit[72]"
+file = "loop/tables/units.toml"
+check = "cargo test -p exact-plan --doc --no-fail-fast"
 reason = "Rustdoc compiles examples rather than a Rust test harness; explicit_doctest_rows_refuse_executable_and_compile_fail_mutations seeds both refusal paths through the gate."
 
 [[exemption]]
-unit = "loop/tables/units.toml#unit[73]"
+file = "loop/tables/units.toml"
+check = "cargo test -p exact-markdown --doc --no-fail-fast"
 reason = "Rustdoc compiles examples rather than a Rust test harness; explicit_doctest_rows_refuse_executable_and_compile_fail_mutations seeds both refusal paths through the gate."
