@@ -16,7 +16,8 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
                 .iter()
                 .any(|r| plan.str(r.pattern).contains(':'))
             || !plan.query_params.is_empty()
-            || crate::url_inputs::needed(plan))
+            || crate::url_inputs::needed(plan)
+            || visit_state(plan))
 }
 type DocumentResult = Result<(Vec<(String, String)>, Vec<u8>), Box<exact_diag::Diagnostic>>;
 
@@ -42,7 +43,22 @@ pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
                 )
                 .into());
             }
-            documents.push((format!("/{}",vec!["__exact_notfound";plan.routes.iter().map(|r|plan.str(r.pattern).split('/').count()).max().unwrap()+1].join("/")), "404.html".into()));
+            documents.push((
+                format!(
+                    "/{}",
+                    vec![
+                        "__exact_notfound";
+                        plan.routes
+                            .iter()
+                            .map(|r| plan.str(r.pattern).split('/').count())
+                            .max()
+                            .unwrap()
+                            + 1
+                    ]
+                    .join("/")
+                ),
+                "404.html".into(),
+            ));
             continue;
         }
         let parameter = pattern.split('/').any(|s| s.starts_with(':'));
@@ -125,10 +141,14 @@ pub(crate) fn prelude(plan: &Plan) -> String {
 /// Whether a document's URL can differ from the one the build settled: a pattern with a parameter,
 /// the not-found page, a declared query or a location read. Any other stateless document ships no script.
 pub(crate) fn varies(plan: &Plan, sample: &str) -> bool {
-    stateful(plan) || sample.contains("__exact_") || !plan.query_params.is_empty() || crate::url_inputs::needed(plan)
+    stateful(plan)
+        || sample.contains("__exact_")
+        || !plan.query_params.is_empty()
+        || crate::url_inputs::needed(plan)
 }
 pub(crate) fn stateful(plan: &Plan) -> bool {
-    (expanded(plan) && client(plan) && retained(plan) && !plan.handlers.is_empty())
+    visit_state(plan)
+        || (expanded(plan) && client(plan) && retained(plan) && !plan.handlers.is_empty())
         || crate::admission::clock::enabled(plan)
         || joined(plan)
         || (!plan.handlers.is_empty()
@@ -137,6 +157,19 @@ pub(crate) fn stateful(plan: &Plan) -> bool {
             && plan.type_(plan.resources[0].ty).kind == exact_plan::TypeKind::Record)
 }
 pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
+    if visit_state(plan)
+        && plan.handlers.iter().any(|h| {
+            exact_runner::vm::instructions(plan.code(plan.action(h.action).body))
+                .any(|i| i.is_ok_and(|i| i.op == exact_plan::Opcode::Refresh))
+        })
+    {
+        return Err(refusal(
+            STATIC,
+            "Scalar routed refresh needs transactional action lowering",
+            "Use a mutation refresh or add transactional scalar route actions",
+        )
+        .into());
+    }
     if expanded(plan)
         && !plan.mutations.is_empty()
         && plan
@@ -166,7 +199,12 @@ pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
         )
         .into());
     }
-    if !stateful(plan) && (!plan.resources.is_empty() || !plan.mutations.is_empty() || !plan.handlers.is_empty() || plan.slots.len() != 1) {
+    if !stateful(plan)
+        && (!plan.resources.is_empty()
+            || !plan.mutations.is_empty()
+            || !plan.handlers.is_empty()
+            || plan.slots.len() != 1)
+    {
         return Err(refusal(
             STATIC,
             "Routed state needs visit-owned history and retirement lowering",
@@ -214,6 +252,12 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         if expanded(plan) {
             script = instances(&lowered, plan, script, census)?;
         }
+        if visit_state(plan) {
+            if !crate::resource::guarded(plan, None) {
+                script = checked_route_hooks(script, VISIT_ACTION_HOOKS)?;
+            }
+            script = visit_script(script)?;
+        }
         page.html.push_str(&script);
         return Ok(());
     }
@@ -227,7 +271,15 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             .replace("d.row.notfound?1:depth", "d.row.notfound?roots.length:depth?roots.length+depth-1:roots.findIndex(r=>r.name===row.name)")
             .replace("routeRows.find(r=>!r.notfound&&r.parent===null).name", "(row.notfound?roots[0]:row).name");
     }
-    let helper=if plan.regions.iter().any(|r|r.kind==exact_plan::RegionKind::Each){"function each("}else{"function patch("};
+    let helper = if plan
+        .regions
+        .iter()
+        .any(|r| r.kind == exact_plan::RegionKind::Each)
+    {
+        "function each("
+    } else {
+        "function patch("
+    };
     let runtime = include_str!("resource.js")
         .split_once(helper)
         .unwrap()
@@ -236,7 +288,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         .unwrap()
         .0;
     js.push_str(helper);
-    js.push_str(&runtime.replace("node.onclick=row.press||null;",""));
+    js.push_str(&runtime.replace("node.onclick=row.press||null;", ""));
     js.push_str("const view=()=>");
     js.push_str(&crate::resource::children(plan, None, None, census)?);
     js.push_str(";patch(r,view());addEventListener('hashchange',()=>{nav[5]=location.hash.slice(1);patch(r,view());});})();</script>");
@@ -471,4 +523,52 @@ fn client(plan: &Plan) -> bool {
             .resources
             .iter()
             .any(|r| plan.type_(r.ty).kind == exact_plan::TypeKind::Record)
+}
+
+// Scalar state without a mutation or instance frame is owned by the browser visit.
+fn visit_state(plan: &Plan) -> bool {
+    plan.router.is_some()
+        && !expanded(plan)
+        && !plan.handlers.is_empty()
+        && plan.mutations.is_empty()
+        && !crate::admission::clock::enabled(plan)
+        && !crate::resource::slots(plan).is_empty()
+}
+const VISIT_HOOKS: &[(&str, &str)] = &[
+        ("router:nav}", "router:nav,visitState:read()}"),
+        ("||(prefix&&now.length>old.length&&entries[at+1]?.getState()?.scope===routeScope&&entries[at+1]?.url===location.origin+top[2]?entries[at+1]:null)", ""),
+        ("const sources=[", "const routeInitial=read();restore(current().visitState||routeInitial);function routeState(){if(!published||traversing||routeTop()[0]===published.stack.at(-1)[0])return;const entry=navigation.entries().findLast(e=>e.getState()?.scope===routeScope&&e.getState()?.router?.stack.at(-1)[0]===routeTop()[0]);restore(entry?.getState()?.visitState||routeInitial);}const sources=["),
+        ("sync();routeGates();", "routeState();sync();routeGates();"),
+        ("traversing=true;turn(()=>{", "traversing=true;turn(()=>{restore(state.visitState||routeInitial);"),
+    ];
+const VISIT_ACTION_HOOKS: &[(&str, &str)] = &[
+    (
+        "e=>{e.stopPropagation();",
+        "e=>{e.stopPropagation();turn(()=>{",
+    ),
+    ("gates();render()}", "})}"),
+];
+fn visit_script(script: String) -> Result<String, String> {
+    checked_route_hooks(script, VISIT_HOOKS)
+}
+fn checked_route_hooks(mut script: String, hooks: &[(&str, &str)]) -> Result<String, String> {
+    for &(anchor, replacement) in hooks {
+        script = crate::active::events::replace_once(&script, anchor, replacement)?;
+    }
+    Ok(script)
+}
+#[test]
+fn seeded_visit_hooks_refuse_absent_and_duplicate_anchors() {
+    for hooks in [VISIT_HOOKS, VISIT_ACTION_HOOKS] {
+        let source = hooks
+            .iter()
+            .map(|(anchor, _)| *anchor)
+            .collect::<Vec<_>>()
+            .join(";");
+        assert!(checked_route_hooks(source.clone(), hooks).is_ok());
+        for &(anchor, _) in hooks {
+            assert!(checked_route_hooks(source.replacen(anchor, "", 1), hooks).is_err());
+            assert!(checked_route_hooks(source.clone() + anchor, hooks).is_err());
+        }
+    }
 }

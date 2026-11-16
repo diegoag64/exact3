@@ -1,4 +1,5 @@
 mod generate;
+mod links;
 mod product;
 #[path = "../support/routes.rs"]
 mod routes;
@@ -32,6 +33,10 @@ fn routes_emitted_comparison_awaits_url_lowering_notes() {
 #[test]
 fn routes_hostless_emitted_movements() {
     emitted_comparison(generate::FIXTURE, false);
+}
+#[test]
+fn routes_gates_hostless_emitted() {
+    emitted_comparison(generate::GATES, false);
 }
 #[test]
 fn routes_notes_hostless_emitted() {
@@ -105,7 +110,7 @@ fn emitted_comparison(label: &str, browser: bool) {
         ));
     }
     let pages: Vec<_> = cases.iter().map(routes::trace).collect();
-    let (seeds, seed_cases) = if label == generate::PLACEHOLDER {
+    let (seeds, seed_cases) = if label == generate::PLACEHOLDER || label == generate::GATES {
         (json!({}), json!({}))
     } else {
         seed_publications(&dir, label)
@@ -295,6 +300,10 @@ fn routes_payload() {
 fn routes_check_stays_under_its_line_ceiling() {
     let files = [
         "web/tests/routes/check.rs",
+        "web/tests/routes/links.rs",
+        "web/tests/routes/links.mjs",
+        "apps/web-fixture/routes/links/app.contract",
+        "apps/web-fixture/routes/gates/boolean.contract",
         "web/tests/routes/awaited.rs",
         "web/src/route_tests.rs",
         "web/tests/routes-publication.test.mjs",
@@ -322,7 +331,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         })
         .sum();
     ceiling(lines);
-    println!("routes check: {lines}/3262");
+    println!("routes check: {lines}/3731");
 }
 #[test]
 fn seeded_routes_source_rows_cannot_disappear() {
@@ -341,12 +350,12 @@ fn seeded_routes_source_rows_cannot_disappear() {
 #[test]
 fn seeded_routes_ceiling_refuses_growth() {
     ceiling(0);
-    ceiling(3262);
-    assert!(std::panic::catch_unwind(|| ceiling(3263)).is_err());
+    ceiling(3731);
+    assert!(std::panic::catch_unwind(|| ceiling(3732)).is_err());
 }
-// 1943 -> 2165 includes tabs; 2165 -> 3262 applies pinned formatting to route checks.
+// The ceiling includes routed-link acceptance, visit state, retained seeds and their fixtures.
 fn ceiling(lines: usize) {
-    assert!(lines <= 3262, "routes check: {lines}/3262");
+    assert!(lines <= 3731, "routes check: {lines}/3731");
 }
 #[test]
 fn reference_server_refuses_the_seeded_root_fallback() {
@@ -571,7 +580,7 @@ fn emitted_seeds(site: &std::path::Path, root: &std::path::Path, subject: &str) 
     };
     rows.extend([
         ("entry-on-load", "function routeCommit(){", "function routeCommit(){if(!published)history.pushState(null,'','/');"),
-        ("body-on-back", "routeFocus(state.focus);", "document.activeElement?.blur();"),
+        ("body-on-back", "function routeFocus(){document.activeElement?.blur();}", if subject==generate::NOTES {"function routeFocus(){r.querySelector('[data-testid=row-2]')?.focus();}"} else {"function routeFocus(){r.querySelector('[data-testid=push]')?.focus();}"}),
         if subject==generate::NOTES {("painted-inactive","visibility:hidden","visibility:visible")}else{("painted-inactive","function routeCommit(){","function routeCommit(){r.insertAdjacentHTML('beforeend','<div inert>Inactive route</div>');")},
     ]);
     let mut seeds = serde_json::Map::new();

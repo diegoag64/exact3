@@ -54,6 +54,7 @@ async function movement(page,s,server,expected,base) {
     else {server.reply(s,expected);await page.evaluate(`document.body.routeCheck.wait(${s.ticket})`);}
   }
   else if(s.op==='back'||s.op==='forward'){const h=await page.call('Page.getNavigationHistory'),index=h.currentIndex+(s.op==='back'?-1:1);if(index>=base&&h.entries[index])await page.call('Page.navigateToHistoryEntry',{entryId:h.entries[index].id});}
+  else if(s.op==='cancelPrerequisite')await page.evaluate("document.querySelector('[data-testid=cancelPrerequisite]').click()");
   else if(['increment','save','refresh','next','replace','refused'].includes(s.op)&&!s.url)await mouse(page,`[data-testid=${s.op}]`);
   else if(s.op==='edit')await page.evaluate(`(()=>{const n=document.querySelector('[data-testid=title]');if(n){n.value=${JSON.stringify(s.value)};n.dispatchEvent(new InputEvent('input',{bubbles:true}));}})()`);
   else if(s.op==='quiet'){}

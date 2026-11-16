@@ -108,14 +108,14 @@ helper_brotli = 352
 # +2: a page with a timer takes the route runtime (the one-shot deadline's two conditions).
 [routes_source]
 # +1 formats the timer guard: a timer input already owns its transaction.
-lines = 548
+lines = 646 # +98 buys browser-entry scalar state, checked action hooks and unsupported-owner/refresh preflight; saved control focus is deleted.
 
 # Tabs pay for root selection and retained scalar frames; unused pages keep their exact bytes.
 # Browser-entry focus restoration adds 126 raw / 19 Brotli script bytes.
 [tabs]
 # Merged node/property runtime adds 10 raw / 7 Brotli bytes for element namespaces.
-script = 25474
-script_brotli = 7418
+script = 25286
+script_brotli = 7355
 
 # Exact Studio's canvas (apps/studio): the board's cards from a live list resource, two
 # mutations that refresh it, and a text input. Set at the first measured size.
@@ -147,3 +147,10 @@ brotli = 228
 [events]
 raw = 10320
 brotli = 2972
+
+# Visit-owned scalar state lives in browser entry state, with no page history cache.
+[routed_state]
+raw = 22500
+brotli = 6718
+script = 21318
+script_brotli = 6491

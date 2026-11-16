@@ -708,7 +708,7 @@ check = "cargo test -p exact-web-routes-check routes_emitted_comparison_awaits_u
 gate = false
 package = "exact-web-routes-check"
 paths = ["web", "apps/web-fixture/routes", "apps/web-fixture/tabs", "apps/notes", "location", "route", "engine", "runner", "apple/tool/tests/simulator/notes.rs"]
-reason = "Routes, its placeholder dimension, notes and tabs compare with the engine in Chrome, including painted text, history, focus, cancellation and emitted seeds; 1,024 route histories and 64 tabs histories sample length-four words."
+reason = "Routes, its placeholder dimension, notes and tabs compare with the engine in Chrome, including painted text, history, focus, cancellation and emitted seeds; 1,024 route histories and 64 tabs histories sample length-four words. Visit scalar state also checks native Back, Forward and entry disposal with three emitted seeds."
 
 [[unit]]
 check = "cargo test -p exact-web-routes-check routes_history_product_hourly -- --ignored --nocapture"

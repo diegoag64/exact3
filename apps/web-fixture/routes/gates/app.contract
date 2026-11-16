@@ -9,6 +9,13 @@ source read(id: string) as shape Item
 component Gates
   derive identity = top(nav).name == "item" ? top(nav).params.id : ""
   state enabled = true
+  state count = 0
+  action increment
+    count = count + 1
+  action next
+    nav = push(nav, "/items/b")
+  action again
+    nav = push(nav, "/items/b")
   action cancelPrerequisite
     enabled = false
   resource item = read(identity) when identity != "" and enabled as shape Item else empty()
@@ -26,3 +33,12 @@ component Gates
       text top(nav).url testId="url"
       text `${pending(item)}` testId="pending"
       text `${pending(dependent)}` testId="dependent"
+      text `${count}` testId="value"
+      button press=increment testId="increment"
+        text "Increment"
+      button press=next testId="next"
+        text "Next"
+      button press=again testId="again"
+        text "Again"
+      button press=cancelPrerequisite testId="cancelPrerequisite"
+        text "Cancel prerequisite"

@@ -48,7 +48,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Dblclick => Disposition::Refused("dblclick needs its own web delivery mechanism"),
         E::Swiperight => Disposition::Refused("swiperight needs its own web delivery mechanism"),
         E::Scroll => Disposition::Lowered(Lowered { dom: "scroll", inline: false, carried: Carried::Scroll, attachment: Attachment::Frame }),
-        E::Navigate => Disposition::Elsewhere { owner: "routes: navigate through the route runtime", check: "cargo test -p exact-web-routes-check" },
+        E::Navigate => Disposition::Elsewhere { owner: "routes: navigate carries a location string; its authored action needs navigation-argument lowering", check: "cargo test -p exact-web-routes-check" },
         E::Heightrelease => Disposition::Refused("heightrelease needs its own web delivery mechanism"),
         E::Transformgeometry => Disposition::Refused("transformgeometry needs its own web delivery mechanism"),
         E::Transformrelease => Disposition::Refused("transformrelease needs its own web delivery mechanism"),

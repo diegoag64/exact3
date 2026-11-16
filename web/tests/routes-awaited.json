@@ -29,10 +29,5 @@
         "reason": "page lifecycle pageshow awaits comparison"
       }
     ]
-  },
-  {
-    "check": "routes-publication/apps/web-fixture/routes/gates",
-    "id": "web.static-required",
-    "reason": "Routed state needs visit-owned history and retirement lowering"
   }
 ]

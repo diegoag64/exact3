@@ -115,7 +115,10 @@ interface = "web/src/lib.rs"
 # clamp companions; unused publications keep their bytes.
 # +3 lets the clock's retained hook seed find its fixture from both the web crate
 # and the app census that imports it; this is test-only and ships no bytes.
-ceiling = 5573 # 5232 + 278 (events) + 63 (styles).
+# +97 measured route lines buy browser-entry scalar state, checked action and state
+# hooks, their seeds and unsupported-owner admission; saved-control focus is deleted.
+ceiling = 5670 # 5573 accepted on main plus 97 route lines, including scalar-refresh preflight.
+
 
 [[piece]]
 path = "cli"

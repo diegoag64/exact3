@@ -1,0 +1,18 @@
+routes nav
+  home "/"
+    item "/items/:id"
+    about "/about"
+component Links
+  view
+    column
+      if top(nav).name == "home"
+        text "Home" testId="heading"
+      if top(nav).name == "item"
+        text "Item" testId="heading"
+      if top(nav).name == "about"
+        text "About" testId="heading"
+      link href="/items/%61" testId="item-link"
+        text "Item"
+      link href="/about" testId="about-link"
+        text "About"
+      text "End" testId="end" height=1800
