@@ -1,0 +1,132 @@
+//! Handle measurements read stage boundaries and the UIKit text exposed by the resident.
+use serde_json::{json, Value};
+#[path = "../../../apple/tool/tests/resident/stages.rs"]
+mod stages;
+use stages::warm_failures;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
+
+fn exact(app: &Path, words: &[&str]) -> Value {
+    let output = Command::new(exact_apple_tool::root().join("target/debug/exact"))
+        .args(words)
+        .arg("--json")
+        .current_dir(app)
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{words:?}: {value}");
+    value
+}
+struct Closing(PathBuf);
+impl Drop for Closing {
+    fn drop(&mut self) {
+        let _ = Command::new(exact_apple_tool::root().join("target/debug/exact"))
+            .args(["close", "--json"])
+            .current_dir(&self.0)
+            .output();
+    }
+}
+fn open(app: &Path, warm: bool) -> Value {
+    let dir = exact_session::default_dir(app).unwrap();
+    let began_at_ms = exact_session_host::lease::now_ms();
+    let started = Instant::now();
+    let opened = exact(app, &["open", "ios", "/", "--handle"]);
+    let handle = opened["result"]["handle"]["handle"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cloned = app.to_path_buf();
+    let waiter =
+        std::thread::spawn(move || exact(&cloned, &["wait", &handle, "--within", "120000"]));
+    let mut stages = Vec::new();
+    while !waiter.is_finished() {
+        if let Ok(stage) = exact_session_host::stage::read(&dir.join("ios")) {
+            let value = json!({"name":stage.name,"started_at_ms":stage.started_at_ms});
+            if stages.last() != Some(&value) {
+                stages.push(value);
+            }
+        }
+        assert!(started.elapsed() < Duration::from_secs(180), "open timeout");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let verdict = waiter.join().unwrap();
+    if warm {
+        assert!(
+            warm_failures(&stages).is_empty(),
+            "{:?}",
+            warm_failures(&stages)
+        );
+    }
+    json!({"total_ms":started.elapsed().as_millis(),"began_at_ms":began_at_ms,"completed_at_ms":exact_session_host::lease::now_ms(),"stages":stages,"verdict":verdict})
+}
+
+#[test]
+#[ignore = "builds the CLI and creates and deletes dedicated simulator devices"]
+fn warm_handle_opens_have_no_compile_and_show_the_current_app() {
+    assert!(Command::new(env!("CARGO"))
+        .args(["build", "-p", "exact-cli", "--bins"])
+        .status()
+        .unwrap()
+        .success());
+    let root = exact_apple_tool::root();
+    let out = root.join(format!("target/prebuilt-handles-{}", std::process::id()));
+    fs::create_dir_all(&out).unwrap();
+    let mut readings = Vec::new();
+    for name in ["hello", "notes", "external"] {
+        let app = out.join(name);
+        exact_session::copy_app(
+            &root.join(format!(
+                "apps/{}",
+                if name == "external" { "hello" } else { name }
+            )),
+            &app,
+        )
+        .unwrap();
+        if name == "external" {
+            fs::write(
+                app.join("app.json"),
+                json!({"app":{"id":"com.exact.outside","name":"Outside & development"}})
+                    .to_string(),
+            )
+            .unwrap();
+            fs::write(
+                app.join("app.contract"),
+                "component Outside\n  view\n    text \"First outside plan\" testId=\"outside\"\n",
+            )
+            .unwrap();
+        }
+        exact(&app, &["open", "/"]);
+        let _closing = Closing(app.clone());
+        // The cold leg uses the real compiler, SDK, signer and simulator.
+        if name == "hello" {
+            let cold = open(&app, false);
+            eprintln!("{name} first open: {cold}");
+            exact(&app, &["close", "ios"]);
+        }
+        for index in 0..3 {
+            if name == "external" {
+                fs::write(app.join("app.contract"), format!("component Outside\n  view\n    text \"Outside plan {index}\" testId=\"outside\"\n")).unwrap();
+            }
+            let reading = open(&app, true);
+            if name == "external" {
+                let shown = exact(&app, &["show", "ios", "outside"]);
+                assert_eq!(
+                    shown["result"]["texts"],
+                    json!([format!("Outside plan {index}")])
+                );
+            }
+            eprintln!("{name} warm {index}: {reading}");
+            readings.push(json!({"app":name,"iteration":index,"reading":reading}));
+            exact(&app, &["close", "ios"]);
+        }
+    }
+    fs::write(
+        out.join("readings.json"),
+        serde_json::to_vec_pretty(&readings).unwrap(),
+    )
+    .unwrap();
+}

@@ -1,0 +1,288 @@
+//! One simulator resident executable; app inputs are stamped after the cache lookup.
+use super::*;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+include!("../../../link_table.rs");
+
+pub(super) fn links() -> (String, String) {
+    macro_rules! emit {
+        ($($name:ident => $field:ident),*) => {{
+            let mut header = "void *exact_links_create(void);\n".to_string();
+            let mut swift = "import UIKit\nfunc appLinks() -> UnsafeMutableRawPointer {\n let links = exact_links_create()!\n".to_string();
+            $(header += concat!("void exact_links_", stringify!($name), "(void *);\n");
+              swift += concat!(" exact_links_", stringify!($name), "(links)\n");)*
+            swift += " return links\n}\n";
+            (header, swift)
+        }};
+    }
+    apple_links!(emit)
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Content, toolchain and SDK identity; app plans and worktree locations are absent.
+pub fn key() -> Result<String> {
+    let metadata: serde_json::Value = serde_json::from_str(&run(
+        "cargo",
+        &strings(&[
+            "metadata",
+            "--locked",
+            "--offline",
+            "--no-deps",
+            "--format-version",
+            "1",
+        ]),
+    )?)
+    .map_err(|e| e.to_string())?;
+    let packages = metadata["packages"]
+        .as_array()
+        .ok_or("cargo metadata lacks packages")?;
+    let mut pending = vec![
+        "exact-apple-development".to_string(),
+        "exact-apple-tool".into(),
+    ];
+    let mut selected = BTreeSet::new();
+    let mut roots = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if !selected.insert(name.clone()) {
+            continue;
+        }
+        let Some(package) = packages.iter().find(|p| p["name"] == name) else {
+            continue;
+        };
+        let manifest = Path::new(
+            package["manifest_path"]
+                .as_str()
+                .ok_or("package lacks manifest")?,
+        );
+        roots.insert(
+            manifest
+                .parent()
+                .ok_or("manifest lacks directory")?
+                .strip_prefix(root())
+                .map_err(|e| e.to_string())?
+                .to_path_buf(),
+        );
+        for dependency in package["dependencies"]
+            .as_array()
+            .ok_or("package lacks dependencies")?
+        {
+            if dependency["kind"].as_str() != Some("dev") {
+                pending.push(
+                    dependency["name"]
+                        .as_str()
+                        .ok_or("dependency lacks name")?
+                        .into(),
+                );
+            }
+        }
+    }
+    let mut args = strings(&[
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+    ]);
+    args.extend(roots.iter().map(|p| p.display().to_string()));
+    args.extend(strings(&[
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+    ]));
+    let files = run("git", &args)?;
+    let mut hash = Sha256::new();
+    for file in files.lines().collect::<BTreeSet<_>>() {
+        let path = Path::new(file);
+        if path
+            .components()
+            .any(|c| matches!(c.as_os_str().to_str(), Some("tests" | "benches" | "target")))
+            || file.ends_with("_tests.rs")
+            || file.ends_with(".md")
+        {
+            continue;
+        }
+        hash.update((file.len() as u64).to_le_bytes());
+        hash.update(file.as_bytes());
+        let bytes = fs::read(root().join(path))
+            .map_err(|e| format!("host input {file}: {e}; restore the input before rebuilding"))?;
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    for name in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"] {
+        hash.update(name.as_bytes());
+        hash.update(std::env::var(name).unwrap_or_default().as_bytes());
+        hash.update([0]);
+    }
+    let sdk = sdk_tool(
+        "xcrun",
+        &strings(&["--sdk", "iphonesimulator", "--show-sdk-path"]),
+    )?;
+    for identity in [
+        run("rustc", &strings(&["-vV"]))?,
+        run(
+            "xcrun",
+            &strings(&["--sdk", "iphonesimulator", "swiftc", "--version"]),
+        )?,
+        sdk.clone(),
+        fs::read_to_string(Path::new(&sdk).join("SDKSettings.json")).map_err(|e| e.to_string())?,
+        "arm64-apple-ios16.0-simulator;resident-all-v1".into(),
+    ] {
+        hash.update((identity.len() as u64).to_le_bytes());
+        hash.update(identity.as_bytes());
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn cache() -> Result<PathBuf> {
+    Ok(PathBuf::from(
+        std::env::var_os("HOME").ok_or("HOME is absent; supply the machine cache directory")?,
+    )
+    .join(".cache/exact3/ios-development"))
+}
+
+struct Building(PathBuf);
+impl Drop for Building {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A cache miss announces compilation; a hit never enters the compilation stage.
+pub fn prepare(mut stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
+    let key = key()?;
+    let cache = cache()?;
+    fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    let host = cache.join(&key);
+    if host.exists() {
+        validate(&host, &key)?;
+        return Ok(host);
+    }
+    let pending = cache.join(format!("{key}.building"));
+    fs::create_dir(&pending).map_err(|e| format!("prebuilt host {key} rebuild unavailable: {e}; wait for its builder or remove an abandoned .building entry"))?;
+    let _building = Building(pending.clone());
+    let work = root().join(format!("target/skelios/host-{key}-{}", std::process::id()));
+    fs::create_dir(&work).map_err(|e| e.to_string())?;
+    let _work = Building(work.clone());
+    stage("compile")?;
+    prebuild_piece(true, true)?;
+    let product = app_product_at(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "host",
+        false,
+        false,
+        Some(("host", &work)),
+        &root().join("apple/development/app.contract"),
+    )?;
+    for file in ["hello.plan", "hello.sites"] {
+        fs::remove_file(product.bundle.join(file)).map_err(|e| e.to_string())?;
+    }
+    resident::copy(&product.bundle, &pending.join("Hello.app"))?;
+    fs::copy(work.join("link.map"), pending.join("link.map")).map_err(|e| e.to_string())?;
+    fs::write(
+        pending.join("executable.sha256"),
+        digest(&fs::read(&product.executable).map_err(|e| e.to_string())?),
+    )
+    .map_err(|e| e.to_string())?;
+    // A source edit during construction cannot publish an executable under an earlier key.
+    if self::key()? != key {
+        return Err("development host inputs changed during rebuild; retry open ios".into());
+    }
+    fs::rename(&pending, &host).map_err(|e| e.to_string())?;
+    Ok(host)
+}
+
+pub(super) fn stamp(session: &str, out: &Path, source: &Path) -> Result<Product> {
+    stamp_with(session, out, source, |_| Ok(()))
+}
+pub(super) fn stamp_with(
+    session: &str,
+    out: &Path,
+    source: &Path,
+    mut stage: impl FnMut(&str) -> Result<()>,
+) -> Result<Product> {
+    let app = source.parent().ok_or("app source needs a directory")?;
+    resident::Resident::check(session, app)?;
+    let manifest = contract::Manifest::read(app)?;
+    let (plan, map) = contract::compile_path_mapped(source)
+        .map_err(|e| format!("app compilation refused: {e:?}"))?;
+    let refusals = crate::selection::style_refusals(&plan);
+    if !refusals.is_empty() {
+        return Err(format!("UIKit cannot present {refusals:?}; remove those styles or add their scene and applier translation").into());
+    }
+    let host = prepare(&mut stage)?;
+    stage("bundle assembly")?;
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let bundle = out.join("Hello.app");
+    if bundle.exists() {
+        fs::remove_dir_all(&bundle).map_err(|e| e.to_string())?;
+    }
+    resident::copy(&host.join("Hello.app"), &bundle)?;
+    fs::copy(host.join("link.map"), out.join("link.map")).map_err(|e| e.to_string())?;
+    let identifier = format!("org.exact.skeleton.{}.development.{session}", manifest.id);
+    fs::write(
+        bundle.join("Info.plist"),
+        plist_named(&identifier, &manifest.name),
+    )
+    .map_err(|e| e.to_string())?;
+    let bytes = plan.encode();
+    fs::write(bundle.join("hello.plan"), &bytes).map_err(|e| e.to_string())?;
+    fs::write(
+        bundle.join("hello.sites"),
+        map.development_table(&bytes, app)?,
+    )
+    .map_err(|e| e.to_string())?;
+    if app.join("assets").is_dir() {
+        resident::copy(&app.join("assets"), &bundle.join("assets"))?;
+    }
+    run(
+        "/usr/bin/codesign",
+        &[
+            "--force".into(),
+            "--sign".into(),
+            "-".into(),
+            bundle.display().to_string(),
+        ],
+    )?;
+    let executable = bundle.join("Hello");
+    let executable_bytes = fs::metadata(&executable).map_err(|e| e.to_string())?.len();
+    let ledger = ledger::of_bundle(&out.join("link.map"), &bundle, &executable)?;
+    let bundle_bytes = directory_bytes(&bundle)?;
+    let product = Product {
+        bundle,
+        executable,
+        identifier,
+        executable_bytes,
+        bundle_bytes,
+        ledger,
+    };
+    fs::write(
+        out.join("product.json"),
+        serde_json::to_vec_pretty(&product).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(product)
+}
+
+fn validate(host: &Path, key: &str) -> Result<()> {
+    let expected = fs::read_to_string(host.join("executable.sha256"))
+        .map_err(|e| format!("prebuilt host {key}: {e}; remove this cache entry and rebuild"))?;
+    let actual = digest(&fs::read(host.join("Hello.app/Hello")).map_err(|e| e.to_string())?);
+    if expected != actual {
+        return Err(
+            format!("prebuilt host {key} is corrupt; remove this cache entry and rebuild").into(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "prebuilt_tests.rs"]
+mod tests;

@@ -1,0 +1,3 @@
+component DevelopmentHost
+  view
+    text "Development host"

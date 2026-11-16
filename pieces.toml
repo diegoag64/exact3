@@ -184,9 +184,18 @@ interface = "engine/api/src/lib.rs"
 # weight, alignment, inheritance and kernel width are checked separately.
 # +1 refuses the typed edit's record, which the iOS host refuses by name before it is sent.
 # +311 applies the repository formatter to changed hunks; behaviour unchanged.
+# +241 buys the content-keyed resident host, per-app stamping and app-owned Swift refusal.
+# +33 buys propagated stage errors, independent bootstrap input and cache-integrity admission.
+# +8 keeps compilation in this worktree target and removes stale copied app inputs.
+# +7 formats the added registry and plist expressions and declares the host module.
+# -6 uses resolved toolchain and SDK identities instead of their selector aliases.
+# +1 enables every resident platform condition, excluding the fixture and transport paths.
 # Selected scroll/clock constructors, the shared release profile and the linked-root
 # check with five real plan/event legs buy 60 code lines over the prior ceiling.
-ceiling = 4518
+# The source baseline was 4444 under a 4458 ceiling; both branches consumed its 14-line margin.
+# The merged count is 4518 from main plus this lane's qualified 298 lines.
+ceiling = 4816
+
 
 [[piece]]
 path = "apple/transport"
@@ -622,7 +631,8 @@ seeded = "cargo test -p exact-session-ios --lib carrier_lifecycle_control_and_fo
 interface = "session/host/src/lib.rs"
 # +132 buys design-only folding over the launched plan, per-edit revision admission and retained capability seeds.
 # +5 states the iOS host refuses `set-style` and refuses each record it states by name.
-ceiling = 409 # +12 measured: simulator lease authority and compile/install/launch stages.
+# +2 buys cache-miss-only compilation and an explicit simulator boot boundary.
+ceiling = 407 # +12 measured: simulator lease authority and compile/install/launch stages.
 # +10: shared launch entry and launched design revision.
 
 [[piece]]

@@ -37,6 +37,14 @@ fn notes_host_conforms() {
     assert_eq!(
         report,
         exact_session_host_conformance::Report {
+            refused: vec![exact_session_host_conformance::Refusal {
+                step: "typed round trip".into(),
+                verb: "set-style".into(),
+            }],
+            unreached: vec![exact_session_host_conformance::Unreached {
+                verb: "set-style".into(),
+                steps: vec!["typed round trip".into()],
+            }],
             edits: vec![exact_session_host::Applied::Kept],
             ..Default::default()
         }

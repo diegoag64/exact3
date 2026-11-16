@@ -52,11 +52,12 @@ fn hourly_notes_and_hello_handle_opens() {
         let handle = opened["result"]["handle"]["handle"].as_str().unwrap();
         let miss = exact(&app, &["wait", handle, "--within", "1"]);
         assert_eq!(miss["findings"][0]["id"], "session.wait-missed", "{miss}");
+        let message = miss["findings"][0]["message"].as_str().unwrap();
+        assert!(!message.contains("compile"), "{miss}");
         assert!(
-            miss["findings"][0]["message"]
-                .as_str()
-                .unwrap()
-                .contains("compile"),
+            ["bundle assembly", "simulator boot", "install", "launch"]
+                .iter()
+                .any(|stage| message.contains(stage)),
             "{miss}"
         );
         let busy = exact(&app, &["show", "ios", "title"]);
@@ -159,7 +160,14 @@ fn hourly_notes_and_hello_handle_opens() {
         let done = exact(&app, &["wait", handle, "--within", "1000"]);
         assert_eq!(answer(&done), answer(&blocking), "{done}");
         assert!(contended);
-        for stage in ["compile", "install", "launch", "first scene"] {
+        assert!(!stages.contains_key("compile"), "{stages:?}");
+        for stage in [
+            "bundle assembly",
+            "simulator boot",
+            "install",
+            "launch",
+            "first scene",
+        ] {
             assert!(stages.contains_key(stage), "{stages:?}");
         }
         let Answer::Handles(stored) = client.call(Op::Handles).unwrap() else {

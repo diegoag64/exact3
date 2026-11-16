@@ -974,7 +974,7 @@ gate = false
 package = "exact-session-ios"
 paths = ["apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/notes"]
 requires = ["xcrun --find simctl"]
-reason = "Retained token, resident launch and lifecycle seeds create and delete dedicated simulators. The resident development host currently fails to compile without Scroll and Clock match arms; this row keeps that failure visible hourly. Hostless session and carrier seeds remain blocking."
+reason = "Retained token, resident launch and lifecycle seeds create and delete dedicated simulators. Hostless session and carrier seeds remain blocking."
 
 [[unit]]
 check = "bun test web/tests/styles-browser.test.mjs"
@@ -1094,6 +1094,22 @@ paths = ["session", "cli", "apple", "apps/notes", "apps/hello"]
 reason = "Notes and hello use dedicated simulators to compare warm handle opens with blocking answers, read every stage, refuse short waits and concurrent use, and release each device."
 
 [[unit]]
+check = "cargo test -p exact-apple-tool --lib --test resident_sources prebuilt -- --ignored --test-threads=1"
+gate = false
+package = "exact-apple-tool"
+paths = ["apple", "scene", "engine", "session/host"]
+requires = ["xcrun --find swiftc"]
+reason = "The content-keyed development host rebuilds changed Swift inputs, refuses corrupted cache code and stamps distinct current app plans over shared code. Stage and native-input refusal seeds remain in the blocking Apple tool suite."
+
+[[unit]]
+check = "cargo test -p exact-session-ios --test prebuilt -- --ignored --test-threads=1"
+gate = false
+package = "exact-session-ios"
+paths = ["apple", "session/ios", "session/host", "session/src/handles.rs"]
+requires = ["xcrun --find simctl"]
+reason = "Three warm handle opens each of hello, notes and an external app have no compile stage; changed external plans are read from UIKit. Every simulator belongs to the check and is deleted."
+
+[[unit]]
 check = "cargo test -p exact-apple-tool --test ratchets -- --ignored"
 prepare = "cargo build -p exact-apple-tool --release --examples --config apple/tool/release.toml && cargo run -p exact-apple-tool -- prebuild device"
 gate = false
@@ -1111,3 +1127,4 @@ reason = "A compiled acceptance binary avoids Cargo invocation overhead. Whole-t
 measured_ms = 85
 budget_ms = 200
 # Processor readings_ms = [84, 59, 85, 82, 78]
+

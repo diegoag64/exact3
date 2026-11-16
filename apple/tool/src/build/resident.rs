@@ -1,4 +1,4 @@
-//! Rebuild on the Mac, then replay through the same development records.
+//! Stamp one cached host, then replay through the same development records.
 use super::*;
 use exact_session_host::{Answered, CapabilityInfo, Record, Verdict};
 pub struct Resident {
@@ -26,18 +26,30 @@ impl Resident {
             return Err("session id needs 1..40 ASCII letters, digits or hyphens".into());
         }
         fs::metadata(app.join("app.contract")).map_err(|e| e.to_string())?;
+        reject_swift(app, app)?;
         Ok(())
     }
     pub fn launch(session: &str, out: &Path, app: &Path) -> Result<Self> {
+        Self::launch_with(session, out, app, |_| Ok(()))
+    }
+    pub fn launch_with(
+        session: &str,
+        out: &Path,
+        app: &Path,
+        stage: impl FnMut(&str) -> Result<()>,
+    ) -> Result<Self> {
         Self::check(session, app)?;
         let source = out.join("source/app.contract");
+        if source.parent().unwrap().exists() {
+            fs::remove_dir_all(source.parent().unwrap()).map_err(|e| e.to_string())?;
+        }
         copy(app, source.parent().unwrap())?;
         let design = match fs::read_to_string(source.with_extension("forma")) {
             Ok(text) => Some(text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.to_string().into()),
         };
-        let launched = product(session, out, &source)?;
+        let launched = prebuilt::stamp_with(session, out, &source, stage)?;
         Ok(Self {
             launched,
             source,
@@ -79,21 +91,9 @@ impl Resident {
     }
 }
 fn product(session: &str, out: &Path, source: &Path) -> Result<Product> {
-    let id = contract::Manifest::read(
-        source
-            .parent()
-            .ok_or("app source needs a parent directory")?,
-    )?
-    .id;
-    // The shared source builder selects native features; the listener owns request delivery.
-    let options = Options {
-        simulator: true,
-        development: true,
-        reference: false,
-    };
-    app_product_at(options, &id, false, false, Some((session, out)), source)
+    prebuilt::stamp(session, out, source)
 }
-fn copy(from: &Path, to: &Path) -> Result<()> {
+pub(super) fn copy(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir_all(to).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(from).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
@@ -126,6 +126,28 @@ pub fn replay<E>(
                 work.into_iter()
                     .map(|w| (w.capability.ticket, w.capability)),
             );
+        }
+    }
+    Ok(())
+}
+
+fn reject_swift(app: &Path, directory: &Path) -> Result<()> {
+    for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("app input is not UTF-8")?;
+        if name.starts_with('.') || ["target", "node_modules"].contains(&name) {
+            continue;
+        }
+        if path.is_symlink() {
+            continue;
+        }
+        if path.is_dir() {
+            reject_swift(app, &path)?;
+        } else if path.extension().and_then(|s| s.to_str()) == Some("swift") {
+            return Err(format!("prebuilt iOS development host cannot load app-owned Swift `{}`; supply a native development extension or remove that input", path.strip_prefix(app).map_err(|e| e.to_string())?.display()).into());
         }
     }
     Ok(())

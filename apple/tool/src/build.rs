@@ -29,7 +29,7 @@ pub fn prebuild(simulator: bool) -> Result<()> {
     prebuild_piece(simulator, false)
 }
 pub fn prebuild_resident() -> Result<()> {
-    prebuild_piece(true, true)
+    prebuilt::prepare(|_| Ok(())).map(|_| ())
 }
 fn prebuild_piece(simulator: bool, resident: bool) -> Result<()> {
     let target = if simulator {
@@ -70,23 +70,13 @@ pub fn build(options: Options) -> Result<Product> {
 pub fn build_app(options: Options, app: &str) -> Result<Product> {
     app_product(options, app, true, false)
 }
+pub mod prebuilt;
 pub mod resident;
 pub fn build_resident(session: &str, out: &Path) -> Result<Product> {
     build_resident_from(session, out, &root().join("apps/notes/app.contract"))
 }
 pub fn build_resident_from(session: &str, out: &Path, source: &Path) -> Result<Product> {
-    app_product_at(
-        Options {
-            simulator: true,
-            development: true,
-            reference: false,
-        },
-        "notes",
-        false,
-        false,
-        Some((session, out)),
-        source,
-    )
+    prebuilt::stamp(session, out, source)
 }
 fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Result<Product> {
     let source = root().join(format!("apps/{app}/app.contract"));
@@ -169,10 +159,14 @@ fn app_product_at(
             .into());
         }
         let bytes = plan.encode();
-        let (mut header, mut registry) = crate::selection::swift(&bytes)?;
+        let (mut header, mut registry) = if resident.is_some() {
+            prebuilt::links()
+        } else {
+            crate::selection::swift(&bytes)?
+        };
         navigation = header.contains("exact_links_router(");
-        appearance = crate::selection::appearance(&plan);
-        text_styles = crate::selection::text_styles(&plan);
+        appearance = resident.is_some() || crate::selection::appearance(&plan);
+        text_styles = resident.is_some() || crate::selection::text_styles(&plan);
         if text_styles {
             sources.push(root().join("apple/swift/TextStyle.swift"));
         }
@@ -203,9 +197,9 @@ fn app_product_at(
             registry += "extension SessionView { func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }; func styleText(_ label: UILabel, _ id: UInt32) {} }\n";
         }
         heading = navigation || crate::selection::heading(&plan);
-        button = crate::selection::native(&plan, "Button");
-        field = crate::selection::native(&plan, "Field");
-        scroll = crate::selection::native(&plan, "Scroll");
+        button = resident.is_some() || crate::selection::native(&plan, "Button");
+        field = resident.is_some() || crate::selection::native(&plan, "Field");
+        scroll = resident.is_some() || crate::selection::native(&plan, "Scroll");
         if button || field {
             sources.push(root().join("apple/swift/Control.swift"));
         }
@@ -328,7 +322,8 @@ fn app_product_at(
         (app == "notes", "NOTES"),
         (development, "DEVELOPMENT"),
     ] {
-        if needed {
+        let resident_feature = resident.is_some() && !matches!(flag, "NOTES" | "TRANSPORT");
+        if needed || resident_feature {
             args.extend(strings(&["-D", flag]));
         }
     }
@@ -487,13 +482,20 @@ fn directory_bytes(path: &Path) -> Result<u64> {
 }
 
 fn plist(identifier: &str) -> String {
+    plist_named(identifier, "Hello")
+}
+fn plist_named(identifier: &str, name: &str) -> String {
+    let name = name
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>{identifier}</string>
 <key>CFBundleExecutable</key><string>Hello</string>
-<key>CFBundleName</key><string>Hello</string><key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleName</key><string>{name}</string><key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string><key>CFBundleShortVersionString</key><string>1.0</string>
 <key>MinimumOSVersion</key><string>16.0</string><key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 <key>UILaunchScreen</key><dict/><key>UIStatusBarHidden</key><true/><key>UIViewControllerBasedStatusBarAppearance</key><false/>

@@ -52,7 +52,7 @@ impl Ios {
     }
     /// Launch the app. Output and the lease live under `root/session`.
     pub fn launch(session: &str, app: &Path, root: &Path) -> Result<Self, String> {
-        exact_session_host::stage::advance(root, "compile")?;
+        exact_session_host::stage::advance(root, "bundle assembly")?;
         checked(Product::check(session, app))?;
         let id = contract::Manifest::read(app)?.id;
         let valid =
@@ -84,12 +84,10 @@ impl Ios {
         )?;
         exact_apple_tool::simulator::record_lease(&lease, session, None)?;
         let result = (|| {
-            let source = out.join("source");
-            if source.exists() {
-                fs::remove_dir_all(source).map_err(|e| e.to_string())?;
-            }
-            checked(build::prebuild_resident())?;
-            let product = checked(Product::launch(session, &out, app))?;
+            let product = checked(Product::launch_with(session, &out, app, |name| {
+                exact_session_host::stage::advance(root, name).map_err(Into::into)
+            }))?;
+            exact_session_host::stage::advance(root, "simulator boot")?;
             let device = checked(Simulator::named(session))?;
             exact_apple_tool::simulator::record_lease(&lease, session, Some(&device.id))?;
             let socket = PathBuf::from(format!("/tmp/ex3-ios-{session}.sock"));
