@@ -43,13 +43,28 @@ pub enum Op {
     Input(Event),
     /// Released work not yet answered or cancelled.
     Outstanding,
-    /// Refused when `within_ms` is over [`LONGEST_WAIT_MS`].
+    /// Refused when `within_ms` is over [`LONGEST_WAIT_MS`]. With a host, evaluated over
+    /// that host's answers instead of the engine.
     Wait {
         until: Until,
         within_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
     },
     /// Replace the engine with a fresh one replayed to this checkpoint.
     Reopen(String),
+    /// One record for the host the session holds by this name, as `exact-session-host`
+    /// writes it. That crate names this one's records, so this one carries its records as
+    /// JSON; the session reads them back as that crate's types (LLP 1172.025 A2a).
+    Host {
+        host: String,
+        record: serde_json::Value,
+    },
+    /// Relaunch the named host and replay its journal to this checkpoint.
+    ReopenHost {
+        host: String,
+        checkpoint: String,
+    },
     Close,
 }
 /// The longest bound a wait takes: a day.
@@ -86,6 +101,8 @@ pub enum Answer {
     Turns(Vec<Turn>),
     /// What satisfied a wait: the texts shown, or how the work settled.
     Held(String),
+    /// A host's answer to `Op::Host`, as `exact-session-host` writes it.
+    Host(serde_json::Value),
     Closed,
 }
 
@@ -115,6 +132,8 @@ pub enum Code {
     NotReproduced,
     /// A wait's bound passed; the message names the last value seen.
     Missed,
+    /// The session holds no host by that name, or its launcher failed; nothing ran.
+    NoHost,
 }
 
 /// The id of a checkpoint: `turns` journal entries whose digest is `digest`.

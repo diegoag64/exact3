@@ -9,6 +9,7 @@ use crate::client::Client;
 use exact_diag::{ids, Applicability, Diagnostic, Fix, Id};
 use exact_engine_api::{Answered, CapabilityInfo, Event, Question, Reply, Verdict, Work};
 use exact_op::{Outcome, Request};
+use exact_session_host::{Answered as Hosted, Record, Through};
 use serde_json::{json, Value};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -85,6 +86,7 @@ fn refused(r: Refused) -> Diagnostic {
         Code::Missed => ids::SESSION_WAIT_MISSED,
         Code::UnknownCheckpoint => ids::SESSION_UNKNOWN_CHECKPOINT,
         Code::NotReproduced => ids::SESSION_NOT_REPRODUCED,
+        Code::NoHost => ids::CLI_HOST_UNSUPPORTED,
         Code::OutOfOrder | Code::Malformed => return internal(&r.message),
     };
     explained(id, r.message)
@@ -100,8 +102,85 @@ type Pick<T> = fn(Answer) -> Result<T, Answer>;
 
 /// One request, and the one kind of answer it should give.
 fn ask<T>(client: &Client, op: Op, pick: Pick<T>) -> Result<T, Diagnostic> {
-    let answer = client.call(op).map_err(refused)?;
+    asked(client, None, op, pick)
+}
+
+/// [`ask`], for a request aimed at `host`: a refusal to hold it names it.
+fn asked<T>(client: &Client, host: Option<&str>, op: Op, pick: Pick<T>) -> Result<T, Diagnostic> {
+    let named = |d: Diagnostic| match host.filter(|_| d.id == ids::CLI_HOST_UNSUPPORTED.name) {
+        Some(host) => d.host_fact(host, "the session holds no host by this name"),
+        None => d,
+    };
+    let answer = client.call(op).map_err(|r| named(refused(r)))?;
     pick(answer).map_err(|other| internal(&format!("an answer of another kind: {other:?}")))
+}
+
+/// One record to the host the session holds by `host`; a refusal is the host's.
+fn on(client: &Client, host: &str, record: Record) -> Result<Hosted, Diagnostic> {
+    let json = |e: serde_json::Error| internal(&e.to_string());
+    let (named, record) = (Some(host), serde_json::to_value(record).map_err(json)?);
+    let host = host.to_string();
+    let answer = asked(
+        client,
+        named,
+        Op::Host { host, record },
+        pick!(Answer::Host, v => v),
+    )?;
+    let answer: exact_session_host::Answer = serde_json::from_value(answer).map_err(json)?;
+    answer.result.map_err(|d| *d)
+}
+
+fn other(answered: Hosted) -> Diagnostic {
+    internal(&format!("the host answered another kind: {answered:?}"))
+}
+
+/// The requests outstanding on the request's host, or the engine.
+fn listed(r: &Request, client: &Client) -> Result<Vec<Work<CapabilityInfo>>, Diagnostic> {
+    r.host
+        .map_or_else(|| outstanding(client), |h| host_requests(client, h))
+}
+
+fn host_requests(client: &Client, host: &str) -> Result<Vec<Work<CapabilityInfo>>, Diagnostic> {
+    match on(client, host, Record::Requests)? {
+        Hosted::Requests(work) => Ok(work),
+        answered => Err(other(answered)),
+    }
+}
+
+/// An open, input or reply on a host, and what the host released and cancelled since.
+fn step(client: &Client, host: &str, record: Record) -> Done {
+    let before: Vec<u64> = (host_requests(client, host)?.iter())
+        .map(|w| w.capability.ticket)
+        .collect();
+    let through = match on(client, host, record)? {
+        Hosted::Opened(Err(refusal)) => return Err(unrouted(refusal)),
+        Hosted::Input {
+            verdict: Verdict::Accepted,
+            through,
+        } => Some(through),
+        Hosted::Input { verdict, .. } => return Err(engine_refused("the input", verdict)),
+        Hosted::Replied(v) if v != Verdict::Accepted => {
+            return Err(engine_refused("the answer", v))
+        }
+        _ => None,
+    };
+    let after = host_requests(client, host)?;
+    let new = |w: &&Work<CapabilityInfo>| !before.contains(&w.capability.ticket);
+    let released: Vec<Value> = after.iter().filter(new).map(released).collect();
+    let (Hosted::Cancelled(cancelled), Hosted::Url(url)) = (
+        on(client, host, Record::Cancelled)?,
+        on(client, host, Record::Url)?,
+    ) else {
+        return Err(internal("the host answered another kind"));
+    };
+    let mut done = settled(client, url, released, cancelled);
+    if let Some(through) = through {
+        done.result["through"] = json!(match through {
+            Through::Platform => "platform".to_string(),
+            Through::Engine(why) => format!("engine: {why}"),
+        });
+    }
+    Ok(done)
 }
 
 fn sync(client: &Client, question: Question) -> Result<Answered, Diagnostic> {
@@ -164,10 +243,19 @@ fn settle(client: &Client, from: u64) -> Done {
     let released: Vec<Value> = all.iter().filter(mine).map(released).collect();
     let cancelled: Vec<u64> = turns.iter().flat_map(|t| t.cancelled.clone()).collect();
     let url = turns.last().map(|t| t.url.clone()).unwrap_or_default();
+    Ok(settled(client, url, released, cancelled))
+}
+
+fn settled(client: &Client, url: String, released: Vec<Value>, cancelled: Vec<u64>) -> Outcome {
     let (checkpoint, count) = (client.checkpoint(), released.len());
     let text = format!("{url} at {checkpoint}: {count} released, cancelled {cancelled:?}\n");
     let result = json!({ "checkpoint": checkpoint, "url": url, "released": released, "cancelled": cancelled });
-    Ok(Outcome::new(result, text))
+    Outcome::new(result, text)
+}
+
+fn unrouted(r: crate::api::Unrouted) -> Diagnostic {
+    let message = format!("the engine refused the URL: {:?}: {}", r.reason, r.detail);
+    explained(ids::SESSION_REFUSED, message).actual(r.fix)
 }
 
 /// Post one input and run it as one turn, in one request, so no other runs it.
@@ -187,12 +275,12 @@ fn target(request: &Request) -> &str {
 pub fn open(request: &Request) -> Outcome {
     acted(app(request).and_then(|app| start(&app)), |client| {
         let (from, url) = (turns(client), target(request).to_string());
+        if let Some(host) = request.host {
+            return step(client, host, Record::Open(url));
+        }
         match ask(client, Op::Open(url), pick!(Answer::Opened, o => o))? {
             Ok(_) => settle(client, from),
-            Err(r) => {
-                let message = format!("the engine refused the URL: {:?}: {}", r.reason, r.detail);
-                Err(explained(ids::SESSION_REFUSED, message).actual(r.fix))
-            }
+            Err(r) => Err(unrouted(r)),
         }
     })
 }
@@ -222,28 +310,56 @@ fn start(app: &Path) -> Result<Client, Diagnostic> {
 }
 
 pub fn press(request: &Request) -> Outcome {
-    run(request, |r, client| {
-        let node = find(client, target(r))?;
-        input(client, Event::Press { node })
+    run(request, |r, client| match r.host {
+        Some(host) => step(client, host, Record::Press(target(r).into())),
+        None => {
+            let node = find(client, target(r))?;
+            input(client, Event::Press { node })
+        }
     })
 }
 
 pub fn type_text(request: &Request) -> Outcome {
     let text = request.string("text").unwrap_or_default().to_string();
-    run(request, |r, client| {
-        let node = find(client, target(r))?;
-        input(client, Event::Text { node, text })
+    run(request, |r, client| match r.host {
+        Some(host) => {
+            let test_id = target(r).into();
+            step(client, host, Record::Type { test_id, text })
+        }
+        None => {
+            let node = find(client, target(r))?;
+            input(client, Event::Text { node, text })
+        }
     })
 }
 
 pub fn back(request: &Request) -> Outcome {
-    run(request, |_, client| input(client, Event::Back))
+    run(request, |r, client| match r.host {
+        Some(host) => step(client, host, Record::Back),
+        None => input(client, Event::Back),
+    })
+}
+
+/// The texts under the first node with the request's test id, on its host or the engine.
+fn shown(r: &Request, client: &Client) -> Result<Vec<String>, Diagnostic> {
+    let Some(host) = r.host else {
+        let node = find(client, target(r))?;
+        return texts(sync(client, Question::Text { node })?);
+    };
+    match on(client, host, Record::Texts(target(r).into()))? {
+        // A host answers no texts when no node has the test id.
+        Hosted::Texts(t) if t.is_empty() => {
+            let message = format!("no node has test id `{}`", target(r));
+            Err(explained(ids::SESSION_NO_TARGET, message))
+        }
+        Hosted::Texts(texts) => Ok(texts),
+        answered => Err(other(answered)),
+    }
 }
 
 pub fn show(request: &Request) -> Outcome {
     run(request, |r, client| {
-        let node = find(client, target(r))?;
-        let texts = texts(sync(client, Question::Text { node })?)?;
+        let texts = shown(r, client)?;
         let text = format!("{}\n", texts.join("\n"));
         let (checkpoint, target) = (client.checkpoint(), target(r));
         let result = json!({ "checkpoint": checkpoint, "target": target, "texts": texts });
@@ -252,8 +368,8 @@ pub fn show(request: &Request) -> Outcome {
 }
 
 pub fn requests(request: &Request) -> Outcome {
-    run(request, |_, client| {
-        let work = outstanding(client)?;
+    run(request, |r, client| {
+        let work = listed(r, client)?;
         let line =
             |w: &Work<CapabilityInfo>| format!("{} {} {}\n", w.capability.ticket, w.method, w.url);
         let text: String = work.iter().map(line).collect();
@@ -289,12 +405,15 @@ pub fn answer(request: &Request) -> Outcome {
         _ => return conflicting("give `--body` (with `--status` if not 200) or `--failed`"),
     };
     let ticket: Option<u64> = target(request).parse().ok();
-    run(request, |_, client| {
+    run(request, |r, client| {
         let from = turns(client);
         let unknown = || engine_refused("the ticket", Verdict::UnknownCapability);
-        let mut listed = outstanding(client)?.into_iter().map(|w| w.capability);
+        let mut listed = listed(r, client)?.into_iter().map(|w| w.capability);
         let found = listed.find(|c| Some(c.ticket) == ticket);
         let capability = found.ok_or_else(unknown)?;
+        if let Some(host) = r.host {
+            return step(client, host, Record::Reply { capability, reply });
+        }
         let ticket = capability.ticket;
         match verdict(client, Op::Answer { capability, reply })? {
             Verdict::Accepted => settle(client, from),
@@ -312,9 +431,14 @@ pub fn wait(request: &Request) -> Outcome {
         (None, None, Some(ticket)) => Until::Settled(ticket as u64),
         _ => return conflicting("wait for a test id and `--shows`, or for `--settled`"),
     };
-    run(request, |_, client| {
-        let op = Op::Wait { until, within_ms };
-        let held = ask(client, op, pick!(Answer::Held, h => h))?;
+    run(request, |r, client| {
+        let host = r.host.map(String::from);
+        let op = Op::Wait {
+            until,
+            within_ms,
+            host,
+        };
+        let held = asked(client, r.host, op, pick!(Answer::Held, h => h))?;
         let result = json!({ "checkpoint": client.checkpoint(), "held": held });
         Ok(Outcome::new(result, format!("{held}\n")))
     })
@@ -322,13 +446,21 @@ pub fn wait(request: &Request) -> Outcome {
 
 pub fn inspect(request: &Request) -> Outcome {
     run(request, |r, client| {
-        let node = find(client, target(r))?;
-        let Answered::Site(site) = sync(client, Question::Site { node })? else {
-            return Err(internal("a site of another kind"));
+        let (file, site) = match r.host {
+            Some(host) => match on(client, host, Record::Inspect(target(r).into()))? {
+                Hosted::Inspected { file, site } => (file, site),
+                answered => return Err(other(answered)),
+            },
+            None => {
+                let node = find(client, target(r))?;
+                let Answered::Site(site) = sync(client, Question::Site { node })? else {
+                    return Err(internal("a site of another kind"));
+                };
+                let files = texts(sync(client, Question::Sources)?)?;
+                let file = files.get(site.source.file as usize).cloned();
+                (file.unwrap_or_default(), site)
+            }
         };
-        let files = texts(sync(client, Question::Sources)?)?;
-        let file = files.get(site.source.file as usize).cloned();
-        let file = file.unwrap_or_default();
         let source = std::fs::read_to_string(r.cwd.join(&file)).unwrap_or_default();
         let range = site.source.start as usize..site.source.end as usize;
         let text = source.get(range).unwrap_or_default();
@@ -356,8 +488,12 @@ pub fn set_token(request: &Request) -> Outcome {
 
 pub fn reopen(request: &Request) -> Outcome {
     run(request, |r, client| {
-        let op = Op::Reopen(target(r).into());
-        let url = ask(client, op, pick!(Answer::Url, u => u))?;
+        let (checkpoint, host) = (target(r).to_string(), r.host.map(String::from));
+        let op = match host {
+            Some(host) => Op::ReopenHost { host, checkpoint },
+            None => Op::Reopen(checkpoint),
+        };
+        let url = asked(client, r.host, op, pick!(Answer::Url, u => u))?;
         let checkpoint = client.checkpoint();
         let text = format!("{url} at {checkpoint}\n");
         Ok(Outcome::new(

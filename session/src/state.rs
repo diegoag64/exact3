@@ -171,7 +171,9 @@ impl<E: Engine> State<E> {
             Op::Turns(from) => Answer::Turns(self.engine.turns(from)),
             Op::Outstanding => Answer::Work(self.books.outstanding()),
             Op::Reopen(id) => return self.reopen(&id),
-            Op::Wait { .. } | Op::Close => unreachable!("the session's loop answers these"),
+            Op::Wait { .. } | Op::Close | Op::Host { .. } | Op::ReopenHost { .. } => {
+                unreachable!("the session's loop answers these")
+            }
         };
         self.absorb(reply);
         let edited = edit && matches!(answer, Answer::Answered(_));

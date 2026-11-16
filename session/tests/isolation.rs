@@ -72,6 +72,7 @@ fn a_wait_is_woken_by_the_turn_that_satisfies_it_and_a_miss_names_the_last_value
     let missed = driver.call(Op::Wait {
         until: exact_session::api::Until::Settled(ticket),
         within_ms: 10,
+        host: None,
     });
     let missed = missed.map_err(|r| (r.code, r.message));
     assert_eq!(
@@ -91,6 +92,7 @@ fn a_wait_is_woken_by_the_turn_that_satisfies_it_and_a_miss_names_the_last_value
         let held = waiter.call(Op::Wait {
             until,
             within_ms: 10_000,
+            host: None,
         });
         tell.send(held.map_err(|r| r.message)).unwrap();
     });

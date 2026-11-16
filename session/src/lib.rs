@@ -18,7 +18,10 @@ macro_rules! pick {
 
 pub mod cli;
 pub mod client;
+mod hosts;
 mod state;
+
+pub use hosts::{Hosts, Launch};
 
 pub use exact_session_api as api;
 
@@ -88,6 +91,15 @@ where
     E: Engine + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
+    start_with(dir, make, Hosts::default())
+}
+
+/// [`start`], holding the hosts `hosts` launches as well as the engine.
+pub fn start_with<E, F>(dir: &Path, make: F, hosts: Hosts) -> Result<Started, String>
+where
+    E: Engine + 'static,
+    F: Fn() -> Result<E, String> + Send + 'static,
+{
     let path = socket(dir);
     if UnixStream::connect(&path).is_ok() {
         return Ok(Started::Attached);
@@ -110,7 +122,8 @@ where
         let app = (dir.parent())
             .filter(|p| p.ends_with(".exact"))
             .and_then(Path::parent);
-        let closing = serve(state::State::new(engine, Box::new(make), app), inbox);
+        let hosts = hosts::Running::new(hosts, &dir);
+        let closing = serve(state::State::new(engine, Box::new(make), app), hosts, inbox);
         drop(ending);
         if let Some((tell, reply)) = closing {
             let _ = tell.send(reply);
@@ -231,9 +244,12 @@ fn connection(id: usize, stream: UnixStream, calls: &mpsc::Sender<Msg>) {
     }
 }
 
-/// A wait not yet satisfied: woken by each turn, refused when its bound passes.
+/// A wait not yet satisfied: woken by each turn, or each record to a host, and refused
+/// when its bound passes.
 struct Waiting {
     seq: u64,
+    /// The host it reads; `None` for the engine.
+    host: Option<String>,
     /// Checked once since it arrived.
     asked: bool,
     until: api::Until,
@@ -245,35 +261,53 @@ struct Waiting {
 /// Returns the reply to the request that closed it, to give once the socket is gone.
 fn serve<E: Engine>(
     mut state: state::State<E>,
+    mut hosts: hosts::Running,
     inbox: mpsc::Receiver<Msg>,
 ) -> Option<(mpsc::Sender<Reply>, Reply)> {
     let (mut waiting, mut streams, mut closing) = (Vec::<Waiting>::new(), BTreeMap::new(), None);
     loop {
         let soonest = waiting.iter().map(|w| w.by).min();
-        let before = state.turns();
+        let before = (state.turns(), hosts.sent);
         let msg = match soonest {
             Some(by) => inbox.recv_timeout(by.saturating_duration_since(Instant::now())),
             None => inbox.recv().map_err(|_| Woke::Disconnected),
         };
-        let reply = |state: &state::State<E>, seq, result| Reply {
+        let reply = |checkpoint: String, seq, result| Reply {
             seq,
-            checkpoint: state.checkpoint(),
+            checkpoint,
             result,
         };
         match msg {
             Ok(Msg::Attach(id, stream)) => drop(streams.insert(id, stream)),
             Ok(Msg::Detach(id)) => drop(streams.remove(&id)),
             Ok(Msg::Call(seq, Ok(Op::Close), tell)) => {
-                closing = Some((tell, reply(&state, seq, Ok(api::Answer::Closed))));
+                closing = Some((
+                    tell,
+                    reply(state.checkpoint(), seq, Ok(api::Answer::Closed)),
+                ));
                 break;
             }
-            Ok(Msg::Call(seq, Ok(Op::Wait { until, within_ms }), tell)) => {
+            Ok(Msg::Call(
+                seq,
+                Ok(Op::Wait {
+                    until,
+                    within_ms,
+                    host,
+                }),
+                tell,
+            )) => {
                 let bound = Duration::from_millis(within_ms);
                 let by =
                     (within_ms <= api::LONGEST_WAIT_MS).then(|| Instant::now().checked_add(bound));
+                let unheld = host.as_deref().and_then(|h| hosts.get(h).err());
                 match by.flatten() {
+                    _ if unheld.is_some() => {
+                        let result = Err(unheld.expect("refused"));
+                        let _ = tell.send(reply(state.checkpoint(), seq, result));
+                    }
                     Some(by) => waiting.push(Waiting {
                         seq,
+                        host,
                         asked: false,
                         until,
                         by,
@@ -283,25 +317,37 @@ fn serve<E: Engine>(
                         let longest = api::LONGEST_WAIT_MS;
                         let message = format!("a bound of {within_ms} ms is over {longest} ms");
                         let refused = Err(Refused::new(Code::Malformed, message));
-                        let _ = tell.send(reply(&state, seq, refused));
+                        let _ = tell.send(reply(state.checkpoint(), seq, refused));
                     }
                 }
             }
             Ok(Msg::Call(seq, op, tell)) => {
-                let result = op.and_then(|op| state.handle(op));
-                let _ = tell.send(reply(&state, seq, result));
+                let (result, host) = match op {
+                    Ok(Op::Host { host, record }) => (hosts.record(&host, record), Some(host)),
+                    Ok(Op::ReopenHost { host, checkpoint }) => {
+                        (hosts.reopen(&host, &checkpoint), Some(host))
+                    }
+                    op => (op.and_then(|op| state.handle(op)), None),
+                };
+                let checkpoint =
+                    (host.as_deref()).map_or_else(|| state.checkpoint(), |h| hosts.checkpoint(h));
+                let _ = tell.send(reply(checkpoint, seq, result));
             }
             Err(Woke::Timeout) => {}
             Err(Woke::Disconnected) => break,
         }
         // A wait is checked when it arrives, after each turn and when its bound passes.
-        let (now, moved) = (Instant::now(), state.turns() != before);
+        let (now, moved) = (Instant::now(), (state.turns(), hosts.sent) != before);
         waiting.retain_mut(|w| {
             if w.asked && !moved && w.by > now {
                 return true;
             }
             w.asked = true;
-            let answer = match state.holds(&w.until) {
+            let held = match &w.host {
+                None => state.holds(&w.until),
+                Some(host) => hosts.holds(host, &w.until),
+            };
+            let answer = match held {
                 Ok(seen) => Ok(api::Answer::Held(seen)),
                 Err(last) if w.by <= now => {
                     let message = format!("not within the bound; last seen: {last}");
@@ -309,10 +355,13 @@ fn serve<E: Engine>(
                 }
                 Err(_) => return true,
             };
-            let _ = w.tell.send(reply(&state, w.seq, answer));
+            let checkpoint =
+                (w.host.as_deref()).map_or_else(|| state.checkpoint(), |h| hosts.checkpoint(h));
+            let _ = w.tell.send(reply(checkpoint, w.seq, answer));
             false
         });
     }
+    hosts.close();
     for w in waiting {
         let _ = w.tell.send(refused(w.seq, Code::Closed, CLOSED));
     }

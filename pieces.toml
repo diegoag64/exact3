@@ -102,7 +102,11 @@ path = "session"
 check = "cargo test -p exact-session"
 seeded = "cargo test -p exact-session seeded_"
 interface = "session/api/src/lib.rs"
-ceiling = 1226 # Edits journaled between turns, and the design file restored before a replay.
+# +402 buys the hosts a session holds by name (LLP 1172.025 A2a): the launcher registry,
+# each host's journal, checkpoint, reopen by relaunch and replay, and waits over its
+# answers (hosts.rs, 223), each verb routed to its host (cli.rs, +121), the loop's routing
+# and close (lib.rs, +44), the records' carriage (api, +12) and state.rs (+2).
+ceiling = 1628 # Edits journaled between turns, and the design file restored before a replay.
 
 [[piece]]
 path = "session/host"

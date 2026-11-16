@@ -2,6 +2,8 @@
 //! carrier between client and session that each seed mutates.
 #![allow(dead_code)]
 
+pub mod walk;
+
 use exact_engine_api::{
     Answered, CapabilityInfo, Engine, Event, Question, Refusal, Reply, Revision, Ticket, Turn,
     Verdict, Work,
@@ -99,6 +101,12 @@ pub enum Seed {
     EditKeepsCheckpoint,
     /// A reopen leaves the design file as it was before the reopen.
     ReplaysCurrentFile,
+    /// A record aimed at `ios` reaches `web`.
+    ReachesAnother,
+    /// Every host's checkpoint counts the events of every host: one journal for all.
+    SharesJournal,
+    /// A wait aimed at a host is evaluated over the engine.
+    WaitsOnEngine,
     /// Not a mutation: after each reply, until one to a request that runs a turn, a
     /// second client reads what `title` shows, and the carrier keeps it.
     ReadsTitle,
@@ -115,6 +123,8 @@ pub struct Memory {
     ran: bool,
     /// The first request listed as outstanding.
     first: Option<Value>,
+    /// The events sent to any host.
+    hosted: u64,
 }
 
 /// What `title` shows, as a second client of the session at `to` reads it.
@@ -211,6 +221,16 @@ fn relay(
                 request["op"]["reopen"] = json!(memory.checkpoints[before]);
             }
         }
+        match seed {
+            Seed::ReachesAnother if op["host"]["host"] == "ios" => {
+                request["op"]["host"]["host"] = json!("web")
+            }
+            Seed::WaitsOnEngine => {
+                let wait = request["op"].get_mut("wait").and_then(Value::as_object_mut);
+                drop(wait.map(|w| w.remove("host")))
+            }
+            _ => {}
+        }
         if let Some(ticket) = op.get("answer").map(|a| a["capability"]["ticket"].clone()) {
             memory.answered.push(ticket);
         }
@@ -226,7 +246,17 @@ fn relay(
         if !checkpoint.is_empty() && memory.checkpoints.last() != Some(&checkpoint) {
             memory.checkpoints.push(checkpoint.clone());
         }
+        let record = &op["host"]["record"];
+        let event = ["open", "press", "type", "reply"]
+            .iter()
+            .any(|k| record.get(k).is_some());
+        memory.hosted += (event || record == "back") as u64;
         match seed {
+            Seed::SharesJournal if op.get("host").is_some() => {
+                if let Some((_, digest)) = checkpoint.split_once('.') {
+                    reply["checkpoint"] = json!(format!("{}.{digest}", memory.hosted));
+                }
+            }
             Seed::NamesTheWrongTurn => {
                 if let Some((turns, digest)) = checkpoint.split_once('.') {
                     let turns: u64 = turns.parse().unwrap();

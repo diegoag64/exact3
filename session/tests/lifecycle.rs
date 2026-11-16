@@ -53,7 +53,11 @@ fn a_wait_over_the_longest_bound_is_refused_and_the_session_runs_on() {
     let client = Client::over(stream).unwrap();
     for within_ms in [exact_session::api::LONGEST_WAIT_MS + 1, u64::MAX] {
         let until = Until::Settled(1);
-        let waited = client.call(Op::Wait { until, within_ms });
+        let waited = client.call(Op::Wait {
+            until,
+            within_ms,
+            host: None,
+        });
         assert_eq!(waited.map(drop).map_err(|r| r.code), Err(Code::Malformed));
     }
     assert!(matches!(client.call(Op::Url), Ok(Answer::Url(_))));

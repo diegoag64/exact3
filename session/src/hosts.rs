@@ -1,0 +1,271 @@
+//! The hosts a session holds by name (LLP 1172.025 A2a). Each is launched by the launcher
+//! registered under its name, at the first record aimed at it, and keeps its own journal:
+//! the opens, inputs and completions the session sent it since launch, each with the URL
+//! and requests it reached. A completion names its request by its order of release since
+//! launch, as the session first saw it among the host's requests, since a relaunched app
+//! mints its own tickets. A checkpoint is a prefix of the journal, digested from the host's
+//! name; a reopen relaunches the host and replays the prefix through the same records.
+use crate::api::{self, Answer as Said, Code, Refused, Until};
+use exact_session_host::{Answer, Answered, CapabilityInfo, Completion, Host, Record, Revisions};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Launches one host for a session, given the directory it keeps its state under (the
+/// session's, so the session id keys it, A7). The host's `About` states the name it is
+/// registered by.
+pub type Launch = Box<dyn Fn(&Path) -> Result<Box<dyn Host>, String> + Send>;
+
+/// The hosts a session can hold, by name, each launched at the first record aimed at it.
+#[derive(Default)]
+pub struct Hosts(BTreeMap<String, Launch>);
+
+impl Hosts {
+    pub fn with(mut self, name: &str, launch: Launch) -> Hosts {
+        self.0.insert(name.into(), launch);
+        self
+    }
+}
+
+/// An external event, as a host's journal keeps it.
+#[derive(Clone, Debug)]
+enum Sent {
+    Record(Record),
+    /// A completion to the request released `n`th since launch.
+    Reply(usize, Completion),
+}
+
+/// A host's URL, and its outstanding requests in release order, without tickets.
+type Reached = (String, Vec<(String, String, String, bool)>);
+
+pub(crate) struct Held {
+    host: Box<dyn Host>,
+    at: Revisions,
+    /// Each event sent since launch.
+    journal: Vec<Sent>,
+    /// `points[n]`: the digest of the journal's first `n` events, and what they reached.
+    points: Vec<(u64, Reached)>,
+    /// Every request released since launch, in order of release.
+    released: Vec<CapabilityInfo>,
+    /// The texts read under a test id after the journal's first `n` events.
+    reads: Vec<(usize, String, Vec<String>)>,
+}
+
+impl Held {
+    /// One record; a verb the host stated it refuses is refused by name, unsent.
+    fn send(&mut self, record: Record) -> Answer {
+        let (about, at) = (self.host.about(), self.at);
+        if let Some(verb) = record
+            .verb()
+            .filter(|v| about.refuses.iter().any(|r| r == v))
+        {
+            let result = Err(Box::new(about.refusal(verb)));
+            return Answer { at, result };
+        }
+        let answer = self.host.send(record);
+        self.at = answer.at;
+        if let Ok(Answered::Requests(work)) = &answer.result {
+            let fresh = work.iter().map(|w| &w.capability);
+            let fresh: Vec<_> = fresh
+                .filter(|c| !self.released.contains(c))
+                .cloned()
+                .collect();
+            self.released.extend(fresh);
+        }
+        answer
+    }
+
+    fn reached(&mut self) -> Result<Reached, String> {
+        let (url, requests) = (self.send(Record::Url), self.send(Record::Requests));
+        let (Ok(Answered::Url(url)), Ok(Answered::Requests(work))) = (url.result, requests.result)
+        else {
+            return Err("the host did not answer its URL and requests".into());
+        };
+        let body = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        let one = |w: &exact_session_host::Work<CapabilityInfo>| {
+            (w.method.clone(), w.url.clone(), body(&w.body), w.forced)
+        };
+        Ok((url, work.iter().map(one).collect()))
+    }
+
+    /// Send an event and, unless it was refused, journal it with what it reached.
+    fn event(&mut self, sent: Sent) -> Result<Answer, String> {
+        let record = match &sent {
+            Sent::Record(record) => record.clone(),
+            Sent::Reply(n, reply) => {
+                let unknown = format!("the host released no request {n}");
+                let (capability, reply) = (self.released.get(*n).ok_or(unknown)?, reply.clone());
+                let capability = capability.clone();
+                Record::Reply { capability, reply }
+            }
+        };
+        let answer = self.send(record);
+        if answer.result.is_ok() {
+            let at = self.points[self.journal.len()].0;
+            let point = (
+                crate::digest(at, format!("{sent:?}").as_bytes()),
+                self.reached()?,
+            );
+            self.points.push(point);
+            self.journal.push(sent);
+        }
+        Ok(answer)
+    }
+
+    fn checkpoint(&self, n: usize) -> String {
+        api::checkpoint(n as u64, self.points[n].0)
+    }
+}
+
+/// The hosts a session holds, under its directory.
+pub(crate) struct Running {
+    hosts: Hosts,
+    dir: PathBuf,
+    held: BTreeMap<String, Held>,
+    /// Records sent to any host, so that a wait on one is checked after each.
+    pub sent: u64,
+}
+
+impl Running {
+    pub fn new(hosts: Hosts, dir: &Path) -> Running {
+        let (dir, held, sent) = (dir.to_path_buf(), BTreeMap::new(), 0);
+        Running {
+            hosts,
+            dir,
+            held,
+            sent,
+        }
+    }
+
+    /// The host held by `name`, launched now if it is not yet running.
+    pub fn get(&mut self, name: &str) -> Result<&mut Held, Refused> {
+        if !self.held.contains_key(name) {
+            let message = format!("the session holds no `{name}`");
+            let launch = (self.hosts.0.get(name)).ok_or(Refused::new(Code::NoHost, message))?;
+            let failed = |e| Refused::new(Code::NoHost, format!("`{name}` did not launch: {e}"));
+            let host = launch(&self.dir.join(name)).map_err(failed)?;
+            if host.about().host != name {
+                return Err(failed(format!("it states it is `{}`", host.about().host)));
+            }
+            let (at, journal, released, reads) = (Revisions::default(), vec![], vec![], vec![]);
+            let points = vec![(crate::digest(0, name.as_bytes()), Default::default())];
+            let mut held = Held {
+                host,
+                at,
+                journal,
+                points,
+                released,
+                reads,
+            };
+            held.points[0].1 = held.reached().map_err(failed)?;
+            self.held.insert(name.into(), held);
+        }
+        Ok(self.held.get_mut(name).expect("launched"))
+    }
+
+    /// The named host's checkpoint; empty when it is not running.
+    pub fn checkpoint(&self, name: &str) -> String {
+        (self.held.get(name)).map_or(String::new(), |h| h.checkpoint(h.journal.len()))
+    }
+
+    /// One record for the named host, as a client wrote it.
+    pub fn record(&mut self, name: &str, record: serde_json::Value) -> Result<Said, Refused> {
+        let malformed = |e: String| Refused::new(Code::Malformed, e);
+        let record = serde_json::from_value(record).map_err(|e| malformed(e.to_string()))?;
+        let held = self.get(name)?;
+        let answer = match record {
+            Record::Relaunch | Record::Close => {
+                Err("the session relaunches and closes hosts".into())
+            }
+            Record::Open(_) | Record::Press(_) | Record::Type { .. } | Record::Back => {
+                held.event(Sent::Record(record))
+            }
+            Record::Reply { capability, reply } => {
+                match held.released.iter().position(|c| *c == capability) {
+                    Some(n) => held.event(Sent::Reply(n, reply)),
+                    None => Ok(held.send(Record::Reply { capability, reply })),
+                }
+            }
+            Record::Texts(id) => {
+                let answer = held.send(Record::Texts(id.clone()));
+                if let Ok(Answered::Texts(texts)) = &answer.result {
+                    held.reads.push((held.journal.len(), id, texts.clone()));
+                }
+                Ok(answer)
+            }
+            record => Ok(held.send(record)),
+        };
+        self.sent += 1;
+        let answer = serde_json::to_value(answer.map_err(malformed)?);
+        answer.map(Said::Host).map_err(|e| malformed(e.to_string()))
+    }
+
+    /// Relaunch the named host and replay its journal to checkpoint `id`; refused when the
+    /// replay does not reach the URL, requests and texts read there.
+    pub fn reopen(&mut self, name: &str, id: &str) -> Result<Said, Refused> {
+        self.sent += 1;
+        let held = self.get(name)?;
+        let message = format!("no checkpoint {id} on `{name}`'s journal");
+        let n = (api::parse_checkpoint(id).map(|c| c.0 as usize))
+            .filter(|&n| n <= held.journal.len() && held.checkpoint(n) == id)
+            .ok_or(Refused::new(Code::UnknownCheckpoint, message))?;
+        let not = |message: String| Refused::new(Code::NotReproduced, message);
+        let (events, wanted) = (held.journal.split_off(0), held.points[n].1.clone());
+        held.points.truncate(1);
+        held.released.clear();
+        held.reads.retain(|r| r.0 <= n);
+        let relaunched = held.send(Record::Relaunch).result;
+        if !matches!(relaunched, Ok(Answered::Relaunched)) {
+            return Err(not(format!("`{name}` did not relaunch: {relaunched:?}")));
+        }
+        for (i, sent) in events.into_iter().take(n).enumerate() {
+            if let Err(d) = held.event(sent).map_err(not)?.result {
+                return Err(not(format!("event {i} replays refused: {}", d.message)));
+            }
+        }
+        let (_, reached) = (held.send(Record::Cancelled), held.reached().map_err(not)?);
+        let mut differs = (reached != wanted).then(|| format!("{reached:?}, not {wanted:?}"));
+        for (_, test_id, texts) in held.reads.clone().iter().filter(|r| r.0 == n) {
+            match held.send(Record::Texts(test_id.clone())).result {
+                Ok(Answered::Texts(t)) if t == *texts => {}
+                now => differs = differs.or(Some(format!("`{test_id}`: {now:?}, not {texts:?}"))),
+            }
+        }
+        let changed = "; the app or the host changed since";
+        let differs = differs.map(|d| not(format!("the replay reaches {d}{changed}")));
+        differs.map_or(Ok(Said::Url(reached.0)), Err)
+    }
+
+    /// Whether a wait's condition holds on the named host: what satisfied it, or the last
+    /// value seen.
+    pub fn holds(&mut self, name: &str, until: &Until) -> Result<String, String> {
+        let held = self.get(name).map_err(|r| r.message)?;
+        let (record, wanted) = match until {
+            Until::Settled(ticket) => (Record::Requests, *ticket),
+            Until::Shows { test_id, .. } => (Record::Texts(test_id.clone()), 0),
+        };
+        match (held.send(record).result, until) {
+            (Ok(Answered::Requests(work)), _) => {
+                let released = held.released.iter().any(|c| c.ticket == wanted);
+                match (work.iter().any(|w| w.capability.ticket == wanted), released) {
+                    (false, true) => Ok(format!("request {wanted} settled")),
+                    (true, _) => Err(format!("request {wanted} outstanding")),
+                    (false, false) => Err(format!("no request {wanted} was released")),
+                }
+            }
+            (Ok(Answered::Texts(texts)), Until::Shows { test_id, text }) => match texts {
+                texts if texts.contains(text) => Ok(format!("{texts:?}")),
+                texts if texts.is_empty() => Err(format!("no node has test id {test_id}")),
+                texts => Err(format!("{texts:?}")),
+            },
+            (other, _) => Err(format!("{other:?}")),
+        }
+    }
+
+    /// Close every host the session holds.
+    pub fn close(&mut self) {
+        for held in self.held.values_mut() {
+            let _ = held.host.send(Record::Close);
+        }
+        self.held.clear();
+    }
+}

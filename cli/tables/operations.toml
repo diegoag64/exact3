@@ -64,9 +64,12 @@ refusals = [
 # list named arguments, to 11,912 bytes.
 # Lowered by the session verbs' optional host (LLP 1172.025 A2a): their host
 # line is 2 bytes shorter, to 11,890 bytes.
+# Raised by the hosts a session holds (LLP 1172.025 A2a): ten session rows list
+# `web` and `ios`, so each page's host line names them and its usage takes
+# `[host]`, to 12,190 bytes.
 [budget]
 verbs = 17
-help_bytes = 11890
+help_bytes = 12190
 
 [[flag]]
 name = "json"
@@ -479,7 +482,7 @@ work it released, under .exact/, until it is closed; every later verb reaches
 it there. The first open boots at the URL; a later one navigates, as a link
 does."""
 handler = "exact_session::cli::open"
-hosts = []
+hosts = ["web", "ios"]
 engine = true
 target = { name = "url", required = true, help = "A URL the app's routes declare, such as /notes/2." }
 side_effects = ["writes-files", "spawns"]
@@ -524,7 +527,7 @@ description = """
 Presses the first node carrying the test id, and reports what its turn
 released and cancelled."""
 handler = "exact_session::cli::press"
-hosts = []
+hosts = ["web", "ios"]
 engine = true
 target = { name = "test-id", required = true, help = "The node's test id." }
 side_effects = []
@@ -542,7 +545,8 @@ output = '''
     "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
     "url": { "type": "string" },
     "released": { "type": "array", "items": { "$ref": "#/$defs/released_request" } },
-    "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." }
+    "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." },
+    "through": { "type": "string", "description": "On a host: `platform`, or `engine: ` and why the input skipped the platform's own path." }
   },
   "$defs": {
     "released_request": {
@@ -568,7 +572,7 @@ summary = "Set a field's text, as one turn."
 description = """
 Gives the field with the test id its whole new text, as typing it would."""
 handler = "exact_session::cli::type_text"
-hosts = []
+hosts = ["web", "ios"]
 engine = true
 target = { name = "test-id", required = true, help = "The field's test id." }
 args = [{ name = "text", type = "string", required = true, help = "The field's new text." }]
@@ -587,7 +591,8 @@ output = '''
     "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
     "url": { "type": "string" },
     "released": { "type": "array", "items": { "$ref": "#/$defs/released_request" } },
-    "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." }
+    "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." },
+    "through": { "type": "string", "description": "On a host: `platform`, or `engine: ` and why the input skipped the platform's own path." }
   },
   "$defs": {
     "released_request": {
@@ -613,7 +618,7 @@ summary = "Go Back, as the platform's Back does."
 description = """
 Runs the platform's Back from the selected visit, as one turn."""
 handler = "exact_session::cli::back"
-hosts = []
+hosts = ["web", "ios"]
 engine = true
 side_effects = []
 progress = "none"
@@ -630,7 +635,8 @@ output = '''
     "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
     "url": { "type": "string" },
     "released": { "type": "array", "items": { "$ref": "#/$defs/released_request" } },
-    "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." }
+    "cancelled": { "type": "array", "items": { "type": "integer" }, "description": "Tickets the app let go." },
+    "through": { "type": "string", "description": "On a host: `platform`, or `engine: ` and why the input skipped the platform's own path." }
   },
   "$defs": {
     "released_request": {
@@ -657,7 +663,7 @@ description = """
 The texts under the first node with the test id, in tree order: its text nodes
 and its fields' values."""
 handler = "exact_session::cli::show"
-hosts = []
+hosts = ["web", "ios"]
 engine = true
 target = { name = "test-id", required = true, help = "The node's test id." }
 side_effects = []
@@ -685,7 +691,7 @@ description = """
 Each request the session holds for an answer, by ticket. Nothing goes to a
 network; `exact answer` gives each its reply."""
 handler = "exact_session::cli::requests"
-hosts = []
+hosts = ["web", "ios"]
 engine = true
 side_effects = []
 progress = "none"
@@ -727,7 +733,7 @@ Delivers a reply to the request with the ticket, as one turn: a response whose
 body is the file (status 200 unless given), or a failure that reached no
 server."""
 handler = "exact_session::cli::answer"
-hosts = []
+hosts = ["web", "ios"]
 engine = true
 target = { name = "ticket", required = true, help = "The request's ticket, from `exact requests`." }
 args = [
@@ -777,7 +783,7 @@ description = """
 Returns when the condition holds, checked after each turn, or refuses when the
 bound passes, naming the last value seen."""
 handler = "exact_session::cli::wait"
-hosts = []
+hosts = ["web", "ios"]
 engine = true
 target = { name = "test-id", required = false, help = "The node `--shows` reads." }
 args = [
@@ -809,7 +815,7 @@ description = """
 The declaration's file and text, and each style property with the design token
 it resolved through."""
 handler = "exact_session::cli::inspect"
-hosts = []
+hosts = ["web", "ios"]
 engine = true
 target = { name = "test-id", required = true, help = "The node's test id." }
 side_effects = []
@@ -876,7 +882,7 @@ Builds the app's engine again and replays the session's journal to the
 checkpoint. It stands only if the replay gives the same turn records; the
 session then continues from there."""
 handler = "exact_session::cli::reopen"
-hosts = []
+hosts = ["web", "ios"]
 engine = true
 target = { name = "checkpoint", required = true, help = "A checkpoint id, from any session verb's result." }
 side_effects = []

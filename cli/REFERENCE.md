@@ -924,14 +924,14 @@ Its result, when it passes:
 ```text
 exact open: Open a URL in the app's session, starting the session if none runs.
 
-Usage: exact open <url>
+Usage: exact open [host] <url>
 
 The app is the directory's app.contract. Its session holds one engine and the
 work it released, under .exact/, until it is closed; every later verb reaches
 it there. The first open boots at the URL; a later one navigates, as a link
 does.
 
-Hosts: the session's engine.
+Hosts: web, ios; or none, for the session's engine.
 Target: <url>, required. A URL the app's routes declare, such as /notes/2.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, spawns.
@@ -1019,12 +1019,12 @@ Its result, when it passes:
 ```text
 exact press: Press the node with a test id, as one turn.
 
-Usage: exact press <test-id>
+Usage: exact press [host] <test-id>
 
 Presses the first node carrying the test id, and reports what its turn
 released and cancelled.
 
-Hosts: the session's engine.
+Hosts: web, ios; or none, for the session's engine.
 Target: <test-id>, required. The node's test id.
 Global flags: --json, --strict, --help.
 Side effects: none.
@@ -1093,6 +1093,10 @@ Its result, when it passes:
       },
       "type": "array"
     },
+    "through": {
+      "description": "On a host: `platform`, or `engine: ` and why the input skipped the platform's own path.",
+      "type": "string"
+    },
     "url": {
       "type": "string"
     }
@@ -1112,11 +1116,11 @@ Its result, when it passes:
 ```text
 exact type: Set a field's text, as one turn.
 
-Usage: exact type <test-id> --text <string>
+Usage: exact type [host] <test-id> --text <string>
 
 Gives the field with the test id its whole new text, as typing it would.
 
-Hosts: the session's engine.
+Hosts: web, ios; or none, for the session's engine.
 Target: <test-id>, required. The field's test id.
 Arguments:
   --text <string>  required. The field's new text.
@@ -1187,6 +1191,10 @@ Its result, when it passes:
       },
       "type": "array"
     },
+    "through": {
+      "description": "On a host: `platform`, or `engine: ` and why the input skipped the platform's own path.",
+      "type": "string"
+    },
     "url": {
       "type": "string"
     }
@@ -1206,11 +1214,11 @@ Its result, when it passes:
 ```text
 exact back: Go Back, as the platform's Back does.
 
-Usage: exact back
+Usage: exact back [host]
 
 Runs the platform's Back from the selected visit, as one turn.
 
-Hosts: the session's engine.
+Hosts: web, ios; or none, for the session's engine.
 Target: none.
 Global flags: --json, --strict, --help.
 Side effects: none.
@@ -1279,6 +1287,10 @@ Its result, when it passes:
       },
       "type": "array"
     },
+    "through": {
+      "description": "On a host: `platform`, or `engine: ` and why the input skipped the platform's own path.",
+      "type": "string"
+    },
     "url": {
       "type": "string"
     }
@@ -1298,12 +1310,12 @@ Its result, when it passes:
 ```text
 exact show: Print the texts a node shows.
 
-Usage: exact show <test-id>
+Usage: exact show [host] <test-id>
 
 The texts under the first node with the test id, in tree order: its text nodes
 and its fields' values.
 
-Hosts: the session's engine.
+Hosts: web, ios; or none, for the session's engine.
 Target: <test-id>, required. The node's test id.
 Global flags: --json, --strict, --help.
 Side effects: none.
@@ -1346,12 +1358,12 @@ Its result, when it passes:
 ```text
 exact requests: List the work the app released that is not yet answered.
 
-Usage: exact requests
+Usage: exact requests [host]
 
 Each request the session holds for an answer, by ticket. Nothing goes to a
 network; `exact answer` gives each its reply.
 
-Hosts: the session's engine.
+Hosts: web, ios; or none, for the session's engine.
 Target: none.
 Global flags: --json, --strict, --help.
 Side effects: none.
@@ -1426,13 +1438,13 @@ Its result, when it passes:
 ```text
 exact answer: Answer one outstanding request with a response file or a failure.
 
-Usage: exact answer <ticket> [--body <path>] [--status <integer>] [--failed <string>]
+Usage: exact answer [host] <ticket> [--body <path>] [--status <integer>] [--failed <string>]
 
 Delivers a reply to the request with the ticket, as one turn: a response whose
 body is the file (status 200 unless given), or a failure that reached no
 server.
 
-Hosts: the session's engine.
+Hosts: web, ios; or none, for the session's engine.
 Target: <ticket>, required. The request's ticket, from `exact requests`.
 Arguments:
   --body <path>  optional. The response's body.
@@ -1524,12 +1536,12 @@ Its result, when it passes:
 ```text
 exact wait: Wait until a node shows a text or a request settles.
 
-Usage: exact wait [test-id] [--shows <string>] [--settled <integer>] --within <integer>
+Usage: exact wait [host] [test-id] [--shows <string>] [--settled <integer>] --within <integer>
 
 Returns when the condition holds, checked after each turn, or refuses when the
 bound passes, naming the last value seen.
 
-Hosts: the session's engine.
+Hosts: web, ios; or none, for the session's engine.
 Target: <test-id>, optional. The node `--shows` reads.
 Arguments:
   --shows <string>  optional. A text the node shows.
@@ -1570,12 +1582,12 @@ Its result, when it passes:
 ```text
 exact inspect: Print where a node was declared and the tokens its style read.
 
-Usage: exact inspect <test-id>
+Usage: exact inspect [host] <test-id>
 
 The declaration's file and text, and each style property with the design token
 it resolved through.
 
-Hosts: the session's engine.
+Hosts: web, ios; or none, for the session's engine.
 Target: <test-id>, required. The node's test id.
 Global flags: --json, --strict, --help.
 Side effects: none.
@@ -1686,13 +1698,13 @@ Its result, when it passes:
 ```text
 exact reopen: Reopen a checkpoint: a fresh engine replayed to it.
 
-Usage: exact reopen <checkpoint>
+Usage: exact reopen [host] <checkpoint>
 
 Builds the app's engine again and replays the session's journal to the
 checkpoint. It stands only if the replay gives the same turn records; the
 session then continues from there.
 
-Hosts: the session's engine.
+Hosts: web, ios; or none, for the session's engine.
 Target: <checkpoint>, required. A checkpoint id, from any session verb's result.
 Global flags: --json, --strict, --help.
 Side effects: none.

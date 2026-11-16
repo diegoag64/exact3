@@ -993,6 +993,8 @@ dependencies = [
  "exact-op",
  "exact-scene",
  "exact-session-api",
+ "exact-session-host",
+ "exact-session-host-interim",
  "serde_json",
 ]
 
