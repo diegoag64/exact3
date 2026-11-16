@@ -2,7 +2,7 @@
 
 A read-only trial for LLP 1177.016. No production piece depends on it.
 The interface is `app-census [APP_DIRECTORY ...]`; without arguments it runs
-hello, notes, Caltrain, the complete web fixture (nine app entries), Forma
+hello, notes, Caltrain, the complete web fixture (eleven app entries), Forma
 starter and duo-lab. It writes one JSON record per entry under `data/` and
 prints the same records as JSON lines. Run from the repository:
 
@@ -37,12 +37,23 @@ location. Source implementation locations identify plan-wide assumptions.
 
 Controls must compile, open to a scene and publish. Their engine and web table
 audits must be empty. The known notes text-alignment gap is counted separately
-as an Apple finding; hello's iOS session is refused by the notes-only carrier.
+as an Apple finding. The resident source audit reads its optional design and
+manifest identity.
 Retained seeds mutate hello's node kind, omit a required router link and place
-unsupported image and canvas nodes through the same audit.
+unsupported native-view and canvas nodes through the same audit.
 The suite also compares the published fixture controls, compiler diagnostic
 counts, deduplication and whole-fixture enumeration. The ceiling is 599 lines
 across the trial's Rust source, including tests; the ceiling test fails on growth.
 
 No existing code is replaced or deleted. The trial exemption is inherited from
 the `trials` row in `pieces.toml` (LLP 1177.010 §3).
+
+The node and property recount runs without Apple builds:
+
+```sh
+EXACT_NODES_RECOUNT="$PWD/trials/app-census/data/nodes-after.json" cargo test --locked --manifest-path trials/app-census/Cargo.toml web_nodes_and_props_recount -- --nocapture
+```
+
+It covers all sixteen workload entries, records compiler-blocked entries as unknown,
+and retains each refusal class and site. The before record preserves the original
+node and property whitelist reading. The test refuses any new class or site-count growth.

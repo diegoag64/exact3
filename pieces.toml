@@ -82,6 +82,10 @@ interface = "web/src/lib.rs"
 # arms are deleted; CSS names are read from Contract's. Release publications retain their bytes.
 # 3707 -> 3811 (+104) buys one-shot timer emission, gate and key transitions,
 # stale-owner refusal and wiring; timer-free publications retain their bytes.
+# 3811 -> 4349 (+538) buys exhaustive node/property dispositions, namespace creation,
+# typed value printers, reference preflight and routed-link refusal; the two whitelists are deleted.
+# The merged ceiling adds the independently qualified timer and node/property changes.
+
 # 3707 -> 4086 (+379, laid out by the repository formatter) buys the expression table
 # (expr.rs): a disposition for each of the 54 operations and 61 standard functions, checked
 # exhaustive at compile time; scopes for rows, indices and match values nested as the
@@ -91,7 +95,9 @@ interface = "web/src/lib.rs"
 # Both meet at 4190; +3 buys one predicate for the transactional turn that a mutation or
 # a timer selects (resource.rs, used by the translator and the timer's sites) and a
 # scalar equality printed `===` as its row states. The timer's page retains its bytes.
-ceiling = 4193
+# The merged expression and node/property contributions are counted together:
+# 4193 accepted expression/timer lines plus 538 node/property lines = 4731.
+ceiling = 4731
 
 [[piece]]
 path = "cli"

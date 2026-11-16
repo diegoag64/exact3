@@ -6,19 +6,18 @@ use exact_diag::{Diagnostic, Range};
 use exact_kernel::{Kernel, NodeRef, NodeType, PropId, RowValue, StyleId};
 use exact_runner::Runner;
 use std::{collections::BTreeMap, path::Path};
+#[path = "nodes.rs"]
+pub(crate) mod nodes;
+#[cfg(test)]
+#[path = "nodes_tests.rs"]
+mod nodes_tests;
+#[path = "props.rs"]
+pub(crate) mod props;
 #[path = "styles.rs"]
 pub(crate) mod styles;
 #[cfg(test)]
 #[path = "styles_tests.rs"]
 mod styles_tests;
-const ELEMENTS: &[(NodeType, &str)] = &[
-    (NodeType::TextInput, "input"),
-    (NodeType::Control, "button"),
-    (NodeType::Pressable, "a"),
-    (NodeType::Pressable, "button"),
-    (NodeType::View, "div"),
-    (NodeType::Text, "div"),
-];
 pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -39,6 +38,7 @@ struct Context<'a> {
     routes: &'a [(String, String)],
     census: &'a mut crate::census::Census,
     live: bool,
+    ids: Vec<String>,
 }
 
 pub(crate) fn project(
@@ -63,6 +63,24 @@ pub(crate) fn project(
         routes,
         census,
         live,
+        ids: runner
+            .kernel()
+            .roots()
+            .iter()
+            .flat_map(|id| {
+                fn ids(node: NodeRef<'_>, out: &mut Vec<String>) {
+                    if let Some(id) = node.props.str(PropId::Id) {
+                        out.push(id.into());
+                    }
+                    for child in node.child_nodes() {
+                        ids(child, out);
+                    }
+                }
+                let mut out = Vec::new();
+                ids(runner.kernel().node(*id).unwrap(), &mut out);
+                out
+            })
+            .collect(),
     };
     for (index, root) in runner.kernel().roots().iter().enumerate() {
         let node = runner.kernel().node(*root).expect("A kernel root exists");
@@ -70,6 +88,7 @@ pub(crate) fn project(
     }
     if live {
         crate::resource::script(runner.plan(), &mut page, context.census).map_err(unsupported)?;
+        nodes::runtime(runner.plan(), &mut page.html).map_err(unsupported)?;
     } else {
         page.html
             .push_str(&page.active.script(runner.plan(), context.census));
@@ -90,6 +109,7 @@ fn emit(
         routes,
         census,
         live,
+        ids,
     } = context;
     let site = runner
         .site_of(node.id)
@@ -113,22 +133,10 @@ fn emit(
             .range(range)
             .into());
     }
-    let (_, tag) = ELEMENTS
-        .iter()
-        .find(|(kind, tag)| {
-            *kind == node.node_type
-                && (*kind != NodeType::Pressable || node.props.str(PropId::Href).is_some() == (*tag == "a"))
-                && (*kind != NodeType::Control || node.props.str(PropId::Type) == Some("button"))
-        })
-        .ok_or_else(|| {
-            unsupported(format!(
-                "Node {} needs {:?} projection",
-                site.0, node.node_type
-            ))
-            .range(range.clone())
-        })?;
+    let (tag, namespace) = nodes::element(node.node_type, node.props)
+        .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
     let heading = heading_tag(&node.props).map_err(|e| unsupported(e).range(range.clone()))?;
-    let tag = heading.as_deref().unwrap_or_else(|| if crate::routes::joined(runner.plan()) { node.props.str(PropId::SemanticTag).unwrap_or(tag) } else { tag });
+    let tag = heading.as_deref().unwrap_or(tag);
     let pressable = node.node_type == NodeType::Pressable && tag == "button";
     let reset = if pressable { RESET } else { "" };
     let css = styles(&node, site.0, runner.plan(), census)
@@ -142,17 +150,17 @@ fn emit(
             continue;
         }
         match id {
-            PropId::Value if node.node_type == NodeType::TextInput => attrs.push_str(&format!(
-                " value=\"{}\"",
-                escape(value.as_str().unwrap_or(""))
-            )),
             PropId::AccessibilityRole
                 if node.node_type == NodeType::TextInput && value.as_str() == Some("textbox") => {}
-            PropId::Text if node.node_type == NodeType::Text => {}
+            PropId::Text
+                if matches!(
+                    node.node_type,
+                    NodeType::Text | NodeType::SvgText | NodeType::SvgTSpan
+                ) => {}
             PropId::NavigationKey => {}
-            PropId::SemanticTag if crate::routes::joined(runner.plan()) => {}
+            PropId::SemanticTag => {}
             PropId::NavigationBack if value.as_str() == Some("") => {}
-            PropId::Href => {
+            PropId::Href if namespace == nodes::HTML => {
                 if tag != "a" {
                     return Err(unsupported("A link handler needs anchor projection")
                         .range(range.clone())
@@ -173,31 +181,25 @@ fn emit(
                 attrs.push_str(&format!(" href=\"{}\"", escape(&href)));
             }
             PropId::AccessibilityRole
-                if node.node_type == NodeType::Pressable && value.as_str() == Some(if pressable { "button" } else { "link" }) => {}
-            PropId::Disabled if value.as_bool() == Some(true) => attrs.push_str(" disabled"),
-            PropId::Disabled if value.as_bool() == Some(false) => {}
+                if node.node_type == NodeType::Pressable
+                    && value.as_str() == Some(if pressable { "button" } else { "link" }) => {}
+            PropId::Type if node.node_type == NodeType::Control && tag == "progress" => {}
             PropId::Type if node.node_type == NodeType::Control => {
                 attrs.push_str(" type=\"button\"")
             }
             PropId::AccessibilityRole
-                if node.node_type == NodeType::Control && value.as_str() == Some("button") => {}
+                if node.node_type == NodeType::Control
+                    && value.as_str()
+                        == Some(if tag == "progress" {
+                            "progressbar"
+                        } else {
+                            "button"
+                        }) => {}
             PropId::AccessibilityRole | PropId::AccessibilityHeadingLevel if heading.is_some() => {}
             PropId::FontShorthand if heading.is_some() => {}
-            PropId::TestId => attrs.push_str(&format!(
-                " data-testid=\"{}\"",
-                escape(value.as_str().unwrap_or(""))
-            )),
-            PropId::AccessibilityLabel => attrs.push_str(&format!(
-                " aria-label=\"{}\"",
-                escape(value.as_str().unwrap_or(""))
-            )),
-            _ => {
-                return Err(
-                    unsupported(format!("Node {} needs property {}", site.0, id.name()))
-                        .range(range.clone())
-                        .into(),
-                )
-            }
+            _ => attrs.push_str(&props::attribute(id, value, tag, namespace, ids).map_err(
+                |e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()),
+            )?),
         }
         // Document identity and native anchor roles are supplied by the HTML element.
         for binding in runner.plan().node(site).bindings.iter() {
@@ -232,10 +234,13 @@ fn emit(
         page.html.push_str(&format!(" style=\"{}\"", escape(&css)));
     }
     page.html.push('>');
-    if tag == "input" {
+    if matches!(tag, "input" | "img") {
         return Ok(());
     }
-    if node.node_type == NodeType::Text {
+    if matches!(
+        node.node_type,
+        NodeType::Text | NodeType::SvgText | NodeType::SvgTSpan
+    ) {
         page.html
             .push_str(&escape(node.props.str(PropId::Text).unwrap_or("")));
     }

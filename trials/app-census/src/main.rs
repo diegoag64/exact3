@@ -3,6 +3,8 @@
 #[path = "../../../web/src/active.rs"] mod active;
 #[path = "../../../web/src/admission.rs"] mod admission;
 #[path = "../../../web/src/census.rs"] mod census;
+#[path = "../../../web/src/clock.rs"]
+mod clock;
 #[path = "../../../web/src/diagnostic.rs"] mod diagnostic;
 #[path = "../../../web/src/expr.rs"] mod expr;
 #[path = "../../../web/src/lowering.rs"] mod lowering;
@@ -82,7 +84,6 @@ fn survey(app: &Path) -> Value {
             Err(e)=>json!({"bake_refusal":public(&e.to_string())}),
         };
     }
-    if !app.join("app.forma").is_file() { out["session-design"]=json!({"class":"resident requires app.forma","location":line("apple/tool/src/build/resident.rs","source.with_extension(\"forma\")")}); }
     let mut builds=json!({});
     for development in [true,false] {
         let mode=if development {"development"} else {"release"};
@@ -109,9 +110,9 @@ fn survey(app: &Path) -> Value {
         "simulator":"Caltrain development product launches once if built; result and cleanup are recorded under apple-builds"
     });
     out["session-assumptions"]=json!([
-        {"class":"notes-only carrier","location":line("apple/tool/src/build/resident.rs","app.canonicalize()")},
-        {"class":"design file required by resident copy","location":line("apple/tool/src/build/resident.rs","source.with_extension(\"forma\")")},
-        {"class":"resident app identity is notes","location":line("apple/tool/src/build.rs","\"notes\",")},
+        {"class":"resident validates source entry","location":line("apple/tool/src/build/resident.rs","fs::metadata(app.join")},
+        {"class":"resident design is optional","location":line("apple/tool/src/build/resident.rs","Err(e) if e.kind()")},
+        {"class":"resident identity comes from manifest","location":line("apple/tool/src/build/resident.rs","let id = contract::Manifest::read")},
         {"class":"interim data source refuses app queries","location":line("engine/interim/src/lib.rs","Err(DataError::UnknownSource")},
         {"class":"web needs index.html","location":line("session/web/src/lib.rs","publication.join(\"index.html\")")},
         {"class":"web needs sessionHost","location":line("session/web/src/lib.rs","if !page.contains")},
@@ -191,8 +192,22 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
             parts.next()==Some(&name) && parts.next().is_none_or(|v|control.as_deref()==Some(v))
         });
         if !has_kind { add(&mut f,"apple",format!("scene.kind:{name}{}",control.as_ref().map_or(String::new(),|c|format!(":{c}"))),format!("node:{i}"),at.clone()); }
-        if ![N::View as u8,N::Text as u8,N::Pressable as u8,N::Control as u8,N::TextInput as u8].contains(&n.node_type) || (n.node_type==N::Control as u8 && control.as_deref()!=Some("button")) {
-            add(&mut f,"web",format!("{} node projection",if live{"resource"}else{"static"}),format!("node:{i}:{name}"),at.clone());
+        if !matches!(
+            projection::nodes::disposition(N::from_wire(n.node_type).unwrap()),
+            projection::nodes::Disposition::Element(..)
+        ) || (n.node_type == N::Control as u8
+            && !matches!(control.as_deref(), Some("button" | "progress")))
+        {
+            add(
+                &mut f,
+                "web",
+                format!(
+                    "{} node projection",
+                    if live { "resource" } else { "static" }
+                ),
+                format!("node:{i}:{name}"),
+                at.clone(),
+            );
         }
         if n.handlers.len>1 { add(&mut f,"web","one handler per node is required".into(),format!("node:{i}"),at.clone()); }
         if !live && admission::repeated(p,n.parent,n.arm) && (!n.handlers.is_empty() || n.bindings.iter().any(|id|active::reads_state(p,p.binding(id).expr))) {
@@ -212,11 +227,35 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                 if (row["layout"]!=true || row["text"]==true) && !field.starts_with("border_") && !["background_color","text_color","font_size","position_type","z_index","isolation","overflow_x","overflow_y","appearance"].contains(&field) && !(heading && ["font_weight","line_height"].contains(&field)) {
                     add(&mut f,"apple",format!("style not carried:{field}"),site.clone(),at.clone());
                 }
-            } else if b.kind==B::Prop {
-                let name=props.iter().find(|r|r["id"]==b.id).unwrap()["name"].as_str().unwrap();
-                let accepted=[P::Text,P::Value,P::TestId,P::Type,P::AccessibilityLabel,P::AccessibilityRole,P::Disabled,P::AccessibilityHeadingLevel,P::FontShorthand,P::NavigationKey,P::NavigationBack,P::SemanticTag];
-                if !accepted.iter().any(|p|*p as u16==b.id) && !(b.id==P::Href as u16 && !live) {
-                    add(&mut f,"web",format!("{} property {name} projection",if live{"resource"}else{"static"}),site.clone(),at.clone());
+            } else if b.kind == B::Prop {
+                let name = props.iter().find(|r| r["id"] == b.id).unwrap()["name"]
+                    .as_str()
+                    .unwrap();
+                let accepted = matches!(
+                    projection::props::disposition(P::from_wire(b.id).unwrap()),
+                    projection::props::Disposition::Attribute(..)
+                        | projection::props::Disposition::Text
+                        | projection::props::Disposition::Element
+                        | projection::props::Disposition::Route
+                        | projection::props::Disposition::Typography
+                ) && !(b.id == P::Href as u16
+                    && live
+                    && routes::enabled(p)
+                    && matches!(
+                        projection::nodes::disposition(N::from_wire(n.node_type).unwrap()),
+                        projection::nodes::Disposition::Element(_, projection::nodes::HTML)
+                    ));
+                if !accepted {
+                    add(
+                        &mut f,
+                        "web",
+                        format!(
+                            "{} property {name} projection",
+                            if live { "resource" } else { "static" }
+                        ),
+                        site.clone(),
+                        at.clone(),
+                    );
                 }
                 if name=="presentation" {
                     if let Ok(body)=lowering::lower(p,b.expr) { if let lowering::Expr::Text(value)=body.value {
@@ -291,7 +330,6 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
     }
     if p.resources.iter().any(|r|!p.str(r.source).starts_with("exact")) && app.join("data/Cargo.toml").exists() { for stage in ["web","apple"] { add(&mut f,stage,"Rust data crate not linked".into(),"data/Cargo.toml".into(),public(&app.join("data/Cargo.toml").display().to_string())); } }
     if app.join("logic/Cargo.toml").exists() { for stage in ["web","apple"] { add(&mut f,stage,"Rust logic crate not linked".into(),"logic/Cargo.toml".into(),public(&app.join("logic/Cargo.toml").display().to_string())); } }
-    if app!=root().join("apps/notes") { add(&mut f,"session-ios","notes-only carrier".into(),"app".into(),line("apple/tool/src/build/resident.rs","app.canonicalize()")); }
     for key in ["widgets","watch","live_activities"] { if manifest.get(key).is_some() { add(&mut f,"apple",format!("manifest not carried:{key}"),key.into(),public(&app.join("app.json").display().to_string())); } }
     f.value()
 }

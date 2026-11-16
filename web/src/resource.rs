@@ -123,18 +123,16 @@ fn nested(
         .filter(|(_, n)| n.parent == parent && n.arm == arm)
     {
         let mut tokens = std::collections::BTreeMap::new();
-        let pressable = node.node_type == NodeType::Pressable as u8;
-        let tag = match node.node_type {
-            n if n == NodeType::View as u8 || n == NodeType::Text as u8 => "div",
-            n if n == NodeType::Control as u8 || pressable => "button",
-            n if n == NodeType::TextInput as u8 => "input",
-            _ => return Err("resource node projection".into()),
-        };
-        let heading=heading_tag(plan,&node)?;
-        let semantic=node.bindings.iter().map(|id|plan.binding(id)).find(|b|b.kind==BindingKind::Prop && b.id==PropId::SemanticTag as u16).map(|b|expr(plan,b.expr)).transpose()?;
-        let tag=heading.as_deref().unwrap_or_else(|| if semantic.as_deref()==Some("\"main\""){ "main" }else{tag});
-        let (mut attrs, mut styles, mut text, mut press, mut inert) = (vec![], vec![], None, "null".to_string(), String::new());
-        if pressable { attrs.push("type:\"button\"".into()); styles.push(quote(crate::projection::RESET)); }
+        let (element, namespace) = crate::projection::nodes::plan_element(plan, &node)?;
+        let heading = heading_tag(plan, &node)?;
+        let tag = heading.as_deref().unwrap_or(&element);
+        let pressable = node.node_type == NodeType::Pressable as u8 && tag == "button";
+        let (mut attrs, mut styles, mut text, mut press, mut inert) =
+            (vec![], vec![], None, "null".to_string(), String::new());
+        if pressable {
+            attrs.push("type:\"button\"".into());
+            styles.push(quote(crate::projection::RESET));
+        }
         for id in node.bindings.iter() {
             let b = plan.binding(id);
             let value = lower(plan, b.expr, scope)?;
@@ -162,18 +160,44 @@ fn nested(
                 styles.push(quote(&css));
             } else if b.kind == BindingKind::Prop {
                 match b.id {
-                    n if n == PropId::NavigationKey as u16 && !outlet.is_empty() && !node.bindings.iter().any(|b| plan.binding(b).id == PropId::NavigationBack as u16) => inert = format!(",inert:{value}!=={outlet}"),
-                    n if n == PropId::AccessibilityRole as u16 && pressable && value == "\"button\"" => {},
-                    n if n == PropId::Disabled as u16 && ["true", "false"].contains(&value.as_str()) => if value == "true" { attrs.push("disabled:\"\"".into()) },
-                    n if crate::routes::joined(plan) && [PropId::SemanticTag as u16,PropId::NavigationKey as u16,PropId::NavigationBack as u16].contains(&n) => {},
-                    n if heading.is_some() && [PropId::AccessibilityRole as u16,PropId::AccessibilityHeadingLevel as u16,PropId::FontShorthand as u16].contains(&n) => {},
+                    n if n == PropId::NavigationKey as u16
+                        && !outlet.is_empty()
+                        && !node
+                            .bindings
+                            .iter()
+                            .any(|b| plan.binding(b).id == PropId::NavigationBack as u16) =>
+                    {
+                        inert = format!(",inert:{value}!=={outlet}")
+                    }
+                    n if n == PropId::AccessibilityRole as u16
+                        && pressable
+                        && value == "\"button\"" => {}
+                    n if PropId::from_wire(n)
+                        .is_some_and(crate::projection::props::is_presence)
+                        && value == "false" => {}
+                    n if n == PropId::SemanticTag as u16 => {}
+                    n if crate::routes::joined(plan)
+                        && [PropId::NavigationKey as u16, PropId::NavigationBack as u16]
+                            .contains(&n) => {}
+                    n if n == PropId::Type as u16 && tag == "progress" => {}
+                    n if n == PropId::AccessibilityRole as u16
+                        && node.node_type == NodeType::Control as u8
+                        && value == "\"progressbar\"" => {}
+                    n if heading.is_some()
+                        && [
+                            PropId::AccessibilityRole as u16,
+                            PropId::AccessibilityHeadingLevel as u16,
+                            PropId::FontShorthand as u16,
+                        ]
+                        .contains(&n) => {}
                     n if n == PropId::Text as u16 => text = Some(value),
-                    n if n == PropId::Value as u16 => attrs.push(format!("value:{value}")),
-                    n if n == PropId::AccessibilityLabel as u16 => attrs.push(format!("'aria-label':{value}")),
-                    n if n == PropId::TestId as u16 => attrs.push(format!("'data-testid':{value}")),
-                    n if n == PropId::Type as u16 => attrs.push(format!("type:{value}")),
-                    n if n == PropId::AccessibilityRole as u16 => attrs.push(format!("role:{value}")),
-                    _ => return Err(format!("resource property {} projection",b.id)),
+                    n => attrs.push(crate::projection::props::expression(
+                        plan,
+                        PropId::from_wire(n).ok_or("unknown property")?,
+                        &value,
+                        tag,
+                        namespace,
+                    )?),
                 }
             } else {
                 return Err("resource binding projection".into());
@@ -246,7 +270,12 @@ fn nested(
         rows.push((
             node.order,
             format!(
-                "{{tag:'{tag}',key:'n{id}'+k,attrs:{{{}}},{content}{interaction}{inert}}}",
+                "{{tag:'{tag}'{},key:'n{id}'+k,attrs:{{{}}},{content}{interaction}{inert}}}",
+                if namespace == crate::projection::nodes::SVG {
+                    format!(",ns:{}", quote(namespace))
+                } else {
+                    String::new()
+                },
                 attrs.join(",")
             ),
         ));

@@ -1,0 +1,420 @@
+//! Table-wide cases use the real static projector and live row writer, with
+//! literal HTML/SVG references. The blocking slice pins the browser's verdicts.
+use super::{nodes, props};
+use exact_kernel::{NodeType as N, PropId as P};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .find(|p| p.join("apps/hello/app.json").is_file())
+        .unwrap()
+        .into()
+}
+
+// A literal reference for every projected kind, independent of its disposition.
+fn literal(kind: N) -> &'static str {
+    match kind {
+        N::View | N::Text | N::ScrollView | N::List => "<div></div>",
+        N::Image => "<img src=\"/image.svg\">",
+        N::TextInput => "<input>",
+        N::Control => "<button type=\"button\"></button>",
+        N::Pressable => "<button type=\"button\" style=\"background:none;border:0;padding:0;font:inherit;color:inherit;\"></button>",
+        N::Svg | N::SvgViewport => "<svg></svg>",
+        N::SvgGroup => "<g></g>", N::SvgPath => "<path></path>",
+        N::SvgPolyline => "<polyline></polyline>", N::SvgPolygon => "<polygon></polygon>",
+        N::SvgCircle => "<circle></circle>", N::SvgLine => "<line></line>",
+        N::SvgRect => "<rect></rect>", N::SvgEllipse => "<ellipse></ellipse>",
+        N::SvgDefs => "<defs></defs>", N::SvgLinearGradient => "<linearGradient></linearGradient>",
+        N::SvgRadialGradient => "<radialGradient></radialGradient>", N::SvgStop => "<stop></stop>",
+        N::SvgUse => "<use></use>", N::SvgSymbol => "<symbol></symbol>",
+        N::SvgClipPath => "<clipPath></clipPath>", N::SvgText => "<text></text>",
+        N::SvgTSpan => "<tspan></tspan>", N::SvgMarker => "<marker></marker>",
+        N::SvgMask => "<mask></mask>", N::SvgPattern => "<pattern></pattern>",
+        N::SvgForeignObject => "<foreignObject></foreignObject>", N::SvgFilter => "<filter></filter>",
+        _ => panic!("a newly projected kind needs a literal reference"),
+    }
+}
+
+fn projection(kind: N, property: Option<(P, &str)>, svg: bool) -> (String, String) {
+    let value = property.map_or("\"sample\"", |(_, v)| v);
+    let authored = if value == "true" || value == "false" {
+        format!("inert={value}")
+    } else if !value.starts_with('"') {
+        format!("tabindex={value}")
+    } else {
+        format!("title={value}")
+    };
+    let tag = if property.is_some_and(|p| p.0 == P::Closedby) {
+        "dialog"
+    } else {
+        "view"
+    };
+    let image = if kind == N::Image && property.is_none() {
+        " lang=\"/image.svg\""
+    } else {
+        ""
+    };
+    let source = format!(
+        "component Case\n  view\n    view id=\"target\"\n      {tag} {authored}{image}{}\n",
+        if kind == N::Control {
+            " type=\"button\""
+        } else {
+            ""
+        }
+    );
+    let app = root().join("apps/web-fixture/nodes");
+    let (mut plan, map) =
+        contract::compile_path_source_mapped(&app.join("app.contract"), &source).unwrap();
+    plan.nodes.to_mut()[1].node_type = kind as u8;
+    if svg {
+        plan.nodes.to_mut()[0].node_type = N::Svg as u8;
+    }
+    let source_prop = if value == "true" || value == "false" {
+        P::Inert
+    } else if value.starts_with('"') {
+        P::Title
+    } else {
+        P::TabIndex
+    };
+    for binding in plan.bindings.to_mut().iter_mut() {
+        if kind == N::Image && property.is_none() && binding.id == P::Lang as u16 {
+            binding.id = P::ImageSource as u16;
+        }
+        if binding.kind == exact_plan::BindingKind::Prop && binding.id == source_prop as u16 {
+            if let Some((id, _)) = property {
+                binding.id = id as u16;
+            }
+        }
+    }
+    let runner =
+        super::boot(plan.clone(), "/").unwrap_or_else(|e| panic!("{kind:?} {property:?}: {e:?}"));
+    let page = super::project(&runner, &map, &app, &[], &mut Default::default(), false).unwrap();
+    let live = crate::resource::children(&plan, None, None, &mut Default::default()).unwrap();
+    (page.html, live)
+}
+
+fn prop_values(printer: props::Printer, id: P) -> Vec<(&'static str, &'static str)> {
+    use props::Printer::*;
+    match printer {
+        Presence | Boolean => vec![("true", "true"), ("false", "false")],
+        Number => vec![("2", "2"), ("0", "0")],
+        Reference | References => vec![("\"target\"", "target"), ("\"\"", "")],
+        Image => vec![("\"/image.svg\"", "/image.svg")],
+        Tokens => vec![("\"help  next\"", "help next")],
+        _ => match id {
+            P::AccessibilityRole => vec![("\"button\"", "button"), ("\"checkbox\"", "checkbox")],
+            P::AccessibilityPressed => vec![("\"mixed\"", "mixed"), ("\"false\"", "false")],
+            P::AccessibilityHasPopup => vec![("\"menu\"", "menu")],
+            P::AccessibilityValueNow | P::AccessibilityValueMin | P::AccessibilityValueMax => {
+                vec![("\"25\"", "25")]
+            }
+            P::Popover => vec![("\"auto\"", "auto"), ("\"manual\"", "manual")],
+            P::Command => vec![("\"show-popover\"", "show-popover")],
+            P::Popovertargetaction => vec![("\"toggle\"", "toggle")],
+            P::Closedby => vec![("\"any\"", "any")],
+            P::Href => vec![("\"#target\"", "#target")],
+            P::X1
+            | P::Y1
+            | P::X2
+            | P::Y2
+            | P::Fx
+            | P::Fy
+            | P::Fr
+            | P::TextX
+            | P::TextY
+            | P::TextDx
+            | P::TextDy
+            | P::MarkerWidth
+            | P::MarkerHeight
+            | P::RefX
+            | P::RefY => vec![("\"2\"", "2"), ("\"25%\"", "25%")],
+            P::Points => vec![("\"2,2 12,8 2,16\"", "2,2 12,8 2,16")],
+            P::D => vec![("\"M4 4H28V28H4Z\"", "M4 4H28V28H4Z")],
+            P::ViewBox => vec![("\"0 0 64 64\"", "0 0 64 64")],
+            _ => vec![("\"sample\"", "sample"), ("\"a & < b\"", "a & < b")],
+        },
+    }
+}
+
+fn cases() -> Value {
+    let mut kinds = vec![];
+    let mut properties = vec![];
+    let mut refused = vec![];
+    for kind in N::ALL {
+        match nodes::disposition(kind) {
+            nodes::Disposition::Element(_, ns) => {
+                let svg = ns == nodes::SVG && kind != N::Svg;
+                let (generated, live) = projection(kind, None, svg);
+                // The ordinary title is shared context, outside the row under test.
+                let reference = literal(kind).replacen('>', " title=\"sample\">", 1);
+                let outer = if svg { "svg" } else { "div" };
+                kinds.push(
+                    json!({"key":format!("{kind:?}"), "generated":generated, "live":live,
+                    "reference":format!("<{outer} id=\"target\">{reference}</{outer}>")}),
+                );
+            }
+            nodes::Disposition::Behaviour(why) | nodes::Disposition::NotYet(why) => {
+                assert!(!why.is_empty());
+                refused.push(json!({"kind":format!("{kind:?}"),"reason":why}));
+            }
+        }
+    }
+    for id in P::ALL {
+        if let props::Disposition::Attribute(name, printer, target) = props::disposition(id) {
+            let (kind, tag) = match target {
+                props::Target::Input | props::Target::FormControl | props::Target::Value => {
+                    (N::TextInput, "input")
+                }
+                props::Target::Image => (N::Image, "img"),
+                props::Target::Svg(tags) => match tags.split_ascii_whitespace().next().unwrap() {
+                    "svg" => (N::SvgViewport, "svg"),
+                    "polyline" => (N::SvgPolyline, "polyline"),
+                    "line" => (N::SvgLine, "line"),
+                    "radialGradient" => (N::SvgRadialGradient, "radialGradient"),
+                    "linearGradient" => (N::SvgLinearGradient, "linearGradient"),
+                    "stop" => (N::SvgStop, "stop"),
+                    "clipPath" => (N::SvgClipPath, "clipPath"),
+                    "text" => (N::SvgText, "text"),
+                    "marker" => (N::SvgMarker, "marker"),
+                    "mask" => (N::SvgMask, "mask"),
+                    "pattern" => (N::SvgPattern, "pattern"),
+                    "filter" => (N::SvgFilter, "filter"),
+                    "path" => (N::SvgPath, "path"),
+                    _ => panic!("SVG scope needs a literal reference"),
+                },
+                props::Target::Button => (N::Control, "button"),
+                props::Target::Dialog => (N::View, "dialog"),
+                props::Target::Link => (N::SvgUse, "use"),
+                props::Target::Any => (N::View, "div"),
+            };
+            for (authored, text) in prop_values(printer, id) {
+                let svg = matches!(target, props::Target::Svg(_) | props::Target::Link);
+                // A dialog's semantic tag is fixed by the element table. Supply it
+                // through the same plan path rather than a browser-created twin.
+                let (generated, live) = projection(kind, Some((id, authored)), svg);
+
+                let attribute = if printer == props::Printer::Presence {
+                    if text == "true" {
+                        format!(" {name}")
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    format!(" {name}=\"{}\"", super::escape(text))
+                };
+                let fixed = if kind == N::Control {
+                    " type=\"button\""
+                } else if tag == "dialog" {
+                    " style=\"position:absolute;\""
+                } else {
+                    ""
+                };
+                let end = if matches!(tag, "input" | "img") {
+                    String::new()
+                } else {
+                    format!("</{tag}>")
+                };
+                let outer = if svg { "svg" } else { "div" };
+                properties.push(json!({"key":format!("{}={authored}",id.name()),"property":id.name(),"attribute":name,
+                    "generated":generated,"live":live,"reference":format!("<{outer} id=\"target\"><{tag}{attribute}{fixed}>{end}</{outer}>")}));
+            }
+        } else {
+            let reason = match props::disposition(id) {
+                props::Disposition::Behaviour(why)
+                | props::Disposition::NotYet(why)
+                | props::Disposition::Metadata(why) => why,
+                props::Disposition::Text => "text content is projected by the element",
+                props::Disposition::Element => "the element table projects the semantic tag",
+                props::Disposition::Route => "the URL projection owns this row",
+                props::Disposition::Typography => "heading typography owns this compiler mark",
+                props::Disposition::Attribute(..) => unreachable!(),
+            };
+            assert!(!reason.is_empty());
+            refused.push(json!({"property":id.name(),"reason":reason}));
+        }
+    }
+    let plan = contract::compile("component Runtime\n  state on = true\n  view\n    column\n      svg\n      view inert=on\n").unwrap();
+    let mut runtime = include_str!("resource.js")
+        .split_once("function patch(")
+        .unwrap()
+        .1
+        .split_once("r.exact=")
+        .unwrap()
+        .0
+        .to_string();
+    runtime.insert_str(0, "function patch(");
+    nodes::runtime(&plan, &mut runtime).unwrap();
+    json!({"kinds":kinds,"properties":properties,"refused":refused,"runtime":runtime})
+}
+
+#[test]
+#[ignore = "run by web/tests/nodes-browser.test.mjs"]
+fn nodes_cases_for_browser() {
+    let mut data = cases();
+    let temp = std::env::temp_dir().join(format!(
+        "exact-node-export-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&temp).unwrap();
+    std::fs::copy(
+        root().join("apps/web-fixture/nodes/live.contract"),
+        temp.join("app.contract"),
+    )
+    .unwrap();
+    std::fs::copy(root().join("apps/hello/app.json"), temp.join("app.json")).unwrap();
+    let out = temp.join("site");
+    let built = crate::build(&crate::Build {
+        app: temp.clone(),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    data["list_page"] = std::fs::read_to_string(out.join("index.html"))
+        .unwrap()
+        .into();
+    let out = temp.join("static");
+    let built = crate::build(&crate::Build {
+        app: root().join("apps/web-fixture/nodes"),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    data["static_page"] = std::fs::read_to_string(out.join("index.html"))
+        .unwrap()
+        .into();
+    std::fs::remove_dir_all(&temp).unwrap();
+    std::fs::write(
+        std::env::var("EXACT_NODES_CASES").unwrap(),
+        serde_json::to_vec_pretty(&data).unwrap(),
+    )
+    .unwrap();
+}
+
+fn recorded() -> Value {
+    serde_json::from_slice(
+        &std::fs::read(root().join("web/tests/nodes-chrome.json"))
+            .expect("run the node browser comparison to record its verdicts"),
+    )
+    .unwrap()
+}
+
+fn differences(data: &Value, recorded: &Value) -> Vec<String> {
+    let mut failures: Vec<_> = ["kinds", "properties"]
+        .into_iter()
+        .flat_map(|table| data[table].as_array().unwrap())
+        .filter_map(|case| {
+            let entry = &recorded[case["key"].as_str().unwrap()];
+            (entry["same"] != true
+                || ["generated", "live", "reference"]
+                    .iter()
+                    .any(|field| entry[*field] != case[*field]))
+            .then(|| case["key"].as_str().unwrap().to_string())
+        })
+        .collect();
+    for field in ["runtime", "refused"] {
+        if data[field] != recorded[format!("${field}")] {
+            failures.push(field.into());
+        }
+    }
+    failures
+}
+
+#[test]
+fn nodes_and_props_hold_the_recorded_browser_verdicts() {
+    let failures = differences(&cases(), &recorded());
+    assert!(failures.is_empty(), "browser verdicts differ: {failures:?}");
+}
+
+#[test]
+fn nodes_seeded_mutations_fail_the_recorded_browser_comparison() {
+    let data = cases();
+    let recorded = recorded();
+    assert!(differences(&data, &recorded).is_empty());
+    for (table, key, from, to) in [
+        (
+            "runtime",
+            "runtime",
+            "document.createElementNS(row.ns,row.tag)",
+            "document.createElement(row.tag)",
+        ),
+        (
+            "properties",
+            "accessibilityControls=\"target\"",
+            "target",
+            "absent",
+        ),
+        (
+            "properties",
+            "disabled=false",
+            "attrs:{}",
+            "attrs:{disabled:'false'}",
+        ),
+        (
+            "properties",
+            "placeholder=\"sample\"",
+            "tag:'input'",
+            "tag:'div'",
+        ),
+    ] {
+        let mut seed = data.clone();
+        let value = if table == "runtime" {
+            &mut seed["runtime"]
+        } else {
+            &mut seed[table]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|c| c["key"] == key)
+                .unwrap()["live"]
+        };
+        let original = value.as_str().unwrap();
+        assert!(original.contains(from), "{key} needs the seeded operation");
+        *value = original.replace(from, to).into();
+        assert!(
+            differences(&seed, &recorded)
+                .iter()
+                .any(|failure| failure == key),
+            "{key} seed escaped"
+        );
+    }
+}
+
+#[test]
+fn nodes_live_reference_targets_are_checked_before_publication() {
+    let source = include_str!("../../apps/web-fixture/nodes/live.contract");
+    for (seed, accepted) in [
+        (source.to_string(), true),
+        (
+            source.replace("view id=\"target\"", "view id=\"absent\""),
+            false,
+        ),
+    ] {
+        let plan = contract::compile(&seed).unwrap();
+        let result = crate::resource::children(&plan, None, None, &mut Default::default());
+        if accepted {
+            result.unwrap();
+        } else {
+            assert!(result
+                .unwrap_err()
+                .contains("unresolved or duplicate id target"));
+        }
+    }
+}
+
+#[test]
+fn nodes_item_boolean_selects_presence_removal_without_state_reads() {
+    let source = include_str!("../../apps/web-fixture/nodes/live.contract")
+        .replace("disabled=disabled", "disabled=false");
+    let plan = contract::compile(&source).unwrap();
+    let mut runtime = include_str!("resource.js").to_string();
+    nodes::runtime(&plan, &mut runtime).unwrap();
+    assert!(runtime.contains("if(value===null)node.removeAttribute(name)"));
+}

@@ -16,30 +16,31 @@ fn controls_stay_clean() {
 }
 #[test]
 fn seeded_control_node_refuses_through_the_same_audit() {
-    let (mut p,map)=contract::compile_path_all(&root().join("apps/hello/app.contract"),true).unwrap();
-    let map=map.unwrap();
-    let mut v=json!({"app":"apps/hello","compiler":{"counts":{}},"engine":{"first_scene":{"Ok":"scene"}},"web":{"exit":0},"audit":audit(&p,&map,&root().join("apps/hello"))});
+    let (mut p, map) =
+        contract::compile_path_all(&root().join("apps/hello/app.contract"), true).unwrap();
+    let map = map.unwrap();
+    let mut v = json!({"app":"apps/hello","compiler":{"counts":{}},"engine":{"first_scene":{"Ok":"scene"}},"web":{"exit":0},"audit":audit(&p,&map,&root().join("apps/hello"))});
     control(&v).unwrap();
-    p.nodes.to_mut()[0].node_type=exact_kernel::NodeType::Image as u8;
-    v["audit"]=audit(&p,&map,&root().join("apps/hello"));
-    let refused=control(&v).unwrap_err();
-    println!("seeded Image in hello refused: {refused}");
-    assert_eq!(v["audit"]["web"]["static node projection"]["count"],1);
-    assert_eq!(v["audit"]["apple"]["scene.kind:Image"]["count"],1);
+    p.nodes.to_mut()[0].node_type = exact_kernel::NodeType::NativeView as u8;
+    v["audit"] = audit(&p, &map, &root().join("apps/hello"));
+    let refused = control(&v).unwrap_err();
+    println!("seeded NativeView in hello refused: {refused}");
+    assert_eq!(v["audit"]["web"]["static node projection"]["count"], 1);
+    assert_eq!(v["audit"]["apple"]["scene.kind:NativeView"]["count"], 1);
 }
 #[test]
 fn seeded_multiple_refusals_are_all_counted() {
-    let app=root().join("apps/hello");
-    let (mut plan,map)=contract::compile_path_all(&app.join("app.contract"),true).unwrap();
-    let mut node=plan.nodes.iter().next().unwrap();
-    plan.nodes.to_mut()[0].node_type=exact_kernel::NodeType::Image as u8;
-    node.node_type=exact_kernel::NodeType::Canvas as u8;
+    let app = root().join("apps/hello");
+    let (mut plan, map) = contract::compile_path_all(&app.join("app.contract"), true).unwrap();
+    let mut node = plan.nodes.iter().next().unwrap();
+    plan.nodes.to_mut()[0].node_type = exact_kernel::NodeType::NativeView as u8;
+    node.node_type = exact_kernel::NodeType::Canvas as u8;
     plan.nodes.to_mut().push(node);
-    let result=audit(&plan,&map.unwrap(),&app);
-    assert_eq!(result["web"]["static node projection"]["count"],2);
-    assert_eq!(result["apple"]["scene.kind:Image"]["count"],1);
-    assert_eq!(result["apple"]["scene.kind:Canvas"]["count"],1);
-    println!("seeded Image and Canvas sites retained together across both hosts");
+    let result = audit(&plan, &map.unwrap(), &app);
+    assert_eq!(result["web"]["static node projection"]["count"], 2);
+    assert_eq!(result["apple"]["scene.kind:NativeView"]["count"], 1);
+    assert_eq!(result["apple"]["scene.kind:Canvas"]["count"], 1);
+    println!("seeded NativeView and Canvas sites retained together across both hosts");
 }
 #[test]
 fn seeded_link_omission_is_refused_by_name() {
@@ -52,12 +53,17 @@ fn seeded_link_omission_is_refused_by_name() {
 }
 #[test]
 fn counts_and_whole_fixture_membership_are_not_truncated() {
-    let mut paths=vec![]; discover(&root().join("apps/web-fixture"),&mut paths);
-    assert_eq!(paths.len(),10);
-    let mut f=Findings::default();
-    for site in ["a","b","a"] {f.add("s","c",site,"fixture:1".into(),"table");}
-    let v=f.value(); assert_eq!(v["s"]["c"]["count"],2);
-    assert_eq!(v["s"]["c"]["sites"].as_array().unwrap().len(),2);
+    let mut paths = vec![];
+    discover(&root().join("apps/web-fixture"), &mut paths);
+    assert_eq!(paths.len(), 12);
+    let mut f = Findings::default();
+    for site in ["a", "b", "a"] {
+        f.add("s", "c", site, "fixture:1".into(), "table");
+    }
+    let v = f.value();
+    assert_eq!(v["s"]["c"]["count"], 2);
+    assert_eq!(v["s"]["c"]["sites"].as_array().unwrap().len(), 2);
+
 }
 #[test]
 fn ceiling() {
@@ -114,6 +120,70 @@ fn web_styles_recounted_for_caltrain_and_duo_lab() {
     println!("table refuses {} styles, {} sites, {} locations; by value: {value:?}", table.len(), table.values().map(|r| r.0).sum::<usize>(), locations.len());
     assert_eq!(table.keys().map(String::as_str).collect::<Vec<_>>(), ["position_area", "tint_color", "transition"]);
 }
+
+#[test]
+fn web_nodes_and_props_recount() {
+    let mut rows = serde_json::Map::new();
+    let mut apps = serde_json::Map::new();
+    let mut paths = vec![];
+    for name in [
+        "hello",
+        "notes",
+        "caltrain",
+        "web-fixture",
+        "forma-starter",
+        "duo-lab",
+    ] {
+        let app = root().join(format!("apps/{name}"));
+        if name == "web-fixture" {
+            discover(&app, &mut paths);
+        } else {
+            paths.push(app);
+        }
+    }
+    assert_eq!(paths.len(), 17);
+    for app in paths {
+        let name = app
+            .strip_prefix(root().join("apps"))
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let (plan, map) = match contract::compile_path_all(&app.join("app.contract"), true) {
+            Ok(compiled) => compiled,
+            Err(errors) => {
+                apps.insert(
+                    name.into(),
+                    json!({"unknown":errors.iter().map(|e|&e.id).collect::<Vec<_>>()}),
+                );
+                continue;
+            }
+        };
+        let findings = audit(&plan, &map.unwrap(), &app);
+        let mut classes = serde_json::Map::new();
+        if let Some(web) = findings["web"].as_object() {
+            for (class, value) in web {
+                if class.contains(" node projection") || class.contains(" property ") {
+                    rows.insert(format!("{name}/{class}"), value.clone());
+                    classes.insert(class.clone(), value.clone());
+                }
+            }
+        }
+        apps.insert(name.into(), json!({"classes":classes}));
+    }
+    let before: Value = serde_json::from_str(include_str!("../data/nodes-before.json")).unwrap();
+    for (class, value) in &rows {
+        assert!(
+            value["count"].as_u64().unwrap() <= before["classes"][class]["count"].as_u64().unwrap(),
+            "new class {class}"
+        );
+    }
+    let data = json!({"classes":rows,"apps":apps});
+    if let Some(path) = std::env::var_os("EXACT_NODES_RECOUNT") {
+        std::fs::write(path, serde_json::to_vec_pretty(&data).unwrap()).unwrap();
+    }
+    println!("{data}");
+}
+
 /// The web expression classes, by class: sites and distinct source locations. Run before and after a lowering change.
 #[test]
 #[ignore = "a recount, printed"]
@@ -128,4 +198,5 @@ fn web_expression_classes() {
     }
     for (class,(n,locations)) in &total { println!("class {n} {} {class}",locations.len()); }
     println!("total {} sites, {} locations",total.values().map(|v|v.0).sum::<usize>(),total.values().flat_map(|v|v.1.iter()).collect::<std::collections::BTreeSet<_>>().len());
+
 }

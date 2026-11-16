@@ -859,6 +859,13 @@ measured_ms = 2592
 budget_ms = 5200
 
 [[unit]]
+check = "bun test web/tests/nodes-browser.test.mjs"
+gate = false
+paths = ["web", "apps/web-fixture/nodes", "kernel/tables/schema.json"]
+requires = ["command -v bun", "test -n \"$CHROME\" && test -x \"$CHROME\""]
+reason = "The kind and property tables compare static and live DOM output, accessibility and pixels with literal browser references. Web edits still select the blocking library comparison of recorded markup, runtime and four retained mutations. Schema edits select this hourly command alone: its build reads the schema, while it must not add the entire web library to the schema blocking selection."
+
+[[unit]]
 check = "cargo test -p exact-static-web --test clock"
 gate = false
 package = "exact-static-web"
