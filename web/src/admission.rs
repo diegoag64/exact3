@@ -1,3 +1,6 @@
+#[path = "clock.rs"]
+pub(crate) mod clock;
+
 use exact_diag::Diagnostic;
 use exact_plan::Plan;
 use std::path::Path;
@@ -71,7 +74,11 @@ pub(crate) fn admit(
                 .first()
                 .map(|r| Source::Declaration(plan.str(r.name))),
         ),
-        (!plan.timers.is_empty(), "a timer", None),
+        (
+            clock::requirement(plan, snapshot).is_some(),
+            clock::requirement(plan, snapshot).unwrap_or("a timer"),
+            None,
+        ),
         (!plan.sequences.is_empty(), "a sequence clock", None),
         (!plan.module_events.is_empty(), "a module event", None),
         (

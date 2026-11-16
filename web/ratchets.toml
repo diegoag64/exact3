@@ -74,3 +74,10 @@ raw = 20999
 brotli = 5110
 script = 17898
 script_brotli = 4671
+
+# Deadline scheduling is linked only by timer plans.
+# +10 raw bytes refuse a deadline after its mount is detached; Brotli remains under 350.
+[clock]
+helper_lines = 60
+helper_raw = 581
+helper_brotli = 350

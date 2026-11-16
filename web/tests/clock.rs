@@ -1,0 +1,276 @@
+use std::path::{Path, PathBuf};
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/clock")
+}
+#[test]
+fn clock_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let options = exact_static_web::Build {
+        app: fixture(),
+        out: temp.path().join("site"),
+        development: false,
+        fragment: None,
+    };
+    let result = exact_static_web::build(&options);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let page = std::fs::read_to_string(options.out.join("index.html")).unwrap();
+    assert!(
+        page.contains("const T=["),
+        "an admitted timer must emit its helper"
+    );
+    let bytes = clock_bytes(&page);
+    let lines = std::str::from_utf8(&bytes)
+        .unwrap()
+        .lines()
+        .count()
+        .max(include_str!("../src/clock.js").lines().count());
+    check_clock_cost(&bytes, lines);
+}
+
+#[derive(Default)]
+struct Held;
+impl exact_runner::DataSource for Held {
+    fn query(
+        &mut self,
+        _: &str,
+        _: &[exact_plan::Value],
+    ) -> Result<exact_plan::Value, exact_runner::DataError> {
+        panic!("clock fixture uses asynchronous requests")
+    }
+    fn answer(
+        &mut self,
+        _: &mut exact_runner::Store,
+        _: &str,
+        args: &[exact_plan::Value],
+    ) -> Result<exact_runner::Answer, exact_runner::DataError> {
+        Ok(exact_runner::Answer::Later(exact_runner::Request::get(
+            &format!("https://clock.example/search/{}", args[0].text()),
+        )))
+    }
+}
+fn event(r: &mut exact_runner::Runner<Held>, id: &str, event: exact_runner::Event) {
+    let k = r.kernel();
+    let view = k.node_by_key(k.find_by_test_id(id)[0]).unwrap().id;
+    r.dispatch(view, event).unwrap();
+}
+#[test]
+fn clock_runner_trace() {
+    let plan = contract::compile_path(&fixture().join("app.contract")).unwrap();
+    let mut r = exact_runner::Runner::boot(
+        plan,
+        Held,
+        exact_kernel::Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let mut requests = vec![];
+    let mut trace = vec![];
+    for (at, text, capture) in [
+        (0., Some("a"), false),
+        (50., Some("ab"), false),
+        (100., Some("abc"), false),
+        (399., None, true),
+        (400., None, true),
+        (500., Some("abcd"), false),
+        (700., Some("abcde"), false),
+        (800., None, true),
+        (1000., None, true),
+        (1100., Some("abcdef"), false),
+        (100000., None, true),
+    ] {
+        if at == 100000. {
+            event(&mut r, "leave", exact_runner::Event::Press);
+        }
+        let advanced = r.advance_timed(at);
+        assert!(advanced.error.is_none(), "{:?}", advanced.error);
+        if let Some(text) = text {
+            event(
+                &mut r,
+                "search",
+                exact_runner::Event::Input(exact_runner::ControlValue::Text(text.into())),
+            );
+        }
+        requests.extend(
+            r.take_requests()
+                .into_iter()
+                .map(|r| r.request.url.rsplit('/').next().unwrap().to_string()),
+        );
+        if capture {
+            trace.push(requests.clone());
+        }
+    }
+    assert_eq!(
+        trace,
+        vec![
+            vec![],
+            vec!["abc"],
+            vec!["abc"],
+            vec!["abc", "abcde"],
+            vec!["abc", "abcde"]
+        ]
+    );
+    println!("CLOCK_TRACE={}", serde_json::to_string(&trace).unwrap());
+}
+
+fn clock_bytes(page: &str) -> Vec<u8> {
+    let helper = page
+        .split_once("const T=")
+        .unwrap()
+        .1
+        .split_once("const session=")
+        .unwrap()
+        .0;
+    let timing = page
+        .split_once("const timing=")
+        .unwrap()
+        .1
+        .split_once(';')
+        .unwrap()
+        .0;
+    // Include the declaration, action, gate/key probe, accepted-turn call and retirement call.
+    format!("const T={helper}const timing={timing};tick(timing);c.clear(h);").into_bytes()
+}
+fn check_clock_cost(bytes: &[u8], lines: usize) {
+    use std::io::Write;
+    let ceiling: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let mut compressed = Vec::new();
+    brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22)
+        .write_all(bytes)
+        .unwrap();
+    for (key, count) in [
+        ("helper_raw", bytes.len()),
+        ("helper_brotli", compressed.len()),
+        ("helper_lines", lines),
+    ] {
+        assert!(
+            count <= ceiling["clock"][key].as_integer().unwrap() as usize,
+            "clock.{key} = {count}: growth needs a recorded exception"
+        );
+    }
+    println!(
+        "CLOCK_BYTES={} raw/{} Brotli; {lines} helper lines",
+        bytes.len(),
+        compressed.len()
+    );
+}
+#[test]
+fn seeded_clock_cost_refuses_growth() {
+    check_clock_cost(b"", 0);
+    assert!(std::panic::catch_unwind(|| check_clock_cost(&vec![b'x'; 582], 0)).is_err());
+    assert!(std::panic::catch_unwind(|| check_clock_cost(b"", 61)).is_err());
+    let mut random = 17u32;
+    let noise: Vec<_> = (0..571)
+        .map(|_| {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            random as u8
+        })
+        .collect();
+    assert!(std::panic::catch_unwind(|| check_clock_cost(&noise, 0)).is_err());
+}
+#[test]
+fn clock_uncovered_kinds_are_named_refusals() {
+    let source = std::fs::read_to_string(fixture().join("app.contract")).unwrap();
+    for (declaration, expected) in [
+        ("every(300, submit)", "a repeating timer"),
+        ("every(frame, submit)", "an animation clock"),
+        (
+            "after(300, submit, wait=frame)",
+            "a timer with a wait policy",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("app.json"),
+            std::fs::read(fixture().join("app.json")).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("app.contract"),
+            source.replace("after(300, submit)", declaration),
+        )
+        .unwrap();
+        let result = exact_static_web::build(&exact_static_web::Build {
+            app: dir.path().into(),
+            out: dir.path().join("site"),
+            development: false,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 1, "{declaration} unexpectedly admitted");
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|d| d.actual.as_deref() == Some(expected)),
+            "{declaration}: {:?}",
+            result.findings
+        );
+    }
+}
+
+#[test]
+fn clock_unused_pages_are_identical_to_main() {
+    use sha2::{Digest, Sha256};
+    let baseline: serde_json::Value =
+        serde_json::from_str(include_str!("clock-baseline.json")).unwrap();
+    for (name, row) in baseline.as_object().unwrap() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = exact_static_web::Build {
+            app: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join(row["app"].as_str().unwrap()),
+            out: dir.path().join("site"),
+            development: false,
+            fragment: None,
+        };
+        let result = exact_static_web::build(&options);
+        assert_eq!(result.exit_code, 0, "{name}: {:?}", result.findings);
+        let mut paths = vec![];
+        fn visit(root: &Path, dir: &Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let p = entry.unwrap().path();
+                if p.is_dir() {
+                    visit(root, &p, out);
+                } else {
+                    out.push(p.strip_prefix(root).unwrap().to_str().unwrap().into());
+                }
+            }
+        }
+        visit(&options.out, &options.out, &mut paths);
+        paths.sort();
+        let expected: Vec<_> = row["files"].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(paths, expected, "{name}: publication file set");
+        for path in paths {
+            let bytes = std::fs::read(options.out.join(&path)).unwrap();
+            assert_eq!(
+                format!("{:x}", Sha256::digest(bytes)),
+                row["files"][&path].as_str().unwrap(),
+                "{name}/{path}"
+            );
+        }
+        println!("CLOCK_UNUSED={name}: all publication bytes identical to main");
+    }
+}
+
+#[test]
+fn clock_without_resources_still_emits_a_helper() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        std::fs::read(fixture().join("app.json")).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("app.contract"),"component App\n  state n = 0\n  action tick\n    n = 1\n  task once mount\n    after(300, tick)\n  view\n    text `${n}` testId=\"n\"\n").unwrap();
+    let options = exact_static_web::Build {
+        app: dir.path().into(),
+        out: dir.path().join("site"),
+        development: false,
+        fragment: None,
+    };
+    let result = exact_static_web::build(&options);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let page = std::fs::read_to_string(options.out.join("index.html")).unwrap();
+    assert!(page.contains("const T=["), "timer admission without helper");
+}

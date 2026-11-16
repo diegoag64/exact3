@@ -80,7 +80,9 @@ interface = "web/src/lib.rs"
 # 248 rows, checked exhaustive at compile time, and 68 printed rows through nine printers
 # (46 census styles and viewport lengths added). The hand-written list and its value
 # arms are deleted; CSS names are read from Contract's. Release publications retain their bytes.
-ceiling = 3707
+# 3707 -> 3811 (+104) buys one-shot timer emission, gate and key transitions,
+# stale-owner refusal and wiring; timer-free publications retain their bytes.
+ceiling = 3811
 
 [[piece]]
 path = "cli"

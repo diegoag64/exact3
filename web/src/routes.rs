@@ -9,10 +9,11 @@ use serde_json::json;
 
 pub(crate) fn enabled(plan: &Plan) -> bool {
     plan.router.is_some()
-        && (plan
-            .routes
-            .iter()
-            .any(|r| plan.str(r.pattern).contains(':'))
+        && (crate::admission::clock::enabled(plan)
+            || plan
+                .routes
+                .iter()
+                .any(|r| plan.str(r.pattern).contains(':'))
             || !plan.query_params.is_empty()
             || crate::url_inputs::needed(plan))
 }
@@ -127,8 +128,12 @@ pub(crate) fn varies(plan: &Plan, sample: &str) -> bool {
     stateful(plan) || sample.contains("__exact_") || !plan.query_params.is_empty() || crate::url_inputs::needed(plan)
 }
 pub(crate) fn stateful(plan: &Plan) -> bool {
-    joined(plan) || (!plan.handlers.is_empty() && plan.resources.len() == 1 && plan.mutations.len() == 1
-        && plan.type_(plan.resources[0].ty).kind == exact_plan::TypeKind::Record)
+    crate::admission::clock::enabled(plan)
+        || joined(plan)
+        || (!plan.handlers.is_empty()
+            && plan.resources.len() == 1
+            && plan.mutations.len() == 1
+            && plan.type_(plan.resources[0].ty).kind == exact_plan::TypeKind::Record)
 }
 pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
     if !stateful(plan) && (!plan.resources.is_empty() || !plan.mutations.is_empty() || !plan.handlers.is_empty() || plan.slots.len() != 1) {

@@ -850,3 +850,21 @@ block_on_dependency_change = true
 reason = "Whole-compile instructions stay within the parent analyzer plus 5%; repeating real compilation seeds a refused cost regression. The article retains its existing lowering refusal. This complete check is hourly because adding its 2592 measured processor ms raises the largest ordinary selection to 32191 ms, above 30000 ms."
 measured_ms = 2592
 budget_ms = 5200
+
+[[unit]]
+check = "cargo test -p exact-static-web --test clock"
+gate = false
+package = "exact-static-web"
+paths = ["web", "apps", "contract/corpus", "engine", "model", "runner"]
+reason = "One-shot timer publication, runner traces, named refusals and unused-page byte equality use 509 processor ms (five readings: 508, 504, 505, 509, 495). Blocking would raise web from 17413 to 17922 ms but apps/notes from 29924 to 30433 ms, over 30000 ms; the complete acceptance remains hourly."
+measured_ms = 509
+budget_ms = 1100
+
+[[unit]]
+check = "bun test web/tests/clock-browser.test.mjs"
+gate = false
+package = "exact-static-web"
+paths = ["web", "apps/web-fixture/clock", "engine", "model", "runner", "tools/browser/launch.mjs"]
+reason = "A real browser compares one-shot deadlines with the runner and refuses five emitted behavioral seeds through the shared browser launcher."
+measured_ms = 596
+budget_ms = 1200

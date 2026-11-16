@@ -9,7 +9,11 @@ pub(crate) fn quote(s: &str) -> String {
     serde_json::to_string(s).unwrap().replace('<', "\\u003c")
 }
 pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
-    !snapshot && (!plan.resources.is_empty() || !plan.mutations.is_empty() || crate::routes::enabled(plan))
+    !snapshot
+        && (crate::admission::clock::enabled(plan)
+            || !plan.resources.is_empty()
+            || !plan.mutations.is_empty()
+            || crate::routes::enabled(plan))
 }
 // Only reachable arithmetic can make a finite input non-finite.
 pub(crate) fn guarded(plan: &Plan, root: Option<Code>) -> bool {
@@ -26,6 +30,11 @@ pub(crate) fn guarded(plan: &Plan, root: Option<Code>) -> bool {
             plan.mutations
                 .iter()
                 .filter_map(|m| m.then.map(|a| plan.action(a).body)),
+        )
+        .chain(
+            plan.timers
+                .iter()
+                .flat_map(|t| [t.gate, t.key, plan.action(t.action).body]),
         )
         .chain(
             plan.resources
@@ -202,7 +211,7 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
                 _ => return Err("resource standard function".into()),
             },
             Opcode::Refresh => {
-                if !plan.mutations.is_empty() {
+                if !plan.mutations.is_empty() || !plan.timers.is_empty() {
                     statements.push_str(&format!("forced.add({id});"));
                     continue;
                 }
@@ -229,7 +238,7 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
                 } else {
                     value
                 };
-                if plan.mutations.is_empty() {
+                if plan.mutations.is_empty() && plan.timers.is_empty() {
                     if !statements.is_empty() {
                         return Err("resource action has several writes".into());
                     }
@@ -269,7 +278,7 @@ pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str) -> Checked<String> {
                 .iter()
                 .map(|id| {
                     let f = &plan.fields[id.0 as usize];
-                    if plan.mutations.is_empty() {
+                    if plan.mutations.is_empty() && plan.timers.is_empty() {
                         decode(plan, f.ty, &format!("{value}[{}]", quote(plan.str(f.name))))
                     } else {
                         Ok(format!(
@@ -389,7 +398,8 @@ pub(crate) fn children(
         for id in node.handlers.iter() {
             let h = plan.handler(id);
             if h.event != exact_plan::EventKind::Press
-                && (plan.mutations.is_empty() || h.event != exact_plan::EventKind::Input)
+                && (plan.mutations.is_empty() && plan.timers.is_empty()
+                    || h.event != exact_plan::EventKind::Input)
             {
                 return Err("resource handler beyond a press".into());
             }
@@ -398,7 +408,7 @@ pub(crate) fn children(
             for (index, arg) in args.iter().enumerate().rev() {
                 body = format!("((p{index})=>{{{body}}})({});", expr(plan, plan.arg(*arg).expr)?);
             }
-            press = if plan.mutations.is_empty() {
+            press = if plan.mutations.is_empty() && plan.timers.is_empty() {
                 if guarded(plan, None) {
                     format!("e=>{{e.stopPropagation();turn(()=>{{{body}}})}}")
                 } else {
@@ -476,13 +486,28 @@ pub(crate) fn slots(plan: &Plan) -> Vec<u32> {
         codes.extend(active::resource_inputs(plan, r));
     }
     codes.extend(plan.handlers.iter().map(|h| plan.action(h.action).body));
+    reached.extend(
+        plan.timers
+            .iter()
+            .flat_map(|t| active::access(plan, plan.action(t.action).body, Opcode::StoreSlot)),
+    );
+    codes.extend(
+        plan.timers
+            .iter()
+            .flat_map(|t| [t.gate, t.key, plan.action(t.action).body]),
+    );
     for code in codes {
         reached.extend(active::access(plan, code, Opcode::LoadSlot));
     }
     reached.into_iter().filter(|id| plan.router != Some(exact_plan::SlotsId(*id))).collect()
 }
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Checked<()> {
-    if crate::routes::enabled(plan) { return crate::routes::script(plan,page,census); }
+    if crate::admission::clock::enabled(plan) {
+        return crate::mutation::script(plan, page, census, census.development);
+    }
+    if crate::routes::enabled(plan) {
+        return crate::routes::script(plan, page, census);
+    }
     if !plan.mutations.is_empty() {
         return crate::mutation::script(plan, page, census, census.development);
     }

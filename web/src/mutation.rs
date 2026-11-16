@@ -245,6 +245,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
     } else {
         runtime
     };
+    let runtime = crate::admission::clock::wire(plan, runtime)?;
     js.push_str(&runtime);
     let each = include_str!("resource.js")
         .split_once("function each(")
