@@ -1,0 +1,649 @@
+//! Every expression operation and standard function against the runner. The
+//! cases come from the table (`expr.rs`): each lowered row has fixture
+//! expressions over the rows of `apps/web-fixture/expr/rows.json`, whose
+//! operands carry the edges the runner defines (empty lists and strings,
+//! negative zero, negative and fractional indices, text that does not parse,
+//! astral characters, results that are not finite). The fixture is generated
+//! here and checked in as `apps/web-fixture/expr/app.contract`. The page is
+//! built by the real build; the hostless engine (the runner behind
+//! `Engine::deliver`) presents each case's text. The blocking slice runs the
+//! page's own script in Bun over a small DOM and holds it, and the browser's
+//! recorded texts (`web/tests/expr-chrome.json`, written hourly by
+//! `web/tests/expr-browser.test.mjs`), to the engine's. One run reports every
+//! row that differs.
+
+use super::expr::{function, opcode, Disposition};
+use exact_engine_api::{Answered, Engine, Metrics, Platform, Question, Reply, Viewport};
+use exact_plan::{Opcode, Stdlib};
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, path::Path};
+
+/// The row a case exercises.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Of {
+    Op(Opcode),
+    Fn(Stdlib),
+}
+use Of::{Fn as F, Op as O};
+
+impl Of {
+    pub fn name(self) -> String {
+        match self {
+            O(op) => format!("{op:?}"),
+            F(f) => f.name().to_string(),
+        }
+    }
+    fn disposition(self) -> Disposition {
+        match self {
+            O(op) => opcode(op),
+            F(f) => function(f),
+        }
+    }
+}
+
+/// How a case's value is presented as text, in Contract.
+#[derive(Clone, Copy)]
+enum Ty {
+    /// A number or bool, through `toString()`.
+    N,
+    /// A string, as it is.
+    S,
+    /// An option of a number.
+    On,
+    /// An option of a string.
+    Os,
+    /// An option of a tag, by its name.
+    Ot,
+    /// A list of numbers or strings, joined.
+    L,
+    /// A list of tags, by their names.
+    Lt,
+    /// A list of lists of numbers.
+    Ll,
+}
+
+impl Ty {
+    fn present(self, e: &str) -> String {
+        match self {
+            Ty::N => format!("({e}).toString()"),
+            Ty::S => e.to_string(),
+            Ty::On => {
+                format!("(match {e} {{ case some(x) => x.toString(), case none => \"none\" }})")
+            }
+            Ty::Os => format!("(match {e} {{ case some(x) => x, case none => \"none\" }})"),
+            Ty::Ot => format!("(match {e} {{ case some(x) => x.name, case none => \"none\" }})"),
+            Ty::L => format!("({e}).join(\"|\")"),
+            Ty::Lt => format!("({e}).map(x => x.name).join(\"|\")"),
+            Ty::Ll => format!("({e}).map(x => x.join(\"+\")).join(\"|\")"),
+        }
+    }
+}
+
+/// Every case, over a row `r` of the fixture's list. A row can appear in
+/// several cases; each case is evaluated on every data row.
+#[rustfmt::skip]
+const CASES: &[(Of, Ty, &str)] = &[
+    (O(Opcode::Number), Ty::N, "1.5"),
+    (O(Opcode::Number), Ty::N, "-0"),
+    (O(Opcode::Bool), Ty::N, "true"),
+    (O(Opcode::Str), Ty::S, "\"a\\\"b</script>\""),
+    (O(Opcode::Some), Ty::On, "(r.n > 0 ? some(r.n) : none)"),
+    (O(Opcode::LoadSlot), Ty::N, "k + r.m"),
+    (O(Opcode::LoadDerive), Ty::N, "count"),
+    (O(Opcode::LoadResource), Ty::N, "rows.length"),
+    (O(Opcode::PendingResource), Ty::N, "pending(rows)"),
+    (O(Opcode::FailedResource), Ty::N, "failed(rows)"),
+    (O(Opcode::FailureResource), Ty::S, "(match failure(rows) { case some(f) => f.code, case none => \"none\" })"),
+    (O(Opcode::LoadItem), Ty::S, "r.s"),
+    (O(Opcode::Field), Ty::S, "r.t"),
+    (O(Opcode::List), Ty::L, "[r.n, 1, r.m]"),
+    (O(Opcode::Record), Ty::S, "Tag(name=r.t, n=r.n).name"),
+    (O(Opcode::Add), Ty::N, "r.n + r.m"),
+    (O(Opcode::Sub), Ty::N, "r.n - r.m"),
+    (O(Opcode::Mul), Ty::N, "r.n * r.m"),
+    (O(Opcode::Div), Ty::N, "r.n / r.m"),
+    (O(Opcode::Rem), Ty::N, "r.n % r.m"),
+    (O(Opcode::Neg), Ty::N, "-r.n"),
+    (O(Opcode::Eq), Ty::N, "r.n == r.m"),
+    (O(Opcode::Eq), Ty::N, "r.s == r.t"),
+    (O(Opcode::Eq), Ty::N, "r.ns == [3, 1, 2]"),
+    (O(Opcode::Eq), Ty::N, "r.tags == r.tags"),
+    (O(Opcode::Ne), Ty::N, "r.n != -r.n"),
+    (O(Opcode::Lt), Ty::N, "r.n < r.m"),
+    (O(Opcode::Lt), Ty::N, "r.s < r.t"),
+    (O(Opcode::Le), Ty::N, "r.n <= r.m"),
+    (O(Opcode::Gt), Ty::N, "r.n > r.m"),
+    (O(Opcode::Gt), Ty::N, "r.s > r.t"),
+    (O(Opcode::Ge), Ty::N, "r.n >= -r.n"),
+    (O(Opcode::Not), Ty::N, "not (r.n > 0)"),
+    (O(Opcode::Concat), Ty::S, "r.s + r.t"),
+    (O(Opcode::JumpIfFalse), Ty::S, "(r.n > 0 ? \"pos\" : r.n < 0 ? \"neg\" : \"zero\")"),
+    (O(Opcode::JumpIfFalse), Ty::N, "r.n > 0 and r.m > 0 or r.s == \"\""),
+    (O(Opcode::JumpIfNone), Ty::S, "(match first(r.ss) { case some(x) => x + r.id, case none => r.id })"),
+    (O(Opcode::Map), Ty::L, "r.ns.map((x, i) => x * i)"),
+    (O(Opcode::Filter), Ty::L, "r.ns.filter(x => x > 0)"),
+    (O(Opcode::Filter), Ty::Lt, "r.tags.filter(t => t.n > r.n)"),
+    (F(Stdlib::Length), Ty::N, "r.s.length"),
+    (F(Stdlib::Length), Ty::N, "r.ns.length"),
+    (F(Stdlib::IsEmpty), Ty::N, "r.s.isEmpty()"),
+    (F(Stdlib::IsEmpty), Ty::N, "r.ns.isEmpty()"),
+    (F(Stdlib::ToString), Ty::S, "r.n.toString() + r.m.toString() + (r.n / r.m).toString()"),
+    (F(Stdlib::Floor), Ty::N, "floor(r.m)"),
+    (F(Stdlib::Ceil), Ty::N, "ceil(r.m)"),
+    (F(Stdlib::Round), Ty::N, "round(r.m)"),
+    (F(Stdlib::Round), Ty::N, "round(r.n)"),
+    (F(Stdlib::Max), Ty::N, "max(r.n, r.m)"),
+    (F(Stdlib::Min), Ty::N, "min(r.n, r.m)"),
+    (F(Stdlib::Sin), Ty::N, "sin(r.m)"),
+    (F(Stdlib::Cos), Ty::N, "cos(r.n)"),
+    (F(Stdlib::Includes), Ty::N, "r.s.includes(r.t)"),
+    (F(Stdlib::Includes), Ty::N, "r.ns.includes(r.n)"),
+    (F(Stdlib::Includes), Ty::N, "r.ss.includes(\"y\")"),
+    (F(Stdlib::IndexOf), Ty::N, "r.s.indexOf(\"a\")"),
+    (F(Stdlib::IndexOf), Ty::N, "r.ns.indexOf(r.n)"),
+    (F(Stdlib::StartsWith), Ty::N, "r.s.startsWith(r.t)"),
+    (F(Stdlib::EndsWith), Ty::N, "r.t.endsWith(\"\")"),
+    (F(Stdlib::Trim), Ty::S, "r.s.trim()"),
+    (F(Stdlib::ToLowerCase), Ty::S, "r.t.toLowerCase()"),
+    (F(Stdlib::ToUpperCase), Ty::S, "r.t.toUpperCase()"),
+    (F(Stdlib::EncodeURIComponent), Ty::S, "encodeURIComponent(r.s + r.t)"),
+    (F(Stdlib::Join), Ty::S, "r.ns.join(\", \")"),
+    (F(Stdlib::Concat), Ty::L, "r.ns.concat([1, -0])"),
+    (F(Stdlib::Flat), Ty::L, "r.nns.flat()"),
+    (F(Stdlib::Sum), Ty::N, "sum(r.ns)"),
+    (F(Stdlib::First), Ty::On, "first(r.ns)"),
+    (F(Stdlib::First), Ty::Ot, "first(r.tags)"),
+    (F(Stdlib::At), Ty::On, "r.ns.at(-1)"),
+    (F(Stdlib::At), Ty::On, "r.ns.at(1.7)"),
+    (F(Stdlib::ReplaceAll), Ty::S, "r.s.replaceAll(\"a\", \"[$&]\")"),
+    (F(Stdlib::ReplaceAll), Ty::S, "r.s.replaceAll(\"\", \"-\")"),
+    (F(Stdlib::Split), Ty::L, "r.s.split(\"\")"),
+    (F(Stdlib::Split), Ty::L, "r.t.split(\" \")"),
+    (F(Stdlib::Slice), Ty::S, "r.s.slice(1, -1)"),
+    (F(Stdlib::Slice), Ty::S, "r.s.slice(0, 1)"),
+    (F(Stdlib::Slice), Ty::S, "r.t.slice(-2)"),
+    (F(Stdlib::Slice), Ty::L, "r.ns.slice(-2, 2.9)"),
+    (F(Stdlib::ParseNumber), Ty::On, "parseNumber(r.s)"),
+    (F(Stdlib::ParseNumber), Ty::On, "parseNumber(r.t)"),
+    (F(Stdlib::ParseNumber), Ty::On, "parseNumber(\"12.50\")"),
+    (F(Stdlib::ToFixed), Ty::S, "r.n.toFixed(2)"),
+    (F(Stdlib::ToFixed), Ty::S, "r.m.toFixed(1)"),
+    (F(Stdlib::ToFixed), Ty::S, "(r.n / r.m).toFixed(0)"),
+    (F(Stdlib::Range), Ty::L, "range(r.ns.length)"),
+    (F(Stdlib::SortBy), Ty::Lt, "sortBy(r.tags, t => t.n, \"desc\")"),
+    (F(Stdlib::SortBy), Ty::L, "sortBy(r.ss, s => s)"),
+    (F(Stdlib::FormatTime), Ty::S, "formatTime(r.n, 60, \"short\")"),
+    (F(Stdlib::FormatTime), Ty::S, "formatTime(r.m * 3600000 + r.n * 60000, r.n, \"2-digit\")"),
+    (F(Stdlib::FormatTime), Ty::S, "formatTime(-r.m * 86400000 - 1, -r.n * 100, \"short\")"),
+    (F(Stdlib::FormatDecimal), Ty::S, "formatDecimal(r.m, 2)"),
+    (O(Opcode::CurrentResource), Ty::N, "current(rows)"),
+    // Nested: a filter inside a map inside a list item, the first of a filter,
+    // and a price parsed and formatted.
+    (O(Opcode::Map), Ty::L, "r.tags.map(t => r.ns.filter(x => x > t.n).map(x => (x + t.n).toString()).join(\"+\"))"),
+    (F(Stdlib::First), Ty::Ot, "first(r.tags.filter(t => t.n > 0 and t.name != r.id))"),
+    (F(Stdlib::ToFixed), Ty::S, "(match parseNumber(r.s) { case some(p) => (p * 1.1).toFixed(2), case none => \"-\" })"),
+];
+
+/// The view each data row repeats, beside its cases: an inner list's item
+/// reading the outer item, an index, a match's bound value with a list inside
+/// its arm, and a conditional arm, nested.
+const NESTING: &str = r#"        for t in r.tags key=t.name
+          text `${t.name}:${r.id}:${t.n > r.n}` testId=`inner-${r.id}-${t.name}`
+          for x, i in r.ns key=i
+            text `${x + t.n}@${i}/${r.ss.length}` testId=`deep-${r.id}-${t.name}-${i}`
+        for x, i in r.ns key=i
+          text `${i}:${x}` testId=`index-${r.id}-${i}`
+        match first(r.tags.filter(t => t.n > 0))
+          case some(t)
+            text t.name testId=`bound-${r.id}`
+            for y, j in r.ss key=j
+              text `${t.name}${y}${r.id}${j}` testId=`bound-${r.id}-${j}`
+          case none
+            text "none" testId=`bound-${r.id}`
+        if r.n > 0
+          text r.id testId=`when-${r.id}`
+"#;
+
+pub(crate) fn repository() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .find(|p| p.join("apps/hello/app.json").is_file())
+        .unwrap()
+}
+fn fixture_dir() -> std::path::PathBuf {
+    repository().join("apps/web-fixture/expr")
+}
+fn rows() -> Value {
+    serde_json::from_slice(&std::fs::read(fixture_dir().join("rows.json")).unwrap()).unwrap()
+}
+
+/// The cases the fixture holds: those of lowered rows, in table order.
+pub(crate) fn lowered() -> Vec<(usize, Of, String)> {
+    CASES
+        .iter()
+        .enumerate()
+        .filter(|(_, (of, ..))| matches!(of.disposition(), Disposition::Lowered(_)))
+        .map(|(i, (of, ty, e))| (i, *of, ty.present(e)))
+        .collect()
+}
+
+/// The fixture's source, generated from the table.
+pub(crate) fn source() -> String {
+    let mut s = String::from(
+        "// Generated by web/src/expr_tests.rs from the expression table; do not edit.\n\
+         shape Tag\n  name: string\n  n: number\n\n\
+         shape Row\n  id: string\n  n: number\n  m: number\n  s: string\n  t: string\n  ns: number[]\n  ss: string[]\n  tags: Tag[]\n  nns: number[][]\n\n\
+         source load() as shape Row[]\n  url \"https://expr.example/rows\"\n\n\
+         component App\n  state k = 2\n  resource rows = load() as shape Row[] else empty()\n  derive count = rows.length\n  view\n    column\n      for r in rows key=r.id\n",
+    );
+    for (i, _, e) in lowered() {
+        s.push_str(&format!("        text {e} testId=`c{i}-${{r.id}}`\n"));
+    }
+    s.push_str(NESTING);
+    s
+}
+
+/// Every test id the page must present, with the data it is read over.
+fn ids() -> Vec<String> {
+    let mut ids = vec![];
+    for r in rows().as_array().unwrap() {
+        let id = r["id"].as_str().unwrap();
+        ids.extend(lowered().iter().map(|(i, ..)| format!("c{i}-{id}")));
+        let tags = r["tags"].as_array().unwrap();
+        let ns = r["ns"].as_array().unwrap().len();
+        for t in tags {
+            let name = t["name"].as_str().unwrap();
+            ids.push(format!("inner-{id}-{name}"));
+            ids.extend((0..ns).map(|i| format!("deep-{id}-{name}-{i}")));
+        }
+        ids.extend((0..ns).map(|i| format!("index-{id}-{i}")));
+        ids.push(format!("bound-{id}"));
+        if tags.iter().any(|t| t["n"].as_f64().unwrap() > 0.) {
+            let ss = r["ss"].as_array().unwrap().len();
+            ids.extend((0..ss).map(|j| format!("bound-{id}-{j}")));
+        }
+        if r["n"].as_f64().unwrap() > 0. {
+            ids.push(format!("when-{id}"));
+        }
+    }
+    ids
+}
+
+/// The row a test id's text attributes to.
+fn owner(id: &str) -> String {
+    match id
+        .strip_prefix('c')
+        .and_then(|c| c.split('-').next()?.parse::<usize>().ok())
+    {
+        Some(i) => CASES[i].0.name(),
+        None => format!("nesting ({})", id.split('-').next().unwrap()),
+    }
+}
+
+/// The page built from `source`, or the build's first refusal.
+pub(crate) fn build(source: &str) -> Result<String, String> {
+    let temp = std::env::temp_dir().join(format!(
+        "exact-expr-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp).unwrap();
+    std::fs::copy(fixture_dir().join("app.json"), temp.join("app.json")).unwrap();
+    std::fs::write(temp.join("app.contract"), source).unwrap();
+    let out = temp.join("site");
+    let result = crate::build(&crate::Build {
+        app: temp.clone(),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    let page = std::fs::read_to_string(out.join("index.html"));
+    let _ = std::fs::remove_dir_all(&temp);
+    if result.exit_code != 0 {
+        return Err(result
+            .findings
+            .iter()
+            .map(|f| f.message.clone())
+            .collect::<Vec<_>>()
+            .join("; "));
+    }
+    Ok(page.unwrap())
+}
+
+struct Mono;
+impl Platform for Mono {
+    fn measure(&self, text: &str, size: f32, _: f32) -> Metrics {
+        Metrics {
+            width: text.len() as f32 * size / 2.,
+            height: size,
+            baseline: size * 0.8,
+        }
+    }
+}
+
+/// What the hostless engine presents for each id, once the rows are delivered.
+pub(crate) fn engine(source: &str, ids: &[String]) -> BTreeMap<String, String> {
+    use exact_engine_interim::{Interim, Links};
+    let plan = contract::compile(source).unwrap().encode();
+    let mut engine = Interim::from_plan(
+        &plan,
+        1,
+        Box::new(Mono),
+        Viewport {
+            width: 390.,
+            height: 844.,
+            font: 17.,
+        },
+        Links::ALL,
+    )
+    .unwrap();
+    engine.open("/").unwrap();
+    let body = serde_json::to_vec(&rows()).unwrap();
+    for work in engine.take_work() {
+        assert!(work.url.ends_with("/rows"), "{}", work.url);
+        engine.deliver(
+            &work.capability,
+            Reply::Response {
+                status: 200,
+                headers: vec![],
+                body: body.clone(),
+            },
+        );
+    }
+    let mut texts = BTreeMap::new();
+    for id in ids {
+        let text = match engine.sync(Question::Find {
+            test_id: id.clone(),
+        }) {
+            Ok(Answered::Node(Some(node))) => match engine.sync(Question::Text { node }) {
+                Ok(Answered::Texts(t)) => t.join(""),
+                other => format!("unread: {other:?}"),
+            },
+            _ => "missing".into(),
+        };
+        texts.insert(id.clone(), text);
+    }
+    texts
+}
+
+/// What each page's own script presents for each id, all run in one Bun
+/// process over a small DOM.
+pub(crate) fn pages(pages: &[String], ids: &[String]) -> Vec<BTreeMap<String, String>> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("bun")
+        .arg(repository().join("web/tests/expr-page.mjs"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("bun runs the page");
+    let input = json!({"pages": pages, "rows": serde_json::to_string(&rows()).unwrap()});
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let found: Vec<BTreeMap<String, String>> = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|_| panic!("the page run: {}", String::from_utf8_lossy(&out.stdout)));
+    found
+        .into_iter()
+        .map(|found| {
+            let mut texts: BTreeMap<_, _> = ids
+                .iter()
+                .map(|id| {
+                    (
+                        id.clone(),
+                        found.get(id).cloned().unwrap_or("missing".into()),
+                    )
+                })
+                .collect();
+            let extra = found.into_iter().filter(|(id, _)| !ids.contains(id));
+            texts.extend(extra.map(|(id, t)| (id, format!("unexpected: {t}"))));
+            texts
+        })
+        .collect()
+}
+
+/// Each difference between two presentations, by row.
+fn differences(
+    expected: &BTreeMap<String, String>,
+    actual: &BTreeMap<String, String>,
+    by: &str,
+) -> Vec<String> {
+    let mut out = vec![];
+    for (id, a) in actual {
+        let e = expected.get(id).map(String::as_str).unwrap_or("missing");
+        if a != e {
+            out.push(format!(
+                "{}: {id}: {by} shows {a:?}, the runner {e:?}",
+                owner(id)
+            ));
+        }
+    }
+    out
+}
+
+fn recorded() -> Value {
+    std::fs::read(repository().join("web/tests/expr-chrome.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(json!({}))
+}
+
+/// The page's script, by which the browser's record is keyed.
+pub(crate) fn script_hash(html: &str) -> String {
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(html.as_bytes()))
+}
+
+#[test]
+fn the_fixture_is_generated_from_the_table() {
+    let path = fixture_dir().join("app.contract");
+    if std::env::var("EXACT_EXPR_WRITE").is_ok() {
+        std::fs::write(&path, source()).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap_or_default(),
+        source(),
+        "regenerate with EXACT_EXPR_WRITE=1"
+    );
+}
+
+#[test]
+fn every_lowered_row_presents_what_the_runner_presents() {
+    let source = source();
+    let mut failures = vec![];
+    let plan = contract::compile(&source).unwrap_or_else(|e| panic!("the fixture compiles: {e:?}"));
+    let reached = crate::active::walk(
+        &plan,
+        plan.bindings
+            .iter()
+            .map(|b| b.expr)
+            .chain(plan.regions.iter().flat_map(|r| [r.subject, r.key]))
+            .collect(),
+    );
+    let ops: Vec<_> = Opcode::ALL
+        .iter()
+        .map(|o| O(*o))
+        .chain(Stdlib::ALL.iter().map(|f| F(*f)))
+        .collect();
+    for of in &ops {
+        let used = reached.iter().any(|i| match of {
+            O(op) => i.op == *op,
+            F(f) => i.op == Opcode::Call && Stdlib::from_wire(i.args[0] as u8) == Some(*f),
+        });
+        match of.disposition() {
+            Disposition::Lowered(_) if !used => {
+                failures.push(format!("{}: lowered, and no case reaches it", of.name()))
+            }
+            Disposition::Refused(why) | Disposition::Elsewhere(why) if why.trim().is_empty() => {
+                failures.push(format!("{}: refused, and no reason", of.name()))
+            }
+            _ => {}
+        }
+    }
+    let ids = ids();
+    let expected = engine(&source, &ids);
+    let html = match build(&source) {
+        Ok(html) => html,
+        Err(why) => {
+            // Each case alone, so one run names every refusal.
+            for (i, of, e) in lowered() {
+                let one = source
+                    .lines()
+                    .filter(|l| !l.contains("testId=`c") || l.contains(&format!("testId=`c{i}-")))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if let Err(why) = build(&format!("{one}\n")) {
+                    failures.push(format!("{}: c{i} `{e}` refused: {why}", of.name()));
+                }
+            }
+            panic!("the fixture is refused ({why}):\n{}", failures.join("\n"));
+        }
+    };
+    let shown = pages(std::slice::from_ref(&html), &ids).remove(0);
+    failures.extend(differences(&expected, &shown, "the page"));
+    let record = recorded();
+    if record["script"] != script_hash(&html).as_str() {
+        failures.push("the page differs from the one the browser compared: run EXACT_EXPR_RECORD=1 bun test web/tests/expr-browser.test.mjs".into());
+    } else {
+        let chrome: BTreeMap<String, String> =
+            serde_json::from_value(record["texts"].clone()).unwrap();
+        failures.extend(differences(&expected, &chrome, "Chrome"));
+    }
+    failures.extend(
+        unused(&html)
+            .iter()
+            .map(|h| format!("{h}: emitted and never called")),
+    );
+    failures.extend(bytes(&html));
+    let refused = ops
+        .iter()
+        .filter(|o| !matches!(o.disposition(), Disposition::Lowered(_)))
+        .count();
+    println!("expressions: {} rows, {} lowered, {refused} compared elsewhere or refused; {} cases on {} ids; {} differ",
+        ops.len(), ops.len() - refused, lowered().len(), ids.len(), failures.len());
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The seeds: each mutates the built page as a wrong lowering would, and the
+/// comparison must refuse it at the ids it names (a case's expression, or a
+/// nesting id's prefix). The browser comparison runs the same seeds.
+pub(crate) const SEEDS: &[(&str, &str, &str, &str)] = &[
+    (
+        "an inner item that reads the outer item's binding",
+        "inner-",
+        "text:((((v1[0]+\":\")",
+        "text:((((v[0]+\":\")",
+    ),
+    (
+        "a function that rounds where the runner truncates",
+        "r.ns.at(1.7)",
+        ".at(1.7)",
+        ".at(Math.round(1.7))",
+    ),
+    (
+        "a filter that keeps what it should drop",
+        "r.ns.filter(x => x > 0)",
+        "filter((a0,a1)=>(a0>0))",
+        "filter((a0,a1)=>(a0>=0))",
+    ),
+];
+
+/// The ids a seed is refused at.
+fn seeded(at: &str) -> String {
+    match CASES.iter().position(|(.., e)| *e == at) {
+        Some(i) => format!("c{i}-"),
+        None => at.into(),
+    }
+}
+
+#[test]
+fn seeded_wrong_lowerings_and_an_unused_helper_are_refused() {
+    let (source, ids) = (source(), ids());
+    let html = build(&source).unwrap();
+    let expected = engine(&source, &ids);
+    for (seed, _, from, _) in SEEDS {
+        assert!(html.contains(from), "{seed}: the page prints `{from}`");
+    }
+    let mutated: Vec<_> = SEEDS
+        .iter()
+        .map(|(_, _, from, to)| html.replacen(from, to, 1))
+        .collect();
+    for ((seed, at, ..), shown) in SEEDS.iter().zip(pages(&mutated, &ids)) {
+        let found = differences(&expected, &shown, "the page");
+        let refused = found
+            .iter()
+            .any(|d| d.contains(&format!(": {}", seeded(at))));
+        assert!(refused, "{seed}: refused; found {found:?}");
+    }
+    // Every helper emitted into a page that calls none.
+    let every: String = super::expr::HELPERS.iter().map(|(_, s)| *s).collect();
+    let page = format!("<script>(()=>{{{every}}})()</script>");
+    assert_eq!(
+        unused(&page).len(),
+        super::expr::HELPERS.len(),
+        "a helper a page does not call is refused"
+    );
+}
+
+/// The helpers a page defines and never calls outside their definitions.
+fn unused(html: &str) -> Vec<&'static str> {
+    let bare = super::expr::HELPERS
+        .iter()
+        .fold(html.to_string(), |h, (_, s)| h.replace(s, ""));
+    super::expr::HELPERS
+        .iter()
+        .filter(|(name, source)| html.contains(*source) && !bare.contains(&format!("{name}(")))
+        .map(|(name, _)| *name)
+        .collect()
+}
+
+/// Writes the page, the ids, the engine's texts and the seeds for the browser
+/// comparison to `$EXACT_EXPR_CASES`.
+#[test]
+#[ignore = "run by web/tests/expr-browser.test.mjs"]
+fn expr_cases_for_the_browser() {
+    let source = source();
+    let ids = ids();
+    let html = build(&source).unwrap();
+    let seeds: Vec<_> = SEEDS
+        .iter()
+        .map(|(seed, at, from, to)| json!({"seed": seed, "id": seeded(at), "from": from, "to": to}))
+        .collect();
+    let out = json!({"html": html, "script": script_hash(&html), "rows": serde_json::to_string(&rows()).unwrap(), "ids": ids, "engine": engine(&source, &ids), "seeds": seeds});
+    std::fs::write(std::env::var("EXACT_EXPR_CASES").unwrap(), out.to_string()).unwrap();
+}
+
+/// The fixture page's bytes against its row in `web/ratchets.toml`: growth
+/// fails, so a lowering or helper that grows every page that reaches it is seen.
+fn bytes(html: &str) -> Vec<String> {
+    use std::io::Write;
+    let script: String = html
+        .split("<script>")
+        .skip(1)
+        .map(|s| format!("<script>{}</script>", s.split("</script>").next().unwrap()))
+        .collect();
+    let brotli = |bytes: &[u8]| {
+        let mut out = vec![];
+        brotli::CompressorWriter::new(&mut out, 4096, 11, 22)
+            .write_all(bytes)
+            .unwrap();
+        out.len()
+    };
+    let ratchets: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let mut failures = vec![];
+    for (key, count) in [
+        ("raw", html.len()),
+        ("brotli", brotli(html.as_bytes())),
+        ("script", script.len()),
+        ("script_brotli", brotli(script.as_bytes())),
+    ] {
+        println!("expr.{key} = {count}");
+        if count as i64 > ratchets["expr"][key].as_integer().unwrap_or(0) {
+            failures.push(format!(
+                "expr.{key} = {count}: growth needs a recorded exception in web/ratchets.toml"
+            ));
+        }
+    }
+    failures
+}

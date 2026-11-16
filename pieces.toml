@@ -82,7 +82,16 @@ interface = "web/src/lib.rs"
 # arms are deleted; CSS names are read from Contract's. Release publications retain their bytes.
 # 3707 -> 3811 (+104) buys one-shot timer emission, gate and key transitions,
 # stale-owner refusal and wiring; timer-free publications retain their bytes.
-ceiling = 3811
+# 3707 -> 4086 (+379, laid out by the repository formatter) buys the expression table
+# (expr.rs): a disposition for each of the 54 operations and 61 standard functions, checked
+# exhaustive at compile time; scopes for rows, indices and match values nested as the
+# runner's frames; map and filter callbacks; folding through the runner's own functions;
+# and seven helpers emitted only where reached. The old translator in resource.rs is
+# deleted (612 -> 449 lines there). hello, notes, products and feed retain their bytes.
+# Both meet at 4190; +3 buys one predicate for the transactional turn that a mutation or
+# a timer selects (resource.rs, used by the translator and the timer's sites) and a
+# scalar equality printed `===` as its row states. The timer's page retains its bytes.
+ceiling = 4193
 
 [[piece]]
 path = "cli"

@@ -75,6 +75,18 @@ brotli = 5110
 script = 17898
 script_brotli = 4671
 
+# The expression fixture (apps/web-fixture/expr): every lowered expression row's
+# cases in one page, with each helper it reaches once. A page that reaches no
+# helper or new row pays nothing; this row holds what the lowerings print.
+# formatTime's three cases and its $time helper: +642 raw / +241 Brotli document.
+# A scalar equality prints `===`, as its table row states: +1 raw; the script's
+# Brotli moves +33 on that one byte while the document's does not move.
+[expr]
+raw = 18795
+brotli = 4041
+script = 18458
+script_brotli = 3962
+
 # Deadline scheduling is linked only by timer plans.
 # +10 raw bytes refuse a deadline after its mount is detached; Brotli remains under 350.
 [clock]

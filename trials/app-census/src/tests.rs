@@ -53,7 +53,7 @@ fn seeded_link_omission_is_refused_by_name() {
 #[test]
 fn counts_and_whole_fixture_membership_are_not_truncated() {
     let mut paths=vec![]; discover(&root().join("apps/web-fixture"),&mut paths);
-    assert_eq!(paths.len(),9);
+    assert_eq!(paths.len(),10);
     let mut f=Findings::default();
     for site in ["a","b","a"] {f.add("s","c",site,"fixture:1".into(),"table");}
     let v=f.value(); assert_eq!(v["s"]["c"]["count"],2);
@@ -113,4 +113,19 @@ fn web_styles_recounted_for_caltrain_and_duo_lab() {
     for (style, (sites, at)) in &table { println!("table refuses {style}: {sites} sites, {} locations", at.len()); }
     println!("table refuses {} styles, {} sites, {} locations; by value: {value:?}", table.len(), table.values().map(|r| r.0).sum::<usize>(), locations.len());
     assert_eq!(table.keys().map(String::as_str).collect::<Vec<_>>(), ["position_area", "tint_color", "transition"]);
+}
+/// The web expression classes, by class: sites and distinct source locations. Run before and after a lowering change.
+#[test]
+#[ignore = "a recount, printed"]
+fn web_expression_classes() {
+    let mut apps=vec![]; for a in ["hello","notes","caltrain","web-fixture","forma-starter","duo-lab"] { let p=root().join(format!("apps/{a}")); if a=="web-fixture" {discover(&p,&mut apps);} else {apps.push(p);} }
+    let mut total=BTreeMap::<String,(usize,std::collections::BTreeSet<String>)>::new();
+    for app in apps { let Ok((p,map))=contract::compile_path_all(&app.join("app.contract"),true) else { continue };
+        let web=audit(&p,&map.unwrap(),&app)["web"].clone();
+        for (class,v) in web.as_object().into_iter().flatten() { for s in v["sites"].as_array().unwrap().iter().filter(|s|s["evidence"].as_str().unwrap().starts_with("existing expr")) {
+            let e=total.entry(class.clone()).or_default(); e.0+=1; e.1.insert(s["location"].as_str().unwrap().to_string()); println!("site {} {class} {}",public(&app.display().to_string()),s["location"]);
+        }}
+    }
+    for (class,(n,locations)) in &total { println!("class {n} {} {class}",locations.len()); }
+    println!("total {} sites, {} locations",total.values().map(|v|v.0).sum::<usize>(),total.values().flat_map(|v|v.1.iter()).collect::<std::collections::BTreeSet<_>>().len());
 }

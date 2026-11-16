@@ -127,7 +127,6 @@ fn feed_refuses_projections_beyond_its_compared_slice() {
     for (from, to) in [
         ("text f.code", "text f.message"),
         ("`${feed.length}`", "`${feed}`"),
-        ("`${feed.length}`", "`${\"wide\".length}`"),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let app = temp.path().join("app");
@@ -258,17 +257,8 @@ fn hostless_rows(rows: Vec<feed::Scenario>, seed: bool) {
             let html = std::fs::read_to_string(options.out.join("index.html"))
                 .ok()
                 .filter(|_| result.exit_code == 0);
-            if s.nesting == 1 {
-                assert!(html.is_none());
-                assert!(result
-                    .findings
-                    .iter()
-                    .any(|f| f.message == "resource LoadItem lowering"));
-                programs.insert(source.clone(), None);
-            } else {
-                assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-                programs.insert(source.clone(), Some((html.unwrap(), plan)));
-            }
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            programs.insert(source.clone(), Some((html.unwrap(), plan)));
         }
         let Some((html, plan)) = &programs[&source] else {
             continue;

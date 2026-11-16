@@ -5,6 +5,7 @@ mod active;
 mod admission;
 mod census;
 mod diagnostic;
+mod expr;
 mod lowering;
 mod mutation;
 mod output;
@@ -293,7 +294,7 @@ fn prepare_recorded(
         for (path, range) in page.elements {
             elements.insert(format!("{url}#{path}"), range);
         }
-        files.insert(file.clone(), html.into_bytes());
+        files.insert(file.clone(), expr::helpers(html).into_bytes());
     }
     files
         .entry("404.html".into())
@@ -413,6 +414,8 @@ pub(crate) fn document(title: &str, lang: &str, content: &str) -> String {
 
 #[cfg(test)]
 mod census_tests;
+#[cfg(test)]
+mod expr_tests;
 #[cfg(test)]
 mod regressions_tests;
 #[cfg(test)]

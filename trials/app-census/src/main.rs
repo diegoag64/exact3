@@ -4,6 +4,7 @@
 #[path = "../../../web/src/admission.rs"] mod admission;
 #[path = "../../../web/src/census.rs"] mod census;
 #[path = "../../../web/src/diagnostic.rs"] mod diagnostic;
+#[path = "../../../web/src/expr.rs"] mod expr;
 #[path = "../../../web/src/lowering.rs"] mod lowering;
 #[path = "../../../web/src/mutation.rs"] mod mutation;
 #[path = "../../../web/src/projection.rs"] mod projection;
@@ -294,23 +295,21 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
     for key in ["widgets","watch","live_activities"] { if manifest.get(key).is_some() { add(&mut f,"apple",format!("manifest not carried:{key}"),key.into(),public(&app.join("app.json").display().to_string())); } }
     f.value()
 }
-// Exhaustive opcode-table audit supplements the translator's first-error result.
+// The expression table's refusals (web/src/expr.rs) over every instruction, beside the translator's first error.
 fn expressions(p:&exact_plan::Plan,code:exact_plan::Code,f:&mut Findings,site:&str,at:&str) {
     use exact_plan::{Opcode as O,Stdlib};
-    let source=std::fs::read_to_string(root().join("web/src/resource.rs")).unwrap();
-    let body=source.split("pub(crate) fn expr(").nth(1).unwrap().split("pub(crate) fn decode(").next().unwrap();
-    let allowed:std::collections::BTreeSet<_>=body.split("Opcode::").skip(1).map(|s|s.split(|c:char|!c.is_ascii_alphanumeric() && c!='_').next().unwrap().to_string()).collect();
+    use expr::Disposition as D;
     let mut classes=std::collections::BTreeSet::new();
     for i in active::walk(p,vec![code]) {
-        if !allowed.contains(&format!("{:?}",i.op)) || (i.op==O::List && p.mutations.is_empty()) || (i.op==O::LoadItem && i.args[0]!=0 && !routes::joined(p)) || (i.op==O::LoadBound && i.args[0]!=0) { classes.insert(format!("resource {:?} lowering",i.op)); }
+        if matches!(expr::opcode(i.op),D::Refused(_)) { classes.insert(format!("resource {:?} lowering",i.op)); }
         if i.op==O::Call {
             let fun=Stdlib::from_wire(i.args[0] as u8).unwrap();
-            if ![Stdlib::ToString,Stdlib::Length].contains(&fun) && (!routes::enabled(p) || routes::call(p,fun,&mut vec!["v".into();16]).is_err()) {
-                classes.insert(format!("resource standard function:{fun:?}"));
-            }
+            let lowered=match expr::function(fun) { D::Lowered(_)=>true, D::Elsewhere(_)=>routes::enabled(p) && routes::call(p,fun,&mut vec!["v".into();16]).is_ok(), D::Refused(_)=>false };
+            if !lowered { classes.insert(format!("resource standard function:{fun:?}")); }
         }
     }
-    if let Err(e)=resource::expr(p,code) { if !e.starts_with("route ") && !e.starts_with("resource ") { classes.insert(e); } }
+    let scope=(0..16).fold(expr::Scope::default(),|s,_|s.with(Some("v".into()),Some("x".into()),false));
+    if let Err(e)=expr::lower(p,code,&scope) { if !e.starts_with("route ") && !e.starts_with("resource ") { classes.insert(e); } }
     for class in classes { f.add("web",class,site,at.into(),"existing expr plus opcode refusal table; one site per expression owner"); }
 }
 

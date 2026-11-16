@@ -253,6 +253,13 @@ paths = ["web", "apps/web-fixture/feed", "engine", "model", "runner"]
 reason = "Every feed word through four events and the closed fixture product compare Chrome with Engine::deliver, including cache, styles, gates and repeated keys."
 
 [[unit]]
+check = "bun test web/tests/expr-browser.test.mjs"
+gate = false
+package = "exact-static-web"
+paths = ["web", "apps/web-fixture/expr", "engine", "runner", "plan"]
+reason = "Every lowered expression row's cases and its seeds compare Chrome's presented texts with the hostless engine's; the blocking slice holds the build to the recorded texts."
+
+[[unit]]
 check = "cargo test -p exact-painted"
 gate = false
 budget_ms = 1000
