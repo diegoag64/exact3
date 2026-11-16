@@ -12,7 +12,7 @@
 "linker-synthesized" = 28483
 "resource:Info.plist" = 1312
 "resource:hello.plan" = 442
-"rust-unnamed-data" = 514234 # Existing device attribution; release executable and total bytes are unchanged.
+"rust-unnamed-data" = 514238 # Four bytes move into this attribution; release executable and total bytes are unchanged.
 "rust:___rust" = 464
 "rust:addr2line" = 10620
 "rust:alloc" = 273144

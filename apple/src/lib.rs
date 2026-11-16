@@ -13,7 +13,7 @@ pub use revision::*;
 pub use snapshot::*;
 pub const BODY_CEILING: usize = 1_048_576;
 pub type Measure = unsafe extern "C" fn(*const u8, usize, f32, f32, *mut Metrics);
-struct PlatformMeasure(Measure);
+pub struct PlatformMeasure(pub Measure);
 impl Platform for PlatformMeasure {
     fn measure(&self, text: &str, size: f32, width: f32) -> Metrics {
         let mut m = Metrics {
@@ -36,7 +36,7 @@ pub struct Session {
 impl Session {
     /// A platform adapter lends its reply bytes until the next session output.
     pub fn output(&mut self, value: String) -> &[u8] { self.output = value; self.output.as_bytes() }
-    pub fn boot(
+    pub fn boot<const OPEN: bool>(
         bytes: &[u8],
         id: u64,
         width: f32,
@@ -60,7 +60,9 @@ impl Session {
             Faults::default(),
             BODY_CEILING,
         );
-        engine.open("/").map_err(|e| format!("{e:?}"))?;
+        if OPEN {
+            engine.open("/").map_err(|e| format!("{e:?}"))?;
+        }
         Ok(Self {
             engine: Some(engine),
             error: String::new(),
@@ -105,17 +107,14 @@ impl Session {
         self.record(result)
     }
     fn record(&mut self, result: Result<(), String>) -> bool {
-        match result {
-            Ok(()) => {
-                self.error.clear();
-                true
-            }
-            Err(e) => {
-                self.error = e;
-                false
-            }
-        }
+        let (accepted, error) = match result {
+            Ok(()) => (true, String::new()),
+            Err(error) => (false, error),
+        };
+        self.error = error;
+        accepted
     }
+
     pub fn take(&mut self) -> Option<Revision> {
         match self.engine().and_then(Engine::take_revision) {
             Ok(r) => r,
@@ -155,7 +154,7 @@ pub unsafe extern "C" fn exact_session_create(
     let result = if bytes.is_null() || len == 0 {
         Err("empty plan; embed a compiled plan".into())
     } else if let Some(m) = measure {
-        Session::boot(
+        Session::boot::<true>(
             slice::from_raw_parts(bytes, len),
             id,
             width,

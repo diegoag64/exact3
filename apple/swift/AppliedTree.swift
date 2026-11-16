@@ -1,5 +1,4 @@
 import UIKit
-
 // The applied tree as the test mode reports it, compiled into simulator builds of hello only.
 extension SessionView {
 #if !APPEARANCE

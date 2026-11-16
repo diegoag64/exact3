@@ -110,10 +110,13 @@ impl Simulator {
         Ok(simulator)
     }
 
-    pub fn delete(&mut self) -> Result<()> {
+    fn stop_all(&mut self) {
         for pid in std::mem::take(&mut self.pids) {
             let _ = run("/bin/kill", &strings(&["-TERM", &pid.to_string()]));
         }
+    }
+    pub fn delete(&mut self) -> Result<()> {
+        self.stop_all();
         sdk_tool("xcrun", &strings(&["simctl", "shutdown", &self.id]))?;
         sdk_tool("xcrun", &strings(&["simctl", "delete", &self.id]))?;
         Ok(())
@@ -214,8 +217,8 @@ impl Simulator {
         sdk_tool(
             "xcrun",
             &strings(&["simctl", "ui", &self.id, "content_size", category]),
-        )?;
-        Ok(())
+        )
+        .map(|_| ())
     }
 
     /// Streams the app's and the system's events; returns once the stream is filtering.
@@ -268,9 +271,7 @@ impl Simulator {
 
     /// Stops recorded PIDs and reboots this simulator, dismissing any system alert.
     pub fn restart(&mut self) -> Result<()> {
-        for pid in std::mem::take(&mut self.pids) {
-            let _ = run("/bin/kill", &strings(&["-TERM", &pid.to_string()]));
-        }
+        self.stop_all();
         sdk_tool("xcrun", &strings(&["simctl", "shutdown", &self.id]))?;
         sdk_tool("xcrun", &strings(&["simctl", "boot", &self.id]))?;
         sdk_tool("xcrun", &strings(&["simctl", "bootstatus", &self.id, "-b"]))?;
@@ -306,9 +307,7 @@ impl Simulator {
 
 impl Drop for Simulator {
     fn drop(&mut self) {
-        for pid in &self.pids {
-            let _ = run("/bin/kill", &strings(&["-TERM", &pid.to_string()]));
-        }
+        self.stop_all();
         let _ = run("xcrun", &strings(&["simctl", "shutdown", &self.id]));
         let _ = run("xcrun", &strings(&["simctl", "delete", &self.id]));
     }

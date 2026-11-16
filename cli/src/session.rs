@@ -24,6 +24,17 @@ fn main() {
             )?))
         }),
     );
+    let ios_app = app.clone();
+    let hosts = hosts.with(
+        "ios",
+        Box::new(move |dir| {
+            let session = dir
+                .parent()
+                .ok_or("the iOS directory needs a session parent")?;
+            let id = exact_session::id(session).map_err(|e| e.to_string())?;
+            Ok(Box::new(exact_session_ios::Ios::launch(&id, &ios_app, dir)?) as _)
+        }),
+    );
     let started = exact_session::start_with(dir, move || exact_session::interim(&app), hosts);
     let (line, handle) = match started {
         Ok(exact_session::Started::New(handle)) => ("ready".to_string(), Some(handle)),

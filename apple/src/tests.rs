@@ -32,7 +32,7 @@ fn hello(id: u64) -> Session {
 
 fn hello_at(id: u64, width: f32, height: f32, font: f32) -> Session {
     let plan = contract::compile("component Hello\n  view\n    text \"Hello world\"\n").unwrap();
-    Session::boot(
+    Session::boot::<true>(
         &plan.encode(),
         id,
         width,
@@ -53,7 +53,15 @@ fn registry() -> Linked {
 fn published(links: impl Into<Linked>) -> Vec<Revision> {
     let source = "component Counter\n  state count = 0\n  action increment\n    count = count + 1\n  view\n    column\n      text \"Hello world\"\n      button press=increment\n        text `${count}`\n";
     let plan = contract::compile(source).unwrap();
-    let mut s = Session::boot(&plan.encode(), 5, 390., 700., 17., Box::new(Measured), links);
+    let mut s = Session::boot::<true>(
+        &plan.encode(),
+        5,
+        390.,
+        700.,
+        17.,
+        Box::new(Measured),
+        links,
+    );
     let s = s.as_mut().unwrap();
     let mut out = vec![presented(s)];
     let pressable = |r: &Revision| r.nodes.iter().find(|n| n.flags & exact_scene::flag::PRESSABLE != 0).map(|n| (n.node, n.generation));
@@ -188,7 +196,7 @@ fn unknown_location_names_its_fix_and_changes_no_revision() {
 
 #[test]
 fn invalid_boot_is_refused_before_a_scene_is_published() {
-    assert!(Session::boot(
+    assert!(Session::boot::<true>(
         b"bad",
         1,
         390.,
@@ -198,7 +206,7 @@ fn invalid_boot_is_refused_before_a_scene_is_published() {
         exact_engine_interim::Links::ALL
     )
     .is_err());
-    assert!(Session::boot(
+    assert!(Session::boot::<true>(
         b"bad",
         1,
         f32::NAN,
@@ -263,7 +271,7 @@ fn fixture_case(seed: bool) -> bool {
     if seed {
         rows[0]["body"] = serde_json::json!("[]");
     }
-    let mut s = Session::boot(
+    let mut s = Session::boot::<true>(
         &plan.encode(),
         42,
         390.,
@@ -553,11 +561,28 @@ fn no_parent_is_outside_the_entire_wire_node_space() {
 fn withheld_acknowledgement_keeps_the_shown_revision_during_two_updates() {
     fn accepts(early: bool, updates: usize) -> bool {
         let plan=contract::compile("component Counter\n  state count = 0\n  action increment\n    count = count + 1\n  view\n    button press=increment\n      text `${count}`\n").unwrap();
-        let mut s=Session::boot(&plan.encode(),91,390.,700.,17.,Box::new(Measured),exact_engine_interim::Links::ALL).unwrap();
-        let shown=s.take().unwrap();let mut held=exact_scene::Snapshot::default();held.apply(&shown).unwrap();
-        let node=shown.nodes.iter().find(|n|n.flags & exact_scene::flag::PRESSABLE!=0).unwrap();
-        let ack=Acknowledgement::new(91,shown.header.revision,1);
-        if early {s.engine().unwrap().acknowledge(ack);}
+        let mut s = Session::boot::<true>(
+            &plan.encode(),
+            91,
+            390.,
+            700.,
+            17.,
+            Box::new(Measured),
+            exact_engine_interim::Links::ALL,
+        )
+        .unwrap();
+        let shown = s.take().unwrap();
+        let mut held = exact_scene::Snapshot::default();
+        held.apply(&shown).unwrap();
+        let node = shown
+            .nodes
+            .iter()
+            .find(|n| n.flags & exact_scene::flag::PRESSABLE != 0)
+            .unwrap();
+        let ack = Acknowledgement::new(91, shown.header.revision, 1);
+        if early {
+            s.engine().unwrap().acknowledge(ack);
+        }
         for _ in 0..updates {
             assert!(s.post(Event::Shown {revision:shown.header.revision,generation:node.generation,input:Box::new(Event::Press{node:node.node})}));
             assert_eq!(s.engine().unwrap().run(),Verdict::Accepted);

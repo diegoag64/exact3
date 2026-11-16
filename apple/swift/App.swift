@@ -1,10 +1,8 @@
 import UIKit
 #if OBSERVATION
 import os
-
 // Simulator checks wait for these events; a fixed checkpoint can read the screen before delivery.
 let entryLog = Logger(subsystem: "org.exact.skeleton", category: "entry")
-
 func logEvent(_ fields: [String: Any]) {
     do {
         let bytes = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes])
@@ -12,7 +10,6 @@ func logEvent(_ fields: [String: Any]) {
     } catch { entryLog.error("event refused: \(String(describing: error), privacy: .public)") }
 }
 #endif
-
 // With a scene manifest, UIKit sends URLs only to the scene delegate.
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -23,7 +20,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         return configuration
     }
 }
-
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     // A launch by URL carries it here, never to scene(_:openURLContexts:).
@@ -73,12 +69,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 #endif
 }
-
 func argument(_ name: String) -> String? {
     guard let index = CommandLine.arguments.firstIndex(of: name), index + 1 < CommandLine.arguments.count else { return nil }
     return CommandLine.arguments[index + 1]
 }
-
 final class ScreenController: UIViewController {
     var location = "exact3:///"
     var sessions: [SessionView] = []

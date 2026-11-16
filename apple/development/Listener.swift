@@ -1,17 +1,21 @@
 import UIKit
 import Darwin
-
-// One listener and one ordered connection belong to one running app.
 final class HostListener {
     let host: SessionView
     let state = exact_host_create()!
     var server: Int32 = -1, client: Int32 = -1
     var accepting: DispatchSourceRead?, reading: DispatchSourceRead?
     var buffer = Data()
-    var base: UInt64 = 0
     var seed: String { argument("--host-seed") ?? "" }
     init(_ host: SessionView, _ path: String) throws {
         self.host = host
+        // Measure the navigation content before the engine has a route to publish.
+        let probe = UINavigationController(rootViewController: UIViewController())
+        if let owner = host.window?.rootViewController { owner.addChild(probe); host.addSubview(probe.view); probe.view.frame = host.bounds; probe.didMove(toParent: owner); probe.view.layoutIfNeeded() }
+        let size = probe.topViewController!.view.safeAreaLayoutGuide.layoutFrame.size
+        host.viewport = size
+        guard exact_session_resize(host.session!, Float(size.width), Float(size.height), host.font) else { throw NSError(domain: host.sessionError(), code: 1) }
+        probe.willMove(toParent: nil); probe.view.removeFromSuperview(); probe.removeFromParent()
         server = socket(AF_UNIX, SOCK_STREAM, 0)
         guard server >= 0 else { throw NSError(domain: "create listener socket", code: Int(errno)) }
         var address = sockaddr_un(); address.sun_family = sa_family_t(AF_UNIX)
@@ -21,7 +25,6 @@ final class HostListener {
         guard bound == 0, listen(server, 1) == 0 else { throw NSError(domain: "bind listener socket", code: Int(errno)) }
         accepting = DispatchSource.makeReadSource(fileDescriptor: server, queue: .main)
         accepting?.setEventHandler { [weak self] in self?.acceptConnection() }; accepting?.resume()
-        settled { [weak self] in self?.base = host.snapshot?.header.revision ?? 0 }
     }
     deinit { accepting?.cancel(); reading?.cancel(); if client >= 0 { Darwin.close(client) }; if server >= 0 { Darwin.close(server) }; exact_host_free(state) }
     func settled(_ done: @escaping () -> Void) {
@@ -77,15 +80,15 @@ final class HostListener {
                 }
                 tree = platformTexts(root, host)
                 if seed == "scene-texts" { texts = host.snapshot!.subtree([node.uint32Value]).map { host.snapshot!.text($0) }.filter { !$0.isEmpty } }
-                else { texts = platformTexts(root, host) }
+                else { texts = tree }
             }
             settled { [self] in
                 let data = try! JSONSerialization.data(withJSONObject: texts)
-                let answer = data.withUnsafeBytes { b in stringBytes { exact_host_end(state, host.session!, b.bindMemory(to: UInt8.self).baseAddress, b.count, platform, 0, 0, $0) } }
+                let answer = data.withUnsafeBytes { b in stringBytes { exact_host_end(state, host.session!, b.bindMemory(to: UInt8.self).baseAddress, b.count, platform, $0) } }
                 settled { [self] in
                     do {
                         var value = try JSONSerialization.jsonObject(with: Data(answer.utf8)) as! [String: Any]
-                        let revision = (host.snapshot?.header.revision ?? base) - base
+                        let revision = host.snapshot?.header.revision ?? 0
                         value["at"] = ["applied": revision, "presented": revision]
                         value["platform"] = platform; value["platformTexts"] = tree
                         if seed == "engine-input", var result = value["result"] as? [String: Any], var ok = result["Ok"] as? [String: Any], var input = ok["input"] as? [String: Any] {

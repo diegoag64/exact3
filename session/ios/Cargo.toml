@@ -13,3 +13,4 @@ exact-diag = { path = "../../diag" }
 
 [dev-dependencies]
 exact-session-host-conformance = { path = "../host/tests/conformance" }
+exact-session = { path = ".." }

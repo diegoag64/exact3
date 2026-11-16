@@ -2,9 +2,10 @@
 use exact_apple_session::Session;
 use exact_engine_api::{Answered as Asked, Engine, Question};
 use exact_loader::Exchange;
-use exact_session_host::{Answered, Record, Revisions, Through, Ticket, Verdict, Work};
+use exact_session_host::{Answered, Record, Through, Ticket, Verdict, Work};
 use serde_json::{json, Value};
 use std::{ffi::c_void, slice};
+#[derive(Default)]
 struct Listener {
     record: Option<Record>,
     work: Vec<Work<Exchange>>,
@@ -16,14 +17,7 @@ struct Listener {
 /// Return is owned until freed exactly once.
 #[no_mangle]
 pub unsafe extern "C" fn exact_host_create() -> *mut c_void {
-    Box::into_raw(Box::new(Listener {
-        record: None,
-        work: vec![],
-        cancelled: vec![],
-        ended: vec![],
-        output: String::new(),
-    }))
-    .cast()
+    Box::into_raw(Box::new(Listener::default())).cast()
 }
 /// # Safety
 /// Pointer is an unfreed return from create.
@@ -31,34 +25,7 @@ pub unsafe extern "C" fn exact_host_create() -> *mut c_void {
 pub unsafe extern "C" fn exact_host_free(raw: *mut c_void) {
     drop(Box::from_raw(raw.cast::<Listener>()));
 }
-fn drive(s: &mut Session, step: Value) -> Result<Value, String> {
-    let bytes = step.to_string().into_bytes();
-    let mut count = 0;
-    // The drive lends output until the next session call.
-    let value = unsafe {
-        let raw = exact_apple_session::exact_session_drive(
-            (s as *mut Session).cast(),
-            bytes.as_ptr(),
-            bytes.len(),
-            &mut count,
-        );
-        serde_json::from_slice::<Value>(slice::from_raw_parts(raw, count))
-            .map_err(|e| e.to_string())?
-    };
-    match value["error"].as_str() {
-        Some(e) => Err(e.into()),
-        None => Ok(value),
-    }
-}
 impl Listener {
-    fn poll(&mut self, s: &mut Session) -> Result<(), String> {
-        let e = s.engine()?;
-        self.work.extend(e.take_work());
-        let cancelled = e.take_cancelled();
-        self.ended.extend(cancelled.iter().copied());
-        self.cancelled.extend(cancelled);
-        Ok(())
-    }
     fn node(s: &mut Session, id: String) -> Result<Option<u32>, String> {
         match s.engine()?.sync(Question::Find { test_id: id }) {
             Ok(Asked::Node(n)) => Ok(n),
@@ -71,75 +38,75 @@ impl Listener {
         texts: Vec<String>,
         platform: bool,
     ) -> Result<Answered, String> {
-        self.poll(s)?;
-        Ok(
-            match self.record.take().ok_or("no record; begin one first")? {
-                Record::Open(url) => Answered::Opened(s.engine()?.open(&url).map_err(Into::into)),
-                Record::Press(_) | Record::Type { .. } | Record::Back => {
-                    let inspected = drive(s, json!({"inspect":true}))?;
-                    let verdict = inspected["turns"]
-                        .as_array()
-                        .and_then(|t| t.last())
-                        .map(|t| serde_json::from_value(t["verdict"].clone()))
-                        .transpose()
-                        .map_err(|e| e.to_string())?
-                        .unwrap_or(Verdict::Idle);
-                    let through = if platform {
-                        Through::Platform
-                    } else {
-                        Through::Engine("UIKit has no previous controller to pop".into())
-                    };
-                    Answered::Input { verdict, through }
-                }
-                Record::Texts(_) => Answered::Texts(texts),
-                Record::Url => Answered::Url(s.engine()?.url()),
-                Record::Requests => {
-                    let work = self
-                        .work
-                        .iter()
-                        .filter(|w| !self.ended.contains(&w.capability.info().ticket))
-                        .map(|w| Work {
-                            capability: w.capability.info(),
-                            target: w.target.clone(),
-                            method: w.method.clone(),
-                            url: w.url.clone(),
-                            headers: w.headers.clone(),
-                            body: w.body.clone(),
-                            forced: w.forced,
-                        })
-                        .collect();
-                    Answered::Requests(work)
-                }
-                Record::Cancelled => Answered::Cancelled(std::mem::take(&mut self.cancelled)),
-                Record::Reply { capability, reply } => {
-                    let w = self
-                        .work
-                        .iter()
-                        .find(|w| w.capability.info() == capability)
-                        .ok_or("unknown capability; answer a released request")?;
-                    self.ended.push(capability.ticket);
-                    Answered::Replied(s.engine()?.deliver(&w.capability, reply))
-                }
-                Record::Inspect(id) => {
-                    let node = Self::node(s, id)?.ok_or("no target; inspect a mounted test id")?;
-                    let value = drive(s, json!({"site":node}))?;
-                    let site = match s.engine()?.sync(Question::Site { node }) {
-                        Ok(Asked::Site(site)) => site,
-                        v => return Err(format!("site lookup: {v:?}; embed development sites")),
-                    };
-                    let file = value["file"]
-                        .as_str()
-                        .ok_or("site has no source file; inspect a mounted node")?
-                        .into();
-                    Answered::Inspected { file, site }
-                }
-                Record::Revisions => Answered::Revisions,
-                Record::Close => Answered::Closed,
-                Record::Relaunch | Record::SetToken { .. } | Record::Style { .. } => {
-                    return Err("the carrier relaunches, and refuses set-token here".into())
-                }
-            },
-        )
+        self.work.extend(s.engine()?.take_work());
+        let cancelled = s.engine()?.take_cancelled();
+        self.ended.extend(cancelled.iter().copied());
+        self.cancelled.extend(cancelled);
+        let record = self.record.take().ok_or("no record; begin one first")?;
+        Ok(match record {
+            Record::Open(url) => Answered::Opened(s.engine()?.open(&url).map_err(Into::into)),
+            Record::Press(_) | Record::Type { .. } | Record::Back => {
+                let verdict = s
+                    .engine()?
+                    .turns(0)
+                    .pop()
+                    .map_or(Verdict::Idle, |t| t.verdict);
+                let through = if platform {
+                    Through::Platform
+                } else {
+                    Through::Engine("UIKit has no previous controller to pop".into())
+                };
+                Answered::Input { verdict, through }
+            }
+            Record::Texts(_) => Answered::Texts(texts),
+            Record::Url => Answered::Url(s.engine()?.url()),
+            Record::Requests => {
+                let work = self
+                    .work
+                    .iter()
+                    .filter(|w| !self.ended.contains(&w.capability.info().ticket))
+                    .map(|w| Work {
+                        capability: w.capability.info(),
+                        target: w.target.clone(),
+                        method: w.method.clone(),
+                        url: w.url.clone(),
+                        headers: w.headers.clone(),
+                        body: w.body.clone(),
+                        forced: w.forced,
+                    })
+                    .collect();
+                Answered::Requests(work)
+            }
+            Record::Cancelled => Answered::Cancelled(std::mem::take(&mut self.cancelled)),
+            Record::Reply { capability, reply } => {
+                let Some(w) = self.work.iter().find(|w| w.capability.info() == capability) else {
+                    return Ok(Answered::Replied(Verdict::UnknownCapability));
+                };
+                self.ended.push(capability.ticket);
+                Answered::Replied(s.engine()?.deliver(&w.capability, reply))
+            }
+            Record::Inspect(id) => {
+                let node = Self::node(s, id)?.ok_or("no target; inspect a mounted test id")?;
+                let site = match s.engine()?.sync(Question::Site { node }) {
+                    Ok(Asked::Site(site)) => site,
+                    v => return Err(format!("site lookup: {v:?}; embed development sites")),
+                };
+                let files = match s.engine()?.sync(Question::Sources) {
+                    Ok(Asked::Texts(files)) => files,
+                    v => return Err(format!("source lookup: {v:?}; embed development sites")),
+                };
+                let file = files
+                    .get(site.source.file as usize)
+                    .ok_or("source file is missing")?
+                    .clone();
+                Answered::Inspected { file, site }
+            }
+            Record::Revisions => Answered::Revisions,
+            Record::Close => Answered::Closed,
+            Record::Relaunch | Record::SetToken { .. } | Record::Style { .. } => {
+                return Err("the carrier relaunches, and refuses set-token here".into())
+            }
+        })
     }
     fn output(&mut self, value: Value, count: *mut usize) -> *const u8 {
         self.output = value.to_string();
@@ -185,8 +152,6 @@ pub unsafe extern "C" fn exact_host_end(
     bytes: *const u8,
     len: usize,
     platform: bool,
-    applied: u64,
-    presented: u64,
     count: *mut usize,
 ) -> *const u8 {
     let l = &mut *raw.cast::<Listener>();
@@ -195,8 +160,36 @@ pub unsafe extern "C" fn exact_host_end(
     let result = texts
         .map_err(|e| e.to_string())
         .and_then(|texts| l.act(s, texts, platform));
-    l.output(
-        json!({"at":Revisions{applied,presented},"result":result}),
-        count,
-    )
+    l.output(json!({"result":result}), count)
+}
+
+/// # Safety
+/// Same ownership and callback requirements as exact_session_create.
+#[no_mangle]
+pub unsafe extern "C" fn exact_host_session(
+    bytes: *const u8,
+    len: usize,
+    id: u64,
+    width: f32,
+    height: f32,
+    font: f32,
+    measure: exact_apple_session::Measure,
+    links: *mut c_void,
+) -> *mut c_void {
+    let links = *Box::from_raw(links.cast::<exact_engine_interim::Linked>());
+    match Session::boot::<false>(
+        slice::from_raw_parts(bytes, len),
+        id,
+        width,
+        height,
+        font,
+        Box::new(exact_apple_session::PlatformMeasure(measure)),
+        links,
+    ) {
+        Ok(s) => Box::into_raw(Box::new(s)).cast(),
+        Err(e) => {
+            eprintln!("host session refused: {e}");
+            std::ptr::null_mut()
+        }
+    }
 }

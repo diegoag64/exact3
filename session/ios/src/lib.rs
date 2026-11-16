@@ -5,7 +5,7 @@ use exact_apple_tool::{
     simulator::Simulator,
 };
 use exact_diag::{ids, Applicability, Fix};
-use exact_session_host::{About, Answer, Answered, Diagnostic, Host, Record, Revisions, Through};
+use exact_session_host::{About, Answer, Answered, Diagnostic, Host, Record, Revisions};
 use serde_json::Value;
 use std::{
     fs,
@@ -56,10 +56,17 @@ impl Ios {
         fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         let lease = out.join("lease.json");
         let _held = exact_apple_tool::simulator::claim_lease(&lease, session)?;
+        let mut stage = Instant::now();
+        let mut mark = |name| {
+            eprintln!("iOS {name}: {:.3}s", stage.elapsed().as_secs_f64());
+            stage = Instant::now();
+        };
         let result = (|| {
             checked(build::prebuild_resident())?;
             let product = checked(build::build_resident(session, &out))?;
+            mark("build");
             let device = checked(Simulator::named(session))?;
+            mark("device");
             exact_apple_tool::simulator::record_lease(&lease, session, Some(&device.id))?;
             let socket = PathBuf::from(format!("/tmp/ex3-ios-{session}.sock"));
             if socket.exists() {
@@ -69,6 +76,7 @@ impl Ios {
                 ));
             }
             checked(device.install(&product))?;
+            mark("install");
             let mut host = Self {
                 about: About {
                     host: "ios".into(),
@@ -84,6 +92,7 @@ impl Ios {
                 at: Revisions::default(),
             };
             host.start()?;
+            mark("launch");
             Ok(host)
         })();
         if result.is_err() {
@@ -95,15 +104,22 @@ impl Ios {
         self.start_with("")
     }
     fn start_with(&mut self, seed: &str) -> Result<(), String> {
-        self.pid = checked(self.device.as_mut().ok_or("device closed")?.start(
-            &self.product,
-            &[
-                "--host-seed",
-                seed,
-                "--host-socket",
-                self.socket.to_str().ok_or("socket is not UTF-8")?,
-            ],
-        ))?;
+        self.pid = checked(
+            self.device.as_mut().ok_or("device closed")?.start(
+                &self.product,
+                &[
+                    "--host-seed",
+                    seed,
+                    "--host-witness",
+                    self.lease
+                        .with_file_name("witness")
+                        .to_str()
+                        .ok_or("witness path is not UTF-8")?,
+                    "--host-socket",
+                    self.socket.to_str().ok_or("socket is not UTF-8")?,
+                ],
+            ),
+        )?;
         let until = Instant::now() + Duration::from_secs(30);
         let stream = loop {
             match UnixStream::connect(&self.socket) {
@@ -149,16 +165,6 @@ impl Ios {
         let answer: Result<Answered, String> =
             serde_json::from_value(value["result"].clone()).map_err(|e| refused(e.to_string()))?;
         let answer = answer.map_err(refused)?;
-        if matches!(
-            &answer,
-            Answered::Input {
-                through: Through::Platform,
-                ..
-            }
-        ) && value["platform"] != true
-        {
-            return Err(refused("platform-path: input bypassed the native control"));
-        }
         if matches!(&answer, Answered::Texts(texts) if serde_json::to_value(texts).ok().as_ref() != Some(&value["platformTexts"]))
         {
             return Err(refused("platform-tree: texts bypassed the platform tree"));

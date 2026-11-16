@@ -93,6 +93,9 @@ extension SessionView: UINavigationControllerDelegate {
         guard entries.dropLast().last.map({ controllers[$0.visit] === viewController }) == true else {
             refuse("pop destination differs from the previous scene entry; request a whole snapshot"); return
         }
+#if RESIDENT
+        hostWitness.delivered()
+#endif
 #if DEVELOPMENT
         if let session = session { navigationTrace.append(["phase": "didShow", "url": stringBytes { exact_session_url(session, $0) }]) }
         if let sink = backSink { sink(seed == "wrong-pop-outlet" ? outlet &+ 1 : outlet); return }

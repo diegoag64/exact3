@@ -102,28 +102,18 @@ fn app_product_at(
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let bundle = out.join("Hello.app");
     fs::create_dir_all(&bundle).map_err(|e| e.to_string())?;
-    let sdk_name = if simulator {
-        "iphonesimulator"
-    } else {
-        "iphoneos"
+    let (sdk_name, triple) = match simulator {
+        true => ("iphonesimulator", "arm64-apple-ios16.0-simulator"),
+        false => ("iphoneos", "arm64-apple-ios16.0"),
     };
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
-    let triple = if simulator {
-        "arm64-apple-ios16.0-simulator"
-    } else {
-        "arm64-apple-ios16.0"
-    };
     let identifier = format!(
         "org.exact.skeleton.{app}.{flavor}{}",
         resident.map(|(id, _)| format!(".{id}")).unwrap_or_default()
     );
     let executable = bundle.join("Hello");
-    let mut navigation = false;
-    let mut appearance = false;
-    let mut heading = false;
-    let mut button = false;
-    let mut field = false;
-    let mut scroll = false;
+    let (mut navigation, mut appearance, mut heading, mut button, mut field, mut scroll) =
+        (false, false, false, false, false, false);
     let mut sources = vec![root().join("apple/swift/App.swift")];
     if reference {
         sources.push(root().join("apple/swift/Reference.swift"));

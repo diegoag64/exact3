@@ -1,4 +1,4 @@
-use exact_session_host_conformance::conform;
+use exact_session_host_conformance::conform_with;
 use exact_session_ios::Ios;
 use std::path::Path;
 #[test]
@@ -21,11 +21,18 @@ fn notes_host_conforms() {
         .join(format!("notes-{}", std::process::id()))
         .join("product.json");
     std::fs::copy(
-        product,
+        &product,
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ioshost-development.json"),
     )
     .unwrap();
-    let failures = conform(&mut host, &app, &scratch).expect("conformance runs");
-    assert_eq!(failures, []);
+    let witness_path = product.parent().unwrap().join("witness");
+    let mut witness = || {
+        std::fs::read_to_string(&witness_path)
+            .map(|s| s.parse::<u64>().unwrap())
+            .unwrap_or(0)
+    };
+    let report =
+        conform_with(&mut host, &app, &scratch, Some(&mut witness)).expect("conformance runs");
+    assert_eq!(report, Default::default());
     std::fs::remove_dir_all(scratch).unwrap();
 }

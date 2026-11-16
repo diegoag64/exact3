@@ -1,5 +1,4 @@
 import UIKit
-
 final class SessionView: UIView {
     let identity: UInt64
     let label = UILabel()

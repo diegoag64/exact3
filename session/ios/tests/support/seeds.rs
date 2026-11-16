@@ -1,5 +1,5 @@
 use super::*;
-use exact_session_host_conformance::conform;
+use exact_session_host_conformance::conform_with;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Seed {
@@ -98,14 +98,27 @@ fn qualify(seed: Seed) -> (Vec<String>, Vec<&'static str>) {
     fs::create_dir_all(&documents).unwrap();
     let marker = documents.join("container-sentinel");
     fs::write(&marker, "must not survive").unwrap();
+    let witness_path = host.lease.with_file_name("witness");
+    let mut witness = || {
+        fs::read_to_string(&witness_path)
+            .map(|s| s.parse::<u64>().unwrap())
+            .unwrap_or(0)
+    };
     let mut audited = Audited {
         host,
         seed,
         marker,
         faults: vec![],
     };
-    let failures = conform(&mut audited, &app, &root.join(format!("{seed:?}"))).unwrap();
-    let failures = failures
+    let report = conform_with(
+        &mut audited,
+        &app,
+        &root.join(format!("{seed:?}")),
+        Some(&mut witness),
+    )
+    .unwrap();
+    let failures = report
+        .failures
         .iter()
         .map(|f| format!("{}: {}: {}", f.step, f.what, f.host))
         .collect();
@@ -142,7 +155,7 @@ fn carrier_lifecycle_control_and_four_seeds() {
                 "{failures:?} {faults:?}"
             ),
             Seed::EngineInput => assert!(
-                !failures.is_empty() && faults.contains(&"platform-path"),
+                failures.iter().any(|f| f.contains(": witness:")),
                 "{failures:?}"
             ),
             Seed::SceneTexts => assert!(

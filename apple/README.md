@@ -158,8 +158,8 @@ captures also wait up to 30 seconds for two identical consecutive external image
 animation can continue beyond the app's own display callbacks. The unchanged
 pixel check still refuses an incorrect settled image.
 
-The applier, snapshot reader, navigation, appearance and native control sources share a 916-line ceiling;
-the counted Swift production sources share 1,225, including six transport host selection lines.
+The applier, snapshot reader, navigation, appearance and native control sources share a 941-line ceiling;
+the counted Swift production sources share 1,250, including six transport host selection lines.
 The separately selected transport is counted once under its own 250-line piece ceiling.
 The Apple piece ceiling is recorded in `pieces.toml` for
 the engine adapter, snapshot calls and navigation. Hello records its M0 executable ceiling as `owed` while the engine uses its interim.
@@ -175,8 +175,9 @@ Heading projection is selected for a role binding or the router's not-found page
 choose A. Its applier is retained in `swift/`; there is one production implementation.
 Hello omits its source; native paths and layers project backgrounds, borders,
 radii, clips and paint ranks without allocating full-size paint bitmaps.
-Hello's device release executable is 4,151,920 bytes and its bundle is 4,153,674 bytes;
-both totals and every named code group pass their unchanged ceilings.
+Hello's current device release executable is 4,201,072 bytes and its bundle is
+4,202,826 bytes. The byte check refuses both totals at 48,616 bytes over their
+ceilings, and refuses named code groups. These readings are not size-qualified.
 The build selects scroll maintenance from the scene kind table, so hello omits it.
 Named code groups and both totals are ceilings with no growth tolerance. Resources
 and the headers/alignment/link-edit residual retain exact attribution under the
@@ -611,3 +612,35 @@ test-prefix inventory is empty.
 [LLP 1177.013](../llp/1177.013-why-linking-safariservices-shortens-uikits-start.research.md)
 records the caller chain, individual Home Screen and control totals, memory,
 withdrawal conditions and limits.
+
+## Session-held iOS host
+
+The resident command registers `ios` beside `web`, using the app its session was
+started with. `exact_session_ios::Ios::launch(session, app, root)` currently
+accepts `apps/notes`. Its development listener reads UIKit's text tree, delivers
+inputs through the controls and navigation controller, and reports the engine's
+revision numbers. A separate witness file counts control callbacks, editing
+changes and completed native pops; the conformance check reads it independently
+of the socket answers. The engine first opens when its first Open record arrives.
+
+`cargo test -p exact-session-ios --test cli -- --ignored --test-threads=1`
+runs the shared notes command walk and an occupied-socket launch refusal on
+created-and-deleted simulators. The operation table has no `close` verb yet.
+The check records that refusal and verifies `exact_session::close` removes the
+device, lease and socket. A failing check also closes the session it started.
+
+Two runs through the built command on notes measured the first `exact open ios /`:
+
+| Cache | Build | Device creation and boot | Install | Launch and connect | First Open |
+|---|---:|---:|---:|---:|---:|
+| Empty Rust and Swift caches | 80.156 s | 13.694 s | 1.289 s | 0.782 s | 95.954 s |
+| Warm caches | 3.894 s | 13.655 s | 1.344 s | 0.671 s | 19.585 s |
+
+Each run creates its own device and deletes it at close. Cargo already reuses
+its archive by inputs; Swift still compiles on every launch. Reusing that build
+requires a key covering the SDK, plan, selected archives and Swift sources.
+Keeping a device between sessions requires an explicit lease holder and expiry.
+Neither cache nor device pooling is added here. The host-only build reading adds
+154,784 development executable bytes and 155,952 development bundle bytes, with
+unchanged device release totals and no new release code group. The current merged
+runner has the unqualified device reading stated above.

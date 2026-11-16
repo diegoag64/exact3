@@ -18,6 +18,9 @@ extension SessionView {
         var target = ExactSceneTarget(revision: snapshot.header.revision, node: id, generation: n.generation)
 #if DEVELOPMENT
         textSink?(&target)
+#if RESIDENT
+        hostWitness.delivered()
+#endif
 #endif
         guard let session = session else { return }
         let bytes = Array((field.text ?? "").utf8)

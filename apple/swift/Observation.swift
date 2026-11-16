@@ -1,7 +1,5 @@
 import UIKit
-
 func rect(_ r: CGRect) -> [Double] { [r.minX, r.minY, r.width, r.height].map(Double.init) }
-
 // Writes the tree document after the first content commit. Its launch proxy runs from process
 // start to the targetTimestamp of the first display-link callback after that commit: the time
 // the system plans to show the next frame, measured inside the process. Whether that frame was

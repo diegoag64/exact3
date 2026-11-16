@@ -776,3 +776,13 @@ paths = ["session/web", "session/tests/support/walk.rs", "cli", "apps/notes", "t
 reason = "The shared notes walk runs through the built command line on a real page, with browser and port cleanup and simultaneous sessions."
 measured_ms = 858
 budget_ms = 1800
+
+[[unit]]
+check = "cargo test -p exact-session-ios --test cli -- --ignored --test-threads=1"
+gate = false
+package = "exact-session-ios"
+paths = ["apple", "session/ios", "cli/src/session.rs", "session/tests/support/walk.rs", "session/src", "apps/notes"]
+reason = "The shared notes CLI walk and partial-launch cleanup create and delete their own simulators."
+requires = ["xcrun --find simctl"]
+measured_ms = 7160
+budget_ms = 14400

@@ -67,7 +67,8 @@ interface = "cli/op/src/lib.rs"
 # `engine` field and its generation, the parser's refusal of a host the session
 # does not hold, its help line, input schema and row.
 # +12 registers the browser carrier in the resident command, using the session's app.
-ceiling = 5502
+# +11 registers the iOS carrier beside it with the same session app.
+ceiling = 5513
 
 [[piece]]
 path = "diag"

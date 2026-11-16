@@ -64,8 +64,14 @@ final class SessionView: UIView {
                 throw NSError(domain: "embed a compiled plan; rebuild the bundle", code: 1)
             }
             let bytes = try Data(contentsOf: url)
-            session = bytes.withUnsafeBytes { b in exact_session_create(b.bindMemory(to: UInt8.self).baseAddress, b.count,
-                identity, Float(frame.width), Float(frame.height), font, measureText, appLinks()) }
+#if RESIDENT
+            let create = exact_host_session
+            let identity = UInt64.random(in: 1...UInt64.max)
+#else
+            let create = exact_session_create
+#endif
+            session = bytes.withUnsafeBytes { b in create(b.bindMemory(to: UInt8.self).baseAddress, b.count,
+                identity, Float(viewport.width), Float(viewport.height), font, measureText, appLinks()) }
 #if DEVELOPMENT
             guard let table = Bundle.main.url(forResource: "hello", withExtension: "sites") else { throw NSError(domain: "embed the development site table; rebuild the bundle", code: 1) }
             let sites = try Data(contentsOf: table)
@@ -80,7 +86,7 @@ final class SessionView: UIView {
                 if !ok { throw NSError(domain: sessionError(), code: 1) }
             }
 #endif
-            take()
+            guard session != nil else { throw NSError(domain: "session creation refused; inspect the app log", code: 1) }; take()
         } catch { refuse(String(describing: error)) }
     }
 #if NAVIGATION
@@ -128,6 +134,9 @@ final class SessionView: UIView {
 #if NAVIGATION
         layoutEntries()
 #endif
+#if RESIDENT
+        guard hostStarted else { return changed }
+#endif
         let font = Float(UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection).pointSize), size = contentRect.size
         guard size.width > 0 && size.height > 0, size != viewport || font != self.font, let session = session else { return changed }
         viewport = size; self.font = font
@@ -141,6 +150,7 @@ final class SessionView: UIView {
     }
 #if RESIDENT
     var hostStarted = false
+    let hostWitness = HostWitness()
 #endif
     func take() {
 #if RESIDENT
@@ -536,6 +546,9 @@ final class SessionView: UIView {
         if seeded("press-without-generation") { target.generation = 0 }
 #if DEVELOPMENT
         pressSink?(target)
+#if RESIDENT
+        hostWitness.delivered()
+#endif
 #endif
         guard let session = session else { return }
         if !exact_session_press(session, &target) { refuse(sessionError()) }
