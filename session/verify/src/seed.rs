@@ -83,3 +83,9 @@ impl exact_session::Provenance for Panics {
         self.0.place(source).map(|p| p.to_string())
     }
 }
+
+impl crate::walk::Scrolls for Panics {
+    fn scrollable(&self) -> Vec<u32> {
+        self.0.scrollable()
+    }
+}

@@ -1,11 +1,12 @@
 //! The hostless `exact verify` (LLP 1172.025 A8, step 8): a bounded walk over the inputs a
 //! session already takes, and a receipt whose every claim states its evidence (LLP 1172.024
 //! V4, V13). The walk opens the app's declared routes from launch and, in each state it
-//! reaches, presses each control that takes a press and goes Back, each a fresh engine
-//! replayed from launch. Two facts are decided over the states it reaches, controls and
+//! reaches, presses each control that takes a press, scrolls each list and scroll view to its
+//! end and goes Back, each a fresh engine replayed from launch. Two facts are decided over the states it reaches, controls and
 //! reachability; the other five are unknown, each naming what would decide it. A false
 //! claim's counterexample is replayed by a fresh session before it is reported.
 #![forbid(unsafe_code)]
+mod child;
 mod facts;
 mod key;
 mod replay;
@@ -15,7 +16,7 @@ mod walk;
 mod world;
 
 pub use exact_session_verify_api as api;
-pub use served::{receipt, served};
+pub use served::{receipt, served, SEED};
 pub use world::{Answers, Process};
 
 use api::{Merge, Receipt};
@@ -34,6 +35,8 @@ pub struct Options {
     /// States visited, at most.
     pub budget: u64,
     pub merge: Merge,
+    /// The engine each fork builds.
+    pub built: Built,
     /// A seeded failure, for the checks that must refuse it; none outside them.
     #[doc(hidden)]
     pub seed: Option<Seed>,
@@ -41,8 +44,24 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { depth: DEPTH, budget: BUDGET, merge: Merge::Key, seed: None }
+        Options {
+            depth: DEPTH,
+            budget: BUDGET,
+            merge: Merge::Key,
+            built: Built::Development,
+            seed: None,
+        }
     }
+}
+
+/// The engine the walk forks.
+#[derive(Clone, Copy, Debug)]
+pub enum Built {
+    /// The session's: compiled once, with its source map and the development router.
+    Development,
+    /// From the delivered plan by `build`, the constructor a host uses with the links its
+    /// registry selects, so that a walk sees what that host does.
+    Host(fn(&[u8], u64) -> Result<Interim, String>),
 }
 
 /// The blocking verify's bound: what fits in seconds on the four apps.
@@ -129,32 +148,44 @@ fn walked(
     let roots = roots.iter().enumerate().filter(|(i, u)| !roots[..*i].contains(u));
     let roots: Vec<String> = roots.map(|(_, u)| u.clone()).collect();
     let calls = !Interim::app_sources(&plan.encode())?.is_empty();
+    if calls && matches!(options.built, Built::Host(_)) {
+        return Err("a host's build of an engine with app calls is not walked: walk it as the session builds it".into());
+    }
+    let journal = child::Journal::from_env()?;
     let mut world = match (calls, answers) {
         (false, _) => World::new(None),
         (true, Some(answers)) => World::new(Some(answers)),
         (true, None) => World::new(Some(Box::new(Process::start(carrying(app)?())?))),
     };
-    let walk = match (calls, options.seed) {
-        (false, Some(Seed::RestoresPanic)) => {
+    let walk = match (calls, options.seed, options.built) {
+        (_, _, Built::Host(build)) => {
+            let bytes = plan.encode();
+            let make = || build(&bytes, SESSION);
+            walk::walk(&make, &mut world, &roots, (&router, &journal), options)?
+        }
+        (false, Some(Seed::RestoresPanic), _) => {
             let make = || Interim::compiled(compiled, SESSION).map(seed::Panics);
-            walk::walk(&make, &mut world, &roots, &router, options)?
+            walk::walk(&make, &mut world, &roots, (&router, &journal), options)?
         }
-        (false, _) => {
+        (false, ..) => {
             let make = || Interim::compiled(compiled, SESSION);
-            walk::walk(&make, &mut world, &roots, &router, options)?
+            walk::walk(&make, &mut world, &roots, (&router, &journal), options)?
         }
-        (true, _) => {
+        (true, ..) => {
             let make = || Calling::<AppSources>::compiled(compiled, SESSION);
-            walk::walk(&make, &mut world, &roots, &router, options)?
+            walk::walk(&make, &mut world, &roots, (&router, &journal), options)?
         }
     };
     let replay = |path: &[walk::Input], panics| {
-        replay::replay(app, carrying.clone(), (path, panics), &router, options.seed)
+        replay::replay(app, carrying.clone(), (path, panics), (&router, &journal), options.seed)
     };
     let claims = facts::claims(&walk, &routes, &replay, options);
+    let engine = match options.built {
+        Built::Development => "the session's own engine, with no host, at a 390 x 844 viewport, text measured monospace",
+        Built::Host(_) => "a host's engine, built from the delivered plan with the links its registry selects, at a 390 x 844 viewport, text measured by the host's platform",
+    };
     let mut world = vec![
-        "the session's own engine, with no host, at a 390 x 844 viewport, text measured monospace"
-            .to_string(),
+        engine.to_string(),
         "HTTP requests stay outstanding: no answer, failure or timeout arrives".into(),
         "time does not move".into(),
     ];

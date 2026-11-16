@@ -595,3 +595,64 @@ fn withheld_acknowledgement_keeps_the_shown_revision_during_two_updates() {
     }
     for updates in [1,2] {assert!(accepts(false,updates));assert!(!accepts(true,updates),"early acknowledgement seed escaped");}
 }
+
+include!("../link_table.rs");
+/// The selection a generated registry makes for `plan`: create, then one `exact_links_*`
+/// export for each link the plan requires.
+fn selected(plan: &[u8]) -> Linked {
+    let required = exact_engine_interim::Interim::required_links(plan).unwrap();
+    let raw = unsafe { crate::links::exact_links_create() };
+    macro_rules! select {
+        ($($name:ident => $field:ident),*) => { $(
+            if required.$field.is_some() {
+                unsafe { crate::links::$name::select(raw) };
+            }
+        )* };
+    }
+    apple_links!(select);
+    unsafe { *Box::from_raw(raw.cast::<Linked>()) }
+}
+
+fn pressed(session: &mut Session, test_id: &str) -> Verdict {
+    let engine = session.engine().unwrap();
+    let node = match engine.sync(Question::Find {
+        test_id: test_id.into(),
+    }) {
+        Ok(Answered::Node(Some(node))) => node,
+        other => panic!("no node `{test_id}`: {other:?}"),
+    };
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    engine.run()
+}
+
+/// The walk's shortest panicking sequence on the routed fixture, on the engine a device host
+/// builds: `open /items/1; press refused` pushes `/items/b?unread=1`, whose query parameter no
+/// route declares. The turn is refused by name, and the next input runs.
+#[test]
+fn a_pushed_url_the_location_table_refuses_is_a_refused_turn_on_a_device_host() {
+    let source = include_str!("../../apps/web-fixture/routes/app.contract");
+    let plan = contract::compile(source).unwrap().encode();
+    assert!(!exact_engine_interim::Interim::required_inputs(&plan).unwrap());
+    let mut s = Session::boot_inputs::<true, false>(
+        &plan,
+        4,
+        390.,
+        700.,
+        17.,
+        Box::new(Measured),
+        selected(&plan),
+    )
+    .unwrap();
+    assert!(s.open("exact3:///items/1"), "{}", s.error);
+    let url = s.engine().unwrap().url();
+    assert_eq!(pressed(&mut s, "refused"), Verdict::CommitRefused);
+    let engine = s.engine().unwrap();
+    let turn = engine.turns(0).last().unwrap().clone();
+    assert_eq!(
+        (turn.verdict, turn.writes.len(), &turn.url),
+        (Verdict::CommitRefused, 0, &url)
+    );
+    assert_eq!(engine.url(), url);
+    assert_eq!(pressed(&mut s, "next"), Verdict::Accepted);
+    assert_eq!(s.engine().unwrap().url(), "/items/b?q=second");
+}

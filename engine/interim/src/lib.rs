@@ -17,7 +17,7 @@ use exact_engine_host as host;
 use exact_kernel::Kernel;
 use exact_location::Reason;
 use exact_plan::{Plan, Value};
-use exact_runner::runner::{ControlValue, Event as Raw, RunnerError};
+use exact_runner::runner::{router::Routing, ControlValue, Event as Raw, RunnerError};
 pub use exact_runner::RunnerLinks as Links;
 use exact_runner::{
     agent, DataError, DataSource, FailureKind as RunnerFailure, Outcome, RequestOut, Response,
@@ -29,12 +29,15 @@ use serde_json::Value as Json;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 /// The links and publisher a host's registry selected; links alone publish from receipts.
+/// A registry's router link is [`checked_router`], as is the router of links given alone.
 pub struct Linked(pub Links, pub Publish);
 impl From<Links> for Linked {
     fn from(links: Links) -> Self {
-        Self(links, RECEIPTS)
+        let router = links.router.and(Some(checked_router as RouterLink));
+        Self(Links { router, ..links }, RECEIPTS)
     }
 }
+type RouterLink = fn(&Plan) -> Result<Option<Box<dyn Routing>>, RunnerError>;
 pub struct Declared;
 impl DataSource for Declared {
     fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
@@ -129,8 +132,12 @@ impl<S: Answering> Calling<S> {
     fn interim(&mut self) -> &mut Interim<S> {
         &mut self.0
     }
-    fn input_event(&mut self, event: Event) -> Verdict {
-        self.0.input_event(event)
+    fn input_event(&mut self, event: Event, within: bool) -> Verdict {
+        self.0.input_event(event, within)
+    }
+    /// [`Interim::scrollable`].
+    pub fn scrollable(&self) -> Vec<Node> {
+        self.0.scrollable()
     }
     /// Construct from an app directory's source, as [`Interim::new`] does.
     pub fn from_app(app: &Path, session: u64) -> Result<Self, String> {
@@ -176,7 +183,9 @@ fn capability(session: u64, ticket: Ticket) -> Capability {
     })
 }
 const QUEUE_BOUND: usize = 16;
-type Input<S> = fn(&mut Interim<S>, Event) -> Verdict;
+/// The plan's input part: a posted scroll or clock, or (`within` a turn) a scroll an
+/// observation resolved to.
+type Input<S> = fn(&mut Interim<S>, Event, bool) -> Verdict;
 type Edit<S> = fn(&mut Interim<S>, String, String) -> Result<Answered, Verdict>;
 pub struct Interim<S: Answering = Declared> {
     app: PathBuf,
@@ -246,7 +255,7 @@ impl Interim<Declared> {
             if INPUTS {
                 Self::input
             } else {
-                |_, _| Verdict::AppRefused
+                |_, _, _| Verdict::AppRefused
             },
         )
     }
@@ -288,7 +297,7 @@ impl Interim<Declared> {
             if INPUTS {
                 Self::input
             } else {
-                |_, _| Verdict::AppRefused
+                |_, _, _| Verdict::AppRefused
             },
         )
     }
@@ -314,8 +323,8 @@ fn app_sources(plan: &Plan) -> Vec<String> {
     names.filter(app).map(String::from).collect()
 }
 impl<S: Answering> Interim<S> {
-    fn input_event(&mut self, event: Event) -> Verdict {
-        (self.input)(self, event)
+    fn input_event(&mut self, event: Event, within: bool) -> Verdict {
+        (self.input)(self, event, within)
     }
     #[inline(always)]
     fn interim(&mut self) -> &mut Self {
@@ -479,22 +488,10 @@ impl<S: Answering> Interim<S> {
         let at = &mut self.at;
         let (mut released, mut cancelled) = (vec![], vec![]);
         if let Some(runner) = self.runner.as_mut() {
+            // The router is `checked_router`: a change it hands over is the canonical URL its
+            // commit was admitted with.
             if let Some(change) = runner.take_router_change() {
-                (at.url, at.top) = (
-                    self.canonical
-                        .map_or_else(
-                            || Ok(change.location()),
-                            |entry| entry(&self.plan, Some(&change.location())),
-                        )
-                        .unwrap_or_else(|e| {
-                            // Cannot happen where the router is `checked_router`, which the
-                            // development engine links: the commit that made this change checked
-                            // its URL with the same entry and was refused there. A host whose
-                            // registry selects the runner's own router still meets it.
-                            panic!("router URL `{}` is refused: {e}", change.location())
-                        }),
-                    change.top,
-                );
+                (at.url, at.top) = (change.location(), change.top);
                 at.visits = change.visits;
             }
             for out in runner.take_requests() {
@@ -596,7 +593,7 @@ macro_rules! engine {
             return Verdict::Idle;
         };
         if matches!(event, Event::Clock { .. } | Event::Scroll { .. }) {
-            return self.input_event(event);
+            return self.input_event(event, false);
         }
         self.turn(Cause::Event(event.clone()), |me| {
             let facts = Facts {
@@ -643,8 +640,10 @@ macro_rules! engine {
                     let raw = Raw::Input(ControlValue::Text(text));
                     committed(&mut me.at.refusal, runner.dispatch(node, raw))
                 }
-                Event::Scroll { .. } | Event::Clock { .. } => unreachable!(),
                 Event::Back => committed(&mut me.at.refusal, runner.host_back(me.at.top)),
+                // An observation resolved to a scroll: the plan's input part answers it.
+                e @ (Event::Scroll { .. } | Event::Clock { .. }) => me.input_event(e, true),
+                // Cannot happen: `Shown` and `Observed` resolve above to their input or return.
                 Event::Shown { .. } | Event::Observed { .. } => unreachable!(),
             }
         })

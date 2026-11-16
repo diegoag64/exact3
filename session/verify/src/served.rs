@@ -15,13 +15,31 @@ fn explained(id: Id, message: impl Into<String>) -> Diagnostic {
 }
 
 /// The [`exact_session::Verifier`] `exact-session` links.
+/// Where a panic ends the process (a release build), the walk runs in a child
+/// `exact-session`, so that a panic in it is a false claim and this session answers on.
 pub fn served(app: &Path, depth: Option<u32>, states: Option<u64>) -> OpenVerdict {
+    if cfg!(panic = "abort") && std::env::var_os(crate::child::JOURNAL).is_none() {
+        return match crate::child::served(app, depth, states) {
+            Ok(verdict) => verdict,
+            Err(why) => receipt(Err(Refusal::Failed(why))),
+        };
+    }
     let options = Options {
         depth: depth.unwrap_or(DEPTH),
         budget: states.unwrap_or(BUDGET),
+        seed: seeded(),
         ..Options::default()
     };
     receipt(verify(app, &options, exact_session::built_carrier(), None))
+}
+
+/// The variable that seeds a session's walk with an engine that panics, for the check that a
+/// release session survives it (LLP 1177.010 W1): `restores-panic`.
+pub const SEED: &str = "EXACT_VERIFY_SEED";
+
+fn seeded() -> Option<crate::Seed> {
+    let named = std::env::var(SEED).ok()?;
+    (named == "restores-panic").then_some(crate::Seed::RestoresPanic)
 }
 
 /// The verdict a handle keeps for a receipt, or for why there is none.

@@ -1,9 +1,10 @@
-//! The router the runner links, with one more check in each commit: a change whose URL the
-//! location table refuses refuses the commit that made it. The runner then puts back the
-//! commit's state and effects, and the session stands where it was (LLP 1172.005 E12), where
-//! a check after the commit could only panic. The development engine
-//! ([`crate::Interim::compiled`]) links it; a host's registry selects it as its router link,
-//! so an app whose registry selects no router links none of it.
+//! The router this engine runs: the runner's, with the location table's check in each commit.
+//! A change whose URL the location table refuses refuses the commit that made it; the runner
+//! then puts back the commit's state and effects, and the session stands where it was (LLP
+//! 1172.005 E12). A change it admits carries the table's canonical URL, which the engine
+//! publishes as it is. Every way a router reaches this engine selects it: each host registry's
+//! router link, [`crate::Linked`] from [`crate::Links`], and the development engine. A plan
+//! with no routes selects no router link, so its host links none of this.
 use exact_plan::{Plan, Stdlib, Value};
 use exact_route::Router;
 use exact_runner::runner::router::{routing, RouterChange, Routing};
@@ -40,16 +41,20 @@ impl Checked {
 
 impl Routing for Checked {
     fn change(&self, value: &Value) -> Result<Option<RouterChange>, RunnerError> {
-        let change = self.inner.change(value)?;
-        if let Some(c) = &change {
-            let url = c.location();
-            if let Err(e) = exact_engine_host::canonical_url(&self.plan, Some(&url)) {
-                let route = self.route(c);
+        let Some(mut change) = self.inner.change(value)? else {
+            return Ok(None);
+        };
+        // The table refuses a fragment, so an admitted location is the URL alone.
+        let url = change.location();
+        match exact_engine_host::canonical_url(&self.plan, Some(&url)) {
+            Ok(canonical) => change.url = canonical,
+            Err(e) => {
+                let route = self.route(&change);
                 let why = format!("the location table refuses `{url}` (route `{route}`): {e}");
                 return Err(RunnerError::Router(why));
             }
         }
-        Ok(change)
+        Ok(Some(change))
     }
     fn slot(&self) -> exact_plan::SlotsId {
         self.inner.slot()

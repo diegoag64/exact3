@@ -1139,6 +1139,7 @@ name = "exact-session-verify"
 version = "0.1.0"
 dependencies = [
  "caltrain-data",
+ "exact-apple-session",
  "exact-diag",
  "exact-engine-api",
  "exact-engine-calls",

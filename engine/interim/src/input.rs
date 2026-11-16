@@ -2,10 +2,40 @@
 use super::*;
 use exact_runner::{CollectionFeedback, RowMeasurement};
 impl<S: Answering> Interim<S> {
-    pub(super) fn input(&mut self, event: Event) -> Verdict {
+    /// The lists and scroll views mounted now, in tree order: the nodes a scroll reaches,
+    /// read from the kernel, so a walk finds them where the scene cannot be read.
+    pub fn scrollable(&self) -> Vec<Node> {
+        let Some(runner) = &self.runner else {
+            return vec![];
+        };
+        let kernel = runner.kernel();
+        let (mut stack, mut out) = (kernel.roots(), vec![]);
+        stack.reverse();
+        while let Some(id) = stack.pop() {
+            let Some(n) = kernel.node(id) else { continue };
+            if matches!(
+                n.node_type,
+                exact_kernel::NodeType::List | exact_kernel::NodeType::ScrollView
+            ) {
+                out.push(id);
+            }
+            stack.extend(n.children().into_iter().rev());
+        }
+        out
+    }
+    pub(super) fn input(&mut self, event: Event, within: bool) -> Verdict {
         match event {
+            // An observation resolves to a scroll inside its own turn, where a scroll's turn
+            // cannot begin: refused by name.
+            Event::Scroll { .. } if within => {
+                let why = "a scroll observation is not applied here: post it as a scroll";
+                self.at.refusal = Some(why.into());
+                Verdict::AppRefused
+            }
             Event::Clock { by_ms } => self.clock(by_ms),
             Event::Scroll { node, motion, .. } => self.scroll_turn(node, motion),
+            // Cannot happen: `run` sends only scroll and clock, and an observation resolves
+            // only to a scroll.
             _ => unreachable!("input part receives only scroll and clock"),
         }
     }
@@ -161,7 +191,11 @@ impl<S: Answering> Interim<S> {
                 self.at.refusal = Some(format!("{e:?}"));
                 return Verdict::CommitRefused;
             }
-            let c = r.collection(node).expect("reported collection");
+            // The edge action the report ran can remove its own list: the scroll ends there.
+            let Some(c) = r.collection(node) else {
+                self.at.scrolls.remove(&node);
+                return Verdict::Accepted;
+            };
             if let Some(correction) = c.correction {
                 offset = correction.offset + before;
             }
@@ -262,9 +296,9 @@ impl<const INPUTS: bool> Selected<INPUTS> {
         assert_eq!(INPUTS, ENABLED);
         Interim::from_plan_inputs::<false>(plan, session, host, viewport, links).map(Self)
     }
-    pub(super) fn input_event(&mut self, event: Event) -> Verdict {
+    pub(super) fn input_event(&mut self, event: Event, within: bool) -> Verdict {
         if INPUTS {
-            self.0.input(event)
+            self.0.input(event, within)
         } else {
             Verdict::AppRefused
         }

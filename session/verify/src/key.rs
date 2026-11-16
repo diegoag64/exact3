@@ -31,6 +31,8 @@ pub struct Observed {
     pub controls: Vec<Control>,
     /// The controls a press reaches: pressable, enabled and not covered.
     pub presses: Vec<u32>,
+    /// The lists and scroll views a scroll reaches: not covered.
+    pub scrolls: Vec<u32>,
     /// Why the scene could not be read, when it could not: the state has a URL and a route,
     /// and no controls the walk can see.
     pub unread: Option<String>,
@@ -58,6 +60,7 @@ pub fn observe(
     writes: impl Iterator<Item = (String, String)>,
     work: Work,
     router: &str,
+    scrollable: Vec<u32>,
 ) -> Result<Observed, String> {
     let mut text = format!("url {url}\n");
     let (shown, unread) = match shown {
@@ -80,6 +83,8 @@ pub fn observe(
         text += &format!("work {method} {url} for {target} {body:?}\n");
     }
     let (mut controls, mut presses) = (vec![], vec![]);
+    let read = unread.is_none();
+    let scrolls = scrollable.into_iter().filter(|&n| !(read && shown.inert(n))).collect();
     for node in shown.all_reading_order() {
         let n = shown.item(node).ok_or("a node in reading order has no record")?.node;
         let mut depth = 0;
@@ -104,7 +109,7 @@ pub fn observe(
         }
     }
     let key = digest(text.as_bytes());
-    Ok(Observed { key, url, route, controls, presses, unread })
+    Ok(Observed { key, url, route, controls, presses, scrolls, unread })
 }
 
 /// The route the router's value selects: the top entry of the selected tab's stack. The

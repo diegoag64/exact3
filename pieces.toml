@@ -203,7 +203,9 @@ interface = "engine/api/src/lib.rs"
 # The source baseline was 4444 under a 4458 ceiling; both branches consumed its 14-line margin.
 # The merged count is 4518 from main plus this lane's qualified 298 lines.
 # +29 buys the applier's no-cycle stack placement, ClipRect hits, border bands and settled-bar acknowledgement.
-ceiling = 4845
+# 4,845 -> 4,849 (+4) buys the registry's router link as the engine's checked router, so a
+# URL the location table refuses is a refused turn on a device host (src/links.rs).
+ceiling = 4849
 
 
 [[piece]]
@@ -287,7 +289,14 @@ interface = "session/verify/api/src/lib.rs"
 # ends (replay.rs, +28) and its seed engine (seed.rs, 76); the receipt as the session serves
 # it (served.rs, 52) for the deleted in-process handler (cli.rs, -72); forks built from the
 # app compiled once (lib.rs, +17).
-ceiling = 1222
+# 1,222 -> 1,503 (+281) buys a release session's walk surviving a panic: the walk in a
+# child `exact-session` that journals each fork and each panic's replay, restarted past the
+# input a dead child names (child.rs, 179 with its journal checks; walk.rs, replay.rs and
+# served.rs, +26; seed by variable, +6); the walk over the engine a device host builds
+# (lib.rs, +25); and a scroll to the end of each list and scroll view as an input, read from
+# the engine where the scene cannot be (walk.rs, +30; key.rs, +4; seed.rs, +5). A child's
+# replay directories under its parent's, which removes them (replay.rs, +4).
+ceiling = 1507
 
 [[piece]]
 path = "session/host"
@@ -339,7 +348,13 @@ interface = "engine/api/src/lib.rs"
 # its commit (engine/interim/src/checked.rs, 103, of which 80 delegate), which the
 # development engine links and a host's registry selects; and an engine built from an app
 # compiled once, so a walk's fork does not compile (build.rs, +40 with the shared lookup).
-ceiling = 5028
+# 5,028 -> 5,050 (+22) buys the last input-reachable panics in the interim as refusals
+# selected by use: a scroll observation inside its turn refused by name and a scroll whose
+# edge action removes its list ended, in the input part (input.rs, +9); the mounted lists
+# and scroll views, so a walk scrolls where the scene cannot be read (input.rs, +18); the
+# checked router handing over the canonical URL (checked.rs, +3), for the post-commit check
+# and its panic deleted (lib.rs, -5; build.rs, -3).
+ceiling = 5050
 interim = "engine/interim"
 
 [[piece]]

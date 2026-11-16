@@ -54,10 +54,6 @@ impl<S: Answering> Interim<S> {
             Links::ALL.into(),
             Self::input,
         )?;
-        // The router checked by the location table in each commit (`checked_router`).
-        if engine.canonical.is_some() {
-            engine.links.router = Some(super::checked::checked);
-        }
         engine.app = app.directory.clone();
         engine.declarations = app.declarations.clone();
         let sites = app.sites.clone();

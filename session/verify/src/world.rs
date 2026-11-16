@@ -119,7 +119,7 @@ impl World {
     pub fn fixed(&self) -> Vec<String> {
         let mut fixed = vec![
             "typed text".to_string(),
-            "scrolling".into(),
+            "scroll positions short of an end".into(),
             "time".into(),
             "HTTP answers (none arrives)".into(),
         ];

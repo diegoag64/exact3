@@ -127,3 +127,67 @@ fn depth_readings() {
         );
     }
 }
+
+/// What a release `exact-session` binary costs, for choosing how its walk survives a panic:
+/// `EXACT_SESSION_BINARY=<path> cargo test -p exact-session-verify --release --test readings
+/// -- --ignored --nocapture session_binary`. Its start to `ready` (what a walk in a child
+/// process pays once, and again after each panic), the median of 2,000 turns through its
+/// client, and what journaling a fork before and after it runs costs (two appends).
+#[test]
+#[ignore = "a reading"]
+fn session_binary() {
+    use exact_session::api::{Answer, Op};
+    use exact_session::client::Client;
+    use std::io::{BufRead, BufReader, Write};
+    let Some(binary) = std::env::var_os("EXACT_SESSION_BINARY") else {
+        panic!("set EXACT_SESSION_BINARY to the exact-session binary to read");
+    };
+    let app = tree().join("apps/web-fixture/routes");
+    let (mut starts, mut turns) = (vec![], vec![]);
+    for run in 0..5 {
+        let dir = std::env::temp_dir().join(format!("exact-reading-{}-{run}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = Instant::now();
+        let mut child = std::process::Command::new(&binary)
+            .args([app.as_os_str(), dir.as_os_str()])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "ready");
+        let client = Client::connect(&dir).unwrap();
+        client.call(Op::Open("/items/1".into())).unwrap();
+        starts.push(t.elapsed().as_secs_f64() * 1e3);
+        let find = Op::Sync(exact_engine_api::Question::Find { test_id: "increment".into() });
+        let Ok(Answer::Answered(exact_engine_api::Answered::Node(Some(node)))) = client.call(find)
+        else {
+            panic!("no increment")
+        };
+        for _ in 0..400 {
+            let t = Instant::now();
+            client.call(Op::Input(Event::Press { node })).unwrap();
+            turns.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        exact_session::close(&dir).unwrap();
+        child.wait().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let journal =
+        std::env::temp_dir().join(format!("exact-reading-{}.journal", std::process::id()));
+    let mut file = std::fs::File::create(&journal).unwrap();
+    let t = Instant::now();
+    for i in 0..10_000 {
+        writeln!(file, "fork open /items/1; press node {i}; back").unwrap();
+        writeln!(file, "done").unwrap();
+    }
+    let append = t.elapsed().as_secs_f64() * 1e3 / 10_000.;
+    let _ = std::fs::remove_file(&journal);
+    println!(
+        "{}: start to ready and open {:.1} ms (median of 5); a turn {:.3} ms (median of 2,000); a fork's two journal appends {:.4} ms",
+        Path::new(&binary).display(),
+        median(starts),
+        median(turns),
+        append
+    );
+}

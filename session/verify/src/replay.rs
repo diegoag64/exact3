@@ -3,16 +3,18 @@
 //! same key. It names the checkpoint it stood at and the inputs as its record names them. A
 //! panic's counterexample is replayed to the state before its last input, which must then end
 //! the session: an engine that panics takes its session's thread with it.
+use crate::child::Journal;
 use crate::key::{self, Work};
 use crate::walk::Input;
 use crate::Seed;
-use exact_engine_api::{Engine, Event, Viewport};
+use exact_engine_api::{Engine, Viewport};
 use exact_session::api::{Answer, Code, Op, Range, Refused, Until};
 use exact_session::client::Client;
 use exact_session::{Carrying, Hosts, Started};
 use std::path::{Path, PathBuf};
 
 /// What the session reached: its state key, its checkpoint and its record's inputs.
+#[derive(Clone)]
 pub struct Reached {
     pub key: u64,
     pub checkpoint: String,
@@ -20,7 +22,7 @@ pub struct Reached {
 }
 
 /// The session's directory, removed with what it holds when dropped.
-struct Dir(PathBuf);
+pub(crate) struct Dir(pub PathBuf);
 
 impl Drop for Dir {
     fn drop(&mut self) {
@@ -28,14 +30,19 @@ impl Drop for Dir {
     }
 }
 
-/// Replay `path`; when `panics`, its last input must end the session.
+/// Replay `path`; when `panics`, its last input must end the session. Where a journal
+/// names that replay as one whose last input ended an earlier process, it is what it reached.
 pub fn replay(
     app: &Path,
     carrying: Carrying,
     (path, panics): (&[Input], bool),
-    router: &str,
+    (router, journal): (&str, &Journal),
     seed: Option<Seed>,
 ) -> Result<Reached, String> {
+    let named = crate::facts::joined(path);
+    if let Some(reached) = journal.ended(&named).filter(|_| panics) {
+        return Ok(reached.clone());
+    }
     let dir = Dir(fresh()?);
     let started = match seed {
         Some(Seed::RestoresPanic) => {
@@ -49,7 +56,7 @@ pub fn replay(
         return Err("a session already answered at a fresh directory".into());
     };
     let last = path.len() - panics as usize;
-    let reached = drive(&dir.0, path.split_at(last), router);
+    let reached = drive(&dir.0, path.split_at(last), router, (journal, &named));
     if panics && reached.is_ok() {
         // The session ended with its engine: there is nothing to close.
         return reached;
@@ -64,12 +71,17 @@ pub fn replay(
 
 /// A directory no other replay holds: claimed by creating it, which fails if it exists, so
 /// two replays started in one clock tick do not share a session.
-fn fresh() -> Result<PathBuf, String> {
+/// In a child that walks, under its parent's directory, which the parent removes: a panic's
+/// replay ends the child before its own directory is removed.
+pub(crate) fn fresh() -> Result<PathBuf, String> {
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let at = at.unwrap_or_default().as_nanos();
+    let journal = std::env::var_os(crate::child::JOURNAL).map(PathBuf::from);
+    let base = journal.and_then(|j| Some(j.parent()?.to_path_buf()));
+    let base = base.unwrap_or_else(std::env::temp_dir);
     for attempt in 0..1000 {
         let name = format!("exact-verify-{}-{at}-{attempt}", std::process::id());
-        let dir = std::env::temp_dir().join(name);
+        let dir = base.join(name);
         match std::fs::create_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -85,6 +97,7 @@ fn drive(
     dir: &Path,
     (path, ending): (&[Input], &[Input]),
     router: &str,
+    (journal, named): (&Journal, &str),
 ) -> Result<Reached, String> {
     let mut client = Client::connect(dir).map_err(|e| e.to_string())?;
     let refused = |r: Refused| r.message;
@@ -116,8 +129,17 @@ fn drive(
         shown.apply(&r.ok_or("the session published no revision")?)?;
         Ok(shown)
     });
-    let observed = key::observe(url, shown, writes.map(|w| (w.slot, w.value)), work, router)?;
+    // The key is all a replay reads; what the state offers is the walk's.
+    let writes = writes.map(|w| (w.slot, w.value));
+    let observed = key::observe(url, shown, writes, work, router, vec![])?;
     let mut inputs: Vec<String> = inputs;
+    if !ending.is_empty() {
+        // Where a panic ends the process, this is all of the replay an earlier one reached.
+        let mut all = inputs.clone();
+        all.extend(ending.iter().map(Input::to_string));
+        let reached = Reached { key: observed.key, checkpoint: checkpoint.clone(), inputs: all };
+        journal.reached(named, &reached);
+    }
     for input in ending {
         match send(&mut client, input) {
             Err(r) if r.code == Code::Closed => inputs.push(input.to_string()),
@@ -131,8 +153,12 @@ fn send(client: &mut Client, input: &Input) -> Result<(), Refused> {
     let refused = |r: exact_engine_api::Refusal| Refused::new(Code::Malformed, r.detail);
     match input {
         Input::Open(url) => client.open(url).map(drop).map_err(refused),
-        Input::Press(node) => client.call(Op::Input(Event::Press { node: *node })).map(drop),
-        Input::Back => client.call(Op::Input(Event::Back)).map(drop),
+        other => {
+            let event = other
+                .event()
+                .ok_or_else(|| Refused::new(Code::Malformed, "an open after launch"))?;
+            client.call(Op::Input(event)).map(drop)
+        }
     }
 }
 

@@ -80,7 +80,7 @@ impl Refute<'_> {
     }
 }
 
-fn joined(path: &[Input]) -> String {
+pub(crate) fn joined(path: &[Input]) -> String {
     path.iter().map(Input::to_string).collect::<Vec<_>>().join("; ")
 }
 

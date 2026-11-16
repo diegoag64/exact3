@@ -123,6 +123,21 @@ fn notes_reaches_each_route_and_names_each_control() {
     assert_eq!((w.merge, w.cut, Evidence::of(w.clone()).kind()), (Merge::Key, 0, "tested"));
 }
 
+/// A list whose edge action removes it: the walk scrolls it to its end, which hides it, and no
+/// input panics the engine. The scroll reaches a state; it is not refused.
+#[test]
+fn a_list_whose_edge_action_removes_it_is_walked_without_a_panic() {
+    let r = receipt(&fixture("edge"), &Options::default());
+    states_every_fact(&r).unwrap();
+    let line = r.claim(Fact::NoRuntimeError).to_string();
+    assert!(line.contains("held, tested") && !line.contains("were refused by name"), "{line}");
+    assert_eq!(
+        walk(&r, Fact::NoRuntimeError).unwrap().states,
+        2,
+        "the list, then hidden by its end"
+    );
+}
+
 /// The routes fixture's destination field has no accessible name; and one of its presses
 /// pushes a URL the location table refuses, a turn the engine refuses by name: no input the
 /// walk tries panics the engine.

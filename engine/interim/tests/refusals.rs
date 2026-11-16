@@ -67,7 +67,6 @@ fn a_pushed_url_the_location_table_refuses_is_a_refused_turn() {
 /// A host's scroll observation resolves to a scroll, which this engine takes only as its own
 /// input (`Event::Scroll`): the observation is a turn refused by name, not a panic.
 #[test]
-#[ignore = "panics today: the fix is in code every device host links, and changes hello's executable (LLP 1172.006 E9)"]
 fn a_scroll_observation_is_refused_by_name() {
     use exact_scene::{Observation, Observed, Phase};
     let source = "component App\n  view\n    scroll overflow=\"auto\" width=64 height=32 testId=\"scroll\"\n      text \"content\" height=128\n";
@@ -113,7 +112,6 @@ fn a_scroll_observation_is_refused_by_name() {
 /// A list whose end action removes it: the scroll that reached its end runs the action, and
 /// the list is gone when the engine reads it back. The scroll is the turn the action ran in.
 #[test]
-#[ignore = "panics today: the fix is in code every device host links, and changes hello's executable (LLP 1172.006 E9)"]
 fn a_scroll_whose_edge_action_removes_its_list_is_a_turn() {
     let source = "component App\n  state shown = true\n  action hide\n    shown = false\n  view\n    column\n      if shown\n        list virtualized=true height=64 width=64 estimated-item-height=32 reach-margin=\"0px\" reachend=hide testId=\"list\"\n          for x in range(8) key=x\n            text `${x}` height=32\n";
     let app = std::env::temp_dir().join(format!("exact-interim-edge-{}", std::process::id()));
