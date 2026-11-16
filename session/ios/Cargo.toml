@@ -11,6 +11,11 @@ exact-apple-tool = { path = "../../apple/tool" }
 serde_json = "1"
 exact-diag = { path = "../../diag" }
 
+contract = { path = "../../contract/cli" }
+contract-lower = { path = "../../contract/lower" }
+exact-forma = { path = "../../forma" }
+exact-plan = { path = "../../plan" }
+
 [dev-dependencies]
 exact-session-host-conformance = { path = "../host/tests/conformance" }
 exact-session = { path = ".." }

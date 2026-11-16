@@ -56,7 +56,7 @@ fn notes_cli_ios() {
     let started = Instant::now();
     let start = exact(&app, &["open", "/"]).unwrap();
     assert_eq!(start["verdict"], "pass");
-    let result = walk::expecting(&app, Some("ios"), "replayed");
+    let result = walk::expecting(&app, Some("ios"), "kept");
     let leases = exact_apple_tool::simulator::leases(&dir.join("ios"))
         .expect("read the launched host lease");
     assert_eq!(leases.len(), 1, "one lease belongs to this host");
@@ -158,30 +158,28 @@ fn notes_cli_token_colour() {
         answer["result"]["value"].as_str().unwrap().to_owned()
     };
     assert_eq!(style(), "#1d4ed8ff");
-    let module_cache = dir
-        .join("ios")
-        .join(exact_session::id(&dir).unwrap())
-        .join("edited/swift-cache");
-    if module_cache.exists() {
-        std::fs::remove_dir_all(&module_cache).unwrap();
-    }
-    for (cache, value, colour) in [
-        ("cold", "#B91C1C", "#b91c1cff"),
-        ("warm", "#1d4ed8", "#1d4ed8ff"),
-    ] {
+    let mut times = Vec::new();
+    for index in 0..10 {
+        let (value, colour) = if index % 2 == 0 {
+            ("#B91C1C", "#b91c1cff")
+        } else {
+            ("#1d4ed8", "#1d4ed8ff")
+        };
         let start = Instant::now();
-        let words = ["set-token", "ios", "note.ink", "--value", value];
-        let answer = exact(&app, &words).unwrap();
-        assert_eq!(answer["verdict"], "pass");
-        assert_eq!(answer["result"]["applied"], "replayed");
+        let answer = exact(&app, &["set-token", "ios", "note.ink", "--value", value]).unwrap();
+        assert_eq!(answer["verdict"], "pass", "{answer}");
+        assert_eq!(answer["result"]["applied"], "kept");
         assert_eq!(style(), colour);
-        assert!(module_cache.is_dir());
-        eprintln!(
-            "exact {} --json => {answer}; {cache} command to UIKit colour {:.3}s",
-            words.join(" "),
-            start.elapsed().as_secs_f64()
-        );
+        times.push(start.elapsed().as_secs_f64() * 1000.);
     }
+    eprintln!("ten command-to-UIKit edits, milliseconds: {times:?}");
+    times.sort_by(f64::total_cmp);
+    eprintln!(
+        "median {:.3} ms, range {:.3}..{:.3} ms",
+        (times[4] + times[5]) / 2.,
+        times[0],
+        times[9]
+    );
     assert_eq!(std::fs::read(design).unwrap(), original);
     walk::close(&app, &dir, &["ios"]).unwrap();
 }

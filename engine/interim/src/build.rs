@@ -28,6 +28,18 @@ impl Interim {
         engine.edit = Some(edit);
         Ok(engine)
     }
+    /// Replace only the design publication of the running plan. Node and code sites stay valid.
+    /// The runner refuses a structural change before touching state or pending work.
+    pub fn replace_design_plan(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let plan = Plan::decode(bytes).map_err(|e| e.to_string())?;
+        self.runner
+            .as_mut()
+            .ok_or("open the app before editing")?
+            .replace_design_plan(plan.clone())
+            .map_err(|e| format!("{e:?}"))?;
+        self.plan = plan;
+        Ok(())
+    }
     /// Install the delivered plan's development table; release callers omit this operation.
     pub fn development_sites(&mut self, bytes: &[u8]) -> Result<(), String> {
         let table = contract::SourceMap::read_development_table(bytes, &self.plan.encode())?;
@@ -58,12 +70,7 @@ fn edit(me: &mut Interim, name: String, value: String) -> Result<Answered, Verdi
         &value,
         |plan, map| {
             let table = map.development_table(&plan.encode(), &me.app)?;
-            me.runner
-                .as_mut()
-                .ok_or("open the app before editing")?
-                .replace_design_plan(plan.clone())
-                .map_err(|e| format!("{e:?}"))?;
-            me.plan = plan;
+            me.replace_design_plan(&plan.encode())?;
             me.development_sites(&table)?;
             Ok(())
         },

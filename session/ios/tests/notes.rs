@@ -37,7 +37,7 @@ fn notes_host_conforms() {
     assert_eq!(
         report,
         exact_session_host_conformance::Report {
-            edits: vec![exact_session_host::Applied::Replayed],
+            edits: vec![exact_session_host::Applied::Kept],
             ..Default::default()
         }
     );

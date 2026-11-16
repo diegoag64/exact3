@@ -104,6 +104,13 @@ final class HostListener {
                         if action["edited"] as? Bool == true, seed == "stale-ink" {
                             for view in host.views.values { (view as? UILabel)?.textColor = UIColor(red: 29/255, green: 78/255, blue: 216/255, alpha: 1) }
                         }
+                        if action["edited"] as? Bool == true, seed == "edit-drift", let node = host.snapshot?.all.first(where: { host.views[$0] is UITextField }) {
+                            (host.views[node] as? UITextField)?.textColor = .magenta
+                        }
+                        value["platformNodes"] = (host.snapshot?.all.sorted() ?? []).map { id -> [Any] in
+                            let view = host.views[id]
+                            return [id, host.snapshot!.parent(id), view.map { platformTexts($0, host) } ?? [], platformColour(view).map { $0 as Any } ?? NSNull()]
+                        }
                         if action.keys.contains("style") { value["platformStyle"] = (action["style"] as? NSNumber).flatMap { platformColour(host.views[$0.uint32Value]) }.map { $0 as Any } ?? NSNull() }
                         send(value)
                     } catch { send(["error": String(describing: error)]) }
@@ -120,6 +127,7 @@ final class HostListener {
 }
 func platformTexts(_ root: UIView, _ host: SessionView) -> [String] {
     if let field = root as? UITextField { return [field.text ?? ""] }
+    if let button = root as? UIButton { return [button.title(for: .normal) ?? ""].filter { !$0.isEmpty } }
     if let label = root as? UILabel, host.views[UInt32(clamping: root.tag)] === root { return [label.text ?? ""].filter { !$0.isEmpty } }
     return root.subviews.flatMap { platformTexts($0, host) }
 }

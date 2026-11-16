@@ -1063,8 +1063,12 @@ dependencies = [
 name = "exact-session-ios"
 version = "0.1.0"
 dependencies = [
+ "contract",
+ "contract-lower",
  "exact-apple-tool",
  "exact-diag",
+ "exact-forma",
+ "exact-plan",
  "exact-session",
  "exact-session-host",
  "exact-session-host-conformance",

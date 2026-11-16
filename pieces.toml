@@ -112,7 +112,8 @@ interface = "engine/api/src/lib.rs"
 # The resident listener, shared input, request bridge and session-keyed simulator build buy 496 lines.
 # Token rebuild/replay, UIKit colour readback and pinned formatting replace the refusal path and buy 191 lines.
 # The build-time player remains an oracle for presentation checks.
-ceiling = 4071
+# +22 buys delivered-plan receipt handling and an all-node UIKit presentation witness.
+ceiling = 4093
 
 [[piece]]
 path = "apple/transport"
@@ -184,7 +185,8 @@ interface = "engine/api/src/lib.rs"
 # 1172.025 A3), kept only where the development source map is installed: each turn's
 # input target, handler, values before its writes and refusal cause, and the
 # declarations by name (engine/interim/src/record.rs, 94; lib.rs, +36; build.rs, +2).
-ceiling = 4267
+# +5 buys one checked delivered-plan publication entry shared with source edits.
+ceiling = 4272
 interim = "engine/interim"
 
 [[piece]]
@@ -474,7 +476,8 @@ path = "session/ios"
 check = "cargo test -p exact-session-ios --test notes -- --ignored"
 seeded = "cargo test -p exact-session-ios --lib carrier_lifecycle_control_and_four_seeds -- --ignored"
 interface = "session/host/src/lib.rs"
-ceiling = 250
+# +132 buys design-only folding over the launched plan, per-edit revision admission and retained capability seeds.
+ceiling = 382
 
 [[piece]]
 path = "session/web"

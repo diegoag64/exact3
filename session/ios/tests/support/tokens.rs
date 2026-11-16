@@ -89,12 +89,15 @@ fn edit(host: &mut Ios, value: &str) -> Answered {
         },
     )
 }
+#[path = "publication.rs"]
+mod publication;
 #[test]
 #[ignore = "creates and deletes its own iOS simulator"]
 fn token_product_round_trip_and_three_seeds() {
     let app = exact_apple_tool::root().join("apps/notes/app.forma");
     let launched = fs::read(&app).unwrap();
-    for seed in ["", "stale-ink", "drops-draft", "scene-style"] {
+    let mut expected = None;
+    for seed in ["", "reload-kept", "stale-ink", "edit-drift", "scene-style"] {
         let (mut host, root, name) = setup(seed);
         if seed == "scene-style" {
             let answer = host.send(Record::Style {
@@ -107,74 +110,73 @@ fn token_product_round_trip_and_three_seeds() {
                 .message
                 .contains("platform-colour"));
             eprintln!("seed scene-style refused: platform-colour");
+            send(&mut host, Record::Close);
+            fs::remove_dir_all(root).unwrap();
+            continue;
+        }
+        let held = state(&mut host);
+        let pending = publication::pending(&mut host);
+        assert!(!pending.is_empty());
+        let pid = host.pid;
+        let before = styles(&mut host);
+        assert_eq!(before[0].as_deref(), Some("#1d4ed8ff"));
+        let answer = edit(&mut host, "#B91C1C");
+        assert!(matches!(answer, Answered::TokenSet(Applied::Kept)));
+        let after = styles(&mut host);
+        let presented = publication::presented(&mut host);
+        let unchanged = state(&mut host) == held && publication::pending(&mut host) == pending;
+        let landed = publication::finish(&mut host, pending[0].capability.clone());
+        let mut faults = Vec::new();
+        if !unchanged || !landed || host.pid != pid {
+            faults.push("kept state and capability");
+        }
+        if after[0].as_deref() != Some("#b91c1cff") {
+            faults.push("edited UIKit colour");
+        }
+        if let Some(expected) = &expected {
+            if &presented != expected {
+                faults.push("rebuilt presentation");
+            }
+        }
+        if seed.is_empty() {
+            assert!(faults.is_empty(), "{faults:?}");
+            let revision = host.at;
+            for (name, value) in [("note.nowhere", "#000000"), ("note.ink", "12px")] {
+                let answer = host.send(Record::SetToken {
+                    name: name.into(),
+                    value: value.into(),
+                });
+                assert_eq!(answer.result.unwrap_err().id, "session.refused");
+                assert_eq!(host.at, revision);
+                assert_eq!(publication::presented(&mut host), presented);
+            }
+            // Rebuild independently and replay exactly the journal taken before the edit.
+            let product = build::build_resident_from(
+                &name,
+                &root.join("comparison"),
+                &root.join(&name).join("source/app.contract"),
+            )
+            .unwrap();
+            let mut journal = host.product.journal.clone();
+            journal.pop(); // The completion proved above follows the comparison checkpoint.
+            host.restart(Some(product)).unwrap();
+            replay(&journal, |r| host.exchange(r)).unwrap();
+            assert_eq!(publication::presented(&mut host), presented);
+            assert_eq!(state(&mut host), held);
+            expected = Some(presented);
+            eprintln!("in-place equals rebuilt: every node, platform text and UIKit colour");
+            send(&mut host, Record::Relaunch);
+            send(&mut host, Record::Open("/".into()));
+            reply(&mut host, "notes.json");
+            assert_eq!(styles(&mut host)[0].as_deref(), Some("#1d4ed8ff"));
         } else {
-            let before = styles(&mut host);
-            assert_eq!(before[0].as_deref(), Some("#1d4ed8ff"));
-            let held = state(&mut host);
-            if seed == "drops-draft" {
-                host.product
-                    .journal
-                    .retain(|r| !matches!(r, Record::Type { .. }));
-            }
-            let start = Instant::now();
-            let mut answer = edit(&mut host, "#B91C1C");
-            if seed == "drops-draft" {
-                answer = Answered::TokenSet(Applied::Kept);
-            }
-            let after = styles(&mut host);
-            eprintln!(
-                "iOS command to presented colour ({seed:?}, first edit): {:.3}s",
-                start.elapsed().as_secs_f64()
-            );
-            let kept = state(&mut host) == held;
-            if seed == "stale-ink" {
-                assert_ne!(after[0].as_deref(), Some("#b91c1cff"));
-                eprintln!("seed stale-ink refused: UIKit colour differs from the edited product");
-            } else if seed == "drops-draft" {
-                assert!(!kept && matches!(answer, Answered::TokenSet(Applied::Kept)));
-                eprintln!("seed drops-draft refused: Kept lost the typed draft and changed the pending body");
-            } else {
-                assert!(matches!(answer, Answered::TokenSet(Applied::Replayed)));
-                assert!(kept);
-                assert_eq!(after[0].as_deref(), Some("#b91c1cff"));
-                let revision = host.at;
-                for (name, value) in [("note.nowhere", "#000000"), ("note.ink", "12px")] {
-                    let answer = host.send(Record::SetToken {
-                        name: name.into(),
-                        value: value.into(),
-                    });
-                    let error = answer.result.unwrap_err();
-                    assert_eq!(error.id, "session.refused");
-                    assert!(error.message.contains(name));
-                    assert_eq!(host.at, revision);
-                    assert_eq!(state(&mut host), held);
-                    assert_eq!(styles(&mut host), after);
-                }
-                let product = build::build_resident_from(
-                    &name,
-                    &root.join("comparison"),
-                    &root.join(&name).join("source/app.contract"),
-                )
-                .unwrap();
-                host.restart(Some(product)).unwrap();
-                let journal = host.product.journal.clone();
-                replay(&journal, |r| host.exchange(r)).unwrap();
-                assert_eq!(styles(&mut host), after);
-                assert_eq!(state(&mut host), held);
-                eprintln!("independently built edited product: all four UIKit values match");
-                let start = Instant::now();
-                edit(&mut host, "#1d4ed8");
-                assert_eq!(styles(&mut host), before);
-                assert_eq!(state(&mut host), held);
-                eprintln!(
-                    "iOS command to presented colour (warm edit): {:.3}s",
-                    start.elapsed().as_secs_f64()
-                );
-                send(&mut host, Record::Relaunch);
-                send(&mut host, Record::Open("/".into()));
-                reply(&mut host, "notes.json");
-                assert_eq!(styles(&mut host)[0].as_deref(), Some("#1d4ed8ff"));
-            }
+            let required = match seed {
+                "reload-kept" => "kept state and capability",
+                "stale-ink" => "edited UIKit colour",
+                _ => "rebuilt presentation",
+            };
+            assert!(faults.contains(&required), "{seed}: {faults:?}");
+            eprintln!("seed {seed} refused: {faults:?}");
         }
         assert_eq!(fs::read(&app).unwrap(), launched);
         send(&mut host, Record::Close);

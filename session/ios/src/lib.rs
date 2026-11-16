@@ -17,6 +17,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+mod design;
 pub struct Ios {
     about: About,
     device: Option<Simulator>,
@@ -27,6 +28,8 @@ pub struct Ios {
     lease: PathBuf,
     at: Revisions,
     seed: String,
+    #[cfg(test)]
+    presentation: Value,
 }
 fn refused(message: impl Into<String>) -> Box<Diagnostic> {
     Box::new(
@@ -75,6 +78,8 @@ impl Ios {
                 lease: lease.clone(),
                 at: Revisions::default(),
                 seed: String::new(),
+                #[cfg(test)]
+                presentation: Value::Null,
             };
             host.start()?;
             Ok(host)
@@ -127,11 +132,14 @@ impl Ios {
         Ok(())
     }
     fn exchange(&mut self, record: &Record) -> Result<Answered, Box<Diagnostic>> {
+        self.exchange_wire(serde_json::to_value(record).map_err(|e| refused(e.to_string()))?)
+    }
+    fn exchange_wire(&mut self, wire: Value) -> Result<Answered, Box<Diagnostic>> {
         let stream = self
             .stream
             .as_mut()
             .ok_or_else(|| refused("iOS host is closed; launch a new host"))?;
-        let mut bytes = serde_json::to_vec(record).map_err(|e| refused(e.to_string()))?;
+        let mut bytes = serde_json::to_vec(&wire).map_err(|e| refused(e.to_string()))?;
         bytes.push(b'\n');
         stream
             .get_mut()
@@ -142,6 +150,10 @@ impl Ios {
             .read_line(&mut line)
             .map_err(|e| refused(e.to_string()))?;
         let value: Value = serde_json::from_str(&line).map_err(|e| refused(e.to_string()))?;
+        #[cfg(test)]
+        {
+            self.presentation = value["platformNodes"].clone();
+        }
         if let Some(error) = value["error"].as_str() {
             return Err(refused(error));
         }
@@ -181,6 +193,30 @@ impl Ios {
         Ok(Answered::Relaunched)
     }
     fn edit(&mut self, name: &str, value: &str) -> Result<Answered, Box<Diagnostic>> {
+        let source = self.lease.parent().unwrap().join("source/app.contract");
+        let prepared = design::prepare(&self.product.bundle, &source, name, value)
+            .map_err(|e| Box::new(Diagnostic::new(ids::SESSION_REFUSED, e)))?;
+        if let Some((text, publication)) = prepared {
+            let revision = self.at.applied;
+            if self.seed == "reload-kept" {
+                let product = self.product.edit(name, value).map_err(refused)?;
+                self.restart(Some(product)).map_err(refused)?;
+                let journal = self.product.journal.clone();
+                replay(&journal, |r| self.exchange(r))?;
+            }
+            let mut wire = serde_json::to_value(Record::SetToken {
+                name: name.into(),
+                value: value.into(),
+            })
+            .map_err(|e| refused(e.to_string()))?;
+            wire["set_token"]["publication"] = serde_json::json!(publication);
+            let answer = self.exchange_wire(wire)?;
+            if self.at.applied > revision || self.seed == "reload-kept" {
+                fs::write(source.with_extension("forma"), text)
+                    .map_err(|e| refused(e.to_string()))?;
+                return Ok(answer);
+            }
+        }
         let product = self.product.edit(name, value).map_err(|e| {
             Box::new(Diagnostic::new(
                 ids::SESSION_REFUSED,

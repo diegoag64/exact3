@@ -12,6 +12,7 @@ struct Listener {
     cancelled: Vec<Ticket>,
     ended: Vec<Ticket>,
     output: String,
+    kept: bool,
 }
 /// # Safety
 /// Return is owned until freed exactly once.
@@ -100,7 +101,11 @@ impl Listener {
             }
             Record::Revisions => Answered::Revisions,
             Record::Close => Answered::Closed,
-            Record::SetToken { .. } => Answered::TokenSet(Applied::Replayed),
+            Record::SetToken { .. } => Answered::TokenSet(if self.kept {
+                Applied::Kept
+            } else {
+                Applied::Replayed
+            }),
             Record::Style { .. } => {
                 Answered::Style(serde_json::from_value(shown).map_err(|e| e.to_string())?)
             }
@@ -126,8 +131,17 @@ pub unsafe extern "C" fn exact_host_begin(
     let l = &mut *raw.cast::<Listener>();
     let s = &mut *session.cast::<Session>();
     let result = (|| -> Result<Value, String> {
-        let record: Record =
+        let wire: Value =
             serde_json::from_slice(slice::from_raw_parts(bytes, len)).map_err(|e| e.to_string())?;
+        let record: Record = serde_json::from_value(wire.clone()).map_err(|e| e.to_string())?;
+        l.kept = false;
+        if matches!(record, Record::SetToken { .. }) && !wire["set_token"]["publication"].is_null()
+        {
+            let bytes: Vec<u8> = serde_json::from_value(wire["set_token"]["publication"].clone())
+                .map_err(|e| e.to_string())?;
+            s.engine()?.engine.replace_design_plan(&bytes)?;
+            l.kept = true;
+        }
         let action = match &record {
             Record::Press(id) => json!({"press":Listener::node(s,id.clone())?}),
             Record::Type { test_id, text } => {
