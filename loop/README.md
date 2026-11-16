@@ -281,6 +281,13 @@ file, independent of the selected units. It reports file, line, category, fix
 and reproducer, plus counts by category and top-level directory. It never
 includes matched text. `--summary` omits individual locations.
 
+The gate shares the format rule's diff read to refuse added conflict-marker lines
+in any text file. A file must add both `<<<<<<< ` and `>>>>>>> ` lines; then
+those lines, `||||||| ` lines and exact `=======` lines are refused with their
+new line numbers and a fix. Binary diffs and old lines are skipped. A lone setext
+underline passes; intentional marker examples are quoted or indented, including
+test fixtures. There is no path exemption.
+
 The source cap is 1,500 lines. Source extensions and executable script shebangs
 are recognized. The privacy built-ins detect token-initial, case-sensitive
 filesystem home paths, email outside URL authorities and reserved example

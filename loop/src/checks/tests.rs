@@ -1,6 +1,7 @@
 use super::*;
 use crate::tests::Repo;
 
+mod conflicts;
 mod format;
 
 fn options(repo: &Repo) -> CheckOptions {

@@ -5,7 +5,7 @@ use std::process::Command;
 
 const ABSENT: &str = "absent-fixture-toolchain";
 
-fn git(repo: &Repo, args: &[&str]) -> String {
+pub(super) fn git(repo: &Repo, args: &[&str]) -> String {
     let output = Command::new("git").args(args).current_dir(repo.directory.path()).output();
     String::from_utf8(output.unwrap().stdout).unwrap().trim().into()
 }
@@ -20,14 +20,14 @@ fn pinned(channel: &str) -> Repo {
     repo
 }
 
-fn channel() -> String {
+pub(super) fn channel() -> String {
     let pin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rust-toolchain.toml");
     let pin: toml::Value = toml::from_str(&fs::read_to_string(pin).unwrap()).unwrap();
     pin["toolchain"]["channel"].as_str().unwrap().into()
 }
 
 /// The gate's revision-check failures for `change`, committed over the fixture's head.
-fn refusals(repo: &Repo, change: impl FnOnce(&Repo)) -> Vec<Finding> {
+pub(super) fn revision_refusals(repo: &Repo, change: impl FnOnce(&Repo)) -> Vec<Finding> {
     let base = git(repo, &["rev-parse", "HEAD"]);
     change(repo);
     repo.commit();
@@ -37,6 +37,11 @@ fn refusals(repo: &Repo, change: impl FnOnce(&Repo)) -> Vec<Finding> {
     let change = (base.as_str(), tree.as_str());
     let (_, failures) =
         for_gate(&root, "main..HEAD", change, &None, repo.cache.path(), Some(&units), None);
+    failures
+}
+
+fn refusals(repo: &Repo, change: impl FnOnce(&Repo)) -> Vec<Finding> {
+    let failures = revision_refusals(repo, change);
     let ours = |f: &Finding| f.unit == "revision:rustfmt" || f.unit == "revision:discovery";
     failures.into_iter().filter(ours).collect()
 }

@@ -123,8 +123,10 @@ pub(crate) fn for_gate(
         if let Some(units) = units {
             report.declare(units, &inputs);
             let command = format!("scripts/gate --base {}", change.0);
-            for (file, line, fix) in format::refusals(root, change, units, &inputs, deadline)? {
-                report.finding(&file, line, "rustfmt", &command);
+            for (file, line, category, fix) in
+                format::refusals(root, change, units, &inputs, deadline)?
+            {
+                report.finding(&file, line, category, &command);
                 report.findings.last_mut().unwrap().fix = Some(fix);
             }
             report.passed = report.findings.is_empty();
