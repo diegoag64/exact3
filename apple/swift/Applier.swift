@@ -234,6 +234,9 @@ final class SessionView: UIView {
         if seeded("accepts-wrong-base") && revision.header.whole == 0 {
             _ = exact_snapshot_seed_base(snapshot.raw, revision.raw)
         } else { try snapshot.apply(revision) }
+#if APPEARANCE
+        for id in revision.raising where (views[id] != nil) != (snapshot.node(id).map(snapshot.tier) == .view) && !seeded("keeps-raised-tier") { replaced.append(id); geometry.append(id) }
+#endif
         generations.forEach { remove($0) }
         if revision.header.whole != 0 {
             for id in objectIDs where snapshot.node(id) == nil { remove(id) }
@@ -371,17 +374,15 @@ final class SessionView: UIView {
     func update(_ id: UInt32) {
         guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
         worked("updated", id)
-        switch n.tier {
+#if APPEARANCE
+        let tier = snapshot.tier(n)
+#else
+        let tier = n.tier // The core packer refuses every table that raises a tier.
+#endif
+        switch tier {
         case .nothing:
             if seeded("keeps-tier") { return }
-#if APPEARANCE
-            let paint: ExactScenePaint? = snapshot.row(id, .paint)
-            if paint != nil {
-                if views[id] != nil { remove(id) }; let layer = layers[id] ?? CALayer(); layers[id] = layer; layer.frame = n.frame
-            } else { remove(id) }
-#else
             remove(id)
-#endif
         case .layer:
 #if APPEARANCE
             if views[id] != nil { remove(id) }

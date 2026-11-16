@@ -40,17 +40,11 @@ impl Snapshot {
         Some(authored.unwrap_or(Kind::of(self.items.get(&node)?.node.kind)?.role()))
     }
 
-    /// The object `host` makes for the node.
+    /// The object `host` makes for the node: its kind's tier, raised by its rows in the tables
+    /// that raise one.
     pub fn tier(&self, node: u32, host: Host) -> Option<Tier> {
         let n = self.items.get(&node)?.node;
-        let tier = Kind::of(n.kind)?.tier(host, n.flags);
-        Some(
-            if host == Host::Painted && tier == Tier::Nothing && self.row::<Paint>(node).is_some() {
-                Tier::Layer
-            } else {
-                tier
-            },
-        )
+        Some(self.sides.tier(node, host, Kind::of(n.kind)?.tier(host, n.flags)))
     }
 
     /// The accessible name: the authored label, else, for a role named by its content, its
@@ -130,12 +124,9 @@ impl Snapshot {
                     None => rect,
                     Some((a, b, w, h)) => {
                         let (left, top) = (a.max(rect.0), b.max(rect.1));
-                        (
-                            left,
-                            top,
-                            (a + w).min(rect.0 + rect.2).max(left) - left,
-                            (b + h).min(rect.1 + rect.3).max(top) - top,
-                        )
+                        let right = (a + w).min(rect.0 + rect.2).max(left);
+                        let bottom = (b + h).min(rect.1 + rect.3).max(top);
+                        (left, top, right - left, bottom - top)
                     }
                 });
             }

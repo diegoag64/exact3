@@ -30,6 +30,9 @@ final class Snapshot {
     func role(_ id: UInt32) -> SceneRole { SceneRole(rawValue: exact_snapshot_role(raw, id))! }
     func inert(_ id: UInt32) -> Bool { exact_snapshot_inert(raw, id) }
     func font(_ id: UInt32) -> Float? { exact_snapshot_font(raw, id)?.pointee.size }
+#if APPEARANCE
+    func tier(_ n: ExactSceneNode) -> SceneTier { n.tier { exact_snapshot_row(raw, $0.rawValue, UInt64(n.node)) != nil } }
+#endif
     func row<T>(_ id: UInt32, _ table: SceneTable) -> T? { exact_snapshot_row(raw, table.rawValue, UInt64(id))?.assumingMemoryBound(to: T.self).pointee }
     func apply(_ revision: Revision) throws {
         guard exact_snapshot_apply(raw, revision.raw) else {

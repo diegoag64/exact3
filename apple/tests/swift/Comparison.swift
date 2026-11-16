@@ -223,14 +223,14 @@ extension SessionView {
         }
         func projectedSiblings(_ id: UInt32) -> [UInt32] {
             var parent = now.parent(id)
-            while parent >= 0 && now.node(parent)?.tier != .view && !now.entries.contains(where: { Int64($0.node) == parent }) { parent = now.parent(parent) }
+            while parent >= 0 && now.node(parent).map(now.tier) != .view && !now.entries.contains(where: { Int64($0.node) == parent }) { parent = now.parent(parent) }
             return parent >= 0 ? children(whole, UInt32(parent)) : Array(whole.children.prefix(Int(whole.header.roots)))
         }
         for id in revision.stacking.map({$0.node}) + revision.removals.filter({$0.table == SceneTable.paintorder.rawValue}).map({UInt32(truncatingIfNeeded:$0.key)}) { ordering.formUnion(projectedSiblings(id)) }
         for id in ids {
             let n = now.node(id)!, p = old?.node(id)
-            if p == nil || p!.frame != n.frame || p!.tier != n.tier || p!.kind != n.kind || ((p!.flags ^ n.flags) & (SceneFlag.pressable | SceneFlag.scrolls)) != 0 || p!.generation != n.generation || old!.parent(id) != now.parent(id) { geometry.insert(id) }
-            if p == nil || p!.tier != n.tier || p!.kind != n.kind || ((p!.flags ^ n.flags) & (SceneFlag.pressable | SceneFlag.scrolls)) != 0 || p!.generation != n.generation {
+            if p == nil || p!.frame != n.frame || old!.tier(p!) != now.tier(n) || p!.kind != n.kind || ((p!.flags ^ n.flags) & (SceneFlag.pressable | SceneFlag.scrolls)) != 0 || p!.generation != n.generation || old!.parent(id) != now.parent(id) { geometry.insert(id) }
+            if p == nil || old!.tier(p!) != now.tier(n) || p!.kind != n.kind || ((p!.flags ^ n.flags) & (SceneFlag.pressable | SceneFlag.scrolls)) != 0 || p!.generation != n.generation {
                 ordering.formUnion(projectedSiblings(id))
             }
             if p == nil || p!.flags != n.flags || p!.kind != n.kind || p!.generation != n.generation || old!.inert(id) != now.inert(id) { gates.insert(id) }
@@ -260,8 +260,9 @@ extension SessionView {
             geometry.formUnion(widen(roots)); ordering.formUnion(widen(roots))
             ordering.formUnion(widen(Set(roots.filter { now.node($0) != nil }.flatMap(projectedSiblings))))
         }
-        let allowed = ["updated": content, "created": Set(revision.nodes.map { $0.node }),
-                       "removed": before.subtracting(ids).union(Set(revision.nodes.map { $0.node })),
+        let retiered = Set(revision.raising.filter { id in old.flatMap { o in o.node(id).map(o.tier) } != now.node(id).map(now.tier) })
+        let allowed = ["updated": content, "created": Set(revision.nodes.map { $0.node }).union(retiered),
+                       "removed": before.subtracting(ids).union(Set(revision.nodes.map { $0.node })).union(retiered),
                        "framed": geometry, "parented": geometry.union(ordering), "gates": gates]
         var counts: [String: Int] = [:]
         for kind in ["created", "removed", "parented", "framed", "gates", "updated"] {

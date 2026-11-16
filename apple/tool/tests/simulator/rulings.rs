@@ -41,7 +41,9 @@ pub fn programs() -> Vec<Value> {
     let mut loose = app("outlet-loose-child-paints-above-stack", vec![loose]); loose["press"] = json!(3);
     let mut boxed = Tables { roots: vec![1], items: vec![node(1, Kind::Box, vec![])], ..Default::default() };
     boxed.sides.paints.insert(1, (Paint { node: 1, background_light: 0xff0000ff, background_dark: 0xff0000ff, ..Default::default() }, String::new()));
-    let mut boxed = app("paint-row-requires-uikit-view", vec![boxed]); boxed["paintRequiresView"] = json!(1);
+    // Whole, then a Paint-only removal and a Paint-only upsert: each retiers the box on UIKit.
+    let mut plain = boxed.clone(); plain.sides.paints.clear();
+    let mut boxed = app("paint-row-requires-uikit-view", vec![boxed.clone(), plain, boxed]); boxed["paintRequiresView"] = json!(1);
     let disabled=super::schema::named("Node.flags.disabled","set","disabled-platform-trait");
     let mut reading=list();
     reading.items.iter_mut().find(|i|i.node.node==3).unwrap().node.y=200.;

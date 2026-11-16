@@ -347,6 +347,7 @@ fn applier_fixtures() -> Result<()> {
             "pressable-becomes-nothing",
             "fresh mount differs",
         ),
+        ("keeps-raised-tier", "paint-row-requires-uikit-view", "fresh mount differs"),
         (
             "keeps-class",
             "pressable-becomes-label",

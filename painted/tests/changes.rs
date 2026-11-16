@@ -181,7 +181,7 @@ fn paint_removal_and_text_colour_changes_use_the_same_keyed_rule() {
     s.apply(&first).unwrap();
     let painted = first.paints[0].node;
     assert_eq!(s.tier(painted, Host::Painted), Some(Tier::Layer));
-    assert_eq!(s.tier(painted, Host::Uikit), Some(Tier::Nothing));
+    assert_eq!(s.tier(painted, Host::Uikit), Some(Tier::View));
     p.acknowledge(&Acknowledgement::new(1, first.header.revision, 1))
         .unwrap();
     press(&mut r, "change");

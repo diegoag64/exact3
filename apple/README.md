@@ -148,8 +148,8 @@ its published `ClipRect`. The retained, ignored
 `scene_clip_rows_bound_descendant_hits` test reproduces this mismatch; the scene
 reader must be fixed before clip-input parity is qualified. Native field editing,
 the button face and navigation accessibility read outside the process remain named,
-deferred work. The generated UIKit view tier for a Paint row remains unqualified by
-`paint-row-requires-uikit-view`; it is not an awaited native-control observation.
+deferred work. `paint-row-requires-uikit-view` holds the generated UIKit view tier for a
+Paint row through a whole snapshot, a Paint-only removal and a Paint-only upsert.
 
 The URL-confirmation cases reboot that device. Simulator boot completion can
 precede the boot curtain's disappearance; saved boot-screen images established
