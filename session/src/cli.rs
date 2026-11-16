@@ -117,17 +117,28 @@ fn asked<T>(client: &Client, host: Option<&str>, op: Op, pick: Pick<T>) -> Resul
 
 /// One record to the host the session holds by `host`; a refusal is the host's.
 fn on(client: &Client, host: &str, record: Record) -> Result<Hosted, Diagnostic> {
+    hosted(client, host, record).map(|(_, answered)| answered)
+}
+
+/// [`on`], with the design's changed lines when the record was a token edit the host took.
+fn hosted(
+    client: &Client,
+    host: &str,
+    record: Record,
+) -> Result<(Vec<String>, Hosted), Diagnostic> {
     let json = |e: serde_json::Error| internal(&e.to_string());
     let (named, record) = (Some(host), serde_json::to_value(record).map_err(json)?);
-    let host = host.to_string();
-    let answer = asked(
-        client,
-        named,
-        Op::Host { host, record },
-        pick!(Answer::Host, v => v),
-    )?;
+    let op = Op::Host {
+        host: host.into(),
+        record,
+    };
+    let (diff, answer) = asked(client, named, op, |a| match a {
+        Answer::Edited { diff, host } => Ok((diff, host)),
+        Answer::Host(answer) => Ok((vec![], answer)),
+        other => Err(other),
+    })?;
     let answer: exact_session_host::Answer = serde_json::from_value(answer).map_err(json)?;
-    answer.result.map_err(|d| *d)
+    Ok((diff, answer.result.map_err(|d| *d)?))
 }
 
 fn other(answered: Hosted) -> Diagnostic {
@@ -479,9 +490,21 @@ pub fn set_token(request: &Request) -> Outcome {
     let value = request.string("value").unwrap_or_default().to_string();
     run(request, |r, client| {
         let name = target(r).to_string();
-        let diff = texts(sync(client, Question::SetToken { name, value })?)?;
+        let (diff, applied) = match r.host {
+            None => (
+                texts(sync(client, Question::SetToken { name, value })?)?,
+                None,
+            ),
+            Some(host) => match hosted(client, host, Record::SetToken { name, value })? {
+                (diff, Hosted::TokenSet(applied)) => (diff, Some(applied)),
+                (_, answered) => return Err(other(answered)),
+            },
+        };
         let text = format!("{}\n", diff.join("\n"));
-        let result = json!({ "checkpoint": client.checkpoint(), "diff": diff });
+        let mut result = json!({ "checkpoint": client.checkpoint(), "diff": diff });
+        if let Some(applied) = applied {
+            result["applied"] = json!(applied);
+        }
         Ok(Outcome::new(result, text))
     })
 }

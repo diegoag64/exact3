@@ -60,6 +60,22 @@ pub fn default_dir(app: &Path) -> io::Result<PathBuf> {
     Ok(root.join(id(app)?))
 }
 
+/// A copy of the app directory `from` at `to`, without any session's state under `.exact`,
+/// for a host whose edits must change its own copy and not the session's files.
+pub fn copy_app(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let path = entry?.path();
+        let to = to.join(path.file_name().unwrap_or_default());
+        match path.is_dir() {
+            true if path.ends_with(".exact") => {}
+            true => copy_app(&path, &to)?,
+            false => drop(std::fs::copy(&path, &to)?),
+        }
+    }
+    Ok(())
+}
+
 /// FNV-1a, continued from `from` (zero starts it).
 pub(crate) fn digest(from: u64, bytes: &[u8]) -> u64 {
     const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
@@ -123,7 +139,7 @@ where
         let app = (dir.parent())
             .filter(|p| p.ends_with(".exact"))
             .and_then(Path::parent);
-        let hosts = hosts::Running::new(hosts, &dir);
+        let hosts = hosts::Running::new(hosts, &dir, app);
         let closing = serve(state::State::new(engine, Box::new(make), app), hosts, inbox);
         drop(ending);
         if let Some((tell, reply)) = closing {

@@ -80,20 +80,15 @@ fn a_host_the_session_cannot_hold_is_refused_by_name() {
     assert_eq!(errors[0].message, "`show` does not run on `ios`");
 }
 
-/// The table's session rows: ten list `web` and `ios`, whose host the parser hands to the
-/// session (`exact open web /` outside an app is the session's refusal, not the parser's),
-/// and `set-token`, which has no host record, refuses a host by name before any session.
+/// The table's session rows: all eleven list `web` and `ios`, whose host the parser hands
+/// to the session (`exact open web /` and `exact set-token web …` outside an app are the
+/// session's refusal, not the parser's).
 #[test]
-fn session_rows_take_the_hosts_they_list_and_set_token_refuses_a_host_by_name() {
+fn session_rows_take_the_hosts_they_list() {
     let session_rows = exact_cli::table::OPERATIONS.iter().filter(|o| o.engine);
     let listed: Vec<(&str, usize)> = session_rows.map(|o| (o.verb, o.hosts.len())).collect();
     assert_eq!(listed.len(), 11, "{listed:?}");
-    assert!(
-        listed
-            .iter()
-            .all(|&(v, n)| n == [2, 0][(v == "set-token") as usize]),
-        "{listed:?}"
-    );
+    assert!(listed.iter().all(|&(_, n)| n == 2), "{listed:?}");
     let run = |words: &[&str]| {
         let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
         exact_cli::run(&words, Path::new("."))
@@ -101,7 +96,5 @@ fn session_rows_take_the_hosts_they_list_and_set_token_refuses_a_host_by_name() 
     let envelope = run(&["open", "web", "/"]);
     assert_eq!(envelope.findings[0].id, "session.no-app");
     let envelope = run(&["set-token", "web", "note.ink", "--value", "#fff"]);
-    let finding = &envelope.findings[0];
-    assert_eq!(finding.id, "cli.host-unsupported");
-    assert_eq!(finding.host_fact.as_ref().unwrap().host, "web");
+    assert_eq!(envelope.findings[0].id, "session.no-app");
 }

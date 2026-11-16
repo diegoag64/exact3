@@ -1,8 +1,9 @@
 //! The notes walk through the built `exact`, one process per verb, on the session's engine
 //! or aimed at a host the session holds: the list, Back cancelling a detail request, the
 //! cached list, a note, a typed edit, a failed save and a successful one answered by hand,
-//! Back, an inspection, a token set and restored across reopens (on the engine; a host
-//! refuses `set-token` by name), and a reopen of an earlier checkpoint.
+//! Back, an inspection, a token set and restored across reopens (on the engine, or on a
+//! host, whose edit writes the design file once, unless the host states it refuses
+//! `set-token`), and a reopen of an earlier checkpoint.
 use super::exact;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -206,7 +207,7 @@ pub fn walk(app: &Path, host: Option<&str>) -> Result<(), Wrong> {
     })?;
     match host {
         None => tokens(app, &before)?,
-        Some(host) => takes_no_host(app, host)?,
+        Some(host) => host_tokens(app, host, &before)?,
     }
 
     let e = at("reopen", &["reopen", &pressed])?;
@@ -237,18 +238,72 @@ pub fn walk(app: &Path, host: Option<&str>) -> Result<(), Wrong> {
     Ok(())
 }
 
-/// `set-token` has no record on a host (LLP 1172.025 A2a), so its row lists none, and a
-/// host named for it is refused by name before any session.
-fn takes_no_host(app: &Path, host: &str) -> Result<(), Wrong> {
-    let name = "set-token takes no host";
-    let e = run(
-        app,
-        name,
-        &["set-token", host, "note.ink", "--value", "#b91c1c"],
-    )?;
+/// A token edit a host refused by name, as one that states it refuses `set-token` does:
+/// the file and the host's checkpoint stay where they were.
+fn refused_by_name(e: &Value, host: &str, before: &str, kept: bool) -> bool {
     let finding = &e["findings"][0];
-    let fine = finding["id"] == "cli.host-unsupported" && finding["host_fact"]["host"] == host;
-    fine.then_some(()).ok_or((name.into(), e.to_string()))
+    e["verdict"] != "pass"
+        && finding["id"] == "cli.host-unsupported"
+        && finding["host_fact"]["host"] == host
+        && e["result"]["checkpoint"] == before
+        && kept
+}
+
+/// A token edit aimed at a host is an event of that host's journal: it moves the host's
+/// checkpoint, and the host says it kept its app's state. The design file is the session's
+/// and changes once per accepted edit: a reopen replays the edit to the host alone, and a
+/// refused edit writes nothing. The inverse restores the file. A host that states it
+/// refuses `set-token` refuses the first edit by name, and the walk goes on.
+fn host_tokens(app: &Path, host: &str, before: &str) -> Result<(), Wrong> {
+    let at = |name, words: &[&str]| run(app, name, &aimed(Some(host), words));
+    let design = || std::fs::read(app.join("app.forma")).unwrap_or_default();
+    let file =
+        |name: &str, holds: bool| holds.then_some(()).ok_or((name.into(), "app.forma".into()));
+    let (opened, line) = (design(), |v| format!("  note.ink = {v}  scheme=fixed"));
+    let (old, new) = (line("#1d4ed8"), line("#b91c1c"));
+    let set = |name, value| at(name, &["set-token", "note.ink", "--value", value]);
+    let shown = at("the list before the edit", &["show", "list"])?["result"]["texts"].clone();
+    let name = "set the token on the host: its checkpoint moves";
+    let e = set(name, "#b91c1c")?;
+    if refused_by_name(&e, host, before, design() == opened) {
+        return Ok(());
+    }
+    let after = passes(name, &e, 14, |r| {
+        r["checkpoint"] != before
+            && r["applied"] == "kept"
+            && r["diff"] == json!([format!("-{old}"), format!("+{new}")])
+    })?;
+    let edited = design();
+    file("the host's edit is in the file", edited != opened)?;
+    let e = at("the list as it was", &["show", "list"])?;
+    passes("the list as it was", &e, 14, |r| r["texts"] == shown)?;
+    let name = "an unknown token on the host";
+    let words = ["set-token", host, "note.nowhere", "--value", "#000000"];
+    let e = run(app, name, &words)?;
+    refused(name, &e, "session.refused", 14)?;
+    let kept = e["result"]["checkpoint"] == after;
+    kept.then_some(())
+        .ok_or((name.to_string(), e.to_string()))?;
+    file("a refused edit writes nothing", design() == edited)?;
+    let e = set("set it back on the host", "#1d4ed8")?;
+    passes("set it back on the host", &e, 15, |r| {
+        r["diff"] == json!([format!("-{new}"), format!("+{old}")])
+    })?;
+    file(
+        "set it back on the host: the file restored",
+        design() == opened,
+    )?;
+    let e = at("reopen the host after the first edit", &["reopen", &after])?;
+    passes("reopen the host after the first edit", &e, 14, |r| {
+        r["checkpoint"] == after
+    })?;
+    let once = "the replayed edit reaches the host alone: the file is as last written";
+    file(once, design() == opened)?;
+    let e = at("reopen the host before the edits", &["reopen", before])?;
+    passes("reopen the host before the edits", &e, 13, |r| {
+        r["checkpoint"] == before
+    })?;
+    Ok(())
 }
 
 /// A token edit is an event of the checkpoint: it moves it, and a reopen rebuilds the app

@@ -114,7 +114,9 @@ fn held(
 fn closes(dir: &Path, hosts: &[&str]) -> Result<(), Wrong> {
     let _ = exact_session::close(dir);
     for host in hosts {
-        let socket = exact_session::socket(&dir.join(host));
+        // The interim host's own session, under the copy of the app it runs.
+        let inner = exact_session::default_dir(&dir.join(host).join("app")).unwrap();
+        let socket = exact_session::socket(&inner);
         let gone = (0..200).any(|_| {
             std::thread::sleep(Duration::from_millis(10));
             UnixStream::connect(&socket).is_err()
@@ -249,6 +251,25 @@ fn the_notes_walk_on_a_named_host_passes_as_it_does_on_the_engine() {
     assert_eq!(walked, Ok(()));
 }
 
+/// A host that does not state it refuses `set-token` takes the edit, so the walk's branch
+/// for a refusal by name is not what passed it.
+#[test]
+fn a_host_that_takes_set_token_applies_it_and_keeps_its_state() {
+    let scratch = Scratch::new("htoken");
+    let only_web = |app: &Path| Hosts::default().with("web", named(app, "web", &[], None));
+    let (app, dir) = held(&scratch, only_web, None);
+    let opened = run(&app, "open", &["open", "web", "/"]);
+    let words = ["set-token", "web", "note.ink", "--value", "#b91c1c"];
+    let e = opened.and_then(|_| run(&app, "set-token web", &words));
+    let _ = exact_session::close(&dir);
+    let e = e.unwrap();
+    assert_eq!(
+        (&e["verdict"], &e["result"]["applied"]),
+        (&json!("pass"), &json!("kept")),
+        "{e}"
+    );
+}
+
 #[test]
 fn two_hosts_in_one_session_keep_apart_and_close_with_it() {
     let scratch = Scratch::new("htwo");
@@ -303,6 +324,30 @@ fn seeded_a_wait_that_reads_the_engine_when_a_host_was_named() {
 fn seeded_a_closed_host_that_still_answers() {
     let step = seeded_apart("hclosed", None, Some(Mutation::AnswersAfterClose));
     assert_eq!(step.as_deref(), Some("closing the session closes `web`"));
+}
+
+/// The step at which the walk on a named `web`, with `seed`'s carrier, goes wrong.
+fn seeded_walk(name: &str, seed: Seed) -> Option<String> {
+    let scratch = Scratch::new(name);
+    let only_web = |app: &Path| Hosts::default().with("web", named(app, "web", &[], None));
+    let (app, dir) = held(&scratch, only_web, Some(seed));
+    let walked = walk(&app, Some("web"));
+    let _ = exact_session::close(&dir);
+    walked.err().map(|(step, _)| step)
+}
+
+#[test]
+fn seeded_a_host_token_edit_that_leaves_the_checkpoint_where_it_was() {
+    let step = seeded_walk("hedit", Seed::EditKeepsCheckpoint);
+    let moves = "set the token on the host: its checkpoint moves";
+    assert_eq!(step.as_deref(), Some(moves));
+}
+
+#[test]
+fn seeded_a_host_token_edit_made_on_the_engine() {
+    let step = seeded_walk("hengedit", Seed::EditsTheEngine);
+    let moves = "set the token on the host: its checkpoint moves";
+    assert_eq!(step.as_deref(), Some(moves));
 }
 
 #[test]

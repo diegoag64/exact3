@@ -310,7 +310,11 @@ fn check_conformance(seed: &str) {
             "{report:?}"
         );
     }
-    assert_eq!(report.unreached, []);
+    // The page refuses `set-token`, so the round trip is the one step not reached.
+    let steps = vec!["round trip".to_string()];
+    let verb = "set-token";
+    let unreached = [exact_session_host_conformance::Unreached { verb, steps }];
+    assert_eq!(report.unreached, unreached);
     assert!(!alive(running.resources["browser"].as_u64().unwrap()));
     assert!(TcpListener::bind((
         "127.0.0.1",

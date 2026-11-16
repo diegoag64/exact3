@@ -135,8 +135,8 @@ impl Listener {
                 }
                 Record::Revisions => Answered::Revisions,
                 Record::Close => Answered::Closed,
-                Record::Relaunch => {
-                    return Err("relaunch belongs to the carrier; restart the process".into())
+                Record::Relaunch | Record::SetToken { .. } | Record::Style { .. } => {
+                    return Err("the carrier relaunches, and refuses set-token here".into())
                 }
             },
         )

@@ -116,7 +116,12 @@ interface = "session/api/src/lib.rs"
 # +8 buys an engine whose capabilities carry the session's own identity, drawn when the
 # session starts and kept across its reopens, so a session of the same app refuses its
 # completions (`interim_for`, LLP 1172.025 A7).
-ceiling = 1636 # Edits journaled between turns, and the design file restored before a replay.
+# +78 buys a token edit aimed at a host (LLP 1172.025 A2a): checked against the design
+# file, sent, and written once the host takes it, or refused with the file as it was
+# (hosts.rs, +40); `set-token <host>` routed to it with the host's answer (cli.rs, +21);
+# the edit's answer carried (api, +4); and the app copy a host runs, moved here from the
+# interim host so the check shares it (lib.rs, +13).
+ceiling = 1714 # Edits journaled between turns, and the design file restored before a replay.
 
 [[piece]]
 path = "session/host"
@@ -126,7 +131,11 @@ interface = "session/host/src/lib.rs"
 interim = "session/host/interim"
 # The interface (104 lines) and the interim host over the session's client (155);
 # the conformance check under tests/ is outside the count.
-ceiling = 259
+# +48 buys the token edit as a record (LLP 1172.025 A2a): `SetToken`, `Style` and their
+# answers with `Applied` (interface, +17); the interim host running its own copy of the
+# app, applying the edit through its engine and answering a colour from the scene it
+# presents (+31).
+ceiling = 307
 
 [[piece]]
 path = "engine"

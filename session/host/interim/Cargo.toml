@@ -9,5 +9,6 @@ publish = false
 [dependencies]
 exact-diag = { path = "../../../diag" }
 exact-engine-api = { path = "../../../engine/api" }
+exact-scene = { path = "../../../scene" }
 exact-session = { path = "../.." }
 exact-session-host = { path = ".." }

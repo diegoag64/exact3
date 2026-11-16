@@ -1,15 +1,18 @@
 //! The session's own engine as a host (LLP 1172.025 A2a), over the session's client: each
 //! record is one or a few requests to a session that holds the engine. It has no platform,
 //! so every input goes straight to the engine and says so. It applies and presents each
-//! revision the engine publishes as each record ends, and a relaunch reopens the session at
-//! the checkpoint it launched at, which is a fresh engine with nothing replayed.
+//! revision the engine publishes as each record ends, keeping the scene they build, and a
+//! relaunch reopens the session at the checkpoint it launched at, which is a fresh engine
+//! with nothing replayed. It runs a copy of the app taken at launch, so its token edits
+//! change its own running app and design, never the session's file.
 #![forbid(unsafe_code)]
 use exact_diag::{ids, Applicability, Fix, Id};
 use exact_engine_api::{Acknowledgement, Answered as Asked, Event, Question};
+use exact_scene::{Snapshot, TextColour};
 use exact_session::api::{Answer as Said, Code, Op, Refused};
 use exact_session::client::Client;
 use exact_session_host::{About, Answer, Answered, Diagnostic, Host, Record, Revisions};
-use exact_session_host::{Through, ENGINE};
+use exact_session_host::{Applied, Through, ENGINE};
 use std::path::Path;
 
 /// The one answer of `$kind` that `$op` should give, or a refusal.
@@ -27,14 +30,19 @@ pub struct Interim {
     client: Client,
     launched: String,
     at: Revisions,
+    scene: Snapshot,
 }
 
 type Done<T> = Result<T, Box<Diagnostic>>;
 
 impl Interim {
-    /// Launch the app at `app` in a new session kept under `dir`.
+    /// Launch a copy of the app at `app`, taken into `dir`, in a new session kept there.
     pub fn launch(app: &Path, dir: &Path) -> Result<Interim, String> {
-        let started = exact_session::start(dir, exact_session::interim_for(app, dir))?;
+        let copy = dir.join("app");
+        exact_session::copy_app(app, &copy)
+            .map_err(|e| format!("copy {} to {}: {e}", app.display(), dir.display()))?;
+        let dir = &exact_session::default_dir(&copy).map_err(|e| e.to_string())?;
+        let started = exact_session::start(dir, exact_session::interim_for(&copy, dir))?;
         if !matches!(started, exact_session::Started::New(_)) {
             return Err(format!("a session already runs at {}", dir.display()));
         }
@@ -47,11 +55,13 @@ impl Interim {
             platform,
             refuses,
         };
+        let scene = Snapshot::default();
         Ok(Interim {
             about,
             client,
             launched,
             at,
+            scene,
         })
     }
 
@@ -124,10 +134,30 @@ impl Interim {
                 let file = file.ok_or_else(other)?;
                 Answered::Inspected { file, site }
             }
+            Record::SetToken { name, value } => {
+                match self.call(Op::Sync(Question::SetToken { name, value }))? {
+                    Said::Answered(_) => Answered::TokenSet(Applied::Kept),
+                    Said::Verdict(v) => {
+                        let message = format!("the token edit: the engine answered {v:?}");
+                        return Err(explained(ids::SESSION_REFUSED, message));
+                    }
+                    _ => return Err(other()),
+                }
+            }
+            Record::Style { test_id, property } if property == "text_color" => {
+                let shown = self
+                    .node(&test_id)?
+                    .and_then(|n| self.scene.row::<TextColour>(n));
+                Answered::Style(shown.map(|(c, _)| format!("#{:08x}", c.light)))
+            }
+            Record::Style { property, .. } => {
+                let message = format!("no property `{property}` is read here; read `text_color`");
+                return Err(explained(ids::SESSION_NO_TARGET, message));
+            }
             Record::Revisions => Answered::Revisions,
             Record::Relaunch => {
                 self.call(Op::Reopen(self.launched.clone()))?;
-                self.at = Revisions::default();
+                (self.at, self.scene) = (Revisions::default(), Snapshot::default());
                 Answered::Relaunched
             }
             Record::Close => {
@@ -143,6 +173,9 @@ impl Interim {
             .map_err(|e| explained(ids::CLI_INTERNAL, e))?
         {
             let h = r.header;
+            self.scene
+                .apply(&r)
+                .map_err(|e| explained(ids::CLI_INTERNAL, e))?;
             self.at.applied = h.revision;
             let shown = Acknowledgement::new(h.session, h.revision, h.generation);
             self.call(Op::Acknowledge(shown))?;

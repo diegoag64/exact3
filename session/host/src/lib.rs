@@ -5,8 +5,8 @@
 //!
 //! Not here yet, and where each attaches:
 //! - waits: the session evaluates them over these answers, so they need no record;
-//! - token edits and plan swap: a record that carries a new plan, once a host can swap one
-//!   (LLP 1177 §2 item 1), answered like `Open`;
+//! - plan swap: a record that carries a new plan, once a host can swap one (LLP 1177 §2
+//!   item 1), answered like `Open`;
 //! - the presentation protocol (resize, acknowledge, refuse) and platform observations,
 //!   which stay between a host and its own engine;
 //! - the lease (LLP 1172.025 A7), which a carrier takes before it launches a host.
@@ -49,9 +49,21 @@ pub enum Record {
     },
     /// Where the first node with this test id came from.
     Inspect(String),
+    /// Apply a design token's new value to the running app, keeping its state. The design
+    /// file is the session's: a host changes only its running app.
+    SetToken {
+        name: String,
+        value: String,
+    },
+    /// The value `property` resolves to on the first node with this test id, as presented.
+    /// It serves `set-token`, whose edits it observes.
+    Style {
+        test_id: String,
+        property: String,
+    },
     /// Nothing but the revisions every answer states.
     Revisions,
-    /// End the app and start it as launch did: nothing it held survives.
+    /// End the app and start the one it launched with: nothing it held survives.
     Relaunch,
     /// End the app and release its lease; every later record is refused.
     Close,
@@ -70,6 +82,7 @@ impl Record {
             Record::Requests => "requests",
             Record::Reply { .. } => "answer",
             Record::Inspect(_) => "inspect",
+            Record::SetToken { .. } | Record::Style { .. } => "set-token",
             Record::Relaunch => "reopen",
             Record::Url | Record::Cancelled | Record::Revisions | Record::Close => return None,
         })
@@ -98,9 +111,23 @@ pub enum Answered {
         file: String,
         site: Site,
     },
+    /// A token edit applied, and how.
+    TokenSet(Applied),
+    /// `#rrggbbaa` for a colour; none where no node has the test id or it presents none.
+    Style(Option<String>),
     Revisions,
     Relaunched,
     Closed,
+}
+
+/// How a host applied a token edit, since a person watching sees the difference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Applied {
+    /// In place: the URL, texts typed and requests outstanding are the app's own still.
+    Kept,
+    /// By relaunching and replaying the journal to where it stood.
+    Replayed,
 }
 
 /// How an input reached the app (LLP 1172.010 E8).

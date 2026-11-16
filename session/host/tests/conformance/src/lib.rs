@@ -3,7 +3,8 @@
 //! session's API, and compares URL, texts, requests (every field but the capability, the
 //! body byte for byte), cancellations, verdicts and revisions after every step. Then it
 //! relaunches the host, which must come back as launched, replays the journal through the
-//! same records, which must reach the same state, and closes it.
+//! same records, which must reach the same state, and closes it. Before the relaunch it
+//! takes a token edit's round trip ([`round_trip`]), so the replay carries the edit.
 //!
 //! The steps are `apps/notes/slice.toml`'s, each taken whose every input is a host record
 //! (an open, a press, a typing, a Back, a reply, an inspection); a step with any other input
@@ -29,12 +30,21 @@
 //!   `back`, `answer`, or `requests`, which names what replies answer), the steps after it
 //!   are reported once as not reached, with the verb; a refused `show` leaves texts
 //!   uncompared and a refused `reopen` leaves the relaunch and replay unreached. A refusal of
-//!   a verb the host did not state, or an answer to one it did, is a failure.
+//!   a verb the host did not state, or an answer to one it did, is a failure. A refused
+//!   `set-token` leaves the round trip unreached.
+//! - **The resolved value.** Every observation reads the colour `title-1` presents, on the
+//!   host through its `Style` record and on the reference from the scene its engine
+//!   published, unless the host refuses `set-token`, which that record serves.
+//! - **The reference** runs on its own copy of the app, so its token edit changes its own
+//!   design, and the app's file is what a host must leave as it was.
 #![forbid(unsafe_code)]
+mod round_trip;
 use exact_engine_api::{Acknowledgement, Answered as Asked, Event, FailureKind, Question};
+use exact_scene::{Snapshot, TextColour};
 use exact_session::api::{Answer as Said, Op, Unrouted};
 use exact_session::client::Client;
-use exact_session_host::{Answer, Answered, Completion, Host, Record, Revisions, Through};
+use exact_session_host::Through;
+use exact_session_host::{Answer, Answered, Applied, Completion, Host, Record, Revisions};
 use exact_session_host::{CapabilityInfo as Cap, Diagnostic, Ticket, Verdict, Work};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -140,6 +150,7 @@ struct Seen {
     url: String,
     texts: Vec<Option<Vec<String>>>,
     requests: Option<Vec<Work<()>>>,
+    style: Option<Option<String>>,
 }
 
 impl Seen {
@@ -148,10 +159,12 @@ impl Seen {
         let mut texts = self.texts.iter().zip(&want.texts);
         let texts = texts.any(|(h, w)| h.is_some() && h != w);
         let requests = self.requests.is_some() && self.requests != want.requests;
+        let style = self.style.is_some() && self.style != want.style;
         let what = [
             (self.url != want.url, "url"),
             (texts, "texts"),
             (requests, "requests"),
+            (style, "style"),
         ];
         what.into_iter().filter(|w| w.0).map(|w| w.1).collect()
     }
@@ -231,6 +244,8 @@ struct Run<'h, 'w, H: Host> {
     stepped: u64,
     /// The reference's last presented revision, and that at the last step.
     referenced: u64,
+    /// The scene the reference presented.
+    scene: Snapshot,
     referenced_stepped: u64,
     /// The slice's labels, each the reference's ticket.
     labels: BTreeMap<String, Ticket>,
@@ -265,8 +280,9 @@ impl<H: Host> Run<'_, '_, H> {
         let refused = record
             .verb()
             .filter(|v| about.refuses.iter().any(|r| r == v));
-        let relaunch = record == Record::Relaunch;
-        let Answer { at, result } = self.host.send(record);
+        let Answer { at, result } = self.host.send(record.clone());
+        let replayed = matches!(result, Ok(Answered::TokenSet(Applied::Replayed)));
+        let relaunch = record == Record::Relaunch || replayed;
         let back = at.applied < self.at.applied || at.presented < self.at.presented;
         if at.presented > at.applied || (back && !relaunch) {
             self.fail("revisions", at, self.at);
@@ -355,11 +371,33 @@ impl<H: Host> Run<'_, '_, H> {
         let ids = self.ids.clone();
         let texts = ids.iter().map(|id| self.texts(id)).collect();
         let requests = self.requests().map(|w| w.iter().map(described).collect());
+        let style = self.style();
         Seen {
             url,
             texts,
             requests,
+            style,
         }
+    }
+
+    /// The colour `title-1` presents, as the host answers; `None` when it refuses to say.
+    fn style(&mut self) -> Option<Option<String>> {
+        let record = round_trip::style();
+        if self.refuses(&record) {
+            return None;
+        }
+        Some(match self.send(record) {
+            Ok(Answered::Style(value)) => value,
+            other => Some(format!("{other:?}")),
+        })
+    }
+
+    /// The colour `title-1` presents in the scene the reference published.
+    fn reference_style(&self) -> Option<String> {
+        let row = self
+            .node(round_trip::NODE)
+            .and_then(|n| self.scene.row::<TextColour>(n));
+        row.map(|(c, _)| format!("#{:08x}", c.light))
     }
 
     fn node(&self, test_id: &str) -> Option<u32> {
@@ -400,6 +438,7 @@ impl<H: Host> Run<'_, '_, H> {
             url,
             texts,
             requests: Some(work.iter().map(described).collect()),
+            style: Some(self.reference_style()),
         }
     }
 
@@ -407,6 +446,9 @@ impl<H: Host> Run<'_, '_, H> {
     fn reference_present(&mut self) {
         while let Said::Revision(Ok(Some(r))) = self.said(Op::TakeRevision) {
             let h = r.header;
+            self.scene
+                .apply(&r)
+                .expect("the reference's scene applies its revisions");
             self.said(Op::Acknowledge(Acknowledgement::new(
                 h.session,
                 h.revision,
@@ -629,6 +671,9 @@ impl<H: Host> Run<'_, '_, H> {
         if seen.requests.is_some() && seen.requests != reference.requests {
             self.fail("requests", &seen.requests, &reference.requests);
         }
+        if seen.style.is_some() && seen.style != reference.style {
+            self.fail("style", &seen.style, &reference.style);
+        }
         let cancelled = match self.send(Record::Cancelled) {
             Ok(Answered::Cancelled(tickets)) => tickets,
             other => return self.fail("cancelled", other, "cancellations"),
@@ -685,8 +730,9 @@ pub fn conform_with<H: Host>(
         .iter()
         .flat_map(|s| s.shows.keys().cloned())
         .collect();
-    let dir = scratch.join("reference");
-    match exact_session::start(&dir, exact_session::interim_for(app, &dir))? {
+    let (dir, copy) = (scratch.join("reference"), scratch.join("reference-app"));
+    exact_session::copy_app(app, &copy).map_err(|e| format!("copy {}: {e}", app.display()))?;
+    match exact_session::start(&dir, exact_session::interim_for(&copy, &dir))? {
         exact_session::Started::New(_) => {}
         exact_session::Started::Attached => {
             return Err(format!("a session already answers at {}", dir.display()))
@@ -707,6 +753,7 @@ pub fn conform_with<H: Host>(
         at,
         stepped: 0,
         referenced: 0,
+        scene: Snapshot::default(),
         referenced_stepped: 0,
         labels: BTreeMap::new(),
         order: vec![],
@@ -737,6 +784,7 @@ pub fn conform_with<H: Host>(
         }
         run.observe(&step.work);
     }
+    run.round_trip(app, &mut unreached)?;
     let last = run.reference_seen();
     run.step = "relaunch".into();
     if run.refuses(&Record::Relaunch) {

@@ -9,6 +9,7 @@ publish = false
 # toml: the steps are apps/notes/slice.toml's.
 [dependencies]
 exact-engine-api = { path = "../../../../engine/api" }
+exact-scene = { path = "../../../../scene" }
 exact-session = { path = "../../.." }
 exact-session-host = { path = "../.." }
 serde = { version = "1", features = ["derive"] }

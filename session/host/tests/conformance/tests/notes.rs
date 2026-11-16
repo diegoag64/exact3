@@ -1,7 +1,8 @@
 //! The interim host, the session's own engine behind the host interface, passes the check,
 //! and each seeded host, the interim host with one behaviour mutated, is refused at the step
-//! that shows it.
-use exact_session_host::{About, Answer, Answered, CapabilityInfo, Host, Record, Through};
+//! that shows it. Each runs on its own copy of the notes app, since a seed may write it.
+use exact_session_host::Through;
+use exact_session_host::{About, Answer, Answered, Applied, CapabilityInfo, Host, Record};
 use exact_session_host_conformance::{conform, conform_with, Refusal, Report, Unreached};
 use exact_session_host_interim::Interim;
 use std::collections::BTreeMap;
@@ -10,6 +11,20 @@ use std::path::{Path, PathBuf};
 fn app() -> PathBuf {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../apps/notes");
     app.canonicalize().expect("the notes app")
+}
+
+/// A copy of the notes app under `scratch`.
+fn copy(scratch: &Scratch) -> PathBuf {
+    let to = scratch.0.join("app");
+    std::fs::create_dir_all(to.join("data")).unwrap();
+    for file in ["app.contract", "app.forma", "app.json", "slice.toml"] {
+        std::fs::copy(app().join(file), to.join(file)).unwrap();
+    }
+    for file in std::fs::read_dir(app().join("data")).unwrap() {
+        let file = file.unwrap().path();
+        std::fs::copy(&file, to.join("data").join(file.file_name().unwrap())).unwrap();
+    }
+    to
 }
 
 /// A directory under /tmp, short enough for a socket's path, removed on drop.
@@ -33,9 +48,15 @@ impl Drop for Scratch {
 #[test]
 fn the_interim_host_conforms() {
     let scratch = Scratch::new("interim");
-    let mut host = Interim::launch(&app(), &scratch.0.join("host")).expect("the host launches");
-    let failures = conform(&mut host, &app(), &scratch.0).expect("the check runs");
+    let app = copy(&scratch);
+    let mut host = Interim::launch(&app, &scratch.0.join("host")).expect("the host launches");
+    let failures = conform(&mut host, &app, &scratch.0).expect("the check runs");
     assert_eq!(failures, []);
+    let design = std::fs::read(app.join("app.forma")).unwrap();
+    assert_eq!(
+        design,
+        std::fs::read(self::app().join("app.forma")).unwrap()
+    );
 }
 
 /// A mutation of one behaviour a host claims, made on the interim host's answers.
@@ -69,6 +90,18 @@ enum Seed {
     RefusesPress,
     /// Refuses each press by name without stating it refuses `press`.
     RefusesPressUnstated,
+    /// Writes a token edit into the app's design file and leaves its running app as it was.
+    EditsTheFileNotTheApp,
+    /// Applies a token edit, then empties the field typed into, and says it kept its state.
+    LosesTypedTextKeepingState,
+    /// After a relaunch, answers each token edit as applied without applying it.
+    DoesNotReplayTheEdit,
+    /// Answers a node's colour with the last token value it was sent.
+    AnswersTheValueItWasSent,
+    /// Answers an edit of a token the design does not declare as applied.
+    AcceptsAnUnknownToken,
+    /// States it refuses `set-token`, and refuses it by name.
+    RefusesSetToken,
 }
 
 struct Seeded {
@@ -79,6 +112,11 @@ struct Seeded {
     read: BTreeMap<String, (u64, Vec<String>)>,
     /// Every capability it released.
     own: Vec<CapabilityInfo>,
+    /// The app it was launched on, the last token value it was sent, and whether it has
+    /// relaunched.
+    app: PathBuf,
+    sent: Option<String>,
+    relaunched: bool,
 }
 
 impl Host for Seeded {
@@ -87,6 +125,32 @@ impl Host for Seeded {
     }
 
     fn send(&mut self, record: Record) -> Answer {
+        self.relaunched |= record == Record::Relaunch;
+        if self.seed == Seed::RefusesSetToken && record.verb() == Some("set-token") {
+            let at = self.host.send(Record::Revisions).at;
+            let result = Err(Box::new(self.about.refusal("set-token")));
+            return Answer { at, result };
+        }
+        if let Record::SetToken { name, value } = &record {
+            self.sent = Some(value.clone());
+            let unapplied = match self.seed {
+                Seed::EditsTheFileNotTheApp => {
+                    let design = self.app.join("app.forma");
+                    let text = std::fs::read_to_string(&design).unwrap();
+                    let line = |v: &str| format!("{name} = {v}");
+                    std::fs::write(&design, text.replace(&line("#1d4ed8"), &line(value))).unwrap();
+                    true
+                }
+                Seed::DoesNotReplayTheEdit => self.relaunched,
+                Seed::AcceptsAnUnknownToken => name == "note.nowhere",
+                _ => false,
+            };
+            if unapplied {
+                let at = self.host.send(Record::Revisions).at;
+                let result = Ok(Answered::TokenSet(Applied::Kept));
+                return Answer { at, result };
+            }
+        }
         if self.seed == Seed::KeepsStateOnRelaunch && record == Record::Relaunch {
             let at = self.host.send(Record::Revisions).at;
             return Answer {
@@ -111,6 +175,11 @@ impl Host for Seeded {
             (_, record) => record,
         };
         let mut answer = self.host.send(record.clone());
+        let edited = matches!(answer.result, Ok(Answered::TokenSet(_)));
+        if self.seed == Seed::LosesTypedTextKeepingState && edited {
+            let (test_id, text) = ("title".into(), String::new());
+            answer.at = self.host.send(Record::Type { test_id, text }).at;
+        }
         if let Ok(Answered::Requests(work)) = &answer.result {
             self.own.extend(work.iter().map(|w| w.capability.clone()));
         }
@@ -137,6 +206,11 @@ impl Host for Seeded {
                 (work.iter_mut()).for_each(|w| w.headers.push(("x-seeded".into(), "1".into())))
             }
             (Seed::DropsACancellation, _, Ok(Answered::Cancelled(tickets))) => tickets.clear(),
+            (Seed::AnswersTheValueItWasSent, _, Ok(Answered::Style(Some(value)))) => {
+                if let Some(sent) = &self.sent {
+                    *value = sent.clone();
+                }
+            }
             (Seed::AnswersStaleTexts, Record::Texts(id), Ok(Answered::Texts(texts))) => {
                 let now = (answer.at.applied, texts.clone());
                 match self.read.insert(id.clone(), now) {
@@ -159,23 +233,29 @@ fn refused(seed: Seed, name: &str) -> Option<(String, &'static str)> {
 /// The check's report on the seeded host, with the platform's witness when one is given.
 fn report(seed: Seed, name: &str, witness: Option<&mut dyn FnMut() -> u64>) -> Report {
     let scratch = Scratch::new(name);
-    let host = Interim::launch(&app(), &scratch.0.join("host")).expect("the host launches");
+    let app = copy(&scratch);
+    let host = Interim::launch(&app, &scratch.0.join("host")).expect("the host launches");
     let mut about = host.about().clone();
     match seed {
         Seed::AcceptsARefusedVerb => about.refuses.push("inspect".into()),
         Seed::RefusesPress => about.refuses.push("press".into()),
+        Seed::RefusesSetToken => about.refuses.push("set-token".into()),
         Seed::ClaimsADeclaredPlatform => about.platform = Some("seeded".into()),
         _ => {}
     }
     let read = BTreeMap::new();
+    let (own, sent, relaunched) = (vec![], None, false);
     let mut seeded = Seeded {
         host,
         seed,
         about,
         read,
-        own: vec![],
+        own,
+        app: app.clone(),
+        sent,
+        relaunched,
     };
-    conform_with(&mut seeded, &app(), &scratch.0, witness).expect("the check runs")
+    conform_with(&mut seeded, &app, &scratch.0, witness).expect("the check runs")
 }
 
 fn at(step: &str, what: &'static str) -> Option<(String, &'static str)> {
@@ -308,4 +388,76 @@ fn a_host_that_refuses_press_by_name_is_refused_there_and_not_failed() {
 fn seeded_a_host_that_refuses_a_verb_it_did_not_state() {
     let first = refused(Seed::RefusesPressUnstated, "unstated");
     assert_eq!(first, at("press a row", "refuses"));
+}
+
+/// Every observation at which the check refuses the seeded host, in order.
+fn refusals(seed: Seed, name: &str) -> Vec<(String, &'static str)> {
+    let failures = report(seed, name, None).failures;
+    failures.into_iter().map(|f| (f.step, f.what)).collect()
+}
+
+/// The check refuses the seeded host first at `step`, where it sees each of `what`.
+fn refused_first_at(seed: Seed, name: &str, step: &str, what: &[&str]) {
+    let refused = refusals(seed, name);
+    let first = refused.first().map(|r| r.0.as_str());
+    assert_eq!(first, Some(step), "{refused:?}");
+    for what in what {
+        let seen = refused.iter().any(|r| r.0 == step && r.1 == *what);
+        assert!(seen, "{what} at {step}: {refused:?}");
+    }
+}
+
+#[test]
+fn seeded_a_host_that_edits_the_file_and_not_the_running_app() {
+    let seed = Seed::EditsTheFileNotTheApp;
+    refused_first_at(seed, "file", "round trip: edit", &["style", "file"]);
+}
+
+#[test]
+fn seeded_a_host_that_loses_typed_text_and_says_it_kept_its_state() {
+    let seed = Seed::LosesTypedTextKeepingState;
+    refused_first_at(seed, "typed", "round trip: edit", &["texts"]);
+}
+
+#[test]
+fn seeded_a_host_whose_reopen_does_not_replay_the_edit() {
+    let first = refusals(Seed::DoesNotReplayTheEdit, "noreplay")
+        .into_iter()
+        .next();
+    assert_eq!(first, at("replay", "replay"));
+}
+
+#[test]
+fn seeded_a_host_that_answers_the_colour_from_the_edit_it_was_sent() {
+    let seed = Seed::AnswersTheValueItWasSent;
+    refused_first_at(seed, "echo", "round trip: edit", &["style"]);
+}
+
+#[test]
+fn seeded_a_host_that_accepts_an_unknown_token() {
+    let first = refusals(Seed::AcceptsAnUnknownToken, "unknown")
+        .into_iter()
+        .next();
+    assert_eq!(first, at("round trip: an unknown token", "refused"));
+}
+
+/// A host that states it refuses `set-token` is refused there by name, not failed, and the
+/// round trip is reported once as not reached.
+#[test]
+fn a_host_that_refuses_set_token_leaves_the_round_trip_unreached() {
+    let checked = report(Seed::RefusesSetToken, "refusestoken", None);
+    assert_eq!(checked.failures, []);
+    let refusal = Refusal {
+        step: "round trip".into(),
+        verb: "set-token",
+    };
+    assert_eq!(checked.refused, [refusal]);
+    let steps = vec!["round trip".to_string()];
+    assert_eq!(
+        checked.unreached,
+        [Unreached {
+            verb: "set-token",
+            steps
+        }]
+    );
 }

@@ -5,7 +5,12 @@
 //! launch, as the session first saw it among the host's requests, since a relaunched app
 //! mints its own tickets. A checkpoint is a prefix of the journal, digested from the host's
 //! name; a reopen relaunches the host and replays the prefix through the same records.
+//!
+//! A token edit aimed at a host is checked against the app's design file, sent to the host,
+//! and written to the file once the host has taken it: the file is the session's, so it
+//! changes once per accepted edit, and a replay sends the edit to the host alone.
 use crate::api::{self, Answer as Said, Code, Refused, Until};
+use exact_diag::{ids, Diagnostic};
 use exact_session_host::{Answer, Answered, CapabilityInfo, Completion, Host, Record, Revisions};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -51,14 +56,16 @@ pub(crate) struct Held {
 }
 
 impl Held {
+    /// The verb of `record`, if the host stated it refuses it.
+    fn refuses(&self, record: &Record) -> Option<&'static str> {
+        let refuses = &self.host.about().refuses;
+        record.verb().filter(|v| refuses.iter().any(|r| r == v))
+    }
+
     /// One record; a verb the host stated it refuses is refused by name, unsent.
     fn send(&mut self, record: Record) -> Answer {
-        let (about, at) = (self.host.about(), self.at);
-        if let Some(verb) = record
-            .verb()
-            .filter(|v| about.refuses.iter().any(|r| r == v))
-        {
-            let result = Err(Box::new(about.refusal(verb)));
+        if let Some(verb) = self.refuses(&record) {
+            let (at, result) = (self.at, Err(Box::new(self.host.about().refusal(verb))));
             return Answer { at, result };
         }
         let answer = self.host.send(record);
@@ -114,23 +121,63 @@ impl Held {
     fn checkpoint(&self, n: usize) -> String {
         api::checkpoint(n as u64, self.points[n].0)
     }
+
+    /// A token edit: checked against the design file, then sent; the file is written once
+    /// the host takes it, and as it was when either refuses. A host that states it refuses
+    /// the verb is not asked, and the file is not read.
+    fn edit(&mut self, app: Option<PathBuf>, record: Record) -> Result<Said, Refused> {
+        let json =
+            |v| serde_json::to_value(v).map_err(|e| Refused::new(Code::Malformed, e.to_string()));
+        let (Record::SetToken { name, value }, None) = (&record, self.refuses(&record)) else {
+            return json(self.send(record)).map(Said::Host);
+        };
+        let no_app = "the session acts for no app directory, so it holds no design to edit";
+        let (app, mut answer) = (app.ok_or(Refused::new(Code::Malformed, no_app))?, None);
+        let edit = contract::forma_params::edit_design_token(&app, name, value, |_, _| {
+            let taken = self.event(Sent::Record(record.clone()))?;
+            let refused = taken.result.as_ref().err().map(|d| d.message.clone());
+            answer = Some(taken);
+            refused.map_or(Ok(()), Err)
+        });
+        let refused = |e| {
+            let message = format!("the design refused the edit: {e}");
+            let d = Diagnostic::new(ids::SESSION_REFUSED, message).lost("Nothing ran.");
+            Answer {
+                at: self.at,
+                result: Err(Box::new(d)),
+            }
+        };
+        match (edit, answer) {
+            (Ok(edit), Some(taken)) => Ok(Said::Edited {
+                diff: edit.changed_lines(),
+                host: json(taken)?,
+            }),
+            (Err(e), answer) => json(answer.unwrap_or_else(|| refused(e))).map(Said::Host),
+            (Ok(_), None) => unreachable!("the file is written only once the host took the edit"),
+        }
+    }
 }
 
 /// The hosts a session holds, under its directory.
 pub(crate) struct Running {
     hosts: Hosts,
     dir: PathBuf,
+    /// The app's Contract, beside the design file token edits write; `None` for a session
+    /// outside an app's `.exact` directory.
+    app: Option<PathBuf>,
     held: BTreeMap<String, Held>,
     /// Records sent to any host, so that a wait on one is checked after each.
     pub sent: u64,
 }
 
 impl Running {
-    pub fn new(hosts: Hosts, dir: &Path) -> Running {
+    pub fn new(hosts: Hosts, dir: &Path, app: Option<&Path>) -> Running {
         let (dir, held, sent) = (dir.to_path_buf(), BTreeMap::new(), 0);
+        let app = app.map(|app| app.join("app.contract"));
         Running {
             hosts,
             dir,
+            app,
             held,
             sent,
         }
@@ -171,7 +218,12 @@ impl Running {
     pub fn record(&mut self, name: &str, record: serde_json::Value) -> Result<Said, Refused> {
         let malformed = |e: String| Refused::new(Code::Malformed, e);
         let record = serde_json::from_value(record).map_err(|e| malformed(e.to_string()))?;
+        let app = self.app.clone();
         let held = self.get(name)?;
+        if let Record::SetToken { .. } = record {
+            self.sent += 1;
+            return self.get(name)?.edit(app, record);
+        }
         let answer = match record {
             Record::Relaunch | Record::Close => {
                 Err("the session relaunches and closes hosts".into())

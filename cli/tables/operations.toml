@@ -67,9 +67,11 @@ refusals = [
 # Raised by the hosts a session holds (LLP 1172.025 A2a): ten session rows list
 # `web` and `ios`, so each page's host line names them and its usage takes
 # `[host]`, to 12,190 bytes.
+# Raised by a token edit aimed at a host (LLP 1172.025 A2a): `set-token` lists `web`
+# and `ios`, so its page names them and its usage takes `[host]`, to 12,226 bytes.
 [budget]
 verbs = 17
-help_bytes = 12190
+help_bytes = 12226
 
 [[flag]]
 name = "json"
@@ -850,10 +852,10 @@ output = '''
 verb = "set-token"
 summary = "Set a design token's value in the app's design."
 description = """
-Writes the token's new value into the design and swaps the plan in place;
-prints the design's changed lines."""
+Writes the token's new value into the design and applies it to the running
+app; prints the design's changed lines."""
 handler = "exact_session::cli::set_token"
-hosts = []
+hosts = ["web", "ios"]
 engine = true
 target = { name = "token", required = true, help = "The token's name, such as note.ink." }
 args = [{ name = "value", type = "string", required = true, help = "Its new value." }]
@@ -869,7 +871,8 @@ output = '''
   "required": ["checkpoint", "diff"],
   "properties": {
     "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
-    "diff": { "type": "array", "items": { "type": "string" } }
+    "diff": { "type": "array", "items": { "type": "string" } },
+    "applied": { "enum": ["kept", "replayed"], "description": "On a host: how its app took the edit." }
   }
 }
 '''

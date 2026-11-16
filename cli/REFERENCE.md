@@ -1652,12 +1652,12 @@ Its result, when it passes:
 ```text
 exact set-token: Set a design token's value in the app's design.
 
-Usage: exact set-token <token> --value <string>
+Usage: exact set-token [host] <token> --value <string>
 
-Writes the token's new value into the design and swaps the plan in place;
-prints the design's changed lines.
+Writes the token's new value into the design and applies it to the running
+app; prints the design's changed lines.
 
-Hosts: the session's engine.
+Hosts: web, ios; or none, for the session's engine.
 Target: <token>, required. The token's name, such as note.ink.
 Arguments:
   --value <string>  required. Its new value.
@@ -1674,6 +1674,13 @@ Its result, when it passes:
 {
   "additionalProperties": false,
   "properties": {
+    "applied": {
+      "description": "On a host: how its app took the edit.",
+      "enum": [
+        "kept",
+        "replayed"
+      ]
+    },
     "checkpoint": {
       "description": "`<turns>.<digest>`: what `exact reopen` takes.",
       "type": "string"

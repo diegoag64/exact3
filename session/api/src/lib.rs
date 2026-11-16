@@ -103,6 +103,11 @@ pub enum Answer {
     Held(String),
     /// A host's answer to `Op::Host`, as `exact-session-host` writes it.
     Host(serde_json::Value),
+    /// A token edit a host took: the design file's changed lines, and the host's answer.
+    Edited {
+        diff: Vec<String>,
+        host: serde_json::Value,
+    },
     Closed,
 }
 

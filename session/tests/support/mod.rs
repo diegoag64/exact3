@@ -98,8 +98,10 @@ pub enum Seed {
     DropsCancelled,
     /// An open, once a request has been listed, reports that request released again.
     ReleasesOnOpen,
-    /// A token edit's reply names the checkpoint before it.
+    /// A token edit's reply, on the engine or a host, names the checkpoint before it.
     EditKeepsCheckpoint,
+    /// A token edit aimed at a host is made on the engine.
+    EditsTheEngine,
     /// A reopen leaves the design file as it was before the reopen.
     ReplaysCurrentFile,
     /// A record aimed at `ios` reaches `web`.
@@ -230,6 +232,11 @@ fn relay(
                 let wait = request["op"].get_mut("wait").and_then(Value::as_object_mut);
                 drop(wait.map(|w| w.remove("host")))
             }
+            Seed::EditsTheEngine if op["host"]["record"].get("set_token").is_some() => {
+                let edit = &op["host"]["record"]["set_token"];
+                let (name, value) = (edit["name"].clone(), edit["value"].clone());
+                request["op"] = json!({"sync": {"SetToken": {"name": name, "value": value}}});
+            }
             _ => {}
         }
         if let Some(ticket) = op.get("answer").map(|a| a["capability"]["ticket"].clone()) {
@@ -307,7 +314,10 @@ fn relay(
                     turn["released"].as_array_mut().unwrap().push(ticket);
                 }
             }
-            Seed::EditKeepsCheckpoint if op["sync"].get("SetToken").is_some() => {
+            Seed::EditKeepsCheckpoint
+                if op["sync"].get("SetToken").is_some()
+                    || op["host"]["record"].get("set_token").is_some() =>
+            {
                 let n = memory.checkpoints.len();
                 reply["checkpoint"] = json!(memory.checkpoints[n.saturating_sub(2)]);
             }
