@@ -1,7 +1,7 @@
 //! Correctness runs independently of instruction measurement.
 #[allow(dead_code)]
 #[path = "receipt_reference.rs"]
-mod reference;
+pub(crate) mod reference;
 use exact_kernel::{Kernel, Offer};
 use exact_runner::{Outcome, Response, Runner};
 use exact_scene::{Acknowledgement, Facts, Producer};

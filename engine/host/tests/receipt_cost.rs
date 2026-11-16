@@ -1,13 +1,11 @@
 #[path = "support/receipt_subjects.rs"]
 mod subjects;
-// Instruction readings for ordinary layout and receipt publication over the cost subjects.
-#[allow(dead_code)]
-#[path = "support/receipt_reference.rs"]
-mod reference;
 use exact_kernel::{Kernel, Offer};
 use exact_runner::{Outcome, Response, Runner};
 use exact_scene::{Facts, Producer};
 use std::path::Path;
+// Instruction readings for ordinary layout and receipt publication over the cost subjects.
+use subjects::reference;
 #[cfg(target_os = "macos")]
 fn instructions() -> u64 {
     let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();

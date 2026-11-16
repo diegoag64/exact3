@@ -123,7 +123,7 @@ impl Host {
         }
         let generation = |s: &Snapshot| s.item(o.node).map(|i| i.node.generation);
         if o.revision != self.scene.snapshot().header.revision
-            || generation(&self.scene.snapshot()) != Some(o.node_generation)
+            || generation(self.scene.snapshot()) != Some(o.node_generation)
             || self
                 .current(kernel, facts)
                 .ok()

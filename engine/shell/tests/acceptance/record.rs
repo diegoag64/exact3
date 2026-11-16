@@ -152,12 +152,7 @@ pub(crate) fn finish(s: &mut Shell) {
     for w in writes {
         if let Some(slot) = s.plan.slots.iter().find(|r| s.plan.str(r.name) == w.slot) {
             let Some(region) = s.plan.owner_region(slot) else {
-                actual.push((
-                    String::new(),
-                    w.slot.clone(),
-                    w.value.clone(),
-                    w.source.clone(),
-                ));
+                actual.push((String::new(), w.slot.clone(), w.value.clone(), w.source));
                 continue;
             };
             let region = region.0;
@@ -165,7 +160,7 @@ pub(crate) fn finish(s: &mut Shell) {
                 .iter()
                 .position(|f| f.region == Some(region))
                 .map_or_else(|| "unattributed".into(), |end| identity(s, &frames, end));
-            actual.push((scope, w.slot.clone(), w.value.clone(), w.source.clone()));
+            actual.push((scope, w.slot.clone(), w.value.clone(), w.source));
         }
     }
     actual.sort_by_key(|v| (v.0.clone(), v.1.clone()));

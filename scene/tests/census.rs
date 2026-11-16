@@ -240,10 +240,20 @@ fn routed_apps_and_generated_fallback_census() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut paths = vec![];
     sources(&root.join("apps"), &mut paths);
+    // An app the ledger records as ahead of the compiler is held to its refusal there.
+    let ahead: Vec<String> = std::fs::read_to_string(root.join("apps/ahead.toml"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix("directory = \"")?.strip_suffix('"').map(String::from))
+        .collect();
     let mut failures = vec![];
     println!("App | routes sampled | undeclared category: facts");
     for path in paths {
         let name = path.strip_prefix(root).unwrap().display().to_string();
+        if ahead.iter().any(|d| Path::new(&name).parent() == Some(Path::new(d))) {
+            println!("{name} | 0 | ahead of the compiler, recorded in apps/ahead.toml");
+            continue;
+        }
         let plan = match contract::compile_path(&path) {
             Ok(p) => p,
             Err(e) => {

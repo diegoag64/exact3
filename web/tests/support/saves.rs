@@ -45,7 +45,7 @@ pub fn reply(outcome: u16, list: bool, ticket: u64) -> Json {
     json!({"status":outcome,"body":if outcome == 200 || outcome == 201 || outcome==297 {
         if list {if outcome==297 {json!([{"id":"a","title":"First"},{"id":"a","title":"Second"}]).to_string()} else {json!([{"id":"a","title":format!("Saved {ticket}")}]).to_string()}}
         else {json!({"id":"a","title":format!("Saved {ticket}")}).to_string()}
-    } else if outcome==204 {"".into()} else if outcome==298 {"{}".into()} else if outcome==299 {"not JSON".into()} else if outcome==290 {"[".into()} else if outcome==291 {"{".into()} else if outcome==292 {"word".into()} else if outcome==293 {"{}x".into()} else if outcome==294 {"[]".into()} else if outcome==295 {"[]".into()} else {"unavailable".into()}})
+    } else if outcome==204 {"".into()} else if outcome==298 {"{}".into()} else if outcome==299 {"not JSON".into()} else if outcome==290 {"[".into()} else if outcome==291 {"{".into()} else if outcome==292 {"word".into()} else if outcome==293 {"{}x".into()} else if outcome==294 || outcome==295 {"[]".into()} else {"unavailable".into()}})
 }
 struct Trace {
     runner: Runner<()>,
