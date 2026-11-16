@@ -231,6 +231,6 @@ fn four_rows(name: &str) {
     let _cleanup = Cleanup(vec![dir.clone()]);
     let result = walk::interfaces::run_walk(&app, Some("web"), spec);
     eprintln!("{name} Chrome four rows: {result:?}");
-    assert_eq!(result, Ok(if name == "feed" { 20 } else { 16 }));
+    assert_eq!(result, Ok(if name == "feed" { 56 } else { 16 }));
     walk::close(&app, &dir, &["web"]).unwrap();
 }

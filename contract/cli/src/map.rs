@@ -197,16 +197,19 @@ impl SourceMap {
         Some((self.sources.path(*span), (*span, end)))
     }
 
-    /// Where plan node `node` was declared: its file and span.
-    pub fn node(&self, node: usize) -> Option<(&std::path::Path, Span)> {
-        let site = self.sites.nodes.get(node)?;
-        Some((self.sources.path(site.span), site.span))
-    }
-
-    /// Both ends of the node's whole declaration, across source lines.
-    pub fn node_extent(&self, node: usize) -> Option<(&std::path::Path, (Span, Span))> {
+    /// Where plan node `node` was declared: its file, its first token and its last. The
+    /// declaration runs through its last authored token, its children's included, so the
+    /// range is the text an edit of the declaration replaces.
+    pub fn node(&self, node: usize) -> Option<(&std::path::Path, (Span, Span))> {
         let site = self.sites.nodes.get(node)?;
         Some((self.sources.path(site.span), (site.span, site.end)))
+    }
+
+    /// Where plan region `region` was declared: its `if`, `for` or `match`, first token and
+    /// last.
+    pub fn region(&self, region: usize) -> Option<(&std::path::Path, (Span, Span))> {
+        let (span, end) = *self.sites.region_spans.get(region)?;
+        Some((self.sources.path(span), (span, end)))
     }
 
     /// Source buttons D9's migration must make explicitly bare. These facts
@@ -519,13 +522,17 @@ fn quote(out: &mut Vec<u8>, value: &str) {
 /// A development location, with byte offsets and one-based printed positions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DevelopmentLocation {
+    /// The source's public identity.
     pub path: String,
+    /// Byte offsets of the declaration's first token and past its last.
     pub range: [u32; 2],
+    /// Line and column of each end: `[line, col, end_line, end_col]`.
     pub position: [u32; 4],
 }
 /// One lookup for source-backed and delivered development sessions.
 pub struct DevelopmentTable(std::collections::BTreeMap<(u8, u64), DevelopmentLocation>);
 impl DevelopmentTable {
+    /// The location of plan node `id` (kind 0), write `id` (kind 1) or region `id` (kind 2).
     pub fn get(&self, kind: u8, id: u64) -> Option<&DevelopmentLocation> {
         self.0.get(&(kind, id))
     }
@@ -571,11 +578,12 @@ impl SourceMap {
         out.extend_from_slice(&Sha256::digest(plan));
         let nodes = (0..self.sites.nodes.len()).map(|id| (0, id as u64));
         let writes = self.sites.writes.iter().map(|(pc, _)| (1, *pc));
-        for (kind, id) in nodes.chain(writes) {
-            let (_, (span, end)) = if kind == 0 {
-                self.node_extent(id as usize)
-            } else {
-                self.write(id)
+        let regions = (0..self.sites.region_spans.len()).map(|id| (2, id as u64));
+        for (kind, id) in nodes.chain(writes).chain(regions) {
+            let (_, (span, end)) = match kind {
+                0 => self.node(id as usize),
+                1 => self.write(id),
+                _ => self.region(id as usize),
             }
             .ok_or("development sites: missing source range; rebuild the mapped plan")?;
             let path = self
@@ -658,7 +666,7 @@ impl SourceMap {
             for value in &mut n {
                 *value = u32::from_le_bytes(take(input, 4)?.try_into().ok()?);
             }
-            if kind > 1
+            if kind > 2
                 || !public_path(&path)
                 || n[0] > n[1]
                 || n[2..].contains(&0)
@@ -704,7 +712,7 @@ mod portable_tests {
             .chain(map.sites.writes.iter().map(|(pc, _)| (1, *pc)))
         {
             let (_, (start, end)) = if kind == 0 {
-                map.node_extent(id as usize)
+                map.node(id as usize)
             } else {
                 map.write(id)
             }

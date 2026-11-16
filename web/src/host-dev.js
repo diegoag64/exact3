@@ -42,6 +42,13 @@ r.sessionHost={
     if(!entry)throw Error('No rendered development site for '+id+'; inspect a mounted test id');
     return {file:entry.file,site:entry.site};
   },
+  // `lookup`: each element a plan site in `sites` made, in tree order, with the keys of the rows
+  // it is in, outermost first. A row's elements share `data-k` `n<node>r<region>:<key JSON>:<ordinal>`.
+  mounted:sites=>[...r.querySelectorAll('[data-site]')].filter(n=>sites.includes(+n.dataset.site)).map(n=>{
+    const keys=[];let row;
+    for(let e=n;e&&e!==r;e=e.parentElement){const m=/^n\d+(r\d+:.*):\d+$/.exec(e.dataset.k||'');if(m&&m[1]!==row){row=m[1];keys.unshift(row.slice(row.indexOf(':')+1));}}
+    return {site:+n.dataset.site,keys,node:null,test_id:n.dataset.testid??null};
+  }),
   open:hostOpen,
   frame:()=>({at:{applied:hostApplied,presented:hostPresented},url:hostURL(),verdict,
     input:hostInput,requests:work.flatMap(w=>{const e=book.get(capabilities.find(c=>c.ticket===w.ticket));return e.status==='Pending'?[{...w,target:e.resource===undefined?hostTargets[1][e.mutation]:hostTargets[0][e.resource]}]:[];}),

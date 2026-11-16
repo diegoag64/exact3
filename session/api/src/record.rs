@@ -33,6 +33,24 @@ pub struct Recorded {
     pub commit: Commit,
     pub url: String,
     pub revisions: Revisions,
+    /// The nodes the turn added to the scene and took out of it, each named by the plan site
+    /// that made it and its row keys.
+    pub mounted: Vec<Mount>,
+    pub unmounted: Vec<Mount>,
+}
+
+/// A node's identity across turns: the plan site that made it and the keys of the rows it
+/// is under, outermost first.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Mount {
+    pub site: u64,
+    pub keys: Vec<String>,
+}
+
+impl Display for Mount {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        write!(f, "site {} [{}]", self.site, self.keys.join(", "))
+    }
 }
 
 /// What caused a turn. A target is a node's test id, or `node <n>` for a node with none.
@@ -226,6 +244,12 @@ impl Display for Recorded {
         if let Some(t) = self.completed {
             writeln!(f, "  completed {t}")?;
         }
+        for (word, mounts) in [("mounted", &self.mounted), ("unmounted", &self.unmounted)] {
+            if !mounts.is_empty() {
+                let mounts: Vec<String> = mounts.iter().map(Mount::to_string).collect();
+                writeln!(f, "  {word} {}", mounts.join("; "))?;
+            }
+        }
         writeln!(f, "  {}\n  url {}\n  {revisions}", self.commit, self.url)
     }
 }
@@ -296,12 +320,48 @@ pub struct Stated {
     pub declared: Option<String>,
 }
 
+/// `why <test id | node n>` for a node in the scene: its identity, its declaration, and the
+/// turn that mounted it, the first turn when it has been there since launch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Noded {
+    pub subject: String,
+    pub node: u64,
+    pub mount: Mount,
+    pub declared: Option<String>,
+    pub mounted: Option<Cited>,
+    pub handler: Option<Handler>,
+}
+
+/// `why <test id>` for a test id the plan declares and the scene lacks: each declaration of
+/// it and the region that keeps it out now, with what that region's subject reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Absent {
+    pub subject: String,
+    pub declarations: Vec<Excluded>,
+}
+
+/// One declaration of an absent test id, and the region that excludes it; none when every
+/// region on its path is in the scene.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Excluded {
+    pub declared: Option<String>,
+    /// `condition`, `list` or `match`.
+    pub kind: Option<String>,
+    pub at: Option<String>,
+    /// `false` or `true` for a condition, `empty` for a list, `none` or `some` for a match.
+    pub now: Option<String>,
+    /// Each state path the region's subject reads, answered as `why <state path>` answers.
+    pub reads: Vec<Stated>,
+}
+
 /// `why`'s answer, from the record and nothing else.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
     Request(Requested),
     State(Stated),
+    Node(Noded),
+    Absent(Absent),
 }
 
 impl Display for Why {
@@ -322,18 +382,60 @@ impl Display for Why {
                     }
                 }
             }
-            Why::State(s) => {
-                writeln!(f, "state {}", s.path)?;
-                match &s.written {
-                    Some((by, w)) => writeln!(f, "  written by {by}\n  {}", Change(w))?,
-                    None => writeln!(f, "  not written since launch: {}", absent(&s.launched))?,
+            Why::State(s) => s.lines(f, ""),
+            Why::Node(n) => {
+                let (node, mount) = (n.node, &n.mount);
+                match n.subject.strip_prefix("node ") {
+                    Some(_) => writeln!(f, "{} ({mount})", n.subject)?,
+                    None => writeln!(f, "node {} (node {node}, {mount})", n.subject)?,
                 }
-                for e in &s.earlier {
-                    writeln!(f, "  earlier {e}")?;
+                writeln!(f, "  declared at {}", absent(&n.declared))?;
+                match (&n.mounted, &n.handler) {
+                    (Some(by), _) if by.turn == 0 => writeln!(f, "  there since launch: {by}"),
+                    (Some(by), Some(h)) => writeln!(f, "  mounted by {by}; handler {h}"),
+                    _ => writeln!(f, "  mounted by absent"),
                 }
-                writeln!(f, "  declared at {}", absent(&s.declared))
+            }
+            Why::Absent(a) => {
+                writeln!(f, "absent {}", a.subject)?;
+                for d in &a.declarations {
+                    writeln!(f, "  declared at {}", absent(&d.declared))?;
+                    let Some(kind) = &d.kind else {
+                        writeln!(f, "  excluded by absent: every region on its path is shown")?;
+                        continue;
+                    };
+                    let now = absent(&d.now);
+                    writeln!(
+                        f,
+                        "  excluded by the {kind} at {}, {now} now",
+                        absent(&d.at)
+                    )?;
+                    for s in &d.reads {
+                        s.lines(f, "    ")?;
+                    }
+                }
+                Ok(())
             }
         }
+    }
+}
+
+impl Stated {
+    /// `why <path>`'s lines, each after `indent`.
+    fn lines(&self, f: &mut Formatter, indent: &str) -> fmt::Result {
+        writeln!(f, "{indent}state {}", self.path)?;
+        match &self.written {
+            Some((by, w)) => writeln!(f, "{indent}  written by {by}\n{indent}  {}", Change(w))?,
+            None => writeln!(
+                f,
+                "{indent}  not written since launch: {}",
+                absent(&self.launched)
+            )?,
+        }
+        for e in &self.earlier {
+            writeln!(f, "{indent}  earlier {e}")?;
+        }
+        writeln!(f, "{indent}  declared at {}", absent(&self.declared))
     }
 }
 

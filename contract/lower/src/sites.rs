@@ -17,6 +17,8 @@ pub struct Sites {
     pub instances: Vec<Instance>,
     /// The declaring instance of each plan region.
     pub regions: Vec<u32>,
+    /// Each plan region's `if`, `for` or `match` declaration: its first token and its last.
+    pub region_spans: Vec<(Span, Span)>,
     region_tags: std::collections::BTreeMap<u32, u32>,
     /// One per plan node, in the `nodes` table's order.
     pub nodes: Vec<NodeSite>,
@@ -155,9 +157,11 @@ impl Origin {
 }
 
 impl Sites {
-    pub(crate) fn region(&mut self, tag: u32) {
+    pub(crate) fn region(&mut self, tag: u32, span: Span) {
         self.regions
             .push(self.region_tags.get(&tag).copied().unwrap_or(0));
+        let end = self.extents.get(&span).copied().unwrap_or(span);
+        self.region_spans.push((span, end));
     }
 
     /// The declarations' sites from the expansion; nodes are pushed as the
@@ -182,6 +186,7 @@ impl Sites {
             extents: file.names.extents.clone(),
             instances: ex.instances.clone(),
             regions: Vec::new(),
+            region_spans: Vec::new(),
             region_tags: ex.region_instances.clone(),
             nodes: Vec::new(),
             writes: Vec::new(),

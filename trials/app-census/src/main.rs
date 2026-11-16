@@ -376,7 +376,7 @@ impl Findings {
 }
 fn node_loc(map: &contract::SourceMap, id: usize) -> String {
     map.node(id)
-        .map(|(p, s)| loc(p, s.line, s.col))
+        .map(|(p, (s, _))| loc(p, s.line, s.col))
         .unwrap_or_else(|| format!("plan:node:{id}"))
 }
 fn decl_loc(map: &contract::SourceMap, name: &str) -> String {

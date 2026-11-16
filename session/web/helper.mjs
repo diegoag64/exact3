@@ -100,6 +100,7 @@ async function act(record){
       break;
     }
     case 'inspect': return {inspected:await evaluate(`${surface}.inspect(${JSON.stringify(value)})`)};
+    case 'mounted': return {mounted:await evaluate(`${surface}.mounted(${JSON.stringify(value)})`)};
     case 'texts': return {texts:await evaluate(`${surface}.texts(${JSON.stringify(value)})`)};
     case 'url': return {url:(await evaluate(surface+'.frame()')).url};
     case 'requests': {

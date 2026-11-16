@@ -99,6 +99,16 @@ pub struct Site {
     pub source: Source,
     pub tokens: Vec<(String, String)>,
 }
+/// A node of the current scene, named across turns by the plan site that made it and the
+/// keys of the rows it is in, outermost first; development only. `node` is the engine's
+/// number for it, and `keys` absent where a host's page does not carry them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mounted {
+    pub site: u64,
+    pub keys: Option<Vec<String>>,
+    pub node: Option<Node>,
+    pub test_id: Option<String>,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Work<C> {
     pub capability: C,

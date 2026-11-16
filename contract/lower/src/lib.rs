@@ -1040,7 +1040,7 @@ impl<'a> Lowerer<'a> {
                 cond,
                 then,
                 otherwise,
-                ..
+                span,
             } => {
                 let subject = self.expr_code(cond, scope, locals)?;
                 let unit = self.b.constant(&Value::Unit);
@@ -1048,7 +1048,7 @@ impl<'a> Lowerer<'a> {
                     self.b
                         .region(RegionKind::When, parent, arm, order, subject, unit, 2);
                 if let Some(sites) = &mut self.sites {
-                    sites.region(*tag);
+                    sites.region(*tag, *span);
                 }
                 let mut inner = scope.clone();
                 inner.push_none();
@@ -1064,7 +1064,7 @@ impl<'a> Lowerer<'a> {
                 list,
                 key,
                 body,
-                ..
+                span,
             } => {
                 let (subject, list_ty) = self.typed_code(list, scope, locals)?;
                 let mut inner = scope.clone();
@@ -1074,7 +1074,7 @@ impl<'a> Lowerer<'a> {
                     self.b
                         .region(RegionKind::Each, parent, arm, order, subject, key, 1);
                 if let Some(sites) = &mut self.sites {
-                    sites.region(*tag);
+                    sites.region(*tag, *span);
                 }
                 self.arm_scopes.insert((*tag, 0), (arms[0], inner.clone()));
                 self.nodes(body, None, Some(arms[0]), &inner, locals, parent_tag)
@@ -1084,7 +1084,7 @@ impl<'a> Lowerer<'a> {
                 subject,
                 some,
                 none,
-                ..
+                span,
             } => {
                 let (code, subject_ty) = self.typed_code(subject, scope, locals)?;
                 let unit = self.b.constant(&Value::Unit);
@@ -1092,7 +1092,7 @@ impl<'a> Lowerer<'a> {
                     self.b
                         .region(RegionKind::Match, parent, arm, order, code, unit, 2);
                 if let Some(sites) = &mut self.sites {
-                    sites.region(*tag);
+                    sites.region(*tag, *span);
                 }
                 let mut some_scope = scope.clone();
                 some_scope.push_some_of(&some.0, subject_ty);

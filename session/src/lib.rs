@@ -148,6 +148,18 @@ impl Provenance for Calling<AppSources> {
     fn place(&self, source: exact_engine_api::Source) -> Option<String> {
         (**self).place(source).map(|p| p.to_string())
     }
+    fn mounted(&self, sites: &[u64]) -> Vec<exact_engine_api::Mounted> {
+        (**self).mounted(sites)
+    }
+    fn scene(&self) -> Vec<exact_engine_api::Mounted> {
+        (**self).scene()
+    }
+    fn located(&mut self, kind: u8, id: u64) -> Option<String> {
+        (**self).located(kind, id).map(|p| p.to_string())
+    }
+    fn excluded(&self, test_id: &str) -> Option<Vec<exact_engine_interim::Exclusion>> {
+        (**self).excluded(test_id)
+    }
 }
 
 /// What an engine's development provenance adds to its turn records, for the record's
@@ -159,6 +171,15 @@ pub trait Provenance {
     fn declared(&self, kind: exact_engine_interim::Declaration, name: &str) -> Option<String>;
     /// `file:line:col` of a source range's start.
     fn place(&self, source: exact_engine_api::Source) -> Option<String>;
+    /// Every node of the current scene these plan sites made, with its row keys.
+    fn mounted(&self, sites: &[u64]) -> Vec<exact_engine_api::Mounted>;
+    /// Every node of the current scene.
+    fn scene(&self) -> Vec<exact_engine_api::Mounted>;
+    /// `file:line:col` of plan node `id` (kind 0) or plan region `id` (kind 2).
+    fn located(&mut self, kind: u8, id: u64) -> Option<String>;
+    /// The regions that keep out each node whose test id is this literal; none when the
+    /// plan declares no such node.
+    fn excluded(&self, test_id: &str) -> Option<Vec<exact_engine_interim::Exclusion>>;
 }
 
 impl Provenance for Interim {
@@ -170,6 +191,18 @@ impl Provenance for Interim {
     }
     fn place(&self, source: exact_engine_api::Source) -> Option<String> {
         Interim::place(self, source).map(|p| p.to_string())
+    }
+    fn mounted(&self, sites: &[u64]) -> Vec<exact_engine_api::Mounted> {
+        Interim::mounted(self, sites)
+    }
+    fn scene(&self) -> Vec<exact_engine_api::Mounted> {
+        Interim::scene(self)
+    }
+    fn located(&mut self, kind: u8, id: u64) -> Option<String> {
+        Interim::located(self, kind, id).map(|p| p.to_string())
+    }
+    fn excluded(&self, test_id: &str) -> Option<Vec<exact_engine_interim::Exclusion>> {
+        Interim::excluded(self, test_id)
     }
 }
 

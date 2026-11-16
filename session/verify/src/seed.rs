@@ -82,6 +82,18 @@ impl exact_session::Provenance for Panics {
     fn place(&self, source: Source) -> Option<String> {
         self.0.place(source).map(|p| p.to_string())
     }
+    fn mounted(&self, sites: &[u64]) -> Vec<exact_engine_api::Mounted> {
+        self.0.mounted(sites)
+    }
+    fn scene(&self) -> Vec<exact_engine_api::Mounted> {
+        self.0.scene()
+    }
+    fn located(&mut self, kind: u8, id: u64) -> Option<String> {
+        self.0.located(kind, id).map(|p| p.to_string())
+    }
+    fn excluded(&self, test_id: &str) -> Option<Vec<exact_engine_interim::Exclusion>> {
+        self.0.excluded(test_id)
+    }
 }
 
 impl crate::walk::Scrolls for Panics {

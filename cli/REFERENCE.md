@@ -25,6 +25,7 @@ Verbs:
   answer           Answer one outstanding request with a response file or a failure.
   wait             Wait for a handle verdict, a shown text or a settled request.
   provenance       Look up the compiler nodes at a source place or test id.
+  lookup           List the nodes on screen a source place's declaration made.
   inspect          Print where a node was declared and the tokens its style read.
   set-token        Set a design token's value in the app's design.
   set-style        Set a number the app's source authors on a test id's element.
@@ -32,7 +33,7 @@ Verbs:
   style            Print the value a style property has on a node.
   close            End the session, or close one of its hosts.
   record           Print what turns did, from the session's record.
-  why              Say why a request or a state path is as it is, from the record.
+  why              Say why a request, a state path or a node is as it is, from the record.
   scroll           Scroll a container to an edge or by pixels.
   clock            Advance the session clock.
   studio declare   Declare scenarios from a JSON file without launching them.
@@ -1765,6 +1766,102 @@ Its result, when it passes:
 }
 ```
 
+## `lookup`
+
+```text
+exact lookup: List the nodes on screen a source place's declaration made.
+
+Usage: exact lookup [host] <place>
+
+The inverse of inspect. A place selects declarations as provenance does; each
+node presented now that they made is listed with its plan site and row keys.
+A place that is no declaration is refused; one with no node mounted answers none.
+
+Hosts: web, ios; or none, for the session's engine.
+Target: <place>, required. A file:line:col or file:line.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.no-target, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "checkpoint": {
+      "type": "string"
+    },
+    "declaration": {
+      "description": "The declaration's file, byte range, and line and column at both ends.",
+      "type": "object"
+    },
+    "nodes": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "keys": {
+            "description": "Row keys, outermost first; null where the host carries none.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "node": {
+            "description": "The engine's node number; null on the web.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "site": {
+            "type": "integer"
+          },
+          "test_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "site",
+          "keys",
+          "node",
+          "test_id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "sites": {
+      "description": "The plan sites the declaration made.",
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "subject": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "subject",
+    "declaration",
+    "sites",
+    "nodes"
+  ],
+  "type": "object"
+}
+```
+
 ## `inspect`
 
 ```text
@@ -2254,16 +2351,18 @@ Its result, when it passes:
 ## `why`
 
 ```text
-exact why: Say why a request or a state path is as it is, from the record.
+exact why: Say why a request, a state path or a node is as it is, from the record.
 
 Usage: exact why <subject>
 
 A request: the turn that issued it and how it settled. A state path: the turn
 and assignment that last wrote it, before and after, and earlier writes by
-checkpoint. Moves no checkpoint.
+checkpoint. A node: its declaration and the turn that mounted it; an absent
+test id, the condition or list that keeps it out and why the state it reads is
+as it is. Moves no checkpoint.
 
 Hosts: the session's engine.
-Target: <subject>, required. A ticket (`<n>` or `<session>/<n>`) or a state path.
+Target: <subject>, required. A ticket (`<n>` or `<session>/<n>`), a state path, a test id or `node <n>`.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
@@ -2292,7 +2391,7 @@ Its result, when it passes:
       "type": "string"
     },
     "why": {
-      "description": "`request` or `state`, with the turns it cites.",
+      "description": "`request`, `state`, `node` or `absent`, with the turns it cites.",
       "type": "object"
     }
   },

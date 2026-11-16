@@ -99,6 +99,7 @@ impl Listener {
                     .clone();
                 Answered::Inspected { file, site }
             }
+            Record::Mounted(sites) => Answered::Mounted(s.engine()?.engine.mounted(&sites)),
             Record::Revisions => Answered::Revisions,
             Record::Close => Answered::Closed,
             Record::SetToken { .. } => Answered::TokenSet(if self.kept {

@@ -15,7 +15,7 @@ fn feed_four_rows_engine() {
     let result = interfaces::run_walk(&app, None, &FEED);
     let _ = exact(&app, &["close"]);
     eprintln!("feed engine four rows: {result:?}");
-    assert_eq!(result, Ok(20));
+    assert_eq!(result, Ok(56));
 }
 
 #[test]
@@ -36,6 +36,7 @@ enum Seed {
     LostToken,
     NoSource,
     LiteralToken,
+    Keyless,
 }
 
 fn seeded(seed: Seed) -> String {
@@ -77,6 +78,12 @@ fn seeded(seed: Seed) -> String {
                     .find(|s| s["property"] == "text_color")
                     .unwrap()["origin"] = json!({"kind":"literal"});
             }
+            (Seed::Keyless, "lookup entry") if words.contains(&"lookup") => {
+                // The page's answer before it read row keys: both rows' nodes look alike.
+                for node in e["result"]["nodes"].as_array_mut().unwrap() {
+                    node["keys"] = json!(null);
+                }
+            }
             _ => {}
         }
         Ok(e)
@@ -102,6 +109,11 @@ fn seeded_typed_edit_changes_the_page_but_not_the_source() {
 #[test]
 fn seeded_inspect_reports_a_tokens_value_with_a_literal_origin() {
     assert_eq!(seeded(Seed::LiteralToken), "inspect origins");
+}
+
+#[test]
+fn seeded_lookup_that_cannot_tell_two_rows_apart() {
+    assert_eq!(seeded(Seed::Keyless), "lookup entry");
 }
 
 #[test]

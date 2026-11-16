@@ -202,11 +202,33 @@ fn checks(app: &Path, w: &Walked) -> Result<String, Wrong> {
         "null -> [2,\"Ideas, sorted\"] at absent",
     ];
     reads(app, name, &["why", "saved"], &last, &holds)?;
+    let name = "why a row's title names the turn that mounted it";
+    let mounted = format!(
+        "mounted by turn 1 at {}: input deliver 1 response 200",
+        w.at[2]
+    );
+    let holds = [
+        "node title-2 (node ",
+        "site 3 [0, 2])",
+        "declared at app.contract:51:17",
+        &mounted,
+        "handler lands list at app.contract:32:3",
+    ];
+    reads(app, name, &["why", "title-2"], &last, &holds)?;
+    let name = "why the save's error is absent names the condition that keeps it out";
+    let holds = [
+        "absent error",
+        "declared at app.contract:58:15",
+        "excluded by the condition at app.contract:57:13, false now",
+        "    state saved",
+        "      written by turn 11",
+    ];
+    reads(app, name, &["why", "error"], &last, &holds)?;
     let name = "record a checkpoint not on the journal";
     let e = run(app, name, &["record", "99.0000000000000000"])?;
     refused(name, &e, "session.unknown-checkpoint", 11)?;
     let name = "why a subject the record does not answer";
-    let e = run(app, name, &["why", "list"])?;
+    let e = run(app, name, &["why", "nothing-declares-this"])?;
     refused(name, &e, "session.why-unanswered", 11)?;
     Ok(walked)
 }
@@ -269,6 +291,22 @@ fn seeded_a_record_that_omits_a_write() {
 fn seeded_a_record_that_reports_a_refused_turn_as_accepted() {
     let step = seeded("accepts", Seed::AcceptsRefused);
     assert_eq!(step.as_deref(), Some("the refused turn's record"));
+}
+
+#[test]
+fn seeded_a_nodes_mount_attributed_to_the_wrong_turn() {
+    let step = seeded("mount", Seed::MountsAtLaunch);
+    assert_eq!(
+        step.as_deref(),
+        Some("why a row's title names the turn that mounted it")
+    );
+}
+
+#[test]
+fn seeded_an_absent_node_explained_by_a_condition_that_is_true() {
+    let step = seeded("true", Seed::ExcludedByATrueCondition);
+    let name = "why the save's error is absent names the condition that keeps it out";
+    assert_eq!(step.as_deref(), Some(name));
 }
 
 #[test]

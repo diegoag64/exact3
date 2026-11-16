@@ -52,7 +52,7 @@ pub fn walk(
     let mut at = |name: &str, words: &[&str]| {
         count += 1;
         let e = call(name, &aimed(host, words))?;
-        if name != "lookup no node" {
+        if !name.starts_with("lookup no ") {
             require(name, e["verdict"] == "pass", &e)?;
         }
         Ok::<Value, Wrong>(e)
@@ -73,6 +73,9 @@ pub fn walk(
     }
     let source_path = app.join("app.contract");
     let source = std::fs::read_to_string(&source_path).unwrap();
+    if spec.token == "feed.ink" {
+        lookups(&source, &mut at)?;
+    }
     let design = std::fs::read(app.join("app.forma")).unwrap();
     let e = at("inspect origins", &["inspect", spec.token_target])?;
     let r = &e["result"];
@@ -236,6 +239,73 @@ pub fn walk(
         &json!(null),
     )?;
     Ok(count)
+}
+
+/// `lookup`, inspect's inverse, on the loaded list: each test id shown is among what its own
+/// declaration looks up, a row's under its key, and no answer holds one test id twice under
+/// one key, so the two rows are told apart; a place that is no declaration is refused, and
+/// one whose node is not mounted now answers none.
+fn lookups(
+    source: &str,
+    at: &mut dyn FnMut(&str, &[&str]) -> Result<Value, Wrong>,
+) -> Result<(), Wrong> {
+    let mut ids: Vec<&str> = source
+        .split("testId=\"")
+        .skip(1)
+        .filter_map(|s| Some(s.split_once('"')?.0))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.extend(["row-1", "row-2", "id-1", "id-2"]);
+    let key = |k: &str| json!([format!("\"{k}\"")]);
+    for id in ids {
+        let name = format!("lookup {id}");
+        let e = at(&name, &["inspect", id])?;
+        let p = e["result"]["place"].clone();
+        let place = format!("app.contract:{}:{}", p["line"], p["col"]);
+        let e = at(&name, &["lookup", &place])?;
+        let nodes = e["result"]["nodes"].as_array().cloned().unwrap_or_default();
+        let seen = |n: &&Value| n["test_id"] == id;
+        let keys: Vec<_> = nodes
+            .iter()
+            .filter(seen)
+            .map(|n| n["keys"].clone())
+            .collect();
+        let expected = match id.rsplit_once('-') {
+            _ if id == "entry" => vec![key("1"), key("2")],
+            Some(("row" | "id", k)) => vec![key(k)],
+            _ => vec![json!([])],
+        };
+        let mut told: Vec<_> = nodes
+            .iter()
+            .map(|n| (n["test_id"].to_string(), n["keys"].to_string()))
+            .collect();
+        told.sort_unstable();
+        told.dedup();
+        let apart = told.len() == nodes.len();
+        require(
+            &name,
+            e["result"]["declaration"] == p && keys == expected && apart,
+            &e,
+        )?;
+    }
+    let e = at("lookup no declaration", &["lookup", "app.contract:1:1"])?;
+    require(
+        "lookup no declaration",
+        e["verdict"] != "pass" && e["findings"][0]["id"] == "session.no-target",
+        &e,
+    )?;
+    let error = source.find("text f.code testId=\"error\"").unwrap();
+    let line = source[..error].matches('\n').count() + 1;
+    let e = at(
+        "lookup not mounted",
+        &["lookup", &format!("app.contract:{line}")],
+    )?;
+    require(
+        "lookup not mounted",
+        e["verdict"] == "pass" && e["result"]["nodes"] == json!([]),
+        &e,
+    )
 }
 
 pub fn run_walk(app: &Path, host: Option<&str>, spec: &App) -> Result<usize, Wrong> {

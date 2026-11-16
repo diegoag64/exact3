@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 pub struct Provenance {
     pub version: u32,
     pub inputs_sha256: String,
+    /// Each element's declaration, from its first token through its last, children included.
     pub elements: BTreeMap<String, Range>,
-    pub compiler_ranges: BTreeMap<String, Range>,
 }
 
 pub fn why(site: &Path, element: &str) -> Result<Range, String> {
@@ -26,10 +26,10 @@ pub fn why(site: &Path, element: &str) -> Result<Range, String> {
 }
 
 pub(crate) fn range(map: &contract::SourceMap, node: usize, app: &Path) -> Result<Range, String> {
-    let (file, span) = map
+    let (file, (first, last)) = map
         .node(node)
         .ok_or_else(|| format!("Node {node} has no compiler source range"))?;
-    location(file, span.line, span.col, span.end_col, app)
+    location(file, [first.line, first.col, last.line, last.end_col], app)
 }
 
 pub(crate) fn declared(
@@ -38,33 +38,24 @@ pub(crate) fn declared(
     app: &Path,
 ) -> Result<Option<Range>, String> {
     map.declared(name)
-        .map(|(file, span)| location(file, span.line, span.col, span.end_col, app))
+        .map(|(file, s)| location(file, [s.line, s.col, s.line, s.end_col], app))
         .transpose()
 }
 
-fn location(file: &Path, line: u32, col: u32, end_col: u32, app: &Path) -> Result<Range, String> {
+/// One-based `[line, col, end_line, end_col]` of `file` as bytes, the end exclusive.
+fn location(file: &Path, at: [u32; 4], app: &Path) -> Result<Range, String> {
     let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-    let line = text
-        .split_inclusive('\n')
-        .take(line.saturating_sub(1) as usize)
-        .map(str::len)
-        .sum::<usize>();
-    let start = line + col.saturating_sub(1) as usize;
-    let end = line + end_col.saturating_sub(1) as usize;
+    let offset = |line: u32, col: u32| {
+        let lines = text
+            .split_inclusive('\n')
+            .take(line.saturating_sub(1) as usize);
+        lines.map(str::len).sum::<usize>() + col.saturating_sub(1) as usize
+    };
+    let (start, end) = (offset(at[0], at[1]), offset(at[2], at[3]));
     let file = file
         .strip_prefix(app.parent().unwrap_or(app))
         .map_err(|_| "Source lies outside the app tree")?;
     Ok(Range::in_text(file.to_string_lossy(), &text, start, end))
-}
-
-pub(crate) fn declaration(range: &Range, app: &Path) -> Result<Range, String> {
-    let file = app.parent().unwrap_or(app).join(&range.file);
-    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-    let end = text[range.start..]
-        .find(['\n', '\r'])
-        .map_or(text.len(), |n| range.start + n);
-    let end = text[..end].trim_end().len();
-    Ok(Range::in_text(&range.file, &text, range.start, end))
 }
 
 /// Read the same plan-bound compiler table installed by the engine's development host.
@@ -86,3 +77,7 @@ pub(crate) fn sites(
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "provenance_tests.rs"]
+mod tests;

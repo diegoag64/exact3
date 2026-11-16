@@ -81,7 +81,7 @@ pub use logic::{
     web_linked, web_rust_mode,
 };
 pub use manifest::{Activity, Configuration, Manifest, Parameter, Widget};
-pub use map::{plan_digest, SourceMap};
+pub use map::{plan_digest, DevelopmentTable, SourceMap};
 pub use module_rust::module_rust;
 pub use preload::preload_expression;
 pub use resolve::Origin;

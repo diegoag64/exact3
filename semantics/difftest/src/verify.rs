@@ -763,7 +763,7 @@ fn locate(
         let plan = compile(case).ok()?;
         let oracle = oracle::Oracle::for_case(&plan, case);
         let node = crate::observe::site(plan, oracle, events, id)?;
-        map.node(node).map(|(f, s)| at_span(f, s))
+        map.node(node).map(|(f, (s, _))| at_span(f, s))
     };
     if step == 0 {
         out.push_str("  at boot\n");

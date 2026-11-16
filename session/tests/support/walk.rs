@@ -262,6 +262,7 @@ fn steps(
             && r["text"] == r#"text n.title color="note.ink" testId=`title-${n.id}`"#
             && r["tokens"] == tokens
     })?;
+    lookups(&e, &at)?;
     if host.is_none() {
         tokens(app, &before, commands)?;
     }
@@ -293,6 +294,32 @@ fn steps(
     let e = at("Back from not-found", &["back"])?;
     passes("Back from not-found", &e, 8, |r| r["url"] == "/notes/2")?;
     Ok(())
+}
+
+/// `lookup` is `inspect`'s inverse: the inspected title's place answers the node inspected
+/// and its sibling row's, each under its rows' keys, outermost first, on every host; a place
+/// that is no declaration is refused; one whose node is not mounted answers none.
+fn lookups(
+    inspected: &Value,
+    at: &dyn Fn(&'static str, &[&str]) -> Result<Value, Wrong>,
+) -> Result<(), Wrong> {
+    let p = &inspected["result"]["place"];
+    let place = format!("app.contract:{}:{}", p["line"], p["col"]);
+    let e = at("lookup the title's place", &["lookup", &place])?;
+    passes("lookup the title's place", &e, 13, |r| {
+        let nodes = r["nodes"].as_array().cloned().unwrap_or_default();
+        let ids: Vec<_> = nodes.iter().map(|n| n["test_id"].clone()).collect();
+        let keys: Vec<_> = nodes.iter().map(|n| n["keys"].clone()).collect();
+        let keyed = keys == [json!(["0", "1"]), json!(["0", "2"])];
+        ids == [json!("title-1"), json!("title-2")] && keyed && r["declaration"] == *p
+    })?;
+    let e = at("lookup no declaration", &["lookup", "app.contract:1:1"])?;
+    refused("lookup no declaration", &e, "session.no-target", 13)?;
+    let e = at("lookup what is not mounted", &["lookup", "app.contract:54"])?;
+    passes("lookup what is not mounted", &e, 13, |r| {
+        r["nodes"] == json!([]) && r["declaration"]["line"] == 54
+    })
+    .map(drop)
 }
 
 /// A token edit a host refused by name, as one that states it refuses `set-token` does:

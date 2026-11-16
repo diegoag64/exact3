@@ -325,16 +325,10 @@ fn prepare_recorded(
         .entry("404.html".into())
         .or_insert_with(|| document("Not found", lang, "<h1>Not found</h1>").into_bytes());
     if options.development {
-        let compiler_ranges = elements.clone();
-        for range in elements.values_mut() {
-            *range = provenance::declaration(range, &app)
-                .map_err(|e| refusal(INPUT, e, "Restore the source used for this build"))?;
-        }
         let table = provenance::Provenance {
             version: 1,
             inputs_sha256: hash.clone(),
             elements,
-            compiler_ranges,
         };
         files.insert(
             "provenance.json".into(),

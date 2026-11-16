@@ -1318,6 +1318,11 @@ impl<D: DataSource> Runner<D> {
         self.tree.as_ref().and_then(|t| t.site(view))
     }
 
+    /// [`Self::site_of`] for every view the instance tree owns, in one traversal.
+    pub fn sites_all(&self) -> Vec<(ViewId, NodesId, Vec<InstanceStep>)> {
+        self.tree.as_ref().map_or(vec![], |t| t.sites_all())
+    }
+
     pub(crate) fn plan_site_of(&self, view: ViewId) -> Option<NodesId> {
         self.ids.site(view)
     }

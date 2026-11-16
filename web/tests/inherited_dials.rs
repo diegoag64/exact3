@@ -12,7 +12,7 @@ fn compile(design: &str) -> Plan {
     let (plan, map) = contract::compile_path_all(&temp.path().join("app.contract"), true).unwrap();
     let map = map.unwrap();
     for (site, _) in rows(&plan) {
-        assert!([12, 14, 16].contains(&map.node(site).unwrap().1.line));
+        assert!([12, 14, 16].contains(&map.node(site).unwrap().1 .0.line));
     }
     plan
 }

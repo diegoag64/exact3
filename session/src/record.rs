@@ -3,14 +3,15 @@
 //! records and nothing else. Neither runs a turn nor moves a checkpoint.
 use super::{Entry, State};
 use crate::api::Op;
+use crate::api::{Absent, Excluded, Mount, Noded};
 use crate::api::{Cited, Code, Commit, Handler, How, Input, Issued, Range, Recorded};
 use crate::api::{Refused, Requested, Settled, Stated, Why, Written};
 use crate::{Provenance, Resolved};
-use exact_engine_api::{Cause, Event, Question, Reply, Turn, Verdict};
+use exact_engine_api::{Answered, Cause, Event, Question, Reply, Turn, Verdict};
 use exact_engine_interim::{Declaration, Detail};
 
 /// What `why` answers today, for a refusal to name.
-const ANSWERS: &str = "`why` answers a request ticket (`<n>`, or `<session>/<n>`) or a state path today; nodes and styles are not answered yet";
+const ANSWERS: &str = "`why` answers a request ticket (`<n>`, or `<session>/<n>`), a state path, or a node by test id or `node <n>`";
 
 impl<E: crate::Carries + Resolved + Provenance> State<E> {
     /// The record of the turns `range` names, each edit between turns as an entry of its own.
@@ -99,6 +100,8 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             commit: Commit::Accepted,
             url,
             revisions,
+            mounted: vec![],
+            unmounted: vec![],
         })
     }
 
@@ -149,6 +152,8 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             commit,
             url: turn.url.clone(),
             revisions: self.revisions.get(i).copied().unwrap_or_default(),
+            mounted: self.mounts.get(i).map_or(vec![], |m| m.0.clone()),
+            unmounted: self.mounts.get(i).map_or(vec![], |m| m.1.clone()),
         }
     }
 
@@ -248,7 +253,7 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
     }
 
     /// `why <subject>`, from the whole record.
-    pub(super) fn why(&self, subject: &str) -> Result<Why, String> {
+    pub(super) fn why(&mut self, subject: &str) -> Result<Why, String> {
         let all = self.record(&Range::Since(None)).map_err(|r| r.message)?;
         let ticket = match subject.split_once('/') {
             Some((session, n)) if n.parse::<u64>().is_ok() && session != self.name => {
@@ -260,10 +265,80 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             Some((_, n)) => n.parse::<u64>().ok(),
             None => subject.parse::<u64>().ok(),
         };
-        match ticket {
-            Some(t) => request(&all, t, |target| self.declared_target(target)),
-            None => self.state(&all, subject),
+        let node = subject
+            .strip_prefix("node ")
+            .and_then(|n| n.parse::<u32>().ok());
+        let path = self.engine.declared(Declaration::Slot, subject).is_some()
+            || all
+                .iter()
+                .any(|t| t.writes.iter().any(|w| w.path == subject));
+        let found = |e: &mut E| match e.sync(Question::Find {
+            test_id: subject.into(),
+        }) {
+            Ok(Answered::Node(node)) => node,
+            _ => None,
+        };
+        match (ticket, node) {
+            (Some(t), _) => request(&all, t, |target| self.declared_target(target)),
+            (None, Some(node)) => self.node(&all, subject, node),
+            (None, None) if path => self.state(&all, subject),
+            (None, None) => match found(&mut self.engine) {
+                Some(node) => self.node(&all, subject, node),
+                None if self.engine.excluded(subject).is_some() => self.absent(&all, subject),
+                None => self.state(&all, subject),
+            },
         }
+    }
+
+    /// A node of the scene: its identity, declaration, and the last turn that mounted it.
+    fn node(&mut self, all: &[Recorded], subject: &str, node: u32) -> Result<Why, String> {
+        let Some(shown) = self
+            .engine
+            .scene()
+            .into_iter()
+            .find(|m| m.node == Some(node))
+        else {
+            return Err(format!("no node {node} is in the scene now; {ANSWERS}"));
+        };
+        let mount = Mount {
+            site: shown.site,
+            keys: shown.keys.unwrap_or_default(),
+        };
+        let at = self.mounts.iter().rposition(|(on, _)| on.contains(&mount));
+        let turn = at.and_then(|i| all.iter().find(|r| r.turn == i as u64 && !is_edit(r)));
+        Ok(Why::Node(Noded {
+            subject: subject.into(),
+            node: node.into(),
+            declared: self.engine.located(0, mount.site),
+            mount,
+            mounted: turn.map(Cited::of),
+            handler: turn.map(|t| t.handler.clone()),
+        }))
+    }
+
+    /// A test id the plan declares and the scene lacks: the region that keeps each of its
+    /// declarations out, and why each state path that region reads is as it is.
+    fn absent(&mut self, all: &[Recorded], subject: &str) -> Result<Why, String> {
+        let mut declarations = vec![];
+        for e in self.engine.excluded(subject).unwrap_or_default() {
+            let reads = e.reads.iter().filter_map(|p| match self.state(all, p) {
+                Ok(Why::State(s)) => Some(s),
+                _ => None,
+            });
+            let reads = reads.collect();
+            declarations.push(Excluded {
+                declared: self.engine.located(0, e.site),
+                kind: Some(e.kind.into()),
+                at: self.engine.located(2, e.region),
+                now: Some(e.now.into()),
+                reads,
+            });
+        }
+        let subject = subject.into();
+        Ok(Why::Absent(Absent {
+            subject,
+            declarations,
+        }))
     }
 
     fn state(&self, all: &[Recorded], path: &str) -> Result<Why, String> {
@@ -276,7 +351,7 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
         });
         let last = writes.next();
         if last.is_none() && declared.is_none() {
-            let neither = format!("`{path}` is no request and no state path of this session");
+            let neither = format!("`{path}` is no request, state path or test id of this session");
             return Err(format!("{neither}; {ANSWERS}"));
         }
         // A write with no value before it is the value at launch.

@@ -79,11 +79,13 @@ refusals = [
 # Raised by the hostless verify (LLP 1172.025 A8): one verb, `verify`, its page, its two
 # bounded arguments and its line in the list, inside the help-byte budget's reserve.
 [budget]
-verbs = 36 # Machine leases and session handles; the provenance lookup; verify.
+verbs = 37 # Machine leases and session handles; the provenance lookup; verify; lookup.
 # +1428 buys scroll and clock: two input pages, arguments, named refusals and list entries.
 # +1000 reserves the provenance page and inspection fields.
 # +36 buys `requests` saying it lists app calls (LLP 1172.005 E20).
-help_bytes = 26877 # +5446: measured board operations, their refusals and checkpoint.
+# +772 buys `lookup` (LLP 1172.025 A4, LLP 1172.020 E10): its page and its line in the list.
+# +192 buys `why` for a node and an absent test id (LLP 1172.025 A3): its page names them.
+help_bytes = 27841 # +5446: measured board operations, their refusals and checkpoint.
 
 [[flag]]
 name = "json"
@@ -917,6 +919,50 @@ output = '''
 '''
 
 [[operation]]
+verb = "lookup"
+summary = "List the nodes on screen a source place's declaration made."
+description = """
+The inverse of inspect. A place selects declarations as provenance does; each
+node presented now that they made is listed with its plan site and row keys.
+A place that is no declaration is refused; one with no node mounted answers none."""
+handler = "exact_session::cli::lookup"
+hosts = ["web", "ios"]
+engine = true
+target = { name = "place", required = true, help = "A file:line:col or file:line." }
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = ["session.no-app", "session.not-running", "session.no-target", "session.refused"]
+refused = '{ "type": "object", "additionalProperties": false, "required": ["checkpoint"], "properties": { "checkpoint": { "type": "string" } } }'
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["checkpoint", "subject", "declaration", "sites", "nodes"],
+  "properties": {
+    "checkpoint": { "type": "string" },
+    "subject": { "type": "string" },
+    "declaration": { "type": "object", "description": "The declaration's file, byte range, and line and column at both ends." },
+    "sites": { "type": "array", "items": { "type": "integer" }, "description": "The plan sites the declaration made." },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["site", "keys", "node", "test_id"],
+        "properties": {
+          "site": { "type": "integer" },
+          "keys": { "type": ["array", "null"], "items": { "type": "string" }, "description": "Row keys, outermost first; null where the host carries none." },
+          "node": { "type": ["integer", "null"], "description": "The engine's node number; null on the web." },
+          "test_id": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}
+'''
+
+[[operation]]
 verb = "inspect"
 summary = "Print where a node was declared and the tokens its style read."
 description = """
@@ -1261,15 +1307,17 @@ output = '''
 
 [[operation]]
 verb = "why"
-summary = "Say why a request or a state path is as it is, from the record."
+summary = "Say why a request, a state path or a node is as it is, from the record."
 description = """
 A request: the turn that issued it and how it settled. A state path: the turn
 and assignment that last wrote it, before and after, and earlier writes by
-checkpoint. Moves no checkpoint."""
+checkpoint. A node: its declaration and the turn that mounted it; an absent
+test id, the condition or list that keeps it out and why the state it reads is
+as it is. Moves no checkpoint."""
 handler = "exact_session::cli::why"
 hosts = []
 engine = true
-target = { name = "subject", required = true, help = "A ticket (`<n>` or `<session>/<n>`) or a state path." }
+target = { name = "subject", required = true, help = "A ticket (`<n>` or `<session>/<n>`), a state path, a test id or `node <n>`." }
 side_effects = []
 progress = "none"
 cancellation = "instant"
@@ -1285,7 +1333,7 @@ output = '''
     "session": { "type": "string" },
     "subject": { "type": "string" },
     "text": { "type": "string", "description": "The answer as lines, as printed." },
-    "why": { "type": "object", "description": "`request` or `state`, with the turns it cites." }
+    "why": { "type": "object", "description": "`request`, `state`, `node` or `absent`, with the turns it cites." }
   }
 }
 '''

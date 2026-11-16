@@ -210,7 +210,8 @@ interface = "engine/api/src/lib.rs"
 # +311 applies the repository formatter to changed hunks; behaviour unchanged.
 # +5 (scene lane): the UIKit session refuses a kind or role the scene table does not mark presented.
 # 4849 incoming host lines plus 879 image catalogue and observation lines.
-ceiling = 5779 # Main 5772 plus 7 lines for numeric heading mapping and its seed.
+# +1 answers the lookup row's host record on iOS from the interim engine (LLP 1172.025 A4).
+ceiling = 5780 # Main 5772 plus 7 lines for numeric heading mapping and its seed; +1 for the lookup record.
 
 
 [[piece]]
@@ -271,7 +272,15 @@ interface = "session/api/src/lib.rs"
 # naming their source (carried.rs, 91); `requests` listing calls and a refused turn naming
 # its cause (cli.rs, +19); the call listing's record (api, +10); a call's delivery in the
 # record's text (record.rs, +4).
-ceiling = 4488 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
+# +77 buys `lookup` (LLP 1172.025 A4, LLP 1172.020 E10): the handler, a place by file:line,
+# and a refusal that states the host's checkpoint (lookup.rs, +68, formatted); the engine op
+# and its answer (api, +3; state.rs, +1); the engine's mounts through `Provenance` (lib.rs, +7).
+# +198 buys `why` for a node (LLP 1172.025 A3): the record's mounted and unmounted node
+# identities, their text and `why`'s node and absent answers as types (api/record.rs);
+# the answers from the record and the engine's provenance (record.rs); each turn's mounts
+# diffed from the scene after it (state.rs); the engine's scene, places and exclusions
+# through `Provenance` (lib.rs).
+ceiling = 4763 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
 # 4,332 -> 4,488 (+156) buys `verify` served by the session (LLP 1172.025 A8): the request
 # and the verifier the session binary links, routed by the loop (api, +4; lib.rs, +38); the
 # walk on a worker of its own under a handle (handles.rs, +46; hosts.rs, +3); the command's
@@ -303,7 +312,9 @@ interface = "session/verify/api/src/lib.rs"
 # replay directories under its parent's, which removes them (replay.rs, +4).
 # 1,507 -> 1,520 (+13): the route on top read from the scene's entries, not the router's
 # value; reachability unknown where a scene is unread; the unread count beside a false claim.
-ceiling = 1520
+# +3 forwards the seeded engine's mounts, which `Provenance` now asks for.
+# +9 forwards its scene, places and exclusions, which `why` asks for.
+ceiling = 1532
 
 [[piece]]
 path = "session/host"
@@ -322,7 +333,8 @@ interim = "session/host/interim"
 # edit as a relaunch on its edited copy and that journal's replay, and the copy's source
 # restored at a relaunch (+58).
 # +68 buys the scroll/clock host records, positions, virtual time and replayed inputs.
-ceiling = 781 # +228 measured: machine leases, ownership tokens, explicit liveness errors and named stages.
+# +6 carries the lookup row's record and answer, and the interim host's arm for it.
+ceiling = 787 # +228 measured: machine leases, ownership tokens, explicit liveness errors and named stages.
 # +113: shared launch registry, Send and host-owned design revisions.
 
 [[piece]]
@@ -357,7 +369,12 @@ interface = "engine/api/src/lib.rs"
 # compiled once, so a walk's fork does not compile (build.rs, +40 with the shared lookup).
 # +9 (scene lane): each visit's route passed to the scene by the interim and the shell.
 # 5071 incoming engine lines plus 243 image observation and publication lines.
-ceiling = 5323 # Includes the previously counted 21-line merge difference.
+# +203 buys what `lookup` and `why` ask the engine (LLP 1172.025 A3, A4): `Mounted` (api,
+# +8); each node a plan site made in the current scene with its row keys, a site's or a
+# region's place, and the region that keeps a declared test id out of the scene, with the
+# state paths its subject reads (interim/src/why.rs, development only, +195 net).
+# +6 reads the runner's one-traversal sites into a map, so the scene walk is linear in the scene.
+ceiling = 5532 # Includes the previously counted 21-line merge difference.
 
 interim = "engine/interim"
 
@@ -687,7 +704,8 @@ interface = "session/host/src/lib.rs"
 # refuses it, applied to the page's source, its tables sent, and the source accepted.
 # +17 buys DOM scrolling through the carrier and a named real-clock refusal.
 # +26 buys directory and port leases with compile and launch stages.
-ceiling = 490 # +36 measured lines resolve installed helpers by the browser part pin and refuse missing helpers.
+# +1 routes the lookup row's record to the page.
+ceiling = 491 # +36 measured lines resolve installed helpers by the browser part pin and refuse missing helpers.
 # +29: shared launch entry and revisions of the page's held source and design.
 
 [[piece]]

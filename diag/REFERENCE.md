@@ -43,7 +43,7 @@ Its record:
   error[cli.unknown-verb] usage: The verb is not in the operation table
     `verison` is not a verb
     at        command:1:7 (bytes 6..13)
-    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, requests, answer, wait, provenance, inspect, set-token, set-style, reopen, style, close, record, why, scroll, clock, studio declare, studio select, studio deselect, studio input, studio edit, studio tick, studio show, checkpoint, leases, handles, verify
+    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, requests, answer, wait, provenance, lookup, inspect, set-token, set-style, reopen, style, close, record, why, scroll, clock, studio declare, studio select, studio deselect, studio input, studio edit, studio tick, studio show, checkpoint, leases, handles, verify
     actual    `verison`
     lost      Nothing ran.
     fix       Did you mean `version`?: exact version [possibly wrong: read it first]
@@ -1212,11 +1212,11 @@ Failing input:
         for i in list key=i.id
           text i.name testId=`item-${i.id}`
   $ exact open /
-exact why list
+exact why nothing-declares-this
 
 Its record:
   error[session.why-unanswered] finding: The record does not answer for the subject
-    `list` is no request and no state path of this session; `why` answers a request ticket (`<n>`, or `<session>/<n>`) or a state path today; nodes and styles are not answered yet
+    `nothing-declares-this` is no request, state path or test id of this session; `why` answers a request ticket (`<n>`, or `<session>/<n>`), a state path, or a node by test id or `node <n>`
     lost      Nothing ran.
     fix       Read the rule for session.why-unanswered: exact explain session.why-unanswered [a step to complete]
     doc       diag/REFERENCE.md#session.why-unanswered

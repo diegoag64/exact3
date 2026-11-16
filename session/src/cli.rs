@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 
 #[path = "lookup.rs"]
 mod lookup;
-pub use lookup::provenance;
+pub use lookup::{lookup, provenance};
 
 type Done = Result<Outcome, Diagnostic>;
 

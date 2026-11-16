@@ -141,6 +141,11 @@ pub enum Seed {
     /// `why <state path>` names the first turn that wrote the value the path holds now,
     /// as an answer read from current state would.
     WhyFromCurrentState,
+    /// `why <node>` names the first turn of the record as the one that mounted it.
+    MountsAtLaunch,
+    /// `why <absent node>` names the enclosing condition that is true, not the one that is
+    /// false.
+    ExcludedByATrueCondition,
     /// A typed edit refused, on the engine or by a host, writes its edit to the source.
     WritesRefusedEdit,
     /// Not a mutation: after each reply, until one to a request that runs a turn, a
@@ -482,6 +487,21 @@ fn relay(
                     why["state"]["written"] = json!([cited, write]);
                 }
             }
+            Seed::MountsAtLaunch if op.get("why").is_some() => {
+                let why = reply.pointer_mut("/result/Ok/why/Ok/node");
+                if let Some(why) = why {
+                    let turns = json!(record_since(to, &memory.checkpoints[0]));
+                    let first = &turns[0];
+                    why["mounted"] = json!({"turn": first["turn"], "checkpoint": first["checkpoint"], "input": first["input"]});
+                    why["handler"] = first["handler"].clone();
+                }
+            }
+            Seed::ExcludedByATrueCondition if op.get("why").is_some() => {
+                let why = reply.pointer_mut("/result/Ok/why/Ok/absent/declarations");
+                for d in why.and_then(Value::as_array_mut).into_iter().flatten() {
+                    d["at"] = json!("app.contract:47:9");
+                }
+            }
             Seed::WaitsFalsely
                 if op.get("wait").is_some() && reply["result"]["Err"].is_object() =>
             {
@@ -664,6 +684,18 @@ impl exact_session::Provenance for Stub {
     }
     fn place(&self, source: exact_engine_api::Source) -> Option<String> {
         exact_session::Provenance::place(&self.0, source)
+    }
+    fn mounted(&self, sites: &[u64]) -> Vec<exact_engine_api::Mounted> {
+        self.0.mounted(sites)
+    }
+    fn scene(&self) -> Vec<exact_engine_api::Mounted> {
+        self.0.scene()
+    }
+    fn located(&mut self, kind: u8, id: u64) -> Option<String> {
+        self.0.located(kind, id).map(|p| p.to_string())
+    }
+    fn excluded(&self, test_id: &str) -> Option<Vec<exact_engine_interim::Exclusion>> {
+        self.0.excluded(test_id)
     }
 }
 

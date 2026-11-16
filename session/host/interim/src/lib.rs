@@ -194,6 +194,9 @@ impl Interim {
                 let file = file.ok_or_else(other)?;
                 Answered::Inspected { file, site }
             }
+            Record::Mounted(sites) => {
+                Answered::Mounted(said!(self, Op::Mounted(sites), Said::Mounted))
+            }
             Record::SetToken { name, value } => {
                 match self.call(Op::Sync(Question::SetToken { name, value }))? {
                     Said::Answered(_) => {

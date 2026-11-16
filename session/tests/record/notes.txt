@@ -6,6 +6,7 @@ turn 0 at 1.28d22cfba3fbec81
   write draftOf absent -> "" at absent
   write saved absent -> null at absent
   issued 1 GET https://notes.example/notes for list
+  mounted site 0 []; site 1 [0]
   commit accepted
   url /
   revisions engine 0 applied absent presented 0
@@ -13,6 +14,7 @@ turn 1 at 2.16dad2c3c79110a2
   input deliver 1 response 200
   handler lands list at app.contract:32:3
   completed 1
+  mounted site 2 [0, 1]; site 2 [0, 2]; site 3 [0, 1]; site 3 [0, 2]
   commit accepted
   url /
   revisions engine 0 applied absent presented 0
@@ -21,6 +23,7 @@ turn 2 at 3.45be7b511c4c71a9
   handler open at app.contract:37:3
   write nav ["notes",[["notes",[[0,"notes","/","notes",[""],""]]]],1] -> ["notes",[["notes",[[0,"notes","/","notes",[""],""],[1,"note","/notes/2","notes",["2"],""]]]],2] at app.contract:38:5
   issued 2 GET https://notes.example/notes/2 for detail
+  mounted site 4 [1]; site 5 [1]; site 6 [1]; site 7 [1]
   commit accepted
   url /notes/2
   revisions engine 0 applied absent presented 0
@@ -29,6 +32,7 @@ turn 3 at 4.f2e79c6cfaf5d615
   handler router
   write nav ["notes",[["notes",[[0,"notes","/","notes",[""],""],[1,"note","/notes/2","notes",["2"],""]]]],2] -> ["notes",[["notes",[[0,"notes","/","notes",[""],""]]]],2] at absent
   cancelled 2
+  unmounted site 4 [1]; site 5 [1]; site 6 [1]; site 7 [1]
   commit accepted
   url /
   revisions engine 0 applied absent presented 0
@@ -37,6 +41,7 @@ turn 4 at 5.8a39ebdb34352882
   handler open at app.contract:37:3
   write nav ["notes",[["notes",[[0,"notes","/","notes",[""],""]]]],2] -> ["notes",[["notes",[[0,"notes","/","notes",[""],""],[2,"note","/notes/2","notes",["2"],""]]]],3] at app.contract:38:5
   issued 3 GET https://notes.example/notes/2 for detail
+  mounted site 4 [2]; site 5 [2]; site 6 [2]; site 7 [2]
   commit accepted
   url /notes/2
   revisions engine 0 applied absent presented 0

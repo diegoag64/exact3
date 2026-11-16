@@ -43,6 +43,21 @@ impl Collection {
             .find(|m| m.wrapper == wrapper)
             .map(|m| &m.row)
     }
+    /// Each mounted row's views, as [`Self::site`] searches them.
+    pub(in crate::instance) fn sites_all(
+        &self,
+        path: &mut Vec<InstanceStep>,
+        out: &mut Vec<(ViewId, NodesId, Vec<InstanceStep>)>,
+    ) {
+        for row in &self.mounted {
+            path.push(InstanceStep::Row {
+                region: self.region,
+                key: row.row.key.clone(),
+            });
+            crate::instance::scene::children(&row.row.roots, path, out);
+            path.pop();
+        }
+    }
     pub(in crate::instance) fn site(
         &self,
         view: ViewId,

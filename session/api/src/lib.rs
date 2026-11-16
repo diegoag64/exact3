@@ -112,6 +112,8 @@ pub enum Op {
     Why(String),
     /// Every app call the engine released (LLP 1172.005 E20), and how each settled.
     Calls,
+    /// Every node of the current scene these plan sites made; moves no checkpoint.
+    Mounted(Vec<u64>),
 }
 /// The longest bound a wait takes: a day.
 pub const LONGEST_WAIT_MS: u64 = 86_400_000;
@@ -173,6 +175,7 @@ pub enum Answer {
     /// The answer, or why the record cannot give one, naming what `why` answers.
     Why(Result<Box<Why>, String>),
     Calls(Vec<Called>),
+    Mounted(Vec<exact_engine_api::Mounted>),
 }
 
 /// An app call the session's carrier was asked: its ticket, the resource or mutation it

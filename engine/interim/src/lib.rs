@@ -7,8 +7,12 @@ mod input;
 pub use input::Selected;
 mod record;
 pub use record::{Declaration, Detail, Place};
+mod why;
+pub use why::Exclusion;
 #[cfg(test)]
 mod token_tests;
+#[cfg(test)]
+mod why_tests;
 pub use build::{Compiled, DEFAULT_VIEWPORT};
 #[path = "host.rs"]
 mod layout;

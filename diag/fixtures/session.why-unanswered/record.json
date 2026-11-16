@@ -21,7 +21,7 @@
   "host_fact": null,
   "id": "session.why-unanswered",
   "lost": "Nothing ran.",
-  "message": "`list` is no request and no state path of this session; `why` answers a request ticket (`<n>`, or `<session>/<n>`) or a state path today; nodes and styles are not answered yet",
+  "message": "`nothing-declares-this` is no request, state path or test id of this session; `why` answers a request ticket (`<n>`, or `<session>/<n>`), a state path, or a node by test id or `node <n>`",
   "range": null,
   "related": [],
   "severity": "error"

@@ -90,6 +90,7 @@ macro_rules! sites {
             let (kind, id) = match at {
                 At::Write(pc) => (1, pc),
                 At::Node(node) => (0, node as u64),
+                At::Region(region) => (2, region as u64),
             };
             let site = $table.get(kind, id)?;
             let file = PathBuf::from(&site.path);
@@ -132,5 +133,6 @@ fn edit<S: Answering>(
 pub(super) enum At {
     Write(u64),
     Node(usize),
+    Region(usize),
 }
 pub(super) type Sites = dyn Fn(At, &mut Vec<PathBuf>) -> Option<Source>;

@@ -28,6 +28,7 @@ mod keys;
 pub mod looks;
 mod rare;
 mod region;
+mod scene;
 pub mod tabs;
 mod text;
 pub mod theme;

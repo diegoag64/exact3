@@ -65,13 +65,13 @@ An unresolved graph or an input outside the app directory is refused.
 The output directory does not affect this hash.
 
 A development build writes `provenance.json`, unreferenced by the page.
-`why(site, "/#0")` returns hello's declaration range. Paths are route URL,
-`#`, then zero-based child indices from the route root. The table keeps the
-compiler's original token ranges alongside the declaration's first-line
-ranges. This accommodates the compiler's current node map, which records
-`text` rather than the complete `text "Hello world"` declaration. Multiline
-declaration coverage needs a compiler interface extension. Release output
-contains no table; its page bytes equal the development page bytes.
+`why(site, "/#0")` returns hello's declaration. Paths are route URL, `#`,
+then zero-based child indices from the route root. Each element's place is
+its declaration's whole range, from the compiler's node map: byte offsets and
+the line and column at both ends, from its first token through its last, its
+children included, on one line or several. A Studio edit replaces exactly
+that text, and an inspector highlights it. Release output contains no table;
+its page bytes equal the development page bytes.
 
 ## Refusals
 

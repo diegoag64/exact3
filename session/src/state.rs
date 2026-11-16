@@ -5,7 +5,7 @@
 //! come the host's presentation calls and the session's edits to the app. A checkpoint is
 //! a prefix of both. Reopening one builds a fresh engine from the app as the session opened
 //! it and replays the prefix; replay must give the same turn records.
-use crate::api::{self, Answer, Code, Op, Refused, Revisions, Until};
+use crate::api::{self, Answer, Code, Mount, Op, Refused, Revisions, Until};
 use crate::Carries;
 use exact_engine_api::{
     Answered, CallFailure, CapabilityInfo, Cause, Engine, Event, Question, Reply, Ticket, Verdict,
@@ -145,6 +145,9 @@ pub(crate) struct State<E: Engine> {
     name: String,
     /// `revisions[n]`: the revisions when the journal's entry `n` was taken; `seen` now.
     revisions: Vec<Revisions>,
+    /// `mounts[n]`: the nodes journal entry `n` mounted and unmounted; `shown` the scene now.
+    pub(super) mounts: Vec<(Vec<Mount>, Vec<Mount>)>,
+    shown: std::collections::BTreeSet<Mount>,
     seen: Revisions,
     /// Calls released and not yet handed to the carrier.
     asked: Vec<Ticket>,
@@ -184,6 +187,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             cancelled,
             name,
             revisions: vec![],
+            mounts: vec![],
+            shown: Default::default(),
             seen: Revisions::default(),
             asked: vec![],
             epoch: 0,
@@ -273,6 +278,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             Op::Record(range) => return self.record(&range).map(Answer::Record),
             Op::Why(subject) => return Ok(Answer::Why(self.why(&subject).map(Box::new))),
             Op::Calls => Answer::Calls(self.calls()),
+            Op::Mounted(sites) => Answer::Mounted(self.engine.mounted(&sites)),
             Op::Style { test_id, property } => return self.style(&test_id, &property),
             Op::Studio { .. }
             | Op::Wait { .. }
@@ -309,7 +315,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     }
     /// Journal the turns the last request caused, and take the work they released.
     fn absorb(&mut self, mut reply: Option<Reply>) {
-        for turn in self.engine.turns(self.turns()) {
+        let turns = self.engine.turns(self.turns());
+        let moved = !turns.is_empty();
+        for turn in turns {
             let refused = turn.verdict == Verdict::CommitRefused;
             let input = matches!(turn.cause, Cause::Event(_));
             let entry = match turn.cause {
@@ -328,11 +336,30 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             });
             self.journal.push(entry);
             self.revisions.push(self.seen);
+            self.mounts.push(Default::default());
+        }
+        // The scene after the request: what changed is the last turn's.
+        if moved {
+            let now = self.scene();
+            let before = std::mem::replace(&mut self.shown, now);
+            if let Some(last) = self.mounts.last_mut() {
+                last.0 = self.shown.difference(&before).cloned().collect();
+                last.1 = before.difference(&self.shown).cloned().collect();
+            }
         }
         let (released, cancelled, calls) = self.books.take(&mut self.engine);
         self.work.extend(released);
         self.cancelled.extend(cancelled);
         self.asked.extend(calls);
+    }
+    /// The identity of every node of the engine's scene.
+    fn scene(&self) -> BTreeSet<Mount> {
+        let mounts = self.engine.scene().into_iter();
+        let mount = |m: exact_engine_api::Mounted| Mount {
+            site: m.site,
+            keys: m.keys.unwrap_or_default(),
+        };
+        mounts.map(mount).collect()
     }
     /// The calls released since the last take, for the carrier.
     pub fn take_asked(&mut self) -> Vec<Asked> {
@@ -586,6 +613,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let board = self.replay_board(cursor)?;
         self.board = board;
         (self.engine, self.books) = (fresh, books);
+        self.mounts.truncate(n);
+        self.shown = self.scene();
         self.journal.truncate(n);
         self.between.truncate(cursor);
         self.digests.truncate(n + 1);

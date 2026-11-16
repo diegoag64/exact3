@@ -164,7 +164,10 @@ fn repeated_active_site_is_refused_with_its_range_and_fix() {
     assert!(d.message.contains("Node"), "{d:?}");
     let range = d.range.as_ref().unwrap();
     assert_eq!(range.line, 10);
-    assert_eq!(&source[range.start..range.end], "button");
+    assert_eq!(
+        &source[range.start..range.end],
+        "button press=increment testId=\"repeated-press\"\n              text `${count}`"
+    );
     assert!(d.fixes[0].title.contains("instance"), "{d:?}");
     assert!(!request.out.exists());
 }
