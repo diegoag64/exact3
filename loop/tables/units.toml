@@ -136,6 +136,21 @@ paths = ["trials/scene-comparison", "engine", "apps/notes"]
 reason = "A standalone trial with its own workspace and target; its simulator comparison is run by hand (its README)."
 
 [[unit]]
+check = "cargo test --locked --manifest-path trials/vectors/Cargo.toml && cd trials/vectors && bun test geometry.test.mjs"
+prepare = "bun install --frozen-lockfile && cargo test --locked --manifest-path trials/vectors/Cargo.toml --no-run"
+gate = false
+paths = ["trials/vectors", "kernel/src/svg", "kernel/src/style.rs", "contract", "plan", "web", "tools/browser/launch.mjs"]
+reason = "A standalone trial with its own workspace and target (LLP 1177.019): the lowering's refusals, rows, arc bound and seeds, then the corpus's geometry against Chrome with its three path seeds."
+
+[[unit]]
+check = "cd trials/vectors && bun simulator.mjs"
+prepare = "bun install --frozen-lockfile"
+gate = false
+paths = ["trials/vectors"]
+requires = ["xcrun --find simctl"]
+reason = "The vector view against Chrome's raster and a hand-built view on two simulators it creates and deletes (2x and 3x, light and dark), with its four drawing seeds (LLP 1177.019)."
+
+[[unit]]
 check = "cargo test --release --locked --manifest-path trials/layout-contract/Cargo.toml"
 prepare = "trials/layout-contract/prepare"
 gate = false
