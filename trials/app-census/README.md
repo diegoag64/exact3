@@ -2,7 +2,7 @@
 
 A read-only trial for LLP 1177.016. No production piece depends on it.
 The interface is `app-census [APP_DIRECTORY ...]`; without arguments it runs
-hello, notes, Caltrain, the complete web fixture (eleven app entries), Forma
+hello, notes, Caltrain, the complete web fixture (fourteen app entries), Forma
 starter and duo-lab. It writes one JSON record per entry under `data/` and
 prints the same records as JSON lines. Run from the repository:
 
@@ -54,6 +54,6 @@ The node and property recount runs without Apple builds:
 EXACT_NODES_RECOUNT="$PWD/trials/app-census/data/nodes-after.json" cargo test --locked --manifest-path trials/app-census/Cargo.toml web_nodes_and_props_recount -- --nocapture
 ```
 
-It covers all sixteen workload entries, records compiler-blocked entries as unknown,
+It covers all nineteen workload entries, records compiler-blocked entries as unknown,
 and retains each refusal class and site. The before record preserves the original
 node and property whitelist reading. The test refuses any new class or site-count growth.

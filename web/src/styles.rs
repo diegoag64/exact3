@@ -13,7 +13,7 @@ use exact_kernel::{Dimension, RowValue, StyleId, StyleProps};
 /// How a printed row's value becomes CSS text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Printer {
-    /// The row's keyword, as the kernel names it (its CSS spelling).
+    /// A row keyword, translated where CSS spells it differently.
     Keyword,
     /// A colour, or the keyword the row holds in place of one.
     Color,
@@ -31,12 +31,16 @@ pub(crate) enum Printer {
     Text,
     /// A font stack handle, resolved against the plan's stacks.
     FontStack,
+    /// A positive clamp count plus the legacy layout companions.
+    Clamp,
+    /// A percentage kept as a number by the kernel.
+    Percent,
 }
 
 /// What the web does with one style row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Disposition {
-    /// Printed through this printer, as the CSS property Contract authors it by.
+    /// Printed through this printer, under the row's CSS property.
     Print(Printer),
     /// Printing it would not reproduce what it does; the reason says what does.
     Behaviour(&'static str),
@@ -44,13 +48,12 @@ pub(crate) enum Disposition {
     NotYet(&'static str),
 }
 
-const UNUSED: &str = "no census app binds it on the web; its printer comes with its browser cases";
-const SVG: &str = "an SVG row; the web projects no SVG element";
+const UNUSED: &str = "a structured value needing a dedicated CSS printer and browser cases";
 const MOTION: &str = "motion the engine runs; a static page carries none";
 const PRESS: &str = "a pressed look the host applies while a press is held";
 const NATIVE: &str = "a native host's behaviour, with no CSS property";
-const POPOVER: &str = "admitted on a popover only, which the web does not project yet";
-const TINT: &str = "a symbol's or template image's tint, which the web draws with its accent";
+const POPOVER: &str = "popover placement needs invoker and anchor-positioning browser cases";
+const TINT: &str = "template raster tint needs an image mask and symbol tint needs a projected symbol; accent-color only colours controls";
 
 /// The disposition of row `id`.
 #[rustfmt::skip]
@@ -85,32 +88,47 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         | S::ControlSize | S::ControlCornerStyle | S::SymbolRendering | S::SymbolPalette | S::SymbolValue
         | S::SymbolEffect | S::Mode | S::SafeArea | S::LocalInsetTop | S::LocalInsetRight | S::LocalInsetBottom
         | S::LocalInsetLeft | S::HitSlopTop | S::HitSlopRight | S::HitSlopBottom | S::HitSlopLeft => Behaviour(NATIVE),
-        S::Fill | S::Stroke | S::StrokeWidth | S::StrokeLinecap | S::StrokeLinejoin | S::StrokeMiterlimit
-        | S::StrokeDasharray | S::StrokeDashoffset | S::FillOpacity | S::StrokeOpacity | S::FillRule | S::Cx | S::Cy
-        | S::R | S::X | S::Y | S::Rx | S::Ry | S::TransformBox | S::VectorEffect | S::StopColor | S::StopOpacity
-        | S::PaintOrder | S::ClipRule | S::TextAnchor | S::DominantBaseline | S::MarkerStart | S::MarkerMid
-        | S::MarkerEnd | S::SvgMask | S::MaskType | S::FloodColor | S::FloodOpacity | S::LightingColor
-        | S::ColorInterpolationFilters => NotYet(SVG),
-        S::AlignContent | S::AspectRatio | S::ZIndex | S::GridAutoFlow | S::GridTemplateColumns | S::GridTemplateRows
-        | S::GridColumn | S::GridRow | S::JustifyItems | S::Direction | S::Opacity | S::BoxShadow | S::CaretColor
-        | S::BackdropFilter | S::Translate | S::Scale | S::Rotate | S::TextDecorationLine | S::LineClamp
-        | S::TextOverflow | S::OverscrollBehaviorX | S::OverscrollBehaviorY | S::FieldSizing | S::ScrollSnapType
-        | S::ScrollSnapAlign | S::ClipPath | S::ScrollbarWidth | S::WrapFlow | S::ShapeOutside | S::ShapeMargin
-        | S::InterpolateSize | S::ScrollBehavior | S::Transform | S::TransformOrigin | S::Visibility | S::PointerEvents
-        | S::Filter | S::MixBlendMode | S::Isolation | S::TextTransform | S::BackgroundImage | S::AnimationTimeline
-        | S::AnimationRange | S::TimelineScope | S::TextShadow | S::MaskImage | S::TextStrokeWidth | S::TextStrokeColor
-        | S::BackgroundClip | S::RotateAxis | S::TranslateZ | S::Perspective | S::PerspectiveOrigin
-        | S::BackfaceVisibility | S::BackgroundAttachment | S::Cursor | S::Resize | S::UserSelect | S::Order
-        | S::TextIndent | S::TranslatePercent | S::ColumnCount | S::ColumnWidth | S::ColumnFill | S::ColumnRuleWidth
-        | S::ColumnRuleStyle | S::ColumnRuleColor | S::Widows | S::Orphans | S::BreakBefore | S::BreakAfter
-        | S::BreakInside | S::DynamicRangeLimit | S::AnimationTrigger | S::ScrollPaddingTop | S::ScrollPaddingRight
-        | S::ScrollPaddingBottom | S::ScrollPaddingLeft | S::Fit | S::TextBoxTrim | S::TextBoxEdge | S::OutlineStyle
-        | S::TextWrapStyle | S::PlaceholderColor | S::PositionTryFallbacks | S::ScrollMarginTop | S::ScrollMarginRight
-        | S::ScrollMarginBottom | S::ScrollMarginLeft | S::FontStretch | S::FontVariationSettings | S::FontOpticalSizing
-        | S::Zoom | S::VerticalAlign | S::BaselineShift | S::FontSmoothing | S::BorderSpacing | S::FontVariantLigatures
-        | S::OutlineWidth | S::OutlineColor | S::OutlineOffset | S::FontFeatureSettings | S::ScrollTimelineName
-        | S::ScrollTimelineAxis | S::ViewTimelineName | S::ViewTimelineAxis | S::ViewTimelineInset | S::ScrollSnapStop
-        | S::ImageRendering => NotYet(UNUSED),
+        S::Fill | S::Stroke | S::StopColor | S::FloodColor | S::LightingColor
+        | S::StrokeDasharray | S::PaintOrder | S::MarkerStart | S::MarkerMid | S::MarkerEnd | S::SvgMask
+        | S::AspectRatio | S::GridTemplateColumns | S::GridTemplateRows | S::GridColumn | S::GridRow
+        | S::Transform | S::TransformOrigin | S::PerspectiveOrigin => Print(Text),
+        S::Cx | S::Cy | S::R | S::X | S::Y | S::Rx | S::Ry | S::ColumnWidth
+        | S::ScrollPaddingTop | S::ScrollPaddingRight | S::ScrollPaddingBottom | S::ScrollPaddingLeft
+        | S::ScrollMarginTop | S::ScrollMarginRight | S::ScrollMarginBottom | S::ScrollMarginLeft
+        => Print(Length),
+        S::StrokeWidth | S::StrokeDashoffset | S::ShapeMargin | S::TextStrokeWidth
+        | S::Perspective | S::TextIndent | S::ColumnRuleWidth | S::BorderSpacing => Print(Px),
+        S::StrokeMiterlimit | S::FillOpacity | S::StrokeOpacity | S::StopOpacity | S::FloodOpacity
+        | S::Opacity | S::Scale | S::Order | S::ColumnCount | S::Widows | S::Orphans
+        | S::ZIndex => Print(Number),
+        S::CaretColor | S::TextStrokeColor | S::ColumnRuleColor => Print(Color),
+        S::FontStretch => Print(Percent),
+        S::LineClamp => Print(Clamp),
+        S::FontVariantLigatures => Print(Bits),
+        S::StrokeLinecap | S::StrokeLinejoin | S::FillRule | S::TransformBox | S::VectorEffect
+        | S::ClipRule | S::TextAnchor | S::DominantBaseline | S::MaskType | S::ColorInterpolationFilters
+        | S::AlignContent | S::GridAutoFlow | S::JustifyItems | S::Direction | S::TextDecorationLine
+        | S::TextOverflow | S::OverscrollBehaviorX | S::OverscrollBehaviorY | S::FieldSizing
+        | S::ScrollSnapType | S::ScrollSnapAlign | S::ScrollbarWidth | S::InterpolateSize
+        | S::ScrollBehavior | S::Visibility | S::PointerEvents | S::MixBlendMode | S::Isolation
+        | S::TextTransform | S::BackgroundClip | S::BackfaceVisibility | S::BackgroundAttachment
+        | S::Cursor | S::Resize | S::UserSelect | S::ColumnFill | S::ColumnRuleStyle | S::BreakBefore
+        | S::BreakAfter | S::BreakInside | S::DynamicRangeLimit | S::TextBoxTrim | S::TextBoxEdge
+        | S::OutlineStyle | S::TextWrapStyle | S::FontOpticalSizing
+        | S::ScrollTimelineAxis | S::ViewTimelineAxis | S::ScrollSnapStop | S::ImageRendering => Print(Keyword),
+        S::WrapFlow => Behaviour("absolute exclusions need layout integration; Chrome does not implement wrap-flow"),
+        S::Fit => Behaviour("text shrinking needs measured font scaling; CSS has no equivalent property"),
+        S::Zoom => NotYet("zoom is admitted only on WebView, whose navigation and message policy is not projected"),
+        S::VerticalAlign | S::BaselineShift | S::OutlineWidth | S::OutlineColor | S::OutlineOffset => NotYet("inline image and atom paint rows need the paragraph atom projection"),
+        S::PlaceholderColor => NotYet("needs a ::placeholder rule, not an element declaration"),
+        S::FontSmoothing => NotYet("-webkit-font-smoothing affects macOS rasterization; this browser comparison cannot qualify it on Linux"),
+        S::Rotate | S::RotateAxis => NotYet("rotation needs the axis and angle rows combined with a deg unit"),
+        S::Translate | S::TranslatePercent | S::TranslateZ => NotYet("translation needs its pixel and percentage rows combined"),
+        S::AnimationTimeline | S::AnimationRange | S::TimelineScope | S::AnimationTrigger
+        | S::ScrollTimelineName | S::ViewTimelineName | S::ViewTimelineInset => NotYet("timeline values need an animated target and scroll-driven browser cases"),
+        S::BoxShadow | S::BackdropFilter | S::ClipPath | S::ShapeOutside | S::Filter | S::BackgroundImage
+        | S::TextShadow | S::MaskImage | S::PositionTryFallbacks
+        | S::FontVariationSettings | S::FontFeatureSettings => NotYet(UNUSED),
     }
 }
 
@@ -125,9 +143,22 @@ const fn printed() -> usize {
     count
 }
 
-/// The CSS property row `id` prints as: the one CSS name Contract authors for
-/// that row alone (`STYLE_NAMES`), so the spelling is declared once.
+/// The CSS name declared by Contract, except legacy clamp and rows authored
+/// through a shorthand. Their output names belong to this projection.
 const fn css_name(id: StyleId) -> &'static str {
+    match id {
+        StyleId::LineClamp => return "-webkit-line-clamp",
+        StyleId::TextBoxEdge => return "text-box-edge",
+        StyleId::VerticalAlign | StyleId::BaselineShift => return "vertical-align",
+        StyleId::ColumnCount => return "column-count",
+        StyleId::TextStrokeWidth => return "-webkit-text-stroke-width",
+        StyleId::TextStrokeColor => return "-webkit-text-stroke-color",
+        StyleId::ColumnRuleWidth => return "column-rule-width",
+        StyleId::OutlineWidth => return "outline-width",
+        StyleId::OutlineOffset => return "outline-offset",
+        StyleId::OutlineColor => return "outline-color",
+        _ => {}
+    }
     let mut at = 0;
     while at < STYLE_NAMES.len() {
         let (name, from, target) = &STYLE_NAMES[at];
@@ -166,11 +197,13 @@ pub(crate) fn declaration(
     let Disposition::Print(printer) = disposition(id) else {
         return Err(format!("style {} projection", id.name()));
     };
-    Ok(format!(
-        "{}:{};",
-        css_name(id),
-        value(style, id, printer, plan)?
-    ))
+    let text = value(style, id, printer, plan)?;
+    // CSS Overflow 4 §5.1.1's legacy-compatible clamp requires both box properties.
+    // Chrome exposes -webkit-line-clamp; the standard property is not enabled.
+    if printer == Printer::Clamp && style.mask.has(id) && text != "none" {
+        return Ok(format!("display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;-webkit-line-clamp:{text};"));
+    }
+    Ok(format!("{}:{text};", css_name(id)))
 }
 
 fn value(
@@ -198,14 +231,27 @@ fn value(
     }
     let refused = || format!("style {} value projection", id.name());
     Ok(match (printer, style.get(id)) {
-        (Printer::Keyword | Printer::Color, RowValue::Enum(keyword)) => keyword.into(),
+        (Printer::Keyword, RowValue::Enum(keyword)) if id == StyleId::TextBoxEdge => {
+            keyword.replace('-', " ")
+        }
+        (Printer::Keyword | Printer::Color | Printer::Number, RowValue::Enum(keyword)) => {
+            keyword.into()
+        }
         (Printer::Color, RowValue::ColorValue(color)) => {
             let mut css = String::new();
             exact_kernel::gradient::color_css(&mut css, color);
             css
         }
+        (Printer::Number, RowValue::Number(n)) if id == StyleId::StrokeMiterlimit => {
+            format!("{}", n.max(1.))
+        }
+        (Printer::Number, RowValue::Number(0.)) if id == StyleId::ColumnCount => "auto".into(),
         (Printer::Number, RowValue::Number(n)) => format!("{n}"),
+        (Printer::Px, RowValue::Number(0.)) if id == StyleId::Perspective => "none".into(),
         (Printer::Px, RowValue::Number(n)) => format!("{n}px"),
+        (Printer::Percent, RowValue::Number(n)) => format!("{n}%"),
+        (Printer::Clamp, RowValue::Number(0.)) => "none".into(),
+        (Printer::Clamp, RowValue::Number(n)) => format!("{n}"),
         (Printer::Length, RowValue::Dimension(dimension)) => match dimension {
             Dimension::Auto => "auto".into(),
             Dimension::Points(n) => format!("{n}px"),
@@ -215,6 +261,15 @@ fn value(
         },
         (Printer::LineHeight, RowValue::LineHeight(line)) => line.css(),
         (Printer::Bits, RowValue::Number(bits)) => bits_text(id, bits).ok_or_else(refused)?,
+        (Printer::Text, RowValue::Paint(v)) => v.css(),
+        (Printer::Text, RowValue::DashArray(v)) => v.css(),
+        (Printer::Text, RowValue::PaintOrder(v)) => v.css(),
+        (Printer::Text, RowValue::Marker(v)) => v.css(),
+        (Printer::Text, RowValue::AspectRatio(v)) => v.css(),
+        (Printer::Text, RowValue::Tracks(v)) => v.css().into(),
+        (Printer::Text, RowValue::Placement(v)) => v.css(),
+        (Printer::Text, RowValue::Transform(v)) => v.css(),
+        (Printer::Text, RowValue::TransformOrigin(v)) => v.css(),
         (Printer::Text, RowValue::CornerShape(shape)) => {
             let css = shape.css();
             if css.contains("-exact-") {
@@ -232,6 +287,16 @@ fn value(
 /// each later one a bit, lowest first.
 fn bits_text(id: StyleId, bits: f64) -> Option<String> {
     let (names, bits) = (id.enum_names(), bits as u32);
+    // `none` is the combined no-* bits, not a bit of its own.
+    let names = if id == StyleId::FontVariantLigatures {
+        names
+            .iter()
+            .copied()
+            .filter(|n| *n != "none")
+            .collect::<Vec<_>>()
+    } else {
+        names.to_vec()
+    };
     if bits == 0 {
         return names.first().map(|n| n.to_string());
     }

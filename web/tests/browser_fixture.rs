@@ -514,9 +514,13 @@ fn seeded_exact_render_admission() {
         exact_static_web::build(&support::options(&app, &temp.path().join("control"))).exit_code,
         0
     );
+    // PressScale is Behaviour: it needs the host's held-press state.
     std::fs::write(
         app.join("app.contract"),
-        source.replace("text \"Hello world\"", "text \"Hello world\" opacity=0.5"),
+        source.replace(
+            "text \"Hello world\"",
+            "text \"Hello world\" -exact-press-scale=0.9",
+        ),
     )
     .unwrap();
     let request = support::options(&app, &temp.path().join("mutant"));
@@ -525,7 +529,7 @@ fn seeded_exact_render_admission() {
     let refusal = &result.findings[0];
     assert_eq!(refusal.id, "web.static-required");
     assert!(
-        refusal.message == "Node 0 needs style opacity projection",
+        refusal.message == "Node 0 needs style press_scale projection",
         "{refusal:?}"
     );
     assert_eq!(

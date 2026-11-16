@@ -28,18 +28,15 @@ struct Rung {
 /// The emitter's code for a feature it does not build.
 const STATIC: &str = "web.static-required";
 
-const LADDER: &[Rung] = &[
-    Rung {
-        claim: "the cards are a grid",
-        code: STATIC,
-        term: "grid_template_columns",
-        cut: &[
-            ("      column display=\"grid\" grid-template-columns=\"repeat(auto-fill, minmax(16rem, 1fr))\" gap=12",
-             "      row flex-wrap=\"wrap\" gap=12"),
-            ("          column gap=4 testId", "          column gap=4 width=\"16rem\" testId"),
-        ],
-    },
-];
+const LADDER: &[Rung] = &[];
+
+/// A refusal retained to exercise the ladder even when the whole canvas builds.
+const TIMER: Rung = Rung {
+    claim: "a repeating timer",
+    code: STATIC,
+    term: "timer",
+    cut: &[("every(250, reread)", "after(250, reread)")],
+};
 
 /// A source being cut, and for each of its lines the line of the original it came from.
 #[derive(Clone)]
@@ -58,12 +55,14 @@ impl Cut {
     fn cut(&self, rung: &Rung) -> Result<(Cut, Vec<usize>), String> {
         let (mut next, mut touched) = (self.clone(), vec![]);
         for (from, to) in rung.cut {
-            let at = next.text.find(from).ok_or_else(|| {
-                format!(
-                    "`{}`: its cut no longer finds {from:?}: make the cut match whole.contract",
-                    rung.claim
-                )
-            })?;
+            let hits: Vec<_> = next.text.match_indices(from).map(|(at, _)| at).collect();
+            let [at] = hits.as_slice() else {
+                return Err(format!(
+                    "`{}`: its cut finds {} matches for {from:?}: restore its single anchor in whole.contract",
+                    rung.claim, hits.len()
+                ));
+            };
+            let at = *at;
             let first = next.text[..at].matches('\n').count();
             let (spans, makes) = (from.matches('\n').count(), to.matches('\n').count());
             let last = first + spans - usize::from(from.ends_with('\n'));
@@ -309,29 +308,6 @@ fn seeded_canvas_byte_growth_is_refused() {
     );
 }
 
-/// The browser check's third seed, a canvas that shows a stale card as current, needs a canvas
-/// that shows currency at all. Until the whole canvas builds, the seeded source stops where the
-/// whole one does; once it builds, move this seed into `canvas.test.mjs`.
-#[test]
-fn seeded_a_canvas_that_shows_a_stale_card_as_current_awaits_the_emitter() {
-    let whole = source("whole.contract");
-    let seeded = whole.replacen(
-        "text c.current ? \"current\" : \"stale\"",
-        "text \"current\"",
-        1,
-    );
-    assert_ne!(seeded, whole, "the seed changes the canvas");
-    let (stop, seeded_stop) = (build(&whole).err(), build(&seeded).err());
-    assert!(
-        seeded_stop.as_ref().is_some_and(|r| r.of(&LADDER[0])),
-        "{seeded_stop:?}"
-    );
-    assert_eq!(
-        seeded_stop, stop,
-        "the seeded canvas stops where the whole one does"
-    );
-}
-
 /// A rung whose feature builds is refused with the lines to move, one that misnames its refusal
 /// with the refusal to name, and a refusal no rung names with where to add one.
 #[test]
@@ -348,33 +324,45 @@ fn seeded_rungs_that_are_lifted_or_misnamed_are_refused() {
         .position(|l| l == "      h1 \"Exact Studio\"")
         .unwrap()
         + 1;
-    let (wrong, _) = climb(whole.clone(), &[heading, LADDER[0]]);
+    let (wrong, _) = climb(whole.clone(), &[heading]);
     assert_eq!(
         wrong,
         [format!(
             "the emitter now builds `the canvas has a heading`: move whole.contract line {line} into app.contract and delete this rung"
         )]
     );
-    let misnamed = Rung {
-        term: "a lattice",
-        ..LADDER[0]
+    let grid = Rung {
+        claim: "the cards are a grid",
+        code: STATIC,
+        term: "grid_template_columns",
+        cut: &[
+            ("      column display=\"grid\" grid-template-columns=\"repeat(auto-fill, minmax(16rem, 1fr))\" gap=12",
+             "      row flex-wrap=\"wrap\" gap=12"),
+            ("          column gap=4 testId", "          column gap=4 width=\"16rem\" testId"),
+        ],
     };
-    let (wrong, _) = climb(whole.clone(), &[misnamed]);
-    assert_eq!(wrong.len(), 1);
-    assert!(
-        wrong[0].starts_with("`the cards are a grid` is refused `web.static-required: "),
-        "{wrong:?}"
-    );
-    // A repeating timer stops the canvas before its first rung, and no rung names it.
+    let lines = Cut::new(whole.clone()).cut(&grid).unwrap().1;
+    let (wrong, _) = climb(whole.clone(), &[grid]);
+    assert_eq!(wrong, [format!(
+        "the emitter now builds `the cards are a grid`: move whole.contract {} into app.contract and delete this rung",
+        spans(&lines)
+    )]);
     let repeating = whole.replacen("after(250, reread)", "every(250, reread)", 1);
     assert_ne!(repeating, whole, "the seed changes the canvas");
-    let (wrong, _) = climb(repeating, LADDER);
+    let misnamed = Rung {
+        term: "a deadline",
+        ..TIMER
+    };
+    let (wrong, _) = climb(repeating.clone(), &[misnamed]);
+    assert_eq!(wrong.len(), 1);
     assert!(
-        wrong[0].ends_with(
-            "is refused before `the cards are a grid` and no rung names it: add a rung for it here"
-        ),
+        wrong[0].starts_with("`a repeating timer` is refused `web.static-required: "),
         "{wrong:?}"
     );
+    let (wrong, _) = climb(repeating, &[heading]);
+    assert!(wrong[0].ends_with(
+        "is refused before `the canvas has a heading` and no rung names it: add a rung for it here"
+    ), "{wrong:?}");
 }
 
 /// A refusal reworded around its term still holds its rung; the same words under another code
@@ -383,14 +371,14 @@ fn seeded_rungs_that_are_lifted_or_misnamed_are_refused() {
 fn seeded_a_reworded_refusal_holds_its_rung_and_another_code_does_not() {
     let reworded = Refusal {
         code: STATIC.into(),
-        message: "The cards need grid_template_columns".into(),
+        message: "A repeating timer needs a delivery".into(),
     };
-    assert!(reworded.of(&LADDER[0]));
+    assert!(reworded.of(&TIMER));
     let other = Refusal {
         code: "web.input-invalid".into(),
         ..reworded
     };
-    assert!(!other.of(&LADDER[0]));
+    assert!(!other.of(&TIMER));
 }
 
 /// A built canvas that is not the whole one below every rung is refused at its first departure.
@@ -399,8 +387,26 @@ fn seeded_a_built_canvas_that_departs_from_the_cut_one_is_refused() {
     let (_, floor) = climb(source("whole.contract"), LADDER);
     let app = source("app.contract");
     assert_eq!(departs(&floor, &app), None);
-    let seeded = app.replacen(" width=\"16rem\"", "", 1);
+    let seeded = app.replacen(
+        " grid-template-columns=\"repeat(auto-fill, minmax(16rem, 1fr))\"",
+        "",
+        1,
+    );
     assert_ne!(seeded, app, "the seed changes the canvas");
     let found = departs(&floor, &seeded).expect("refused");
-    assert!(found.contains("width=\\\"16rem\\\""), "{found}");
+    assert!(found.contains("grid-template-columns"), "{found}");
+}
+
+#[test]
+fn seeded_absent_and_repeated_rung_anchors_are_refused() {
+    for (text, hits) in [
+        ("no timer", 0),
+        ("every(250, reread) every(250, reread)", 2),
+    ] {
+        let refusal = Cut::new(text.into()).cut(&TIMER).err().expect("refused");
+        assert!(
+            refusal.contains(&format!("finds {hits} matches")),
+            "{refusal}"
+        );
+    }
 }

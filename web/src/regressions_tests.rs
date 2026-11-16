@@ -114,12 +114,13 @@ fn authored_notfound_renders_its_own_state_and_provenance() {
 
 #[test]
 fn authored_notfound_with_unsupported_view_is_refused() {
+    // PressScale is Behaviour: it needs the host's held-press state.
     let source = NOTFOUND.replace(
         "text \"Authored missing page\"",
-        "text \"Authored missing page\" opacity=0.5",
+        "text \"Authored missing page\" -exact-press-scale=0.9",
     );
     let (_temp, request) = fixture(&source);
-    let d = refused(&request, "opacity");
+    let d = refused(&request, "press_scale");
     assert!(d.message.contains("notfound"), "{d:?}");
     assert_eq!(d.range.unwrap().line, 8);
 }

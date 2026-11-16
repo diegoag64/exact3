@@ -122,10 +122,12 @@ script_brotli = 7418
 # The `main` landmark and the expression and node tables' printing: raw falls, Brotli +8 / +10.
 [studio]
 # The operation outcome and message/fix views carry refusals over successful transport.
-raw = 20626
-brotli = 5549
-script = 19578
-script_brotli = 5302
+# Grid cards replace the wrapping row: page 20626 -> 20719 raw, 5549 -> 5579 Brotli;
+# its grid declarations and live row template add 39 raw / 32 Brotli script bytes.
+raw = 20719
+brotli = 5579
+script = 19617
+script_brotli = 5334
 
 # Event-only helpers measured from the accepted events fixture. Each row
 # counts the complete helper when only that mechanism is reached.

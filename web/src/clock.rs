@@ -85,7 +85,10 @@ mod tests {
     fn seeded_clock_hooks_refuse_missing_and_duplicate_anchors() {
         let plan = contract::compile_path(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../apps/web-fixture/clock/app.contract")
+                .ancestors()
+                .find(|p| p.join("apps/web-fixture/clock/app.contract").is_file())
+                .expect("the repository's clock fixture")
+                .join("apps/web-fixture/clock/app.contract")
                 .as_path(),
         )
         .unwrap();

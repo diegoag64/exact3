@@ -1,6 +1,5 @@
-// Exact Studio's canvas as it should be written (LLP 1172.020 E10). The web
-// emitter does not build it yet: `studio/tests/canvas.rs` builds it and holds
-// each refusal as awaited, and `app.contract` is what builds today.
+// Exact Studio's whole canvas (LLP 1172.020 E10). The emitter builds it;
+// the ladder holds app.contract to it, with no awaited rungs.
 
 shape Bounds
   live: number

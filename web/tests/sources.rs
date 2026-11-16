@@ -10,7 +10,11 @@ use std::{
 };
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .find(|p| p.join("apps/web-fixture/sources/app.json").is_file())
+        .expect("the repository's sources fixture")
+        .to_path_buf()
 }
 fn cases() -> Vec<(&'static str, &'static str, Value, &'static str)> {
     TypeKind::ALL.into_iter().flat_map(|kind| match kind {

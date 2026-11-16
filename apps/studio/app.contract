@@ -1,5 +1,5 @@
-// Exact Studio's canvas (LLP 1172.020 E10). Cards wrap while grid columns
-// await projection; the ladder holds this source to the whole canvas below that refusal.
+// Exact Studio's canvas (LLP 1172.020 E10). The emitter builds the whole grid;
+// the ladder holds this source to whole.contract.
 
 shape Bounds
   live: number
@@ -129,9 +129,9 @@ component Studio
                   text "" testId="edit-refused"
             case none
               text "" testId="edit-refused"
-      row flex-wrap="wrap" gap=12 testId="cards"
+      column display="grid" grid-template-columns="repeat(auto-fill, minmax(16rem, 1fr))" gap=12 testId="cards"
         for c in shown.cards key=c.name
-          column gap=4 width="16rem" testId=`card-${c.name}`
+          column gap=4 testId=`card-${c.name}`
             h2 c.name testId=`name-${c.name}`
             text c.host testId=`host-${c.name}`
             text c.live ? "live" : "not live" testId=`live-${c.name}`

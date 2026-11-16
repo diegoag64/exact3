@@ -21,12 +21,35 @@ pub(crate) struct Case {
 
 impl Case {
     pub fn key(&self) -> String {
-        format!("{}={}", self.style.name(), self.authored)
+        format!(
+            "{}={}",
+            self.style.name(),
+            if self.authored.is_empty() {
+                "<absent>"
+            } else {
+                &self.authored
+            }
+        )
     }
     /// Declarations both elements carry, so the row under test is observable.
     fn base(&self) -> Vec<(String, String)> {
         let mut base = vec![];
-        if self.css != "display" {
+        if matches!(
+            self.style,
+            StyleId::X | StyleId::Y | StyleId::Rx | StyleId::Ry
+        ) {
+            return vec![
+                ("width".into(), "50".into()),
+                ("height".into(), "40".into()),
+            ];
+        }
+        if (97..=140).contains(&(self.style as u16)) {
+            return base;
+        }
+        if self.css != "display"
+            && !self.css.starts_with("column-")
+            && self.style != StyleId::TextBoxTrim
+        {
             base.push(("display".into(), "\"flex\"".into()));
         }
         if self.css != "position" {
@@ -57,8 +80,42 @@ fn values(id: StyleId, printer: Printer) -> Vec<(String, String)> {
             .map(|(a, r)| (a.to_string(), r.to_string()))
             .collect()
     };
+    use StyleId::*;
+    match id {
+        Fill | Stroke | StopColor | FloodColor | LightingColor => {
+            return quoted(&["red", "#008000", "currentcolor", "none"])
+        }
+        StrokeDasharray => return quoted(&["none", "2 4", "3 1 2"]),
+        PaintOrder => return quoted(&["normal", "stroke fill", "markers stroke fill"]),
+        MarkerStart | MarkerMid | MarkerEnd | SvgMask => return quoted(&["none", "url(#target)"]),
+        AspectRatio => return quoted(&["auto", "2 / 1", "3 / 2"]),
+        GridTemplateColumns | GridTemplateRows => {
+            return quoted(&["none", "40px 1fr", "repeat(2, 30px)"])
+        }
+        GridColumn | GridRow => return quoted(&["auto", "1 / 3", "span 2"]),
+        Transform => return quoted(&["none", "translate(10px, 5px)", "scale(2)"]),
+        TransformOrigin | PerspectiveOrigin => return quoted(&["0px 0px", "50% 50%", "10px 20px"]),
+        TextBoxEdge => {
+            return pairs(&[
+                ("\"cap alphabetic\"", "cap alphabetic"),
+                ("\"ex alphabetic\"", "ex alphabetic"),
+                ("\"text\"", "text"),
+            ])
+        }
+        Opacity | FillOpacity | StrokeOpacity | StopOpacity | FloodOpacity => {
+            return pairs(&[("0.25", "0.25"), ("0.75", "0.75"), ("1", "1")])
+        }
+        ColumnCount => return pairs(&[("\"auto\"", "auto"), ("2", "2"), ("3", "3")]),
+        Widows | Orphans => return pairs(&[("2", "2"), ("3", "3")]),
+        StrokeMiterlimit => return pairs(&[("0", "1"), ("1", "1"), ("4", "4")]),
+        Perspective => return pairs(&[("0", "none"), ("100", "100px"), ("300", "300px")]),
+        FontStretch => return pairs(&[("\"75%\"", "75%"), ("\"125%\"", "125%")]),
+        _ => {}
+    }
     match printer {
         Printer::Keyword | Printer::Bits => quoted(id.enum_names()),
+        Printer::Clamp => pairs(&[("0", "none"), ("2", "2"), ("3", "3")]),
+        Printer::Percent => unreachable!(),
         Printer::Color if id == StyleId::AccentColor => {
             quoted(&["#ff0000", "rgb(0 128 0 / 50%)", "auto"])
         }
@@ -100,6 +157,7 @@ pub(crate) fn cases() -> Vec<Case> {
         .flat_map(|&(style, css, printer)| {
             values(style, printer)
                 .into_iter()
+                .chain(std::iter::once((String::new(), String::new())))
                 .map(move |(authored, reference)| Case {
                     style,
                     css,
@@ -148,14 +206,77 @@ pub(crate) fn lower(cases: &[Case]) -> (Vec<Outcome>, String) {
                 .iter()
                 .map(|(n, v)| format!(" {n}={v}"))
                 .collect();
-            source.push_str(&format!(
-                "      view{base} {}={} testId=\"c{index}\"\n        text \"Ag gA\"\n        view width=10 height=10\n",
-                case.css, case.authored
-            ));
+            let name = if case.style == StyleId::LineClamp {
+                "line-clamp"
+            } else {
+                case.css
+            };
+            let attr = if case.authored.is_empty() {
+                String::new()
+            } else {
+                format!("{name}={}", case.authored)
+            };
+            if (97..=140).contains(&(case.style as u16))
+                && !matches!(
+                    case.style,
+                    StyleId::Animation
+                        | StyleId::PointerEvents
+                        | StyleId::Visibility
+                        | StyleId::TextTransform
+                )
+            {
+                let tag = match case.style {
+                    StyleId::X | StyleId::Y | StyleId::Rx | StyleId::Ry => {
+                        "rect width=50 height=40"
+                    }
+                    StyleId::StopColor | StyleId::StopOpacity => "stop",
+                    StyleId::TextAnchor | StyleId::DominantBaseline => "text \"Ag gA\"",
+                    StyleId::MaskType => "mask",
+                    StyleId::StrokeLinecap
+                    | StyleId::StrokeLinejoin
+                    | StyleId::StrokeMiterlimit
+                    | StyleId::FillRule
+                    | StyleId::ClipRule
+                    | StyleId::PaintOrder
+                    | StyleId::MarkerStart
+                    | StyleId::MarkerMid
+                    | StyleId::MarkerEnd => "path d=\"M20 70L60 10L100 70M30 60L60 30L90 60Z\"",
+                    _ => "circle",
+                };
+                if matches!(case.style, StyleId::StopColor | StyleId::StopOpacity) {
+                    source.push_str(&format!("      svg width=200 height=120\n        defs\n          linearGradient id=\"target\"\n            {tag} {attr} testId=\"c{index}\"\n"));
+                } else {
+                    source.push_str(&format!("      svg width=200 height=120\n        {tag} {attr} testId=\"c{index}\"\n"));
+                }
+            } else {
+                let tag = match case.style {
+                    StyleId::FieldSizing | StyleId::CaretColor => "input",
+                    StyleId::Zoom => "iframe",
+                    StyleId::VerticalAlign | StyleId::BaselineShift => "image \"/image.svg\"",
+                    StyleId::BorderSpacing => "table",
+                    StyleId::TextBoxTrim => "text \"Ag gA\"",
+                    _ => "view",
+                };
+                source.push_str(&format!("      {tag}{base} {attr} testId=\"c{index}\"\n"));
+                if tag == "view" {
+                    source.push_str("        text \"Ag gA\"\n        view width=10 height=10\n");
+                }
+            }
         }
         std::fs::write(temp.join("app.contract"), &source).unwrap();
         let out = temp.join("site");
         let _ = std::fs::remove_dir_all(&out);
+        if let Err(errors) = contract::compile_path_all(&temp.join("app.contract"), true) {
+            for error in errors {
+                let index = *lines
+                    .range(..=error.span.line as usize)
+                    .next_back()
+                    .expect("a case owns the compiler error")
+                    .1;
+                outcomes[index] = Some(Outcome::Unauthorable(error.message));
+            }
+            continue;
+        }
         let result = crate::build(&crate::Build {
             app: temp.clone(),
             out: out.clone(),
@@ -246,11 +367,32 @@ fn every_printed_row_holds_to_the_browsers_recorded_verdict() {
     let cases = cases();
     let (outcomes, _) = lower(&cases);
     let recorded = recorded();
-    let failures: Vec<_> = cases
+    let mut failures: Vec<_> = cases
         .iter()
         .zip(&outcomes)
         .filter_map(|(c, o)| verdict(&c.key(), o, &recorded))
         .collect();
+    for &(id, _, printer) in &STYLES {
+        let accepted = cases
+            .iter()
+            .zip(&outcomes)
+            .filter(|(c, o)| {
+                c.style == id && !c.authored.is_empty() && matches!(o, Outcome::Generated(_))
+            })
+            .count();
+        // outline-style admits only `none`; all other rows need two set values.
+        let floor = if printer == Printer::Keyword && id.enum_names().len() == 1 {
+            1
+        } else {
+            2
+        };
+        if accepted < floor {
+            failures.push(format!(
+                "{}: {accepted} accepted values, floor {floor}",
+                id.name()
+            ));
+        }
+    }
     assert!(
         failures.is_empty(),
         "{} of {} cases differ:\n{}",
@@ -266,9 +408,22 @@ fn every_row_the_web_does_not_print_says_why() {
     assert!(silent.is_empty(), "not printed, and no reason: {silent:?}");
 }
 
-/// The four seeds: each mutates a printed declaration as a wrong table row would,
+/// The retained seeds: each mutates a printed declaration as a wrong table row would,
 /// and the recorded verdict refuses it. The browser comparison runs the same seeds.
 pub(crate) const SEEDS: &[(&str, &str, &str, &str)] = &[
+    ("cx and cy swapped", "cx=12", "cx:12px;", "cy:12px;"),
+    (
+        "clamp without companions",
+        "line_clamp=2",
+        "display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;",
+        "",
+    ),
+    (
+        "kernel keyword spelling",
+        "text_box_edge=\"cap alphabetic\"",
+        "text-box-edge:cap alphabetic",
+        "text-box-edge:cap-alphabetic",
+    ),
     (
         "a wrong CSS name",
         "background_color=\"#ff0000\"",
@@ -302,12 +457,16 @@ fn seeded_style_mutations_are_refused_by_the_recorded_verdict() {
         let css = recorded["cases"][key]["generated"]
             .as_str()
             .unwrap_or_else(|| panic!("{seed}: {key} is recorded"));
-        assert!(css.contains(from), "{seed}: `{css}` prints `{from}`");
+        assert_eq!(
+            css.matches(from).count(),
+            1,
+            "{seed}: exactly one anchor in `{css}`"
+        );
         assert!(
             verdict(key, &Outcome::Generated(css.into()), &recorded).is_none(),
             "{seed}: unmutated passes"
         );
-        let mutated = Outcome::Generated(css.replacen(from, to, 1));
+        let mutated = Outcome::Generated(seed_css(css, from, to).unwrap());
         assert!(
             verdict(key, &mutated, &recorded).is_some(),
             "{seed}: refused"
@@ -328,8 +487,11 @@ fn styles_cases_for_the_browser() {
             Outcome::Refused(why) => (None, Some(why.as_str()), None),
             Outcome::Unauthorable(why) => (None, None, Some(why.as_str())),
         };
-        let base: String = case.base().iter().map(|(n, v)| format!("{n}:{};", v.trim_matches('"'))).collect();
-        json!({"key": case.key(), "testid": format!("c{index}"), "style": case.style.name(), "reference": format!("{base}{}:{};", case.css, case.reference), "generated": generated, "refused": refused, "unauthorable": unauthorable})
+        let base: String = case.base().iter().map(|(n, v)| format!("{n}:{};", if n == "width" || n == "height" { format!("{}px", v) } else { v.trim_matches('"').to_string() })).collect();
+        let reference = if case.style == StyleId::LineClamp && !case.reference.is_empty() && case.reference != "none" {
+            format!("{base}display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;-webkit-line-clamp:{};", case.reference)
+        } else if case.reference.is_empty() { base.clone() } else { format!("{base}{}:{};", case.css, case.reference) };
+        json!({"expected": case.reference, "absent": case.authored.is_empty(), "css": case.css, "base": base, "inherited": schema_inherits(case.style), "key": case.key(), "testid": format!("c{index}"), "style": case.style.name(), "reference": reference, "generated": generated, "refused": refused, "unauthorable": unauthorable})
     }).collect();
     let unprinted: Vec<_> = StyleId::ALL
         .iter()
@@ -347,4 +509,112 @@ fn styles_cases_for_the_browser() {
         std::env::var("EXACT_STYLES_CASES").expect("EXACT_STYLES_CASES names the output file");
     let out = json!({"cases": rows, "unprinted": unprinted, "seeds": seeds, "page": page});
     std::fs::write(path, serde_json::to_vec(&out).unwrap()).unwrap();
+}
+
+#[test]
+fn census_style_rows_have_printers() {
+    use StyleId::*;
+    for id in [
+        Cx,
+        Cy,
+        R,
+        Fill,
+        Stroke,
+        StrokeWidth,
+        StrokeLinecap,
+        StrokeLinejoin,
+        AspectRatio,
+        TextDecorationLine,
+        LineClamp,
+        GridTemplateColumns,
+        Opacity,
+        PointerEvents,
+        ScrollSnapAlign,
+        ScrollSnapType,
+        TextOverflow,
+    ] {
+        assert!(
+            matches!(disposition(id), Disposition::Print(_)),
+            "{} needs its browser-qualified printer",
+            id.name()
+        );
+    }
+}
+
+fn schema_inherits(id: StyleId) -> bool {
+    exact_kernel::StyleMask::INHERITED.has(id)
+}
+
+fn seed_css(css: &str, from: &str, to: &str) -> Result<String, &'static str> {
+    if css.matches(from).count() != 1 {
+        return Err("a seed requires exactly one anchor");
+    }
+    Ok(css.replacen(from, to, 1))
+}
+
+#[test]
+fn style_seed_anchors_refuse_missing_and_duplicate_matches() {
+    assert!(seed_css("", "cx:", "cy:").is_err());
+    assert!(seed_css("cx:1px;cx:2px;", "cx:", "cy:").is_err());
+    assert_eq!(seed_css("cx:1px;", "cx:", "cy:").unwrap(), "cy:1px;");
+}
+
+#[test]
+#[ignore = "manual app census measurement"]
+fn constant_style_census() {
+    fn discover(dir: &Path, paths: &mut Vec<std::path::PathBuf>) {
+        if dir.join("app.contract").is_file() {
+            paths.push(dir.into());
+        }
+        let mut children: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_dir() && p.file_name().unwrap() != "target")
+            .collect();
+        children.sort();
+        for child in children {
+            discover(&child, paths);
+        }
+    }
+    let mut paths = vec![];
+    for name in ["hello", "notes", "caltrain", "forma-starter", "duo-lab"] {
+        paths.push(repository().join(format!("apps/{name}")));
+    }
+    discover(&repository().join("apps/web-fixture"), &mut paths);
+    assert!(paths.len() >= 17, "the census covers the workload floor");
+    println!("census entries: {}", paths.len());
+    let mut counts = BTreeMap::<String, usize>::new();
+    let mut unknown = vec![];
+    for app in paths {
+        let (plan, _) = match contract::compile_path_all(&app.join("app.contract"), true) {
+            Ok(compiled) => compiled,
+            Err(errors) => {
+                unknown.push((
+                    app.strip_prefix(repository()).unwrap().to_path_buf(),
+                    errors.len(),
+                ));
+                continue;
+            }
+        };
+        for node in plan.nodes.iter() {
+            for binding in node.bindings.iter().map(|b| plan.binding(b)) {
+                if binding.kind != exact_plan::BindingKind::Style {
+                    continue;
+                }
+                let id = StyleId::ALL
+                    .iter()
+                    .copied()
+                    .find(|s| *s as u16 == binding.id)
+                    .unwrap();
+                if !matches!(disposition(id), Disposition::Print(_)) {
+                    *counts.entry(id.name().into()).or_default() += 1;
+                }
+            }
+        }
+    }
+    println!("compiler-blocked entries: {unknown:?}");
+    println!(
+        "style memberships: {counts:?}; total {}",
+        counts.values().sum::<usize>()
+    );
 }
