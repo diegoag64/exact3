@@ -274,7 +274,9 @@ fn prepare_recorded(
                     &app,
                     &routes,
                     census,
-                    resource::live(&plan, snapshot.is_some()) && (!routed || routes::varies(&plan, url)),
+                    options.development
+                        || resource::live(&plan, snapshot.is_some())
+                            && (!routed || routes::varies(&plan, url)),
                 )
             })
             .map_err(|mut d| {

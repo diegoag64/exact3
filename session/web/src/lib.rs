@@ -88,17 +88,6 @@ impl Web {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(format!("Development publication: {:?}", built.findings));
         }
-        let page = std::fs::read_to_string(publication.join("index.html")).map_err(|error| {
-            let _ = std::fs::remove_dir_all(&dir);
-            format!("Read the development publication: {error}; rebuild it")
-        })?;
-        if !page.contains("r.sessionHost=") {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(
-                "This app has no session development surface; use a supported routed publication"
-                    .into(),
-            );
-        }
         exact_session_host::stage::advance(&dir, "launch")?;
         drop(listener);
         let spawned = Command::new("bun")

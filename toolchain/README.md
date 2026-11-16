@@ -55,9 +55,10 @@ retaining the loopback transfer cost. The browser helper is resolved from the
 browser hash beside the installed core; a missing or unpinned installed helper
 never falls back to the checkout. Contributor builds use their checkout helper.
 
-Unchanged hello currently has no session development surface and no test id for
-`show`; the browser reading records that refusal and fails. Passing it requires
-the web owner to admit hello without changing its published page bytes.
+Unchanged hello opens through its development surface. It has no authored test id
+for `show`; the browser reading records `session.no-target` and fails that stage.
+The row does not qualify the sixty-second bar until the unchanged app can be shown
+through a declared operation. Its release publication retains every byte.
 `reading.py DIRECTORY HASH notes-control` separately runs the unchanged routed
 notes publication at `/missing` and shows `not-found-title`. That control proves
 relocation and real browser operation and cannot qualify the browser hello bar.
@@ -76,5 +77,5 @@ sizes and packing sequence. `pack.json` selects the latest complete record.
 A later publishing step would read that record, its hash-named archives and the
 bootstrap, verify their identities and qualification, then sign and host them.
 The two reading rows use this same origin: the browser hello row explicitly
-awaits its missing development surface, while the real notes control must pass.
+awaits a show target on unchanged hello, while the real notes control must pass.
 No signing, external origin or publishing step is implemented here.

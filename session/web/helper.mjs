@@ -7,7 +7,8 @@ import {createInterface} from 'node:readline';
 import {randomBytes} from 'node:crypto';
 
 const [dir,holder,port]=process.argv.slice(2),site=join(dir,'publication');
-const routes=JSON.parse(readFileSync(join(site,'routes.json')));
+let routes;try{routes=JSON.parse(readFileSync(join(site,'routes.json')));}catch(error){if(error.code!=='ENOENT')throw error;routes=[{pattern:'/',document:'index.html'}];}
+if(!Array.isArray(routes))routes=Object.entries(routes).map(([pattern,document])=>({pattern,document}));
 let browser,cdp,exited,server,context,page,closing=false,booted=false;
 let at={applied:0,presented:0},generation=1;
 const session=randomBytes(6).readUIntBE(0,6),emit=value=>process.stdout.write(JSON.stringify(value)+'\n');
@@ -47,12 +48,14 @@ async function act(record){
   if(op==='relaunch'){generation++;await fresh();return 'relaunched';}
   if(op==='open'){
     if(!booted){
-      await call('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
+      const destination=`http://127.0.0.1:${server.address().port}/`;
+      await call('Page.navigate',{url:destination});
+      const ready=`location.href===${JSON.stringify(destination)}&&!!document.body?.sessionHost`;
       for(let n=0;n<500;n++){
-        if(await evaluate(`!!${surface}`))break;
+        if(await evaluate(ready))break;
         await new Promise(resolve=>setTimeout(resolve,10));
       }
-      if(!await evaluate(`!!${surface}`))throw Error('The publication has no session development surface; use a supported routed app');
+      if(!await evaluate(ready))throw Error('The development publication has no session surface; rebuild it with development support');
       booted=true;
     }
     return {opened:await evaluate(`${surface}.open(${JSON.stringify(value)})`)};

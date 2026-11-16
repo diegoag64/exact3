@@ -85,7 +85,9 @@ impl Snapshot {
             )));
         }
         for (id, _) in runner.plan().resources.iter().enumerate() {
-            census.record(format!("resource {id}"), "build");
+            if !census.development {
+                census.record(format!("resource {id}"), "build");
+            }
         }
         Ok(())
     }

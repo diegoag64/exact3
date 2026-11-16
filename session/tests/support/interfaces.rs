@@ -11,11 +11,11 @@ pub struct App {
     pub inner: &'static str,
 }
 pub const FEED: App = App {
-    target: "catalogue",
-    token_target: "count",
+    target: "entry",
+    token_target: "row-1",
     token: "feed.ink",
-    declaration: "column gap=8",
-    inner: "        \"Feed catalogue\"",
+    declaration: "column gap=8 testId=\"entry\"",
+    inner: "              \"Feed entry\"",
 };
 pub const NOTES: App = App {
     target: "not-found",
@@ -25,52 +25,16 @@ pub const NOTES: App = App {
     inner: "          column navigationKey=`${e.id}` position=\"absolute\" inset=0 gap=8 testId=\"not-found\"",
 };
 
-/// Add the editing surface to a copy: the measured fixture keeps its publication.
-pub fn feed(app: &Path, original: &Path) {
-    exact_session::copy_app(original, app).unwrap();
-    let path = app.join("app.contract");
-    let source = std::fs::read_to_string(&path).unwrap();
-    let anchor = "    column\n";
-    assert_eq!(
-        source.matches(anchor).count(),
-        1,
-        "the fixture's walk anchor"
-    );
-    let (head, body) = source.split_once(anchor).unwrap();
-    let nested = body
-        .lines()
-        .map(|line| format!("  {line}\n"))
-        .collect::<String>();
-    let header = "    column\n      column gap=8 testId=\"catalogue\" aria-label=[\n        \"Feed catalogue\"\n      ].join(\"\")\n";
-    let surface = format!("{head}{header}{nested}");
-    assert_eq!(
-        surface
-            .matches("text `${feed.length}` testId=\"count\"")
-            .count(),
-        1
-    );
-    let surface = surface.replace(
-        "text `${feed.length}` testId=\"count\"",
-        "text `${feed.length}` color=\"feed.ink\" testId=\"count\"",
-    );
-    std::fs::write(path, surface).unwrap();
-    std::fs::write(
-        app.join("app.forma"),
-        "forma feed\n\ntheme\n  feed.ink = #1d4ed8  scheme=fixed\n",
-    )
-    .unwrap();
-}
+#[path = "walk-fixtures.rs"]
+mod fixtures;
+pub use fixtures::{feed, notes};
 
-pub fn notes(app: &Path) {
-    let path = app.join("app.contract");
-    let text = std::fs::read_to_string(&path).unwrap();
-    let anchor = "h1 \"Page not found\"";
-    assert_eq!(text.matches(anchor).count(), 1);
-    std::fs::write(
-        path,
-        text.replace(anchor, "h1 \"Page not found\" color=\"note.ink\""),
-    )
-    .unwrap();
+fn pixels(value: &Value, expected: f64) -> bool {
+    value
+        .as_str()
+        .and_then(|v| v.strip_suffix("px"))
+        .and_then(|v| v.parse::<f64>().ok())
+        .is_some_and(|v| (v - expected).abs() < 0.0001)
 }
 
 fn require(name: &str, yes: bool, seen: &Value) -> Result<(), Wrong> {
@@ -99,6 +63,14 @@ pub fn walk(
         "/"
     };
     at("open the entry", &["open", url])?;
+    if spec.token == "feed.ink" {
+        let e = at("list requests", &["requests"])?;
+        let ticket = e["result"]["outstanding"][0]["ticket"].to_string();
+        at(
+            "answer the list",
+            &["answer", &ticket, "--body", "walk.json"],
+        )?;
+    }
     let source_path = app.join("app.contract");
     let source = std::fs::read_to_string(&source_path).unwrap();
     let design = std::fs::read(app.join("app.forma")).unwrap();
@@ -121,7 +93,9 @@ pub fn walk(
     require(
         "inspect literal",
         r["styles"].as_array().into_iter().flatten().any(|s| {
-            s["property"] == "row_gap" && s["value"] == "8px" && s["origin"]["kind"] == "literal"
+            s["property"] == "row_gap"
+                && pixels(&s["value"], 8.0)
+                && s["origin"]["kind"] == "literal"
         }),
         &e,
     )?;
@@ -177,6 +151,13 @@ pub fn walk(
     let token_at = e["result"]["checkpoint"].as_str().unwrap().to_owned();
     let e = at("token shown", &style("text_color"))?;
     require("token shown", e["result"]["value"] == "#b91c1cff", &e)?;
+    if spec.token == "feed.ink" {
+        let e = at(
+            "every token row",
+            &["style", "row-2", "--property", "text_color"],
+        )?;
+        require("every token row", e["result"]["value"] == "#b91c1cff", &e)?;
+    }
     at("reopen token", &["reopen", &token_at])?;
     let e = at("token kept on reopen", &style("text_color"))?;
     require(
@@ -184,6 +165,17 @@ pub fn walk(
         e["result"]["value"] == "#b91c1cff",
         &e,
     )?;
+    if spec.token == "feed.ink" {
+        let e = at(
+            "every token row replayed",
+            &["style", "row-2", "--property", "text_color"],
+        )?;
+        require(
+            "every token row replayed",
+            e["result"]["value"] == "#b91c1cff",
+            &e,
+        )?;
+    }
     at(
         "restore token",
         &["set-token", spec.token, "--value", "#1d4ed8"],
@@ -218,12 +210,13 @@ pub fn walk(
         &e,
     )?;
     let e = at("typed style shown", &style("row_gap"))?;
-    require("typed style shown", e["result"]["value"] == "16px", &e)?;
+    require("typed style shown", pixels(&e["result"]["value"], 16.0), &e)?;
     at("reopen typed style", &["reopen", &typed_at])?;
     let e = at("typed style replayed", &style("row_gap"))?;
     require(
         "typed style replayed",
-        e["result"]["value"] == "16px" && std::fs::read_to_string(&source_path).unwrap() == edited,
+        pixels(&e["result"]["value"], 16.0)
+            && std::fs::read_to_string(&source_path).unwrap() == edited,
         &e,
     )?;
     at(

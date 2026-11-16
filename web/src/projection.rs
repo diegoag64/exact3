@@ -49,7 +49,7 @@ pub(crate) fn project(
     census: &mut crate::census::Census,
     live: bool,
 ) -> Result<Page, Box<Diagnostic>> {
-    if census.development && crate::routes::joined(runner.plan()) {
+    if census.development {
         census.sites = provenance::sites(runner.plan(), map, app).map_err(unsupported)?;
     }
     let mut page = Page {

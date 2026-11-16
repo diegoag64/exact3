@@ -211,7 +211,7 @@ fn inspection_development_bytes_and_printed_positions() {
         // Count precisely the new table, element attributes and lookup in this publication.
         let mut before = format!("{}{}", &html[..start], &html[end..]);
         let method = before.find("  inspect(id){").unwrap();
-        let next = before[method..].find("  open(raw){").unwrap() + method;
+        let next = before[method..].find("  open:hostOpen,").unwrap() + method;
         before.replace_range(method..next, "");
         for id in (0..sites.as_array().unwrap().len()).rev() {
             before = before.replace(&format!(",'data-site':{id}"), "");

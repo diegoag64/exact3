@@ -176,6 +176,7 @@ pub(crate) fn indexed(plan: &Plan) -> bool {
 /// LoadBound count frames from the innermost).
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
+    pub turns: bool,
     frames: Vec<(Option<String>, Option<String>, bool)>,
 }
 
@@ -296,6 +297,7 @@ pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
     // Open callbacks: where each ends, its caller's stack, its list and whether it filters.
     let mut callbacks: Vec<(usize, Vec<Entry>, String, bool)> = vec![];
     let (reached, joined) = (slots(plan), crate::routes::joined(plan));
+    let transactional = scope.turns || transactional(plan);
     let pop = |s: &mut Vec<Entry>| s.pop().ok_or("resource expression stack".to_string());
     for instruction in instructions(plan.code(code)) {
         let i = instruction.map_err(|e| format!("{e:?}"))?;
@@ -567,7 +569,7 @@ pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
             }
             Opcode::Call => Some(call(plan, &mut stack, id)?),
             Opcode::Refresh => {
-                let effect = match (transactional(plan), guarded(plan, None)) {
+                let effect = match (transactional, guarded(plan, None)) {
                     (true, _) => format!("forced.add({id});"),
                     _ if !statements.is_empty() => {
                         return Err("resource action has several effects".into())
@@ -591,10 +593,10 @@ pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
                     ),
                     false => value,
                 };
-                if !transactional(plan) && !statements.is_empty() {
+                if !transactional && !statements.is_empty() {
                     return Err("resource action has several writes".into());
                 }
-                statements.push_str(&match transactional(plan) {
+                statements.push_str(&match transactional {
                     false => format!("s{}={value};", state()?),
                     true => format!("write({},{value});", state()?),
                 });
@@ -654,7 +656,7 @@ fn call(plan: &Plan, stack: &mut Vec<Entry>, id: u32) -> Checked<Entry> {
                 ..entry(print(form, &args), !option && !lists.contains(&f))
             })
         }
-        Disposition::Elsewhere(_) if crate::routes::enabled(plan) => {
+        Disposition::Elsewhere(_) if plan.router.is_some() => {
             let mut args = args.into_iter().map(|a| a.js).collect();
             Ok(entry(crate::routes::call(plan, f, &mut args)?, false))
         }

@@ -229,12 +229,14 @@ pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
     Ok(())
 }
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Result<(), String> {
-    admit(plan).map_err(|d| d.message.clone())?;
-    if stateful(plan) {
+    if !census.development {
+        admit(plan).map_err(|d| d.message.clone())?;
+    }
+    if census.development || stateful(plan) {
         let start = page.html.len();
         let mut lowered = plan.clone();
         // Input is installed by the DOM node; the event wrapper below supplies its scalar.
-        if expanded(plan) && plan.mutations.is_empty() {
+        if !census.development && expanded(plan) && plan.mutations.is_empty() {
             for h in &mut lowered.handlers {
                 if h.event == exact_plan::EventKind::Input {
                     h.event = exact_plan::EventKind::Press;
@@ -253,7 +255,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             script = instances(&lowered, plan, script, census)?;
         }
         if visit_state(plan) {
-            if !crate::resource::guarded(plan, None) {
+            if !census.development && !crate::resource::guarded(plan, None) {
                 script = checked_route_hooks(script, VISIT_ACTION_HOOKS)?;
             }
             script = visit_script(script)?;
@@ -397,6 +399,7 @@ fn instances(
     let reached = crate::resource::slots(plan);
     let mut depths = vec![0; reached.len()];
     let mut instrument = Census::default();
+    instrument.development = census.development;
     instrument.sites = census.sites.clone();
     for (i, id) in reached.iter().enumerate() {
         if let Some(owner) = plan.slots[*id as usize].owner {
@@ -410,7 +413,10 @@ fn instances(
             view = code_replace(&view, &body, &format!("(routeLocal({i},k),{body})"));
         }
     }
-    if plan.mutations.is_empty() && plan.timers.is_empty() && !crate::resource::guarded(plan, None)
+    if !census.development
+        && plan.mutations.is_empty()
+        && plan.timers.is_empty()
+        && !crate::resource::guarded(plan, None)
     {
         view = view
             .replace(
@@ -419,7 +425,7 @@ fn instances(
             )
             .replace("gates();render()}", "})}");
     }
-    if plan.mutations.is_empty() {
+    if !census.development && plan.mutations.is_empty() {
         for h in authored
             .handlers
             .iter()

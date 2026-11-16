@@ -15,7 +15,7 @@ fn feed_four_rows_engine() {
     let result = interfaces::run_walk(&app, None, &FEED);
     let _ = exact(&app, &["close"]);
     eprintln!("feed engine four rows: {result:?}");
-    assert_eq!(result, Ok(16));
+    assert_eq!(result, Ok(20));
 }
 
 #[test]

@@ -231,16 +231,6 @@ fn four_rows(name: &str) {
     let _cleanup = Cleanup(vec![dir.clone()]);
     let result = walk::interfaces::run_walk(&app, Some("web"), spec);
     eprintln!("{name} Chrome four rows: {result:?}");
-    if name == "feed" {
-        let (step, refusal) = result.expect_err("feed now exposes the development surface; remove the awaited refusal and run all four rows");
-        assert_eq!(step, "open the entry");
-        assert!(
-            refusal.contains("This app has no session development surface"),
-            "{refusal}"
-        );
-        exact(&app, &["close"]).unwrap();
-    } else {
-        assert_eq!(result, Ok(16));
-        walk::close(&app, &dir, &["web"]).unwrap();
-    }
+    assert_eq!(result, Ok(if name == "feed" { 20 } else { 16 }));
+    walk::close(&app, &dir, &["web"]).unwrap();
 }

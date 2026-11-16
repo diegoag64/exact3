@@ -612,3 +612,59 @@ fn events_public_scroll_input_retains_its_named_engine_dependency() {
 
 #[path = "support/reach.rs"]
 mod reach;
+
+fn surface_count_holds(html: &str) -> bool {
+    html.matches("r.sessionHost=").count() == 1
+}
+#[test]
+fn development_publications_carry_one_surface_and_release_carries_none() {
+    let expected: PageHashes = serde_json::from_str(include_str!("events-baseline.json")).unwrap();
+    let mut pages = 0;
+    for app in expected.keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("site");
+        let result = exact_static_web::build(&exact_static_web::Build {
+            app: root().join(app),
+            out: out.clone(),
+            development: true,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
+        for name in expected[app]
+            .keys()
+            .filter(|n| n.ends_with(".html") && n.as_str() != "404.html")
+        {
+            let html = std::fs::read_to_string(out.join(name)).unwrap();
+            assert!(surface_count_holds(&html), "{app}/{name}");
+            let missing = html.replace("r.sessionHost=", "r.missingSurface=");
+            assert!(!surface_count_holds(&missing), "missing surface seed");
+            pages += 1;
+        }
+    }
+    assert!(pages >= 27, "accepted development page floor: {pages}");
+    println!("DEVELOPMENT_SURFACES={pages}");
+}
+
+#[test]
+fn release_surface_seed_fails_the_publication_baseline() {
+    use sha2::{Digest, Sha256};
+    let expected = publication_hashes("apps/hello");
+    let mut mutant = expected.clone();
+    let temp = tempfile::tempdir().unwrap();
+    let out = temp.path().join("site");
+    let result = exact_static_web::build(&exact_static_web::Build {
+        app: root().join("apps/hello"),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(result.exit_code, 0);
+    let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let html = html.replace("</body>", "<script>r.sessionHost={}</script></body>");
+    assert!(surface_count_holds(&html));
+    mutant
+        .get_mut("apps/hello")
+        .unwrap()
+        .insert("index.html".into(), format!("{:x}", Sha256::digest(html)));
+    assert_eq!(page_failures(&expected, &mutant).len(), 1);
+}

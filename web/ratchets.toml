@@ -120,7 +120,7 @@ helper_brotli = 352
 # +2: a page with a timer takes the route runtime (the one-shot deadline's two conditions).
 [routes_source]
 # +1 formats the timer guard: a timer input already owns its transaction.
-lines = 646 # +98 buys browser-entry scalar state, checked action hooks and unsupported-owner/refresh preflight; saved control focus is deleted.
+lines = 652 # +6 buys development-owned turns, general surfaces and their pinned Rust formatting; release bytes do not grow.
 
 # Tabs pay for root selection and retained scalar frames; unused pages keep their exact bytes.
 # Browser-entry focus restoration adds 126 raw / 19 Brotli script bytes.

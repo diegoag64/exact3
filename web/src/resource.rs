@@ -80,7 +80,9 @@ pub(crate) fn children(
     arm: Option<ArmsId>,
     census: &mut Census,
 ) -> Checked<String> {
-    nested(plan, parent, arm, census, &Scope::default())
+    let mut scope = Scope::default();
+    scope.turns = census.development;
+    nested(plan, parent, arm, census, &scope)
 }
 fn nested(
     plan: &Plan,
@@ -164,10 +166,17 @@ fn nested(
                     n if PropId::from_wire(n)
                         .is_some_and(crate::projection::props::is_presence)
                         && value == "false" => {}
+                    n if n == PropId::Href as u16
+                        && census.development
+                        && plan.router.is_some() =>
+                    {
+                        attrs.push(format!("href:{value}"))
+                    }
                     n if n == PropId::SemanticTag as u16 => {}
                     n if n == PropId::ListRows as u16 && node.node_type == NodeType::List as u8 => {
                     }
-                    n if crate::routes::joined(plan)
+                    n if (crate::routes::joined(plan)
+                        || census.development && plan.router.is_some())
                         && [PropId::NavigationKey as u16, PropId::NavigationBack as u16]
                             .contains(&n) => {}
                     n if n == PropId::Type as u16 && tag == "progress" => {}
@@ -217,10 +226,24 @@ fn nested(
         Census::one_handler(node.handlers.len)?;
         for id in node.handlers.iter() {
             let h = plan.handler(id);
+            if census.development
+                && plan.router.is_some()
+                && h.event == exact_plan::EventKind::Navigate
+            {
+                census.record(format!("handler {}", id.0), "script");
+                census.emitted_handlers += 1;
+                continue;
+            }
             let event = crate::active::events::admit(h.event)?;
-            let mut body = expr(plan, plan.action(h.action).body)?;
+            let mut body = lower(plan, plan.action(h.action).body, scope)?;
+            if census.development && plan.router.is_some() && tag == "a" {
+                body = "e.preventDefault();".to_owned() + &body;
+            }
             let extra = crate::active::events::extended(h.event);
-            if extra || (h.event == exact_plan::EventKind::Input && !transactional(plan)) {
+            if extra
+                || (h.event == exact_plan::EventKind::Input
+                    && !(census.development || transactional(plan)))
+            {
                 let authored = h.args.len as usize;
                 let count = (plan.action(h.action).params.len as usize)
                     .checked_sub(authored)
@@ -240,7 +263,7 @@ fn nested(
                     lower(plan, plan.arg(*arg).expr, scope)?
                 );
             }
-            press = if !transactional(plan) {
+            press = if !(census.development || transactional(plan)) {
                 if guarded(plan, None) {
                     format!("e=>{{e.stopPropagation();turn(()=>{{{body}}})}}")
                 } else {
@@ -248,7 +271,10 @@ fn nested(
                 }
             } else {
                 let body = if h.event == exact_plan::EventKind::Input {
-                    format!("const p0=e.target.value;{body}")
+                    format!(
+                        "const p{}=e.target.value;{body}",
+                        if census.development { h.args.len } else { 0 }
+                    )
                 } else {
                     body
                 };
@@ -302,7 +328,8 @@ fn nested(
             .map(|id| plan.handler(id).event)
             .filter(|kind| {
                 crate::active::events::extended(*kind)
-                    || (*kind == exact_plan::EventKind::Input && !transactional(plan))
+                    || (*kind == exact_plan::EventKind::Input
+                        && !(census.development || transactional(plan)))
             })
             .map(crate::active::events::event_field)
             .unwrap_or_default();
@@ -407,10 +434,10 @@ pub(crate) fn slots(plan: &Plan) -> Vec<u32> {
     reached.into_iter().filter(|id| plan.router != Some(exact_plan::SlotsId(*id))).collect()
 }
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Checked<()> {
-    if crate::routes::enabled(plan) {
+    if crate::routes::enabled(plan) || census.development && plan.router.is_some() {
         return crate::routes::script(plan, page, census);
     }
-    if transactional(plan) {
+    if census.development || transactional(plan) {
         return crate::mutation::script(plan, page, census, census.development);
     }
     if plan.router.is_some() || !plan.mutations.is_empty() {

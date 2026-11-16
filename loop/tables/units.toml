@@ -850,7 +850,7 @@ check = "cargo test -p exact-session-web --lib --test conformance"
 prepare = "bun install --frozen-lockfile"
 gate = false
 package = "exact-session-web"
-paths = ["session/web", "session/host", "web", "tools/browser/launch.mjs", "apps/notes", "session/tests/scroll/app.contract"]
+paths = ["session/web", "session/host", "web", "tools/browser/launch.mjs", "apps/notes", "session/tests/scroll/app.contract", "session/tests/support/walk-fixtures.rs", "apps/web-fixture/feed", "web/tests/events-baseline.json"]
 reason = "A real browser page answers the host records under the generic conformance check and carrier seeds."
 measured_ms = 8708
 budget_ms = 17500
@@ -860,8 +860,8 @@ check = "cargo test -p exact-session-web --test cli"
 prepare = "bun install --frozen-lockfile && cargo build -p exact-cli --bins"
 gate = false
 package = "exact-session-web"
-paths = ["session/web", "session/tests/support/walk.rs", "session/tests/support/interfaces.rs", "cli", "apps/notes", "apps/web-fixture/feed", "tools/browser/launch.mjs"]
-reason = "The shared notes walks and the feed development-surface refusal run through the built command line on a real page, with browser and port cleanup and simultaneous sessions."
+paths = ["session/web", "session/tests/support/walk.rs", "session/tests/support/interfaces.rs", "session/tests/support/walk-fixtures.rs", "cli", "apps/notes", "apps/web-fixture/feed", "tools/browser/launch.mjs"]
+reason = "The shared notes and keyed feed Studio walks run through the built command line on a real page, with browser and port cleanup and simultaneous sessions."
 measured_ms = 858
 budget_ms = 1800
 
@@ -913,7 +913,7 @@ budget_ms = 900
 
 [[unit]]
 check = "bun test studio/tests/canvas.test.mjs"
-prepare = "bun install --frozen-lockfile && cargo build -p exact-studio-server -p exact-static-web"
+prepare = "bun install --frozen-lockfile && cargo build -p exact-studio-server -p exact-cli"
 gate = false
 paths = ["studio", "session/host", "session/web", "web", "apps/notes", "apps/studio"]
 requires = ["command -v bun"]
@@ -1260,7 +1260,7 @@ check = "python3 toolchain/reading.py \"$EXACT_TOOLCHAIN_PACK_ORIGIN\" packed"
 gate = false
 paths = ["toolchain", "cli", "session", "web", "tools/browser", "apps/hello", "Cargo.lock"]
 requires = ["test $(uname -sm | tr ' ' '-') = Linux-x86_64", "test -f \"$EXACT_TOOLCHAIN_PACK_ORIGIN/pack.json\"", "command -v strace", "test -x \"$CHROME\""]
-awaited = { reason = "Unchanged hello has no session development surface or show target; every stage and refusal is retained, and a separate real notes control must pass.", until = "The web session opens unchanged hello and show reads its text" }
+awaited = { reason = "Unchanged hello has no authored show target; every stage and refusal is retained, and a separate real notes control must pass.", until = "The web session opens unchanged hello and show reads its text" }
 reason = "Fifteen cold and warm hostless and browser hello readings deny checkout access, trace descendants and count successful runs. Loopback transfer and conservative 20 Mbps totals are separate. A refused hello never qualifies the bar."
 
 [[unit]]

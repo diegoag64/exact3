@@ -47,7 +47,7 @@ function replaceOnce(source, anchor, value) {
 let built = false;
 // The canvas built for release from `apps/studio`, with `edit` applied to its source.
 function site(dir, edit = s => s) {
-  if (!built) run(['cargo', 'build', '-q', '-p', 'exact-studio-server', '-p', 'exact-static-web']);
+  if (!built) run(['cargo', 'build', '-q', '-p', 'exact-studio-server', '-p', 'exact-cli']);
   built = true;
   const app = join(dir, 'studio');
   cpSync(join(root, 'apps/studio/app.json'), join(app, 'app.json'), { recursive: true });
@@ -55,7 +55,7 @@ function site(dir, edit = s => s) {
   if (edit(source) === source && edit !== site.unchanged) throw new Error('the seed changes nothing');
   writeFileSync(join(app, 'app.contract'), edit(source));
   const out = join(dir, 'site');
-  const envelope = JSON.parse(run([join(target, 'debug/exact-static-web'), 'build', app, '--out', out, '--json']));
+  const envelope = JSON.parse(run([join(target, 'debug/exact'), '--static-web', 'build', app, '--out', out, '--json']));
   if (envelope.exit_code !== 0) throw new Error(JSON.stringify(envelope.findings));
   return out;
 }

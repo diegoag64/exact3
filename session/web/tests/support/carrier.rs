@@ -38,7 +38,7 @@ impl Running {
   }
   if(op==='open'){"#);
         source = source.replace("  await call('Page.enable');", r#"  await call('Page.enable');
-  await call('Page.addScriptToEvaluateOnNewDocument',{source:`self.witness=0;
+  await call('Page.addScriptToEvaluateOnNewDocument',{source:`self.witness=0;self.hostErrors=[];addEventListener('error',e=>self.hostErrors.push(e.message));
     for(const kind of ['click','input'])addEventListener(kind,e=>{
       if(e.isTrusted&&(kind!=='click'||e.target.closest('button')))self.witness++;
     },true);
@@ -67,11 +67,20 @@ impl Running {
             "reload-kept" => source = source.replace("return {token_set:'kept'};", "await call('Page.reload');await new Promise(resolve=>setTimeout(resolve,100));return {token_set:'kept'};"),
             "style-drift" => source = source.replace("return {style_set:'kept'};", "await evaluate(`${surface}.node('not-found').style.rowGap='4px'`);return {style_set:'kept'};"),
             "style-reload" => source = source.replace("return {style_set:'kept'};", "await call('Page.reload');await new Promise(resolve=>setTimeout(resolve,100));return {style_set:'kept'};"),
-            "stale-texts" | "table-style" | "" => {}
+            "delayed-body" | "delayed-body-unsafe" => source = source.replace(
+                "else res.end(readFileSync(join(site,row?.document??'404.html')));",
+                "else {res.write('<!doctype html><html><head><title>Loading</title>');setTimeout(()=>res.end('</head>'+readFileSync(join(site,row?.document??'404.html'))),150);}",
+            ),
+            "missing-surface" | "accept-elsewhere" | "first-row-only" | "stale-texts" | "table-style" | "" => {}
             _ => panic!("unknown seed"),
         }
         if seed == "false-platform" {
             source = source.replace("if(op!=='back'&&(!frame.input?.[kind]?.trusted||frame.input[kind].serial<=before))", "if(false)");
+        }
+        if seed == "delayed-body-unsafe" {
+            let anchor = "const ready=`location.href===${JSON.stringify(destination)}&&!!document.body?.sessionHost`;";
+            assert_eq!(source.matches(anchor).count(), 1);
+            source = source.replace(anchor, "const ready=`!!${surface}`;");
         }
         let helper = scratch.path().join("helper.mjs");
         std::fs::write(&helper, source).unwrap();
@@ -99,6 +108,20 @@ impl Running {
                 std::fs::write(path, seeded).unwrap();
             }
         }
+        if ["missing-surface", "accept-elsewhere", "first-row-only"].contains(&seed) {
+            let path = host.dir.join("publication/index.html");
+            let html = std::fs::read_to_string(&path).unwrap();
+            let (from, to) = match seed {
+                "missing-surface" => ("r.sessionHost=", "r.missingSurface="),
+                "accept-elsewhere" => ("if(raw!=='/')", "if(false)"),
+                _ => (
+                    "hostStyles=styles;hostSites.splice(0,hostSites.length,...sites);prepared=view();commitView();",
+                    "hostStyles=styles;hostSites.splice(0,hostSites.length,...sites);prepared=view();commitView();document.querySelector('[data-testid=\"row-2\"]').style.color='#1d4ed8';",
+                ),
+            };
+            assert_eq!(html.matches(from).count(), 1);
+            std::fs::write(path, html.replace(from, to)).unwrap();
+        }
         let resources =
             serde_json::from_slice(&std::fs::read(host.dir.join("resources.json")).unwrap())
                 .unwrap();
@@ -119,7 +142,8 @@ impl Running {
     /// The same prefix checks the control and each mutation, plus facts Host cannot expose.
     fn acceptance(&mut self) -> Vec<&'static str> {
         let mut failures = vec![];
-        assert!(self.host.send(Record::Open("/".into())).result.is_ok());
+        let opened = self.host.send(Record::Open("/".into()));
+        assert!(opened.result.is_ok(), "{opened:?}");
         let _ = self.host.send(Record::Texts("list".into()));
         let work = match self.host.send(Record::Requests).result.unwrap() {
             Answered::Requests(work) => work,
@@ -380,3 +404,25 @@ fn scroll_moves_a_real_dom_port_and_clock_is_refused_by_name() {
     assert!(refusal.message.contains("clock"));
     run.host.send(Record::Close).result.unwrap();
 }
+
+#[test]
+fn reopen_waits_for_a_delayed_body() {
+    assert_eq!(
+        Running::launch("delayed-body").acceptance(),
+        Vec::<&str>::new()
+    );
+}
+
+#[test]
+fn delayed_body_refuses_the_unsafe_poll_seed() {
+    let mut run = Running::launch("delayed-body-unsafe");
+    let answer = run.host.send(Record::Open("/".into()));
+    assert!(answer
+        .result
+        .unwrap_err()
+        .message
+        .contains("Cannot read properties of null"));
+}
+
+#[path = "unrouted.rs"]
+mod unrouted;

@@ -13,7 +13,7 @@ pub(crate) fn script(
     census: &mut Census,
     development: bool,
 ) -> Checked<()> {
-    if plan.router.is_some() && !crate::routes::stateful(plan) {
+    if !development && plan.router.is_some() && !crate::routes::stateful(plan) {
         return Err("mutation routes".into());
     }
     for action in &plan.actions {
@@ -252,6 +252,8 @@ pub(crate) fn script(
             .position(|r| plan.type_(r.ty).kind == TypeKind::Record)
             .unwrap();
         js.push_str(&format!("const routeFrame=r.routeCheck.frame;r.routeCheck.frame=()=>({{...routeFrame(),detail:resources[{detail}].value}});"));
+    }
+    if development {
         let targets = serde_json::json!([
             plan.resources
                 .iter()
@@ -278,7 +280,15 @@ pub(crate) fn script(
                 .map(|(id, css, _)| (id.name(), *css))
                 .collect::<std::collections::BTreeMap<_, _>>())
         ));
+        js.push_str(if routed {
+            "const hostURL=()=>routeTop()[2];function hostOpen(raw){let url;try{url=routeURL(raw,true).url;}catch(error){return {Err:error};}const result=turn(()=>{nav=routeMove(hostApplied?'go':'open',nav,url);});if(result==='CommitRefused')throw turn.error;return {Ok:url};}"
+        } else {
+            "const hostURL=()=>'/';function hostOpen(raw){if(raw!=='/')return {Err:{reason:'UnknownRoute',detail:raw,fix:'This app declares no routes; open /'}};if(!hostApplied)turn(()=>{});return {Ok:'/'};}"
+        });
         js.push_str(include_str!("host-dev.js"));
+        if routed {
+            js.push_str("r.routeCheck.open=raw=>{const result=hostOpen(raw);if(result.Err)throw result.Err;return verdict;};");
+        }
         js.push_str("adopt(r,view());if(!globalThis.exactSessionCold)turn(()=>{});})();</script>");
     } else {
         js.push_str("adopt(r,view());turn(()=>{});})();</script>");
