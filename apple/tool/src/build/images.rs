@@ -1,9 +1,9 @@
 use super::*;
 /// The image consumer has the same C surface, selected by its generated host registry.
-pub(super) fn image_api() -> Result<(String, String)> {
-    image_api_from(include_str!("../../../include/Session.h"))
+pub(super) fn image_api(accessible: bool) -> Result<(String, String)> {
+    image_api_from(include_str!("../../../include/Session.h"), accessible)
 }
-fn image_api_from(source: &str) -> Result<(String, String)> {
+fn image_api_from(source: &str, accessible: bool) -> Result<(String, String)> {
     for implementation in [
         include_str!("../../../src/snapshot.rs"),
         include_str!("../../../src/revision.rs"),
@@ -51,7 +51,9 @@ fn image_api_from(source: &str) -> Result<(String, String)> {
             )
             .into());
         }
-        let image = if session {
+        let image = if accessible && name == "exact_session_take" {
+            "exact_images_take_accessible".into()
+        } else if session {
             name.replacen("exact_session_", "exact_images_", 1)
         } else {
             name.replacen("exact_", "exact_images_", 1)
@@ -88,14 +90,14 @@ mod tests {
     #[test]
     fn seeded_image_api_hooks_refuse_missing_and_duplicate_declarations() {
         let source = include_str!("../../../include/Session.h");
-        image_api_from(source).unwrap();
+        image_api_from(source, false).unwrap();
         let anchor = "void *exact_snapshot_create(void);";
         assert_eq!(source.matches(anchor).count(), 1);
         for seed in [
             source.replace(anchor, ""),
             source.replace(anchor, &anchor.repeat(2)),
         ] {
-            assert!(image_api_from(&seed)
+            assert!(image_api_from(&seed, false)
                 .unwrap_err()
                 .to_string()
                 .contains("restore exactly one"));

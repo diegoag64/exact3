@@ -138,6 +138,18 @@ final class HostListener {
     }
     func send(_ value: [String: Any]) {
         do {
+#if IMAGES
+            if let path = argument("--host-witness"), let snapshot = host.snapshot {
+                let rows = snapshot.all.compactMap { id -> [String: Any]? in
+                    guard let view = host.views[id] as? SceneImageView, let node = snapshot.node(id) else { return nil }
+                    var row = view.readback()
+                    row["sceneSource"] = stringBytes { exact_images_snapshot_source(snapshot.raw, id, $0) }
+                    row["node"] = id; row["sceneSize"] = [node.width, node.height]
+                    return row
+                }
+                try JSONSerialization.data(withJSONObject: rows).write(to: URL(fileURLWithPath: path + ".images.json"), options: .atomic)
+            }
+#endif
             var bytes = try JSONSerialization.data(withJSONObject: value); bytes.append(10)
             try FileHandle(fileDescriptor: client, closeOnDealloc: false).write(contentsOf: bytes)
         } catch { NSLog("listener answer refused: %@", String(describing: error)) }

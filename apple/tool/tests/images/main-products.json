@@ -1,14 +1,12 @@
 {
-  "qualified_main": "89c9673bfb188bc9fa27716e24ce71e6292e1234",
+  "qualified_main": "e2cfd990016be73ca4cdcd667fd50d94d662e36b",
   "hello": {
     "executable_bytes": 4201008,
-    "sha256": "11fe2736a61db8157a875c77836d4cf17ba1b26a9f31d637da7981f10a242c1c",
-    "basis": "main"
+    "sha256": "bcd35b3c66ce0f43a541ba22cfeeaa29e394a793f75bd5552e609bdcf433fbf8"
   },
   "notes": {
     "executable_bytes": 4608672,
-    "sha256": "05cb26a78364435bdbbb48b4875c5ccd2f88265864baefeb0efa94dac6176ce8",
-    "basis": "the numeric-heading baseline"
+    "sha256": "a1c275f566cc58936ae8e89390b4f6e9cd6ee9ac6711a5e06f976efa6df5b72b"
   },
-  "numeric_heading_revision": "543775365fdc000365821ef0abb5c787eddfec32"
+  "reference_merge": "e5f6d945"
 }

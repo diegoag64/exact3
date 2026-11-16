@@ -102,7 +102,10 @@ pub fn key() -> Result<String> {
         let path = Path::new(file);
         if path
             .components()
-            .any(|c| matches!(c.as_os_str().to_str(), Some("tests" | "benches" | "target")))
+            .any(|c| matches!(c.as_os_str().to_str(), Some("benches" | "target")))
+            || (path.components().any(|c| c.as_os_str() == "tests")
+                && !file.starts_with("apple/tool/tests/accessibility/")
+                && file != "apple/tool/tests/images/MixedChecks.swift")
             || file.ends_with("_tests.rs")
             || file.ends_with(".md")
         {
@@ -241,7 +244,7 @@ pub(super) fn stamp_with(
     let identifier = format!("org.exact.skeleton.{}.development.{session}", manifest.id);
     fs::write(
         bundle.join("Info.plist"),
-        plist_named(&identifier, &manifest.name),
+        plist_with_network(&identifier, &manifest.name, true),
     )
     .map_err(|e| e.to_string())?;
     let bytes = plan.encode();

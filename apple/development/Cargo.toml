@@ -8,6 +8,7 @@ publish = false
 crate-type = ["staticlib", "rlib"]
 [dependencies]
 exact-apple-session = { path = ".." }
+exact-apple-images = { path = "../images" }
 exact-engine-api = { path = "../../engine/api" }
 exact-session-host = { path = "../../session/host" }
 exact-loader = { path = "../../loader" }

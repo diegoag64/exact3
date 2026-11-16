@@ -92,11 +92,11 @@ fn residual_header_growth_with_an_unchanged_total_is_informational() {
 }
 
 #[test]
-fn generated_source_paths_are_attribution_within_the_total_ceiling() {
-    let map = |root: &str| {
+fn generated_source_paths_have_a_named_ceiling() {
+    let map = |padding: &str| {
         let mut text = "# Object files:\n[  2] /lib/catalogue.a(rust.o)\n# Symbols:\n".to_string();
         for (crate_name, file) in [("kernel", "schema"), ("plan", "format")] {
-            let path = format!("{root}/target/skelios/rust/aarch64-apple-ios/release/build/{crate_name}-hash/out/{file}.rs");
+            let path = format!("exact3/generated/{crate_name}/{padding}{file}.rs");
             text += &format!(
                 "0x1000\t0x{:x}\t[  2] literal string: {path}\n",
                 path.len() + 1
@@ -105,10 +105,12 @@ fn generated_source_paths_are_attribution_within_the_total_ceiling() {
         text += "0x1100\t0x10\t[  2] literal string: ordinary app data\n";
         text
     };
-    let recorded = of_link_map(map("/build/a").as_bytes(), 4096).unwrap();
-    let measured = of_link_map(map("/build/abcd").as_bytes(), 4096).unwrap();
+    let recorded = of_link_map(map("").as_bytes(), 4096).unwrap();
+    let measured = of_link_map(map("abc").as_bytes(), 4096).unwrap();
     let failures = compare(&recorded, &measured);
-    assert!(failures.is_empty(), "{failures:?}");
+    assert!(failures
+        .iter()
+        .any(|f| f.contains("build-source-paths") && f.contains("+6 bytes")));
     assert_eq!(
         measured["build-source-paths"] - recorded["build-source-paths"],
         6
@@ -121,4 +123,15 @@ fn generated_source_paths_are_attribution_within_the_total_ceiling() {
         .iter()
         .any(|f| f.contains("rust-unnamed-data") && f.contains("+1 bytes")));
     assert_eq!(seed.values().sum::<u64>(), 4096);
+}
+
+#[test]
+fn stable_generated_source_names_reach_the_path_group() {
+    assert_eq!(
+        group(
+            "literal string: exact3/generated/exact-kernel/schema.rs",
+            "/lib/catalogue.a(rust.o)"
+        ),
+        BUILD_PATHS
+    );
 }

@@ -1,3 +1,8 @@
+# Source remapping applies to every prebuilt device and simulator catalogue.
+[build]
+rustc-wrapper = "tool/remap-rustc"
+rustflags = ["--remap-path-prefix=.=exact3"]
+
 # The catalogue and host link proxy use the device's size profile.
 [profile.release]
 lto = "fat"

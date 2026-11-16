@@ -122,9 +122,18 @@ fn executable_doctests_have_their_own_declared_rows() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load(root, None).unwrap();
     for package in ["exact-plan", "exact-markdown"] {
-        let rows: Vec<_> = units.units.iter().filter(|u| u.gate() && u.package.as_deref() == Some(package)).collect();
-        assert!(rows.iter().any(|u| u.check.split_whitespace().any(|w| w == "--doc")), "{package}: missing doctest row");
-        assert!(rows.iter().filter(|u| !u.check.contains("--doc")).all(|u| u.check.contains("--tests")), "{package}: implicit doctest compilation");
+        let rows: Vec<_> =
+            units.units.iter().filter(|u| u.package.as_deref() == Some(package)).collect();
+        assert!(
+            rows.iter().any(|u| u.check.split_whitespace().any(|w| w == "--doc")),
+            "{package}: missing doctest row"
+        );
+        assert!(
+            rows.iter()
+                .filter(|u| u.gate() && !u.check.contains("--doc"))
+                .all(|u| u.check.contains("--tests")),
+            "{package}: implicit doctest compilation"
+        );
     }
 }
 

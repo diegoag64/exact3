@@ -10,6 +10,7 @@ pub fn archive(out: &Path, sdk: &str, triple: &str, development: bool) -> Result
     let archive=out.join("libExactTransport.a");
     let mut args=strings(&["swiftc","-Osize","-whole-module-optimization","-swift-version","5","-parse-as-library","-emit-library","-static","-emit-module","-module-name","ExactTransport","-sdk",sdk,"-target",triple,"-import-objc-header"]);
     args.push(header.display().to_string());args.extend(strings(&["-I",out.to_str().unwrap(),"-I",root().join("apple/include").to_str().unwrap()]));
+    source_paths(&mut args, out, sdk);
     if development {args.extend(strings(&["-D","DEVELOPMENT"]));}
     args.extend([source.display().to_string(),"-emit-module-path".into(),out.join("ExactTransport.swiftmodule").display().to_string(),"-o".into(),archive.display().to_string()]);run("xcrun",&args)?;
     Ok(archive)

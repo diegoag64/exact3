@@ -57,15 +57,9 @@ fn prebuild_piece(simulator: bool, resident: bool) -> Result<()> {
         args[3] = "exact-apple-development".into();
         run("cargo", &args)?;
     } else {
-        let mut image_args = args.clone();
-        image_args[3] = "exact-apple-images".into();
-        *image_args
-            .iter_mut()
-            .find(|arg| arg.as_str() == "target/skelios/rust")
-            .expect("the catalogue declares its target directory") =
-            "target/skelios/rust-images".into();
-        image_args.extend(strings(&["--config", "apple/images/access.toml"]));
-        run("cargo", &image_args)?;
+        let mut images = args.clone();
+        images[3] = "exact-apple-images".into();
+        run("cargo", &images)?;
         transport::prebuild(args)?;
     }
     Ok(())
@@ -80,6 +74,8 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
     app_product(options, app, true, false)
 }
 mod images;
+mod paths;
+use paths::source_paths;
 pub mod prebuilt;
 pub mod resident;
 pub fn build_resident(session: &str, out: &Path) -> Result<Product> {
@@ -164,14 +160,9 @@ fn app_product_at(
                 ],
             )
         })?;
-        images = crate::selection::native(&plan, "Image");
-        if images && resident.is_some() {
-            return Err("the resident image host needs the image catalogue and ImageScene companion; include them in the prebuilt development host before opening images".into());
-        }
+        images = resident.is_some() || crate::selection::native(&plan, "Image");
         accessibility = resident.is_some() || crate::selection::accessibility(&plan);
-        if images && accessibility {
-            return Err("the image catalogue does not carry accessibility state; present an app's images or its accessibility roles and states, not both, until the image scene reads state".into());
-        }
+
         let refusals = crate::selection::style_refusals(&plan);
         if !refusals.is_empty() {
             return Err(format!(
@@ -215,7 +206,7 @@ fn app_product_at(
             sources.push(root().join("apple/tool/tests/images/ProductChecks.swift"));
         }
         if images {
-            let (image_header, image_swift) = images::image_api()?;
+            let (image_header, image_swift) = images::image_api(accessibility)?;
             header += &image_header;
             registry += &image_swift;
             sources.extend(
@@ -285,19 +276,26 @@ fn app_product_at(
         if accessibility {
             fs::write(
                 out.join("SceneAccessibility.swift"),
-                exact_scene::ACCESSIBILITY_SWIFT,
+                if images {
+                    exact_scene_images::ACCESSIBILITY_SWIFT
+                } else {
+                    exact_scene::ACCESSIBILITY_SWIFT
+                },
             )
             .map_err(|e| e.to_string())?;
             sources.extend([
                 out.join("SceneAccessibility.swift"),
                 root().join("apple/swift/Accessibility.swift"),
             ]);
-            if development && app == "product-tabs" && resident.is_none() {
+            if development && (app == "product-tabs" || resident.is_some()) {
                 sources.extend(
-                    ["Checks", "Reference"]
+                    ["Checks", "Reference", "Tree"]
                         .map(|n| root().join(format!("apple/tool/tests/accessibility/{n}.swift"))),
                 );
             }
+        }
+        if simulator && images && accessibility {
+            sources.push(root().join("apple/tool/tests/images/MixedChecks.swift"));
         }
         fs::write(out.join("Links.h"), header).map_err(|e| e.to_string())?;
         fs::write(out.join("Links.swift"), registry).map_err(|e| e.to_string())?;
@@ -378,6 +376,7 @@ fn app_product_at(
         "-target", triple, "-import-objc-header",
     ]);
     args.push(out.join("Bridge.h").display().to_string());
+    source_paths(&mut args, &out, &sdk);
     for directory in [out.clone(), root().join("apple/include")] {
         args.extend(["-I".into(), directory.display().to_string()]);
     }
@@ -410,7 +409,11 @@ fn app_product_at(
         (images, "IMAGES"),
         (accessibility, "ACCESSIBILITY"),
         (
-            accessibility && development && app == "product-tabs",
+            simulator && images && accessibility,
+            "IMAGE_ACCESSIBILITY_ACCEPTANCE",
+        ),
+        (
+            accessibility && development && (app == "product-tabs" || resident.is_some()),
             "ACCESSIBILITY_ACCEPTANCE",
         ),
         (
@@ -461,9 +464,8 @@ fn app_product_at(
         } else {
             "session"
         };
-        let catalogue = if images { "rust-images" } else { "rust" };
         let archive = root().join(format!(
-            "target/skelios/{catalogue}/{target}/release/libexact_apple_{piece}.a"
+            "target/skelios/rust/{target}/release/libexact_apple_{piece}.a"
         ));
         if !archive.is_file() {
             return Err(Failure::environment(format!(
@@ -593,9 +595,6 @@ fn directory_bytes(path: &Path) -> Result<u64> {
 
 fn plist(identifier: &str, images: bool) -> String {
     plist_with_network(identifier, "Hello", images)
-}
-fn plist_named(identifier: &str, name: &str) -> String {
-    plist_with_network(identifier, name, false)
 }
 fn plist_with_network(identifier: &str, name: &str, images: bool) -> String {
     let network = if images {

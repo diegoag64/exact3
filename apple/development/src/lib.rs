@@ -214,7 +214,7 @@ macro_rules! session_constructor {
                 Box::new(exact_apple_session::$platform(measure)),
                 links,
             ) {
-                Ok(s) => Box::into_raw(Box::new(s)).cast(),
+                Ok(s) => exact_apple_images::image_session(Box::into_raw(Box::new(s)).cast(), id),
                 Err(e) => {
                     eprintln!("host session refused: {e}");
                     std::ptr::null_mut()

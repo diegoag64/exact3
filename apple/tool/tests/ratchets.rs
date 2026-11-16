@@ -121,12 +121,9 @@ fn unchanged_image_free_product(app: &str, product: &build::Product) -> Result<(
         baseline[app]["sha256"].as_str().unwrap(),
         "{app} changes without images; select the image catalogue by use"
     );
-    let basis = baseline[app]["basis"]
-        .as_str()
-        .expect("record the product baseline basis");
     eprintln!(
-        "{app}: byte-identical to {basis}; executable {} bytes",
-        product.executable_bytes
+        "{app}: byte-identical to the stable device baseline; executable {} bytes, bundle {} bytes",
+        product.executable_bytes, product.bundle_bytes
     );
     Ok(())
 }

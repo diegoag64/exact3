@@ -157,3 +157,42 @@ fn a_stale_member_does_not_discard_the_other_images_natural_sizes() {
     let valid = observations(&s);
     assert_eq!(e.image_sizes(&valid[1..]), Verdict::Idle);
 }
+
+#[test]
+fn image_companion_keeps_each_visits_route_and_refuses_a_missing_route_seed() {
+    use exact_scene::Side;
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/app.contract");
+    let plan = contract::compile_path(&path).unwrap();
+    let mut base = Interim::from_plan(
+        &plan.encode(),
+        83,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::ALL,
+    )
+    .unwrap();
+    base.open("/").unwrap();
+    let core = base.walk().unwrap().unwrap();
+    let expected: Vec<_> = exact_scene::Entry::of(&core.sides)
+        .values()
+        .map(|(r, _)| (r.visit, r.route))
+        .collect();
+    assert!(!expected.is_empty() && expected.iter().all(|(_, route)| *route > 0));
+    let mut e = Imaged::new(base, 83).unwrap();
+    let revision = e.take_revision().unwrap().unwrap();
+    let accepts = |r: &Revision| {
+        r.entries
+            .iter()
+            .map(|r| (r.visit, r.route))
+            .collect::<Vec<_>>()
+            == expected
+    };
+    assert!(
+        accepts(&revision),
+        "the image companion drops retained route identities"
+    );
+    let mut seed = revision.clone();
+    seed.entries[0].route = 0;
+    assert!(!accepts(&seed));
+}

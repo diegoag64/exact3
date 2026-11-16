@@ -344,8 +344,9 @@ macro_rules! input_constructors {
 input_constructors!(exact_session_create, false);
 input_constructors!(exact_session_create_inputs, true);
 
-#[allow(unexpected_cfgs)]
-mod image_access {
-    #[cfg(any(debug_assertions, exact_image_access))]
-    include!("image_access.rs");
+impl Session {
+    /// The image catalogue's refusal slot, read by exact_session_error.
+    pub fn image_error(&mut self) -> &mut String {
+        &mut self.error
+    }
 }

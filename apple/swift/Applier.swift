@@ -113,6 +113,9 @@ final class SessionView: UIView {
 #if IMAGE_ACCEPTANCE
     var imageAcceptance: ImageProductChecks?
 #endif
+#if IMAGE_ACCESSIBILITY_ACCEPTANCE
+    var mixedAcceptance: MixedChecks?
+#endif
 #endif
 #if ACCESSIBILITY
     var accessObjects: [UInt32: (UInt32, UIAccessibilityElement)] = [:]
@@ -173,6 +176,9 @@ final class SessionView: UIView {
     func take() {
 #if IMAGE_ACCEPTANCE
         if imageAcceptance == nil && CommandLine.arguments.contains("--image-suite") { imageAcceptance = ImageProductChecks(self) }
+#endif
+#if IMAGE_ACCESSIBILITY_ACCEPTANCE
+        if mixedAcceptance == nil && CommandLine.arguments.contains("--image-accessibility-suite") { mixedAcceptance = MixedChecks(self) }
 #endif
 #if ACCESSIBILITY_ACCEPTANCE
         if accessibilityAcceptance == nil && CommandLine.arguments.contains("--accessibility-suite") { accessibilityAcceptance = AccessibilityChecks(self) }

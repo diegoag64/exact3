@@ -1,0 +1,14 @@
+#!/bin/sh
+# Keep catalogue source locations stable, including Cargo's generated directory names.
+set -eu
+workspace=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd -P)
+cargo_home=${CARGO_HOME:-"$HOME/.cargo"}
+toolchain=$("$1" --print sysroot)
+set -- "$@" \
+    "--remap-path-prefix=$workspace=exact3" \
+    "--remap-path-prefix=$cargo_home=cargo" \
+    "--remap-path-prefix=$toolchain=toolchain"
+if [ -n "${OUT_DIR:-}" ]; then
+    set -- "$@" "--remap-path-prefix=$OUT_DIR=exact3/generated/$CARGO_PKG_NAME"
+fi
+exec "$@"

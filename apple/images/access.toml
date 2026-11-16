@@ -1,3 +1,0 @@
-# Only the image catalogue compiles the internal image observation bridge.
-[build]
-rustflags = ["--cfg", "exact_image_access"]

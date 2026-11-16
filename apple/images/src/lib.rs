@@ -27,7 +27,20 @@ struct ImageSession {
     images: ImageScene,
     pending: std::collections::VecDeque<(Target, Event)>,
 }
-unsafe fn image_session(base: *mut c_void, id: u64) -> *mut c_void {
+impl ImageSession {
+    fn record(&mut self, result: Result<(), String>) -> bool {
+        let (accepted, error) = match result {
+            Ok(()) => (true, String::new()),
+            Err(error) => (false, error),
+        };
+        *self.base.image_error() = error;
+        accepted
+    }
+}
+/// Add the image companion to a session booted by the development catalogue.
+/// # Safety
+/// Base transfers an owned Session exactly once; the result uses exact_images_free.
+pub unsafe fn image_session(base: *mut c_void, id: u64) -> *mut c_void {
     let base = *Box::from_raw(base.cast::<Session>());
     match ImageScene::new(id) {
         Ok(images) => Box::into_raw(Box::new(ImageSession {
@@ -78,12 +91,25 @@ constructor!(
 /// Session is live, exclusive; release each returned revision once.
 #[no_mangle]
 pub unsafe extern "C" fn exact_images_take(raw: *mut c_void) -> *mut c_void {
+    take(raw, None)
+}
+/// The image publisher with accessibility state, selected by the generated registry.
+/// # Safety
+/// Session is live, exclusive; release each returned revision once.
+#[no_mangle]
+pub unsafe extern "C" fn exact_images_take_accessible(raw: *mut c_void) -> *mut c_void {
+    take(raw, Some(scene::access::read))
+}
+unsafe fn take(raw: *mut c_void, access: Option<scene::Access>) -> *mut c_void {
     let s = &mut *raw.cast::<ImageSession>();
-    let result = s.base.engine().and_then(|e| s.images.take(&mut e.engine));
+    let result = s
+        .base
+        .engine()
+        .and_then(|e| s.images.take_with_access(&mut e.engine, access));
     match result {
         Ok(r) => r.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast()),
         Err(e) => {
-            s.base.image_result(Err(e));
+            s.record(Err(e));
             ptr::null_mut()
         }
     }
@@ -105,7 +131,7 @@ pub unsafe extern "C" fn exact_images_acknowledge(
 ) -> bool {
     let s = &mut *raw.cast::<ImageSession>();
     let v = s.images.acknowledge(*a);
-    s.base.image_result(if v == Verdict::Accepted {
+    s.record(if v == Verdict::Accepted {
         Ok(())
     } else {
         Err(format!(
@@ -119,7 +145,7 @@ pub unsafe extern "C" fn exact_images_acknowledge(
 pub unsafe extern "C" fn exact_images_refuse(raw: *mut c_void, a: *const Acknowledgement) -> bool {
     let s = &mut *raw.cast::<ImageSession>();
     let v = s.images.refuse(*a);
-    s.base.image_result(if v == Verdict::Accepted {
+    s.record(if v == Verdict::Accepted {
         Ok(())
     } else {
         Err(format!(
@@ -158,7 +184,7 @@ pub unsafe extern "C" fn exact_images_sizes(
         return true;
     }
     if records.is_null() || arena.is_null() {
-        return s.base.image_result(Err(
+        return s.record(Err(
             "image size records and source arena must be present; report the shown source".into(),
         ));
     }
@@ -170,7 +196,7 @@ pub unsafe extern "C" fn exact_images_sizes(
             .and_then(|b| b.get(..r.source_count as usize))
             .and_then(|b| std::str::from_utf8(b).ok());
         let Some(source) = text else {
-            return s.base.image_result(Err(
+            return s.record(Err(
                 "image size source is outside its UTF-8 arena; report the shown source".into(),
             ));
         };
@@ -187,7 +213,7 @@ pub unsafe extern "C" fn exact_images_sizes(
     let v = s.base.engine().ok().map_or(Verdict::Ended, |e| {
         s.images.sizes::<_, false>(&mut e.engine, &sizes)
     });
-    s.base.image_result(match v {
+    s.record(match v {
         Verdict::Accepted | Verdict::Idle | Verdict::Dropped => Ok(()),
         v => Err(format!(
             "image size {v:?}; report positive finite dimensions for the shown identity"
@@ -231,7 +257,7 @@ pub unsafe extern "C" fn exact_images_text(
             ));
             true
         }
-        Err(e) => s.base.image_result(Err(e)),
+        Err(e) => s.record(Err(e)),
     }
 }
 /// # Safety
@@ -245,7 +271,15 @@ pub unsafe extern "C" fn exact_images_run(raw: *mut c_void) -> bool {
             .ok()
             .is_some_and(|e| s.images.target(&e.engine, target))
         {
-            if !s.base.image_post(event) {
+            let result = s.base.engine().and_then(|e| {
+                let v = e.post(event);
+                if v == Verdict::Queued {
+                    Ok(())
+                } else {
+                    Err(format!("post {v:?}; retry input when the queue has room"))
+                }
+            });
+            if !s.record(result) {
                 return false;
             }
         }

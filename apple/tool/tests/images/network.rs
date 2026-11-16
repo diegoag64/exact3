@@ -38,6 +38,9 @@ pub fn png(width: u32, height: u32) -> Vec<u8> {
 }
 impl Server {
     pub fn start() -> Self {
+        Self::with_drain(true)
+    }
+    fn with_drain(drain: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -76,6 +79,11 @@ impl Server {
                     let content = if path.ends_with("/rows") {"application/json"}else{"image/png"};
                     let header = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: {content}\r\nCache-Control: max-age=60\r\nConnection: close\r\n\r\n", body.len());
                     let _ = socket.write_all(header.as_bytes()).and_then(|_| socket.write_all(body));
+                    if drain {
+                        let _ = socket.shutdown(std::net::Shutdown::Write);
+                        let mut remaining = [0; 4096];
+                        while socket.read(&mut remaining).is_ok_and(|n| n > 0) {}
+                    }
                 }));
             }
             for client in clients {
@@ -97,4 +105,26 @@ impl Drop for Server {
             thread.join().unwrap();
         }
     }
+}
+
+fn body_response(drain: bool) -> std::io::Result<Vec<u8>> {
+    use std::net::{Shutdown, TcpStream};
+    let server = Server::with_drain(drain);
+    let mut socket = TcpStream::connect(server.base.strip_prefix("http://").unwrap())?;
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut request = b"GET /fast HTTP/1.1\r\nHost: localhost\r\nContent-Length: 65536\r\nConnection: close\r\n\r\n".to_vec();
+    request.extend(vec![b'x'; 65536]);
+    socket.write_all(&request)?;
+    socket.shutdown(Shutdown::Write)?;
+    let mut response = vec![];
+    socket.read_to_end(&mut response)?;
+    assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    assert_eq!(server.counts.lock().unwrap().get("/fast"), Some(&1));
+    Ok(response)
+}
+#[test]
+fn http_body_is_consumed_before_the_connection_closes() {
+    body_response(true).expect("a complete request must not reset its response");
+    let refused = body_response(false).unwrap_err();
+    eprintln!("unread-body seed refused: {refused}");
 }

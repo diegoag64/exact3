@@ -174,3 +174,6 @@ mod natural;
 
 #[path = "images/bytes.rs"]
 mod bytes;
+
+#[path = "images/accessibility.rs"]
+mod accessibility;

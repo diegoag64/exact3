@@ -9,7 +9,7 @@ pub type Ledger = BTreeMap<String, u64>;
 
 /// What the link map's symbols do not cover in the stripped executable.
 pub const UNOWNED: &str = "headers-alignment-and-linkedit";
-/// Generated source locations vary with the build root, under the total byte ceiling.
+/// Remapped generated source locations are stable under the named code ceiling.
 pub const BUILD_PATHS: &str = "build-source-paths";
 const RESOURCE: &str = "resource:";
 
@@ -139,9 +139,7 @@ fn group(name: &str, object: &str) -> String {
     } else if object.contains("compiler_builtins") {
         "rust:compiler_builtins".into()
     } else if object.contains(".a(")
-        && name.starts_with("literal string: /")
-        && name.contains("/release/build/")
-        && name.contains("/out/")
+        && name.starts_with("literal string: exact3/generated/")
         && name.ends_with(".rs")
     {
         BUILD_PATHS.into()
@@ -167,7 +165,7 @@ pub fn executable_bytes(ledger: &Ledger) -> u64 {
         .sum()
 }
 
-/// Named code groups are ceilings; build paths and headers are attributed under the total ceiling.
+/// Named code and source-path groups are ceilings; headers remain under the total ceiling.
 /// Measured groups must still account for every measured byte.
 pub fn check(
     app: &str,
@@ -178,7 +176,7 @@ pub fn check(
 ) -> Vec<String> {
     let mut failures = Vec::new();
     for (name, &now) in measured {
-        if name == UNOWNED || name == BUILD_PATHS || name.starts_with(RESOURCE) {
+        if name == UNOWNED || name.starts_with(RESOURCE) {
             continue;
         }
         match recorded.get(name) {

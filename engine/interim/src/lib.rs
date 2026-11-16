@@ -816,10 +816,6 @@ engine!(impl<S: Answering> Engine for Calling<S>);
 
 engine!(impl<const INPUTS: bool> Engine for Selected<INPUTS>);
 
-#[allow(unexpected_cfgs)]
-mod image_access {
-    #[cfg(any(debug_assertions, exact_image_access))]
-    include!("image_access.rs");
-}
+mod image_access;
 // Last, so that no line above moves: a panic location in a host names its line.
 mod observe;

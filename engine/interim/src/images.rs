@@ -1,7 +1,4 @@
 //! The optional image publication and observation path; the core engine holds none of it.
-#![allow(unexpected_cfgs)]
-#[cfg(all(not(debug_assertions), not(exact_image_access)))]
-compile_error!("the image catalogue needs its internal access module; build with --config apple/images/access.toml");
 use exact_engine_api::*;
 use exact_engine_interim::{Answering, Declared, Interim};
 use exact_image_api::*;
@@ -25,12 +22,22 @@ impl ImageScene {
         &mut self,
         engine: &mut Interim<S>,
     ) -> Result<Option<scene::Revision>, String> {
+        self.take_with_access(engine, None)
+    }
+    /// Publish accessibility state only when the host's registry selects its reader.
+    pub fn take_with_access<S: Answering>(
+        &mut self,
+        engine: &mut Interim<S>,
+        access: Option<scene::Access>,
+    ) -> Result<Option<scene::Revision>, String> {
         if self.flight {
             return Ok(None);
         }
-        let revision = engine.image_layout(|kernel, visits| {
+        let revision = engine.image_layout(|kernel, visits, routes| {
             let facts = scene::Facts {
                 visits,
+                routes,
+                access,
                 ..scene::Facts::default()
             };
             self.producer.publish(kernel, &facts)
@@ -70,9 +77,10 @@ impl ImageScene {
             return false;
         }
         engine
-            .image_read(|kernel, visits| {
+            .image_read(|kernel, visits, routes| {
                 let facts = scene::Facts {
                     visits,
+                    routes,
                     ..scene::Facts::default()
                 };
                 let current = scene::walk(kernel, &facts)
@@ -96,7 +104,7 @@ impl ImageScene {
         let mut changes = BTreeMap::new();
         let mut stale = false;
         let validation = engine
-            .image_read(|kernel, _| {
+            .image_read(|kernel, _, _| {
                 for size in sizes {
                     if size.session != self.session {
                         return Verdict::WrongSession;
