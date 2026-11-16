@@ -35,21 +35,17 @@ impl<D: DataSource> Runner<D> {
         what: &str,
     ) -> Result<CommitReceipt, RunnerError> {
         let what = format!("{what} ({} asked again)", which.len());
-        let was_poisoned = self.poisoned;
         let checkpoint = self.checkpoint();
         self.refresh_next.extend(which);
-        let result = if self.poisoned {
-            Err(RunnerError::Poisoned)
-        } else {
-            self.settle(false)
-                .and_then(|_| self.gate_step())
-                .and_then(|_| self.update())
-        };
-        self.conclude(checkpoint, &result, was_poisoned);
+        let result = self
+            .settle(false)
+            .and_then(|_| self.gate_step())
+            .and_then(|_| self.update());
+        self.conclude(checkpoint, &result);
         self.arm_next(result.is_ok());
-        self.log_outcome(&what, &result, was_poisoned);
+        self.log_outcome(&what, &result);
         match result {
-            Err(e) if !self.poisoned && !self.reconciling.is_empty() => {
+            Err(e) if !self.reconciling.is_empty() => {
                 let owed = std::mem::take(&mut self.reconciling);
                 self.give_up(&owed, &e);
                 self.commit_again(Vec::new(), "the reads a refused commit owed")
@@ -619,7 +615,6 @@ mod tests {
         // `none` conforms to the resource's type, but the derive's unwrap
         // traps before updating the tree. The standing value is restored.
         refuse(&mut r, request.ticket);
-        assert!(!r.is_poisoned());
         assert_failed_without_replay(&mut r, request.ticket);
         let failure = r.resources[0].failed_why.as_ref().unwrap();
         assert_eq!(failure.code, FailureCode::Error);
@@ -634,7 +629,6 @@ mod tests {
         // As the ordered one above: the host has no later reply for it, so the trapped commit lets it go rather
         // than leaving it pending forever (and a clock or a `pending(…)` waiting on it).
         refuse_unordered(&mut r, request.ticket);
-        assert!(!r.is_poisoned());
         assert_failed_without_replay(&mut r, request.ticket);
         let failure = r.resources[0].failed_why.as_ref().unwrap();
         assert!(failure.message.contains("UnwrapNone"), "{failure:?}");
@@ -648,7 +642,6 @@ mod tests {
         // The host delivers its one reply; the source takes it (`none` conforms), and the derive's unwrap traps the
         // commit. Nothing is left to answer it: it is let go, keeping the standing value, not pending forever.
         assert!(r.fulfill(request.ticket, response(200)).unwrap().is_some());
-        assert!(!r.is_poisoned());
         assert_failed_without_replay(&mut r, request.ticket);
         let failure = r.resources[0].failed_why.as_ref().unwrap();
         assert!(failure.message.contains("UnwrapNone"), "{failure:?}");

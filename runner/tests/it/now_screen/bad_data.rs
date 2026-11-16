@@ -1,5 +1,5 @@
-//! Bad data is not a reason to restart; what still poisons, and what a
-//! poisoned runner leaks (nothing).
+//! Bad data is not a reason to restart; what refuses a turn, and what a
+//! refused turn leaks (nothing).
 use super::*;
 
 /// A repeated key is the data's error, not a reason to restart.
@@ -20,7 +20,7 @@ impl DataSource for Duplicates {
 
 /// `label` answers `some` until `poke` has run, then `none`, which a
 /// `when`'s subject unwraps: a trap in a region's subject, key or row
-/// initializer still poisons (LLP 1017.003 D3).
+/// initializer refuses the commit (LLP 1017.003 D3).
 pub(super) struct Fragile;
 
 impl DataSource for Fragile {
@@ -82,7 +82,7 @@ pub(super) fn fragile() -> Runner<Fragile> {
 }
 
 #[test]
-fn repeated_keys_render_in_order_and_a_poisoned_runner_leaks_no_commands() {
+fn repeated_keys_render_in_order_and_a_refused_turn_leaks_no_commands() {
     let (plan, _) = now_screen();
     let r = Runner::boot(
         plan,
@@ -92,14 +92,14 @@ fn repeated_keys_render_in_order_and_a_poisoned_runner_leaks_no_commands() {
         "/",
     )
     .unwrap();
-    assert!(!r.is_poisoned());
     assert!(
         r.journal()
             .any(|l| l.contains("repeats; this row is d1:s:same")),
         "{:?}",
         r.journal().collect::<Vec<_>>()
     );
-    // A runner poisoned after commit leaks no commands, even ones queued earlier.
+    // A refused turn issues none of its commands; those of earlier
+    // accepted turns stand, and the next accepted turn issues its own.
     let mut r = fragile();
     r.act("tick", vec![]).unwrap();
     assert!(matches!(
@@ -111,9 +111,11 @@ fn repeated_keys_render_in_order_and_a_poisoned_runner_leaks_no_commands() {
             }
         ))
     ));
-    assert!(r.is_poisoned());
-    assert!(r.take_commands().is_empty(), "no command survives a poison");
-    assert!(matches!(r.act("tick", vec![]), Err(RunnerError::Poisoned)));
+    assert_eq!(r.take_commands().len(), 1, "only the accepted tick's");
+    assert_eq!(r.slot("pokes"), Some(&Value::Number(0.)));
+    r.act("tick", vec![]).unwrap();
+    assert_eq!(r.take_commands().len(), 1);
+    assert_eq!(r.slot("ticks"), Some(&Value::Number(2.)));
 }
 
 /// Data a row's grammar refuses is CSS's invalid value at computed-value
@@ -185,7 +187,6 @@ fn an_invalid_value_from_data_unsets_its_row_and_is_journaled() {
     };
     assert!(has_background(&r));
     r.act("paint", vec![Value::str("not a colour")]).unwrap();
-    assert!(!r.is_poisoned());
     assert!(!has_background(&r), "unset, as CSS does an invalid value");
     assert!(r
         .journal()
@@ -259,7 +260,6 @@ fn a_binding_that_traps_unsets_its_row_and_the_runner_goes_on() {
     assert!(opacity(&r));
     let before = r.journal().count();
     r.act("grow", vec![]).unwrap();
-    assert!(!r.is_poisoned());
     assert_eq!(text(&r, "names"), None, "the text's row is unset");
     assert!(!opacity(&r), "and the style's");
     let trapped: Vec<_> = r
@@ -306,8 +306,8 @@ fn traps_name_the_evaluation_and_bound_without_changing_the_token() {
         ("", "      Child(n=n)\ncomponent Child\n  props\n    n: number\n  derive visible = range(n).map(i => range(200).includes(i))\n  view\n    for x in visible key=x\n      text `${x}`\n", "each subject", true),
         ("", "      for x in [1] key=range(n).map(i => range(200).includes(i)).length\n        text `${x}`\n", "each key", true),
     ];
-    for (declarations, view, label, poisoned) in cases {
-        let source = format!("component App\n  state n = 1\n  action grow\n    n = 225\n{declarations}  view\n    column\n{view}");
+    for (declarations, view, label, in_view) in cases {
+        let source = format!("component App\n  state n = 1\n  action grow\n    n = 225\n  action shrink\n    n = 2\n{declarations}  view\n    column\n{view}");
         let mut r = Runner::boot(
             contract::compile(&source).unwrap(),
             Schedule::default(),
@@ -325,14 +325,17 @@ fn traps_name_the_evaluation_and_bound_without_changing_the_token() {
             )),
             "{text}"
         );
-        if poisoned {
+        if in_view {
             assert!(
                 text.contains(" in view ") && text.contains("(site "),
                 "{text}"
             );
         }
-        assert_eq!(r.is_poisoned(), poisoned, "{text}");
         assert!(r.journal().any(|line| line.contains(&text)), "{text}");
+        // The refusal left the state as it was, and the next turn stands.
+        assert_eq!(r.slot("n"), Some(&Value::Number(1.)), "{text}");
+        r.act("shrink", vec![]).unwrap();
+        assert_eq!(r.slot("n"), Some(&Value::Number(2.)), "{text}");
     }
 }
 
@@ -380,5 +383,4 @@ fn boot_commit_and_event_traps_name_their_reset_point() {
         format!("{error:?}").contains("press argument 1: past the 65,536"),
         "{error:?}"
     );
-    assert!(!r.is_poisoned());
 }

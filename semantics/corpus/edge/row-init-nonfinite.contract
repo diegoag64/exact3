@@ -1,5 +1,7 @@
 // A row slot's initializer that evaluates to a non-finite number: the row
-// cannot be created. Rows appear when `shown` grows.
+// cannot be created, and the commit that would create it is refused.
+// Rows appear when `shown` grows; `shown` stays where the last accepted
+// commit left it, and the next event commits.
 shape Item
   n: number
 
@@ -8,13 +10,17 @@ component App
   resource b = items(2) as shape Item[]
   derive items = a.length >= b.length ? a : b
   state shown = 0
+  state other = 0
   derive visible = items.filter((it, i) => i < shown)
   action more
     shown = shown + 1
+  action note
+    other = other + 1
   view
     column
-      text `${shown}` testId="shown"
+      text `${shown} ${other}` testId="shown"
       button "more" press=more testId="more"
+      button "note" press=note testId="note"
       for it, i in visible key=i
         Inv(item=it, index=i)
 
@@ -29,4 +35,8 @@ component Inv
 test "growing"
   tap "more"
   tap "more"
-  tap "more"
+  expect state shown == 0
+  expect text "shown" == "0 0"
+  tap "note"
+  expect state other == 1
+  expect text "shown" == "0 1"

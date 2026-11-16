@@ -96,7 +96,6 @@ fn dynamic_svg_lengths_are_unset_and_diagnosed_then_recover() {
                 );
             }
         }
-        assert!(!r.is_poisoned());
         for (id, prop) in [
             ("marker", PropId::Orient),
             ("offset", PropId::Offset),

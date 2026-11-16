@@ -261,7 +261,6 @@ impl<D: DataSource> Runner<D> {
         fetch: Option<u64>,
         outcome: Outcome,
     ) -> Result<Option<CommitReceipt>, RunnerError> {
-        let was_poisoned = self.poisoned;
         let checkpoint = self.checkpoint();
         let pos =
             (self.pending.iter().position(|p| p.ticket == stream)).expect("found by turn_stream");
@@ -274,10 +273,10 @@ impl<D: DataSource> Runner<D> {
         self.mapper_turns.landing = true;
         let result = self.as_invocation_caused(origin, id, causes, |r| r.fulfill_inner(p, outcome));
         self.mapper_turns.landing = false;
-        self.conclude(checkpoint, &result, was_poisoned);
+        self.conclude(checkpoint, &result);
         self.as_invocation_caused(origin, id, causes, |r| r.arm_then(result.is_ok()));
         self.arm_next(result.is_ok());
-        self.log_outcome(&what, &result, was_poisoned);
+        self.log_outcome(&what, &result);
         if let (Err(e), true) = (&result, self.holds(stream)) {
             return self.release_failed_as_asked(stream, target, Failure::of(e));
         }

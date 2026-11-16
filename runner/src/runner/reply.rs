@@ -139,7 +139,6 @@ impl<D: DataSource> Runner<D> {
             return self.reask_answered(ticket, outcome, &summary);
         }
         self.overrun.replied = false;
-        let was_poisoned = self.poisoned;
         let checkpoint = self.checkpoint();
         let p = self.pending.remove(pos);
         self.sync_pending_flags();
@@ -153,11 +152,11 @@ impl<D: DataSource> Runner<D> {
         let (origin, id) = (self.ticket_origin(ticket), self.ticket_id(ticket));
         let causes = self.ticket_causes(ticket);
         let result = self.as_invocation_caused(origin, id, causes, |r| r.fulfill_inner(p, outcome));
-        self.conclude(checkpoint, &result, was_poisoned);
+        self.conclude(checkpoint, &result);
         // Its `then` is armed under the same origin, invocation and causes.
         self.as_invocation_caused(origin, id, causes, |r| r.arm_then(result.is_ok()));
         self.arm_next(result.is_ok());
-        self.log_outcome(&what, &result, was_poisoned);
+        self.log_outcome(&what, &result);
         if let (Some(handles), Err(_)) = (handles, &result) {
             self.dispose(handles, "its commit was refused");
         }
@@ -196,7 +195,6 @@ impl<D: DataSource> Runner<D> {
         outcome: Outcome,
         summary: &str,
     ) -> Result<Option<CommitReceipt>, RunnerError> {
-        let was_poisoned = self.poisoned;
         // An upload's bytes sent: it has reached the network (D10), which a
         // refused commit of this message does not undo.
         let upload = self.pending[pos].upload;
@@ -231,11 +229,11 @@ impl<D: DataSource> Runner<D> {
         let left = !self.store.take_sockets().is_empty();
         let mapper = |b: &crate::SocketSend| matches!(b.origin, crate::SocketOrigin::Mapper(_));
         let replied = left || self.sockets[before..].iter().any(mapper);
-        self.conclude(checkpoint, &result, was_poisoned);
+        self.conclude(checkpoint, &result);
         crate::stream_timing::committed(result.is_ok());
         self.as_invocation_caused(origin, id, causes, |r| r.arm_then(result.is_ok()));
         self.arm_next(result.is_ok());
-        self.log_outcome(&what, &result, was_poisoned);
+        self.log_outcome(&what, &result);
         // Or by one whose answer reopened the stream, which sends none.
         if replied && (result.is_err() || left) {
             let why = (result.as_ref().err())
@@ -255,9 +253,6 @@ impl<D: DataSource> Runner<D> {
         p: PendingReq,
         outcome: Outcome,
     ) -> Result<CommitReceipt, RunnerError> {
-        if self.poisoned {
-            return Err(RunnerError::Poisoned);
-        }
         let name = self.target_name(p.target);
         let turn = std::mem::take(&mut self.mapper_turns.landing);
         let message = p.stream.is_some() && !outcome.messages().is_empty();

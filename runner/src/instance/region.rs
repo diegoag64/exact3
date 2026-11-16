@@ -159,41 +159,57 @@ impl RegionInst {
                 // the general path if indices could cease to be unique f64s.
                 if deps.index_keys[index] && items.len() as u64 <= 1 << 53 {
                     let mut changed = items.len() != rows.len();
-                    for (position, item) in items.iter().enumerate() {
-                        let mut frame = Frame {
-                            item: Some(item.clone()),
-                            index: Some(position),
-                            key: u
-                                .env
-                                .demand
-                                .map(|_| Box::new(Value::Number(position as f64))),
-                            bound: None,
-                            ..Default::default()
-                        };
-                        if let Some(r) = rows.get_mut(position) {
-                            changed |= Self::update_item(u, r, frames, frame, body)?;
-                        } else {
-                            let slots = new_row_slots(plan, arm, body, &mut slots_needed);
-                            frame.region = Some(self.region.0);
-                            frame.row = slots.clone();
-                            let inner = with_frame(frames, frame.clone());
-                            if let (Some(arm), Some(slots)) = (arm, slots.as_ref()) {
-                                init_owned(u, arm, slots, &inner)?;
+                    let kept = rows.len();
+                    let result = (|| {
+                        for (position, item) in items.iter().enumerate() {
+                            let mut frame = Frame {
+                                item: Some(item.clone()),
+                                index: Some(position),
+                                key: u
+                                    .env
+                                    .demand
+                                    .map(|_| Box::new(Value::Number(position as f64))),
+                                bound: None,
+                                ..Default::default()
+                            };
+                            if let Some(r) = rows.get_mut(position) {
+                                changed |= Self::update_item(u, r, frames, frame, body)?;
+                            } else {
+                                let slots = new_row_slots(plan, arm, body, &mut slots_needed);
+                                frame.region = Some(self.region.0);
+                                frame.row = slots.clone();
+                                let inner = with_frame(frames, frame.clone());
+                                if let (Some(arm), Some(slots)) = (arm, slots.as_ref()) {
+                                    init_owned(u, arm, slots, &inner)?;
+                                }
+                                let roots = realize(u, None, arm, &inner)?;
+                                rows.push(Row {
+                                    key: Value::Number(position as f64),
+                                    dup: 0,
+                                    frame,
+                                    roots,
+                                    slots,
+                                });
                             }
-                            let roots = realize(u, None, arm, &inner)?;
-                            rows.push(Row {
-                                key: Value::Number(position as f64),
-                                dup: 0,
-                                frame,
-                                roots,
-                                slots,
-                            });
                         }
+                        Ok(())
+                    })();
+                    if let Err(e) = result {
+                        rows.truncate(kept);
+                        return Err(e);
                     }
-                    for gone in rows.drain(items.len()..) {
-                        destroy_all(u, gone.roots);
+                    let removed: Vec<_> = (items.len()..).zip(rows.drain(items.len()..)).collect();
+                    for (_, gone) in &removed {
+                        destroy_all(u, &gone.roots);
                     }
-                    self.subject = Some(subject);
+                    if changed {
+                        let from = (0..kept.min(items.len())).map(Some);
+                        u.record_rows(
+                            from.chain((kept..items.len()).map(|_| None)).collect(),
+                            removed,
+                        );
+                    }
+                    u.record_subject(&mut self.subject, subject);
                     return Ok(changed);
                 }
                 // Key every item. A repeated key is the data's error, not the
@@ -236,7 +252,7 @@ impl RegionInst {
                     for (r, (_, _, _, frame)) in rows.iter_mut().zip(keyed) {
                         roots |= Self::update_item(u, r, frames, frame, body)?;
                     }
-                    self.subject = Some(subject);
+                    u.record_subject(&mut self.subject, subject);
                     return Ok(roots);
                 }
                 for (text, key, _, _) in &mut keyed {
@@ -262,8 +278,6 @@ impl RegionInst {
                 // Keep old order for destruction, which is observable in receipts.
                 let mut old: Vec<Option<Row>> =
                     std::mem::take(rows).into_iter().map(Some).collect();
-                #[cfg(test)]
-                u.refusal_point("each_move")?;
                 // Old rows by identity, sorted; of rows with one identity the
                 // last is found, as a map built from them would keep it.
                 let idents: Vec<String> = old
@@ -283,48 +297,71 @@ impl RegionInst {
                 });
                 let mut roots = keyed.len() != old.len();
                 let mut next = Vec::with_capacity(keyed.len());
-                for (position, (key_text, key, dup, mut frame)) in keyed.into_iter().enumerate() {
-                    let found = by_key
-                        .binary_search_by(|&i| idents[i].as_str().cmp(&key_text))
-                        .ok()
-                        .map(|at| by_key[at]);
-                    let existing = found.and_then(|i| old[i].take());
-                    frame.region = Some(self.region.0);
-                    match existing {
-                        Some(mut r) => {
-                            roots |= found != Some(position);
-                            roots |= Self::update_item(u, &mut r, frames, frame, body)?;
-                            next.push(r);
-                        }
-                        None => {
-                            roots = true;
-                            // A new row: its slots start from their initializers,
-                            // evaluated here so an initializer may read the item.
-                            let slots = new_row_slots(plan, arm, body, &mut slots_needed);
-                            frame.row = slots.clone();
-                            let inner = with_frame(frames, frame.clone());
-                            if let (Some(arm), Some(slots)) = (arm, slots.as_ref()) {
-                                init_owned(u, arm, slots, &inner)?;
+                let result = (|| {
+                    #[cfg(test)]
+                    u.refusal_point("each_move")?;
+                    for (position, (key_text, key, dup, mut frame)) in keyed.into_iter().enumerate()
+                    {
+                        let found = by_key
+                            .binary_search_by(|&i| idents[i].as_str().cmp(&key_text))
+                            .ok()
+                            .map(|at| by_key[at]);
+                        let existing = found.and_then(|i| old[i].take());
+                        frame.region = Some(self.region.0);
+                        match existing {
+                            Some(mut r) => {
+                                roots |= found != Some(position);
+                                let updated = Self::update_item(u, &mut r, frames, frame, body);
+                                next.push((found, r));
+                                roots |= updated?;
                             }
-                            let roots = realize(u, None, arm, &inner)?;
-                            if dup > 0 {
-                                u.notes.push(repeated(self.region, &key, &key_text));
+                            None => {
+                                roots = true;
+                                // A new row: its slots start from their initializers,
+                                // evaluated here so an initializer may read the item.
+                                let slots = new_row_slots(plan, arm, body, &mut slots_needed);
+                                frame.row = slots.clone();
+                                let inner = with_frame(frames, frame.clone());
+                                if let (Some(arm), Some(slots)) = (arm, slots.as_ref()) {
+                                    init_owned(u, arm, slots, &inner)?;
+                                }
+                                let roots = realize(u, None, arm, &inner)?;
+                                if dup > 0 {
+                                    u.notes.push(repeated(self.region, &key, &key_text));
+                                }
+                                next.push((
+                                    None,
+                                    Row {
+                                        key,
+                                        dup,
+                                        frame,
+                                        roots,
+                                        slots,
+                                    },
+                                ));
                             }
-                            next.push(Row {
-                                key,
-                                dup,
-                                frame,
-                                roots,
-                                slots,
-                            });
                         }
                     }
+                    Ok(())
+                })();
+                // A refusal puts every old row back in its place; new rows go.
+                if let Err(e) = result {
+                    for (from, row) in next {
+                        if let Some(i) = from {
+                            old[i] = Some(row);
+                        }
+                    }
+                    *rows = old.into_iter().flatten().collect();
+                    return Err(e);
                 }
-                for gone in old.into_iter().flatten() {
-                    destroy_all(u, gone.roots);
+                let removed: Vec<_> = (0..).zip(old).filter_map(|(i, r)| Some((i, r?))).collect();
+                for (_, gone) in &removed {
+                    destroy_all(u, &gone.roots);
                 }
-                *rows = next;
-                self.subject = Some(subject);
+                let from = next.iter().map(|(from, _)| *from).collect();
+                *rows = next.into_iter().map(|(_, row)| row).collect();
+                u.record_rows(from, removed);
+                u.record_subject(&mut self.subject, subject);
                 Ok(roots)
             }
             _ => Ok(false),
@@ -351,7 +388,7 @@ impl RegionInst {
         }
         frame.region = r.frame.region;
         frame.row = r.slots.clone();
-        r.frame = frame;
+        u.record_frame(r, frame, dirty == 0);
         update_row(u, r, frames, dirty, body)
     }
 
@@ -373,22 +410,27 @@ impl RegionInst {
             // arm instance, and the slots it owns, stay.
             let dirty = crate::compare::changed_fields(&frame.bound, &new_frame.bound);
             if dirty != 0 {
-                frame.bound = new_frame.bound;
+                u.record_bound(&mut frame.bound, new_frame.bound);
             }
             let saved = u.enter(dirty, frame.row.as_ref());
-            let result = update_all(u, roots, &with_frame(frames, frame.scope()));
+            let inner = with_frame(frames, frame.scope());
+            let result = u.within(u.recording().then_some(Step::Arm), |u| {
+                update_all(u, roots, &inner)
+            });
             u.leave(saved);
             return result;
         }
         // The shown arm's instance ends, and with it the slots it owned; a
         // newly shown arm's start from their initializers, evaluated in its
         // frames, after settlement (LLP 1017 P4c).
-        let old = std::mem::take(roots);
+        destroy_all(u, roots);
+        let old = (
+            std::mem::replace(arm, want),
+            std::mem::replace(frame, new_frame),
+        );
+        u.record_arm(old.0, old.1, std::mem::take(roots));
         #[cfg(test)]
         u.refusal_point("switch")?;
-        destroy_all(u, old);
-        *arm = want;
-        *frame = new_frame;
         if let Some(i) = want {
             frame.region = Some(region.0);
             let arm_id = plan.region(region).arms.iter().nth(i);
@@ -421,12 +463,12 @@ impl RegionInst {
         }
     }
 
-    pub(super) fn destroy(self, u: &mut Update<'_>) {
-        match self.active {
+    pub(super) fn destroy(&self, u: &mut Update<'_>) {
+        match &self.active {
             Active::Arm { roots, .. } => destroy_all(u, roots),
             Active::Rows { rows } => {
                 for r in rows {
-                    destroy_all(u, r.roots);
+                    destroy_all(u, &r.roots);
                 }
             }
         }

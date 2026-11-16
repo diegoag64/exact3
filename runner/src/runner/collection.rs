@@ -95,9 +95,6 @@ impl<D: DataSource> Runner<D> {
         feedback: CollectionFeedback,
         fill: CollectionFill,
     ) -> Result<Advanced, RunnerError> {
-        if self.poisoned {
-            return Err(RunnerError::Poisoned);
-        }
         if feedback.validate().is_err()
             || !fill.velocity.is_finite()
             || fill
@@ -111,7 +108,10 @@ impl<D: DataSource> Runner<D> {
         let view = feedback.view;
         let mut tree = self.tree.take().expect("booted");
         let mut ids = std::mem::take(&mut self.ids);
-        let result = {
+        // A report is its own transaction: refused, the lists are as they were.
+        let mut turn = self.spare_turn.take().unwrap_or_default();
+        ids.mark(&mut turn);
+        let (turn, result) = {
             let cell_margins = |view| super::collection::cell_margins(&self.kernel, view);
             let scroll_margin = |view| scroll_margin(&self.kernel, view);
             let scroll_padding = |view| scroll_padding(&self.kernel, view);
@@ -127,18 +127,21 @@ impl<D: DataSource> Runner<D> {
             if self.kernel.arena().env().cell_spaces {
                 update.cell_margins = Some(&cell_margins);
             }
-            tree.update_collection(&mut update, feedback, fill)
-                .map(|changed| {
-                    (
-                        changed,
-                        update.ops,
-                        update.surfaces,
-                        update.notes,
-                        update.renewed,
-                        update.shown,
-                        update.refused,
-                    )
-                })
+            update.turn = Some(turn);
+            let result = tree.update_collection(&mut update, feedback, fill);
+            let turn = update.turn.take().expect("given");
+            let result = result.map(|changed| {
+                (
+                    changed,
+                    update.ops,
+                    update.surfaces,
+                    update.notes,
+                    update.renewed,
+                    update.shown,
+                    update.refused,
+                )
+            });
+            (turn, result)
         };
         self.tree = Some(tree);
         self.ids = ids;
@@ -153,11 +156,10 @@ impl<D: DataSource> Runner<D> {
                 (changed, ops, surfaces)
             }
             Err(error) => {
+                self.end_turn(turn, false);
                 // This category is emitted only by pre-mutation geometry
                 // validation. A bad host report must leave the runner usable.
-                if !matches!(error, InstanceError::InvalidCollectionFeedback) {
-                    self.poison();
-                }
+                if !matches!(error, InstanceError::InvalidCollectionFeedback) {}
                 return Err(error.into());
             }
         };
@@ -185,11 +187,12 @@ impl<D: DataSource> Runner<D> {
                     });
                 }
                 Err(error) => {
-                    self.poison();
+                    self.end_turn(turn, false);
                     return Err(error);
                 }
             }
         }
+        self.end_turn(turn, true);
         // @ref LLP 1010 — a list on a route its stack keeps covered (a deep
         // link's root, a feed under a thread) is hidden and inert: its edge
         // waits, armed, for the route to show, so nothing is asked for a
@@ -255,7 +258,6 @@ impl<D: DataSource> Runner<D> {
                             self.deferred_edges.retain(|(v, _)| *v != view);
                             self.deferred_edges.push((view, targets));
                             if let Err(error) = self.wake_deferred_edges() {
-                                self.poison();
                                 result.error = Some(error);
                                 break;
                             }
@@ -280,9 +282,6 @@ impl<D: DataSource> Runner<D> {
     /// the window and its rows stay the last report's, for a host that
     /// waits for more travel before its next one.
     pub fn collection_shown(&mut self, view: ViewId, offset: f64) -> Result<Advanced, RunnerError> {
-        if self.poisoned {
-            return Err(RunnerError::Poisoned);
-        }
         let mut result = Advanced {
             receipts: Vec::new(),
             now_ms: self.now_ms,
@@ -311,7 +310,6 @@ impl<D: DataSource> Runner<D> {
                     receipt,
                 }),
                 Err(error) => {
-                    self.poison();
                     return Err(error);
                 }
             }

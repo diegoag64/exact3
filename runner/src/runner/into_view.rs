@@ -48,9 +48,6 @@ impl<D: DataSource> Runner<D> {
         view: ViewId,
         index: usize,
     ) -> Result<Option<CommitReceipt>, RunnerError> {
-        if self.poisoned {
-            return Err(RunnerError::Poisoned);
-        }
         let Some(lists) = self.links.lists else {
             return Ok(None);
         };
@@ -66,9 +63,6 @@ impl<D: DataSource> Runner<D> {
     /// <list> into <key>` asks (LLP 1070.000 §5): the same request an
     /// action's command makes, committed now. Its outcome is in `state`.
     pub fn scroll_into_view(&mut self, request: IntoView) -> Result<CommitReceipt, RunnerError> {
-        if self.poisoned {
-            return Err(RunnerError::Poisoned);
-        }
         let Some(_) = self.links.lists else {
             let why = "this artifact doesn't link lists".to_string();
             self.record_into_view(&request, Some(IntoViewStatus::Refused(why)));
@@ -164,18 +158,6 @@ impl<D: DataSource> Runner<D> {
         requests: &[IntoView],
         settled: bool,
     ) -> Result<CommitReceipt, RunnerError> {
-        let result = self.update_into_views_inner(requests, settled);
-        if result.is_err() {
-            self.poison();
-        }
-        result
-    }
-
-    fn update_into_views_inner(
-        &mut self,
-        requests: &[IntoView],
-        settled: bool,
-    ) -> Result<CommitReceipt, RunnerError> {
         let (mut ops, mut surfaces, _) =
             self.update_ops(
                 settled,
@@ -196,8 +178,9 @@ impl<D: DataSource> Runner<D> {
         let change = self.router_change()?;
         // Each phase is prepared as `apply` prepares a commit: its `time` and
         // `progress` nodes take their text and value in it, and the font rows
-        // it changes are read before it applies. A failure poisons the
-        // runner, so nothing is undone.
+        // it changes are read before it applies. A failure after the first
+        // phase leaves the kernel's document commit open: the kernel keeps no
+        // rollback for earlier phases.
         self.prepare_live_times(&mut ops);
         let mut axes = self.prepare_text_axes(&ops);
         let mut created = created_views(&ops);

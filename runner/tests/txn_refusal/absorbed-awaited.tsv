@@ -1,13 +1,8 @@
-# Restore prior queued intents and binding state; discard new refused effects.
+# Each entry must fail until its cause is repaired; a listed pass refuses acceptance.
+# Cause: the turn record does not yet record queued requests, the absorbed retry or the side channels a refused turn touched.
 absorbed/false	absorbed_retry
 absorbed/false	queued_request_retained
-absorbed/false	repair_binding
-absorbed/false	retained_tree
-absorbed/false	runner_not_poisoned
 absorbed/false	side_channels
 absorbed/true	absorbed_retry
 absorbed/true	queued_request_retained
-absorbed/true	repair_binding
-absorbed/true	retained_tree
-absorbed/true	runner_not_poisoned
 absorbed/true	side_channels

@@ -7,9 +7,24 @@ A configuration steps on an event to a new configuration. Each step is one
 commit or none: an action reads the state as it was when the event arrived,
 its writes land together after its body has run (the last write to a slot
 wins), and anything that refuses — a trap, a value of the wrong shape, a
-settlement that fails — leaves the configuration exactly as it was. A
-failure while rendering poisons the configuration: it keeps its state and
-refuses every later event (the runner's `poison`).
+settlement that fails, a view that fails to render — leaves the
+configuration exactly as it was, and the next event steps from it. Nothing
+refuses every later event.
+
+What a refused step does to what it touched:
+- the slots, the settled values, the row store, the view and the timers'
+  state are as before the step;
+- the commands it asked for are not issued, its sends are not queued and
+  no `then` is armed;
+- the work it was delivering is spent and the refusal is its outcome: a
+  timer's fire moves the timer to its next due time and the clock to the
+  fire's time, as an accepted fire does, and stops the advance there; a
+  `then` is disarmed. Neither runs again for the same due time, and neither
+  is dropped unreported: the outcome names the refusal;
+- a `queue` mutation's waiting send is the engine's own intent, not
+  delivered work: a refusal of the commit its answer lands in keeps it at
+  the head and stalls its queue until a commit changes what the refusal saw
+  (LLP 1092 D3).
 -/
 import Contract.Tabs
 
@@ -720,7 +735,6 @@ structure Config where
   view : List VNode
   now : F64
   timers : List Timer
-  poisoned : Bool := false
   /-- The commands committed actions issued, oldest first. -/
   commands : List (String × List Value) := []
   /-- The `then`s armed: each mutation answered in a commit that stood,
@@ -741,7 +755,6 @@ structure Config where
 inductive Outcome where
   | ok
   | refused (why : Err)
-  | poisoned (why : Err)
   deriving Inhabited
 
 def setSlot (slots : List (String × Value)) (x : String) (v : Value) : List (String × Value) :=
@@ -986,7 +999,6 @@ event arrived (none for a timer). -/
 def runAction (p : Program) (o : Oracle) (c : Config) (name : String) (args : List Value)
     (rows : List RowId) : Config × Outcome :=
   let refuse (e : Err) := (c, Outcome.refused e)
-  if c.poisoned then refuse (.refused "poisoned") else
   match p.actions.find? (·.name == name) with
   | .none => refuse (.unbound name)
   | .some a =>
@@ -1034,10 +1046,9 @@ def runAction (p : Program) (o : Oracle) (c : Config) (name : String) (args : Li
               (({ c with slots, settled := st, store := live, view, timers,
                          commands := c.commands ++ hostCommands fx.commands, queued,
                          armed := armThens p c.armed split.1 c.now }.unstall).armNexts p, .ok)
-            | .error e =>
-              ({ c with slots, settled := st, store, poisoned := true,
-                        commands := c.commands ++ hostCommands fx.commands, queued := [], stalled := [],
-                        nexts := [] }, .poisoned e)
+            -- A view that fails to render refuses the commit as a failed
+            -- settlement does: the configuration stays as it was.
+            | .error e => refuse e
 
 /-- The armed `next` due earliest by `t` (ties by declaration order): the
 mutation and its due time (the runner's `due_next`). -/
@@ -1059,7 +1070,6 @@ send is. Its own ask's refusal drops it (it could never be asked); any
 other refusal keeps it and stalls `m` until a commit changes the state.
 A landed answer arms `m`'s `then`; every outcome ends with the scan. -/
 def nextCommit (p : Program) (o : Oracle) (c : Config) (m : String) : Config × Outcome :=
-  if c.poisoned then (c, .refused (.refused "poisoned")) else
   match c.queued.find? (·.1 == m) with
   | .none => (c, .ok)
   | .some (_, src, vs) =>
@@ -1084,8 +1094,7 @@ def nextCommit (p : Program) (o : Oracle) (c : Config) (m : String) : Config × 
           | .ok (view, live) =>
             (({ c₀ with slots, settled := st, store := live, view, timers,
                          armed := armThens p c.armed [(m, src, vs)] c.now }.unstall).armNexts p, .ok)
-          | .error e => ({ c₀ with slots, settled := st, poisoned := true, queued := [], stalled := [],
-                                    nexts := [] }, .poisoned e)
+          | .error e => stall e
 
 /-- A root slot's boot value (LLP 1116 D5): for a persisted state, the
 store's value when it is one of the state's type; otherwise `v`, the
@@ -1197,7 +1206,7 @@ def boot (p : Program) (o : Oracle) : Config × Outcome :=
       | .ok (view, live) =>
         ({ slots, settled := st, store := live, view, now := 0, timers }, .ok)
       -- A view that fails to render at boot fails the boot: there is no
-      -- runner to poison.
+      -- earlier configuration to keep.
       | .error e => (empty, .refused e)
 
 /-! ## Events -/
@@ -1216,7 +1225,6 @@ def findTestId (id : String) : List VNode → Option VNode
 arguments. -/
 def dispatch (p : Program) (o : Oracle) (c : Config) (target : String) (event : String)
     (payload : Option Value) : Config × Outcome :=
-  if c.poisoned then (c, .refused (.refused "poisoned")) else
   match findTestId target c.view with
   | .none => (c, .refused (.refused s!"no element `{target}`"))
   | .some n =>
@@ -1301,7 +1309,6 @@ def advance (p : Program) (o : Oracle) (c : Config) (t : F64) : Config × Outcom
       | .none, .none => finish c
       | _, _ => (c, .refused (.refused "too many timer fires"))
     | n + 1, c =>
-      if c.poisoned then (c, .refused (.refused "poisoned")) else
       match pick c with
       | .some (.next m w) =>
         let c := { c with nexts := c.nexts.filter (·.1 != m), now := if c.now < w then w else c.now }

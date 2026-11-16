@@ -103,7 +103,6 @@ fn derives_in_stateless_arms_keep_their_owner_through_deeper_frames() {
         .unwrap()
         .id;
     runner.dispatch(view, Event::Press).unwrap();
-    assert!(!runner.is_poisoned());
     assert!(runner.journal().all(|line| !line.contains("trapped")));
     let tree = exact_runner::agent::tree(&runner);
     assert!(tree.contains("second!") && tree.contains("c!"), "{tree}");

@@ -1,36 +1,14 @@
 # Each entry must fail until its cause is repaired; a listed pass refuses acceptance.
-window/apply	allocator_all_fields
+# Cause: refusals in the tails of an apply (held and deferred collection edges, live times) and in a document commit's later phase; the kernel's applied batch and these channels are not yet put back.
 window/apply	live_times
-window/apply	next_ordinary_apply
-window/apply	protocol_and_receipts
-window/apply	retained_tree
-window/apply	runner_not_poisoned
 window/apply	side_channels
-window/apply	slot_aliases
-window/deferred_edge	allocator_all_fields
-window/deferred_edge	next_ordinary_apply
-window/deferred_edge	protocol_and_receipts
-window/deferred_edge	retained_tree
-window/deferred_edge	runner_not_poisoned
 window/deferred_edge	side_channels
-window/deferred_edge	slot_aliases
-window/held_edge	allocator_all_fields
 window/held_edge	kernel_bytes
 window/held_edge	live_membership
 window/held_edge	live_times
-window/held_edge	next_ordinary_apply
 window/held_edge	protocol_and_receipts
-window/held_edge	retained_tree
-window/held_edge	runner_not_poisoned
 window/held_edge	side_channels
-window/held_edge	slot_aliases
 window/into_view	next_ordinary_apply
 window/into_view	protocol_and_receipts
 window/into_view	retained_tree
-window/into_view	runner_not_poisoned
 window/into_view	side_channels
-window/rebind	next_ordinary_apply
-window/rebind	protocol_and_receipts
-window/rebind	retained_tree
-window/rebind	runner_not_poisoned
-window/rebind	slot_aliases

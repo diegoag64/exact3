@@ -32,6 +32,7 @@ pub mod tabs;
 mod text;
 pub mod theme;
 mod trapped;
+mod turn;
 use trapped::Evaluated;
 
 use crate::bridge;
@@ -48,6 +49,8 @@ use keys::{disambiguate, ident, key_text_into, repeated};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use turn::Step;
+pub use turn::Turn;
 
 /// List engine entries (LLP 1047 D3; LLP 1047.000 §9), reached only through
 /// [`LISTS`]. `RunnerLinks::ALL` and the web collections capability name it;
@@ -391,6 +394,8 @@ pub struct InstanceWork {
 pub struct Update<'a> {
     #[cfg(test)]
     pub(crate) refusal_fault: Option<Rc<RefCell<RefusalFault>>>,
+    /// What the commit changed, when it is one ([`Turn`]).
+    pub turn: Option<Turn>,
     /// The environment every expression sees.
     pub env: Env<'a>,
     /// Run-time installed-family stack ids shared across commits in a session.
@@ -475,6 +480,7 @@ impl<'a> Update<'a> {
         Update {
             #[cfg(test)]
             refusal_fault: None,
+            turn: None,
             env,
             fonts: None,
             sites,
@@ -689,18 +695,20 @@ fn realize(
     frames: &[Frame],
 ) -> Result<Vec<Child>, InstanceError> {
     let children = u.sites.children(parent, arm);
-    let mut out = Vec::new();
-    for &(_, site) in children {
-        let child = match site {
-            Site::Node(id) => Child::Node(NodeInst::create(u, id, frames)?),
-            Site::Region(id) => Child::Region(RegionInst::create(u, id, frames)?),
-        };
-        if out.is_empty() {
-            out.reserve_exact(children.len());
+    u.unrecorded(|u| {
+        let mut out = Vec::new();
+        for &(_, site) in children {
+            let child = match site {
+                Site::Node(id) => Child::Node(NodeInst::create(u, id, frames)?),
+                Site::Region(id) => Child::Region(RegionInst::create(u, id, frames)?),
+            };
+            if out.is_empty() {
+                out.reserve_exact(children.len());
+            }
+            out.push(child);
         }
-        out.push(child);
-    }
-    Ok(out)
+        Ok(out)
+    })
 }
 
 fn roots_of(children: &[Child]) -> Vec<ViewId> {
@@ -726,7 +734,8 @@ fn push_roots(children: &[Child], out: &mut Vec<ViewId>) {
     }
 }
 
-fn destroy_all(u: &mut Update<'_>, children: Vec<Child>) {
+/// Destroy `children`'s views; the caller drops them, or keeps them for an undo.
+fn destroy_all(u: &mut Update<'_>, children: &[Child]) {
     for c in children {
         match c {
             Child::Node(n) => n.destroy(u),
@@ -748,12 +757,13 @@ fn update_all(
         match c {
             Child::Node(n) => {
                 if u.stale(&deps.nodes[n.node.0 as usize]) {
-                    n.update(u, frames)?;
+                    u.visit_node(n, frames)?;
                 }
             }
             Child::Region(r) => {
                 if u.stale(&deps.regions[r.region.0 as usize]) {
-                    roots |= r.update(u, frames, false)?;
+                    let step = u.recording().then(|| Step::Region(r.region));
+                    roots |= u.within(step, |u| r.update(u, frames, false))?;
                 } else {
                     u.work.regions_skipped += 1;
                 }
@@ -776,8 +786,11 @@ fn update_row(
     u.work.rows_scanned += 1;
     let saved = u.enter(dirty, row.slots.as_ref());
     let result = if u.stale(body) {
-        u.with_frame(frames, row.frame.clone(), |u, inner| {
-            update_all(u, &mut row.roots, inner)
+        let step = u.recording().then(|| Step::Row(row.key.clone(), row.dup));
+        u.within(step, |u| {
+            u.with_frame(frames, row.frame.clone(), |u, inner| {
+                update_all(u, &mut row.roots, inner)
+            })
         })
     } else {
         u.work.rows_reused += 1;
@@ -920,7 +933,7 @@ impl NodeInst {
                 Evaluated::Trapped { first } => {
                     u.ids.evaluated(self.node, !first);
                     if let Some(slot) = slot {
-                        self.last[slot] = None;
+                        u.record_last(&mut self.last, slot, None);
                     }
                     if first && !u.discard {
                         self.unset_trapped(u, i, &binding);
@@ -949,7 +962,7 @@ impl NodeInst {
                     u.text_styled = true;
                 }
                 if let Some(slot) = slot {
-                    self.last[slot] = Some(value);
+                    u.record_last(&mut self.last, slot, Some(value));
                 }
                 continue;
             }
@@ -1074,7 +1087,7 @@ impl NodeInst {
                 }
             }
             if let Some(slot) = slot {
-                self.last[slot] = Some(value);
+                u.record_last(&mut self.last, slot, Some(value));
             }
         }
         if !tuned {
@@ -1142,7 +1155,7 @@ impl NodeInst {
                 id: self.view,
                 children: now.clone(),
             });
-            self.last_children = now.into_boxed_slice();
+            u.record_children(&mut self.last_children, now.into_boxed_slice());
         }
     }
 
@@ -1190,29 +1203,35 @@ impl NodeInst {
         let gap = (self.collection())
             .and_then(|_| self.bound_style(plan, u.sites, exact_kernel::StyleId::ColumnGap));
         if let Some(collection) = self.collection_mut() {
+            // Its rows are kept whole by the record: nothing in them is recorded.
+            u.record_list(collection);
             collection.around = theme::Around {
                 retheme: false,
                 ..u.theme.clone()
             };
-            (u.env.lists.ok_or_else(unlinked)?.update)(
-                collection,
-                u,
-                frames,
-                follow,
-                smooth,
-                keep.as_ref(),
-                [estimate.as_ref(), gap.as_ref()],
-            )?;
+            let update = u.env.lists.ok_or_else(unlinked)?.update;
+            u.unrecorded(|u| {
+                let estimates = [estimate.as_ref(), gap.as_ref()];
+                update(
+                    collection,
+                    u,
+                    frames,
+                    follow,
+                    smooth,
+                    keep.as_ref(),
+                    estimates,
+                )
+            })?;
         } else if update_all(u, &mut self.children, frames)? {
             self.emit_children(u);
         }
         Ok(())
     }
 
-    fn destroy(self, u: &mut Update<'_>) {
+    fn destroy(&self, u: &mut Update<'_>) {
         // Destroying the view destroys its subtree in the kernel; the instance
         // tree just drops.
-        collection::work::retire_node(u, &self);
+        collection::work::retire_node(u, self);
         u.ops.push(Op::DestroyView { id: self.view });
     }
 }
@@ -1266,6 +1285,7 @@ impl Tree {
     pub fn update(&mut self, u: &mut Update<'_>) -> Result<(), InstanceError> {
         // New views cannot change the typography of already measured rows.
         let last_existing_view = u.ids.next;
+        u.record_work(self.last_work);
         u.changed = Some(u.sites.data.deps.changed(&self.seen, &u.env));
         let roots = update_all(u, &mut self.children, &[]);
         u.changed = None;
@@ -1293,7 +1313,7 @@ impl Tree {
         // not rebuild its parent's siblings once per row. Still one atomic
         // batch; preserve relative destroy order for receipts and host effects.
         u.detach_before_destroy();
-        self.seen = Seen::of(&u.env);
+        u.record_seen(&mut self.seen, Seen::of(&u.env));
         self.last_work = u.work;
         #[cfg(test)]
         u.refusal_point("handoff")?;
@@ -1307,7 +1327,7 @@ impl Tree {
                 u.ops.push(Op::AttachRoot { id: *r });
             }
         }
-        self.last_roots = roots;
+        u.record_roots(&mut self.last_roots, roots);
     }
 
     /// Resource `i`'s value was released to the plan's bytes

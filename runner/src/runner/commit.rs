@@ -29,7 +29,8 @@ pub(super) struct Checkpoint {
     pending: Vec<PendingReq>,
     queues: super::queue::Saved,
     timers: Vec<super::Timer>,
-    published: Option<Box<Published>>,
+    /// Requests handed out before it: a refusal drops those after.
+    requests: usize,
     commands: usize,
     /// Socket batches of earlier commits, not yet taken (LLP 1016.000 D7):
     /// a refusal takes back the batches staged after them.
@@ -44,15 +45,13 @@ pub(super) struct Checkpoint {
     refused_args: super::modules::Refused,
 }
 
-/// What a settlement publishes that a refusal after it — the gate step
-/// (LLP 1092 D8) — must put back; taken only for a plan with a gated task
-/// or a sequence (LLP 1125 D2), whose gate steps are the one refusal that
-/// follows a settlement that stood.
+/// What a settlement publishes that a refusal after it (the gate step,
+/// LLP 1092 D8, or the update) must put back. The turn's first settlement
+/// moves the values it replaces here; nothing is copied.
 pub(super) struct Published {
-    settled: Option<super::settlement::Settled>,
-    derives: Vec<Option<Value>>,
-    derive_store_dependent: Vec<bool>,
-    requests: usize,
+    pub(super) settled: Option<super::settlement::Settled>,
+    pub(super) derives: Vec<Option<Value>>,
+    pub(super) derive_store_dependent: Vec<bool>,
 }
 
 impl<D: DataSource> Runner<D> {
@@ -117,12 +116,14 @@ impl<D: DataSource> Runner<D> {
     /// Before a commit, including every resource field a refusal restores.
     pub(super) fn checkpoint(&mut self) -> Checkpoint {
         self.start_commit();
+        self.unpublished = None;
         self.derives_evaluated = 0;
         self.copied_at_checkpoint = self.store.copied_bytes();
         let store = self.store.checkpoint();
         // What the presence backend moved since the last commit shows in
         // this one (LLP 1133.010 D5); a refused commit puts it back.
         self.adopt_presence();
+        self.turn = Some(self.spare_turn.take().unwrap_or_default());
         Checkpoint {
             store,
             slots: self.slots.clone(),
@@ -137,16 +138,7 @@ impl<D: DataSource> Runner<D> {
             pending: self.pending.clone(),
             queues: self.queues.save(),
             timers: self.timers.clone(),
-            published: (self.plan.timers.iter().any(|t| t.gated || t.keyed)
-                || !self.plan.sequences.is_empty())
-            .then(|| {
-                Box::new(Published {
-                    settled: self.settled.clone(),
-                    derives: self.derives.clone(),
-                    derive_store_dependent: self.derive_store_dependent.clone(),
-                    requests: self.requests.len(),
-                })
-            }),
+            requests: self.requests.len(),
             commands: self.commands.len(),
             sockets: self.sockets.len(),
             root_font: (
@@ -162,18 +154,18 @@ impl<D: DataSource> Runner<D> {
     }
 
     /// After a commit: journal the store's writes if it stood; otherwise
-    /// put everything back — only the store and the root slots, when this
-    /// very commit poisoned the runner (its tree matches nothing to go back to).
-    pub(super) fn conclude<T>(
-        &mut self,
-        c: Checkpoint,
-        result: &Result<T, RunnerError>,
-        was_poisoned: bool,
-    ) {
+    /// put everything back, the tree and its allocations by the turn record.
+    pub(super) fn conclude<T>(&mut self, c: Checkpoint, result: &Result<T, RunnerError>) {
         let refused = result.is_err();
+        if let Some(turn) = self.turn.take() {
+            self.end_turn(turn, !refused);
+        }
         self.conclude_router(refused);
         match result {
             Ok(_) => {
+                // Once the record lets go of what the commit replaced.
+                self.unpublished = None;
+                self.release_compiled();
                 self.module_work.standing = None;
                 self.module_work.reply_reader = None;
                 self.persist_slots();
@@ -182,12 +174,6 @@ impl<D: DataSource> Runner<D> {
                 self.transport_stood();
                 self.samples_stood();
                 self.invocations_let_go();
-            }
-            Err(e) if self.poisoned && !was_poisoned => {
-                self.samples_refused();
-                self.restore_store_refused(c.store);
-                self.slots = c.slots;
-                self.refuse_batches(c.sockets, &crate::failure::Failure::of(e).message);
             }
             Err(e) => {
                 self.samples_refused();
@@ -241,16 +227,16 @@ impl<D: DataSource> Runner<D> {
                 self.refused_restore(c.refused_args);
                 self.queues.restore(c.queues);
                 self.timers = c.timers;
-                if let Some(p) = c.published {
+                if let Some(p) = self.unpublished.take() {
                     self.settled = p.settled;
                     self.derives = p.derives;
                     self.derive_store_dependent = p.derive_store_dependent;
-                    // A resource request the settlement handed out goes
-                    // with it: never taken, its continuation is let go.
-                    let dropped: Vec<RequestOut> = self.requests.drain(p.requests..).collect();
-                    for r in &dropped {
-                        self.discard_request(&r.request);
-                    }
+                }
+                // A resource request the settlement handed out goes with
+                // it: never taken, its continuation is let go.
+                let dropped: Vec<RequestOut> = self.requests.drain(c.requests..).collect();
+                for r in &dropped {
+                    self.discard_request(&r.request);
                 }
                 self.sync_pending_flags();
                 self.commands.truncate(c.commands);
@@ -295,7 +281,6 @@ impl<D: DataSource> Runner<D> {
     /// Run an action by name with `args` — what a test or an agent does.
     pub fn act(&mut self, name: &str, args: Vec<Value>) -> Result<CommitReceipt, RunnerError> {
         let what = format!("act {name}");
-        let was_poisoned = self.poisoned;
         let result = match self
             .plan
             .actions
@@ -309,7 +294,7 @@ impl<D: DataSource> Runner<D> {
                 event: "action",
             }),
         };
-        self.log_outcome(&what, &result, was_poisoned);
+        self.log_outcome(&what, &result);
         result
     }
 
@@ -323,10 +308,9 @@ impl<D: DataSource> Runner<D> {
         args: Vec<Value>,
         frames: &[Frame],
     ) -> Result<CommitReceipt, RunnerError> {
-        let was_poisoned = self.poisoned;
         let checkpoint = self.checkpoint();
         let result = self.run_action_inner(action, args, frames);
-        self.conclude(checkpoint, &result, was_poisoned);
+        self.conclude(checkpoint, &result);
         self.arm_then(result.is_ok());
         self.arm_next(result.is_ok());
         result
@@ -365,9 +349,6 @@ impl<D: DataSource> Runner<D> {
         args: Vec<Value>,
         frames: &[Frame],
     ) -> Result<CommitReceipt, RunnerError> {
-        if self.poisoned {
-            return Err(RunnerError::Poisoned);
-        }
         let row = self.plan.action(action).clone();
         check_action_arguments(&self.plan, action, &args)?;
         let allowed: Vec<u32> = row
@@ -531,10 +512,13 @@ impl<D: DataSource> Runner<D> {
             }
         }
         // Row writes land in their rows now, remembered for a rollback.
-        let mut row_undo: Vec<(RowSlots, u32, Option<Value>)> = Vec::new();
+        let mut written_rows = Vec::new();
         for (slot, value, rows) in outcome.row_writes {
             let old = rows.borrow_mut().insert(slot, value);
-            row_undo.push((rows, slot, old));
+            if let Some(turn) = self.turn.as_mut() {
+                turn.slot(rows.clone(), slot, old);
+            }
+            written_rows.push((rows, slot));
         }
         let first_command = self.commands.len();
         for (slot, value) in answered {
@@ -645,10 +629,10 @@ impl<D: DataSource> Runner<D> {
                 self.let_go_request(p);
             }
         }
-        // A refusal from here is put back by the checkpoint (run_action);
-        // row slots live in the tree, so they are undone here. The gate
-        // step joins this path (LLP 1092 D8): before `enqueue` and
-        // `into_view`, which a refusal there must not leave applied.
+        // A refusal from here is put back by the checkpoint (run_action),
+        // the row slots with the turn record. The gate step joins this path
+        // (LLP 1092 D8): before `enqueue` and `into_view`, which a refusal
+        // there must not leave applied.
         if let Err(e) = self
             .router_change()
             .and_then(|_| self.settle(false))
@@ -663,12 +647,6 @@ impl<D: DataSource> Runner<D> {
             })
         {
             self.discard_later(&later);
-            for (rows, slot, old) in row_undo.into_iter().rev() {
-                match old {
-                    Some(v) => rows.borrow_mut().insert(slot, v),
-                    None => rows.borrow_mut().remove(&slot),
-                };
-            }
             return Err(e);
         }
         for (ticket, m) in let_go {
@@ -678,7 +656,7 @@ impl<D: DataSource> Runner<D> {
                 &self.target_name(Target::Mutation(m)),
             ));
         }
-        for (rows, slot, _) in &row_undo {
+        for (rows, slot) in &written_rows {
             self.row_writes.record(frames, rows, *slot);
         }
         for m in 0..self.plan.mutations.len() {
@@ -774,8 +752,8 @@ impl<D: DataSource> Runner<D> {
             }
         }
         let result = self.update();
-        // Commands are journaled only once the update committed: a failure
-        // there poisons the runner and clears them.
+        // Commands are journaled only once the update committed: a refused
+        // update drops them with the rest of the commit.
         if result.is_ok() {
             #[cfg(debug_assertions)]
             if let Some(writes) = &mut self.assignment_writes {
@@ -839,17 +817,39 @@ impl<D: DataSource> Runner<D> {
         RunnerError::Shape { resource, why }
     }
 
-    pub(super) fn poison(&mut self) {
-        self.poisoned = true;
-        self.notes.clear();
-        self.commands.clear();
-        self.requests.clear();
-        self.drop_background();
-        self.forgot |= !self.pending.is_empty();
-        self.pending.clear();
-        self.unsent.clear();
-        self.forget_waiting();
-        self.sync_pending_flags();
+    /// Publish a settlement. The open turn's first keeps what it replaces,
+    /// for a refusal to put back.
+    pub(super) fn publish(
+        &mut self,
+        settled: Option<super::settlement::Settled>,
+        derives: Vec<Option<Value>>,
+        derive_store_dependent: Vec<bool>,
+    ) {
+        let settled = std::mem::replace(&mut self.settled, settled);
+        let derives = std::mem::replace(&mut self.derives, derives);
+        let dependent = std::mem::replace(&mut self.derive_store_dependent, derive_store_dependent);
+        if self.turn.is_some() && self.unpublished.is_none() {
+            self.unpublished = Some(Box::new(Published {
+                settled,
+                derives,
+                derive_store_dependent: dependent,
+            }));
+        }
+    }
+
+    /// Keep what `turn` recorded if it `stood`, else undo it; its buffer
+    /// serves the next.
+    pub(super) fn end_turn(&mut self, mut turn: crate::instance::Turn, stood: bool) {
+        if !stood {
+            self.ids.undo(&mut turn);
+        }
+        if let Some(tree) = self.tree.as_mut() {
+            match stood {
+                true => tree.commit(&mut turn),
+                false => tree.undo(&mut turn),
+            }
+        }
+        self.spare_turn = Some(turn);
     }
 
     /// Recheck the plan relation at the write boundary instead of trusting

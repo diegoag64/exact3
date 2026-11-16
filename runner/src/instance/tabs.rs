@@ -239,7 +239,7 @@ pub(crate) struct Tabs {
     /// tab is built ([`Tabs::build_every_tab`]).
     sites: Option<Vec<NodesId>>,
     /// The panels the update under way made empty.
-    made: Vec<ViewId>,
+    pub(super) made: Vec<ViewId>,
     /// The panels whose contents wait for their first selection.
     panels: Vec<ViewId>,
     /// Each waiting panel's navigation root and what lies between it and its
@@ -284,6 +284,7 @@ impl Tree {
     /// waits again (a page rendered ahead of its runtime, which adopts it
     /// whole).
     pub(crate) fn open_every_tab(&mut self, u: &mut Update<'_>) -> Result<(), InstanceError> {
+        u.record_tabs();
         let tabs = &mut u.ids.tabs;
         tabs.panels.append(&mut tabs.made);
         while !u.ids.tabs.panels.is_empty() {
@@ -304,6 +305,7 @@ impl Tree {
         u: &mut Update<'_>,
         panels: &[ViewId],
     ) -> Result<(), InstanceError> {
+        u.record_tabs();
         let tabs = &mut u.ids.tabs;
         tabs.panels.append(&mut tabs.made);
         let (open, waiting): (Vec<ViewId>, Vec<ViewId>) = std::mem::take(&mut tabs.panels)
@@ -337,6 +339,7 @@ impl Tree {
         if tabs.panels.is_empty() || !(made || u.discard || u.ops.iter().any(read)) {
             return Ok(());
         }
+        u.record_tabs();
         loop {
             let index = Index::of(u.env.plan, u.sites, &self.children);
             let tabs = &mut u.ids.tabs;
@@ -564,17 +567,21 @@ fn open_in(
             return Ok(());
         }
         match c {
-            Child::Node(n) => {
+            Child::Node(n) => u.in_node(n.view, |u| {
+                let opens = open.contains(&n.view);
+                if opens {
+                    u.record_opened(n);
+                }
                 let saved = n.enter(u, n.tuple);
-                let done = if open.contains(&n.view) {
+                let done = if opens {
                     *left -= 1;
                     // A virtualized list that is a panel makes its window's
                     // rows now, as it would have when made.
-                    match u.env.lists {
+                    u.unrecorded(|u| match u.env.lists {
                         Some(lists) => (lists.create)(u, n.node, n.view, frames)
                             .map(|made| n.set_collection(made)),
                         None => Ok(()),
-                    }
+                    })
                     .and_then(|()| match n.collection() {
                         Some(_) => Ok(()),
                         None => open_panel(u, n, frames).map(|made| {
@@ -588,22 +595,16 @@ fn open_in(
                     Ok(())
                 };
                 u.theme = saved;
-                done.map_err(|e| e.at_view(n.view, n.node))?;
-            }
-            Child::Region(r) => match &mut r.active {
-                Active::Arm { roots, frame, .. } => {
-                    u.with_frame(frames, frame.scope(), |u, inner| {
+                done.map_err(|e| e.at_view(n.view, n.node))
+            })?,
+            Child::Region(r) => {
+                u.scopes(r, |u, roots, frame| {
+                    u.with_frame(frames, frame, |u, inner| {
                         open_in(u, roots, inner, open, left)
-                    })?;
-                }
-                Active::Rows { rows } => {
-                    for row in rows {
-                        u.with_frame(frames, row.frame.clone(), |u, inner| {
-                            open_in(u, &mut row.roots, inner, open, left)
-                        })?;
-                    }
-                }
-            },
+                    })
+                    .map(|()| None::<()>)
+                })?;
+            }
         }
     }
     Ok(())

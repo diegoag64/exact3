@@ -53,8 +53,6 @@ pub enum ActionBindingRefusal {
     Unsupported,
     /// A finite capture or code bound was exceeded.
     Limit,
-    /// An earlier failed update invalidated this Runner.
-    Poisoned,
 }
 
 /// Retained qualification can refuse without dispatch; a qualified ordinary
@@ -787,10 +785,7 @@ impl<D: DataSource> Runner<D> {
         key: NodeKey,
         event: EventKind,
     ) -> Result<ActionBinding, ActionBindingRefusal> {
-        use ActionBindingRefusal::{Limit, Poisoned, Stale, Unsupported};
-        if self.poisoned {
-            return Err(Poisoned);
-        }
+        use ActionBindingRefusal::{Limit, Stale, Unsupported};
         if !matches!(
             event,
             EventKind::Press | EventKind::Swiperight | EventKind::Swipeleft
@@ -988,7 +983,6 @@ impl<D: DataSource> Runner<D> {
             _ => unreachable!("collection edge"),
         };
         let mut what = format!("{name} view {view}");
-        let was_poisoned = self.poisoned;
         let mut changed = false;
         let result = (|| {
             let (node, frames) = self.find(view).ok_or(RunnerError::UnknownView(view))?;
@@ -1013,7 +1007,7 @@ impl<D: DataSource> Runner<D> {
             changed = before.changed(self);
             Ok(receipt)
         })();
-        self.log_outcome(&what, &result, was_poisoned);
+        self.log_outcome(&what, &result);
         result.map(|receipt| (receipt, changed))
     }
     /// Deliver a host event to `view`: find its handler, evaluate the curried
@@ -1087,7 +1081,6 @@ impl<D: DataSource> Runner<D> {
             Event::TransformRelease { .. } => "transformrelease",
         };
         let mut what = super::lines::event(name, view);
-        let was_poisoned = self.poisoned;
         let outer = self.input_source.replace(view);
         let blur = matches!(event, Event::Blur);
         let path = blur.then(|| self.capture_blur_focus(view));
@@ -1109,7 +1102,7 @@ impl<D: DataSource> Runner<D> {
             }
         }
         self.input_source = outer;
-        self.log_outcome(&what, &result, was_poisoned);
+        self.log_outcome(&what, &result);
         let changed = result.as_ref().is_ok_and(|r| {
             !(r.created.is_empty() && r.destroyed.is_empty() && r.touched.is_empty())
         });
@@ -1329,7 +1322,7 @@ impl<D: DataSource> Runner<D> {
                         error: Box::new(error),
                     };
                     let result = Err(error);
-                    self.record_ran("handler", name, self.poisoned, &result);
+                    self.record_ran("handler", name, &result);
                     return result;
                 }
             };

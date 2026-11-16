@@ -409,17 +409,11 @@ theorem runAction_refused {p o c name args rows c' e}
   repeat' split at h
   all_goals first | (simp at h; done) | (simp at h; exact h.1.symm) | (cases h; rfl)
 
-/-- An action on a poisoned configuration is refused. -/
-theorem runAction_poisoned {p o c name args rows} (h : c.poisoned = true) :
-    runAction p o c name args rows = (c, .refused (.refused "poisoned")) := by
-  simp [runAction, h]
-
 /-- What a step that was not refused committed: the action's body ran
 (as `ExecR`) against the configuration as the event found it, its sends
 were answered, and the slots are the old ones updated by the answers and
 then the writes, in order. The commands it asked for that a host is told
-are appended. This holds of a poisoned commit too: it keeps the state it
-committed. -/
+are appended. -/
 theorem runAction_commit {p o c name args rows c' out}
     (h : runAction p o c name args rows = (c', out)) (hout : ∀ e, out ≠ .refused e) :
     ∃ a fx answered, p.actions.find? (·.name == name) = .some a ∧
@@ -430,8 +424,6 @@ theorem runAction_commit {p o c name args rows c' out}
   have refused : ∀ {e}, (c, Outcome.refused e) = (c', out) → False := fun h' => by
     simp only [Prod.mk.injEq] at h'; exact hout _ h'.2.symm
   simp only [runAction] at h
-  split at h
-  · exact (refused h).elim
   split at h
   · exact (refused h).elim
   next a ha =>
@@ -466,8 +458,7 @@ theorem runAction_commit {p o c name args rows c' out}
   split at h
   · simp only [Prod.mk.injEq] at h; obtain ⟨rfl, -⟩ := h
     exact ⟨a, fx, answered, ha, exec_sound hx, hA, rfl, rfl⟩
-  · simp only [Prod.mk.injEq] at h; obtain ⟨rfl, -⟩ := h
-    exact ⟨a, fx, answered, ha, exec_sound hx, hA, rfl, rfl⟩
+  · exact (refused h).elim
 
 /-- An action whose body has no derivation is refused. -/
 theorem runAction_stuck {p o c name args rows a}
@@ -477,9 +468,6 @@ theorem runAction_stuck {p o c name args rows a}
   match h : runAction p o c name args rows with
   | (c', .refused e) => exact ⟨e, by rw [runAction_refused h]⟩
   | (c', .ok) =>
-    obtain ⟨a', fx, _, ha', hfx, _⟩ := runAction_commit h (by intro e he; cases he)
-    rw [ha] at ha'; cases ha'; exact (hx _ hfx).elim
-  | (c', .poisoned e) =>
     obtain ⟨a', fx, _, ha', hfx, _⟩ := runAction_commit h (by intro e he; cases he)
     rw [ha] at ha'; cases ha'; exact (hx _ hfx).elim
 
@@ -567,7 +555,7 @@ theorem runAction_slot_names {p o c name args rows c' out}
     c'.slots.map (·.1) = c.slots.map (·.1) := by
   cases out with
   | refused e => rw [runAction_refused h]
-  | ok | poisoned =>
+  | ok =>
     obtain ⟨_, _, _, _, _, _, hsl, -⟩ := runAction_commit h (by intro e he; cases he)
     rw [hsl, applyWrites_names]
 
@@ -611,16 +599,14 @@ theorem runAction_reads_prestate {p o c name args rows c' out a x y e₁ st}
   rw [hsl, hv]
   exact applyWrites_last (by simp [hwr, lookup]) hys
 
-/-- A poisoned configuration refuses every event. -/
-theorem dispatch_poisoned {p o c target event payload} (h : c.poisoned = true) :
-    dispatch p o c target event payload = (c, .refused (.refused "poisoned")) := by
-  simp [dispatch, h]
-
-/-- … and every clock advance that moves the clock forward. -/
-theorem advance_poisoned {p o c t} (h : c.poisoned = true) (ht : ¬ t < c.now) :
-    advance p o c t = (c, .refused (.refused "poisoned")) := by
-  simp only [advance, ht, ite_false]
-  rw [show timerFireLimit = 4095 + 1 from rfl, advance.go]
-  simp [h]
+/-- A refused event leaves the configuration as it was, whatever refused
+it: the host's input, the action's body, settlement, the gate step, or the
+view failing to render. The next event steps from the configuration the
+last accepted commit left; no refusal makes a later event refused. -/
+theorem dispatch_refused {p o c target event payload c' e}
+    (h : dispatch p o c target event payload = (c', .refused e)) : c' = c := by
+  simp only [dispatch] at h
+  repeat' split at h
+  all_goals first | (simp at h; done) | (cases h; rfl) | exact runAction_refused h
 
 end Contract

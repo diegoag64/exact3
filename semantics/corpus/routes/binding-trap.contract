@@ -1,5 +1,5 @@
 // Agents' empty route parameter is a trapped href binding, not a failed
-// action or a poisoned app. Timers and later handlers must still run.
+// action. Timers and later handlers must still run.
 routes nav
   tab chats "/"
     chat "/chat/:id"

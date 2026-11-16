@@ -53,7 +53,7 @@ component App
     ticks = ticks + 1
   action tick
     log = `${log} t:${recd}`
-  action poison
+  action trap
     trigger = 1
   view
     column
@@ -92,7 +92,7 @@ impl DataSource for Desk {
             }
             "big" if args[0].as_number() == Some(0.0) => Ok(Value::list(vec![])),
             // Doubled by a row key, past the runner's longest string: a trap
-            // in a key poisons the runner (LLP 1017.003 D3).
+            // in a key refuses the commit (LLP 1017.003 D3).
             "big" => Ok(Value::list(vec![ack(
                 &"x".repeat((exact_runner::vm::MAX_STRING / 2) + 1),
                 0,
@@ -447,21 +447,23 @@ fn the_sixty_fifth_waiter_refuses_its_action() {
 }
 
 #[test]
-fn poison_and_reload_forget_waiting_sends_without_asking() {
+fn a_refused_commit_keeps_waiting_sends_and_a_reload_forgets_them() {
     let mut r = boot(true);
     r.act("one", vec![Value::str("a")]).unwrap();
     r.act("one", vec![Value::str("b")]).unwrap();
     r.act("one", vec![Value::str("c")]).unwrap();
+    let first = tickets(&mut r);
     let carried = r.carry();
-    // `poison` poisons the tree: the queue is forgotten with it.
-    assert!(r.act("poison", vec![]).is_err());
-    assert!(r.is_poisoned());
-    assert!(r
-        .journal()
-        .any(|l| l.ends_with(" forgot 2 waiting sends (wrote)")));
-    assert!(r.queued().is_empty());
-    assert_eq!(r.timer_due_ms(), None);
+    // A refused commit leaves the queue as it was: nothing forgotten or asked.
+    assert!(r.act("trap", vec![]).is_err());
+    assert!(r.journal().all(|l| !l.contains("forgot")));
+    assert_eq!(r.queued(), [("wrote".to_string(), 2)]);
     assert_eq!(r.data().asks, ["save:a"]);
+    // The next accepted turn: the head's reply lands and the next send is asked.
+    r.fulfill(first[0], reply("ok")).unwrap();
+    r.advance(0.0).unwrap();
+    assert_eq!(r.data().asks, ["save:a", "save:b"]);
+    assert_eq!(r.queued(), [("wrote".to_string(), 1)]);
     // A reload carries the slot, never the queue, and says so once.
     let again = Runner::boot_carrying(
         contract::compile(APP).unwrap(),

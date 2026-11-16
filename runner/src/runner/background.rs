@@ -30,7 +30,7 @@ impl<D: DataSource> Runner<D> {
     /// and none is out: polled whenever the host takes its requests, which
     /// it does after every answer, fulfill, release and round.
     pub(super) fn arm_background(&mut self) {
-        if self.poisoned || self.background.ticket.is_some() {
+        if self.background.ticket.is_some() {
             return;
         }
         let Some(request) = self.data.background(&self.store) else {
@@ -119,20 +119,6 @@ impl<D: DataSource> Runner<D> {
                 self.background.rounds = 0;
                 self.log(exact_num::text!("background failed: {}", m));
             }
-        }
-    }
-
-    /// `poison()`: the round goes with the other requests. What the store
-    /// already has completes on disk; what still waits in the module is
-    /// named (D5).
-    pub(super) fn drop_background(&mut self) {
-        if self.background.ticket.take().is_some() {
-            let waiting = self.data.background_state().map_or(0, |s| s.queued);
-            self.background.rounds = 0;
-            self.log(exact_num::text!(
-                "background: dropped (poisoned), {} operations waiting",
-                waiting
-            ));
         }
     }
 

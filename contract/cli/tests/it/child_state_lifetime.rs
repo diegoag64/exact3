@@ -273,7 +273,6 @@ component Counter
         "{refused:?}"
     );
     assert_eq!(r.kernel().export(None).unwrap(), before);
-    assert!(!r.is_poisoned());
     refuse_from.set(f64::INFINITY);
     press(&mut r, "c").unwrap();
     assert_eq!(text(&r, "c"), "3", "the refused bump left no trace");

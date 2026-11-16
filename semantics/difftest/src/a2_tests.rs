@@ -86,7 +86,7 @@ fn walk_reobserves_controls_replays_and_keeps_prefix_facts() {
 }
 
 #[test]
-fn stepwise_and_whole_script_match_on_refusal_and_poison() {
+fn stepwise_and_whole_script_match_on_refusal() {
     for file in [
         "trace/tasks.contract",
         "properties/never-then.contract",

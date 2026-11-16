@@ -77,8 +77,6 @@ pub enum RunnerError {
     },
     /// Derives and resources depend on each other in a cycle; nothing settles.
     Cycle,
-    /// An earlier update failed after the instance tree had begun to change; the runner no longer matches its kernel and must be restarted (D5).
-    Poisoned,
     /// `advance` was given a non-finite time.
     NonFiniteClock,
     /// A viewport dimension is non-finite or non-positive.
@@ -223,7 +221,6 @@ impl std::fmt::Debug for RunnerError {
                 .field("actual", actual)
                 .finish(),
             Self::Cycle => f.write_str("Cycle"),
-            Self::Poisoned => f.write_str("Poisoned"),
             Self::NonFiniteClock => f.write_str("NonFiniteClock"),
             Self::InvalidViewport => f.write_str("InvalidViewport"),
             Self::InvalidTime => f.write_str("InvalidTime"),

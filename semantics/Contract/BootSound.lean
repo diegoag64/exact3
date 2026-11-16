@@ -371,11 +371,10 @@ theorem boot_sound {p : Program} (hp : WellTyped p) (o : Oracle) : OutcomeOK (bo
 
 /-! ## Runs -/
 
-/-- A refusal or a poison, and why. -/
+/-- A refusal, and why. -/
 def Outcome.failure : Outcome → Option Err
   | .ok => .none
   | .refused e => .some e
-  | .poisoned e => .some e
 
 theorem OutcomeOK.failure {out : Outcome} (h : OutcomeOK out) :
     ∀ e, out.failure = .some e → Legitimate e ∧ (∀ w, e ≠ .type w) ∧ (∀ x, e ≠ .unbound x) ∧ e ≠ .pending := by
@@ -388,7 +387,7 @@ theorem OutcomeOK.failure {out : Outcome} (h : OutcomeOK out) :
 accepts: boot commits or fails for a `Legitimate` reason; every reachable
 configuration is well typed (`ConfigOK`); and every event from one, whatever
 the oracle answers, lands in a well-typed configuration and commits, or
-refuses or poisons for a `Legitimate` reason — never a type error, an
+refuses for a `Legitimate` reason — never a type error, an
 unbound name or a `pending` read. -/
 theorem dont_go_wrong {p : Program} (hcheck : check p = true) :
     (∀ o, OutcomeOK (boot p o).2) ∧
@@ -423,15 +422,14 @@ theorem observe_step_sound {p : Program} (hcheck : check p = true) {c : Config}
       · exact one (.dispatch target event payload) h
       obtain ⟨h₁, o₁⟩ := one (.advance c.now) h
       simp only [Event.step] at h₁ o₁
+      generalize advance p o c c.now = r at h₁ o₁ ⊢
+      obtain ⟨c₁, out₁⟩ := r
+      obtain ⟨h₂, o₂⟩ := one (.dispatch target event payload) h₁
+      simp only [Event.step] at h₂ o₂
+      dsimp only
       split
-      · next c₁ e heq => rw [heq] at h₁ o₁; exact ⟨h₁, o₁⟩
-      · next c₁ out₁ _ heq =>
-        rw [heq] at h₁ o₁
-        obtain ⟨h₂, o₂⟩ := one (.dispatch target event payload) h₁
-        simp only [Event.step] at h₂ o₂
-        split
-        · next c₂ heq₂ => rw [heq₂] at h₂; exact ⟨h₂, o₁⟩
-        · next c₂ out₂ _ heq₂ => rw [heq₂] at h₂ o₂; exact ⟨h₂, o₂⟩
+      · next c₂ heq₂ => rw [heq₂] at h₂; exact ⟨h₂, o₁⟩
+      · next c₂ out₂ _ heq₂ => rw [heq₂] at h₂ o₂; exact ⟨h₂, o₂⟩
   have hstep : Reachable p (Observe.step p o c e).1 ∧ OutcomeOK (Observe.step p o c e).2 := by
     cases e with
     | tap t => exact at_ t "press" .none

@@ -172,7 +172,7 @@ fn projection_calls_and_rich_values_are_not_evaluated_by_capture() {
 }
 
 #[test]
-fn direct_root_projection_tracks_current_scalar_and_poison_refuses() {
+fn direct_root_projection_tracks_current_scalar() {
     let mut r = fixture(|b, out| {
         let ty = b.primitive(TypeKind::String);
         let mut arg = Asm::new();
@@ -187,8 +187,7 @@ fn direct_root_projection_tracks_current_scalar_and_poison_refuses() {
         r.validate_action_binding(&binding, EventKind::Press),
         Err(ActionBindingRefusal::Stale)
     );
-    r.poisoned = true;
-    assert!(matches!(capture(&r), Err(ActionBindingRefusal::Poisoned)));
+    assert!(capture(&r).is_ok());
 }
 
 #[test]

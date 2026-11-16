@@ -208,8 +208,6 @@ theorem runAction_slotsOK {p : Program} {o c name args rows c' out} (hp : SlotTy
   simp only [runAction] at h
   split at h
   · exact keep h
-  split at h
-  · exact keep h
   next a ha =>
   split at h
   · exact keep h
@@ -253,7 +251,7 @@ theorem runAction_slotsOK {p : Program} {o c name args rows c' out} (hp : SlotTy
   · exact keep h
   split at h
   · simp only [Prod.mk.injEq] at h; rw [← h.1]; exact hok
-  · simp only [Prod.mk.injEq] at h; rw [← h.1]; exact hok
+  · exact keep h
 
 /-- A queued send's commit (LLP 1092 D3) keeps every root slot of its
 type: it writes its mutation's slot with an answer of the mutation's shape. -/

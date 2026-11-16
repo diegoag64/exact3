@@ -643,7 +643,6 @@ fn aggregate_preview_matches_binary_sums_and_both_padding_orders() {
                 ),
                 "variant {variant}/{horizontal}"
             );
-            assert!(!r.is_poisoned());
             assert_eq!(r.collections(), before);
             assert_eq!(r.kernel().live_count(), live);
             r.collection_feedback(report(&r, &[])).unwrap();

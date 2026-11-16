@@ -312,7 +312,6 @@ fn runner_scroll_has_no_resource_queries_and_row_handlers_use_owned_slots() {
     assert_eq!(r.data_ref().queries, queries);
     let invalid = r.collection_feedback_bytes(&[0]);
     assert!(invalid.is_err());
-    assert!(!r.is_poisoned());
 }
 #[test]
 fn false_keeps_eager_semantics_and_no_collection_metadata() {

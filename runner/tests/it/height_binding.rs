@@ -117,7 +117,7 @@ fn malformed_typed_release_cannot_mutate_slots_kernel_or_clock() {
         assert_eq!(r.kernel().epoch(), epoch);
         assert_eq!(r.now_ms(), now);
     }
-    // Refusal did not poison the runner.
+    // The refusal left the session usable.
     r.dispatch(
         r.roots()[0],
         Event::HeightRelease {

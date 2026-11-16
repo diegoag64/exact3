@@ -5,11 +5,11 @@ The Rust side (`semantics/difftest/src/observe.rs`) prints the runner's
 state in exactly this form; the two texts are compared line by line.
 
   `== <step>`              the step that produced what follows
-  `outcome ok|refused|poisoned`
-  `ran <handler|task|then|queue> <action> <ok|refused|poisoned>`
+  `outcome ok|refused`
+  `ran <handler|task|then|queue> <action> <ok|refused>`
                            each commit attempted, in order; a queue names
                            its mutation. Boot has none.
-  `# <reason>`             after a refused or poisoned outcome or `ran`;
+  `# <reason>`             after a refused outcome or `ran`;
                            commentary, never compared
   `slot <name> <value>`    each root slot, declaration order, mutations last
   `store <name> <value>`   each persisted state (LLP 1116 D5), declaration
@@ -84,7 +84,6 @@ comparison skips (the runner names its reasons differently). -/
 def outcome : Outcome → String
   | .ok => "outcome ok"
   | .refused e => "outcome refused\n# " ++ why e
-  | .poisoned e => "outcome poisoned\n# " ++ why e
 
 /-- One attempted commit within an observed step (LLP 1148 D3). -/
 structure Ran where
@@ -95,7 +94,6 @@ structure Ran where
 /-- `dispatch` with the action attempted, including a refusal of its arguments. -/
 def dispatchTrace (p : Program) (o : Oracle) (c : Config) (target : String) (event : String)
     (payload : Option Value) : (Config × Outcome) × List Ran :=
-  if c.poisoned then ((c, .refused (.refused "poisoned")), []) else
   match findTestId target c.view with
   | .none => ((c, .refused (.refused s!"no element `{target}`")), [])
   | .some n =>
@@ -134,8 +132,7 @@ def advanceTrace (p : Program) (o : Oracle) (c : Config) (t : F64) : (Config × 
       | .none, .none => finish c
       | _, _ => ((c, .refused (.refused "too many timer fires")), [])
     | n + 1, c =>
-      if c.poisoned then ((c, .refused (.refused "poisoned")), []) else
-      match pick c with
+          match pick c with
       | .some (.next m w) =>
         let c := { c with nexts := c.nexts.filter (·.1 != m), now := if c.now < w then w else c.now }
         match nextCommit p o c m with
@@ -180,8 +177,7 @@ def land (p : Program) (o : Oracle) (c : Config) : (Config × Outcome) × List R
       | .none => ((c, .ok), [])
       | .some _ => ((c, .refused (.refused "too many timer fires")), [])
     | n + 1, c =>
-      if c.poisoned then ((c, .refused (.refused "poisoned")), []) else
-      match pick c with
+          match pick c with
       | .some (.next m _) =>
         let c := { c with nexts := c.nexts.filter (·.1 != m) }
         match nextCommit p o c m with
@@ -212,18 +208,14 @@ def Ran.line (r : Ran) : String :=
   match r.out with
   | .ok => head ++ "ok"
   | .refused e => head ++ "refused\n# " ++ why e
-  | .poisoned e => head ++ "poisoned\n# " ++ why e
 
-/-- The label, outcome and attempted commits, then (unless poisoned)
-the state, commands issued since `commandsBefore`, and view. -/
+/-- The label, outcome and attempted commits, then the state, commands
+issued since `commandsBefore`, and view. After a refusal they are the
+configuration the step left, which the next step starts from. -/
 def lines (p : Program) (label : String) (c : Config) (out : Outcome) (commandsBefore : Nat) (ran : List Ran := []) :
     List String :=
   let head := ["== " ++ label, outcome out] ++ ran.map Ran.line
-  match out with
-  | .poisoned _ => head
-  | _ =>
-    if c.poisoned then head else
-    head ++
+  head ++
     ((c.slots.filter fun (x, _) => p.locale != .some x && x != Format.formatSlot).map fun (x, v) =>
       "slot " ++ x ++ " " ++ value v) ++
     ((p.states.filter (·.persist)).filterMap fun st => (lookup st.name c.slots).map fun v =>
@@ -257,8 +249,7 @@ def Event.label : Event → String
 runner's `dispatch_at`, the web build's `on()`): the work already due by
 `c.now` (a timer, a mutation's `then`, a queue's next send) fires first, then
 the event, which runs even when that work refused. The outcome is the
-event's when it failed, else the due work's; a poisoned advance ends the step
-there. An event for an element the view lacks, or that it has no handler for,
+event's when it failed, else the due work's. An event for an element the view lacks, or that it has no handler for,
 advances nothing: a host attaches a listener only where one is declared, so
 it cannot deliver it. A tap carries no time of its own, so the clock does not
 move. -/
@@ -269,7 +260,6 @@ def dispatchAt (p : Program) (o : Oracle) (c : Config) (target event : String)
   | .some n =>
     if (n.handlers.find? (·.1 == event)).isNone then dispatch p o c target event payload else
     match advance p o c c.now with
-    | (c₁, .poisoned e) => (c₁, .poisoned e)
     | (c₁, o₁) =>
       match dispatch p o c₁ target event payload with
       | (c₂, .ok) => (c₂, o₁)
@@ -296,7 +286,6 @@ def dispatchAtTrace (p : Program) (o : Oracle) (c : Config) (target event : Stri
   | .some n =>
     if (n.handlers.find? (·.1 == event)).isNone then dispatchTrace p o c target event payload else
     match advanceTrace p o c c.now with
-    | ((c₁, .poisoned e), ran) => ((c₁, .poisoned e), ran)
     | ((c₁, o₁), due) =>
       let ((c₂, o₂), handler) := dispatchTrace p o c₁ target event payload
       ((c₂, match o₂ with | .ok => o₁ | _ => o₂), due ++ handler)
@@ -399,12 +388,8 @@ def runScript (p : Program) (o : Oracle) (events : List ScriptEvent) : List Stri
       | .none =>
         let (result, ran) := land p o c
         (e.label, result, result, ran)
-    let (c', out) := result
     acc := acc ++ checkedLines p label result twin before ran
-    c := c'
-    match out with
-    | .poisoned _ => return acc
-    | _ => pure ()
+    c := result.1
   return acc
 
 /-- Observation of the event vocabulary used by component comparison and theorems. -/

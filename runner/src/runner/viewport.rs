@@ -12,7 +12,7 @@ impl<D: DataSource> Runner<D> {
     }
 
     /// Re-answer every viewport resource in one commit. Invalid sizes are
-    /// journaled without changing the fact or poisoning the runner. The
+    /// journaled without changing the fact or refusing a commit. The
     /// display preferences stay as they were.
     pub fn set_viewport(
         &mut self,

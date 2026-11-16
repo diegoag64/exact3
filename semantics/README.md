@@ -139,7 +139,7 @@ The harness emits the same program through `contract lean`, supplies the
 runner's oracle transcript, and runs a generated Lean module. It compares
 observations line for line after each step:
 
-- `== <step>` and `outcome ok|refused|poisoned`;
+- `== <step>` and `outcome ok|refused`;
 - each attempted commit as `ran <kind> <action> <outcome>`;
 - every root slot, derive and resource, queue counts and persisted values;
 - host commands and the text of visible elements with `testId`.

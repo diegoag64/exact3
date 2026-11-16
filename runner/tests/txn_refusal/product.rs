@@ -162,7 +162,6 @@ fn program(c: Case) -> String {
             format!("for item, index in rows key={key}\n{}", indent(&body, 2))
         }
     };
-
     if matches!(c.shape, Shape::Window | Shape::Reuse) {
         region = format!(
             "list virtualized=true height=60 estimated-item-height=20\n{}",
@@ -321,7 +320,7 @@ fn observe(c: Case, f: &mut BTreeSet<String>) {
         next.as_ref()
             .is_ok_and(|v| format!("{v:?}") == format!("{control:?}")),
     );
-    // This accepted edit is independent of poison and has concrete assertions.
+    // This accepted edit is independent of the refusal and has concrete assertions.
     let mut a = setup();
     let mut full = setup();
     full.set_full_evaluation(true);

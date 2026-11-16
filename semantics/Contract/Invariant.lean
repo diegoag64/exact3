@@ -232,8 +232,6 @@ theorem dispatch_cases {p o c target event payload c' out}
   simp only [dispatch] at h
   split at h
   · exact .inl (Prod.mk.inj h).1.symm
-  split at h
-  · exact .inl (Prod.mk.inj h).1.symm
   next n hn =>
   split at h
   · exact .inl (Prod.mk.inj h).1.symm
@@ -270,8 +268,6 @@ theorem advance_go {p o due pick finish} (J : Config → Prop) (A T : List Strin
   | n + 1, c, hJ, hA => by
     rw [advance.go]
     split
-    · exact ⟨hJ, hA⟩
-    split
     next m w hp =>
       dsimp only
       generalize hr : nextCommit p o
@@ -287,7 +283,6 @@ theorem advance_go {p o due pick finish} (J : Config → Prop) (A T : List Strin
       cases out₂ with
       | ok => exact advance_go J A T hdue hpick hpickN hfinish hclock hrun hdrain n c₂ hJ₂ hA₂
       | refused => exact ⟨hJ₂, hA₂⟩
-      | poisoned => exact ⟨hJ₂, hA₂⟩
     next m w a hp =>
       dsimp only
       generalize hr : runAction p o
@@ -304,7 +299,6 @@ theorem advance_go {p o due pick finish} (J : Config → Prop) (A T : List Strin
       cases out₂ with
       | ok => exact advance_go J A T hdue hpick hpickN hfinish hclock hrun hdrain n c₂ hJ₂ hA₂
       | refused => exact ⟨hclock c₂ c₂.timers c₂.now c₂.armed _ hJ₂ hA₂, hA₂⟩
-      | poisoned => exact ⟨hclock c₂ c₂.timers c₂.now c₂.armed _ hJ₂ hA₂, hA₂⟩
     split
     · exact hfinish c hJ hA
     next tm i hd =>
@@ -332,7 +326,6 @@ theorem advance_go {p o due pick finish} (J : Config → Prop) (A T : List Strin
       · exact ⟨hJ₂, hA₂⟩
       · exact advance_go J A T hdue hpick hpickN hfinish hclock hrun hdrain n c₂ hJ₂ hA₂
     | refused => exact ⟨hJ₂, hA₂⟩
-    | poisoned => exact ⟨hJ₂, hA₂⟩
 
 theorem advance_go_eq {p o due pick finish} (J : Config → Prop) (A T : List String)
     (hdue : ∀ c tm i, due c = Option.some (tm, i) → tm ∈ c.timers)
@@ -869,7 +862,7 @@ theorem runAction_slotIn {p o c name args rows c' out x V} (hs : SlotIn x V c.sl
     (h : runAction p o c name args rows = (c', out)) : SlotIn x V c'.slots := by
   cases out with
   | refused e => rw [runAction_refused h]; exact hs
-  | ok | poisoned =>
+  | ok =>
     obtain ⟨a, fx, ans, ha, hx, hA, hsl, -⟩ := runAction_commit h (by intro e he; cases he)
     obtain ⟨hw, hsend⟩ := hbody a ha fx hx
     rw [hsl]
@@ -976,7 +969,7 @@ theorem runAction_untouched {p o c name args rows c' out x}
     (h : runAction p o c name args rows = (c', out)) : lookup x c'.slots = lookup x c.slots := by
   cases out with
   | refused e => rw [runAction_refused h]
-  | ok | poisoned =>
+  | ok =>
     obtain ⟨a, fx, ans, ha, hx, hA, hsl, -⟩ := runAction_commit h (by intro e he; cases he)
     obtain ⟨h₁, h₂⟩ := hn a ha
     rw [hsl]
@@ -1041,7 +1034,7 @@ theorem splitSends_queued_sub {p c sends q} (h : q ∈ (splitSends p c sends).2)
       · exact ih s (.inr hs)
 
 /-- Refusal keeps the waiting sends; a standing action adds only sends
-whose possible answers its body keeps. Poisoning drops the queue. -/
+whose possible answers its body keeps. -/
 theorem runAction_queuedIn {p o c name args rows c' out x V} (hq : QueuedIn x V c.queued)
     (hk : BodyKeeps p x V c name args rows)
     (h : runAction p o c name args rows = (c', out)) : QueuedIn x V c'.queued := by
@@ -1121,7 +1114,7 @@ theorem nextCommit_slotInvariant {p o c m c' out x V} (hs : SlotInvariant x V c)
         intro q hq'
         simpa using fun hx => hq ⟨q, hq', hx⟩
       simp only [nextCommit, hn] at h
-      split at h <;> cases h <;> exact hs.1
+      cases h; exact hs.1
   · intro v hv
     exact hs.1 v (by rwa [nextCommit_lookup hx h] at hv)
 
@@ -1316,10 +1309,13 @@ example {p o} : SlotInvariant "reply" IsReply (nextCommit p o sent "reply").1 :=
     Value.same ((lookup "reply" c.slots).getD .unit) (.some (.str "one")) &&
     match out with | .refused _ => true | _ => false
 
+-- A view that fails to render is refused as a failed settlement is: the
+-- send stays at the head, its queue stalls, and the slot keeps its value.
 #guard let badView := { program with view := [.element "text" [.var "missing"] [] [] []] }
   let (c, out) := nextCommit badView oracle sent "reply"
-  c.queued.isEmpty && Value.same ((lookup "reply" c.slots).getD .unit) (.some (.str "two")) &&
-    match out with | .poisoned _ => true | _ => false
+  c.queued.length == 1 && c.stalled.length == 1 &&
+    Value.same ((lookup "reply" c.slots).getD .unit) (.some (.str "one")) &&
+    match out with | .refused _ => true | _ => false
 
 #guard let full := { sent with queued := List.replicate queueBound ("reply", "echo", [.str "second"]) }
   let (c, out) := runAction program oracle full "send" [] []

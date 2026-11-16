@@ -84,7 +84,7 @@ impl<D: DataSource> Runner<D> {
     /// Read wait observations; caps remain visible through `timer_due_ms`.
     pub fn waits(&self) -> Waits {
         let mut result = Waits::default();
-        if !self.clock_live() || self.poisoned || self.wake_stops_timers() {
+        if !self.clock_live() || self.wake_stops_timers() {
             return result;
         }
         for (i, t) in self.timers.iter().enumerate() {
@@ -111,18 +111,6 @@ impl<D: DataSource> Runner<D> {
     /// Run ordinary work first, then one eligible firing per batch. A host
     /// applies each batch and resamples its observations before continuing.
     pub fn release_waits(&mut self, kinds: WaitKinds, cutoff: f64) -> Admitted {
-        if self.poisoned {
-            return Admitted {
-                advanced: Advanced {
-                    receipts: Vec::new(),
-                    now_ms: self.now_ms,
-                    error: Some(RunnerError::Poisoned),
-                    stopped_on_request: false,
-                    needs_apply: false,
-                },
-                continuing: false,
-            };
-        }
         if !self.clock_live() || !cutoff.is_finite() || cutoff > MAX_CLOCK_MS {
             return Admitted {
                 advanced: self.advance_timed(cutoff),
@@ -177,7 +165,7 @@ impl<D: DataSource> Runner<D> {
             }
         }
         advanced.now_ms = self.now_ms;
-        let continuing = candidate.is_some() && kinds != WaitKinds::IDLE && !self.poisoned;
+        let continuing = candidate.is_some() && kinds != WaitKinds::IDLE;
         if !continuing {
             self.clock.admission = None;
         }
@@ -199,16 +187,11 @@ impl<D: DataSource> Runner<D> {
                     name: self.plan.str(row.name).to_string(),
                     wait: row.wait,
                     due_ms,
-                    held: !self.poisoned
-                        && self.clock_live()
+                    held: self.clock_live()
                         && self.clock.waits.contains(row.wait)
                         && due_ms.is_some_and(|at| at <= self.now_ms),
                     cap_ms: due_ms
-                        .filter(|_| {
-                            !self.poisoned
-                                && self.clock_live()
-                                && self.clock.waits.contains(row.wait)
-                        })
+                        .filter(|_| self.clock_live() && self.clock.waits.contains(row.wait))
                         .and_then(|_| (row.wait != 0).then(|| self.timer_cap(i)))
                         .filter(|at| at.is_finite()),
                     tolerance_ms: row.tolerance_ms,
@@ -468,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn poison_removes_timer_wakes_and_admission_without_spending_more_firings() {
+    fn invalid_frame_times_spend_no_firings() {
         let source = "component App\n  state count = 0\n  action tick\n    count = count + 1\n  task held mount\n    after(10, tick, wait=frame)\n  task frames mount\n    every(frame, tick)\n  view\n    text \"timer\"\n";
         let mut runner = Runner::boot(
             contract::compile(source).unwrap(),
@@ -488,25 +471,5 @@ mod tests {
             assert_eq!(runner.now_ms(), 10.0);
             assert_eq!(runner.tasks(), deadlines);
         }
-        runner.poisoned = true;
-        assert_eq!(runner.timer_due_ms(), None);
-        assert_eq!(runner.waits(), Waits::default());
-        assert!(!runner.wants_frames());
-        let stopped = runner.release_waits(WaitKinds::FRAME, 10.0);
-        assert!(matches!(
-            stopped.advanced.error,
-            Some(RunnerError::Poisoned)
-        ));
-        assert!(!stopped.continuing);
-        assert!(runner.advance_timed(100.0).receipts.is_empty());
-        assert!(matches!(
-            runner.frame_tasks(100.0).error,
-            Some(RunnerError::Poisoned)
-        ));
-        assert_eq!(runner.tasks(), deadlines);
-        assert_eq!(runner.now_ms(), 10.0);
-        runner.set_live_clock(None);
-        assert!(runner.frame_tasks(200.0).error.is_some());
-        assert_eq!(runner.now_ms(), 10.0);
     }
 }

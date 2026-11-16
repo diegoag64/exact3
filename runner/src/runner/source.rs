@@ -873,8 +873,7 @@ data_source! {
 
     /// After a commit that let requests go, the ones still in flight. A
     /// request is let go when newer arguments replace it (LLP 1016 D5), when
-    /// its target is answered now or assigned, when the runner is poisoned,
-    /// or when a refused commit puts back what it had and drops what it
+    /// its target is answered now or assigned, or when a refused commit puts back what it had and drops what it
     /// asked; so is one a re-ask with equal arguments replaced (a `refresh`),
     /// which only its continuation token tells apart. Its reply is never
     /// parsed as its answer, so a source that parks calls until replies come

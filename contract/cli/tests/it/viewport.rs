@@ -104,7 +104,7 @@ fn baked_phone_first_wide_batch_then_one_narrow_commit() {
 }
 
 #[test]
-fn invalid_sizes_refuse_without_poisoning_and_unread_sizes_do_not_commit() {
+fn invalid_sizes_refuse_and_unread_sizes_do_not_commit() {
     let mut r = Runner::boot(
         plan(),
         NoData,

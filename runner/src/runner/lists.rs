@@ -30,10 +30,9 @@ impl<D: DataSource> Runner<D> {
     /// none), which bounds the search.
     pub fn collection_snap(&self, view: ViewId, geometry: [f64; 5]) -> Option<f64> {
         let [proposed, port, minimum, maximum, distance] = geometry;
-        if self.poisoned
-            || ![proposed, port, minimum, maximum]
-                .into_iter()
-                .all(f64::is_finite)
+        if ![proposed, port, minimum, maximum]
+            .into_iter()
+            .all(f64::is_finite)
             || port <= 0.0
             || maximum < minimum
             || distance.is_nan()
@@ -64,10 +63,9 @@ impl<D: DataSource> Runner<D> {
         snapport: [f64; 3],
     ) -> Vec<(f64, f64, bool)> {
         let [port, minimum, maximum] = snapport;
-        if self.poisoned
-            || ![around, window[0], window[1], port, minimum, maximum]
-                .into_iter()
-                .all(f64::is_finite)
+        if ![around, window[0], window[1], port, minimum, maximum]
+            .into_iter()
+            .all(f64::is_finite)
             || port <= 0.0
             || maximum < minimum
         {
@@ -103,10 +101,9 @@ impl<D: DataSource> Runner<D> {
         snapport: [f64; 3],
     ) -> Option<f64> {
         let [port, minimum, maximum] = snapport;
-        if self.poisoned
-            || ![release, rest, port, minimum, maximum]
-                .into_iter()
-                .all(f64::is_finite)
+        if ![release, rest, port, minimum, maximum]
+            .into_iter()
+            .all(f64::is_finite)
             || port <= 0.0
             || maximum < minimum
         {
@@ -141,9 +138,6 @@ impl<D: DataSource> Runner<D> {
         range: Option<(ListTextPosition<'_>, ListTextPosition<'_>)>,
         policy: ListTextPolicy,
     ) -> Result<String, RunnerError> {
-        if self.poisoned {
-            return Err(RunnerError::Poisoned);
-        }
         let mut ids = Ids::default();
         let mut u = Update::new(self.env(&[], &[]), &self.sites, &mut ids);
         u.fonts = Some(self.fonts.clone());
@@ -153,9 +147,8 @@ impl<D: DataSource> Runner<D> {
             .expect("booted")
             .list_text(&mut u, view, range, policy)?)
     }
-    /// Re-evaluate every site and apply one batch. A failure here means the
-    /// instance tree and the kernel may disagree; the runner is poisoned and
-    /// the host restarts it — never a half-applied frame.
+    /// Re-evaluate every site and apply one batch. A failure refuses the
+    /// commit; the turn record puts the tree back.
     pub(super) fn update(&mut self) -> Result<CommitReceipt, RunnerError> {
         let requests = std::mem::take(&mut self.into_view);
         let receipt = if requests.is_empty() {
@@ -163,11 +156,26 @@ impl<D: DataSource> Runner<D> {
         } else {
             self.update_into_views(&requests, true)?
         };
-        self.release_compiled();
         Ok(receipt)
     }
 
+    /// Update and apply; outside a commit, as its own transaction.
     pub(super) fn update_tree(
+        &mut self,
+        settled: bool,
+        update: impl FnOnce(&mut Tree, &mut Update<'_>) -> Result<(), crate::instance::InstanceError>,
+    ) -> Result<CommitReceipt, RunnerError> {
+        if self.turn.is_some() {
+            return self.update_tree_in(settled, update);
+        }
+        self.turn = Some(self.spare_turn.take().unwrap_or_default());
+        let result = self.update_tree_in(settled, update);
+        let turn = self.turn.take().expect("opened");
+        self.end_turn(turn, result.is_ok());
+        result
+    }
+
+    fn update_tree_in(
         &mut self,
         settled: bool,
         update: impl FnOnce(&mut Tree, &mut Update<'_>) -> Result<(), crate::instance::InstanceError>,
@@ -178,16 +186,12 @@ impl<D: DataSource> Runner<D> {
                 self.publish_surfaces(surfaces);
                 if settled && !self.held_edges.is_empty() {
                     if let Err(error) = self.release_held_edges() {
-                        self.poison();
                         return Err(error);
                     }
                 }
                 Ok(receipt)
             }
-            Err(e) => {
-                self.poison();
-                Err(e)
-            }
+            Err(e) => Err(e),
         }
     }
     /// Evaluate one phase without publishing it. Ordinary settlement runs once;
@@ -200,7 +204,11 @@ impl<D: DataSource> Runner<D> {
         let mut tree = self.tree.take().expect("booted");
         let mut ids = std::mem::take(&mut self.ids);
         let rows = std::mem::take(&mut self.row_writes);
-        let result = {
+        let mut turn = self.turn.take();
+        if let Some(turn) = turn.as_mut() {
+            ids.mark(turn);
+        }
+        let (turn, result) = {
             let cell_margins = |view| super::collection::cell_margins(&self.kernel, view);
             let scroll_margin = |view| super::collection::scroll_margin(&self.kernel, view);
             let scroll_padding = |view| super::collection::scroll_padding(&self.kernel, view);
@@ -219,9 +227,15 @@ impl<D: DataSource> Runner<D> {
             {
                 u.refusal_fault = self.refusal_fault.clone();
             }
-            update(&mut tree, &mut u)
-                .map(|_| (u.ops, u.surfaces, u.notes, u.renewed, u.shown, u.work))
+            u.turn = turn;
+            let result = update(&mut tree, &mut u);
+            let turn = u.turn.take();
+            (
+                turn,
+                result.map(|_| (u.ops, u.surfaces, u.notes, u.renewed, u.shown, u.work)),
+            )
         };
+        self.turn = turn;
         self.ids = ids;
         self.tree = Some(tree);
         let (ops, surfaces, work) = match result {
@@ -239,9 +253,7 @@ impl<D: DataSource> Runner<D> {
                 (ops, surfaces, work)
             }
             Err(e) => {
-                if settled || e != crate::instance::InstanceError::InvalidCollectionFeedback {
-                    self.poison();
-                }
+                if settled || e != crate::instance::InstanceError::InvalidCollectionFeedback {}
                 return Err(e.into());
             }
         };
@@ -249,7 +261,6 @@ impl<D: DataSource> Runner<D> {
         // feedback must not replenish this work.
         if settled {
             if let Err(error) = self.wake_deferred_edges() {
-                self.poison();
                 return Err(error);
             }
         }

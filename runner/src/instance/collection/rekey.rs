@@ -130,7 +130,7 @@ impl Collection {
             #[cfg(test)]
             u.refusal_point("list_rekey")?;
             self.string_keys = keys.iter().all(|key| key.as_str().is_some());
-            self.keys = keys;
+            self.keys = Rc::new(keys);
             self.dups = dups;
         }
         Ok(changed)
@@ -226,7 +226,7 @@ impl Collection {
             .map_err(index_error)?;
         #[cfg(test)]
         u.refusal_point("list_rekey")?;
-        self.keys.splice(start..old_end, keys);
+        Rc::make_mut(&mut self.keys).splice(start..old_end, keys);
         self.string_keys = self.keys.iter().all(|key| key.as_str().is_some());
         Ok(true)
     }

@@ -166,7 +166,7 @@ fn identity_probe_has_its_own_session() {
     arm(&mut r, "create", 1);
     assert!(r.act("edit", vec![]).is_err());
     r.refusal_fault = None;
-    // Bypass poison only in this independent allocation probe, never in the recovery sequence.
+    // An independent allocation probe, outside the recovery sequence.
     let mut allocated = None;
     let next = r.update_tree(false, |tree, u| {
         allocated = Some(tree.refusal_probe_mount(u)?);
@@ -201,7 +201,7 @@ fn identity_probe_has_its_own_session() {
 fn seeds_are_refused_by_the_same_observers() {
     let plan = contract::compile("component App\n  state shown = false\n  action refuse\n  action edit\n    shown = true\n  view\n    column\n      text \"constant\"\n      if shown\n        text \"new\"\n")
         .unwrap();
-    for seed in ["kernel", "identity", "slots"] {
+    for seed in ["kernel", "identity", "slots", "node", "document", "effect"] {
         let mut r = boot(&plan, false);
         let b = before(&r);
         let fault = arm(&mut r, "handoff", 0);
@@ -226,6 +226,21 @@ fn seeds_are_refused_by_the_same_observers() {
                 r.slots.push(Value::Number(123.0));
                 "root_slots"
             }
+            "node" => {
+                r.tree.as_mut().unwrap().refusal_touch();
+                "retained_tree"
+            }
+            "document" => {
+                r.kernel
+                    .begin_document_commit(0, r.batch + 1, &[], None)
+                    .unwrap();
+                "following_read"
+            }
+            "effect" => {
+                let (name, args, source) = ("setScheme".into(), vec![Value::str("dark")], None);
+                r.commands.push(crate::Command { name, args, source });
+                "side_channels"
+            }
             _ => unreachable!(),
         };
         assert!(
@@ -234,6 +249,8 @@ fn seeds_are_refused_by_the_same_observers() {
         );
         let mut mutated = BTreeSet::new();
         refusal_observations(&r, &b, &mut mutated, "seed");
+        let read = r.act("refuse", vec![]).is_ok();
+        record(&mut mutated, "seed", "following_read", read);
         assert!(
             mutated.contains(&format!("seed\t{assertion}")),
             "{seed} escaped acceptance observer"

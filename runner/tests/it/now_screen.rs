@@ -713,7 +713,6 @@ fn a_press_selects_a_station_re_requests_the_board_and_keeps_rows_by_key() {
         "the write rolled back"
     );
     assert_eq!(r.kernel().export(None).unwrap(), before);
-    assert!(!r.is_poisoned());
     r.act("selectStation", vec![Value::str("pa")]).unwrap();
     assert_eq!(
         r.data()
@@ -885,7 +884,6 @@ fn commands_exit_the_side_and_refusals_leave_the_kernel_untouched() {
         Some(&Value::NONE),
         "and the reducer's write rolled back"
     );
-    assert!(!r.is_poisoned());
 
     let (mut plan, _) = now_screen();
     plan.kernel_schema_digest ^= 1;
@@ -946,7 +944,6 @@ fn a_settlement_refusal_publishes_no_partial_resource_state() {
         "the cache is untouched"
     );
     assert_eq!(r.slot("stationId"), Some(&Value::NONE));
-    assert!(!r.is_poisoned());
 }
 
 #[test]
@@ -1057,8 +1054,7 @@ fn the_journal_is_a_ring_and_logs_reports_where_its_window_starts() {
 }
 
 #[test]
-fn a_poisoned_runner_stops_without_attempting_another_timer() {
-    // Stop at poison without spending another firing or moving its clock
+fn a_refused_turn_leaves_the_clock_and_its_timers_running() {
     let mut r = bad_data::fragile();
     // One timer fires cleanly first: its commit is kept and timed.
     let ok = r.advance_timed(1_500.0);
@@ -1066,17 +1062,19 @@ fn a_poisoned_runner_stops_without_attempting_another_timer() {
     assert_eq!(ok.receipts[0].at_ms, 1_000.0);
     assert_eq!(ok.now_ms, 1_500.0);
     assert!(ok.error.is_none());
-    let _ = r.act("poke", vec![]);
-    assert!(r.is_poisoned());
     let scheduled = r.tasks();
-    let a = r.advance_timed(5_000.0);
-    assert!(a.receipts.is_empty());
-    assert_eq!(a.now_ms, 1_500.0, "poison ends timer processing");
-    assert!(matches!(a.error, Some(RunnerError::Poisoned)));
+    assert!(r.act("poke", vec![]).is_err());
+    assert_eq!(r.slot("pokes"), Some(&Value::Number(0.)));
+    assert_eq!(r.tasks(), scheduled, "the refusal moved no timer");
     assert_eq!(r.now_ms(), 1_500.0);
-    assert_eq!(r.tasks(), scheduled);
+    // The next turns are accepted: each due fire lands once, at its time.
+    let a = r.advance_timed(5_000.0);
+    let at: Vec<f64> = a.receipts.iter().map(|t| t.at_ms).collect();
+    assert_eq!(at, [2_000.0, 3_000.0, 4_000.0, 5_000.0]);
+    assert!(a.error.is_none());
+    assert_eq!(r.slot("ticks"), Some(&Value::Number(5.)));
     let logs = exact_runner::agent::logs(&r, 0);
-    assert!(!logs.contains("timer 0 (tick) refused: Poisoned"), "{logs}");
+    assert!(logs.contains("act poke refused: "), "{logs}");
 }
 
 #[test]

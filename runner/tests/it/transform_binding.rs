@@ -142,7 +142,7 @@ fn handbuilt_plan_roundtrips_exports_and_runs_both_synchronous_actions() {
 }
 
 #[test]
-fn malformed_typed_fields_preserve_every_slot_epoch_and_clock_without_poisoning() {
+fn malformed_typed_fields_preserve_every_slot_epoch_and_clock() {
     let mut r = boot();
     r.advance(123.0).unwrap();
     let view = r.roots()[0];

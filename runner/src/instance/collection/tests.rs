@@ -874,7 +874,7 @@ fn typography_restores_zero_prefix_without_moving_the_reading_anchor() {
 }
 
 #[test]
-fn aggregate_measurement_overflow_is_atomic_and_does_not_poison_runner() {
+fn aggregate_measurement_overflow_is_atomic() {
     for across_batches in [false, true] {
         let mut r = crate::Runner::boot(
             plan(5, false, false),
@@ -926,10 +926,6 @@ fn aggregate_measurement_overflow_is_atomic_and_does_not_poison_runner() {
             ),
             "reject the aggregate extent before mutation"
         );
-        assert!(
-            !r.is_poisoned(),
-            "bad host geometry must not poison the runner"
-        );
         assert_eq!(
             r.collections(),
             before,
@@ -947,7 +943,6 @@ fn aggregate_measurement_overflow_is_atomic_and_does_not_poison_runner() {
             })
             .collect();
         r.collection_feedback(valid).unwrap();
-        assert!(!r.is_poisoned());
         assert_eq!(r.last_instance_work().rows_keyed, 0);
     }
 }
@@ -1477,7 +1472,7 @@ fn measured_row_operations_count_scroll_and_whole_list_retirement() {
     let mounted = h.snapshot().rows.len() as u64;
     let mut u = Update::new(env_with(&h.plan, &h.slots, h.strings), &h.sites, &mut h.ids);
     let children = std::mem::take(&mut h.tree.children);
-    super::super::destroy_all(&mut u, children);
+    super::super::destroy_all(&mut u, &children);
     assert_eq!(
         h.ids.work.sites[site].row_retired,
         counts.row_retired + mounted

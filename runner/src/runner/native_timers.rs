@@ -40,7 +40,7 @@ impl<D: DataSource> Runner<D> {
 
     /// Current native timer instances. Repeats retain their arming generation.
     pub fn native_timers(&self) -> Vec<NativeTimer> {
-        if self.poisoned || self.wake_stops_timers() {
+        if self.wake_stops_timers() {
             return Vec::new();
         }
         self.timers
@@ -69,8 +69,7 @@ impl<D: DataSource> Runner<D> {
             needs_apply: false,
         };
         let i = index as usize;
-        if self.poisoned
-            || self.wake_stops_timers()
+        if self.wake_stops_timers()
             || self
                 .timers
                 .get(i)
@@ -105,7 +104,7 @@ impl<D: DataSource> Runner<D> {
                         .str(self.plan.action(self.plan.timers[i].action).name)
                 );
                 let failed = Err(e);
-                self.log_outcome(&what, &failed, false);
+                self.log_outcome(&what, &failed);
                 result.error = failed.err();
             }
         }

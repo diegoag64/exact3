@@ -25,11 +25,8 @@ impl<D: DataSource> Runner<D> {
     /// The views a press on `view` would mount, by what its action writes to
     /// the app's slots alone; `None` when it would mount none, or when that
     /// cannot be told without running it (an action that reads geometry, a
-    /// handler that takes the event's record, a poisoned runner).
+    /// handler that takes the event's record).
     pub fn foresee(&self, view: ViewId) -> Option<Foreseen> {
-        if self.poisoned {
-            return None;
-        }
         let tree = self.tree.as_ref()?;
         let (node, frames) = self.find(view)?;
         let handler = self

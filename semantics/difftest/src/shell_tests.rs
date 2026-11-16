@@ -148,40 +148,6 @@ fn dispatch_record_names_the_selected_handler_and_payload_refusal() {
     );
 }
 
-#[cfg(test)]
-#[test]
-fn declared_refusal_checks_the_step_and_preserved_state() {
-    let case = "corpus/shell/poisoned-answer.contract: an answer that creates an invalid row key poisons the runner";
-    let expected = [
-        "== boot",
-        "outcome ok",
-        "slot n 0",
-        "== tap",
-        "outcome poisoned",
-    ]
-    .map(str::to_owned);
-    let actual = [
-        "== boot",
-        "outcome ok",
-        "slot n 0",
-        "== tap",
-        "outcome refused",
-        "# CommitRefused kept-state=true",
-    ]
-    .map(str::to_owned);
-    assert_eq!(declared(case, &expected, &actual), Ok(true));
-    for (i, wrong) in [
-        (2, "slot n 1"),
-        (3, "== other"),
-        (4, "outcome ok"),
-        (5, "# CommitRefused kept-state=false"),
-    ] {
-        let mut seed = actual.clone();
-        seed[i] = wrong.into();
-        assert!(declared(case, &expected, &seed).is_err());
-    }
-}
-
 #[test]
 fn refusing_payload_does_not_invent_a_handler_run() {
     let source = "component App\n  state value = \"\"\n  action edit(v: string)\n    value = v\n  view\n    input type=\"date\" input=edit testId=\"edit\"\n";
@@ -385,7 +351,7 @@ fn a_refused_boot_reply_cannot_agree_with_its_placeholder() {
 }
 
 #[test]
-fn nonfinite_owned_initializer_uses_the_preserved_session_law() {
+fn nonfinite_owned_initializer_agrees_after_its_refusal() {
     let scripts =
         crate::corpus(&[crate::leanrun::project().join("corpus/edge/row-init-nonfinite.contract")])
             .unwrap()
@@ -396,14 +362,9 @@ fn nonfinite_owned_initializer_uses_the_preserved_session_law() {
         let (expected, _) =
             observe::run(plan.clone(), Oracle::for_case(&plan, &case), &case.events);
         let actual = execute(&plan, &case).unwrap();
-        assert_eq!(declared(&case.name, &expected, &actual), Ok(true));
-        let mut seed = actual.clone();
-        for line in &mut seed {
-            if line == "# CommitRefused kept-state=true" {
-                *line = "# CommitRefused kept-state=false".into();
-            }
-        }
-        assert!(declared(&case.name, &expected, &seed).is_err());
+        assert!(declared_law(&case.name).unwrap().is_none());
+        assert!(actual.iter().any(|l| l == "outcome refused"));
+        assert_eq!(differing_fields(&expected, &actual), Vec::<String>::new());
     }
 }
 

@@ -21,7 +21,7 @@ namespace Contract
 
 /-! ## Legitimate failures -/
 
-/-- Why a step of a well-typed program may fail. Every refusal or poison
+/-- Why a step of a well-typed program may fail. Every refusal
 is one of these (`Legitimate.of_strict`): there is no constructor for a
 type error (`Err.type`), an unbound name (`Err.unbound`) or a `pending`
 read — a step reads only settled values (`settle_complete`), and
@@ -39,8 +39,7 @@ settlement waits on its `pending` reads rather than failing with them.
   valid router, `searchParam` of a forged entry, an empty or dot path
   segment, a launch of `/` the table refuses), a row slot read or written
   outside its row, a cycle among derives and resources, resource limits
-  (the interpreter's fuel, the timer fire limit), and a configuration
-  already poisoned.
+  (the interpreter's fuel, the timer fire limit).
 * `unsupported` is what the semantics leaves out (`format*`, geometry
   reads, a payload for a form control, a source the runner answers from its
   transport or MIDI ports). -/
@@ -64,12 +63,10 @@ theorem Legitimate.not_unbound {e : Err} (h : Legitimate e) : ∀ x, e ≠ .unbo
 theorem Legitimate.not_pending {e : Err} (h : Legitimate e) : e ≠ .pending := by
   intro he; subst he; cases h
 
-/-- A step's outcome is a commit, or a refusal or poison for a legitimate
-reason. -/
+/-- A step's outcome is a commit, or a refusal for a legitimate reason. -/
 def OutcomeOK : Outcome → Prop
   | .ok => True
   | .refused e => Legitimate e
-  | .poisoned e => Legitimate e
 
 /-! ## Well-typed configurations -/
 
@@ -249,7 +246,7 @@ theorem gateStep_good {p : Program} (hp : WellTyped p) {slots st now ts}
 
 /-- **An action is safe.** In a well-typed configuration whose slots are
 present, running an action that exists lands in a well-typed
-configuration, and commits, or refuses or poisons legitimately. -/
+configuration, and commits, or refuses legitimately. -/
 theorem runAction_sound {p : Program} (hp : WellTyped p) {o c name args rows c' out}
     (hc : ConfigOK p c) (hlive : SlotsPresent p c.slots ∧ Complete p c.settled)
     (hname : ∃ a, p.actions.find? (·.name == name) = .some a)
@@ -261,8 +258,6 @@ theorem runAction_sound {p : Program} (hp : WellTyped p) {o c name args rows c' 
     fun h' he => by
       simp only [Prod.mk.injEq] at h'; rw [← h'.1, ← h'.2]; exact ⟨hc, Legitimate.of_strict he⟩
   simp only [runAction] at h
-  split at h
-  · exact keep h (refusedS _)
   split at h
   · next hnone => obtain ⟨a, ha⟩ := hname; rw [ha] at hnone; cases hnone
   next a ha =>
@@ -357,16 +352,12 @@ theorem runAction_sound {p : Program} (hp : WellTyped p) {o c name args rows c' 
     simp only [Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
     exact ⟨⟨hok, .inl ⟨hpres', hcm⟩, hst, hl, hv, hc.timers.gateStep ht⟩, trivial⟩
-  | error e =>
-    simp only [Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
-    exact ⟨⟨hok, .inl ⟨hpres', hcm⟩, hst, hc.store.applyRowWrites hrow, hc.view, hc.timers⟩,
-      Legitimate.of_strict hr⟩
+  | error e => exact keep h hr
 
 /-! ## A queued send's commit -/
 
 /-- **A queued send's commit is safe** (LLP 1092 D3): it asks its source
-as an action's send does, and commits, or refuses or poisons legitimately. -/
+as an action's send does, and commits, or refuses legitimately. -/
 theorem nextCommit_sound {p : Program} (hp : WellTyped p) {o c m c' out}
     (hc : ConfigOK p c) (hlive : SlotsPresent p c.slots ∧ Complete p c.settled) (hq : isQueue p m = true)
     (h : nextCommit p o c m = (c', out)) : ConfigOK p c' ∧ OutcomeOK out := by
@@ -383,8 +374,6 @@ theorem nextCommit_sound {p : Program} (hp : WellTyped p) {o c m c' out}
     simp only [isMutation, List.any_eq_true, beq_iff_eq]
     exact ⟨md, hmd, rfl⟩
   simp only [nextCommit] at h
-  split at h
-  · exact keep h hc (refusedS _)
   split at h
   · simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨hc, trivial⟩
   next q src vs _ =>
@@ -420,10 +409,7 @@ theorem nextCommit_sound {p : Program} (hp : WellTyped p) {o c m c' out}
     simp only [Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
     exact ⟨⟨hok, .inl ⟨hpres', hcm⟩, hst, hl, hv, hc.timers.gateStep ht⟩, trivial⟩
-  | error e =>
-    simp only [Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
-    exact ⟨⟨hok, .inl ⟨hpres', hcm⟩, hst, hc.store, hc.view, hc.timers⟩, Legitimate.of_strict hr⟩
+  | error e => exact keep h (hc' c.queued _) hr
 
 /-! ## Dispatch -/
 
@@ -454,8 +440,6 @@ theorem dispatch_sound {p : Program} (hp : WellTyped p) {o c target event payloa
     fun h' he => by
       simp only [Prod.mk.injEq] at h'; rw [← h'.1, ← h'.2]; exact ⟨hc, Legitimate.of_strict he⟩
   simp only [dispatch] at h
-  split at h
-  · exact keep h (refusedS _)
   split at h
   · exact keep h (refusedS _)
   next n hn =>
@@ -614,8 +598,6 @@ theorem advance_go_sound {p : Program} (hp : WellTyped p) {o due pick finish}
   | n + 1, c, hc => by
     rw [advance.go]
     split
-    · exact ⟨hc, Legitimate.refused _⟩
-    split
     next m w hpk =>
       dsimp only
       generalize hr : nextCommit p o
@@ -629,7 +611,6 @@ theorem advance_go_sound {p : Program} (hp : WellTyped p) {o due pick finish}
       cases out₂ with
       | ok => exact advance_go_sound hp hdue hpick hpickN hfinish n c₂ hc₂
       | refused => exact ⟨hc₂, hout₂⟩
-      | poisoned => exact ⟨hc₂, hout₂⟩
     next m w a hpk =>
       dsimp only
       generalize hr : runAction p o
@@ -644,7 +625,6 @@ theorem advance_go_sound {p : Program} (hp : WellTyped p) {o due pick finish}
       cases out₂ with
       | ok => exact advance_go_sound hp hdue hpick hpickN hfinish n c₂ hc₂
       | refused => exact ⟨hc₂.armNexts, hout₂⟩
-      | poisoned => exact ⟨hc₂.armNexts, hout₂⟩
     split
     · obtain ⟨h1, h2⟩ := hfinish c hc; rw [h2]; exact ⟨h1, trivial⟩
     next tm i hd =>
@@ -670,7 +650,6 @@ theorem advance_go_sound {p : Program} (hp : WellTyped p) {o due pick finish}
       · exact ⟨hc₂, trivial⟩
       · exact advance_go_sound hp hdue hpick hpickN hfinish n c₂ hc₂
     | refused => exact ⟨hc₂, hout₂⟩
-    | poisoned => exact ⟨hc₂, hout₂⟩
 
 /-- **Moving the clock is safe.** -/
 theorem advance_sound {p : Program} (hp : WellTyped p) {o c t c' out}
@@ -832,7 +811,7 @@ theorem reachable_configOK {p : Program} (hp : WellTyped p) {c : Config} (h : Re
 
 /-- **Every step is safe.** From a well-typed configuration, an event
 (`dispatch` or `advance`, whatever the oracle answers) lands in a
-well-typed configuration, and either commits or refuses or poisons for a
+well-typed configuration, and either commits or refuses for a
 `Legitimate` reason. -/
 theorem step_sound {p : Program} (hp : WellTyped p) {c : Config} (hc : ConfigOK p c) (o : Oracle)
     (ev : Event) : ConfigOK p (ev.step p o c).1 ∧ OutcomeOK (ev.step p o c).2 := by

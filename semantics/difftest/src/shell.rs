@@ -290,45 +290,6 @@ fn declared_law(case: &str) -> Result<Option<String>, String> {
         .and_then(|law| law["name"].as_str().map(str::to_owned)))
 }
 
-fn declared(case: &str, expected: &[String], actual: &[String]) -> Result<bool, String> {
-    if declared_law(case)?.as_deref() != Some("refused-commit-preserves-session") {
-        return Ok(false);
-    }
-    let blocks = |lines: &[String]| {
-        let mut blocks = Vec::<Vec<String>>::new();
-        for line in lines {
-            if line.starts_with("== ") {
-                blocks.push(vec![]);
-            }
-            if let Some(block) = blocks.last_mut() {
-                block.push(line.clone());
-            }
-        }
-        blocks
-    };
-    let (left, right) = (blocks(expected), blocks(actual));
-    let step = left
-        .iter()
-        .position(|b| b.iter().any(|l| l == "outcome poisoned"));
-    let matches = step.is_some_and(|i| {
-        i < right.len()
-            && left[..i]
-                .iter()
-                .zip(&right[..i])
-                .all(|(a, b)| differing_fields(a, b).is_empty())
-            && left[i].first() == right[i].first()
-            && right[i].iter().any(|l| l == "outcome refused")
-            && right[i]
-                .iter()
-                .any(|l| l == "# CommitRefused kept-state=true")
-    });
-    if matches {
-        Ok(true)
-    } else {
-        Err("declared refusal law no longer matches".into())
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Census {
     agree: usize,
@@ -510,7 +471,7 @@ fn measure(args: &[String]) -> Result<Census, String> {
         } else if law.as_deref() == Some("owned-initializers-run-on-first-mount") {
             initializers::check(&plan, case, &actual)
         } else {
-            declared(&case.name, &runner, &actual)
+            Ok(false)
         };
         match declaration {
             Ok(true) if !fields.contains(&"Lean/runner".into()) => {

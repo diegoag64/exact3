@@ -781,7 +781,7 @@ fn a_refused_commit_puts_the_marks_back() {
     let checkpoint = r.checkpoint();
     r.act("wave", vec![Value::Number(2.)]).unwrap();
     assert_ne!(r.uploads, before, "wave 2 was asked");
-    r.conclude(checkpoint, &Err::<(), _>(RunnerError::Cycle), false);
+    r.conclude(checkpoint, &Err::<(), _>(RunnerError::Cycle));
     assert_eq!(r.uploads, before);
 }
 
@@ -1010,7 +1010,7 @@ fn outstanding_counts_a_stream_until_its_first_message() {
         after.is_clear(),
         "an open stream is not outstanding: {after:?}"
     );
-    assert!(after.data_ready && !after.poisoned);
+    assert!(after.data_ready);
 }
 
 /// A stream that closes in failure is terminal for its arguments, not
@@ -1057,7 +1057,11 @@ fn outstanding_counts_only_short_one_shot_tasks() {
 fn outstanding_answers_the_agent_as_json() {
     let r = boot();
     let reply = crate::agent::handle(&r, r#"{"op":"outstanding"}"#);
-    assert!(reply.starts_with(r#"{"clear":false,"dataReady":true,"poisoned":false,"requests":[],"streams":["progress"]"#), "{reply}");
+    assert!(
+        reply
+            .starts_with(r#"{"clear":false,"dataReady":true,"requests":[],"streams":["progress"]"#),
+        "{reply}"
+    );
 }
 
 /// `entropy()` draws randomness and `writer()` keeps a secret, each before

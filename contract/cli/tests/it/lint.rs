@@ -623,7 +623,6 @@ fn conditional_style_checks_preserve_computation_and_match_bindings() {
     assert_eq!(top(&runner), exact_kernel::Dimension::Points(20.0));
     runner.act("toggle", vec![]).unwrap();
     assert_eq!(top(&runner), exact_kernel::Dimension::Points(-10.0));
-    assert!(!runner.is_poisoned());
 }
 
 #[test]
@@ -684,7 +683,6 @@ fn a_platform_colour_is_a_plan_literal_never_data() {
         None,
         "data names no platform colour: {named:?}"
     );
-    assert!(!runner.is_poisoned());
 }
 
 #[test]
@@ -721,7 +719,6 @@ fn conditional_pixel_lengths_compile_and_update() {
             );
             runner.act("toggle", vec![]).unwrap();
         }
-        assert!(!runner.is_poisoned());
     }
 }
 
@@ -766,7 +763,6 @@ fn a_bound_string_on_a_number_row_is_refused_as_its_literal_is() {
         );
         runner.act("grow", vec![]).unwrap();
     }
-    assert!(!runner.is_poisoned());
 }
 
 #[test]

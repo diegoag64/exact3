@@ -162,6 +162,14 @@ impl Ids {
     }
 }
 
+impl Tree {
+    /// Change one node's in-place field, as an undo that missed it would.
+    pub(crate) fn refusal_touch(&mut self) {
+        if let Some(Child::Node(n)) = self.children.first_mut() {
+            n.colour_moved = !n.colour_moved;
+        }
+    }
+}
 impl Ids {
     pub(crate) fn refusal_burn(&mut self) {
         self.fresh();
@@ -267,11 +275,10 @@ fn refusal_stable(input: &str, omit_work: bool) -> String {
                     }
                 }
             }
+            // Read counters advance with every observation, this one's included.
             fields.retain(|f| {
-                !omit
-                    || !["visits:", "rebuilds:", "anchor_key_visits:"]
-                        .iter()
-                        .any(|p| f.starts_with(p))
+                let read = f.starts_with("visits:") || f.starts_with("anchor_key_visits:");
+                !read && (!omit || !f.starts_with("rebuilds:"))
             });
             fields.sort();
         }

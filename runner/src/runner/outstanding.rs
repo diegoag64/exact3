@@ -30,18 +30,15 @@ pub struct Outstanding {
     pub busy: Vec<String>,
     /// The data source can answer.
     pub data_ready: bool,
-    /// A refused commit poisoned the runner: every action now fails.
-    pub poisoned: bool,
 }
 
 impl Outstanding {
     /// `{"clear":…,"requests":[…],…}`: the agent's `outstanding` reply.
     pub fn json(&self) -> String {
         let mut out = format!(
-            "{{\"clear\":{},\"dataReady\":{},\"poisoned\":{}",
+            "{{\"clear\":{},\"dataReady\":{}",
             self.is_clear(),
-            self.data_ready,
-            self.poisoned
+            self.data_ready
         );
         for (name, items) in [
             ("requests", &self.requests),
@@ -79,7 +76,6 @@ impl<D: DataSource> Runner<D> {
     pub fn outstanding(&self) -> Outstanding {
         let mut out = Outstanding {
             data_ready: self.data.ready(),
-            poisoned: self.poisoned,
             ..Outstanding::default()
         };
         let mut listed = vec![false; self.resources.len()];

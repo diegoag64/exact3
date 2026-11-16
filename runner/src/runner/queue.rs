@@ -217,7 +217,6 @@ impl<D: DataSource> Runner<D> {
         self.trace_branch("next/pop");
         self.queues.next_due[m] = f64::INFINITY;
         let name = self.plan.str(self.plan.mutations[m].name).to_string();
-        let was_poisoned = self.poisoned;
         let checkpoint = self.checkpoint();
         let (origin, id, causes) = self.queues.waiting[m]
             .front()
@@ -229,7 +228,7 @@ impl<D: DataSource> Runner<D> {
             Ok(receipt) => (Ok(receipt), None),
             Err((e, why)) => (Err(e), Some(why)),
         };
-        self.conclude(checkpoint, &result, was_poisoned);
+        self.conclude(checkpoint, &result);
         // Its `then`, and the commit a refused ask makes, are the queued
         // send's: armed and made under its origin, invocation and causes.
         self.as_invocation_caused(origin, id, causes, |r| r.arm_then(result.is_ok()));
@@ -237,9 +236,7 @@ impl<D: DataSource> Runner<D> {
         // apply, its refusal the host's to hear, as a failed reply's is (LLP 1092).
         let mut ended = None;
         if let Err(e) = &result {
-            if self.poisoned {
-                self.log_outcome(&format!("{name} next"), &result, was_poisoned);
-            } else if !queue_stalls(matches!(refusal, Some(NextRefusal::Ask))) {
+            if !queue_stalls(matches!(refusal, Some(NextRefusal::Ask))) {
                 self.trace_branch("next/drop-ask-error");
                 let was = self.pending_mut[m];
                 let head = self.queues.waiting[m].pop_front().expect("restored head");
@@ -275,9 +272,6 @@ impl<D: DataSource> Runner<D> {
         name: &str,
     ) -> Result<CommitReceipt, (RunnerError, NextRefusal)> {
         let other = |e| (e, NextRefusal::Other);
-        if self.poisoned {
-            return Err(other(RunnerError::Poisoned));
-        }
         let Some(head) = self.queues.waiting[m].pop_front() else {
             return self.update().map_err(other);
         };
@@ -379,25 +373,6 @@ impl<D: DataSource> Runner<D> {
         }
         self.sync_pending_flags();
         dropped
-    }
-
-    /// Drop every waiting send — poison, or a reload that does not carry
-    /// them (D4). They were never asked: no ticket, no source call, one
-    /// journal line per mutation.
-    pub(super) fn forget_waiting(&mut self) {
-        for m in 0..self.queues.waiting.len() {
-            let waiting = std::mem::take(&mut self.queues.waiting[m]);
-            let n = waiting.len();
-            for send in waiting {
-                self.end_waiting(m, send);
-            }
-            self.queues.next_due[m] = f64::INFINITY;
-            self.queues.stalled[m] = None;
-            if n > 0 {
-                let name = self.plan.str(self.plan.mutations[m].name).to_string();
-                self.log(super::lines::forgot_waiting(n, &name));
-            }
-        }
     }
 
     /// Waiting send descriptions and pending flags in declaration order.

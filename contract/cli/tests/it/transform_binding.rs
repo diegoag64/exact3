@@ -781,7 +781,6 @@ fn pixel_translate_literals_and_dynamic_template_reach_kernel_rows() {
     // computed-value time, and journaled; the runner goes on.
     r.act("move", vec![Value::Number(1e40), Value::Number(0.0)])
         .unwrap();
-    assert!(!r.is_poisoned());
     assert_eq!(
         r.kernel().node_by_key(dynamic).unwrap().style.translate,
         exact_kernel::Vec2 { x: 0.0, y: 0.0 }

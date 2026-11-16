@@ -632,7 +632,6 @@ fn path_refuses_empty_and_dot_only_parameters_before_fallback_or_slot_writes() {
         assert!(r.take_router_change().is_none());
         assert!(r.journal().any(|line| line
             .contains("router path refused: a path parameter cannot be empty, `.` or `..`")));
-        assert!(!r.is_poisoned());
     }
     for (value, url) in [
         ("a.b", "/item/a.b"),

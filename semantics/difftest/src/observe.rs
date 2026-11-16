@@ -254,10 +254,6 @@ impl Driver {
                 out.extend(["outcome refused".into(), format!("# {e:?}")]);
                 None
             }
-            Ok(r) if r.is_poisoned() => {
-                out.push("outcome poisoned".into());
-                None
-            }
             Ok(mut r) => {
                 out.push("outcome ok".into());
                 trapped(&r, 0, &mut out);
@@ -298,10 +294,10 @@ impl Driver {
 
     /// Whether another event can be delivered.
     pub fn live(&self) -> bool {
-        self.runner.as_ref().is_some_and(|r| !r.is_poisoned())
+        self.runner.is_some()
     }
 
-    /// Deliver one event; a refused boot or poisoned runner returns no further blocks.
+    /// Deliver one event; a refused boot returns no further blocks.
     pub fn step(&mut self, event: &Event) -> Vec<String> {
         if !self.live() {
             return Vec::new();
@@ -316,37 +312,29 @@ impl Driver {
             .iter()
             .filter(|l| l.starts_with("ran ") && l.ends_with(" ok"))
             .count();
-        if r.is_poisoned() {
-            out.push("outcome poisoned".into());
-        } else {
-            out.push(
-                if result.is_ok() {
-                    "outcome ok"
-                } else {
-                    "outcome refused"
-                }
-                .into(),
-            );
-        }
+        out.push(
+            if result.is_ok() {
+                "outcome ok"
+            } else {
+                "outcome refused"
+            }
+            .into(),
+        );
         if let Err(e) = result {
             out.push(format!("# {e:?}"));
         }
         out.extend(ran);
         trapped(r, journaled, &mut out);
         let mut after = Vec::new();
-        if !r.is_poisoned() {
-            state(r, &self.plan, &mut after);
-        }
-        let moved_without_trace = traced == 0 && !r.is_poisoned() && before != after;
+        state(r, &self.plan, &mut after);
+        let moved_without_trace = traced == 0 && before != after;
         if (receipts > traced || moved_without_trace) && !out.iter().any(|l| l == OMITTED_COMMIT) {
             out.push(OMITTED_COMMIT.into());
         }
         if moved_without_trace && !out.iter().any(|l| l == "untraced configuration moved") {
             out.push("untraced configuration moved".into());
         }
-        if !r.is_poisoned() {
-            out.extend(module_moved(r, &self.plan));
-        }
+        out.extend(module_moved(r, &self.plan));
         out.extend(after);
         out
     }
@@ -426,9 +414,6 @@ pub fn site(plan: Plan, oracle: Oracle, events: &[Event], test_id: &str) -> Opti
     let mut r = boot(plan, oracle).ok()?;
     for e in events {
         let _ = apply(&mut r, e);
-        if r.is_poisoned() {
-            return None;
-        }
     }
     let view = find(&r, test_id)?;
     r.site_of(view).map(|(node, _)| node.0 as usize)

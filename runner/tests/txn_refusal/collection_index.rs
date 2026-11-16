@@ -9,6 +9,7 @@ refusal_fields!(SizeIndex {
     trailing,
     leading,
     gap,
+    journal,
     rebuilds,
     anchor_key_visits
 });

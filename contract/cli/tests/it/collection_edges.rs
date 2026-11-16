@@ -421,7 +421,6 @@ fn refused_edge_action_returns_committed_feedback_and_rolls_back_action_only() {
     assert!(!r.kernel().find_by_test_id("row-0").is_empty());
     assert_eq!(hits(&r), (0., 0.));
     assert_eq!(r.slot("refused"), Some(&Value::Bool(false)));
-    assert!(!r.is_poisoned());
     // Each later host report retries once; a refusal never loops in one call.
     for _ in 0..3 {
         let queries = r.data_ref().queries;

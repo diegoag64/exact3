@@ -1271,21 +1271,17 @@ impl<D: DataSource> Runner<D> {
         next: Value,
         what: &str,
     ) -> Result<Option<CommitReceipt>, RunnerError> {
-        let was_poisoned = self.poisoned;
         let checkpoint = self.checkpoint();
-        let result = if self.poisoned {
-            Err(RunnerError::Poisoned)
-        } else {
-            self.slots[slot] = next;
-            self.router_change()
-                .and_then(|_| self.settle(false))
-                .and_then(|_| self.gate_step())
-                .and_then(|_| self.update())
-        };
-        self.conclude(checkpoint, &result, was_poisoned);
+        self.slots[slot] = next;
+        let result = self
+            .router_change()
+            .and_then(|_| self.settle(false))
+            .and_then(|_| self.gate_step())
+            .and_then(|_| self.update());
+        self.conclude(checkpoint, &result);
         self.arm_then(result.is_ok());
         self.arm_next(result.is_ok());
-        self.log_outcome(what, &result, was_poisoned);
+        self.log_outcome(what, &result);
         result.map(Some)
     }
 

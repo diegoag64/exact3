@@ -1328,7 +1328,7 @@ impl<D: DataSource> Runner<D> {
                 continue;
             }
 
-            self.settled = Some(Settled {
+            let settled = Some(Settled {
                 slots: self.slots.clone(),
                 now_ms: self.now_ms,
                 pending_res,
@@ -1342,8 +1342,7 @@ impl<D: DataSource> Runner<D> {
                 store_readers,
                 resource_args,
             });
-            self.derive_store_dependent = derive_store_dependent;
-            self.derives = derives;
+            self.publish(settled, derives, derive_store_dependent);
             for (((row, value), state), awaiting) in self
                 .resources
                 .iter_mut()

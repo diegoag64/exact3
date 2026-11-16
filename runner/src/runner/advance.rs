@@ -195,11 +195,7 @@ impl<D: DataSource> Runner<D> {
     /// Hosts apply the collected commits together, as they do for [`Runner::frame`].
     pub fn complete_frame_tasks(&mut self, now_ms: f64) -> Advanced {
         let mut result = self.frame_tasks(now_ms);
-        while self.clock.frame_turn.is_some()
-            && !self.poisoned
-            && now_ms.is_finite()
-            && now_ms <= MAX_CLOCK_MS
-        {
+        while self.clock.frame_turn.is_some() && now_ms.is_finite() && now_ms <= MAX_CLOCK_MS {
             let tail = self.frame_tasks(now_ms);
             result.receipts.extend(tail.receipts);
             result.now_ms = tail.now_ms;
@@ -216,10 +212,6 @@ impl<D: DataSource> Runner<D> {
             stopped_on_request: false,
             needs_apply: false,
         };
-        if self.poisoned {
-            a.error = Some(RunnerError::Poisoned);
-            return a;
-        }
         if !now_ms.is_finite() || now_ms > MAX_CLOCK_MS {
             a.error = Some(if now_ms.is_finite() {
                 RunnerError::ClockOutOfRange
@@ -275,7 +267,6 @@ impl<D: DataSource> Runner<D> {
                 self.ids.work.timer_firings[6] += 1;
             }
             let action = self.plan.timers[i].action;
-            let was_poisoned = self.poisoned;
             match self.scheduled(at, |r| r.traced_action("task", action, Vec::new(), &[])) {
                 Ok(receipt) => a.receipts.push(Timed {
                     at_ms: self.now_ms,
@@ -288,7 +279,7 @@ impl<D: DataSource> Runner<D> {
                         self.plan.str(self.plan.action(action).name)
                     );
                     let failed = Err(e);
-                    self.log_outcome(&what, &failed, was_poisoned);
+                    self.log_outcome(&what, &failed);
                     a.error = failed.err();
                     a.now_ms = self.now_ms;
                     return a;
@@ -395,15 +386,6 @@ impl<D: DataSource> Runner<D> {
 
     /// [`Self::advance_within`] with no input held.
     fn advance_due(&mut self, now_ms: f64, until_request: bool, timers: bool) -> Advanced {
-        if self.poisoned {
-            return Advanced {
-                receipts: Vec::new(),
-                now_ms: self.now_ms,
-                error: Some(RunnerError::Poisoned),
-                stopped_on_request: false,
-                needs_apply: false,
-            };
-        }
         let unseen = self.wake_stops_timers();
         let deadline = self
             .wake_deadline()
@@ -657,9 +639,8 @@ impl<D: DataSource> Runner<D> {
                 self.now_ms = self.now_ms.max(at);
                 let ticket = self.next_ticket;
                 let result = self.scheduled(at, |r| {
-                    let was = r.poisoned;
                     let result = r.run_next(m);
-                    r.record_ran("queue", r.plan.mutations[m].name, was, &result);
+                    r.record_ran("queue", r.plan.mutations[m].name, &result);
                     result
                 });
                 match result {
@@ -704,7 +685,6 @@ impl<D: DataSource> Runner<D> {
                 self.now_ms = self.now_ms.max(at);
                 self.then_due[m] = f64::INFINITY;
                 let action = self.plan.mutations[m].then.expect("armed only with a then");
-                let was_poisoned = self.poisoned;
                 let ticket = self.next_ticket;
                 // A `then` runs under its answer's origin (LLP 1133.002 D12),
                 // invocation (LLP 1133.023 D7) and causes (LLP 1133.035 D16
@@ -725,7 +705,7 @@ impl<D: DataSource> Runner<D> {
                             self.plan.str(self.plan.action(action).name)
                         );
                         let failed = Err(e);
-                        self.log_outcome(&what, &failed, was_poisoned);
+                        self.log_outcome(&what, &failed);
                         return Advanced {
                             receipts,
                             now_ms: self.now_ms,
@@ -832,7 +812,6 @@ impl<D: DataSource> Runner<D> {
                 let Some(action) = self.transport_end() else {
                     continue;
                 };
-                let was_poisoned = self.poisoned;
                 let ticket = self.next_ticket;
                 match self.scheduled(at, |r| r.run_action(action, Vec::new(), &[])) {
                     Ok(receipt) => receipts.push(Timed {
@@ -843,7 +822,7 @@ impl<D: DataSource> Runner<D> {
                         let what =
                             format!("ended ({})", self.plan.str(self.plan.action(action).name));
                         let failed = Err(e);
-                        self.log_outcome(&what, &failed, was_poisoned);
+                        self.log_outcome(&what, &failed);
                         return Advanced {
                             receipts,
                             now_ms: self.now_ms,
@@ -911,7 +890,6 @@ impl<D: DataSource> Runner<D> {
                 };
             }
             let nominal = self.timers[i].next_ms;
-            let was_poisoned = self.poisoned;
             let ticket = self.next_ticket;
             let action = self.plan.timers[i].action;
             let result = self.fire_timer(i, nominal, at, if live { now_ms } else { at }, false);
@@ -927,7 +905,7 @@ impl<D: DataSource> Runner<D> {
                         self.plan.str(self.plan.action(action).name)
                     );
                     let failed = Err(e);
-                    self.log_outcome(&what, &failed, was_poisoned);
+                    self.log_outcome(&what, &failed);
                     return Advanced {
                         receipts,
                         now_ms: self.now_ms,

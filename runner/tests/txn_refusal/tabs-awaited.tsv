@@ -1,3 +1,1 @@
-# Listed failures retire with the transaction cause.
-fault/tabs	allocator_all_fields
-fault/tabs	runner_not_poisoned
+# Each entry must fail until its cause is repaired; a listed pass refuses acceptance.

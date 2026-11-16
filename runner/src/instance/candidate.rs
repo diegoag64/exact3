@@ -1,11 +1,16 @@
-//! Independently owned candidates for a non-windowed instance tree.
+//! Independently owned candidates for a non-windowed instance tree, and the
+//! forks of list rows the turn record keeps (`turn.rs`).
 use super::*;
 
-fn slots(row: &Option<RowSlots>) -> Option<RowSlots> {
-    row.as_ref()
-        .map(|r| Rc::new(RefCell::new(r.borrow().clone())))
+/// `share`: the fork's rows hold the same slots, whose writes the turn
+/// record undoes, and its lists are forked too.
+fn slots(row: &Option<RowSlots>, share: bool) -> Option<RowSlots> {
+    row.as_ref().map(|r| match share {
+        true => r.clone(),
+        false => Rc::new(RefCell::new(r.borrow().clone())),
+    })
 }
-fn children(live: &[Child]) -> Result<Vec<Child>, InstanceError> {
+fn children(live: &[Child], share: bool) -> Result<Vec<Child>, InstanceError> {
     live.iter()
         .map(|c| {
             Ok(match c {
@@ -14,11 +19,11 @@ fn children(live: &[Child]) -> Result<Vec<Child>, InstanceError> {
                         .rare
                         .as_ref()
                         .map(|r| {
-                            if r.collection.is_some() {
+                            if r.collection.is_some() && !share {
                                 return Err(unlinked());
                             }
                             Ok(Box::new(rare::Rare {
-                                collection: None,
+                                collection: r.collection.as_ref().map(|c| Box::new(c.fork())),
                                 last_surface: r.last_surface.clone(),
                                 implied: r.implied.clone(),
                                 trapped: r.trapped.clone(),
@@ -29,7 +34,7 @@ fn children(live: &[Child]) -> Result<Vec<Child>, InstanceError> {
                         node: n.node,
                         view: n.view,
                         last: n.last.clone(),
-                        children: children(&n.children)?,
+                        children: children(&n.children, share)?,
                         last_children: n.last_children.clone(),
                         rare,
                         tuple: n.tuple,
@@ -45,27 +50,15 @@ fn children(live: &[Child]) -> Result<Vec<Child>, InstanceError> {
                         Active::Arm { arm, frame, roots } => Active::Arm {
                             arm: *arm,
                             frame: ArmFrame {
-                                row: slots(&frame.row),
+                                row: slots(&frame.row, share),
                                 ..frame.clone()
                             },
-                            roots: children(roots)?,
+                            roots: children(roots, share)?,
                         },
                         Active::Rows { rows } => Active::Rows {
                             rows: rows
                                 .iter()
-                                .map(|r| {
-                                    let slots = slots(&r.slots);
-                                    Ok(Row {
-                                        key: r.key.clone(),
-                                        dup: r.dup,
-                                        frame: Frame {
-                                            row: slots.clone(),
-                                            ..r.frame.clone()
-                                        },
-                                        roots: children(&r.roots)?,
-                                        slots,
-                                    })
-                                })
+                                .map(|r| r.fork(share))
                                 .collect::<Result<_, InstanceError>>()?,
                         },
                     },
@@ -74,13 +67,34 @@ fn children(live: &[Child]) -> Result<Vec<Child>, InstanceError> {
         })
         .collect()
 }
+impl Row {
+    fn fork(&self, share: bool) -> Result<Row, InstanceError> {
+        let slots = slots(&self.slots, share);
+        Ok(Row {
+            key: self.key.clone(),
+            dup: self.dup,
+            frame: Frame {
+                row: slots.clone(),
+                ..self.frame.clone()
+            },
+            roots: children(&self.roots, share)?,
+            slots,
+        })
+    }
+
+    /// A list row as the turn record keeps it: its slots shared.
+    pub(super) fn kept(&self) -> Row {
+        self.fork(true).expect("a shared fork forks lists")
+    }
+}
+
 impl Tree {
     /// Fork every mutable instance cell. Dropping the result discards the turn;
     /// replacing the live tree publishes it. Collection engines require their linked owner.
     pub fn candidate(&self) -> Result<Self, InstanceError> {
         Ok(Self {
             has_collections: self.has_collections,
-            children: children(&self.children)?,
+            children: children(&self.children, false)?,
             last_roots: self.last_roots.clone(),
             seen: self.seen.clone(),
             last_work: self.last_work,

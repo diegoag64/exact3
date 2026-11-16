@@ -22,7 +22,7 @@ impl Predicate {
             Self::Refusal { class, action } => crate::chunks(lines).iter().any(|step| {
                 step.iter().enumerate().any(|(i, line)| {
                     (line.starts_with("ran ") || line.starts_with("outcome "))
-                        && (line.ends_with(" refused") || line.ends_with(" poisoned"))
+                        && line.ends_with(" refused")
                         && action
                             .as_ref()
                             .is_none_or(|a| action_of(line).as_ref() == Some(a))

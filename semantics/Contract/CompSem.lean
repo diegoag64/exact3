@@ -634,7 +634,6 @@ structure CConfig where
   view : List CVNode
   now : F64
   timers : List Timer
-  poisoned : Bool := false
   commands : List (String × List Value) := []
   /-- The `then`s armed, as `Contract.Config.armed`. -/
   armed : List (String × F64) := []
@@ -671,7 +670,6 @@ def crunAction (p : CProgram) (o : Oracle) (c : CConfig) (f : Frame) (name : Str
     (args : List Value) : CConfig × Outcome :=
   let rp := rootProgram p
   let refuse (e : Err) := (c, Outcome.refused e)
-  if c.poisoned then refuse (.refused "poisoned") else
   match p.actionIn f name with
   | .none => refuse (.unbound name)
   | .some a =>
@@ -707,9 +705,7 @@ def crunAction (p : CProgram) (o : Oracle) (c : CConfig) (f : Frame) (name : Str
             ({ c with slots, settled := st, store := live, view,
                       commands := c.commands ++ hostCommands fx.commands,
                       armed := armThens rp c.armed fx.sends c.now }, .ok)
-          | .error e =>
-            ({ c with slots, settled := st, store, poisoned := true,
-                      commands := c.commands ++ hostCommands fx.commands }, .poisoned e)
+          | .error e => refuse e
 
 /-- Boot: the root's slots, its timers, settlement, then the root's view,
 every instance initialized as it first renders. -/
@@ -743,7 +739,6 @@ def cfindTestId (id : String) : List CVNode → Option CVNode
 
 def cdispatch (p : CProgram) (o : Oracle) (c : CConfig) (target : String) (event : String)
     (payload : Option Value) : CConfig × Outcome :=
-  if c.poisoned then (c, .refused (.refused "poisoned")) else
   match cfindTestId target c.view with
   | .none => (c, .refused (.refused s!"no element `{target}`"))
   | .some n =>
@@ -777,7 +772,6 @@ def cadvance (p : CProgram) (o : Oracle) (c : CConfig) (t : F64) : CConfig × Ou
       | .none, .none => finish c
       | _, _ => (c, .refused (.refused "too many timer fires"))
     | n + 1, c =>
-      if c.poisoned then (c, .refused (.refused "poisoned")) else
       match pick c with
       | .some (m, w, a) =>
         let c := { c with armed := c.armed.filter (·.1 != m), now := if c.now < w then w else c.now }
@@ -811,7 +805,7 @@ partial def CVNode.toVNode (n : CVNode) : VNode :=
 derives and resources, the commands, the view. -/
 def CConfig.toConfig (c : CConfig) : Config :=
   { slots := c.slots, settled := c.settled, store := [], view := c.view.map CVNode.toVNode,
-    now := c.now, timers := c.timers, poisoned := c.poisoned, commands := c.commands,
+    now := c.now, timers := c.timers, commands := c.commands,
     armed := c.armed }
 
 /-- `Contract.Observe.dispatchAt` for the unexpanded file: the work due by
@@ -823,7 +817,6 @@ def cdispatchAt (p : CProgram) (o : Oracle) (c : CConfig) (target event : String
   | .some n =>
     if (n.handlers.find? (·.event == event)).isNone then cdispatch p o c target event payload else
     match cadvance p o c c.now with
-    | (c₁, .poisoned e) => (c₁, .poisoned e)
     | (c₁, o₁) =>
       match cdispatch p o c₁ target event payload with
       | (c₂, .ok) => (c₂, o₁)
@@ -854,9 +847,6 @@ def crun (p : CProgram) (o : Oracle) (events : List Observe.Event) : List String
     let (c', out) := cstep p o c e
     acc := acc ++ Observe.lines rp e.label c'.toConfig out before
     c := c'
-    match out with
-    | .poisoned _ => return acc
-    | _ => pure ()
   return acc
 
 end Contract.CompSem

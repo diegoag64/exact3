@@ -146,8 +146,7 @@ fn a_computed_sources_state_tint_a_partial_template_and_an_apps_own_starts_with(
     )
     .unwrap();
     assert!(
-        r.journal()
-            .all(|l| !l.contains("poisoned") && !l.contains("TypeMismatch")),
+        r.journal().all(|l| !l.contains("TypeMismatch")),
         "{:?}",
         r.journal().collect::<Vec<_>>()
     );
@@ -167,8 +166,7 @@ fn a_shape_named_starts_with_makes_no_answer_through_it() {
     )
     .unwrap();
     assert!(
-        r.journal()
-            .all(|l| !l.contains("poisoned") && !l.contains("TypeMismatch")),
+        r.journal().all(|l| !l.contains("TypeMismatch")),
         "{:?}",
         r.journal().collect::<Vec<_>>()
     );

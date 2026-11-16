@@ -161,7 +161,6 @@ fn true_end_is_not_window_end_and_disabled_source_cannot_dispatch() {
     let g = r.reorder_geometry(b.list).unwrap();
     assert!(r.drop_reorder(token, g).unwrap().is_none());
     assert_eq!(r.slot("count"), Some(&Value::Number(0.)));
-    assert!(!r.is_poisoned());
 }
 
 struct EditingRows {
@@ -313,7 +312,6 @@ fn deletion_and_normal_model_refusal_both_have_bounded_terminal_cleanup() {
         }
         r.finish_reorder(token).unwrap();
         assert!(r.reorder_frame(token).is_none());
-        assert!(!r.is_poisoned());
     }
 }
 #[test]

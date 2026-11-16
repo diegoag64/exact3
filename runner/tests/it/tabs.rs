@@ -513,6 +513,8 @@ fn selected_panel_trap(contents: &str, component: &str, evaluation: &str) {
   state selected = "a"
   action pick
     selected = "b"
+  action stay
+    selected = "a"
   view
     column navigationKey=selected navigationBack="back"
       row role="tablist"
@@ -552,6 +554,9 @@ fn selected_panel_trap(contents: &str, component: &str, evaluation: &str) {
         )),
         "{text}"
     );
-    assert!(r.is_poisoned(), "{text}");
     assert!(r.journal().any(|line| line.contains(&text)), "{text}");
+    // The refusal left the tab as it was, and the next turn stands.
+    assert_eq!(r.slot("selected"), Some(&Value::str("a")), "{text}");
+    r.act("stay", vec![]).unwrap();
+    assert!(agent::tree(&r).contains("\"testId\":\"tab-b\""), "{text}");
 }

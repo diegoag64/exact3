@@ -103,7 +103,7 @@ pub(crate) struct Window {
     pub(crate) segments: Vec<Range<usize>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct SizeIndex {
     order: Rc<[Rc<str>]>,
     positions: HashMap<Rc<str>, usize>,
@@ -121,6 +121,8 @@ pub(crate) struct SizeIndex {
     /// A row list's `gap`, which each row's height counts after it: the
     /// rows end that much before their heights' sum (`sizing.rs`).
     gap: f64,
+    /// What the turn that armed it changed ([`SizeIndex::arm`]).
+    journal: Option<Box<Journal>>,
     #[cfg(test)]
     rebuilds: usize,
     #[cfg(test)]
@@ -151,6 +153,7 @@ impl SizeIndex {
             trailing: 0.0,
             leading: 0.0,
             gap: 0.0,
+            journal: None,
             #[cfg(test)]
             rebuilds: 0,
             #[cfg(test)]
@@ -187,6 +190,7 @@ impl SizeIndex {
         if self.order.as_ref() == keys.as_slice() {
             return Ok(());
         }
+        self.note_whole();
         let mut rows = Vec::with_capacity(keys.len());
         let mut generation = self.next_generation;
         let fresh = self.positions.is_empty();
@@ -231,6 +235,7 @@ impl SizeIndex {
         middle: Vec<(Rc<str>, Option<usize>)>,
     ) -> Result<(), IndexError> {
         assert!(start <= end && end <= self.len(), "splice inside the order");
+        self.note_whole();
         // Per old middle position, its new position if its key survives.
         let mut moved: Vec<Option<usize>> = vec![None; end - start];
         let mut fresh = std::collections::BTreeSet::new();
@@ -375,6 +380,7 @@ impl SizeIndex {
     ) -> Result<(), IndexError> {
         let estimate = valid_height(estimate)?;
         let gap = valid_height(gap)?;
+        self.note_whole();
         let mut rows = self.rows.clone();
         for (i, row) in rows.iter_mut().enumerate() {
             if kept.binary_search(&i).is_ok() {
@@ -498,6 +504,7 @@ impl SizeIndex {
             .ok_or_else(|| IndexError::UnknownKey(key.to_owned()))?;
         let generation = next_generation(self.next_generation)?;
         self.next_generation = generation;
+        self.note_row(i);
         self.rows[i].generation = generation;
         self.rows[i].measured_epoch = None;
         self.tree.set_epoch(i, 0);
@@ -528,6 +535,7 @@ impl SizeIndex {
         let part = delta / open.len() as f64;
         for i in open {
             let height = (self.rows[i].height + part).max(0.0);
+            self.note_row(i);
             self.tree.set(i, height)?;
             self.rows[i].height = height;
         }
@@ -583,6 +591,7 @@ impl SizeIndex {
         {
             return Ok(true);
         }
+        self.note_row(i);
         self.tree.set(i, height)?;
         self.rows[i].height = height;
         self.rows[i].measured_epoch = Some(self.epoch);
@@ -920,7 +929,89 @@ fn valid_geometry(value: f64) -> Result<(), IndexError> {
 
 /// A sum tree avoids subtractive Fenwick updates leaving negative residue after
 /// many measurements. Only O(log N) ancestors are recomputed from their children.
-#[derive(Debug)]
+/// A turn's changes to an index, oldest first, after its scalars as armed.
+#[derive(Debug, Clone)]
+struct Journal {
+    scalars: (f64, u64, u64, f64, f64, f64),
+    undo: Vec<Undo>,
+}
+
+/// A row as it was, or the whole index before an edit of every row.
+#[derive(Debug, Clone)]
+enum Undo {
+    Row(usize, RowHeight),
+    Whole(Box<SizeIndex>),
+}
+
+impl SizeIndex {
+    /// Record what a turn changes from now on: rows by delta, a change of
+    /// every row as the whole index. Armed again, it keeps its first record.
+    pub(crate) fn arm(&mut self) {
+        if self.journal.is_none() {
+            let s = self;
+            let scalars = (
+                s.estimate,
+                s.epoch,
+                s.next_generation,
+                s.trailing,
+                s.leading,
+                s.gap,
+            );
+            s.journal = Some(Box::new(Journal {
+                scalars,
+                undo: Vec::new(),
+            }));
+        }
+    }
+
+    /// The turn stood: nothing more is recorded.
+    pub(crate) fn disarm(&mut self) {
+        self.journal = None;
+    }
+
+    /// The turn was refused: the index as it was armed.
+    pub(crate) fn rollback(&mut self) {
+        let Some(journal) = self.journal.take() else {
+            return;
+        };
+        for undo in journal.undo.into_iter().rev() {
+            match undo {
+                Undo::Row(i, row) => {
+                    self.tree
+                        .set(i, row.height)
+                        .expect("a recorded height fits");
+                    self.tree.set_epoch(i, row.measured_epoch.unwrap_or(0));
+                    self.rows[i] = row;
+                }
+                Undo::Whole(whole) => *self = *whole,
+            }
+        }
+        let s = self;
+        (
+            s.estimate,
+            s.epoch,
+            s.next_generation,
+            s.trailing,
+            s.leading,
+            s.gap,
+        ) = journal.scalars;
+    }
+
+    fn note_row(&mut self, i: usize) {
+        if let Some(journal) = &mut self.journal {
+            journal.undo.push(Undo::Row(i, self.rows[i]));
+        }
+    }
+
+    fn note_whole(&mut self) {
+        if let Some(mut journal) = self.journal.take() {
+            journal.undo.push(Undo::Whole(Box::new(self.clone())));
+            self.journal = Some(journal);
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 struct SumTree {
     sums: Vec<f64>,
     measured: Vec<u64>,

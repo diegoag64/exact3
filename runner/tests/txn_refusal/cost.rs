@@ -16,11 +16,7 @@ fn baseline(n: usize, refused: bool) -> u64 {
         .expect("baseline contains every measured cell")
 }
 fn ceiling(base: u64, refused: bool) -> u64 {
-    base + if refused {
-        base.max(17_448)
-    } else {
-        (base / 5).max(17_448)
-    }
+    base + (if refused { base } else { base / 5 }).max(17_448)
 }
 fn compare(total: u64, n: usize, refused: bool) -> Result<(), String> {
     let limit = ceiling(baseline(n, refused), refused);
@@ -52,15 +48,21 @@ fn sample(plan: &Plan, refused: bool, rebuild: bool) -> (u64, u64) {
         .unwrap()
         .clone();
     let slot = *row.borrow().keys().next().unwrap();
-    row.borrow_mut()
-        .insert(slot, Value::Number(if refused { 0.0 } else { 2.0 }));
+    let value = Value::Number(if refused { 0.0 } else { 2.0 });
+    let old = row.borrow_mut().insert(slot, value);
     r.row_writes.record(&frames, &row, slot);
+    let mut turn = crate::instance::Turn::default(); // as a checkpoint opens it
+    turn.slot(row.clone(), slot, old);
+    r.turn = Some(turn).filter(|_| std::env::var_os("EXACT_TXN_UNRECORDED").is_none());
     let mut tree = 0;
     let ops = r.update_ops(true, |tree_, u| {
         let (result, cost) = measured(|| {
             // The seed rebuilds through the same bracket and law.
             let candidate = rebuild.then(|| boot(plan, false));
             let result = tree_.update(u);
+            let _ = result
+                .is_err()
+                .then(|| u.turn.as_mut().map(|t| tree_.undo(t)));
             std::hint::black_box(candidate);
             result
         });
@@ -71,7 +73,10 @@ fn sample(plan: &Plan, refused: bool, rebuild: bool) -> (u64, u64) {
     match ops {
         Ok((ops, _, _)) => {
             assert!(!refused);
-            let (result, cost) = measured(|| r.kernel.apply(0, r.batch + 1, &ops));
+            let (turn, tree) = (r.turn.as_mut(), r.tree.as_mut().unwrap());
+            let commit = |t| tree.commit(t);
+            let (result, cost) =
+                measured(|| (r.kernel.apply(0, r.batch + 1, &ops), turn.map(commit)).0);
             apply = cost.instructions;
             result.unwrap();
             assert_eq!(

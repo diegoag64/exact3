@@ -440,55 +440,50 @@ fn feedback_walk(
 ) -> Result<Option<(bool, Option<CollectionEdges>)>, InstanceError> {
     for child in children {
         let found = match child {
-            Child::Node(node) => {
+            Child::Node(node) => u.in_node(node.view, |u| {
                 if let Some(collection) = crate::instance::rare::list_mut(&mut node.rare) {
                     if collection.view == feedback.view {
-                        return collection
-                            .feedback(u, frames, feedback.clone(), by_view, fill)
+                        u.record_list(collection);
+                        return u
+                            .unrecorded(|u| {
+                                collection.feedback(u, frames, feedback.clone(), by_view, fill)
+                            })
                             .map(Some);
                     }
-                    // An inner list is only where the plan can put one.
+                    // An inner list is only where the plan can put one; the
+                    // outer list holding it is recorded whole.
                     if let Some(sites) = collection.inner.clone() {
-                        for row in &mut collection.mounted {
-                            if !row.row.roots.iter().any(|c| sites.may_hold(c)) {
-                                continue;
+                        if collection.contains(feedback.view) {
+                            u.record_list(collection);
+                        }
+                        let found = u.unrecorded(|u| {
+                            for row in &mut collection.mounted {
+                                if !row.row.roots.iter().any(|c| sites.may_hold(c)) {
+                                    continue;
+                                }
+                                let mut inner = frames.to_vec();
+                                inner.push(row.row.frame.clone());
+                                let roots = &mut row.row.roots;
+                                if let Some(result) =
+                                    feedback_walk(roots, u, &inner, feedback, by_view, fill)?
+                                {
+                                    return Ok(Some(result));
+                                }
                             }
-                            let mut inner = frames.to_vec();
-                            inner.push(row.row.frame.clone());
-                            if let Some(result) = feedback_walk(
-                                &mut row.row.roots,
-                                u,
-                                &inner,
-                                feedback,
-                                by_view,
-                                fill,
-                            )? {
-                                return Ok(Some(result));
-                            }
+                            Ok::<_, InstanceError>(None)
+                        })?;
+                        if found.is_some() {
+                            return Ok(found);
                         }
                     }
                 }
-                feedback_walk(&mut node.children, u, frames, feedback, by_view, fill)?
-            }
-            Child::Region(region) => match &mut region.active {
-                Active::Arm { roots, frame, .. } => {
-                    let mut inner = frames.to_vec();
-                    inner.push(frame.scope());
-                    feedback_walk(roots, u, &inner, feedback, by_view, fill)?
-                }
-                Active::Rows { rows } => {
-                    for row in rows {
-                        let mut inner = frames.to_vec();
-                        inner.push(row.frame.clone());
-                        if let Some(result) =
-                            feedback_walk(&mut row.roots, u, &inner, feedback, by_view, fill)?
-                        {
-                            return Ok(Some(result));
-                        }
-                    }
-                    None
-                }
-            },
+                feedback_walk(&mut node.children, u, frames, feedback, by_view, fill)
+            })?,
+            Child::Region(region) => u.scopes(region, |u, roots, frame| {
+                let mut inner = frames.to_vec();
+                inner.push(frame);
+                feedback_walk(roots, u, &inner, feedback, by_view, fill)
+            })?,
         };
         if found.is_some() {
             return Ok(found);
@@ -562,38 +557,36 @@ fn release_other_pins(
     let mut changed = false;
     for child in children {
         match child {
-            Child::Node(node) => {
+            Child::Node(node) => u.in_node(node.view, |u| {
                 if let Some(collection) = crate::instance::rare::list_mut(&mut node.rare) {
-                    // The addressed list's ancestors keep their rows: the new
-                    // pin's chain runs through them (LLP 1070 N5), and
-                    // releasing one would retire the row that holds it.
-                    if collection.view != target && !collection.contains(target) {
-                        changed |= collection.release_pins(u, frames, categories)?;
-                    }
-                    for row in &mut collection.mounted {
-                        let mut inner = frames.to_vec();
-                        inner.push(row.row.frame.clone());
-                        changed |=
-                            release_other_pins(&mut row.row.roots, u, &inner, target, categories)?;
-                    }
+                    u.record_list(collection);
+                    u.unrecorded(|u| {
+                        // The addressed list's ancestors keep their rows: the new
+                        // pin's chain runs through them (LLP 1070 N5), and
+                        // releasing one would retire the row that holds it.
+                        if collection.view != target && !collection.contains(target) {
+                            changed |= collection.release_pins(u, frames, categories)?;
+                        }
+                        for row in &mut collection.mounted {
+                            let mut inner = frames.to_vec();
+                            inner.push(row.row.frame.clone());
+                            let roots = &mut row.row.roots;
+                            changed |= release_other_pins(roots, u, &inner, target, categories)?;
+                        }
+                        Ok::<_, InstanceError>(())
+                    })?;
                 }
                 changed |= release_other_pins(&mut node.children, u, frames, target, categories)?;
-            }
-            Child::Region(region) => match &mut region.active {
-                Active::Arm { roots, frame, .. } => {
+                Ok::<_, InstanceError>(())
+            })?,
+            Child::Region(region) => {
+                u.scopes(region, |u, roots, frame| {
                     let mut inner = frames.to_vec();
-                    inner.push(frame.scope());
+                    inner.push(frame);
                     changed |= release_other_pins(roots, u, &inner, target, categories)?;
-                }
-                Active::Rows { rows } => {
-                    for row in rows {
-                        let mut inner = frames.to_vec();
-                        inner.push(row.frame.clone());
-                        changed |=
-                            release_other_pins(&mut row.roots, u, &inner, target, categories)?;
-                    }
-                }
-            },
+                    Ok(None::<()>)
+                })?;
+            }
         }
     }
     Ok(changed)
@@ -721,33 +714,30 @@ pub(in crate::instance) fn invalidate_typography(
 ) -> Result<(), InstanceError> {
     for child in children {
         match child {
-            Child::Node(node) => {
+            Child::Node(node) => u.in_node(node.view, |u| {
                 if let Some(collection) = crate::instance::rare::list_mut(&mut node.rare) {
-                    collection.invalidate_measurements(u, frames)?;
-                    #[cfg(test)]
-                    u.refusal_point("typography")?;
-                    for row in &mut collection.mounted {
-                        let mut inner = frames.to_vec();
-                        inner.push(row.row.frame.clone());
-                        invalidate_typography(&mut row.row.roots, u, &inner)?;
-                    }
+                    u.record_list(collection);
+                    u.unrecorded(|u| {
+                        collection.invalidate_measurements(u, frames)?;
+                        #[cfg(test)]
+                        u.refusal_point("typography")?;
+                        for row in &mut collection.mounted {
+                            let mut inner = frames.to_vec();
+                            inner.push(row.row.frame.clone());
+                            invalidate_typography(&mut row.row.roots, u, &inner)?;
+                        }
+                        Ok::<_, InstanceError>(())
+                    })?;
                 }
-                invalidate_typography(&mut node.children, u, frames)?;
-            }
-            Child::Region(region) => match &mut region.active {
-                Active::Arm { roots, frame, .. } => {
+                invalidate_typography(&mut node.children, u, frames)
+            })?,
+            Child::Region(region) => {
+                u.scopes(region, |u, roots, frame| {
                     let mut inner = frames.to_vec();
-                    inner.push(frame.scope());
-                    invalidate_typography(roots, u, &inner)?;
-                }
-                Active::Rows { rows } => {
-                    for row in rows {
-                        let mut inner = frames.to_vec();
-                        inner.push(row.frame.clone());
-                        invalidate_typography(&mut row.roots, u, &inner)?;
-                    }
-                }
-            },
+                    inner.push(frame);
+                    invalidate_typography(roots, u, &inner).map(|()| None::<()>)
+                })?;
+            }
         }
     }
     Ok(())
@@ -775,35 +765,22 @@ fn edit_walk<T>(
 ) -> Result<Option<T>, InstanceError> {
     for child in children {
         let found = match child {
-            Child::Node(n) => {
+            Child::Node(n) => u.in_node(n.view, |u| {
                 if let Some(c) = n.collection_mut() {
                     if c.view == view {
-                        return edit(c, u, frames).map(Some);
+                        u.record_list(c);
+                        return u.unrecorded(|u| edit(c, u, frames)).map(Some);
                     }
                     // Enabled nested virtual collections are forbidden. Ordinary
                     // row descendants cannot own another private collection.
                 }
-                edit_walk(&mut n.children, view, u, frames, edit)?
-            }
-            Child::Region(r) => match &mut r.active {
-                Active::Arm { roots, frame, .. } => {
-                    let mut inner = frames.to_vec();
-                    inner.push(frame.scope());
-                    edit_walk(roots, view, u, &inner, edit)?
-                }
-                Active::Rows { rows } => {
-                    let mut found = None;
-                    for row in rows {
-                        let mut inner = frames.to_vec();
-                        inner.push(row.frame.clone());
-                        found = edit_walk(&mut row.roots, view, u, &inner, edit)?;
-                        if found.is_some() {
-                            break;
-                        }
-                    }
-                    found
-                }
-            },
+                edit_walk(&mut n.children, view, u, frames, edit)
+            })?,
+            Child::Region(r) => u.scopes(r, |u, roots, frame| {
+                let mut inner = frames.to_vec();
+                inner.push(frame);
+                edit_walk(roots, view, u, &inner, edit)
+            })?,
         };
         if found.is_some() {
             return Ok(found);

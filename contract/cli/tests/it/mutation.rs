@@ -637,7 +637,7 @@ fn a_derive_over_a_matched_record_types_in_any_order() {
     assert_eq!(err.id, "type-unknown-field");
 }
 
-const POISON_SRC: &str = r#"
+const TRAP_SRC: &str = r#"
 shape Item
   id: string
 
@@ -654,22 +654,25 @@ component App
     trigger = trigger + 1
     setScheme("dark")
 
+  action light
+    setScheme("light")
+
   view
     column testId="root"
       for item in items key=item.id + item.id
         text item.id
 "#;
 
-struct PoisonSource;
+struct TrapSource;
 
-impl DataSource for PoisonSource {
+impl DataSource for TrapSource {
     fn query(&mut self, source: &str, args: &[Value]) -> Result<Value, DataError> {
         match source {
             "items" if args[0].as_number() == Some(0.0) => {
                 Ok(Value::list(vec![Value::record(vec![Value::str("one")])]))
             }
             // Doubled by a row key, past the runner's longest string: a trap
-            // in a key, the way data can still poison the runner.
+            // in a key, the way data can still refuse a commit.
             "items" => Ok(Value::list(vec![Value::record(vec![Value::str(
                 &"x".repeat((exact_runner::vm::MAX_STRING / 2) + 1),
             )])])),
@@ -701,12 +704,12 @@ impl DataSource for PoisonSource {
 }
 
 #[test]
-fn poison_leaks_no_effects_from_the_failed_commit() {
-    let plan = contract::compile(POISON_SRC).unwrap();
-    let baked = contract::bake(plan, PoisonSource).unwrap();
+fn a_refused_commit_leaks_no_effects_and_the_next_one_stands() {
+    let plan = contract::compile(TRAP_SRC).unwrap();
+    let baked = contract::bake(plan, TrapSource).unwrap();
     let mut r = Runner::boot(
         baked,
-        PoisonSource,
+        TrapSource,
         Kernel::with_monospace(),
         Default::default(),
         "/",
@@ -722,12 +725,19 @@ fn poison_leaks_no_effects_from_the_failed_commit() {
             }
         ))
     ));
-    assert!(r.is_poisoned());
     assert!(r.take_commands().is_empty());
     assert!(r.take_requests().is_empty());
     assert!(r.pending().is_empty());
     assert!(r.take_store_writes().is_empty());
     assert!(r.store_names().is_empty());
+    assert_eq!(r.slot("trigger"), Some(&Value::Number(0.0)));
+    // The session is where the last accepted commit left it.
+    r.act("light", vec![]).unwrap();
+    let commands = r.take_commands();
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    assert_eq!(commands[0].name, "setScheme");
+    assert!(r.take_requests().is_empty() && r.pending().is_empty());
+    assert_eq!(r.slot("trigger"), Some(&Value::Number(0.0)));
 }
 
 /// `STORE_SRC` compiled and baked once for the binary; each test boots its own runner over it.

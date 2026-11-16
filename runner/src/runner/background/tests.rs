@@ -80,11 +80,16 @@ component App
   mutation saved as shape Saved
   action save(n: number)
     send saved = save(n)
+  state d = 1
   action bad
     send saved = bad()
+  action trap
+    d = 0
   view
     column
       text "saving"
+      for probe in range(1 / d) key=probe
+        text "probe"
 "#,
     )
     .unwrap();
@@ -171,14 +176,18 @@ fn a_refused_commit_keeps_the_live_round_and_a_failure_is_journaled_alone() {
 }
 
 #[test]
-fn poison_drops_the_round_with_its_line() {
+fn a_refused_update_keeps_the_round_and_the_next_commit_stands() {
     let mut r = runner();
     r.act("save", vec![Value::Number(4.)]).unwrap();
     let ticket = round(&mut r).unwrap();
-    r.poison();
-    assert!(!r.holds(ticket) && !r.has_pending());
-    assert!(r
-        .journal()
-        .any(|l| l.ends_with("background: dropped (poisoned), 3 operations waiting")));
-    assert!(round(&mut r).is_none(), "a poisoned runner hands out none");
+    assert!(r.act("trap", vec![]).is_err(), "the view fails to render");
+    assert!(
+        r.holds(ticket) && r.has_pending(),
+        "the refusal kept the round"
+    );
+    assert_eq!(r.slot("d"), Some(&Value::Number(1.)));
+    r.act("save", vec![Value::Number(1.)]).unwrap();
+    assert_eq!(r.fulfill(ticket, done()).unwrap(), None);
+    assert!(round(&mut r).is_some(), "the rounds go on");
+    assert!(r.journal().all(|l| !l.contains("dropped")));
 }

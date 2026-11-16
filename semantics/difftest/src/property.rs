@@ -500,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn stays_checks_adjacent_configurations_and_counts_poisoned_gaps() {
+    fn stays_checks_adjacent_configurations_and_skips_steps_without_the_slot() {
         let source = "always \"ready\"\n  expect state ready stays true\n";
         let text = "== boot\noutcome ok\nslot ready false\n== clock +1\noutcome ok\nslot ready true\n== clock +1\noutcome ok\nslot ready true\n";
         assert!(run(source, text).passed());
@@ -513,7 +513,7 @@ mod tests {
         let r = run(
             source,
             &format!(
-                "{text}== clock +1\noutcome poisoned\n== clock +1\noutcome ok\nslot ready false\n"
+                "{text}== clock +1\noutcome refused\n== clock +1\noutcome ok\nslot ready false\n"
             ),
         );
         assert_eq!(r.counts[0][0].counted, 2);

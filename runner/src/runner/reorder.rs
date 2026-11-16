@@ -15,9 +15,6 @@ impl<D: DataSource> Runner<D> {
     /// Resolve a strict authored ancestor IDREF, then join only mounted collection
     /// rows. String key, current positive measurement and List handler are required.
     pub fn reorder_binding(&self, handle: NodeKey) -> Option<ReorderBinding> {
-        if self.poisoned {
-            return None;
-        }
         let node = self.kernel.node_by_key(handle)?;
         let name = node.props.str(PropId::ReorderFor)?;
         if name.is_empty()
@@ -350,9 +347,6 @@ impl<D: DataSource> Runner<D> {
         key: NodeKey,
         edit: impl FnMut(&mut Collection, &mut Update<'_>, &[Frame]) -> Result<T, InstanceError>,
     ) -> Result<(Option<T>, Vec<Op>), RunnerError> {
-        if self.poisoned {
-            return Err(RunnerError::Poisoned);
-        }
         let Some(id) = self.kernel.node_by_key(key).map(|n| n.id) else {
             return Ok((None, Vec::new()));
         };

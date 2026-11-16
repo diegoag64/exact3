@@ -293,7 +293,6 @@ pub fn refusal_class(reason: &str) -> &'static str {
         | "StackUnderflow" | "BadField" | "BadScope" | "BadParam" | "WriteNotDeclared"
         | "BadJump" | "Malformed" | "NoResult" | "SubjectKind" | "UnknownNodeType" => "type",
         "TimerFireLimit" | "QueueFull" => "limit",
-        "Poisoned" => "poisoned",
         "Cycle" => "cycle",
         "NonFiniteValue" | "NonFiniteClock" | "ClockOutOfRange" | "ClockDidNotAdvance"
         | "TaskKey" | "ResourceKey" | "PathParameter" | "KeyKind" | "Router" => "value",

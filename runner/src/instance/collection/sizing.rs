@@ -261,7 +261,7 @@ impl Collection {
             ListAxis::Horizontal => 1,
         }];
         // A list's reads of its own options are its structure, as a region's
-        // subject is: a trap here still poisons (LLP 1017.003 D3).
+        // subject is: a trap here refuses the commit (LLP 1017.003 D3).
         let mut manual = false;
         for b in descriptor.bindings.iter().map(|b| plan.binding(b)) {
             if b.kind == BindingKind::Prop && b.id == PropId::ScrollRestoration as u16 {
@@ -306,7 +306,7 @@ impl Collection {
             ),
             declared_port: port,
             items: Items::default(),
-            keys: Vec::new(),
+            keys: Default::default(),
             dups: BTreeMap::new(),
             string_keys: true,
             mounted: Vec::new(),

@@ -1,8 +1,10 @@
 // A NaN row key. The list arrives through a mutation, so the program boots
 // (with no rows) and the source's answers reach both sides; the rows appear
-// on "load" (each tap asks with a new argument, so some answer has rows). (Booting straight into NaN keys drops the oracle transcript on
-// the runner side, so the Lean side refuses for a different reason and the
-// two agree by accident.)
+// on "load". The first load's answer has no rows and commits; the second's
+// rows have NaN keys and it is refused: `k` and the count stay as the first
+// left them, and the next event commits. (Booting straight into NaN
+// keys drops the oracle transcript on the runner side, so the Lean side
+// refuses for a different reason and the two agree by accident.)
 shape Item
   id: string
 
@@ -14,15 +16,22 @@ component App
   action load
     k = k + 1
     send loaded = items(k)
+  action fix
+    z = 1
   view
     column
       button "load" press=load testId="load"
-      text `${items.length}` testId="count"
+      button "fix" press=fix testId="fix"
+      text `${items.length} ${k}` testId="count"
       for it, i in items key=(z / z)
         text it.id testId=`row-${i}`
 
 test "nan keys"
   tap "load"
+  expect state k == 1
   tap "load"
-  tap "load"
-  tap "load"
+  expect state k == 1
+  expect text "count" == "0 1"
+  tap "fix"
+  expect state z == 1
+  expect state k == 1

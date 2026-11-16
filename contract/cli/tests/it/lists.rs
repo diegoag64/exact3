@@ -308,7 +308,6 @@ fn callback_runs_are_bounded_per_evaluation_and_the_trap_is_named() {
         "/",
     )
     .unwrap();
-    assert!(!r.is_poisoned());
     assert!(
         r.journal()
             .any(|l| l.contains(": text trapped Trap(IterationLimit { pc: ")),

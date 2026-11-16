@@ -89,9 +89,6 @@ impl<D: DataSource> Runner<D> {
     /// Whether the plan has a frame task (LLP 1073 D4): a host keeps its
     /// frame source running and calls [`Runner::frame`] each frame.
     pub fn wants_frames(&self) -> bool {
-        if self.poisoned {
-            return false;
-        }
         // An idle gated frame task keeps no frame source running (LLP 1092 D10).
         self.plan
            .timers
@@ -107,9 +104,6 @@ impl<D: DataSource> Runner<D> {
     /// present frames: then its frame source wakes it (LLP 1073 D4).
     /// @ref LLP 1043.000 §3 D8 — hosts wake near the authored timer's due time.
     pub fn timer_due_ms(&self) -> Option<f64> {
-        if self.poisoned {
-            return None;
-        }
         self.timers
             .iter()
             .zip(&self.plan.timers)

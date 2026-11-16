@@ -534,12 +534,15 @@ pub struct Runner<D: DataSource> {
     churn: query::Churn,
     /// The agent's preferred answers of native modules' sources (LLP 1124 D7).
     extensions: modules::Extensions,
-    poisoned: bool,
     /// Evaluate every site on every update (the incremental update's
     /// reference; `set_full_evaluation`).
     full: bool,
     /// Row slots actions wrote, for the next update.
     row_writes: crate::instance::RowWrites,
+    /// What the commit in progress changed in the tree, undone if it is refused.
+    turn: Option<crate::instance::Turn>,
+    /// The last commit's record, emptied: its buffer serves the next.
+    spare_turn: Option<crate::instance::Turn>,
     #[cfg(test)]
     refusal_fault: Option<std::rc::Rc<std::cell::RefCell<crate::instance::RefusalFault>>>,
     /// Journal lines an update produced, written once its batch applies.
@@ -552,6 +555,9 @@ pub struct Runner<D: DataSource> {
     copied_at_checkpoint: usize,
     /// The inputs the published derives were computed against.
     settled: Option<settlement::Settled>,
+    /// What the first settlement of the open turn replaced, put back if the
+    /// turn is refused.
+    unpublished: Option<Box<commit::Published>>,
     /// Per derive: its value depends on the durable store (bake provenance).
     derive_store_dependent: Vec<bool>,
     activities: activities::Activities,
@@ -736,7 +742,7 @@ impl<D: DataSource> Runner<D> {
             });
         }
         // The identity gate (LLP 1023 D5): a plan naming one app against a
-        // data crate naming another is a poisoned boot — the seam's names
+        // data crate naming another is a refused boot — the seam's names
         // and shapes cannot be trusted to line up. Unnamed (empty, either
         // side) matches anything: fixtures and stand-ins stay bootable.
         if !plan.app_id.is_empty() && !data.app_id().is_empty() && plan.app_id != data.app_id() {
@@ -965,9 +971,10 @@ impl<D: DataSource> Runner<D> {
             surface_refusals: Default::default(),
             links,
             router,
-            poisoned: false,
             full: false,
             row_writes: Default::default(),
+            turn: None,
+            spare_turn: None,
             #[cfg(test)]
             refusal_fault: None,
             notes: Vec::new(),
@@ -975,6 +982,7 @@ impl<D: DataSource> Runner<D> {
             derives_evaluated: 0,
             copied_at_checkpoint: 0,
             settled: None,
+            unpublished: None,
             derive_store_dependent: Vec::new(),
             journal: std::collections::VecDeque::new(),
             console: Default::default(),
@@ -1195,14 +1203,8 @@ impl<D: DataSource> Runner<D> {
         self.journal_start
     }
 
-    /// Journal an outcome. `was_poisoned` is the runner's state before the
-    /// attempt: only the failure that poisons it is written as such.
-    fn log_outcome(
-        &mut self,
-        what: &str,
-        result: &Result<CommitReceipt, RunnerError>,
-        was_poisoned: bool,
-    ) {
+    /// Journal an outcome.
+    fn log_outcome(&mut self, what: &str, result: &Result<CommitReceipt, RunnerError>) {
         let line = match result {
             Ok(r) => lines::committed(
                 what,
@@ -1211,9 +1213,6 @@ impl<D: DataSource> Runner<D> {
                 r.destroyed.len(),
                 r.touched.len(),
             ),
-            Err(e) if self.poisoned && !was_poisoned => {
-                format!("{what} poisoned the runner: {e:?}")
-            }
             Err(e) => format!("{what} refused: {e:?}"),
         };
         self.log_router_refusals();
@@ -1465,12 +1464,6 @@ impl<D: DataSource> Runner<D> {
     /// for each of them, as for a new one.
     pub fn set_row_reuse(&mut self, on: bool) {
         self.reuse = on;
-    }
-
-    /// Whether an update failed after the tree began to change (see
-    /// [`RunnerError::Poisoned`]).
-    pub fn is_poisoned(&self) -> bool {
-        self.poisoned
     }
 }
 #[cfg(test)]

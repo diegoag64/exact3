@@ -11,7 +11,6 @@ pub(crate) struct Census {
     pub(crate) tasks: BTreeSet<String>,
     pub(crate) steps: usize,
     pub(crate) multiple: usize,
-    pub(crate) poisoned: usize,
     pub(crate) omitted: usize,
 }
 
@@ -31,9 +30,6 @@ impl Census {
             self.omitted += usize::from(step.iter().any(|l| l == crate::observe::OMITTED_COMMIT));
             let commits = step.iter().filter(|l| l.starts_with("ran ")).count();
             self.multiple += usize::from(commits > 1);
-            self.poisoned += usize::from(step.iter().any(|l| {
-                (l.starts_with("outcome ") || l.starts_with("ran ")) && l.ends_with(" poisoned")
-            }));
             for (i, line) in step.iter().enumerate() {
                 if line.starts_with('#') {
                     continue;
@@ -53,7 +49,7 @@ impl Census {
                     }
                 }
                 if !(line.starts_with("outcome ") || line.starts_with("ran "))
-                    || !(line.ends_with(" refused") || line.ends_with(" poisoned"))
+                    || !line.ends_with(" refused")
                 {
                     continue;
                 }
@@ -68,7 +64,7 @@ impl Census {
                 let attributed = line.starts_with("outcome ")
                     && step.windows(2).any(|pair| {
                         pair[0].starts_with("ran ")
-                            && (pair[0].ends_with(" refused") || pair[0].ends_with(" poisoned"))
+                            && pair[0].ends_with(" refused")
                             && pair[1].strip_prefix("# ") == Some(reason)
                     });
                 if matches!(class, "app" | "type") && !attributed {
@@ -117,11 +113,6 @@ mod tests {
         ] {
             assert_eq!(refusal_class(reason), "limit");
         }
-    }
-
-    #[test]
-    fn poisoned() {
-        assert_eq!(refusal_class("Poisoned"), "poisoned");
     }
 
     #[test]
@@ -178,22 +169,21 @@ mod tests {
     }
 
     #[test]
-    fn a_type_refusal_fails_even_when_rendering_poisoned_the_step() {
+    fn a_type_refusal_fails_even_when_rendering_refused_the_step() {
         let lines = [
             "== tap \"go\"",
-            "outcome poisoned",
+            "outcome refused",
             "# Trap(TypeMismatch { pc: 2, op: Add })",
-            "ran handler go poisoned",
+            "ran handler go refused",
             "# Trap(TypeMismatch { pc: 2, op: Add })",
         ]
         .map(str::to_string);
         let mut census = Census::default();
         let findings = census.observe(&lines);
         assert!(!census.passed());
-        assert_eq!(census.poisoned, 1);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].class, "type");
-        assert_eq!(findings[0].line, "ran handler go poisoned");
+        assert_eq!(findings[0].line, "ran handler go refused");
     }
 
     #[test]

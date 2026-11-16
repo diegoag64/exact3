@@ -85,8 +85,7 @@ impl<D: DataSource> Runner<D> {
                 let Some(error) = step.error else {
                     break;
                 };
-                let stops = self.poisoned
-                    || matches!(error, RunnerError::TimerFireLimit { .. })
+                let stops = matches!(error, RunnerError::TimerFireLimit { .. })
                     || a.receipts.len() >= TIMER_FIRE_LIMIT;
                 a.error.get_or_insert(error);
                 if stops {

@@ -1,6 +1,7 @@
 //! Bounded keyed row realization, driven by actual nested-scrollport feedback.
 //! @ref LLP 1010 §6 / LLP 1041 §8. No historical instance or row-state cache.
 mod api;
+mod fork;
 mod index;
 mod inset;
 mod into_view;
@@ -177,7 +178,7 @@ pub(crate) struct Collection {
     /// The list's literal size along its axis, when it declares one.
     declared_port: Option<f64>,
     items: Items,
-    keys: Vec<Value>,
+    keys: Rc<Vec<Value>>,
     /// Positions whose key repeats an earlier one, and which repeat.
     dups: BTreeMap<usize, u32>,
     string_keys: bool,

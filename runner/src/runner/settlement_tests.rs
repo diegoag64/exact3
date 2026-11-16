@@ -492,7 +492,6 @@ fn fresh_malformed_tail_refuses_and_rolls_back_without_losing_checked_state() {
     assert_eq!(checks(), 1);
     assert_eq!(r.carry(), before);
     assert_eq!(r.kernel().export(None).unwrap(), tree);
-    assert!(!r.is_poisoned());
     tick(&mut r);
     assert_eq!(checks(), 0, "the previous checked state survived refusal");
     r.data().value = records(2);
@@ -729,7 +728,6 @@ fn async_downstream_refusal_restores_previous_resource_before_retry() {
     assert_eq!(r.resource("rows"), Some(&records(1)));
     assert_eq!(r.carry().store, before.store);
     assert_eq!(r.kernel().export(None).unwrap(), tree);
-    assert!(!r.is_poisoned());
     assert!(!r.has_pending(), "the refused reply is let go");
     r.data().bad_guard = false;
     r.act("refresh", vec![]).unwrap();
@@ -822,7 +820,6 @@ fn strings_past_the_limit_are_refused_where_they_would_be_built_or_kept() {
         Err(RunnerError::StringTooLong { .. })
     ));
     assert_eq!(r.slot("text"), Some(&Value::str("ab")));
-    assert!(!r.is_poisoned());
     r.act("keep", vec![Value::str("fits")]).unwrap();
 }
 

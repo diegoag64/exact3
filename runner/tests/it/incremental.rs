@@ -5,8 +5,8 @@
 //! writes, deferred activation, collection feedback (stale reports included) and
 //! reorder gestures. Receipts, the kernel tree, carried state, effects, the
 //! journal and every collection's protocol state (revision, epochs,
-//! measurements) must agree after every step; every run must boot, never
-//! poison, and commit.
+//! measurements) must agree after every step; every run must boot and
+//! commit.
 
 use exact_kernel::{Kernel, NodeKey, PropId, ViewId};
 use exact_plan::{EventKind, Plan, TypeKind, TypesId, Value};
@@ -284,8 +284,7 @@ fn observe<D: DataSource>(r: &mut Runner<D>) -> (Seen, Vec<u64>) {
     // same in both modes (re-measuring follows inputs that actually changed).
     let collections = r.collections();
     let rest = format!(
-        "poisoned {}\ncarry {:?}\ncommands {:?}\nrequests {:?}\nsurfaces {:?}\nrouter {:?}\nstore {:?}\ncollections {:?}\njournal {:?}",
-        r.is_poisoned(),
+        "carry {:?}\ncommands {:?}\nrequests {:?}\nsurfaces {:?}\nrouter {:?}\nstore {:?}\ncollections {:?}\njournal {:?}",
         r.carry(),
         r.take_commands(),
         requests,
@@ -616,12 +615,6 @@ fn lockstep(app: &str, plan: &Plan, seed: u64, steps: usize, deferred: bool) -> 
                 seen.divergence(&other)
             );
         }
-        assert!(
-            !full.is_poisoned(),
-            "{app} step {step}: {} poisoned the runner: {}",
-            clip(&what),
-            clip(&a)
-        );
     }
     // A plan can declare controls only inside arms the fake answers never
     // open. Require commit coverage when this run could deliver inputs.

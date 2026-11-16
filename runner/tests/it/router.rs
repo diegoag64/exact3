@@ -490,7 +490,6 @@ fn malformed_shapes_and_fractional_ids_are_typed_refusals() {
         Err(RunnerError::Router(_))
     ));
     assert_eq!(r.slot("nav"), Some(&before));
-    assert!(!r.is_poisoned());
     assert!(act(&mut r, "push", "/t/1").is_some());
 }
 
@@ -698,7 +697,6 @@ fn assigned_router_entries_must_be_canonical_and_match_name_and_params() {
         assert_eq!(r.kernel().epoch(), epoch);
         assert!(r.take_router_change().is_none());
         assert!(r.journal().last().unwrap().contains("refused: Router"));
-        assert!(!r.is_poisoned());
     }
     assert!(act(&mut r, "push", "/t/2").is_some());
 }

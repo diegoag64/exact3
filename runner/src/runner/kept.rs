@@ -623,7 +623,6 @@ impl<D: DataSource> Runner<D> {
         &mut self,
         snapshot: Vec<(String, Vec<u8>)>,
     ) -> Result<Option<CommitReceipt>, RunnerError> {
-        let was_poisoned = self.poisoned;
         let checkpoint = self.checkpoint();
         let result = self.restore_store(snapshot).and_then(|change| {
             if !change.any {
@@ -634,26 +633,23 @@ impl<D: DataSource> Runner<D> {
                 self.owe(&readers);
                 self.refresh_next.extend(readers);
             }
-            if self.poisoned {
-                return Err(RunnerError::Poisoned);
-            }
             self.settle(false)
                 .and_then(|_| self.gate_step())
                 .and_then(|_| self.update())
                 .map(Some)
         });
-        self.conclude(checkpoint, &result, was_poisoned);
+        self.conclude(checkpoint, &result);
         self.arm_next(result.is_ok());
         match result {
             Ok(receipt) => {
                 if let Some(receipt) = &receipt {
-                    self.log_outcome("store changed", &Ok(receipt.clone()), was_poisoned);
+                    self.log_outcome("store changed", &Ok(receipt.clone()));
                 }
                 Ok(receipt)
             }
             Err(error) => {
                 let refused = Err(error);
-                self.log_outcome("store changed", &refused, was_poisoned);
+                self.log_outcome("store changed", &refused);
                 refused.map(Some)
             }
         }
@@ -665,10 +661,9 @@ impl<D: DataSource> Runner<D> {
         &mut self,
         snapshot: Vec<(String, Vec<u8>)>,
     ) -> Result<crate::StoreChange, RunnerError> {
-        let was_poisoned = self.poisoned;
         let checkpoint = self.checkpoint();
         let result = self.restore_store(snapshot);
-        self.conclude(checkpoint, &result, was_poisoned);
+        self.conclude(checkpoint, &result);
         result
     }
 
@@ -790,14 +785,11 @@ impl<D: DataSource> Runner<D> {
             stale.len(),
             self.unsent.len()
         );
-        let was_poisoned = self.poisoned;
         let checkpoint = self.checkpoint();
         self.launch = launch;
         self.refresh_next.extend(&stale);
         self.owe(&stale);
-        let result = if self.poisoned {
-            Err(RunnerError::Poisoned)
-        } else {
+        let result = {
             let (by, later) = self.send_unsent();
             // The gate step joins this settlement as every commit's (LLP
             // 1092 D8): a gate the sent answers open arms its
@@ -824,8 +816,8 @@ impl<D: DataSource> Runner<D> {
                 }
             }
         };
-        self.conclude(checkpoint, &result, was_poisoned);
-        let dropped = result.is_err() && !self.poisoned;
+        self.conclude(checkpoint, &result);
+        let dropped = result.is_err();
         // Refused, the sends it asked are not asked again (a host makes one
         // `data_ready`): they are dropped, said in the journal, and their
         // writes end.
@@ -842,7 +834,7 @@ impl<D: DataSource> Runner<D> {
         }
         self.arm_then(result.is_ok());
         self.arm_next(result.is_ok());
-        self.log_outcome(&what, &result, was_poisoned);
+        self.log_outcome(&what, &result);
         // The refusal is in the journal; the commit that ends them, and asks
         // what `data_ready` owed, is the host's to apply, as after a failed
         // reply.

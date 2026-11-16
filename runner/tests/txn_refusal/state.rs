@@ -106,21 +106,16 @@ fn window_pins_reuse_apply_and_edge_tails() {
             r.collections()[0].rows.iter().any(|row| row.view == pin),
             "outside pin must stay mounted"
         );
-        if point == "into_view" {
-            r.act("seek", vec![]).unwrap();
-        }
-        if point == "deferred_edge" {
-            r.deferred_edges.push((c.view, vec![]));
-        }
-        if point == "held_edge" {
-            r.held_edges.push(c.view);
-        }
-        if point == "apply" {
-            r.reorder_ops.push(exact_kernel::Op::SetProp {
+        match point {
+            "into_view" => drop(r.act("seek", vec![]).unwrap()),
+            "deferred_edge" => r.deferred_edges.push((c.view, vec![])),
+            "held_edge" => r.held_edges.push(c.view),
+            "apply" => r.reorder_ops.push(exact_kernel::Op::SetProp {
                 id: c.view,
                 prop: exact_kernel::PropId::TestId,
                 value: exact_kernel::PropValue::Str("prefix".into()),
-            });
+            }),
+            _ => {}
         }
         let b = before(&r);
         let f = faults::arm(&mut r, point, 0);
@@ -167,10 +162,14 @@ fn absorbed_trap_then_structural_refusal_keeps_retry_and_queued_request() {
         } else {
             "text \"style\" font-size=(range(1 / bad).length * 16 + tick * 0) testId=\"bad\""
         };
-        let source=format!("component App\n  state bad = 1\n  state hard = 1\n  state tick = 0\n  action absorb\n    bad = 0\n    tick = tick + 1\n  action refuse\n    tick = tick + 1\n    hard = 0\n    scrollIntoView(\"feed\", 80)\n  action retry\n    tick = tick + 1\n  action repair\n    bad = 1\n    hard = 1\n  view\n    column\n      text `${{tick}}` testId=\"tick\"\n      {binding}\n      list id=\"feed\" virtualized=true height=60 estimated-item-height=20\n        for i in range(100) key=i\n          text `${{i}}`\n      for probe in range(1 / hard) key=probe\n        text \"probe\"\n");
+        let source=format!("component App\n  state bad = 1\n  state hard = 1\n  state tick = 0\n  action absorb\n    bad = 0\n    tick = tick + 1\n  action refuse\n    tick = tick + 1\n    hard = 0\n    scrollIntoView(\"feed\", 80)\n  action retry\n    tick = tick + 1\n  action repair\n    bad = 1\n    hard = 1\n  action both\n    bad = 0\n    hard = 0\n  view\n    column\n      text `${{tick}}` testId=\"tick\"\n      {binding}\n      list id=\"feed\" virtualized=true height=60 estimated-item-height=20\n        for i in range(100) key=i\n          text `${{i}}`\n      for probe in range(1 / hard) key=probe\n        text \"probe\"\n");
         let plan = contract::compile(&source).unwrap();
+        // A binding that traps and is absorbed, then a refusal, in one turn.
+        let (mut r, mut full) = (boot(&plan, false), boot(&plan, true));
+        let b = before(&r);
+        assert!(r.act("both", vec![]).is_err());
+        refusal_observations(&r, &b, &mut failures, &format!("absorbed/{property}/both"));
         let mut r = boot(&plan, false);
-        let mut full = boot(&plan, true);
         let ar = r.act("absorb", vec![]).unwrap();
         let br = full.act("absorb", vec![]).unwrap();
         assert!(equivalent(&r, &full));

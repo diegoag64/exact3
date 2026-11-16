@@ -97,9 +97,8 @@ impl<D: DataSource> Runner<D> {
         args: Vec<Value>,
         frames: &[Frame],
     ) -> Result<CommitReceipt, RunnerError> {
-        let was = self.poisoned;
         let result = self.run_action(action, args, frames);
-        self.record_ran(kind, self.plan.action(action).name, was, &result);
+        self.record_ran(kind, self.plan.action(action).name, &result);
         result
     }
 
@@ -118,23 +117,13 @@ impl<D: DataSource> Runner<D> {
         &mut self,
         kind: &'static str,
         name: exact_plan::StrId,
-        was_poisoned: bool,
         result: &Result<CommitReceipt, RunnerError>,
     ) {
-        if was_poisoned {
-            return;
-        }
         if let Some(trace) = &mut self.clock.trace {
             trace.push(Ran {
                 kind,
                 name: self.plan.str(name).to_string(),
-                outcome: if self.poisoned && !was_poisoned {
-                    "poisoned"
-                } else if result.is_err() {
-                    "refused"
-                } else {
-                    "ok"
-                },
+                outcome: if result.is_err() { "refused" } else { "ok" },
                 reason: result.as_ref().err().map(|e| format!("{e:?}")),
             });
         }

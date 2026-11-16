@@ -216,10 +216,10 @@ def check (p : Program) (o : Oracle) (events : List Observe.ScriptEvent) (pi : P
     pure { code, owner }
   let mut t : Tally := {}
   let mut out : Array String := #[]
-  -- The configurations to check in: boot, and after each event that is not
-  -- poisoned. A refused observed step can still have committed the work due
-  -- before its event, the event after a refused advance (`dispatchAt`), or
-  -- earlier continuations in a landing, so the run goes on from what it returned.
+  -- The configurations to check in: boot, and after each event. A refused
+  -- observed step can still have committed the work due before its event,
+  -- the event after a refused advance (`dispatchAt`), or earlier
+  -- continuations in a landing, so the run goes on from what it returned.
   let (c0, o0) := boot p o
   let mut cfgs : Array Config := #[]
   match o0 with
@@ -228,13 +228,10 @@ def check (p : Program) (o : Oracle) (events : List Observe.ScriptEvent) (pi : P
   let mut c := c0
   if !cfgs.isEmpty then
     for e in events do
-      let (c', r) := match e.event with
+      let c' := (match e.event with
         | .some event => Observe.step p o c event
-        | .none => (Observe.land p o c).1
-      match r with
-      | .ok => cfgs := cfgs.push c'; c := c'
-      | .refused _ => cfgs := cfgs.push c'; c := c'
-      | .poisoned _ => break
+        | .none => (Observe.land p o c).1).1
+      cfgs := cfgs.push c'; c := c'
   for b in pi.bodies do
     let what := s!"{b.kind.text} {b.name}"
     match decode pool (unhex b.bytes) with

@@ -147,7 +147,7 @@ impl<D: DataSource> Runner<D> {
         } else if p.upload {
             self.upload_let_go(p.ticket);
         }
-        if p.admitted_effects() && !self.poisoned {
+        if p.admitted_effects() {
             let authority = Authority {
                 module: p.module.clone(),
                 origin: self.ticket_origin(p.ticket),
@@ -207,12 +207,9 @@ impl<D: DataSource> Runner<D> {
 
     /// At the end of every commit, after `forgotten`: the source keeps the
     /// let-go requests with effects it owns, and the host cancels the rest,
-    /// as it cancels any request let go. A poisoned runner keeps nothing.
+    /// as it cancels any request let go.
     pub(super) fn keep_sent(&mut self, refused: bool) {
-        let mut letting = std::mem::take(&mut self.module_work.letting);
-        if self.poisoned {
-            letting.clear();
-        }
+        let letting = std::mem::take(&mut self.module_work.letting);
         let in_flight: Vec<InFlight<'_>> = letting
             .iter()
             .map(|(p, _)| InFlight {

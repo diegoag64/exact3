@@ -178,8 +178,8 @@ impl<D: DataSource> Runner<D> {
         }
         let result = self.commit_again(Vec::new(), "app mode");
         // A refused commit put the tree back: so is the tuple, set again in
-        // the next visit. A poisoned runner keeps the tree it wrote.
-        if result.is_err() && !self.poisoned {
+        // the next visit.
+        if result.is_err() {
             self.ids.theme.window = previous;
             self.ids.theme.moved = true;
         }
@@ -192,12 +192,8 @@ impl<D: DataSource> Runner<D> {
         self.checked_modes(pins).map(|_| ())
     }
 
-    /// The window's tuple `pins` make; refused on a poisoned runner, or for
-    /// an axis or value the design lacks, or an axis twice.
+    /// The window's tuple `pins` make; refused for an axis or value the design lacks, or an axis twice.
     fn checked_modes(&self, pins: &[(&str, &str)]) -> Result<u32, RunnerError> {
-        if self.poisoned {
-            return Err(RunnerError::Poisoned);
-        }
         self.window_with(pins)
             .ok_or_else(|| RunnerError::InvalidValue {
                 event: "setMode",
