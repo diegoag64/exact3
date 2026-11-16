@@ -14,7 +14,7 @@ let server, browser, cdp, site;
 test.skipIf(!process.env.EXACT_WEB_PAGES_ACCEPTANCE)('pages publication prerequisite for browser comparison', async () => {
   const temp = mkdtempSync(resolve(tmpdir(), 'exact-pages-acceptance-'));
   try {
-    const child = Bun.spawn(['cargo', 'run', '-q', '-p', 'exact-static-web', '--', 'build',
+    const child = Bun.spawn(['cargo', 'run', '-q', '-p', 'exact-cli', '--bin', 'exact', '--', '--static-web', 'build',
       'apps/web-fixture/pages', '--out', resolve(temp, 'site'), '--json'],
       {cwd: root, stdout: 'pipe', stderr: 'inherit'});
     const envelope = await new Response(child.stdout).json();

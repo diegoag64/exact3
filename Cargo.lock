@@ -616,9 +616,12 @@ dependencies = [
  "exact-session-ios",
  "exact-session-verify",
  "exact-session-web",
+ "exact-static-web",
  "exact-studio-api",
+ "exact-toolchain",
  "serde",
  "serde_json",
+ "tempfile",
  "toml 1.2.1+spec-1.1.0",
 ]
 
@@ -1314,6 +1317,7 @@ version = "0.1.0"
 dependencies = [
  "exact-toolchain-api",
  "flate2",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tar",

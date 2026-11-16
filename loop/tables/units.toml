@@ -458,7 +458,7 @@ reason = "apps/notes selects 42.7 s before dependency relief. This complete host
 
 
 [[unit]]
-check = "cargo test -p exact-static-web --test cli --test draft --test feed --test pages --test products"
+check = "cargo test -p exact-static-web --test draft --test feed --test pages --test products"
 gate = false
 budget_ms = 3100
 package = "exact-static-web"
@@ -1240,11 +1240,11 @@ paths = ["toolchain/api"]
 reason = "The interface is exercised by the blocking toolchain acceptance suite."
 
 [[unit]]
-check = "python3 toolchain/pack.py target/toolchain-origin && python3 toolchain/reading.py target/toolchain-origin packed"
+check = "python3 toolchain/pack.py --hourly"
 gate = false
 paths = ["toolchain", "cli", "session", "web", "tools/browser", "apps/hello", "apps/notes", "Cargo.lock"]
-requires = ["test $(uname -sm | tr ' ' '-') = Linux-x86_64", "command -v strace", "command -v bun", "rustup target list --installed | rg -q x86_64-unknown-linux-musl"]
-reason = "The clean-commit release pack is compared twice; fifteen cold and warm starts deny checkout access, trace descendant executions and report the web bar including any missing verification."
+requires = ["test $(uname -sm | tr ' ' '-') = Linux-x86_64", "test -n \"$EXACT_TOOLCHAIN_PACK_ORIGIN\"", "command -v bun", "rustup target list --installed | rg -q x86_64-unknown-linux-musl"]
+reason = "Only the clean integrated main HEAD is packed into EXACT_TOOLCHAIN_PACK_ORIGIN under home. Keep the last EXACT_TOOLCHAIN_KEEP records (default 3) by a monotonic packing sequence and every archive they reference; commits/<commit>.json records the core and part hashes. Nothing is published."
 
 [[unit]]
 check = "bun test ./toolchain/tests/pin.test.mjs"
@@ -1254,3 +1254,18 @@ budget_ms = 200
 # Processor readings_ms = [62, 61, 63, 61, 61]
 paths = ["toolchain", "tools/browser/app.schema.json"]
 reason = "The app manifest's real validator admits lowercase content pins and refuses retained malformed-pin seeds."
+
+[[unit]]
+check = "python3 toolchain/reading.py \"$EXACT_TOOLCHAIN_PACK_ORIGIN\" packed"
+gate = false
+paths = ["toolchain", "cli", "session", "web", "tools/browser", "apps/hello", "Cargo.lock"]
+requires = ["test $(uname -sm | tr ' ' '-') = Linux-x86_64", "test -f \"$EXACT_TOOLCHAIN_PACK_ORIGIN/pack.json\"", "command -v strace", "test -x \"$CHROME\""]
+awaited = { reason = "Unchanged hello has no session development surface or show target; every stage and refusal is retained, and a separate real notes control must pass.", until = "The web session opens unchanged hello and show reads its text" }
+reason = "Fifteen cold and warm hostless and browser hello readings deny checkout access, trace descendants and count successful runs. Loopback transfer and conservative 20 Mbps totals are separate. A refused hello never qualifies the bar."
+
+[[unit]]
+check = "python3 toolchain/reading.py \"$EXACT_TOOLCHAIN_PACK_ORIGIN\" packed notes-control"
+gate = false
+paths = ["toolchain", "cli", "session", "web", "tools/browser", "apps/hello", "apps/notes", "Cargo.lock"]
+requires = ["test $(uname -sm | tr ' ' '-') = Linux-x86_64", "test -f \"$EXACT_TOOLCHAIN_PACK_ORIGIN/pack.json\"", "command -v strace", "test -x \"$CHROME\""]
+reason = "The unchanged routed notes page opens at /missing, shows its not-found title and closes in fifteen cold and warm real-browser runs, beside fifteen hostless hello pairs. This positive control must pass and does not qualify the browser hello bar."

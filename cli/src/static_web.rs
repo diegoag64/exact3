@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
-fn main() {
+pub fn main() {
     let given: Result<Vec<String>, _> = std::env::args_os()
-        .skip(1)
+        .skip(2)
         .map(|s| s.into_string())
         .collect();
     let (args, mut envelope) = match given {
@@ -36,7 +36,7 @@ fn main() {
     std::process::exit(envelope.exit_code);
 }
 
-fn parse(args: &[String]) -> Result<exact_static_web::Build, String> {
+pub(super) fn parse(args: &[String]) -> Result<exact_static_web::Build, String> {
     if args.first().map(String::as_str) != Some("build") {
         return Err("Expected build APP --out DIRECTORY".into());
     }

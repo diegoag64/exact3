@@ -134,8 +134,9 @@ fn session_outside_the_app_records_its_explicit_app_and_refuses_the_seed() {
         .unwrap()
         .parent()
         .unwrap()
-        .with_file_name("exact-session");
+        .with_file_name("exact");
     let mut child = Command::new(binary)
+        .arg("--session")
         .args([&app, &dir])
         .current_dir(&root)
         .stdout(std::process::Stdio::piped())

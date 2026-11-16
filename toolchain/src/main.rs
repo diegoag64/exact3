@@ -2,20 +2,45 @@
 use exact_toolchain::*;
 use std::{path::PathBuf, process::Command};
 fn run() -> Result<i32> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if let [verb, directory, commit, target, origin] = args.as_slice() {
-        if verb == "pack" {
-            let packed = pack(&Pack {
-                directory: directory.into(),
-                commit: commit.clone(),
-                target: target.clone(),
-                origin: origin.into(),
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|s| s.into_string())
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|_| Refusal {
+            code: "toolchain.argument-encoding",
+            reason: "use UTF-8 bootstrap arguments".into(),
+        })?;
+    if args.first().is_some_and(|s| s == "pack") && args.len() == 7 {
+        let component: Component =
+            serde_json::from_str(&format!("\"{}\"", args[5])).map_err(|e| Refusal {
+                code: "toolchain.usage",
+                reason: e.to_string(),
             })?;
-            println!("{}", serde_json::to_string(&packed).unwrap());
-            return Ok(0);
-        }
+        let parts =
+            serde_json::from_str(&std::fs::read_to_string(&args[6]).map_err(|e| Refusal {
+                code: "toolchain.io",
+                reason: e.to_string(),
+            })?)
+            .map_err(|e| Refusal {
+                code: "toolchain.manifest-mismatch",
+                reason: e.to_string(),
+            })?;
+        let packed = pack_component(
+            &Pack {
+                directory: args[1].clone().into(),
+                commit: args[2].clone(),
+                target: args[3].clone(),
+                origin: args[4].clone().into(),
+            },
+            component,
+            parts,
+        )?;
+        println!("{}", serde_json::to_string(&packed).unwrap());
+        return Ok(0);
     }
-    if args.len() < 5 || args[3] != "--" {
+    let verify_requested = args.get(3).is_some_and(|s| s == "--verify");
+    let split = if verify_requested { 4 } else { 3 };
+    if args.len() <= split + 1 || args[split] != "--" {
         return Err(Refusal {
             code: "toolchain.usage",
             reason: "use APP ORIGIN CACHE -- ARGS or pack DIRECTORY COMMIT TARGET ORIGIN".into(),
@@ -33,23 +58,59 @@ fn run() -> Result<i32> {
         cache: PathBuf::from(&args[2]),
         target: TARGET.into(),
     };
-    let installed = install(&f)?;
+    let installed = if verify_requested {
+        verify(&f)?
+    } else {
+        install(&f)?
+    };
     eprintln!("toolchain: fetched_bytes={}", installed.fetched_bytes);
     let directory = installed.directory.canonicalize().map_err(|e| Refusal {
         code: "toolchain.io",
         reason: e.to_string(),
     })?;
     let original_path = std::env::var_os("PATH").unwrap_or_default();
-    let paths = std::iter::once(directory.join("bin")).chain(std::env::split_paths(&original_path));
+    let core = manifest(&directory)?;
+    if core.component != Component::Core {
+        return Err(Refusal {
+            code: "toolchain.manifest-mismatch",
+            reason: "app.json must pin a core archive".into(),
+        });
+    }
+    if verify_requested {
+        for part in core.parts.values() {
+            if f.cache
+                .join(&part.sha256)
+                .try_exists()
+                .map_err(|e| Refusal {
+                    code: "toolchain.io",
+                    reason: e.to_string(),
+                })?
+            {
+                verify(&Fetch {
+                    hash: part.sha256.clone(),
+                    ..f.clone()
+                })?;
+            }
+        }
+    }
+    let part_bins: Vec<_> = part_directories(&f, &core)
+        .values()
+        .map(|p| p.join("bin"))
+        .collect();
+    let paths = std::iter::once(directory.join("bin"))
+        .chain(part_bins)
+        .chain(std::env::split_paths(&original_path));
     let path = std::env::join_paths(paths).map_err(|e| Refusal {
         code: "toolchain.io",
         reason: e.to_string(),
     })?;
     use std::os::unix::process::CommandExt;
     let e = Command::new(directory.join("bin/exact"))
-        .args(&args[4..])
+        .args(&args[split + 1..])
         .current_dir(app)
         .env("PATH", path)
+        .env("EXACT_TOOLCHAIN_ROOT", &directory)
+        .env("EXACT_TOOLCHAIN_ORIGIN", &f.origin)
         .exec();
     Err(Refusal {
         code: "toolchain.execute",

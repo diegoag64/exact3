@@ -128,7 +128,7 @@ fn depth_readings() {
     }
 }
 
-/// What a release `exact-session` binary costs, for choosing how its walk survives a panic:
+/// What a release `exact --session` binary costs, for choosing how its walk survives a panic:
 /// `EXACT_SESSION_BINARY=<path> cargo test -p exact-session-verify --release --test readings
 /// -- --ignored --nocapture session_binary`. Its start to `ready` (what a walk in a child
 /// process pays once, and again after each panic), the median of 2,000 turns through its
@@ -140,7 +140,7 @@ fn session_binary() {
     use exact_session::client::Client;
     use std::io::{BufRead, BufReader, Write};
     let Some(binary) = std::env::var_os("EXACT_SESSION_BINARY") else {
-        panic!("set EXACT_SESSION_BINARY to the exact-session binary to read");
+        panic!("set EXACT_SESSION_BINARY to the combined exact binary to read");
     };
     let app = tree().join("apps/web-fixture/routes");
     let (mut starts, mut turns) = (vec![], vec![]);
@@ -149,6 +149,7 @@ fn session_binary() {
         std::fs::create_dir_all(&dir).unwrap();
         let t = Instant::now();
         let mut child = std::process::Command::new(&binary)
+            .arg("--session")
             .args([app.as_os_str(), dir.as_os_str()])
             .stdout(std::process::Stdio::piped())
             .spawn()

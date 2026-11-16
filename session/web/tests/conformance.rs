@@ -37,7 +37,7 @@ fn the_web_host_conforms() {
 }
 
 #[test]
-fn journey_publication_names_its_missing_timer_support() {
+fn journey_publication_names_its_missing_containing_block() {
     let scratch = tempfile::tempdir().unwrap();
     let app = scratch.path().join("app");
     exact_session::copy_app(
@@ -57,5 +57,8 @@ fn journey_publication_names_its_missing_timer_support() {
         }
         Err(e) => e,
     };
-    assert!(error.contains("timer"), "{error}");
+    assert!(
+        error.contains("percentage-height root containing block"),
+        "{error}"
+    );
 }

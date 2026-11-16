@@ -1,5 +1,5 @@
 //! A release session, where a panic ends the process, survives a panic in its walk: the walk
-//! runs in a child `exact-session`, so the panic is a false claim naming its inputs, and the
+//! runs in a child `exact --session`, so the panic is a false claim naming its inputs, and the
 //! session answers the next request. Seeded (LLP 1177.010 W1) with the engine whose panic is
 //! restored, through `EXACT_VERIFY_SEED`; the release binary is built first, or named by
 //! `EXACT_SESSION_BINARY`.
@@ -18,22 +18,26 @@ fn release_session() -> PathBuf {
         return binary.into();
     }
     let built = Command::new(env!("CARGO"))
-        .args(["build", "--quiet", "--release", "-p", "exact-cli", "--bin", "exact-session"])
+        .args(["build", "--quiet", "--release", "-p", "exact-cli", "--bin", "exact"])
         .current_dir(tree())
         .status()
         .expect("cargo runs");
-    assert!(built.success(), "`cargo build --release -p exact-cli --bin exact-session` failed");
-    tree().join("target/release/exact-session")
+    assert!(built.success(), "`cargo build --release -p exact-cli --bin exact` failed");
+    tree().join("target/release/exact")
 }
 
 #[test]
-#[ignore = "hourly: builds the release exact-session"]
+#[ignore = "hourly: builds the release exact executable"]
 fn hourly_a_release_session_names_a_panic_in_its_walk_and_answers_on() {
-    let binary = release_session();
+    let built = release_session();
+    let renamed = tree().join(format!("target/release/walk-check-{}", std::process::id()));
+    std::fs::copy(built, &renamed).unwrap();
+    let binary = &renamed;
     let app = tree().join("apps/web-fixture/routes");
     let dir = std::env::temp_dir().join(format!("exact-release-walk-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut session = Command::new(&binary)
+        .arg("--session")
         .args([app.as_os_str(), dir.as_os_str()])
         .env(exact_session_verify::SEED, "restores-panic")
         .stdout(Stdio::piped())
@@ -58,5 +62,6 @@ fn hourly_a_release_session_names_a_panic_in_its_walk_and_answers_on() {
     assert!(matches!(answered, Ok(Answer::Url(_))), "the session did not answer on: {answered:?}");
     exact_session::close(&dir).unwrap();
     session.wait().unwrap();
+    std::fs::remove_file(renamed).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

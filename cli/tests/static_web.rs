@@ -4,7 +4,8 @@ use std::process::Command;
 fn a_build_without_bun_reports_its_brotli_counts() {
     let temp = tempfile::tempdir().unwrap();
     let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
-    let output = Command::new(env!("CARGO_BIN_EXE_exact-static-web"))
+    let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+        .arg("--static-web")
         .env("PATH", temp.path())
         .arg("build")
         .arg(app)
@@ -34,7 +35,8 @@ fn binary_returns_one_envelope_with_the_matching_exit_code() {
     let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
     let out = temp.path().join("site");
     for expected in [0, 3] {
-        let output = Command::new(env!("CARGO_BIN_EXE_exact-static-web"))
+        let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .arg("--static-web")
             .args([
                 "build",
                 app.to_str().unwrap(),
@@ -50,7 +52,8 @@ fn binary_returns_one_envelope_with_the_matching_exit_code() {
         assert_eq!(result["exit_code"], expected);
         assert_eq!(result["receipt"]["argv"][0], "build");
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_exact-static-web"))
+    let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+        .arg("--static-web")
         .arg("--json")
         .output()
         .unwrap();

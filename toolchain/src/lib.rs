@@ -1,6 +1,9 @@
 //! Local toolchain archive and verified cache (LLP 1172.025 A1).
 pub use exact_toolchain_api::*;
+mod cache;
+mod parts;
 use flate2::{read::MultiGzDecoder, Compression, GzBuilder};
+pub use parts::*;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -50,7 +53,8 @@ fn walk(root: &Path, dir: &Path, files: &mut Files) -> Result<()> {
             .to_str()
             .ok_or_else(|| refuse("toolchain.unsafe-path", "use UTF-8 paths"))?
             .to_string();
-        if !meta.is_file() || !safe(&name) || name == "manifest.json" {
+        if !meta.is_file() || !safe(&name) || (name == "manifest.json" || name == ".complete.json")
+        {
             return Err(refuse("toolchain.unsafe-path", name));
         }
         use std::os::unix::fs::PermissionsExt;
@@ -83,6 +87,13 @@ fn append(tar: &mut tar::Builder<Vec<u8>>, name: &str, bytes: &[u8], exec: bool)
     tar.append_data(&mut h, name, bytes).map_err(io)
 }
 pub fn pack(p: &Pack) -> Result<Packed> {
+    pack_component(p, Component::Core, BTreeMap::new())
+}
+pub fn pack_component(
+    p: &Pack,
+    component: Component,
+    parts: BTreeMap<String, Part>,
+) -> Result<Packed> {
     if !hex(&p.commit, 40) || p.target != TARGET {
         return Err(refuse(
             "toolchain.manifest-mismatch",
@@ -91,14 +102,22 @@ pub fn pack(p: &Pack) -> Result<Packed> {
     }
     let mut files = Files::new();
     walk(&p.directory, &p.directory, &mut files)?;
-    if !files.contains_key("bin/exact") {
+    if files.keys().any(|name| name.starts_with("bin/exact-")) {
+        return Err(refuse(
+            "toolchain.extra-executable",
+            "pack only bin/exact; use its session and static-web modes",
+        ));
+    }
+    if !files.contains_key(required_file(component)) {
         return Err(refuse(
             "toolchain.manifest-mismatch",
-            "bin/exact is required",
+            "the component entry point is required",
         ));
     }
     let manifest = Manifest {
-        version: 1,
+        version: 2,
+        component,
+        parts,
         commit: p.commit.clone(),
         target: p.target.clone(),
         files: files
@@ -115,6 +134,7 @@ pub fn pack(p: &Pack) -> Result<Packed> {
             })
             .collect(),
     };
+    validate_manifest(&manifest, &p.target)?;
     let mut tar = tar::Builder::new(Vec::new());
     let mut sizes = BTreeMap::new();
     let manifest_bytes = serde_json::to_vec(&manifest).map_err(io)?;
@@ -190,12 +210,8 @@ fn unpack(bytes: &[u8], expected: &str, target: &str) -> Result<(Manifest, Files
         .ok_or_else(|| refuse("toolchain.manifest-mismatch", "missing manifest"))?;
     let m: Manifest =
         serde_json::from_slice(&manifest).map_err(|e| refuse("toolchain.manifest-mismatch", e))?;
-    if m.version != 1
-        || !hex(&m.commit, 40)
-        || m.target != target
-        || !m.files.contains_key("bin/exact")
-        || m.files.len() != files.len()
-    {
+    validate_manifest(&m, target)?;
+    if m.files.len() != files.len() {
         return Err(refuse(
             "toolchain.manifest-mismatch",
             "version, commit, target or file set differs",
@@ -206,6 +222,7 @@ fn unpack(bytes: &[u8], expected: &str, target: &str) -> Result<(Manifest, Files
             .get(name)
             .ok_or_else(|| refuse("toolchain.manifest-mismatch", name))?;
         if !safe(name)
+            || name == ".complete.json"
             || file.bytes != b.len() as u64
             || file.sha256 != digest(b)
             || file.executable != *x
@@ -215,27 +232,39 @@ fn unpack(bytes: &[u8], expected: &str, target: &str) -> Result<(Manifest, Files
     }
     Ok((m, files))
 }
-fn check_tree(root: &Path, manifest: &Manifest) -> Result<()> {
-    let mut actual = Files::new();
-    walk(root, root, &mut actual)?;
-    if actual.len() != manifest.files.len() {
+fn required_file(component: Component) -> &'static str {
+    match component {
+        Component::Core => "bin/exact",
+        Component::Javascript => "bin/bun",
+        Component::Browser => "session/web/helper.mjs",
+    }
+}
+fn validate_manifest(m: &Manifest, target: &str) -> Result<()> {
+    if m.version != 2
+        || !hex(&m.commit, 40)
+        || m.target != target
+        || !m.files.contains_key(required_file(m.component))
+        || m.files.keys().any(|p| p.starts_with("bin/exact-"))
+        || (m.component != Component::Core && !m.parts.is_empty())
+        || m.parts.iter().any(|(name, part)| {
+            !["javascript", "browser"].contains(&name.as_str())
+                || !hex(&part.sha256, 64)
+                || part.archive_bytes == 0
+                || part.archive_bytes > LIMIT
+        })
+    {
         return Err(refuse(
             "toolchain.manifest-mismatch",
-            "cached file set differs",
+            "invalid component, target, file set or part pin",
         ));
     }
-    for (name, file) in &manifest.files {
-        let (bytes, exec) = actual
-            .get(name)
-            .ok_or_else(|| refuse("toolchain.manifest-mismatch", name))?;
-        if digest(bytes) != file.sha256
-            || bytes.len() as u64 != file.bytes
-            || *exec != file.executable
-        {
-            return Err(refuse("toolchain.manifest-mismatch", name));
-        }
-    }
     Ok(())
+}
+pub fn manifest(root: &Path) -> Result<Manifest> {
+    let m: Manifest =
+        serde_json::from_slice(&fs::read(root.join("manifest.json")).map_err(io)?).map_err(io)?;
+    validate_manifest(&m, TARGET)?;
+    Ok(m)
 }
 pub fn install(f: &Fetch) -> Result<Installed> {
     if !hex(&f.hash, 64) {
@@ -247,10 +276,14 @@ pub fn install(f: &Fetch) -> Result<Installed> {
     fs::create_dir_all(&f.cache).map_err(io)?;
     let directory = f.cache.join(&f.hash);
     let archive = f.cache.join(format!("{}.tar.gz", f.hash));
-    let cached = directory.try_exists().map_err(io)?;
-    let bytes = if cached {
-        fs::read(&archive).map_err(io)?
-    } else {
+    if directory.try_exists().map_err(io)? {
+        cache::check(&directory, &f.hash)?;
+        return Ok(Installed {
+            directory,
+            fetched_bytes: 0,
+        });
+    }
+    let bytes = {
         if !f.origin.starts_with("http://127.0.0.1:") {
             return Err(refuse(
                 "toolchain.origin-invalid",
@@ -286,13 +319,6 @@ pub fn install(f: &Fetch) -> Result<Installed> {
         bytes
     };
     let (manifest, files) = unpack(&bytes, &f.hash, &f.target)?;
-    if cached {
-        check_tree(&directory, &manifest)?;
-        return Ok(Installed {
-            directory,
-            fetched_bytes: 0,
-        });
-    }
     let stage = f.cache.join(format!(".{}-{}", f.hash, std::process::id()));
     fs::create_dir(&stage).map_err(io)?;
     let result = (|| {
@@ -307,6 +333,12 @@ pub fn install(f: &Fetch) -> Result<Installed> {
             )
             .map_err(io)?;
         }
+        fs::write(
+            stage.join("manifest.json"),
+            serde_json::to_vec(&manifest).map_err(io)?,
+        )
+        .map_err(io)?;
+        cache::complete(&stage, &f.hash, bytes.len() as u64)?;
         let temp_archive = stage.with_extension("tar.gz");
         fs::write(&temp_archive, &bytes).map_err(io)?;
         fs::rename(temp_archive, archive).map_err(io)?;
@@ -336,4 +368,24 @@ pub fn pin(app: &Path) -> Result<String> {
             )
         })?;
     Ok(hash.to_string())
+}
+
+/// Full archive and payload hashing remains an explicit operation.
+pub fn verify(f: &Fetch) -> Result<Installed> {
+    let installed = install(f)?;
+    let bytes = fs::read(f.cache.join(format!("{}.tar.gz", f.hash))).map_err(io)?;
+    let (expected_manifest, files) = unpack(&bytes, &f.hash, &f.target)?;
+    if manifest(&installed.directory)? != expected_manifest {
+        return Err(refuse(
+            "toolchain.manifest-mismatch",
+            "installed manifest differs from the archive",
+        ));
+    }
+    cache::check_manifest(&installed.directory, &expected_manifest)?;
+    for (name, (expected, _)) in files {
+        if fs::read(installed.directory.join(&name)).map_err(io)? != expected {
+            return Err(refuse("toolchain.manifest-mismatch", name));
+        }
+    }
+    Ok(installed)
 }

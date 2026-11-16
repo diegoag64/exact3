@@ -1,73 +1,80 @@
-# The local web toolchain
+# Local toolchain
 
 `python3 toolchain/pack.py DIRECTORY` builds a clean commit with the pinned Rust
-and packs it twice. The directory is the origin; nothing is uploaded. It contains
-`<sha256>.tar.gz`, `pack.json` (raw tar, compressed archive and per-file raw and
-independently gzip-compressed sizes), and a static Linux bootstrap. Per-file gzip
-sizes are informative; they do not sum to the whole archive's gzip size.
+and prepares three archives under a local origin in the home directory. Nothing
+is uploaded. Entries, ownership, timestamps, modes and gzip metadata are fixed;
+two packs of the same prepared artifacts must match. Rust builds on different
+machines are not promised identical. `pack.json` records raw tar, compressed and
+per-file sizes; individual gzip sizes do not sum to the archive's size.
 
-The archive contains `bin/exact`, its sibling `bin/exact-session`,
-`bin/exact-static-web`, Bun (needed for the web session's browser helper),
-the browser helper and its module imports and schema, hello and notes source
-examples, and the generated CLI reference. Compiler and runtime source for
-Exact's Rust crates are absent. The browser helper still uses an absolute
-build-time lookup; its packaged copy cannot yet relocate that lookup.
-A browser and its shared libraries are not in this web build package.
+The core contains one Exact executable, `bin/exact`, the generated reference and
+unchanged hello and notes examples. `exact --static-web build APP --out DIRECTORY`
+runs the existing static builder. `exact --session APP DIRECTORY` starts the
+resident as a separate process. The launcher and release verifier select that mode
+explicitly on the running executable, including when it has been renamed.
+The archive never accepts another Exact executable or a supplied link.
 
-Packing sorts entries and fixes uid, gid, times, modes and gzip metadata. The
-manifest lists each payload file's digest, size and executable bit, plus commit,
-format version and target. The manifest is itself protected by the archive hash;
-it cannot contain its own hash. Changing source file times changes no archive
-bytes. Rust outputs are not promised identical across machines: compiler/linker
-versions, native system libraries, expanded build paths and build environment
-can change them. A hash names bytes, not a commit. A repeated pack compares the
-same prepared Rust artifacts; it does not claim two independent Rust builds
-are reproducible.
+The core manifest pins two optional parts by their own SHA-256 and compressed
+size. `javascript` contains Bun, used by the browser session driver. `browser`
+contains the session helper, its relative module imports, app schema and wire-format table.
+`exact open web` requires both parts. Static building measures Brotli inside
+Exact and fetches no parts; hostless hello also needs neither.
+A part absent from the core manifest, or not required by the requested use, is
+refused before fetching. A wrong hash, size, component or revision is refused
+before its code runs. Fetches are printed as stages on stderr. A browser is not
+bundled. The platform's `ps` command supplies process lease identity. Set `CHROME` to an installed Chrome or Chromium executable. A missing
+browser is refused with that fix before either part is fetched.
 
 `app.json` selects `"toolchain": "sha256:<64 lowercase hex digits>"`.
-Run `exact-bootstrap APP http://127.0.0.1:PORT CACHE -- help`: the trusted
-bootstrap reads the pin, fetches the archive, verifies its hash, admits a bounded
-regular-file-only archive, checks the full manifest and atomically installs it.
-It prepends the bundle's bin directory to PATH and runs its `exact` in APP.
-The cache retains the hashed archive: every reuse rechecks its hash, manifest
-and installed files, and fetches zero bytes. A malformed pin, digest, truncated
-archive, file digest/size/mode mismatch, absolute or parent path, link, duplicate
-or undeclared entry is refused by name. Clear a damaged cache entry and retry.
-The current origin accepts only loopback HTTP. Authenticating the pin and the
-initial bootstrap is the distributor's responsibility; archive hashing provides
-integrity relative to that pin.
+Run `exact-bootstrap APP http://127.0.0.1:PORT CACHE -- ARGS...` for every command.
+The static Linux bootstrap verifies the archive and each manifest file before
+atomically installing it. It supplies PATH entries for the core and all pinned
+parts, including parts not installed yet, so an existing session can use a part
+fetched later. The compiler and Exact runtime sources are absent. The source
+contributor command, `cargo run -p exact-cli --bin exact -- ARGS...`, uses its
+checkout and ignores the pin.
 
-The bootstrap is built for x86_64 Linux with musl and rust-lld and needs no
-interpreter or shared libc. Its measured bytes are in `pack.json`. The bundled
-Exact and Bun executables use the system Linux libraries; the reading records
-those requirements. Only files verified before execution enter PATH.
+Cache entries are published by a rename after their payload, manifest and
+completion marker have been written. A partial or changed entry is refused.
+Warm reuse reads the small completion marker and compares the file set, sizes,
+modes, device/inode identities and nanosecond modification/change timestamps.
+It never reads or hashes cached payloads or the archive. This refuses missing
+files, partial installs and changes reflected in metadata; it does not
+authenticate the local cache against someone able to rewrite its marker or
+preserve metadata, or detect storage corruption invisible to metadata.
+`--verify` before `--` explicitly rehashes the core and any already-installed
+parts, fetching no unused parts. Authentication of the bootstrap and initial pin
+belongs to the eventual distributor. The local origin accepts loopback HTTP.
 
-`python3 toolchain/reading.py DIRECTORY HASH` serves that directory over loopback,
-copies the bootstrap to a fresh temporary environment and runs fifteen cold and
-fifteen warm starts. It reports stages, p50/range, HTTP bytes and equivalent
-fetch time at 20 Mbps, traces execs and file access, and treats a missing verify
-operation as a failed stage. A static build is separately measured with the
-packaged `exact-static-web` executable. A compiler cannot be found on the minimal
-PATH, and strace checks no compiler was executed by any descendant. The source
-checkout is denied using Landlock where available, so an embedded absolute path
-cannot silently pass. The warm leg copies a second app with the same pin.
+`python3 toolchain/reading.py DIRECTORY HASH` measures fifteen cold and fifteen
+warm hostless and browser starts. A second app uses the same pin. It denies checkout reads
+with Landlock, removes compilers from PATH and traces descendant executions.
+It reports verification, each stage, transferred bytes and p50/range. Its
+20 Mbps total adds bytes × 8 / 20,000,000 to the loopback total, conservatively
+retaining the loopback transfer cost. The browser helper is resolved from the
+browser hash beside the installed core; a missing or unpinned installed helper
+never falls back to the checkout. Contributor builds use their checkout helper.
 
-The in-tree contributor path remains `cargo run -p exact-cli --bin exact -- …`: it runs the
-current checkout and ignores app.json's pin. The bootstrap alone selects the
-prebuilt toolchain. This piece adds no operation-table rows; the existing static
-builder remains a separate binary. Admission of build/verify into `exact` belongs
-to their operation handlers; this package reports their absence rather than
-implementing another verifier.
+Unchanged hello currently has no session development surface and no test id for
+`show`; the browser reading records that refusal and fails. Passing it requires
+the web owner to admit hello without changing its published page bytes.
+`reading.py DIRECTORY HASH notes-control` separately runs the unchanged routed
+notes publication at `/missing` and shows `not-found-title`. That control proves
+relocation and real browser operation and cannot qualify the browser hello bar.
 
-Publishing would additionally need:
+The hourly pack runs `python3 toolchain/pack.py --hourly`. Set
+`EXACT_TOOLCHAIN_PACK_ORIGIN` to a local origin under the home directory; only a
+clean HEAD equal to `main` is admitted. `EXACT_TOOLCHAIN_KEEP` defaults to 3
+and must be positive. A lock serializes packs. Each successful pack gets a
+monotonic sequence, independent of wall-clock or commit dates. Retention keeps
+the last N distinct commit records and every core/part archive they reference;
+it deletes only unreferenced `.tar.gz` files and expired records. A broken record
+or missing referenced archive refuses retention before deletion.
 
-- A signing key and verification policy for bootstrap, toolchain and receipts.
-- Hosting for immutable archives and platform artifacts.
-- A qualified channel and an update policy for advancing pins.
-
-None is built here.
-
-The bare `cargo run -p exact-cli` currently refuses to choose between `exact`
-and `exact-session`; the CLI manifest needs `default-run = "exact"` to restore
-that short form. Packaging changes neither binary selection nor the contributor's
-build. The explicit `--bin exact` form runs the checkout.
+`commits/<commit>.json` records the core hash, part hashes, target, tool versions,
+sizes and packing sequence. `pack.json` selects the latest complete record.
+A later publishing step would read that record, its hash-named archives and the
+bootstrap, verify their identities and qualification, then sign and host them.
+The two reading rows use this same origin: the browser hello row explicitly
+awaits its missing development surface, while the real notes control must pass.
+No signing, external origin or publishing step is implemented here.

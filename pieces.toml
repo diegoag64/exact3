@@ -164,7 +164,11 @@ interface = "cli/op/src/lib.rs"
 # does not hold, its help line, input schema and row.
 # +12 registers the browser carrier in the resident command, using the session's app.
 # +11 registers the iOS carrier beside it with the same session app.
-ceiling = 5548 # +6 records the resident command app independently of its state directory.
+# +119 moves the static entry into exact and generates the session launch alias.
+# +97 selects pinned parts and emits preflight refusals in the command envelope.
+# +4 refuses invalid UTF-8 before selecting parts.
+# +7 prepares the launch alias for explicit session mode and verifier children.
+ceiling = 5788 # +13 routes explicit sessions through their alias for release child walks and prepares first verify.
 # +29: table-driven board commands and shared carrier registration; measured below the +220 budget.
 
 [[piece]]
@@ -673,7 +677,8 @@ interface = "session/host/src/lib.rs"
 # 350 -> 382 (+32) buys the typed edit applied in place: the edit refused as the session
 # refuses it, applied to the page's source, its tables sent, and the source accepted.
 # +17 buys DOM scrolling through the carrier and a named real-clock refusal.
-ceiling = 454 # +26 measured: directory and port leases with compile and launch stages.
+# +26 buys directory and port leases with compile and launch stages.
+ceiling = 490 # +36 measured lines resolve installed helpers by the browser part pin and refuse missing helpers.
 # +29: shared launch entry and revisions of the page's held source and design.
 
 [[piece]]
@@ -703,4 +708,4 @@ check = "cargo test -p exact-toolchain"
 seeded = "cargo test -p exact-toolchain seeded_"
 interface = "toolchain/api/src/lib.rs"
 # Packing, manifest admission, verified cache and the native bootstrap, optional build tools.
-ceiling = 1400
+ceiling = 826 # Lowered to the measured manifest, parts, cache and bootstrap source.

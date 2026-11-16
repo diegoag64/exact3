@@ -354,19 +354,19 @@ pub fn open(request: &Request) -> Outcome {
     })
 }
 
-/// Attach to the app's session, or start one with `exact-session`, which `exact-cli`
-/// builds beside `exact` and which prints one line once it answers.
+/// Attach to the app's session, or start this executable in session mode.
+/// It prints one line once it answers.
 fn start(app: &Path) -> Result<Client, Diagnostic> {
     let dir = crate::default_dir(app).map_err(|e| internal(&e.to_string()))?;
     if let Ok(client) = Client::connect(&dir) {
         return attached(client);
     }
     let exe = std::env::current_exe().map_err(|e| internal(&e.to_string()))?;
-    let server = exe.with_file_name("exact-session");
-    let mut command = Command::new(&server);
-    command.args([app, &dir]).stderr(Stdio::null());
+    let mut command = Command::new(&exe);
+    command.arg("--session").args([app, &dir]);
+    command.stderr(Stdio::null());
     let child = command.stdout(Stdio::piped()).spawn();
-    let mut child = child.map_err(|e| internal(&format!("{}: {e}", server.display())))?;
+    let mut child = child.map_err(|e| internal(&format!("{}: {e}", exe.display())))?;
     let mut line = String::new();
     let mut out = std::io::BufReader::new(child.stdout.take().expect("piped"));
     let _ = out.read_line(&mut line);

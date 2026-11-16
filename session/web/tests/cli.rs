@@ -139,7 +139,8 @@ fn notes_cli_web() {
         "pass"
     );
     let first = resources(&dir);
-    let mut second = Command::new(binary().with_file_name("exact-session"))
+    let mut second = Command::new(binary())
+        .arg("--session")
         .args([&app, &second_dir])
         .stdout(Stdio::piped())
         .spawn()

@@ -15,41 +15,55 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
+REPEATS = 15
+MODES = ("hostless_cold", "hostless_warm", "browser_cold", "browser_warm")
+
+def counts_qualify(counts):
+    return set(counts) == set(MODES) and all(n == REPEATS for n in counts.values())
 
 # The probe is copied into the sandbox. Its Python is measurement machinery;
 # neither the bootstrap nor the toolchain requires Python at run time.
 PROBE = r'''
-import json, os, pathlib, shutil, subprocess, sys, time
+import json, os, pathlib, re, shutil, subprocess, sys, time
 root = pathlib.Path(sys.argv[1]); config = json.loads((root / "config.json").read_text())
 app = root / config["app"]; cache = root / "cache"; stages = {}; results = {}
-def run(stage, argv):
+bootstrap = root / "exact-bootstrap"
+def run(stage, words):
     start = time.perf_counter()
     try:
-        p = subprocess.run(argv, cwd=app, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        p = subprocess.run([str(bootstrap), str(app), config["origin"], str(cache), "--", *words, "--json"], cwd=app, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         results[stage] = {"exit": p.returncode, "stdout": p.stdout, "stderr": p.stderr}
+        for name, size, elapsed in re.findall(r"part=(\w+) fetched_bytes=(\d+) elapsed_ns=(\d+)", p.stderr):
+            stages["part_" + name] = int(elapsed) / 1e9
     except subprocess.TimeoutExpired:
         results[stage] = {"exit": 124, "stdout": "", "stderr": "stage exceeded 60 seconds"}
     stages[stage] = time.perf_counter() - start
     return results[stage]
 start = time.perf_counter()
 assert all(shutil.which(name) is None for name in ("rustc", "cargo", "cc"))
-bootstrap = root / "exact-bootstrap"
-fetch = run("fetch_verify_unpack", [str(bootstrap), str(app), config["origin"], str(cache), "--", "version", "--json"])
-bundle = cache / config["hash"]; bins = bundle / "bin"
+fetch = run("fetch_verify_unpack", ["version"])
+bundle = cache / config["hash"]
 if fetch["exit"] == 0:
     t = time.perf_counter()
-    for src in (bundle / "examples/hello").iterdir(): shutil.copyfile(src, app / src.name)
+    for src in (bundle / ("examples/" + config["example"])).iterdir(): shutil.copyfile(src, app / src.name)
     manifest = json.loads((app / "app.json").read_text()); manifest["toolchain"] = "sha256:" + config["hash"]
     (app / "app.json").write_text(json.dumps(manifest))
-    stages["copy_hello"] = time.perf_counter() - t
-    os.environ["PATH"] = str(bins) + os.pathsep + os.environ["PATH"]
-    assert all(shutil.which(name) is None for name in ("rustc", "cargo", "cc"))
-    run("open", [str(bins / "exact"), "open", "/", "--json"])
-    run("verify", [str(bins / "exact"), "verify", "--json"])
-    run("web_build", [str(bins / "exact-static-web"), "build", str(app), "--out", str(root / (config["app"] + "-page")), "--json"])
-    run("close", [str(bins / "exact"), "close", "--json"])
-    page = root / (config["app"] + "-page/index.html")
-    results["page"] = {"exists": page.is_file(), "hello": page.is_file() and "Hello world" in page.read_text()}
+    stages["copy_app"] = time.perf_counter() - t
+    opened = run("open", ["open", "web", config["url"]] if config["browser"] else ["open", "/"])
+    run("verify", ["verify"])
+    if not config["browser"]:
+        page = root / (config["app"] + "-page")
+        run("web_build", ["--static-web", "build", str(app), "--out", str(page)])
+        index = page / "index.html"
+        results["page"] = {"matches": index.is_file() and "Hello world" in index.read_text()}
+    if config["browser"] and opened["exit"] == 0:
+        shown = run("show", ["show", "web", config["test_id"]])
+        result = json.loads(shown["stdout"])
+        results["shown_text"] = {"matches": config["text"] in result.get("result", {}).get("texts", [])}
+    run("close", ["close"])
+    if not config["browser"]:
+        installed = {p.name for p in cache.iterdir() if p.is_dir()}
+        results["core_only"] = {"matches": installed == {config["hash"]}}
 stages["total"] = time.perf_counter() - start
 (root / (config["app"] + "-result.json")).write_text(json.dumps({"stages": stages, "results": results}))
 '''
@@ -73,8 +87,12 @@ def sandbox(root):
     rules = Rules(handled)
     fd = checked(libc.syscall(create, ctypes.byref(rules), ctypes.sizeof(rules), 0))
     allowed = [(root, handled)]
-    allowed += [(Path(p), readonly) for p in ("/usr/lib", "/usr/lib64", "/usr/local/lib", "/lib", "/lib64", "/etc", "/proc", "/sys")]
+    allowed += [(Path(p), readonly) for p in ("/usr", "/lib", "/lib64", "/etc", "/proc", "/sys")]
     allowed += [(Path("/dev"), handled)]
+    # A present browser is a platform prerequisite, outside the toolchain.
+    chrome = os.environ.get("CHROME")
+    if chrome:
+        allowed.append((Path(chrome).resolve().parent, readonly))
     allowed += [(Path(p).resolve(), (1 << 0) | (1 << 2)) for p in (sys.executable, "/usr/bin/strace", "/bin/cat")]
     for path, access in allowed:
         if not path.exists():
@@ -100,8 +118,12 @@ def summary(values):
     return {"p50_s": statistics.median(values), "min_s": min(values), "max_s": max(values)}
 
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "notes-control"):
         raise SystemExit("Use python3 toolchain/reading.py ORIGIN HASH")
+    control = len(sys.argv) == 4
+    ps = shutil.which("ps")
+    if not ps:
+        raise SystemExit("toolchain.ps-missing: install the platform ps command for process lease identity")
     origin = Path(sys.argv[1]).resolve(); digest = sys.argv[2]
     if digest == "packed":
         digest = json.loads((origin / "pack.json").read_text())["hash"]
@@ -112,17 +134,26 @@ def main():
     server.requests = 0
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
     url = f"http://127.0.0.1:{server.server_port}"
-    output = {"runs": {"cold": [], "warm": []}, "origin": "loopback HTTP", "strace": True,
+    output = {"browser_example": "notes" if control else "hello", "runs": {mode: [] for mode in MODES}, "origin": "loopback HTTP", "strace": True,
               "checkout_denied": True, "compiler_execs": 0, "stage_failures": {}}
+    # Session socket claims append a PID and nanoseconds; keep their parent short.
+    working = Path.home() / ".etr"
+    working.mkdir(parents=True, exist_ok=True)
     try:
-        for repeat in range(15):
-            with tempfile.TemporaryDirectory(prefix="exact-toolchain-reading-") as tmp:
+        for repeat in range(REPEATS):
+          for leg in ("hostless", "browser"):
+            with tempfile.TemporaryDirectory(prefix="r-", dir=working) as tmp:
                 root = Path(tmp)
                 for directory in ("home", "minimal-bin", "tmp"):
                     (root / directory).mkdir()
                 env = {"HOME": str(root / "home"), "PATH": str(root / "minimal-bin"),
                        "TMPDIR": str(root / "tmp"), "LANG": "C.UTF-8"}
+                if os.environ.get("CHROME"):
+                    env["CHROME"] = str(Path(os.environ["CHROME"]).resolve())
                 assert all(shutil.which(name, path=env["PATH"]) is None for name in ("rustc", "cargo", "cc"))
+                if leg == "browser":
+                    shutil.copyfile(ps, root / "minimal-bin/ps")
+                    (root / "minimal-bin/ps").chmod(0o755)
                 copied = time.perf_counter()
                 shutil.copyfile(origin / "exact-bootstrap", root / "exact-bootstrap")
                 (root / "exact-bootstrap").chmod(0o755)
@@ -140,7 +171,10 @@ def main():
                 for mode, app_name in (("cold", "app-a"), ("warm", "app-b")):
                     app = root / app_name; app.mkdir()
                     (app / "app.json").write_text(json.dumps({"name": "Hello", "toolchain": "sha256:" + digest}))
-                    (root / "config.json").write_text(json.dumps({"app": app_name, "hash": digest, "origin": url}))
+                    (root / "config.json").write_text(json.dumps({"app": app_name, "hash": digest, "origin": url,
+                        "browser": leg == "browser", "example": "notes" if leg == "browser" and control else "hello",
+                        "url": "/missing" if leg == "browser" and control else "/",
+                        "test_id": "not-found-title" if control else "hello", "text": "Page not found" if control else "Hello world"}))
                     trace = root / f"{mode}.trace"
                     before_bytes, before_requests = server.transferred, server.requests
                     subprocess.run(["/usr/bin/strace", "-f", "-e", "trace=execve,openat", "-o", str(trace),
@@ -153,7 +187,8 @@ def main():
                     if forbidden:
                         raise RuntimeError(f"compiler executed: {forbidden}")
                     result.update(http_bytes=server.transferred-before_bytes, http_requests=server.requests-before_requests,
-                                  exec_count=len(executed), compiler_execs=len(forbidden))
+                                  exec_count=len(executed), compiler_execs=len(forbidden),
+                                  platform_ps_execs=sum('/minimal-bin/ps"' in line and '= -1' not in line for line in executed))
                     result["stages"]["bootstrap_copy"] = bootstrap_s if mode == "cold" else 0
                     result["stages"]["total"] += result["stages"]["bootstrap_copy"]
                     if mode == "warm" and (result["http_bytes"] or result["http_requests"]):
@@ -161,24 +196,37 @@ def main():
                     if result["results"]["fetch_verify_unpack"]["exit"]:
                         raise RuntimeError(result["results"]["fetch_verify_unpack"])
                     for stage, value in result["results"].items():
-                        if value.get("exit", 0):
-                            key = mode + ":" + stage
+                        if value.get("exit", 0) or not value.get("matches", True):
+                            key = leg + "_" + mode + ":" + stage
                             output["stage_failures"][key] = output["stage_failures"].get(key, 0) + 1
-                    output["runs"][mode].append(result)
-            print(f"reading {repeat + 1}/15", file=sys.stderr, flush=True)
+                    if leg == "hostless" and not result["results"].get("core_only", {}).get("matches"):
+                        raise RuntimeError("a hostless run fetched an unused part")
+                    if leg == "browser" and not result["results"].get("shown_text", {}).get("matches"):
+                        key = leg + "_" + mode + ":show"
+                        output["stage_failures"][key] = output["stage_failures"].get(key, 0) + 1
+                    output["runs"][leg + "_" + mode].append(result)
+            print(f"reading {repeat + 1}/{REPEATS}", file=sys.stderr, flush=True)
     finally:
         server.shutdown(); server.server_close(); thread.join()
     output["summary"] = {}
+    output["accepted_runs"] = {mode: sum(all(v.get("exit", 0) == 0 and v.get("matches", True) for v in r["results"].values()) and (not mode.startswith("browser") or r["results"].get("shown_text", {}).get("matches", False)) for r in readings) for mode, readings in output["runs"].items()}
     for mode, readings in output["runs"].items():
         output["summary"][mode] = {stage: summary([r["stages"][stage] for r in readings]) for stage in readings[0]["stages"]}
     archive_bytes = (origin / f"{digest}.tar.gz").stat().st_size
     output["archive_bytes"] = archive_bytes
     output["fetch_20_mbps_s"] = archive_bytes * 8 / 20_000_000
-    output["verified_hello"] = not output["stage_failures"] and all(r["results"].get("page", {}).get("hello") for mode in output["runs"].values() for r in mode)
-    output["web_60s_bar"] = output["verified_hello"] and output["summary"]["cold"]["total"]["p50_s"] <= 60
-    (origin / "reading.json").write_text(json.dumps(output, indent=2) + "\n")
+    pack = json.loads((origin / "pack.json").read_text())
+    output["parts"] = {name: {"bytes": part["archive_bytes"], "fetch_20_mbps_s": part["archive_bytes"] * 8 / 20_000_000} for name, part in pack["parts"].items()}
+    for mode, readings in output["runs"].items():
+        output["summary"][mode]["http_bytes"] = summary([r["http_bytes"] for r in readings])
+        output["summary"][mode]["total_at_20_mbps"] = summary([r["stages"]["total"] + r["http_bytes"] * 8 / 20_000_000 for r in readings])
+    output["accepted_run_floor"] = REPEATS
+    output["reading_passed"] = not output["stage_failures"] and counts_qualify(output["accepted_runs"])
+    output["verified_hello"] = output["reading_passed"] and not control
+    output["web_60s_bar"] = output["verified_hello"] and output["summary"]["browser_cold"]["total"]["p50_s"] <= 60
+    (origin / ("reading-notes-control.json" if control else "reading.json")).write_text(json.dumps(output, indent=2) + "\n")
     print(json.dumps({k: v for k, v in output.items() if k != "runs"}, indent=2))
-    if not output["verified_hello"]:
+    if not output["reading_passed"]:
         raise SystemExit(1)
 
 if __name__ == "__main__":

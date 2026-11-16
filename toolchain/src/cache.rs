@@ -1,0 +1,125 @@
+//! Completion is published last; warm admission reads metadata, never payload bytes.
+use crate::{io, refuse, Result};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fs, os::unix::fs::MetadataExt, path::Path};
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct Stamp {
+    bytes: u64,
+    mode: u32,
+    modified: (i64, i64),
+    changed: (i64, i64),
+    device: u64,
+    inode: u64,
+}
+#[derive(Serialize, Deserialize)]
+struct Complete {
+    hash: String,
+    archive_bytes: u64,
+    files: BTreeMap<String, Stamp>,
+}
+fn stamps(root: &Path, dir: &Path, files: &mut BTreeMap<String, Stamp>) -> Result<()> {
+    for entry in fs::read_dir(dir).map_err(io)? {
+        let path = entry.map_err(io)?.path();
+        if path == root.join(".complete.json") {
+            continue;
+        }
+        let m = fs::symlink_metadata(&path).map_err(io)?;
+        if m.is_dir() {
+            stamps(root, &path, files)?;
+            continue;
+        }
+        if !m.is_file() {
+            return Err(refuse(
+                "toolchain.manifest-mismatch",
+                "cache contains a link or special file",
+            ));
+        }
+        let name = path
+            .strip_prefix(root)
+            .map_err(io)?
+            .to_str()
+            .ok_or_else(|| io("non-UTF-8 cache path"))?
+            .to_string();
+        files.insert(
+            name,
+            Stamp {
+                bytes: m.len(),
+                mode: m.mode(),
+                modified: (m.mtime(), m.mtime_nsec()),
+                changed: (m.ctime(), m.ctime_nsec()),
+                device: m.dev(),
+                inode: m.ino(),
+            },
+        );
+    }
+    Ok(())
+}
+pub fn complete(root: &Path, hash: &str, archive_bytes: u64) -> Result<()> {
+    let mut files = BTreeMap::new();
+    stamps(root, root, &mut files)?;
+    fs::write(
+        root.join(".complete.json"),
+        serde_json::to_vec(&Complete {
+            hash: hash.into(),
+            archive_bytes,
+            files,
+        })
+        .map_err(io)?,
+    )
+    .map_err(io)
+}
+pub fn check(root: &Path, hash: &str) -> Result<()> {
+    if !fs::symlink_metadata(root).map_err(io)?.is_dir()
+        || !fs::symlink_metadata(root.join(".complete.json"))
+            .is_ok_and(|m| m.is_file() && m.len() < 8 * 1024 * 1024)
+    {
+        return Err(refuse(
+            "toolchain.incomplete-cache",
+            "expected a regular completion marker in a directory; remove this entry and retry",
+        ));
+    }
+    let bytes = fs::read(root.join(".complete.json")).map_err(|_| {
+        refuse(
+            "toolchain.incomplete-cache",
+            "missing completion marker; remove this cache entry and retry",
+        )
+    })?;
+    let recorded: Complete =
+        serde_json::from_slice(&bytes).map_err(|e| refuse("toolchain.incomplete-cache", e))?;
+    let mut files = BTreeMap::new();
+    stamps(root, root, &mut files)?;
+    if recorded.hash != hash || recorded.files != files {
+        return Err(refuse(
+            "toolchain.manifest-mismatch",
+            "cached metadata changed; remove this cache entry and retry",
+        ));
+    }
+    Ok(())
+}
+
+pub fn archive_bytes(root: &Path) -> Result<u64> {
+    let m: Complete =
+        serde_json::from_slice(&fs::read(root.join(".complete.json")).map_err(io)?).map_err(io)?;
+    Ok(m.archive_bytes)
+}
+
+pub fn check_manifest(root: &Path, manifest: &crate::Manifest) -> Result<()> {
+    let mut files = BTreeMap::new();
+    stamps(root, root, &mut files)?;
+    if files.len() != manifest.files.len() + 1 || !files.contains_key("manifest.json") {
+        return Err(refuse(
+            "toolchain.manifest-mismatch",
+            "installed file set differs from the archive",
+        ));
+    }
+    for (name, expected) in &manifest.files {
+        let actual = files
+            .get(name)
+            .ok_or_else(|| refuse("toolchain.manifest-mismatch", name))?;
+        if actual.bytes != expected.bytes || (actual.mode & 0o111 != 0) != expected.executable {
+            return Err(refuse("toolchain.manifest-mismatch", name));
+        }
+    }
+    Ok(())
+}

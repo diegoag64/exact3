@@ -1,23 +1,26 @@
-# Local web toolchain
+# Local toolchain interface
 
-Interface: `exact-toolchain-api` fixes `Pack -> Packed`, `Fetch -> Installed`,
-`Manifest { version, commit, target, files: path -> File { sha256, bytes, executable } }`,
-and `Refusal { code, reason }`. `exact-toolchain` implements `pack` and `install`.
-The archive is named `<sha256>.tar.gz`; its manifest cannot contain its own hash.
-`app.json` selects `toolchain: "sha256:<64 lowercase hex digits>"`.
-The bootstrap reads the pin, verifies the archive before unpacking or execution,
-verifies every file, then executes the bundled `bin/exact`. No source is a bootstrap input.
-`exact-bootstrap pack DIRECTORY COMMIT TARGET ORIGIN` packs prepared files;
-`exact-bootstrap APP ORIGIN CACHE -- ARGS...` fetches and runs the app's pin.
-`python3 toolchain/pack.py ORIGIN` builds and packs the current clean commit.
-`python3 toolchain/reading.py ORIGIN HASH` measures the empty-machine path.
-The acceptance suite covers packing and fetching.
-Source ceiling: 1,400 code lines across the piece, including the interface.
-Acceptance: `cargo test -p exact-toolchain`; mutations stay in `tests/archive.rs`.
-The packing and fifteen-repeat reading run hourly; refusal checks block.
+`exact-toolchain-api` fixes `Pack -> Packed`, `Fetch -> Installed`,
+`Manifest { version, commit, target, files, component, parts }`,
+`Part { sha256, archive_bytes }`, `Component { Core, Javascript, Browser }`,
+`Use { Hostless, WebBuild, Browser }` and `Refusal { code, reason }`.
+`pack_component` packs prepared regular files; `install_parts` admits the entire
+requested set against its use and core pins before fetching any of it.
+The archive is `<sha256>.tar.gz`; its manifest cannot contain its own hash.
+`app.json` pins the core, whose manifest pins each optional part.
 
-The package uses the existing `exact-static-web build APP --out DIRECTORY`
-executable until the operation table exposes static building through `exact`.
-No new operation-table verb is needed for packing or bootstrapping.
-`cargo run -p exact-cli --bin exact -- …` remains the contributor path. It runs this tree
-and ignores the pin; only the bootstrap resolves app.json to a cached toolchain.
+`exact-bootstrap pack DIRECTORY COMMIT TARGET ORIGIN COMPONENT PARTS_JSON`
+packs prepared files. `exact-bootstrap APP ORIGIN CACHE [--verify] -- ARGS...`
+selects the app's pin and supplies the installed environment. Warm admission
+compares a last-written completion marker with file metadata, without reading
+payloads or the archive. `--verify` hashes
+the core and installed parts. Contributor commands ignore the pin.
+`exact --static-web build APP --out DIRECTORY` preserves the existing builder's
+arguments and output; `exact --session APP DIRECTORY` starts the separate
+resident. Session launches and release child walks select that explicit mode.
+
+Source ceiling: 826 code lines across the piece, including the interface.
+Acceptance: `cargo test -p exact-toolchain`; retained mutations are in
+`tests/archive.rs`. Packing and fifteen-run readings are hourly; manifest,
+part and cache checks block. `pack.py` builds only a clean commit under a local
+origin in the home directory. Nothing is published.

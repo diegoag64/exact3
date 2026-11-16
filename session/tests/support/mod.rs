@@ -547,7 +547,7 @@ pub fn exact_binary() -> PathBuf {
 /// Immutable names for this harness: another Cargo link cannot remove a running CLI's path.
 pub fn snapshot(profile: &Path, dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
-    for name in ["exact", "exact-session"] {
+    for name in ["exact"] {
         std::fs::hard_link(profile.join(name), dir.join(name)).unwrap_or_else(|e| {
             panic!("snapshot {name}: {e}; prepare cargo build -p exact-cli --bins")
         });

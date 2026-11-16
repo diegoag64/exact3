@@ -99,12 +99,12 @@ fn hourly_notes_and_hello_handle_opens() {
                 );
                 if !contended {
                     let other = scratch.0.join("other").join(dir.file_name().unwrap());
-                    let mut child =
-                        Command::new(support::exact_binary().with_file_name("exact-session"))
-                            .args([&app, &other])
-                            .stdout(Stdio::piped())
-                            .spawn()
-                            .unwrap();
+                    let mut child = Command::new(support::exact_binary())
+                        .arg("--session")
+                        .args([&app, &other])
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .unwrap();
                     let mut ready = String::new();
                     std::io::BufReader::new(child.stdout.take().unwrap())
                         .read_line(&mut ready)

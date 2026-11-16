@@ -1,8 +1,7 @@
 //! Named arguments that take values: a declared option is never read as a value, and an
-//! integer outside its row's range is refused by name. Building `exact` builds the session
-//! helper `exact open` starts, beside it.
+//! integer outside its row's range is refused by name. `exact` also holds the resident
+//! session mode started in a separate process.
 use serde_json::Value;
-use std::path::Path;
 use std::process::Command;
 
 fn exact(args: &[&str]) -> Value {
@@ -62,9 +61,117 @@ fn an_integer_outside_its_range_is_refused_by_name() {
 }
 
 #[test]
-fn building_exact_builds_the_session_helper_beside_it() {
-    let exact = Path::new(env!("CARGO_BIN_EXE_exact"));
-    let helper = option_env!("CARGO_BIN_EXE_exact-session").map(Path::new);
-    assert_eq!(helper.and_then(Path::parent), exact.parent());
-    assert!(helper.is_some_and(Path::is_file), "{helper:?}");
+fn exact_holds_the_session_mode() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_exact"))
+        .arg("--session")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        "usage: exact --session <app> <dir>"
+    );
+}
+
+#[test]
+fn an_installed_browser_open_refuses_absence_in_its_envelope_before_fetch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let core = tmp.path().join("core");
+    std::fs::create_dir(&core).unwrap();
+    let manifest = serde_json::json!({"version":2,"commit":"a".repeat(40),"target":"x86_64-unknown-linux-gnu","component":"core","files":{"bin/exact":{"sha256":"a".repeat(64),"bytes":1,"executable":true}},"parts":{}});
+    std::fs::write(core.join("manifest.json"), manifest.to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+        .args(["open", "web", "/", "--json"])
+        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello"))
+        .env("EXACT_TOOLCHAIN_ROOT", &core)
+        .env("CHROME", tmp.path().join("missing-browser"))
+        .env("EXACT_TOOLCHAIN_ORIGIN", "origin must never be contacted")
+        .output()
+        .unwrap();
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(envelope["findings"][0]["id"], "cli.host-unsupported");
+    assert!(envelope["findings"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("CHROME"));
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+}
+
+#[test]
+#[cfg(unix)]
+fn installed_preflight_refuses_non_utf8_before_selecting_parts() {
+    use std::os::unix::ffi::OsStringExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let core = tmp.path().join("core");
+    std::fs::create_dir(&core).unwrap();
+    let manifest = serde_json::json!({"version":2,"commit":"a".repeat(40),"target":"x86_64-unknown-linux-gnu","component":"core","files":{"bin/exact":{"sha256":"a".repeat(64),"bytes":1,"executable":true}},"parts":{}});
+    std::fs::write(core.join("manifest.json"), manifest.to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+        .args(["open", "web"])
+        .arg(std::ffi::OsString::from_vec(vec![b'/', 255]))
+        .arg("--json")
+        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello"))
+        .env("EXACT_TOOLCHAIN_ROOT", core)
+        .env("CHROME", tmp.path().join("must-not-be-inspected"))
+        .output()
+        .unwrap();
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["findings"][0]["id"], "cli.argument-encoding");
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn renamed_executable_starts_and_verifies_sessions_without_an_alias() {
+    use std::io::BufRead;
+    use std::process::{Child, Stdio};
+    struct Resident(Child, std::path::PathBuf);
+    impl Drop for Resident {
+        fn drop(&mut self) {
+            let _ = exact_session::close(&self.1);
+            let _ = self.0.wait();
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("app");
+    exact_session::copy_app(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello"),
+        &app,
+    )
+    .unwrap();
+    let binary = tmp.path().join("combined-tool");
+    std::fs::copy(env!("CARGO_BIN_EXE_exact"), &binary).unwrap();
+    let verified = Command::new(&binary)
+        .args(["verify", "--json"])
+        .current_dir(&app)
+        .env_remove("EXACT_TOOLCHAIN_ROOT")
+        .output()
+        .unwrap();
+    let closed = Command::new(&binary)
+        .arg("close")
+        .current_dir(&app)
+        .output()
+        .unwrap();
+    assert!(
+        verified.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verified.stdout)
+    );
+    assert!(closed.status.success());
+    assert!(!tmp.path().join("exact-session").exists());
+    let dir = exact_session::default_dir(&app).unwrap();
+    let child = Command::new(&binary)
+        .arg("--session")
+        .args([&app, &dir])
+        .env_remove("EXACT_TOOLCHAIN_ROOT")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut resident = Resident(child, dir);
+    let mut line = String::new();
+    std::io::BufReader::new(resident.0.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "ready");
+    assert!(!tmp.path().join("exact-session").exists());
 }

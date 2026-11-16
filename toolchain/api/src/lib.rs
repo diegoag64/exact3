@@ -16,6 +16,27 @@ pub struct Manifest {
     pub commit: String,
     pub target: String,
     pub files: BTreeMap<String, File>,
+    pub component: Component,
+    pub parts: BTreeMap<String, Part>,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Component {
+    Core,
+    Javascript,
+    Browser,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Part {
+    pub sha256: String,
+    pub archive_bytes: u64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    Hostless,
+    WebBuild,
+    Browser,
 }
 #[derive(Clone, Debug)]
 pub struct Pack {

@@ -1,5 +1,5 @@
 //! A walk in a release build, where a panic ends the process (`panic = "abort"`): the
-//! resident session asks a child `exact-session` for the app to walk, through the requests it
+//! resident session asks a child `exact --session` for the app to walk, through the requests it
 //! answers itself. The child writes each fork to a journal before and after it runs, and each
 //! panic's replay once it stands before its last input. When the child ends inside a fork,
 //! the session names that fork's inputs with the message the child printed; inside a replay,
@@ -92,13 +92,9 @@ fn one_line(text: &str) -> String {
     text.replace(['\t', '\n', '\r', '\x1f'], " ")
 }
 
-/// The walk for `app` in children of this process, which must be `exact-session`.
+/// The walk for `app` in children of this process, in session mode.
 pub fn served(app: &Path, depth: Option<u32>, states: Option<u64>) -> Result<OpenVerdict, String> {
     let exe = std::env::current_exe().map_err(|e| format!("this process's binary: {e}"))?;
-    if exe.file_stem().is_none_or(|n| n != "exact-session") {
-        let named = exe.display();
-        return Err(format!("a release build walks in a child `exact-session`; this is {named}"));
-    }
     let dir = crate::replay::Dir(crate::replay::fresh()?);
     let journal = dir.0.join("journal");
     let mut run = 0;
@@ -109,19 +105,20 @@ pub fn served(app: &Path, depth: Option<u32>, states: Option<u64>) -> Result<Ope
         std::fs::create_dir(&session).map_err(|e| e.to_string())?;
         let stderr = File::create(&printed).map_err(|e| e.to_string())?;
         let mut child = Command::new(&exe)
+            .arg("--session")
             .args([app.as_os_str(), session.as_os_str()])
             .env(JOURNAL, &journal)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(stderr)
             .spawn()
-            .map_err(|e| format!("start a child exact-session: {e}"))?;
+            .map_err(|e| format!("start a child session: {e}"))?;
         let mut ready = String::new();
         let stdout = child.stdout.take().ok_or("the child's output")?;
         let _ = BufReader::new(stdout).read_line(&mut ready);
         let answered = match ready.trim() {
             "ready" => walked(&session, depth, states),
-            other => Err(format!("the child exact-session said `{other}`")),
+            other => Err(format!("the child session said `{other}`")),
         };
         if let Ok(verdict) = answered {
             let _ = exact_session::close(&session);

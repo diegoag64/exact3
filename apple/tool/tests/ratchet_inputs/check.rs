@@ -21,7 +21,8 @@ fn input_roots(symbols: &str) -> Vec<&'static str> {
 fn input_symbols(names: [&str; 3]) -> [String; 3] {
     let binaries = names.map(|name| root().join(format!("target/release/examples/{name}")));
     let output = std::process::Command::new("nm")
-        .args(["-j", "-A"])
+        // GNU nm drops filename prefixes with -j; -A alone keeps them on both hosts.
+        .arg("-A")
         .args(&binaries)
         .output()
         .expect("read host symbols; run the unit's prepare command");

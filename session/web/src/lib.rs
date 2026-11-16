@@ -32,12 +32,11 @@ impl Web {
     /// `scratch/session_id` is an exclusive lease containing publication, profile and port.
     /// The browser starts blank; the first Open boots the app, as the engine host does.
     pub fn launch(app: &Path, scratch: &Path, session_id: &str) -> Result<Self, String> {
-        Self::start(
-            app,
-            scratch,
-            session_id,
-            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/helper.mjs")),
-        )
+        let helper = helper_at(
+            &std::env::current_exe().map_err(|e| e.to_string())?,
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )?;
+        Self::start(app, scratch, session_id, &helper)
     }
     fn start(app: &Path, scratch: &Path, session_id: &str, helper: &Path) -> Result<Self, String> {
         let design = exact_static_web::Design::read(app)?;
@@ -309,3 +308,41 @@ impl Drop for Web {
 #[cfg(test)]
 #[path = "../tests/support/carrier.rs"]
 mod tests;
+
+fn helper_at(executable: &Path, checkout: &Path) -> Result<PathBuf, String> {
+    let root = executable
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("the executable needs a toolchain directory")?;
+    let manifest = root.join("manifest.json");
+    let helper = match std::fs::read(&manifest) {
+        Ok(bytes) => {
+            let core: serde_json::Value = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("Read toolchain manifest: {e}; refetch the pin"))?;
+            let hash = core["parts"]["browser"]["sha256"]
+                .as_str()
+                .filter(|s| {
+                    s.len() == 64
+                        && s.bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                })
+                .ok_or("the core manifest has no browser part pin; refetch the toolchain")?;
+            root.parent()
+                .ok_or("the toolchain needs a cache directory")?
+                .join(hash)
+                .join("session/web/helper.mjs")
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => checkout.join("helper.mjs"),
+        Err(e) => {
+            return Err(format!(
+                "Read toolchain manifest: {e}; repair the installation"
+            ))
+        }
+    };
+    if !helper.is_file() {
+        return Err("the browser helper is missing; run the pinned bootstrap with open web to fetch its browser part".into());
+    }
+    Ok(helper)
+}
+#[cfg(test)]
+mod lookup_tests;

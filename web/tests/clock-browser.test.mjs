@@ -14,7 +14,7 @@ for(const tabs of [false,true])test(`clock ${tabs?'tabs visit':'single root'} br
   try {
     let app='apps/web-fixture/clock';
     if(tabs){app=resolve(dir,'app');mkdirSync(app);writeFileSync(resolve(app,'app.contract'),readFileSync(resolve(root,'web/tests/clock-tabs.contract')));copyFileSync(resolve(root,'apps/web-fixture/clock/app.json'),resolve(app,'app.json'));}
-    await command(['cargo','run','-q','-p','exact-static-web','--','build',app,'--out',resolve(dir,'site'),'--json']);
+    await command(['cargo','run','-q','-p','exact-cli','--bin','exact','--','--static-web','build',app,'--out',resolve(dir,'site'),'--json']);
     const original=readFileSync(resolve(dir,'site/index.html'),'utf8');let html=original,requests=[];
     server=Bun.serve({port:0,fetch(req){const path=new URL(req.url).pathname;if(path.startsWith('/record/')){requests.push({at:null,text:decodeURIComponent(path.slice(8))});return Response.json(tabs?{title:''}:[]);}return new Response(html,{headers:{'content-type':'text/html'}});}});
     browser=await cdpBrowser();
@@ -68,7 +68,7 @@ test('clock on real time: no turn throws, one request after its delay, a closed 
   try {
     const fixture=resolve(root,'apps/web-fixture/clock'),source=readFileSync(resolve(fixture,'app.contract'),'utf8');
     async function build(name,edit=s=>s){const app=resolve(dir,name);mkdirSync(app);writeFileSync(resolve(app,'app.json'),readFileSync(resolve(fixture,'app.json')));const text=edit(source);expect(text===source,name).toBe(name==='debounce');writeFileSync(resolve(app,'app.contract'),text);
-      await command(['cargo','run','-q','-p','exact-static-web','--','build',app,'--out',resolve(app,'site'),'--json']);return readFileSync(resolve(app,'site/index.html'),'utf8');}
+      await command(['cargo','run','-q','-p','exact-cli','--bin','exact','--','--static-web','build',app,'--out',resolve(app,'site'),'--json']);return readFileSync(resolve(app,'site/index.html'),'utf8');}
     const pages={
       debounce:await build('debounce'),
       // The resource reads at mount and the timer's gate stays closed.
