@@ -31,31 +31,6 @@ fn every_read_after_write_shape_has_a_positive_and_negative_fixture() {
 }
 
 #[test]
-#[ignore = "compile-time reading on the three largest authored sources"]
-fn compile_times() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for file in [
-        "apps/web-fixture/article.contract",
-        "apps/caltrain/app.contract",
-        "apps/duo-lab/app.contract",
-    ] {
-        let path = root.join(file);
-        let _ = contract::compile_path(&path);
-        let mut times = Vec::new();
-        for _ in 0..5 {
-            let start = std::time::Instant::now();
-            let result = contract::compile_path(&path);
-            times.push(start.elapsed().as_micros());
-            println!(
-                "{file}: {:?}",
-                result.as_ref().map(|_| "accepted").map_err(|e| &e.id)
-            );
-        }
-        println!("{file}: microseconds={times:?}");
-    }
-}
-
-#[test]
 fn the_catalogue_fixture_matches_the_producer_without_guessing_intent() {
     let root =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../diag/fixtures/analyze-read-after-assign");

@@ -805,3 +805,13 @@ paths = ["session", "engine", "apps/notes"]
 reason = "Additional notes seeds and controls, and all five relaunch-and-replay comparisons, run hourly with serial test execution. The blocking row retains the round trip and one seed per rule class."
 measured_ms = 4635
 budget_ms = 9300
+
+[[unit]]
+check = "cargo test --locked -p contract --test compile_cost -- --test-threads=1"
+gate = false
+package = "contract"
+paths = ["contract/cli/tests/compile-cost.toml", "apps/web-fixture/article.contract", "apps/notes", "apps/caltrain", "apps/duo-lab"]
+block_on_dependency_change = true
+reason = "Whole-compile instructions stay within the parent analyzer plus 5%; repeating real compilation seeds a refused cost regression. The article retains its existing lowering refusal. This complete check is hourly because adding its 2592 measured processor ms raises the largest ordinary selection to 32191 ms, above 30000 ms."
+measured_ms = 2592
+budget_ms = 5200

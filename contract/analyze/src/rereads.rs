@@ -8,6 +8,7 @@ use super::sends::{exclusive, forget_where, scoped_facts, Guard};
 use super::{AnalyzeError, Related};
 use contract_syntax::inline::{calls::shown, Expanded};
 use contract_syntax::{BinOp, Component, Expr, File, Span, Stmt};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone)]
@@ -40,6 +41,7 @@ fn copied<'a>(target: &str, expr: &'a Expr) -> Option<BTreeSet<&'a str>> {
 
 struct Walk<'a> {
     derives: &'a BTreeMap<&'a str, &'a contract_syntax::Binding>,
+    dependencies: &'a BTreeMap<&'a str, BTreeSet<&'a str>>,
     slots: &'a BTreeSet<&'a str>,
     calls: Vec<(&'a str, Span)>,
     binders: Vec<(&'a str, Span)>,
@@ -175,11 +177,11 @@ impl<'a> Walk<'a> {
         if written.is_empty() {
             return;
         }
-        let mut path = path.to_vec();
+        let mut path = Cow::Borrowed(path);
         let mut site = site;
         if let Some(name) = self.origins.get(&e.span()) {
             if !path.contains(name) {
-                path.push(name.clone());
+                path.to_mut().push(name.clone());
                 site = site
                     .or_else(|| self.uses.get(&(self.statement, e.span())).copied())
                     .or(Some(self.statement));
@@ -188,6 +190,12 @@ impl<'a> Walk<'a> {
         match e {
             Expr::Ident(n, at) if !bound.contains(&n.as_str()) => {
                 if let Some(d) = self.derives.get(n.as_str()).copied() {
+                    if !self.dependencies[n.as_str()]
+                        .iter()
+                        .any(|n| written.contains_key(n))
+                    {
+                        return;
+                    }
                     #[cfg(test)]
                     if self.fault == Fault::DeriveChain && !path.is_empty() {
                         return;
@@ -201,7 +209,7 @@ impl<'a> Walk<'a> {
                         return;
                     }
                     self.derived.push((&d.name, field, at, guard.clone()));
-                    path.push(d.name.clone());
+                    path.to_mut().push(d.name.clone());
                     let binders = std::mem::take(&mut self.binders);
                     self.reads(&d.expr, guard, written, &mut Vec::new(), at, &path, field);
                     self.binders = binders;
@@ -364,7 +372,12 @@ fn provenance(file: &File) -> (BTreeMap<Span, String>, BTreeMap<(Span, Span), Sp
     }
     let mut origins = BTreeMap::new();
     let mut uses = BTreeMap::new();
-    for c in file.components.iter().skip(1) {
+    for c in file
+        .components
+        .iter()
+        .skip(1)
+        .filter(|c| !c.derives.is_empty())
+    {
         for d in &c.derives {
             origins.insert(d.expr.span(), format!("{}.{}", c.name, d.name));
         }
@@ -373,6 +386,85 @@ fn provenance(file: &File) -> (BTreeMap<Span, String>, BTreeMap<(Span, Span), Sp
         }
     }
     (origins, uses)
+}
+
+/// A conservative admission scan: expressions before the first
+/// assignment need no diagnostic state. Calls are already expanded by syntax.
+fn later_read(stmts: &[Stmt], assigned: &mut bool) -> bool {
+    let mut found = false;
+    for s in stmts {
+        match s {
+            Stmt::Assign { .. } => {
+                found |= *assigned;
+                *assigned = true;
+            }
+            Stmt::Let { .. } => found |= *assigned,
+            Stmt::Command { args, .. } | Stmt::Send { args, .. } => {
+                found |= *assigned && !args.is_empty();
+            }
+            Stmt::If {
+                then, otherwise, ..
+            } => {
+                found |= *assigned;
+                let mut other = *assigned;
+                found |= later_read(then, assigned);
+                found |= later_read(otherwise, &mut other);
+                *assigned |= other;
+            }
+            Stmt::Match { some, none, .. } => {
+                found |= *assigned;
+                let mut other = *assigned;
+                found |= later_read(&some.1, assigned);
+                found |= later_read(none, &mut other);
+                *assigned |= other;
+            }
+            Stmt::Call { body, .. } => found |= later_read(body, assigned),
+            Stmt::Refresh { .. } => {}
+        }
+    }
+    found
+}
+
+/// Conservative slot closures only prune impossible reads. The precise walk
+/// still owns scope, guards, fields and the diagnostic's dependency path.
+fn dependencies<'a>(
+    derives: &BTreeMap<&'a str, &'a contract_syntax::Binding>,
+    slots: &BTreeSet<&'a str>,
+) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
+    fn expr<'a>(
+        e: &'a Expr,
+        derives: &BTreeMap<&'a str, &'a contract_syntax::Binding>,
+        slots: &BTreeSet<&'a str>,
+        memo: &mut BTreeMap<&'a str, BTreeSet<&'a str>>,
+        out: &mut BTreeSet<&'a str>,
+    ) {
+        if let Expr::Ident(n, _) = e {
+            if let Some(d) = derives.get(n.as_str()) {
+                if !memo.contains_key(n.as_str()) {
+                    // Cycles are already refused by the type pass.
+                    memo.insert(&d.name, BTreeSet::new());
+                    let mut closure = BTreeSet::new();
+                    expr(&d.expr, derives, slots, memo, &mut closure);
+                    memo.insert(&d.name, closure);
+                }
+                out.extend(&memo[n.as_str()]);
+            } else if slots.contains(n.as_str()) {
+                out.insert(n);
+            }
+        }
+        for (inner, _) in e.scoped_operands() {
+            expr(inner, derives, slots, memo, out);
+        }
+    }
+    let mut memo = BTreeMap::new();
+    for d in derives.values() {
+        if !memo.contains_key(d.name.as_str()) {
+            let mut closure = BTreeSet::new();
+            expr(&d.expr, derives, slots, &mut memo, &mut closure);
+            memo.insert(d.name.as_str(), closure);
+        }
+    }
+    memo
 }
 
 pub(super) fn check(file: &File, expanded: &Expanded) -> Vec<AnalyzeError> {
@@ -386,6 +478,14 @@ pub(super) fn check(file: &File, expanded: &Expanded) -> Vec<AnalyzeError> {
 
 fn check_with(file: &File, expanded: &Expanded, #[cfg(test)] fault: Fault) -> Vec<AnalyzeError> {
     let c = &expanded.root;
+    let candidates: Vec<_> = c
+        .actions
+        .iter()
+        .filter(|a| later_read(&a.body, &mut false))
+        .collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
     let slots: BTreeSet<&str> = c
         .states
         .iter()
@@ -393,11 +493,13 @@ fn check_with(file: &File, expanded: &Expanded, #[cfg(test)] fault: Fault) -> Ve
         .chain(c.mutations.iter().map(|m| m.name.as_str()))
         .collect();
     let derives = c.derives.iter().map(|d| (d.name.as_str(), d)).collect();
+    let dependencies = dependencies(&derives, &slots);
     let (origins, uses) = provenance(file);
     let mut out: Vec<AnalyzeError> = Vec::new();
-    for a in &c.actions {
+    for a in candidates {
         let mut walk = Walk {
             derives: &derives,
+            dependencies: &dependencies,
             slots: &slots,
             calls: Vec::new(),
             binders: Vec::new(),

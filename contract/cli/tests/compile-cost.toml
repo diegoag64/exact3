@@ -1,0 +1,24 @@
+# Parent 371de84a analyzer, in this tree: minimum of five warm compiles.
+# Ceilings are parent instructions plus 5%; shrinkage always passes.
+# The article is a lowering refusal, not a successfully compiled plan.
+# Read with the workspace development profile, five warm repetitions.
+[[program]]
+path = "apps/web-fixture/article.contract"
+parent = 48837148
+ceiling = 51279006
+outcome = "lower-unknown-attr"
+[[program]]
+path = "apps/notes/app.contract"
+parent = 31409806
+ceiling = 32980297
+outcome = "accepted"
+[[program]]
+path = "apps/caltrain/app.contract"
+parent = 784534922
+ceiling = 823761669
+outcome = "accepted"
+[[program]]
+path = "apps/duo-lab/app.contract"
+parent = 1064251282
+ceiling = 1117463847
+outcome = "accepted"
