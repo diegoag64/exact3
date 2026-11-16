@@ -601,18 +601,18 @@ reason = "Chrome cold entries and emitted URL seeds retain full comparison hourl
 check = "cargo test -p exact-web-routes-check"
 gate = true
 package = "exact-web-routes-check"
-paths = ["web", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner"]
+paths = ["web", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner", "apple/tool/tests/simulator/notes.rs"]
 reason = "Route generators and exact awaited publication refusals block; emitted movement and seed acceptance require publication."
 budget_ms = 4300
 measured_ms = 2143
 # Processor readings_ms = [2087, 1706, 2095, 1826, 2143]
 
 [[unit]]
-check = "cargo test -p exact-web-routes-check routes_emitted_comparison_awaits_url_lowering -- --ignored --exact --nocapture"
+check = "cargo test -p exact-web-routes-check routes_emitted_comparison_awaits_url_lowering -- --ignored --nocapture"
 gate = false
 package = "exact-web-routes-check"
-paths = ["web/tests", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner"]
-reason = "The emitted publication is served only through routes.json and compared at every generated checkpoint; publication is still awaited."
+paths = ["web/tests", "apps/web-fixture/routes", "apps/notes", "location", "route", "engine", "runner", "apple/tool/tests/simulator/notes.rs"]
+reason = "Routes and notes publications are served through routes.json and compared with the engine at every checkpoint in Chrome, including emitted seeds and a save that overlaps departure and list refresh."
 
 [[unit]]
 check = "cargo test -p exact-static-web --test feed feed_hourly_hostless_product -- --ignored --nocapture"

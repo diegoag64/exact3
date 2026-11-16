@@ -22,12 +22,14 @@ fn routes_gates_emitted_comparison_awaits_url_lowering() {
     emitted_comparison(generate::GATES, true);
 }
 #[test]
-#[ignore = "Awaits notes URL binding lowering, request routes and mutation routes"]
-fn routes_notes_emitted_comparison_awaits_url_lowering() {
+#[ignore = "Chrome notes publication and emitted seeds run hourly"]
+fn routes_emitted_comparison_awaits_url_lowering_notes() {
     emitted_comparison(generate::NOTES, true);
 }
 #[test]
 fn routes_hostless_emitted_movements() { emitted_comparison(generate::FIXTURE, false); }
+#[test]
+fn routes_notes_hostless_emitted() { emitted_comparison(generate::NOTES,false); }
 fn emitted_comparison(subject: &str, browser: bool) {
     let dir = tempfile::tempdir().unwrap();
     let result = exact_static_web::build(&exact_static_web::Build {
@@ -54,11 +56,12 @@ fn emitted_comparison(subject: &str, browser: bool) {
         cases.push(generate::case("kept",subject,"/items/a",json!([{"op":"reply","ticket":1},{"op":"push","url":"/items/b"},{"op":"back"}]),&[]));
     }
     let pages: Vec<_> = cases.iter().map(routes::trace).collect();
-    let seeds = emitted_seeds(&dir.path().join("site"),dir.path());
+    let seeds = emitted_seeds(&dir.path().join("site"),dir.path(),subject);
+    let seed_cases=if subject==generate::NOTES {json!({"notes-late-save":"notes-save-left","notes-drop-refresh":"notes-slice","notes-back-request":"notes-back-request","notes-wrong-id":"notes-slice"})}else{json!({"late-reply-applied":"return-A-old-first","back-does-not-cancel":"back-cancel","raw-url-entry":"plus","refused-address":"refused-live","double-back":"double-back","stateless-script":"stateless"})};
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
         file.path(),
-        serde_json::to_vec(&json!({"site":dir.path().join("site"),"pages":pages,"seeds":seeds})).unwrap(),
+        serde_json::to_vec(&json!({"site":dir.path().join("site"),"pages":pages,"seeds":seeds,"seedCases":seed_cases})).unwrap(),
     )
     .unwrap();
     let hostless=std::process::Command::new("bun").arg("web/tests/routes-hostless.mjs").arg(file.path()).current_dir(generate::root()).status().unwrap();
@@ -290,15 +293,20 @@ fn url_lowering_source(plan:&exact_plan::Plan)->String {
     let html=std::fs::read_to_string(out.join("index.html")).unwrap();
     html.split_once("const {routeRows").unwrap().1.split_once("let nav;").map(|(source,_)|format!("const {{routeRows{source}")).unwrap()
 }
-fn emitted_seeds(site: &std::path::Path, root: &std::path::Path) -> Value {
-    let rows = [
+fn emitted_seeds(site: &std::path::Path, root: &std::path::Path,subject:&str) -> Value {
+    let rows = if subject==generate::NOTES { vec![
+        ("notes-late-save", "if(success)mutation.value=answer.value;", "if(success){mutation.value=answer.value;resources[1].value=answer.value;}"),
+        ("notes-drop-refresh", "for(const r of mutation.refresh)forced.add(r);", "for(const r of [])forced.add(r);"),
+        ("notes-back-request", "row.active=null;", "row.active=row.active;"),
+        ("notes-wrong-id", "paramNames.map(n=>params[n]||'')", "paramNames.map(n=>'1')"),
+    ] } else { vec![
         ("stateless-script", "</body>", "<script>0</script></body>"),
         ("late-reply-applied", "if(entry.status!=='Pending')return entry.status;", "if(entry.status==='Consumed')return entry.status;"),
         ("back-does-not-cancel", "row.active=null;", "row.active=row.active;"),
         ("raw-url-entry", "nav=routeMove('open',nav,d.url);", "nav=routeMove('open',nav,d.url);nav.stack.at(-1)[2]=location.pathname+location.search;"),
         ("refused-address", "const d=routeURL(raw),out=", "history.replaceState(history.state,'',raw);const d=routeURL(raw),out="),
         ("double-back", "nav=back?{...nav,stack:nav.stack.slice(0,index+1)}", "nav=back?{...nav,stack:nav.stack.slice(0,Math.max(1,index))}"),
-    ];
+    ] };
     let mut seeds=serde_json::Map::new();
     for (name,from,to) in rows {
         let out=root.join(name);std::fs::create_dir(&out).unwrap();

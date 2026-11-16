@@ -112,6 +112,7 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
             Opcode::PendingResource => format!("resources[{id}].pending"),
             Opcode::FailedResource => format!("resources[{id}].failed"),
             Opcode::FailureResource => format!("resources[{id}].failure"),
+            Opcode::LoadItem if crate::routes::joined(plan) => format!("items[{id}]"),
             Opcode::LoadItem if id == 0 => "v".into(),
             Opcode::LoadParam => format!("p{id}"),
             Opcode::LoadBound if id == 0 => {
@@ -252,7 +253,8 @@ pub(crate) fn children(
             _ => return Err("resource node projection".into()),
         };
         let heading=heading_tag(plan,&node)?;
-        let tag=heading.as_deref().unwrap_or(tag);
+        let semantic=node.bindings.iter().map(|id|plan.binding(id)).find(|b|b.kind==BindingKind::Prop && b.id==PropId::SemanticTag as u16).map(|b|expr(plan,b.expr)).transpose()?;
+        let tag=heading.as_deref().unwrap_or_else(|| if semantic.as_deref()==Some("\"main\""){ "main" }else{tag});
         let (mut attrs, mut styles, mut text, mut press) = (vec![], vec![], None, "null".to_string());
         for id in node.bindings.iter() {
             let b = plan.binding(id);
@@ -261,7 +263,7 @@ pub(crate) fn children(
                 let (.., name, unit) = crate::projection::STYLES
                     .iter()
                     .find(|(s, ..)| *s as u16 == b.id)
-                    .ok_or("resource style projection")?;
+                    .ok_or_else(||format!("resource style {} projection",b.id))?;
                 let value = match crate::lowering::lower(plan, b.expr)?.value {
                     crate::lowering::Expr::Number(n) => exact_plan::Value::Number(n),
                     crate::lowering::Expr::Text(s) => exact_plan::Value::str(&s),
@@ -276,6 +278,7 @@ pub(crate) fn children(
                 )));
             } else if b.kind == BindingKind::Prop {
                 match b.id {
+                    n if crate::routes::joined(plan) && [PropId::SemanticTag as u16,PropId::NavigationKey as u16,PropId::NavigationBack as u16].contains(&n) => {},
                     n if heading.is_some() && [PropId::AccessibilityRole as u16,PropId::AccessibilityHeadingLevel as u16,PropId::FontShorthand as u16].contains(&n) => {},
                     n if n == PropId::Text as u16 => text = Some(value),
                     n if n == PropId::Href as u16 && crate::routes::enabled(plan) => attrs.push(format!("href:{value}")),
@@ -284,7 +287,7 @@ pub(crate) fn children(
                     n if n == PropId::TestId as u16 => attrs.push(format!("'data-testid':{value}")),
                     n if n == PropId::Type as u16 => attrs.push(format!("type:{value}")),
                     n if n == PropId::AccessibilityRole as u16 => attrs.push(format!("role:{value}")),
-                    _ => return Err("resource property projection".into()),
+                    _ => return Err(format!("resource property {} projection",b.id)),
                 }
             } else {
                 return Err("resource binding projection".into());
@@ -356,8 +359,12 @@ pub(crate) fn children(
             .map(|a| children(plan, None, Some(a), census))
             .collect::<Checked<Vec<_>>>()?;
         let value = match (region.kind, arms.as_slice()) {
+            (RegionKind::When, [a]) if crate::routes::joined(plan) => format!("...({subject}?((items)=>{a})([undefined,...items]):[])"),
             (RegionKind::When, [a]) if crate::routes::enabled(plan) => format!("...({subject}?{a}:[])"),
+            (RegionKind::When, [a,b]) if crate::routes::joined(plan) => format!("...({subject}?((items)=>{a})([undefined,...items]):((items)=>{b})([undefined,...items]))"),
             (RegionKind::When, [a,b]) if crate::routes::enabled(plan) => format!("...({subject}?{a}:{b})"),
+            (RegionKind::Each, [a]) if crate::routes::joined(plan) => format!(
+                "...each({subject},v=>((items)=>{})([v,...items]),(v,key)=>((items)=>{{const k='r{id}:'+key;return {a}}})([v,...items]))", expr(plan,region.key)?),
             (RegionKind::Each, [a]) => format!(
                 "...each({subject},v=>{},(v,key)=>{{const k='r{id}:'+key;return {a}}})",
                 expr(plan, region.key)?

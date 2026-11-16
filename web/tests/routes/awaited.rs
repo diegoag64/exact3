@@ -6,12 +6,16 @@ pub fn observations() -> Vec<Value> {
             app: generate::root().join(subject), out: dir.path().join("site"),
             development: false, fragment: None,
         });
+        if subject==generate::NOTES && r.exit_code==0 {
+            let limits:Vec<Value>=serde_json::from_str(include_str!("../notes-bytes.json")).unwrap();
+            let growth=byte_failures(r.result["files"].as_array().unwrap(),&limits);assert!(growth.is_empty(),"{}",growth.join("\n"));
+        }
         if subject == generate::FIXTURE && r.exit_code == 0 {
             let limits: Vec<Value> = serde_json::from_str(include_str!("../routes-bytes.json")).unwrap();
             let growth=byte_failures(r.result["files"].as_array().unwrap(),&limits);assert!(growth.is_empty(),"{}",growth.join("\n"));
             let probes: Vec<Value> = serde_json::from_str(include_str!("../routes-awaited.json")).unwrap();
             let mut findings=vec![];
-            for probe in probes[1]["awaits"].as_array().unwrap() {
+            for probe in probes.iter().find(|p|p["check"]==format!("routes-behaviour/{subject}")).unwrap()["awaits"].as_array().unwrap() {
                 let op=probe["op"].as_str().unwrap();
                 let p=routes::trace(&generate::case("awaited",subject,"/items/a",json!([{"op":op}]),&[]));
                 if p["unavailable"] == format!("unimplemented product operation {op}") {
@@ -57,8 +61,8 @@ fn seeded_routes_awaited_stale_missing_and_wrong_reason() {
             "partial passing" => { actual[1]["findings"].as_array_mut().unwrap().remove(0); },
             "stale" => mutant.push(json!({"check":"removed-check","id":"web.static-required","reason":"removed"})),
             "missing" => { mutant.remove(0); },
-            "wrong reason" => mutant[0]["reason"] = json!("another refusal"),
-            _ => { actual[0]["exit"] = json!(0); actual[0]["findings"] = json!([]); },
+            "wrong reason" => mutant.last_mut().unwrap()["reason"] = json!("another refusal"),
+            _ => { actual[2]["exit"] = json!(0); actual[2]["findings"] = json!([]); },
         }
         assert!(!validate(&mutant, &actual).is_empty(), "{seed}");
         println!("awaited seed refused: {seed}");
@@ -69,7 +73,9 @@ fn byte_failures(files:&[Value],limits:&[Value])->Vec<String>{
 }
 #[test]
 fn seeded_routes_document_byte_growth_is_refused(){
-    let limits:Vec<Value>=serde_json::from_str(include_str!("../routes-bytes.json")).unwrap();
+    for text in [include_str!("../routes-bytes.json"),include_str!("../notes-bytes.json")] {
+    let limits:Vec<Value>=serde_json::from_str(text).unwrap();
     assert!(byte_failures(&limits,&limits).is_empty());let mut shrink=limits.clone();shrink[0]["raw"]=json!(0);assert!(byte_failures(&shrink,&limits).is_empty());
     for i in 0..limits.len(){let mut files=limits.clone();for k in ["raw","brotli"]{files[i][k]=json!(files[i][k].as_u64().unwrap()+1);}assert_eq!(byte_failures(&files,&limits).len(),2);}
+    }
 }

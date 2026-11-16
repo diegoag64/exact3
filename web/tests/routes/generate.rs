@@ -85,27 +85,14 @@ fn template_urls(text: &str) -> Vec<String> {
         ("b", vec!["sort".into()]),
         (
             "path",
-            vec![
-                "/".into(),
-                "/about".into(),
-                "/items/a".into(),
-                "/notes/1".into(),
-            ],
+            vec!["/".into(), "/about".into(), "/items/a".into(), "/notes/1".into()],
         ),
     ] {
         let token = format!("{{{key}}}");
         if !text.contains(&token) {
             continue;
         }
-        rows = rows
-            .into_iter()
-            .flat_map(|r| {
-                values
-                    .iter()
-                    .map(|v| r.replace(&token, v))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        rows = rows.into_iter().flat_map(|r|values.iter().map(|v|r.replace(&token,v)).collect::<Vec<_>>()).collect();
     }
     rows.into_iter()
         .filter(|r| !r.contains('{') && (r.starts_with('/') || r.starts_with('?')))
@@ -167,16 +154,7 @@ pub fn url_rows() -> Vec<Value> {
     out
 }
 pub fn entries() -> Vec<String> {
-    let mut out: BTreeSet<String> = url_rows()
-        .iter()
-        .flat_map(|r| {
-            r["urls"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_str().unwrap().to_owned())
-        })
-        .collect();
+    let mut out: BTreeSet<String> = url_rows().iter().flat_map(|r|r["urls"].as_array().unwrap().iter().map(|v|v.as_str().unwrap().to_owned())).collect();
     // The URL table's domains are read from that table, including future captures.
     let captures = domain("for capture in [");
     let suffixes = domain("let mut suffixes: Vec<String> = [");
@@ -189,28 +167,9 @@ pub fn entries() -> Vec<String> {
     }
     for path in ["/", "/about", "/items/a", "/notes/1"] {
         for query in [
-            "q=first",
-            "q=a+b",
-            "q=%2B",
-            "q=%c3%a9+",
-            "q=%63",
-            "q=%26%3D",
-            "q",
-            "%71=first",
-            "q=%ZZ",
-            "unread=%ZZ",
-            "unread",
-            "unread=1&unread=2",
-            "_campaign=1",
-            "%5Fcampaign=1",
-            "q=first&_campaign=1",
-            "q=first&",
-            "&q=first",
-            "%ZZ=1",
-            "id=other",
-            "q=1&q=2",
-            "q=1&%71=2",
-            "q=first&unread=1",
+            "q=first", "q=a+b", "q=%2B", "q=%c3%a9+", "q=%63", "q=%26%3D", "q", "%71=first",
+            "q=%ZZ", "unread=%ZZ", "unread", "unread=1&unread=2", "_campaign=1", "%5Fcampaign=1",
+            "q=first&_campaign=1", "q=first&", "&q=first", "%ZZ=1", "id=other", "q=1&q=2", "q=1&%71=2", "q=first&unread=1",
         ] {
             out.insert(format!("{path}?{query}"));
         }
@@ -270,12 +229,13 @@ pub fn witnesses() -> Vec<Case> {
         case("gate-delivery",GATES,"/items/a",json!([{"op":"reply","ticket":1}]),&["requests", "cancelled"],),
         case("closed-refresh",FIXTURE,"/items/a",json!([{"op":"push","url":"/"},{"op":"refresh"},{"op":"go","url":"/items/a"}]),&["requests"],),
         case("newest-save",NOTES,"/notes/2",json!([{"op":"save"},{"op":"save"},{"op":"reply","ticket":3},{"op":"land"}]),&["requests"],),
-        case("notes-draft",NOTES,"/notes/1",json!([{"op":"edit","value":"Draft one"},{"op":"push","url":"/notes/2"},{"op":"back"}]),&["value"],),
+        case("notes-draft",NOTES,"/notes/1",json!([{"op":"reply","ticket":1},{"op":"edit","value":"Draft one"},{"op":"push","url":"/notes/2"},{"op":"back"}]),&["value"],),
         case("overlay",FIXTURE,"/",json!([{"op":"push","url":"/about"}]),&["visible", "title"],),
     ]
 }
 pub fn programs() -> Vec<Case> {
     let mut out = witnesses();
+    out.extend(notes_cases());
     for (name, subject, steps) in [
         ("return-A-new-first",FIXTURE,json!([{"op":"push","url":"/items/b"},{"op":"go","url":"/items/a"},{"op":"reply","ticket":3},{"op":"reply","ticket":1}]),),
         ("nearest-copy",FIXTURE,json!([{"op":"push","url":"/items/b"},{"op":"push","url":"/items/a"},{"op":"push","url":"/about"},{"op":"go","url":"/items/a"}]),),
@@ -340,4 +300,32 @@ const _: () = assert!(
 fn seeded_operation_inventory_refuses_an_unused_verb() {
     assert!(operations_classified(b"pub fn push(table: Table) {}"));
     assert!(!operations_classified(b"pub fn teleport(table: Table) {}"));
+}
+
+pub fn notes_cases() -> Vec<Case> {
+    let table: toml::Value = toml::from_str(&std::fs::read_to_string(root().join(NOTES).join("slice.toml")).unwrap()).unwrap();
+    let rows = table["step"].as_array().unwrap();
+    fn drive(rows: &[toml::Value], indices: &[usize]) -> Vec<Value> {
+        let mut labels=std::collections::BTreeMap::new(); let mut ticket=0; let mut out=vec![];
+        for &i in indices {
+            let row=&rows[i];
+            if let Some(url)=row.get("open").and_then(|v|v.as_str()) { if !out.is_empty(){out.push(json!({"op":"open","url":url}));} }
+            for event in row.get("events").and_then(|v|v.as_array()).into_iter().flatten() {
+                out.push(if let Some(id)=event.get("press"){json!({"op":"press","id":id.as_str().unwrap()})}
+                else if let Some(text)=event.get("text"){json!({"op":"edit","value":text[1].as_str().unwrap()})}else{json!({"op":"back"})});
+            }
+            if let Some(reply)=row.get("reply") {
+                let t=labels[reply["to"].as_str().unwrap()];
+                out.push(if let Some(file)=reply.get("body"){json!({"op":"reply","ticket":t,"body":serde_json::from_str::<Value>(&std::fs::read_to_string(root().join(NOTES).join(file.as_str().unwrap())).unwrap()).unwrap()})}else{json!({"op":"reply","ticket":t,"status":0})});
+            }
+            for work in row.get("work").and_then(|v|v.as_array()).into_iter().flatten(){ticket+=1;labels.insert(work["label"].as_str().unwrap().to_owned(),ticket);}
+        }
+        out
+    }
+    let apple=std::fs::read_to_string(root().join("apple/tool/tests/simulator/notes.rs")).unwrap();
+    let selected=apple.split_once("const STEPS: &[usize] = &[").unwrap().1.split_once(']').unwrap().0.split(',').filter_map(|s|s.trim().parse::<usize>().ok()).collect::<Vec<_>>();
+    let mut eleven=drive(rows,&selected);eleven.push(json!({"op":"quiet"}));
+    vec![case("notes-eleven",NOTES,"/",json!(eleven),&[]),case("notes-slice",NOTES,"/",json!(drive(rows,&(0..18).collect::<Vec<_>>())),&[]),
+        case("notes-save-left",NOTES,"/",json!([{"op":"reply","ticket":1},{"op":"press","id":"row-2"},{"op":"reply","ticket":2},{"op":"edit","value":"Saved draft"},{"op":"save"},{"op":"back"},{"op":"reply","ticket":3},{"op":"reply","ticket":4},{"op":"press","id":"row-1"}]),&[]),
+        case("notes-back-request",NOTES,"/",json!([{"op":"reply","ticket":1},{"op":"press","id":"row-2"},{"op":"back"},{"op":"reply","ticket":2}]),&[])]
 }

@@ -116,10 +116,10 @@ fn authored_notfound_renders_its_own_state_and_provenance() {
 fn authored_notfound_with_unsupported_view_is_refused() {
     let source = NOTFOUND.replace(
         "text \"Authored missing page\"",
-        "text \"Authored missing page\" color=\"red\"",
+        "text \"Authored missing page\" opacity=0.5",
     );
     let (_temp, request) = fixture(&source);
-    let d = refused(&request, "color");
+    let d = refused(&request, "opacity");
     assert!(d.message.contains("notfound"), "{d:?}");
     assert_eq!(d.range.unwrap().line, 8);
 }
@@ -187,78 +187,6 @@ fn repeated_static_sites_still_ship_no_script() {
     assert!(!html.contains("<script"));
 }
 
-#[test]
-fn notes_publication_refusals_by_phase() {
-    // Probe independent validators on the original plan; isolate one URL reader
-    // at a time because admission returns its first diagnostic.
-    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes");
-    let (plan, map) = contract::compile_path_mapped(&app.join("app.contract")).unwrap();
-    let mut found = std::collections::BTreeSet::new();
-    for site in 0..plan.nodes.len() {
-        let mut probe = plan.clone();
-        probe.regions.clear();
-        for (i, node) in probe.nodes.to_mut().iter_mut().enumerate() {
-            if i != site {
-                node.bindings.len = 0;
-            }
-        }
-        if let Err(d) = url_inputs::admit(&probe, &map, &app, false) {
-            found.insert(format!("{}: {}", d.id, d.message));
-        }
-    }
-    for (i, region) in plan.regions.iter().enumerate() {
-        let mut probe = plan.clone();
-        probe.nodes.to_mut().clear();
-        probe.regions = vec![region.clone()];
-        if let Err(d) = url_inputs::admit(&probe, &map, &app, false) {
-            found.insert(format!("region {i}: {}: {}", d.id, d.message));
-        }
-    }
-    for row in &plan.routes {
-        let mut probe = plan.clone();
-        probe.routes = vec![row.clone()];
-        if let Err(d) = routes(&probe) {
-            found.insert(format!("{}: {}", d.id, d.message));
-        }
-    }
-    let runner = projection::boot(plan.clone(), "/").unwrap();
-    if let Err(d) = projection::project(
-        &runner,
-        &map,
-        &app,
-        &[],
-        &mut census::Census::default(),
-        true,
-    ) {
-        found.insert(format!("projection first: {}: {}", d.id, d.message));
-    }
-    let (_temp, request) = fixture("component App\n  view\n    text \"Probe\"\n");
-    let (plain, plain_map) =
-        contract::compile_path_mapped(&request.app.join("app.contract")).unwrap();
-    let plain_runner = projection::boot(plain, "/").unwrap();
-    let mut page = projection::project(
-        &plain_runner,
-        &plain_map,
-        &request.app,
-        &[],
-        &mut census::Census::default(),
-        false,
-    )
-    .unwrap();
-    let error = resource::script(&plan, &mut page, &mut census::Census::default()).unwrap_err();
-    found.insert(format!("script: {error}"));
-    for refusal in &found {
-        println!("notes refusal: {refusal}");
-    }
-    assert_eq!(found, [
-        "projection first: web.static-required: Node 0 needs a percentage-height root containing block",
-        "script: Routed state needs visit-owned history and retirement lowering",
-        "web.static-required: Authored notfound route needs build-time rendering",
-        "web.static-required: Node 11 needs URL query or fragment binding lowering",
-        "web.static-required: Route / needs request-time route enumeration",
-        "web.static-required: Route /notes/:id needs request-time route enumeration",
-    ].into_iter().map(str::to_owned).collect());
-}
 
 fn url_script(request: &Build) {
     let result = build(request);

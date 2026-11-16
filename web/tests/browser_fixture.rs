@@ -505,7 +505,7 @@ fn seeded_exact_render_admission() {
     );
     std::fs::write(
         app.join("app.contract"),
-        source.replace("text \"Hello world\"", "text \"Hello world\" color=\"red\""),
+        source.replace("text \"Hello world\"", "text \"Hello world\" opacity=0.5"),
     )
     .unwrap();
     let request = support::options(&app, &temp.path().join("mutant"));
@@ -514,7 +514,7 @@ fn seeded_exact_render_admission() {
     let refusal = &result.findings[0];
     assert_eq!(refusal.id, "web.static-required");
     assert!(
-        refusal.message == "Node 0 needs style text_color projection",
+        refusal.message == "Node 0 needs style opacity projection",
         "{refusal:?}"
     );
     assert_eq!(

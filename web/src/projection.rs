@@ -89,7 +89,7 @@ fn emit(
     let range = provenance::range(map, site.0 as usize, app).map_err(unsupported)?;
     let requirement = if node.is_inline_run() {
         Some("inline run projection")
-    } else if node.is_root
+    } else if node.is_root && !crate::routes::joined(runner.plan())
         && matches!(
             node.style.get(StyleId::Height),
             RowValue::Dimension(exact_kernel::Dimension::Percent(_))
@@ -119,7 +119,7 @@ fn emit(
             .range(range.clone())
         })?;
     let heading = heading_tag(&node.props).map_err(|e| unsupported(e).range(range.clone()))?;
-    let tag = heading.as_deref().unwrap_or(tag);
+    let tag = heading.as_deref().unwrap_or_else(|| if crate::routes::joined(runner.plan()) { node.props.str(PropId::SemanticTag).unwrap_or(tag) } else { tag });
     let css = styles(&node, site.0, census)
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
     let mut attrs = if *live {
@@ -142,6 +142,7 @@ fn emit(
                 if node.node_type == NodeType::TextInput && value.as_str() == Some("textbox") => {}
             PropId::Text if node.node_type == NodeType::Text => {}
             PropId::NavigationKey => {}
+            PropId::SemanticTag if crate::routes::joined(runner.plan()) => {}
             PropId::NavigationBack if value.as_str() == Some("") => {}
             PropId::Href => {
                 if tag != "a" {
@@ -245,7 +246,15 @@ fn unsupported(message: impl Into<String>) -> Diagnostic {
 
 // Units and names come from the kernel vocabulary; this table admits the thin static slice.
 pub(crate) const STYLES: &[(StyleId, &str, &str)] = &[
+    (StyleId::TextAlign, "text-align", ""),
+    (StyleId::TextColor, "color", ""),
     (StyleId::PositionType, "position", ""),
+    (StyleId::Top, "top", "px"),
+    (StyleId::Right, "right", "px"),
+    (StyleId::Bottom, "bottom", "px"),
+    (StyleId::Left, "left", "px"),
+    (StyleId::RowGap, "row-gap", "px"),
+    (StyleId::ColumnGap, "column-gap", "px"),
     (StyleId::BoxSizing, "box-sizing", ""),
     (StyleId::Appearance, "appearance", ""),
     (StyleId::Display, "display", ""),
@@ -312,6 +321,7 @@ pub(crate) fn style_value(
                 _ => return Err(format!("dimension {} projection", id.name())),
             },
             RowValue::LineHeight(value) => value.css(),
+            RowValue::ColorValue(value) => { let mut css=String::new();exact_kernel::gradient::color_css(&mut css,value);css },
             _ => return Err(format!("style {} value projection", id.name())),
         }
     })

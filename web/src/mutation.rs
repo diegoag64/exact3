@@ -208,7 +208,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
             &plan.mutation_refreshes[row.refreshes.start as usize..(row.refreshes.start + row.refreshes.len) as usize];
         js.push_str(&format!("{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{},pending:false,failure:null,active:[],waiting:[],then:{},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{}],decode:v=>{}}},",quote(match row.mode {exact_plan::MutationMode::Newest=>"newest",exact_plan::MutationMode::Queue=>"queue",_=>"parallel"}),row.then.map(|id|expr(plan,plan.action(id).body).map(|b|format!("()=>{{{b}}}"))).transpose()?.unwrap_or("null".into()),refresh.iter().map(|r|r.resource.0.to_string()).collect::<Vec<_>>().join(","),decode(plan,row.ty,"v")?));
     }
-    js.push_str("];const k='';const view=()=>");
+    if crate::routes::joined(plan) { js.push_str("];const k='';const items=[];const view=()=>"); } else { js.push_str("];const k='';const view=()=>"); }
     js.push_str(&children(plan, None, None, census)?);
     js.push(';');
     js.push_str(&format!(
@@ -258,6 +258,10 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
         js.push_str(include_str!("mutation-dev.js"));
     }
     if routed && development { js.push_str(include_str!("route-dev.js")); }
+    if crate::routes::joined(plan) && development {
+        let detail=plan.resources.iter().position(|r|plan.type_(r.ty).kind==TypeKind::Record).unwrap();
+        js.push_str(&format!("r.routeCheck.open=raw=>{{const v=turn(()=>{{nav=routeMove('go',nav,routeURL(raw,true).url)}});if(v==='CommitRefused')throw turn.error;return v;}};const routeFrame=r.routeCheck.frame;r.routeCheck.frame=()=>({{...routeFrame(),detail:resources[{detail}].value}});"));
+    }
     js.push_str("adopt(r,view());turn(()=>{});})();</script>");
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
     page.html.push_str(&js);

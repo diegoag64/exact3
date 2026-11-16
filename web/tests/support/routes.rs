@@ -68,18 +68,13 @@ impl Trace {
                 .find_map(|n| read(self.runner.kernel(), id, prop, n))
                 .unwrap_or_default()
         };
-        let visible = if self.url.starts_with("/items/") {
-            "item"
-        } else if self.url.starts_with("/notes/") {
-            "note"
-        } else if self.url.starts_with("/about") {
-            "about"
-        } else {
-            "home"
-        };
+        let visible=if self.url.starts_with("/items/") {"item"} else if self.url.starts_with("/notes/") {"note"} else if self.url.starts_with("/about") {"about"} else {"home"};
+        let notes=self.runner.plan().resources.len()>1 && self.runner.plan().mutations.len()==1;
         self.frames.push(json!({"entry":self.entry,"url":self.url,"visits":self.visits,"visit":self.top,"removed":removed,
             "heading":read("heading",PropId::Text),"pending":read("pending",PropId::Text),"failed":read("failed",PropId::Text),"title":self.title,"count":read("count",PropId::Text),"value":read("title",PropId::Value),"visible":visible,
             "historyPosition":self.history_position,"historyEntries":self.history_entries,"requests":self.requests,"cancelled":self.retired,"deliveries":self.deliveries}));
+        if notes { let f=self.frames.last_mut().unwrap(); f["list"]=json!([read("title-1",PropId::Text),read("title-2",PropId::Text)]);f["error"]=json!(read("error",PropId::Text));
+            f["detail"]=self.runner.resource("detail").map(|v|if let Vm::Record(f)=v{json!([if let Vm::Number(n)=f[0]{n}else{0.},f[1].as_str().unwrap()])}else{json!([0,""])}).unwrap_or(json!([0,""])); }
     }
     fn step(&mut self, step: &Value, notes: bool) -> Result<(), String> {
         let op = step["op"].as_str().unwrap();
@@ -100,7 +95,7 @@ impl Trace {
                         .find(|w| w["ticket"] == ticket)
                         .ok_or("reply names no released ticket")?;
                     let id = w["url"].as_str().unwrap().rsplit('/').next().unwrap();
-                    let body = if id == "notes" {
+                    let body = if !step["body"].is_null() {step["body"].clone()} else if id == "notes" {
                         json!([{"id":1,"title":"One"},{"id":2,"title":"Two"}])
                     } else {
                         json!({"id":if id=="1"{json!(1)}else if id=="2"{json!(2)}else{json!(id)},"title":format!("Answer {ticket}")})
@@ -127,41 +122,30 @@ impl Trace {
                 self.deliveries
                     .push(json!({"ticket":ticket,"verdict":verdict}));
             }
+            "quiet" => {},
+            "press" => {
+                let key=self.runner.kernel().find_first_by_test_id(step["id"].as_str().unwrap()).ok_or("missing notes control")?;
+                let node=self.runner.kernel().node_by_key(key).unwrap().id;
+                self.runner.dispatch(node,exact_runner::Event::Press).map_err(|e|format!("{e:?}"))?;
+            }
             "back" => {
-                self.runner
-                    .host_back(self.top)
-                    .map_err(|e| format!("{e:?}"))?;
+                self.runner.host_back(self.top).map_err(|e| format!("{e:?}"))?;
             }
             "forward" => {
-                self.runner
-                    .host_forward(self.runner.roots()[0])
-                    .map_err(|e| format!("{e:?}"))?;
+                self.runner.host_forward(self.runner.roots()[0]).map_err(|e| format!("{e:?}"))?;
             }
             "land" => {
                 self.runner.land_then();
             }
             "edit" => {
-                self.runner
-                    .act("edit", vec![Vm::str(step["value"].as_str().unwrap())])
-                    .map_err(|e| format!("{e:?}"))?;
+                self.runner.act("edit", vec![Vm::str(step["value"].as_str().unwrap())]).map_err(|e| format!("{e:?}"))?;
             }
             "increment" | "save" | "refresh" | "cancelPrerequisite" => {
-                self.runner
-                    .act(if op == "refresh" { "refreshItem" } else { op }, vec![])
-                    .map_err(|e| format!("{e:?}"))?;
+                self.runner.act(if op == "refresh" { "refreshItem" } else { op }, vec![]).map_err(|e| format!("{e:?}"))?;
             }
             "push" | "replace" | "go" | "open" => {
-                let plan = contract::compile_path(
-                    &generate::root()
-                        .join(if notes {
-                            generate::NOTES
-                        } else {
-                            generate::FIXTURE
-                        })
-                        .join("app.contract"),
-                )
-                .unwrap();
-                if let Ok(url) = exact_engine_host::canonical_url(&plan, Some(raw)) {
+                let plan = self.runner.plan();
+                if let Ok(url) = exact_engine_host::canonical_url(plan, Some(raw)) {
                     if notes {
                         if op == "push" {
                             let id = url
@@ -170,9 +154,9 @@ impl Trace {
                                 .unwrap()
                                 .parse::<f64>()
                                 .map_err(|_| "notes has no push action for this URL")?;
-                            self.runner
-                                .act("open", vec![Vm::Number(id)])
-                                .map_err(|e| format!("{e:?}"))?;
+                            self.runner.act("open", vec![Vm::Number(id)]).map_err(|e| format!("{e:?}"))?;
+                        } else if op == "open" {
+                            self.runner.host_go(&url).map_err(|e| format!("{e:?}"))?;
                         } else if op == "go" {
                             self.runner.host_go(&url).map_err(|e| format!("{e:?}"))?;
                         } else {
@@ -193,12 +177,8 @@ impl Trace {
     }
 }
 pub fn trace(c: &Case) -> Value {
-    let plan =
-        contract::compile_path(&generate::root().join(&c.subject).join("app.contract")).unwrap();
-    let manifest: Value = serde_json::from_slice(
-        &std::fs::read(generate::root().join(&c.subject).join("app.json")).unwrap(),
-    )
-    .unwrap();
+    let plan = contract::compile_path(&generate::root().join(&c.subject).join("app.contract")).unwrap();
+    let manifest: Value = serde_json::from_slice(&std::fs::read(generate::root().join(&c.subject).join("app.json")).unwrap()).unwrap();
     let title = manifest["name"].as_str().expect("fixture title").to_owned();
     let entry = admission(&plan, &c.entry);
     if entry.get("refusal").is_some() {

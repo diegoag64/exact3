@@ -286,6 +286,7 @@ fn prepare_recorded(
                 page.html
             ),
         };
+        let html = if routes::joined(&plan) { html.replacen("<style>body{margin:0", "<style>html,body{height:100%}body{margin:0",1) } else { html };
         for (path, range) in page.elements {
             elements.insert(format!("{url}#{path}"), range);
         }

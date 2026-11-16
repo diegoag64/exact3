@@ -33,7 +33,7 @@ pub(crate) fn documents(
             .into());
         }
         if r.notfound {
-            if r.render != exact_plan::RenderPolicy::Build {
+            if r.render != exact_plan::RenderPolicy::Build && !joined(plan) {
                 return Err(refusal(
                     STATIC,
                     "Authored notfound route needs build-time rendering",
@@ -114,8 +114,8 @@ pub(crate) fn prelude(plan: &Plan) -> String {
 }
 
 pub(crate) fn stateful(plan: &Plan) -> bool {
-    !plan.handlers.is_empty() && plan.resources.len() == 1 && plan.mutations.len() == 1
-        && plan.type_(plan.resources[0].ty).kind == exact_plan::TypeKind::Record
+    joined(plan) || (!plan.handlers.is_empty() && plan.resources.len() == 1 && plan.mutations.len() == 1
+        && plan.type_(plan.resources[0].ty).kind == exact_plan::TypeKind::Record)
 }
 pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
     if !stateful(plan) && (!plan.resources.is_empty() || !plan.mutations.is_empty() || !plan.handlers.is_empty() || plan.slots.len() != 1) {
@@ -174,6 +174,8 @@ pub(crate) fn call(
     use exact_plan::Stdlib::*;
     let pop = |s: &mut Vec<String>| s.pop().ok_or("route argument".to_string());
     Ok(match f {
+        EncodeRouteSegment => format!("((v)=>{{if(!v||v==='.'||v==='..'||/[\\/\\\\]/.test(v))throw Error('Use a non-empty path segment without separators');return urlEncode(v)}})({})",pop(stack)?),
+        Stack => format!("{}.stack", pop(stack)?),
         Top => {
             pop(stack)?;
             "routeTop()".into()
@@ -189,7 +191,12 @@ pub(crate) fn call(
         }
         Fragment => format!("{}[5]", pop(stack)?),
         _ => {
-            return Err("route standard function".into());
+            return Err(format!("route {f:?} standard function"));
         }
     })
+}
+
+pub(crate) fn joined(plan: &Plan) -> bool {
+    !plan.handlers.is_empty() && plan.resources.len()==2 && plan.mutations.len()==1
+        && [exact_plan::TypeKind::List,exact_plan::TypeKind::Record].into_iter().all(|kind|plan.resources.iter().filter(|r|plan.type_(r.ty).kind==kind).count()==1)
 }

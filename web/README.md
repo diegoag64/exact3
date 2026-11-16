@@ -473,3 +473,27 @@ behavioral seeds run hostlessly in the blocking suite.
 An action reads the mutation's failure from its starting snapshot even after a
 send statement (`runner/src/vm.rs` lines 1041–1070). Failure clears when the
 send's turn commits. The action-status fixture and seed hold that boundary.
+
+## Notes publication
+
+`apps/notes` publishes unchanged as the list document, one parameterized detail
+shell and its authored not-found document. The list/detail pair selects the
+existing route history, resource and mutation lowering. Generated nested frames
+keep visit bindings distinct from list rows and conditional arms. The document
+supplies the containing block for its percentage-height root.
+
+`routes-publication/apps/notes` is no longer awaited. The route comparison drives
+both the emitted hostless document and Chrome against the runner over eight
+schedules and 66 checkpoints. It reads the slice's replies and the Apple drive's
+eleven selected checkpoints, then covers edits, refused saves, forced refresh,
+Back cancellation and a save reply after departure with the list reply later.
+The same comparison rejects four mutations injected into the emitted documents:
+an abandoned detail overwritten by a save, a dropped refresh, a detail request
+kept after Back and a URL/detail identity mismatch. Page lifecycle and links
+remain awaited, as does the separate gates subject.
+
+`web/tests/notes-refusals.json` records the build refusals encountered in order.
+`web/tests/notes-bytes.json` bounds each production document in raw and Brotli
+bytes. Every document has the same 23,859-byte script (6,923 Brotli bytes).
+Hello, counter, products, draft, feed, saves and routes retain byte-identical
+production and development publications. This join adds no runtime module.

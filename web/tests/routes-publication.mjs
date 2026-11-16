@@ -27,7 +27,7 @@ export function publication(site,select=documentFor) {
     res.setHeader('Content-Type','text/html');let html=readFileSync(join(site,row.document),'utf8');
     res.end(html);
   };
-  return {handler,received,closed,documents,reply(step,expected){const res=held.get(step.ticket);if(!res||res.destroyed)return;const w=expected.requests.find(w=>w.ticket===step.ticket),id=w.url.split('/').at(-1);res.statusCode=step.status??200;res.end(JSON.stringify(id==='notes'?[{id:1,title:'One'},{id:2,title:'Two'}]:{id:/^[12]$/.test(id)?Number(id):id,title:'Answer '+step.ticket}));}};
+  return {handler,received,closed,documents,reply(step,expected){const res=held.get(step.ticket);if(!res||res.destroyed)return;const w=expected.requests.find(w=>w.ticket===step.ticket),id=w.url.split('/').at(-1);res.statusCode=step.status??200;res.end(JSON.stringify(step.body??(id==='notes'?[{id:1,title:'One'},{id:2,title:'Two'}]:{id:/^[12]$/.test(id)?Number(id):id,title:'Answer '+step.ticket})));}};
 }
 async function settle(page){await page.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');}
 async function mouse(page,selector,{button='left',modifiers=0}={}) {
@@ -35,15 +35,20 @@ async function mouse(page,selector,{button='left',modifiers=0}={}) {
   for(const type of ['mousePressed','mouseReleased'])await page.call('Input.dispatchMouseEvent',{type,...point,button,modifiers,clickCount:1});
 }
 async function snapshot(page) {
-  return page.evaluate(`(()=>{const hook=document.body.routeCheck;if(!hook)throw Error('emitted router check hook missing');const f=hook.frame();for(const key of ['heading','pending','failed','count'])f[key]=document.querySelector('[data-testid='+key+']')?.textContent??'';f.value=document.querySelector('[data-testid=title]')?.value??'';f.title=document.title;f.address=location.pathname+location.search;const screen=document.querySelector('[data-testid=heading]');f.visible=screen?.textContent==='About'?'about':location.pathname.startsWith('/items/')?'item':location.pathname.startsWith('/notes/')?'note':'home';return f})()`);
+  return page.evaluate(`(()=>{const hook=document.body.routeCheck;if(!hook)throw Error('emitted router check hook missing');const f=hook.frame();for(const key of ['heading','pending','failed','count'])f[key]=document.querySelector('[data-testid='+key+']')?.textContent??'';f.value=document.querySelector('[data-testid=title]')?.value??'';if(document.querySelector('main')){f.list=[1,2].map(id=>document.querySelector('[data-testid=title-'+id+']')?.textContent??'');f.error=document.querySelector('[data-testid=error]')?.textContent??'';}f.title=document.title;f.address=location.pathname+location.search;const screen=document.querySelector('[data-testid=heading]');f.visible=screen?.textContent==='About'?'about':location.pathname.startsWith('/items/')?'item':location.pathname.startsWith('/notes/')?'note':'home';return f})()`);
 }
 async function movement(page,s,server,expected,base) {
   if(s.op==='reply'){
-    if(expected.cancelled.includes(s.ticket)||expected.deliveries.filter(d=>d.ticket===s.ticket).length>1)await page.evaluate(`document.body.routeCheck.reply(${s.ticket},${JSON.stringify(replyFor(s,expected))})`);
+    if(s.status===0||expected.cancelled.includes(s.ticket)||expected.deliveries.filter(d=>d.ticket===s.ticket).length>1)await page.evaluate(`document.body.routeCheck.reply(${s.ticket},${JSON.stringify(replyFor(s,expected))})`);
     else {server.reply(s,expected);await page.evaluate(`document.body.routeCheck.wait(${s.ticket})`);}
   }
   else if(s.op==='back'||s.op==='forward'){const h=await page.call('Page.getNavigationHistory'),index=h.currentIndex+(s.op==='back'?-1:1);if(index>=base&&h.entries[index])await page.call('Page.navigateToHistoryEntry',{entryId:h.entries[index].id});}
   else if(['increment','save','refresh','next','replace','refused'].includes(s.op)&&!s.url)await mouse(page,`[data-testid=${s.op}]`);
+  else if(s.op==='edit')await page.evaluate(`(()=>{const n=document.querySelector('[data-testid=title]');n.value=${JSON.stringify(s.value)};n.dispatchEvent(new InputEvent('input',{bubbles:true}));})()`);
+  else if(s.op==='quiet'){}
+  else if(s.op==='press')await mouse(page,`[data-testid=${s.id}]`);
+  else if(s.op==='push'&&expected.list)await page.evaluate(`document.querySelector('[data-testid=row-${s.url.split('/').at(-1)}]').click()`);
+  else if(s.op==='open'&&expected.list)await page.evaluate(`document.body.routeCheck.open(${JSON.stringify(s.url)})`);
   else if(s.url){await page.evaluate(`(()=>{const n=document.querySelector('[data-testid=destination]');n.value=${JSON.stringify(s.url)};n.dispatchEvent(new InputEvent('input',{bubbles:true}));document.querySelector('[data-testid=${s.op==='replace'?'replaceTo':s.op}]').click();})()`);}
   else if(s.op==='land')await page.evaluate('document.body.exact.land()');
   else throw Error('unsupported route movement '+s.op);
@@ -72,7 +77,7 @@ export async function comparePublication(payload,site,tab) {
         for(let n=0;(server.received.length<wanted.length||server.closed.length<expected.cancelled.length)&&n<100;n++)await Bun.sleep(5);
         compareFrame(server.received.map(({ticket,method,body})=>({ticket,method,body})),wanted.map(({ticket,method,body})=>({ticket,method,body})),`${payload.name} server received ${i}`);
         compareFrame([...server.closed].sort((a,b)=>a-b),expected.cancelled,`${payload.name} carrier aborts ${i}`);
-        compareFrame(await page.evaluate('routeFetches'),wanted.map(w=>({url:w.url,method:w.method,body:w.body,headers:w.headers,cache:w.forced?'reload':'default',redirect:'error',credentials:'omit'})),`${payload.name} carrier options ${i}`);
+        compareFrame(await page.evaluate('routeFetches'),wanted.map(w=>({url:w.url,method:w.method,body:w.body,headers:w.headers,cache:w.method==='GET'?(w.forced?'reload':'default'):undefined,redirect:'error',credentials:'omit'})),`${payload.name} carrier options ${i}`);
         assert.deepEqual(page.errors(),[],'page exception');frames++;
       }
       return frames;
@@ -89,7 +94,7 @@ export function emittedTests({test,tab}) {
   test('routes emitted seeds change the artifact and fail the same comparison',async()=>{
     const input=await Bun.file(process.env.EXACT_ROUTES_EMITTED).json();
     assert.ok(input.seeds,'build-time emitted seed publications are required');
-    for(const [seed,name]of Object.entries(seeds)) {
+    for(const [seed,name]of Object.entries(input.seedCases||seeds)) {
       const p=input.pages.find(p=>p.name===name);assert.ok(p,`missing emitted seed witness ${name}`);
       await comparePublication(p,input.site,tab);
       const mutant=input.seeds[seed];assert.ok(mutant,`missing emitted seed ${seed}`);
@@ -99,4 +104,4 @@ export function emittedTests({test,tab}) {
   },600000);
   // Links await an engine navigation input; lifecycle has its own awaited row.
 }
-export function replyFor(step,frame){const w=frame.requests.find(w=>w.ticket===step.ticket);assert.ok(w,'reply names released work');const id=w.url.split('/').at(-1);return step.status===0?{kind:'Network',message:'scheduled failure'}:{status:step.status??200,body:JSON.stringify({id,title:'Answer '+step.ticket})};}
+export function replyFor(step,frame){const w=frame.requests.find(w=>w.ticket===step.ticket);assert.ok(w,'reply names released work');const id=w.url.split('/').at(-1);return step.status===0?{kind:'Network',message:'scheduled failure'}:{status:step.status??200,body:JSON.stringify(step.body??(id==='notes'?[{id:1,title:'One'},{id:2,title:'Two'}]:{id:/^[12]$/.test(id)?Number(id):id,title:'Answer '+step.ticket}))};}

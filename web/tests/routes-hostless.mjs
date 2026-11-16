@@ -27,12 +27,18 @@ export async function compareRoute(p,site){
       if(s.op==='back'||s.op==='forward')history.go(s.op==='back'?-1:1);
       else if(s.op==='reply')x.reply(s.ticket,replyFor(s,p.expected[i]));
       else if(s.op==='land')root.exact.land();
+      else if(s.op==='quiet'){}
+      else if(s.op==='press')root.querySelector(`[data-testid=${s.id}]`).click();
+      else if(s.op==='edit'){const n=root.querySelector('[data-testid=title]');n.value=s.value;n.dispatchEvent({type:'input'});}
+      else if(s.op==='push'&&p.scenario.subject==='apps/notes')root.querySelector(`[data-testid=row-${s.url.split('/').at(-1)}]`).click();
+      else if(s.op==='open'&&p.scenario.subject==='apps/notes')x.open(s.url);
       else if(s.url){const n=root.querySelector('[data-testid=destination]');n.value=s.url;n.dispatchEvent({type:'input'});root.querySelector(`[data-testid=${s.op==='replace'?'replaceTo':s.op}]`).click();}
       else root.querySelector(`[data-testid=${s.op}]`).click();
     }
     await settle();const f=x.frame();
     for(const key of ['heading','pending','failed','count'])f[key]=root.querySelector(`[data-testid=${key}]`)?.textContent??'';
-    Object.assign(f,{title:document.title,value:root.querySelector('[data-testid=title]')?.value??'',visible:f.url.startsWith('/items/')?'item':f.url.startsWith('/about')?'about':'home',historyPosition:at,historyEntries:entries.length});
+    Object.assign(f,{title:document.title,value:root.querySelector('[data-testid=title]')?.value??'',visible:f.url.startsWith('/items/')?'item':f.url.startsWith('/about')?'about':f.url.startsWith('/notes/')?'note':'home',historyPosition:at,historyEntries:entries.length});
+    if(p.expected[i].list){f.list=[1,2].map(id=>root.querySelector(`[data-testid=title-${id}]`)?.textContent??'');f.error=root.querySelector('[data-testid=error]')?.textContent??'';}
     compareFrame(f,p.expected[i],`${p.name} hostless step ${i}`);compareFrame(location.pathname+location.search,p.expected[i].url,`${p.name} address ${i}`);
     compareFrame(fetches.map(({url,options:o},n)=>({ticket:n+1,url,method:o.method,body:o.body||'',headers:o.headers,forced:o.cache==='reload'})),p.expected[i].requests,`${p.name} fetches ${i}`);
     compareFrame(fetches.flatMap(({options:o},n)=>o.signal.aborted?[n+1]:[]),p.expected[i].cancelled,`${p.name} aborts ${i}`);frames++;
@@ -40,6 +46,6 @@ export async function compareRoute(p,site){
   return frames;
 }
 if(import.meta.main){const input=JSON.parse(readFileSync(process.argv[2])),start=performance.now();const frames=await comparisons(input.pages,p=>compareRoute(p,input.site),JSON.parse(readFileSync(new URL('./routes-disagreements.json',import.meta.url))));
-  for(const [seed,name]of Object.entries(seeds)){const p=input.pages.find(p=>p.name===name);assert.ok(p,seed);await compareRoute(p,input.site);await assert.rejects(()=>compareRoute(p,input.seeds[seed]),error=>error.comparison===true);console.info('hostless seed refused: '+seed);}
+  for(const [seed,name]of Object.entries(input.seedCases||seeds)){const p=input.pages.find(p=>p.name===name);assert.ok(p,seed);await compareRoute(p,input.site);await assert.rejects(()=>compareRoute(p,input.seeds[seed]),error=>error.comparison===true);console.info('hostless seed refused: '+seed);}
   console.info(JSON.stringify({hostless:input.pages.length,frames,ms:performance.now()-start}));
 }

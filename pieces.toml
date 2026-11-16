@@ -42,7 +42,9 @@ interface = "web/src/lib.rs"
 # +4 refuses nested option lowering; the input guard adds shipped bytes only.
 # +56 buys visit lowering/history (+30), route resources/transactions (+25),
 # and the development record projection (+1). Other apps link no route runtime.
-ceiling = 3042
+# The notes join admits list/detail resources, nested visit frames and document CSS.
+# The notes join uses 3070 counted lines; other publications retain their bytes.
+ceiling = 3070
 
 [[piece]]
 path = "cli"
