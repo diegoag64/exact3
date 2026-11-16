@@ -1,0 +1,187 @@
+//! A page and its byte-stream carrier, owned by one session (LLP 1172.025 A2a, A7).
+#![forbid(unsafe_code)]
+use exact_session_host::{About, Answer, Answered, Diagnostic, Host, Record, Revisions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+pub struct Web {
+    about: About,
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    dir: PathBuf,
+    at: Revisions,
+    closed: bool,
+}
+impl Web {
+    /// `scratch/session_id` is an exclusive lease containing publication, profile and port.
+    /// The browser starts blank; the first Open boots the app, as the engine host does.
+    pub fn launch(app: &Path, scratch: &Path, session_id: &str) -> Result<Self, String> {
+        Self::start(
+            app,
+            scratch,
+            session_id,
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/helper.mjs")),
+        )
+    }
+    fn start(app: &Path, scratch: &Path, session_id: &str, helper: &Path) -> Result<Self, String> {
+        if session_id.is_empty()
+            || !session_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        {
+            return Err("Use a nonempty session id containing letters, digits, - or _".into());
+        }
+        let dir = scratch.join(session_id);
+        std::fs::create_dir(&dir).map_err(|e| {
+            format!("Session {session_id} lease: {e}; close its holder or use another id")
+        })?;
+        let publication = dir.join("publication");
+        let built = exact_static_web::build(&exact_static_web::Build {
+            app: app.into(),
+            out: publication.clone(),
+            development: true,
+            fragment: None,
+        });
+        if built.exit_code != 0 {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!("Development publication: {:?}", built.findings));
+        }
+        let page = std::fs::read_to_string(publication.join("index.html")).map_err(|error| {
+            let _ = std::fs::remove_dir_all(&dir);
+            format!("Read the development publication: {error}; rebuild it")
+        })?;
+        if !page.contains("r.sessionHost=") {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(
+                "This app has no session development surface; use a supported routed publication"
+                    .into(),
+            );
+        }
+        let spawned = Command::new("bun")
+            .arg(helper)
+            .arg(&dir)
+            .arg(session_id)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(format!("Start Bun: {e}; install Bun"));
+            }
+        };
+        let (input, output) = (
+            child.stdin.take().unwrap(),
+            BufReader::new(child.stdout.take().unwrap()),
+        );
+        let about = About {
+            host: "web".into(),
+            platform: Some("web".into()),
+            refuses: vec!["inspect".into()],
+        };
+        let mut host = Self {
+            about,
+            child,
+            input,
+            output,
+            dir,
+            at: Revisions::default(),
+            closed: false,
+        };
+        let ready = host.read()?;
+        if ready["ready"] != true {
+            return Err(format!(
+                "Web launch: {ready}; check the browser installation"
+            ));
+        }
+        Ok(host)
+    }
+    fn read(&mut self) -> Result<serde_json::Value, String> {
+        let mut line = String::new();
+        self.output
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        serde_json::from_str(&line).map_err(|e| format!("Web carrier did not answer: {e}"))
+    }
+    fn exchange(&mut self, record: &Record) -> Result<Answer, String> {
+        let mut line = serde_json::to_vec(record).map_err(|e| e.to_string())?;
+        line.push(b'\n');
+        self.input
+            .write_all(&line)
+            .and_then(|_| self.input.flush())
+            .map_err(|e| e.to_string())?;
+        let reply = self.read()?;
+        if let Some(error) = reply["error"].as_str() {
+            return Err(error.into());
+        }
+        serde_json::from_value(reply).map_err(|e| format!("Web answer: {e}"))
+    }
+    fn refused(&self, message: String) -> Answer {
+        let d =
+            Diagnostic::new(exact_diag::ids::CLI_INTERNAL, message).fix(exact_diag::Fix::command(
+                "Restart this host",
+                exact_diag::Applicability::None,
+                ["exact", "reopen", "--host", "web"],
+            ));
+        Answer {
+            at: self.at,
+            result: Err(Box::new(d)),
+        }
+    }
+}
+impl Host for Web {
+    fn about(&self) -> &About {
+        &self.about
+    }
+    fn send(&mut self, record: Record) -> Answer {
+        if self.closed {
+            return self.refused("The web host is closed; launch a new host".into());
+        }
+        if let Some(verb) = record
+            .verb()
+            .filter(|v| self.about.refuses.iter().any(|r| r == v))
+        {
+            match self.exchange(&Record::Revisions) {
+                Ok(answer) => self.at = answer.at,
+                Err(error) => return self.refused(error),
+            }
+            return Answer {
+                at: self.at,
+                result: Err(Box::new(self.about.refusal(verb))),
+            };
+        }
+        match self.exchange(&record) {
+            Ok(answer) => {
+                self.at = answer.at;
+                if matches!(answer.result, Ok(Answered::Closed)) {
+                    self.closed = true;
+                    if let Err(e) = self.child.wait() {
+                        return self.refused(format!("Reap web helper: {e}"));
+                    }
+                    if let Err(e) = std::fs::remove_dir_all(&self.dir) {
+                        return self.refused(format!("Release session lease: {e}"));
+                    }
+                }
+                answer
+            }
+            Err(error) => self.refused(error),
+        }
+    }
+}
+impl Drop for Web {
+    fn drop(&mut self) {
+        if !self.closed {
+            let _ = self.exchange(&Record::Close);
+            let _ = self.child.wait();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/carrier.rs"]
+mod tests;

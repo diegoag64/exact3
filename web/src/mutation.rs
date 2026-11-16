@@ -258,10 +258,30 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census, developm
     }
     if routed && development { js.push_str(include_str!("route-dev.js")); }
     if crate::routes::joined(plan) && development {
-        let detail=plan.resources.iter().position(|r|plan.type_(r.ty).kind==TypeKind::Record).unwrap();
-        js.push_str(&format!("r.routeCheck.open=raw=>{{const v=turn(()=>{{nav=routeMove('go',nav,routeURL(raw,true).url)}});if(v==='CommitRefused')throw turn.error;return v;}};const routeFrame=r.routeCheck.frame;r.routeCheck.frame=()=>({{...routeFrame(),detail:resources[{detail}].value}});"));
+        let detail = plan
+            .resources
+            .iter()
+            .position(|r| plan.type_(r.ty).kind == TypeKind::Record)
+            .unwrap();
+        js.push_str(&format!("const routeFrame=r.routeCheck.frame;r.routeCheck.frame=()=>({{...routeFrame(),detail:resources[{detail}].value}});"));
     }
-    js.push_str("adopt(r,view());turn(()=>{});})();</script>");
+    if crate::routes::joined(plan) && development {
+        let targets = serde_json::json!([
+            plan.resources
+                .iter()
+                .map(|r| plan.str(r.name))
+                .collect::<Vec<_>>(),
+            plan.mutations
+                .iter()
+                .map(|m| plan.str(m.name))
+                .collect::<Vec<_>>()
+        ]);
+        js.push_str(&format!("const hostTargets={targets};"));
+        js.push_str(include_str!("host-dev.js"));
+        js.push_str("adopt(r,view());if(!globalThis.exactSessionCold)turn(()=>{});})();</script>");
+    } else {
+        js.push_str("adopt(r,view());turn(()=>{});})();</script>");
+    }
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
     page.html.push_str(&js);
     Ok(())

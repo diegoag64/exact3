@@ -1,0 +1,135 @@
+import {Cdp,chromium,quitBrowser} from '../../tools/browser/launch.mjs';
+import {spawn} from 'node:child_process';
+import {createServer} from 'node:http';
+import {readFileSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {createInterface} from 'node:readline';
+import {randomBytes} from 'node:crypto';
+
+const [dir,holder]=process.argv.slice(2),site=join(dir,'publication');
+const routes=JSON.parse(readFileSync(join(site,'routes.json')));
+let browser,cdp,exited,server,context,page,closing=false,booted=false;
+let at={applied:0,presented:0},generation=1;
+const session=randomBytes(6).readUIntBE(0,6),emit=value=>process.stdout.write(JSON.stringify(value)+'\n');
+const call=(method,params={})=>cdp.send(method,params,page);
+async function evaluate(expression){
+  const result=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
+  if(result.exceptionDetails)throw Error(result.exceptionDetails.text+': '+JSON.stringify(result.exceptionDetails.exception));
+  return result.result.value;
+}
+const surface='document.body.sessionHost';
+async function settle(){
+  await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+  return evaluate(surface+'.frame()');
+}
+async function fresh(){
+  if(context)await cdp.send('Target.disposeBrowserContext',{browserContextId:context});
+  ({browserContextId:context}=await cdp.send('Target.createBrowserContext'));
+  const {targetId}=await cdp.send('Target.createTarget',{url:'about:blank',browserContextId:context});
+  ({sessionId:page}=await cdp.send('Target.attachToTarget',{targetId,flatten:true}));
+  await call('Page.enable');
+  await call('Page.addScriptToEvaluateOnNewDocument',{source:"self.exactSessionCold=true;self.fetch=(url,options)=>new Promise((resolve,reject)=>{options.signal.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')));});"});
+  booted=false;at={applied:0,presented:0};
+}
+async function stop(){
+  if(closing)return;closing=true;
+  if(browser)await quitBrowser(browser,cdp,exited,{kill:()=>browser.kill('SIGKILL')});
+  if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+}
+async function inputBox(id){
+  const box=await evaluate(`(()=>{const n=${surface}.node(${JSON.stringify(id)});if(!n)return null;n.scrollIntoView({block:'center'});const b=n.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2};})()`);
+  if(!box)throw Error(`No node has test id ${JSON.stringify(id)}; use an existing test id`);
+  for(const type of ['mousePressed','mouseReleased'])await call('Input.dispatchMouseEvent',{type,...box,button:'left',clickCount:1});
+}
+async function act(record){
+  const [op,value]=typeof record==='string'?[record,undefined]:Object.entries(record)[0];
+  if(op==='close'){await stop();return 'closed';}
+  if(op==='relaunch'){generation++;await fresh();return 'relaunched';}
+  if(op==='open'){
+    if(!booted){
+      await call('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
+      for(let n=0;n<500;n++){
+        if(await evaluate(`!!${surface}`))break;
+        await new Promise(resolve=>setTimeout(resolve,10));
+      }
+      if(!await evaluate(`!!${surface}`))throw Error('The publication has no session development surface; use a supported routed app');
+      booted=true;
+    }
+    return {opened:await evaluate(`${surface}.open(${JSON.stringify(value)})`)};
+  }
+  if(!booted){
+    if(op==='url')return {url:'/'};
+    if(op==='texts')return {texts:[]};
+    if(op==='requests')return {requests:[]};
+    if(op==='cancelled')return {cancelled:[]};
+    if(op==='revisions')return 'revisions';
+    throw Error('Open a URL before sending input or a completion');
+  }
+  const kind=op==='type'?'input':'click',before=(await evaluate(surface+'.frame()')).input?.[kind]?.serial||0;
+  switch(op){
+    case 'press': await inputBox(value);break;
+    case 'type': {
+      await inputBox(value.test_id);
+      await call('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:process.platform==='darwin'?4:2,commands:['selectAll']});
+      await call('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65});
+      if(value.text)await call('Input.insertText',{text:value.text});
+      else for(const type of ['rawKeyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key:'Backspace',code:'Backspace',windowsVirtualKeyCode:8});
+      break;
+    }
+    case 'back': {
+      const history=await call('Page.getNavigationHistory');
+      const previous=history.entries[history.currentIndex-1];
+      if(!previous?.url.startsWith(`http://127.0.0.1:${server.address().port}/`))return {input:{verdict:'Accepted',through:{engine:'No previous app entry exists in browser history; no input was dispatched'}}};
+      await call('Page.navigateToHistoryEntry',{entryId:previous.id});
+      break;
+    }
+    case 'texts': return {texts:await evaluate(`${surface}.texts(${JSON.stringify(value)})`)};
+    case 'url': return {url:(await evaluate(surface+'.frame()')).url};
+    case 'requests': {
+      const frame=await evaluate(surface+'.frame()');
+      return {requests:frame.requests.map(w=>({capability:{session,generation,owner:0,ticket:w.ticket,kind:'OneShot'},target:w.target,method:w.method,url:w.url,body:[...Buffer.from(w.body)],headers:w.headers,forced:w.forced}))};
+    }
+    case 'cancelled': return {cancelled:await evaluate(`${surface}.cancelled()`)};
+    case 'reply': {
+      const c=value.capability,frame=await settle();
+      let verdict=c.session!==session?'WrongSession':c.generation!==generation?'StaleGeneration':undefined;
+      if(c.owner!==0||c.kind!=='OneShot'||!frame.capabilities.some(k=>k.ticket===c.ticket))verdict??='UnknownCapability';
+      if(verdict)return {replied:verdict};
+      const r=value.reply,reply=r.Response?{status:r.Response.status,body:Buffer.from(r.Response.body).toString()}:{kind:r.Failed.kind,message:r.Failed.message};
+      return {replied:await evaluate(`${surface}.reply(${c.ticket},${JSON.stringify(reply)})`)};
+    }
+    case 'revisions': return 'revisions';
+    default: throw Error(`Unknown host record ${op}; use the host record interface`);
+  }
+  const frame=await evaluate(surface+'.frame()');
+  if(op!=='back'&&(!frame.input?.[kind]?.trusted||frame.input[kind].serial<=before))throw Error('Input did not take the platform path; dispatch trusted browser input');
+  return {input:{verdict:frame.verdict,through:'platform'}};
+}
+try{
+  server=createServer((req,res)=>{
+    try{
+      const path=req.url.split(/[?#]/)[0].split('/').map(decodeURIComponent);
+      const row=routes.find(r=>r.pattern.split('/').length===path.length&&r.pattern.split('/').every((p,i)=>p.startsWith(':')?!!path[i]:p===path[i]));
+      res.setHeader('Content-Type','text/html');res.statusCode=row?.status??(row?200:404);
+      if(row?.redirect){res.setHeader('Location',row.redirect);res.end();}
+      else res.end(readFileSync(join(site,row?.document??'404.html')));
+    }catch(error){res.statusCode=500;res.end(String(error));}
+  });
+  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+  const {executable,unavailable}=chromium();if(unavailable)throw Error(unavailable);
+  browser=spawn(executable,['--headless=new','--remote-debugging-pipe',`--user-data-dir=${join(dir,'profile')}`,'--no-sandbox','--no-first-run','--disable-background-networking','--disable-renderer-backgrounding','--disable-background-timer-throttling','about:blank'],{stdio:['ignore','ignore','ignore','pipe','pipe']});
+  exited=new Promise((resolve,reject)=>{browser.once('exit',resolve);browser.once('error',reject);});
+  cdp=new Cdp(browser.stdio[3],browser.stdio[4]);
+  await fresh();
+  writeFileSync(join(dir,'resources.json'),JSON.stringify({holder,port:server.address().port,browser:browser.pid,helper:process.pid,context}));
+  emit({ready:true});
+  for await(const line of createInterface({input:process.stdin,crlfDelay:Infinity})){
+    try{
+      const result=await act(JSON.parse(line));
+      if(booted&&!closing){at=(await evaluate(surface+'.frame()')).at;if(at.applied!==at.presented||JSON.parse(line)==='back')at=(await settle()).at;}
+      emit({at,result:{Ok:result}});
+      if(closing)break;
+    }catch(error){emit({error:String(error),at});}
+  }
+}catch(error){emit({error:String(error)});process.exitCode=1;}
+finally{await stop();process.stdin.destroy();}

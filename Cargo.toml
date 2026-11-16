@@ -57,6 +57,7 @@ members = [
     "scene",
     "session",
     "session/api",
+    "session/web",
     "session/host",
     "session/host/interim",
     "session/host/tests/conformance",

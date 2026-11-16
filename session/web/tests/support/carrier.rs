@@ -1,0 +1,315 @@
+use super::*;
+use exact_session_host::{Completion, Through};
+use serde_json::{json, Value};
+use std::net::{TcpListener, TcpStream};
+
+struct Running {
+    host: Web,
+    resources: Value,
+    scratch: tempfile::TempDir,
+}
+impl Running {
+    fn launch(seed: &str) -> Self {
+        let scratch = tempfile::Builder::new()
+            .prefix("exws-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let mut source = include_str!("../../helper.mjs").to_string();
+        let transport = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/browser/launch.mjs")
+            .canonicalize()
+            .unwrap();
+        source = source.replace(
+            "'../../tools/browser/launch.mjs'",
+            &json!(transport).to_string(),
+        );
+        // Observations belong to the acceptance harness, never to the published carrier.
+        source = source.replace("  if(op==='open'){", r#"  if(op==='probe')return evaluate(value);
+  if(op==='finish'){
+    await quitBrowser(browser,cdp,exited,{kill:()=>browser.kill('SIGKILL')});
+    if(server.listening){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+    closing=true;return 'closed';
+  }
+  if(op==='open'){"#);
+        source = source.replace("  await call('Page.enable');", r#"  await call('Page.enable');
+  await call('Page.addScriptToEvaluateOnNewDocument',{source:`self.witness=0;
+    for(const kind of ['click','input'])addEventListener(kind,e=>{
+      if(e.isTrusted&&(kind!=='click'||e.target.closest('button')))self.witness++;
+    },true);
+    navigation.addEventListener('navigate',e=>{if(e.isTrusted&&e.navigationType==='traverse'&&e.destination.index<navigation.currentEntry.index)self.witness++;});`});"#);
+        source = source.replace("      emit({at,result:{Ok:result}});", r#"      writeFileSync(join(dir,'witness.json'),JSON.stringify(booted&&!closing?await evaluate('self.witness'):0));
+      emit({at,result:{Ok:result}});"#);
+        std::fs::write(scratch.path().join("witness.json"), "0").unwrap();
+        match seed {
+            "direct-input" | "false-platform" => source = source.replace(
+                "for(const type of ['mousePressed','mouseReleased'])await call('Input.dispatchMouseEvent',{type,...box,button:'left',clickCount:1});",
+                "await evaluate(`${surface}.node(${JSON.stringify(id)}).click()`);",
+            ),
+            "kept-storage" => {
+                source = source.replace("if(context)await cdp.send('Target.disposeBrowserContext',{browserContextId:context});", "");
+                source = source.replace("({browserContextId:context}=await cdp.send('Target.createBrowserContext'));", "if(!context)({browserContextId:context}=await cdp.send('Target.createBrowserContext'));");
+            }
+            "live-browser" => {
+                source = source.replace("if(browser)await quitBrowser(browser,cdp,exited,{kill:()=>browser.kill('SIGKILL')});", "");
+                source = source.replace("if(closing)break;", "if(closing&&JSON.parse(line)==='close'){closing=false;continue;}if(closing)break;");
+            }
+            "stale-refusal" => source = source.replace(
+                "emit({at,result:{Ok:result}});",
+                "if(JSON.parse(line)==='revisions')at={applied:0,presented:0};emit({at,result:{Ok:result}});",
+            ),
+            "stale-texts" | "" => {}
+            _ => panic!("unknown seed"),
+        }
+        if seed == "false-platform" {
+            source = source.replace("if(op!=='back'&&(!frame.input?.[kind]?.trusted||frame.input[kind].serial<=before))", "if(false)");
+        }
+        let helper = scratch.path().join("helper.mjs");
+        std::fs::write(&helper, source).unwrap();
+        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes");
+        let host = Web::start(&app, scratch.path(), "notes", &helper).unwrap();
+        if seed == "stale-texts" {
+            let publication = host.dir.join("publication");
+            for name in ["index.html", "routes/1.html", "404.html"] {
+                let path = publication.join(name);
+                let html = std::fs::read_to_string(&path).unwrap();
+                let seeded = html.replace("texts:id=>hostTexts(hostFind(hostRows,id)),", "texts:id=>{const value=hostTexts(hostFind(hostRows,id)),old=hostReads.get(id);hostReads.set(id,value);return old||value;},");
+                let seeded = seeded.replace(
+                    "r.sessionHost={",
+                    "const hostReads=new Map();r.sessionHost={",
+                );
+                assert_ne!(seeded, html);
+                std::fs::write(path, seeded).unwrap();
+            }
+        }
+        let resources =
+            serde_json::from_slice(&std::fs::read(host.dir.join("resources.json")).unwrap())
+                .unwrap();
+        Self {
+            host,
+            resources,
+            scratch,
+        }
+    }
+    fn probe(&mut self, expression: &str) -> Value {
+        self.raw(json!({"probe": expression}))["result"]["Ok"].clone()
+    }
+    fn raw(&mut self, value: Value) -> Value {
+        writeln!(self.host.input, "{value}").unwrap();
+        self.host.input.flush().unwrap();
+        self.host.read().unwrap()
+    }
+    /// The same prefix checks the control and each mutation, plus facts Host cannot expose.
+    fn acceptance(&mut self) -> Vec<&'static str> {
+        let mut failures = vec![];
+        assert!(self.host.send(Record::Open("/".into())).result.is_ok());
+        let _ = self.host.send(Record::Texts("list".into()));
+        let work = match self.host.send(Record::Requests).result.unwrap() {
+            Answered::Requests(work) => work,
+            other => panic!("{other:?}"),
+        };
+        let exact_session_host::Work {
+            capability,
+            target,
+            method,
+            url,
+            headers,
+            body,
+            forced,
+        } = &work[0];
+        let exact_session_host::CapabilityInfo {
+            ticket,
+            session,
+            generation,
+            owner,
+            kind,
+        } = capability;
+        assert!(*ticket > 0 && *session > 0 && *generation > 0);
+        assert_eq!(*owner, 0);
+        assert_eq!(format!("{kind:?}"), "OneShot");
+        assert_eq!(target, "list");
+        assert_eq!(method, "GET");
+        assert_eq!(url, "https://notes.example/notes");
+        assert_eq!(headers, &[("Accept".into(), "application/json".into())]);
+        assert!(body.is_empty() && !forced);
+        for (field, changed, verdict) in [
+            ("ticket", json!(ticket + 100), "UnknownCapability"),
+            ("session", json!(session + 1), "WrongSession"),
+            ("generation", json!(generation + 1), "StaleGeneration"),
+            ("owner", json!(owner + 1), "UnknownCapability"),
+            ("kind", json!("Subscription"), "UnknownCapability"),
+        ] {
+            let mut changed_capability = serde_json::to_value(capability).unwrap();
+            changed_capability[field] = changed;
+            let capability = serde_json::from_value(changed_capability).unwrap();
+            let result = self
+                .host
+                .send(Record::Reply {
+                    capability,
+                    reply: Completion::Response {
+                        status: 200,
+                        headers: vec![],
+                        body: vec![],
+                    },
+                })
+                .result
+                .unwrap();
+            let Answered::Replied(got) = result else {
+                panic!("{result:?}");
+            };
+            assert_eq!(format!("{got:?}"), verdict, "{field}");
+        }
+        let body = include_bytes!("../../../../apps/notes/data/notes.json").to_vec();
+        let result = self.host.send(Record::Reply {
+            capability: work[0].capability.clone(),
+            reply: Completion::Response {
+                status: 200,
+                headers: vec![],
+                body,
+            },
+        });
+        assert!(matches!(result.result, Ok(Answered::Replied(_))));
+        let texts = self.host.send(Record::Texts("list".into()));
+        if !matches!(texts.result, Ok(Answered::Texts(ref t)) if t == &["Groceries", "Ideas"]) {
+            failures.push("texts at applied");
+        }
+        let pressed = self.host.send(Record::Press("row-2".into()));
+        if !matches!(
+            pressed.result,
+            Ok(Answered::Input {
+                through: Through::Platform,
+                ..
+            })
+        ) {
+            failures.push("trusted platform input");
+        }
+        self.probe("localStorage.setItem('host-check','kept');true");
+        assert!(self.host.send(Record::Relaunch).result.is_ok());
+        assert!(self.host.send(Record::Open("/".into())).result.is_ok());
+        if self.probe("localStorage.getItem('host-check')") != Value::Null {
+            failures.push("fresh storage");
+        }
+        self.probe("document.body.sessionHost.open('/notes/2')");
+        let current = self.probe("document.body.sessionHost.frame().at");
+        let refusal = self.host.send(Record::Inspect("title".into()));
+        assert!(refusal.result.is_err());
+        if serde_json::to_value(refusal.at).unwrap() != current {
+            failures.push("refusal revisions");
+        }
+        let answer = self.host.exchange(&Record::Close).unwrap();
+        assert!(matches!(answer.result, Ok(Answered::Closed)));
+        if alive(self.resources["browser"].as_u64().unwrap()) {
+            failures.push("browser ended before close answer");
+        }
+        let port = self.resources["port"].as_u64().unwrap() as u16;
+        if TcpStream::connect(("127.0.0.1", port)).is_ok()
+            || TcpListener::bind(("127.0.0.1", port)).is_err()
+        {
+            failures.push("port released");
+        }
+        failures
+    }
+}
+fn alive(pid: u64) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        // Each PID comes from this helper's spawn record; cleanup also covers seeded closes.
+        if self.host.child.try_wait().unwrap().is_none() {
+            let _ = writeln!(self.host.input, "{{\"finish\":null}}");
+            let _ = self.host.input.flush();
+            let _ = self.host.read();
+        }
+        let _ = self.host.child.wait();
+        self.host.closed = true;
+        let _ = std::fs::remove_dir_all(&self.host.dir);
+        assert!(!alive(self.resources["browser"].as_u64().unwrap()));
+        assert!(self.scratch.path().exists());
+    }
+}
+
+#[test]
+fn carrier_acceptance_and_each_seed() {
+    let control = Running::launch("").acceptance();
+    assert!(control.is_empty(), "{control:?}");
+    for (seed, refusal) in [
+        ("direct-input", "trusted platform input"),
+        ("kept-storage", "fresh storage"),
+        ("live-browser", "browser ended before close answer"),
+        ("stale-texts", "texts at applied"),
+        ("stale-refusal", "refusal revisions"),
+    ] {
+        let failures = Running::launch(seed).acceptance();
+        assert_eq!(failures, [refusal], "{seed}");
+        eprintln!("seed refused: {seed}: {refusal}");
+    }
+}
+
+#[test]
+fn sessions_hold_distinct_leases() {
+    let scratch = tempfile::Builder::new()
+        .prefix("exwl-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes");
+    let mut a = Web::launch(&app, scratch.path(), "a").unwrap();
+    let mut b = Web::launch(&app, scratch.path(), "b").unwrap();
+    let resources = |id: &str| -> Value {
+        serde_json::from_slice(
+            &std::fs::read(scratch.path().join(id).join("resources.json")).unwrap(),
+        )
+        .unwrap()
+    };
+    assert_ne!(resources("a")["port"], resources("b")["port"]);
+    assert_ne!(resources("a")["browser"], resources("b")["browser"]);
+    assert!(Web::launch(&app, scratch.path(), "a").is_err());
+    assert!(Web::launch(&app, scratch.path(), "../a").is_err());
+    assert!(a.send(Record::Close).result.is_ok());
+    assert!(b.send(Record::Url).result.is_ok());
+    let mut a = Web::launch(&app, scratch.path(), "a").unwrap();
+    assert!(a.send(Record::Close).result.is_ok());
+    assert!(b.send(Record::Close).result.is_ok());
+}
+
+#[test]
+fn the_web_host_conforms_with_browser_witness() {
+    check_conformance("");
+    check_conformance("false-platform");
+}
+fn check_conformance(seed: &str) {
+    let mut running = Running::launch(seed);
+    let file = running.host.dir.join("witness.json");
+    std::fs::write(&file, "0").unwrap();
+    let mut witness = || serde_json::from_slice::<u64>(&std::fs::read(&file).unwrap()).unwrap();
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes");
+    let start = std::time::Instant::now();
+    let report = exact_session_host_conformance::conform_with(
+        &mut running.host,
+        &app,
+        running.scratch.path(),
+        Some(&mut witness),
+    )
+    .unwrap();
+    eprintln!("web conformance: {:?}: {report:#?}", start.elapsed());
+    if seed.is_empty() {
+        assert_eq!(report.failures, []);
+    } else {
+        assert!(
+            report.failures.iter().any(|f| f.what == "witness"),
+            "{report:?}"
+        );
+    }
+    assert_eq!(report.unreached, []);
+    assert!(!alive(running.resources["browser"].as_u64().unwrap()));
+    assert!(TcpListener::bind((
+        "127.0.0.1",
+        running.resources["port"].as_u64().unwrap() as u16
+    ))
+    .is_ok());
+}

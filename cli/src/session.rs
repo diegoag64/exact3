@@ -12,7 +12,19 @@ fn main() {
         std::process::exit(2);
     };
     let app = app.clone();
-    let started = exact_session::start(dir, move || exact_session::interim(&app));
+    let web_app = app.clone();
+    let hosts = exact_session::Hosts::default().with(
+        "web",
+        Box::new(move |dir| {
+            let parent = dir
+                .parent()
+                .ok_or("The web host needs a session directory")?;
+            Ok(Box::new(exact_session_web::Web::launch(
+                &web_app, parent, "web",
+            )?))
+        }),
+    );
+    let started = exact_session::start_with(dir, move || exact_session::interim(&app), hosts);
     let (line, handle) = match started {
         Ok(exact_session::Started::New(handle)) => ("ready".to_string(), Some(handle)),
         Ok(exact_session::Started::Attached) => ("attached".to_string(), None),
