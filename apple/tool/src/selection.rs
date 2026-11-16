@@ -50,3 +50,13 @@ pub fn heading(plan: &exact_plan::Plan) -> bool {
     let role = schema["props"].as_array().expect("props").iter().find(|p| p["name"] == "accessibilityRole").expect("role property")["id"].as_u64().unwrap();
     plan.bindings.iter().any(|b| b.kind == exact_plan::BindingKind::Prop && u64::from(b.id) == role)
 }
+
+/// The currently admitted native kinds select their own Swift sources from the scene table.
+pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
+    let scene: serde_json::Value = serde_json::from_str(include_str!("../../../scene/tables/scene.json")).expect("scene schema");
+    let kernel: serde_json::Value = serde_json::from_str(include_str!("../../../kernel/tables/schema.json")).expect("kernel schema");
+    scene["kinds"].as_array().unwrap().iter().filter(|r| r["name"] == kind).flat_map(|r| r["from"].as_array().unwrap()).any(|from| {
+        let name = from.as_str().unwrap().split(':').next().unwrap();
+        kernel["nodeTypes"].as_array().unwrap().iter().any(|n| n["name"] == name && plan.nodes.iter().any(|p| Some(u64::from(p.node_type)) == n["id"].as_u64()))
+    })
+}

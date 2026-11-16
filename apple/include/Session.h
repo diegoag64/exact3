@@ -14,6 +14,7 @@ const ExactSceneHeader *exact_revision_header(const void *);
 const void *exact_revision_rows(const void *, uint32_t, size_t *);
 void exact_revision_release(void *);
 bool exact_session_press(void *, const ExactSceneTarget *);
+bool exact_session_text(void *, const ExactSceneTarget *, const uint8_t *, size_t);
 bool exact_session_back(void *);
 bool exact_session_run(void *);
 bool exact_session_acknowledge(void *, const ExactSceneAcknowledgement *);

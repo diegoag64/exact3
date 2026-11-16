@@ -31,6 +31,15 @@ func sceneChecks(_ host: SessionView, _ expected: Snapshot) -> [String] {
         }
         if node.kind == SceneKind.field.rawValue && !(view is UITextField) { failures.append("native-field: node \(id) requires the native text field piece") }
         if node.kind == SceneKind.button.rawValue && !(view is UIButton) { failures.append("native-button: node \(id) requires the native button face piece") }
+        if node.kind == SceneKind.button.rawValue { failures += buttonChecks(host, expected, id) }
+        if let field = view as? UITextField {
+            if field.markedTextRange == nil && field.text != expected.text(id) { failures.append("field-text: node \(id) differs from scene") }
+            let reference = UITextField()
+            if field.keyboardType != reference.keyboardType || field.returnKeyType != reference.returnKeyType || field.isSecureTextEntry != reference.isSecureTextEntry { failures.append("field-policy: node \(id) differs from the platform defaults absent scene rows") }
+            let size = expected.font(id).map(CGFloat.init) ?? UIFont.preferredFont(forTextStyle: .body, compatibleWith: host.traitCollection).pointSize
+            if abs((field.font?.pointSize ?? 0) - size) > 0.01 { failures.append("field-font: node \(id) differs from scene/platform size") }
+            if let ink = row("colours", id), let value = ink[host.traitCollection.userInterfaceStyle == .dark ? "dark" : "light"] as? NSNumber, !near(colour(field.textColor, in: field), rgba(value)) { failures.append("field-ink: node \(id) differs from scene") }
+        }
         if let rank = row("stacking", id)?["rank"] as? NSNumber, view.layer.zPosition != CGFloat(rank.doubleValue) { failures.append("stacking: node \(id) differs from PaintOrder") }
         if !expected.inert(id) {
             var frame=node.frame, at=expected.parent(id), entry=expected.entries.first {$0.node==id}
@@ -89,12 +98,13 @@ func sceneChecks(_ host: SessionView, _ expected: Snapshot) -> [String] {
     return failures
 }
 
-func scenePressChecks(_ host: SessionView, _ expected: Snapshot) -> [String] {
+func sceneInputChecks(_ host: SessionView, _ expected: Snapshot) -> [String] {
     guard host.navigation.isEmpty, let window = host.window else { return [] }
-    let prior = host.pressSink
+    let prior = host.pressSink, priorText = host.textSink
     var targets: [ExactSceneTarget] = [], failures: [String] = []
     host.pressSink = { targets.append($0); prior?($0) }
-    defer { host.pressSink = prior }
+    host.textSink = { target in targets.append(target); priorText?(&target) }
+    defer { host.pressSink = prior; host.textSink = priorText }
     let offsets = Dictionary(uniqueKeysWithValues: host.views.compactMap { id, view -> (String,[CGFloat])? in
         guard let s = view as? UIScrollView else { return nil }; return (String(id),[s.contentOffset.x,s.contentOffset.y])
     })
@@ -103,7 +113,7 @@ func scenePressChecks(_ host: SessionView, _ expected: Snapshot) -> [String] {
         guard let id = (sample[2] as? NSNumber)?.uint32Value, let node = expected.node(id) else { continue }
         let point = host.convert(CGPoint(x:(sample[0] as! NSNumber).doubleValue,y:(sample[1] as! NSNumber).doubleValue),to:window)
         guard let control = window.hitTest(point,with:nil) as? UIControl, host.views[id] === control else { continue }
-        targets=[];control.sendActions(for:.touchUpInside)
+        targets=[];control.sendActions(for:control is UITextField ? .editingChanged : .touchUpInside)
         if targets.count != 1 || targets[0].node != id || targets[0].revision != expected.header.revision || targets[0].generation != node.generation {
             failures.append("press: receipt count or node/revision/generation differs from scene hit");break
         }

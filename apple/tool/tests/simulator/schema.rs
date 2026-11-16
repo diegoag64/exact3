@@ -260,10 +260,11 @@ fn applier_projection_probe() -> Result<()> {
     build::prebuild(true)?;
     let product=build::build_app(Options{reference:false,simulator:true,development:true},"notes")?;
     let mut device=Simulator::create()?;
-    let names=["authored-rounded-paint","authored-scroll-paint","entry-scroll-offset-restored","authored-font-then-removal","entry-content-replaced","two-outlets-pop-in-one"];
+    let names=["schema-17-owned","schema-78-17-owned","schema-107-173-17-owned"];
     let cases:Vec<_>=[simulator_cases(),super::programs(),super::products::comparison_programs()].concat().into_iter().filter(|c| names.contains(&c["name"].as_str().unwrap())).collect();
     super::products::install_cases(&mut device,&product,&cases)?;
-    let (record,pid)=device.launch(&product,"projection-probe.json",&["--notes-suite","--applier-fixtures"])?;device.stop(pid)?;
+    let (record,pid)=device.launch(&product,"projection-probe.json",&["--notes-suite","--applier-fixtures"])?;
+    pixel_evidence(&device,&product,"projection-probe")?;device.stop(pid)?;
     let rows=record["fixtures"].as_array().ok_or("projection probe returned no cases")?;
     for row in rows {eprintln!("{}: {}",row["name"],row["failures"]);}
     assert_eq!(rows.len(),names.len());assert!(rows.iter().all(|r|r["failures"]==json!([])));Ok(())

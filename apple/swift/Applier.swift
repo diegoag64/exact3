@@ -30,6 +30,7 @@ final class SessionView: UIView {
     var workHistory: [[String: Any]] = [], workFailures: [String] = []
     var refusedChanges = 0
     var pressSink: ((ExactSceneTarget) -> Void)?
+    var textSink: ((inout ExactSceneTarget) -> Void)?
     var backSink: ((UInt32) -> Void)?
     var revisionWork: [String: [UInt32]] = [:]
     var navigationTrace: [[String: Any]] = []
@@ -110,6 +111,12 @@ final class SessionView: UIView {
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
         for (id, view) in views { if let label = view as? UILabel { label.font = platformFont(id) } }
+#if BUTTON
+        for id in views.keys { buttonFace(id) }
+#endif
+#if FIELD
+        for id in views.keys { fieldFace(id) }
+#endif
         refreshAppearance(); setNeedsLayout()
     }
     override func layoutSubviews() {
@@ -201,8 +208,7 @@ final class SessionView: UIView {
 #endif
         let whole = revision.header.whole != 0
         guard revision.nodes.allSatisfy({ SceneKind(rawValue: $0.kind) != nil && Int($0.children_offset) + Int($0.children_count) <= revision.children.count }) else { throw NSError(domain: "invalid node or child range; republish valid scene records", code: 1) }
-        var geometry: [UInt32] = [], replaced: [UInt32] = [], generations: [UInt32] = [], reordered: [UInt32] = []
-        var gates = Set<UInt32>()
+        var geometry: [UInt32] = [], replaced: [UInt32] = [], generations: [UInt32] = [], reordered: [UInt32] = []; var gates = Set<UInt32>()
         for n in revision.nodes {
             let old = snapshot.node(n.node), children = Array(revision.children[Int(n.children_offset)..<Int(n.children_offset) + Int(n.children_count)])
             let shape = old == nil || old!.tier != n.tier || old!.kind != n.kind || old!.generation != n.generation || ((old!.flags ^ n.flags) & (SceneFlag.pressable | SceneFlag.scrolls)) != 0
@@ -214,8 +220,7 @@ final class SessionView: UIView {
             if snapshot.children(n.node) != children { reordered += snapshot.children(n.node) + children }
         }
         geometry += revision.children.prefix(Int(revision.header.roots)).filter { snapshot.parent($0) >= 0 }
-        let oldRoots = snapshot.all.filter { snapshot.parent($0) < 0 }
-        let rootsChanged = oldRoots != Array(revision.children.prefix(Int(revision.header.roots)))
+        let oldRoots = snapshot.all.filter { snapshot.parent($0) < 0 }, rootsChanged = oldRoots != Array(revision.children.prefix(Int(revision.header.roots)))
 #if NAVIGATION
         let removedEntries = Set(revision.removals.filter { $0.table == SceneTable.entry.rawValue }.map { $0.key })
         let navChanged = whole || !revision.entries.isEmpty || !removedEntries.isEmpty
@@ -265,6 +270,10 @@ final class SessionView: UIView {
         for id in Array(touched) {
             var at = snapshot.parent(id)
             while at >= 0 && ancestors.insert(UInt32(at)).inserted { if snapshot.role(UInt32(at)) != .none, let v = views[UInt32(at)], v.accessibilityLabel != snapshot.name(UInt32(at)) { touched.insert(UInt32(at)) }; at = snapshot.parent(at) }
+#if BUTTON
+            at = snapshot.parent(id)
+            while at >= 0 { if views[UInt32(at)] is UIButton { touched.insert(UInt32(at)) }; at = snapshot.parent(at) }
+#endif
         }
         for id in touched { update(id) }
 #if NAVIGATION
@@ -313,6 +322,12 @@ final class SessionView: UIView {
             let enabled = !snapshot.inert(id) && n.flags & SceneFlag.disabled == 0
             view.isUserInteractionEnabled = enabled && (!(view is UILabel) || seeded("touching-labels"))
             (view as? UIControl)?.isEnabled = enabled
+#if FIELD
+            if view is UITextField { view.isUserInteractionEnabled = enabled && n.flags & SceneFlag.editable != 0 }
+#endif
+#if BUTTON
+            if seeded("button-keeps-enabled-face"), view is UIButton { (view as? UIControl)?.isEnabled = true }
+#endif
             view.accessibilityElementsHidden = snapshot.inert(id); view.accessibilityLabel = snapshot.name(id)
             view.accessibilityTraits = snapshot.role(id).traits.union(n.flags & SceneFlag.disabled != 0 && !seeded("drops-disabled-trait") ? .notEnabled : [])
         }
@@ -333,7 +348,6 @@ final class SessionView: UIView {
         guard let snapshot = snapshot else { return [] }
         return snapshot.order.compactMap { id -> Any? in
             guard snapshot.role(id) != .none else { return nil }
-
             if let root = root {
                 var at = Int64(id)
                 while at >= 0 && at != Int64(root) { at = snapshot.parent(at) }
@@ -361,6 +375,9 @@ final class SessionView: UIView {
         scroll.contentSize = extent(snapshot.children(UInt32(scroll.tag)), .zero)
     }
     func remove(_ id: UInt32) {
+#if FIELD
+        if seeded("field-keeps-destroyed"), let field = views[id] as? UITextField { addSubview(field); field.becomeFirstResponder(); return }
+#endif
         if views[id] != nil { worked("removed", id) }
         views.removeValue(forKey: id)?.removeFromSuperview()
 #if APPEARANCE
@@ -392,21 +409,37 @@ final class SessionView: UIView {
 #endif
         case .view:
 #if APPEARANCE
-            let type: AnyClass = n.flags & SceneFlag.pressable != 0 ? SceneControl.self : n.flags & SceneFlag.scrolls != 0 ? SceneScroll.self : (n.kind == SceneKind.box.rawValue ? SceneBox.self : UILabel.self)
+            var type: AnyClass = n.flags & SceneFlag.pressable != 0 ? SceneControl.self : n.flags & SceneFlag.scrolls != 0 ? SceneScroll.self : (n.kind == SceneKind.box.rawValue ? SceneBox.self : UILabel.self)
 #else
-            let type: AnyClass = n.flags & SceneFlag.pressable != 0 ? UIControl.self : n.flags & SceneFlag.scrolls != 0 ? UIScrollView.self : (n.kind == SceneKind.box.rawValue ? UIView.self : UILabel.self)
+            var type: AnyClass = n.flags & SceneFlag.pressable != 0 ? UIControl.self : n.flags & SceneFlag.scrolls != 0 ? UIScrollView.self : (n.kind == SceneKind.box.rawValue ? UIView.self : UILabel.self)
+#endif
+#if BUTTON || FIELD
+            if type == UILabel.self { type = ControlLabel.self }
+#endif
+#if FIELD
+            if n.kind == SceneKind.field.rawValue { type = UITextField.self }
+#endif
+#if BUTTON
+            if n.kind == SceneKind.button.rawValue { type = SceneButton.self }
 #endif
             if let held = views[id], Swift.type(of: held) != type && !seeded("keeps-class") { remove(id) }
 #if APPEARANCE
             if layers[id] != nil && views[id] == nil { remove(id) }
 #endif
-            let view: UIView
+            var view: UIView
             if let held = views[id] { view = held }
             else if n.flags & SceneFlag.pressable != 0 {
-#if APPEARANCE
+#if BUTTON && APPEARANCE
+                let control: UIControl = n.kind == SceneKind.button.rawValue ? SceneButton(type: .system) : SceneControl()
+#elseif BUTTON
+                let control: UIControl = n.kind == SceneKind.button.rawValue ? SceneButton(type: .system) : UIControl()
+#elseif APPEARANCE
                 let control = SceneControl()
 #else
                 let control = UIControl()
+#endif
+#if BUTTON
+                (control as? SceneButton)?.host = self
 #endif
                 control.addTarget(self, action: #selector(press(_:)), for: .touchUpInside); view = control
             } else if n.flags & SceneFlag.scrolls != 0 {
@@ -422,9 +455,16 @@ final class SessionView: UIView {
                 view = UIView()
 #endif
             } else {
+#if BUTTON || FIELD
+                let label = ControlLabel()
+#else
                 let label = UILabel()
+#endif
                 label.numberOfLines = 0; label.textColor = .label; view = label
             }
+#if FIELD
+            if views[id] == nil && n.kind == SceneKind.field.rawValue { let field = UITextField(); field.addTarget(self, action: #selector(edit(_:)), for: .editingChanged); view = field }
+#endif
             if views[id] == nil { worked("created", id) }
             views[id] = view; view.tag = Int(id)
             if let label = view as? UILabel {
@@ -439,6 +479,12 @@ final class SessionView: UIView {
             view.isAccessibilityElement = snapshot.role(id) != .none
         }
         style(id)
+#if FIELD
+        fieldFace(id)
+#endif
+#if BUTTON
+        buttonFace(id)
+#endif
 #if APPEARANCE
         if let layer = layers[id], views[id] == nil && layer.superlayer == nil { mount(id) }
 #endif
@@ -470,6 +516,9 @@ final class SessionView: UIView {
         if let object = views[id] {
             if (ordering && !seeded("skips-order")) || object.superview !== target { worked("parented", id); target.addSubview(object) }
             if framing { worked("framed", id); object.frame = frame }
+#if BUTTON
+            if seeded("button-intrinsic-frame"), let button = object as? UIButton { button.sizeToFit() }
+#endif
         }
 #if APPEARANCE
         if let layer = layers[id] { if let view = views[id] { target.layer.insertSublayer(layer, below: view.layer) } else if ordering || layer.superlayer !== target.layer { target.layer.addSublayer(layer) }; layer.frame = frame }
@@ -491,6 +540,9 @@ final class SessionView: UIView {
             guard let self = self, let session = self.session else { return }
             if !exact_session_run(session) { self.refuse(self.sessionError()) }
             self.take()
+#if FIELD
+            if self.acknowledgement == nil && !self.seeded("field-keeps-rejected") { for id in self.views.keys { self.fieldFace(id) } }
+#endif
 #if DEVELOPMENT
             if self.acknowledgement == nil { self.afterPresentation?() }
 #endif

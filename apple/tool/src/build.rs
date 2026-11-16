@@ -31,24 +31,10 @@ pub fn prebuild(simulator: bool) -> Result<()> {
         "aarch64-apple-ios"
     };
     let mut args = strings(&[
-        "rustc",
-        "--locked",
-        "-p",
-        "exact-apple-session",
-        "--release",
-        "--lib",
-        "--target",
-        target,
-        "--crate-type",
-        "staticlib",
-        "--target-dir",
-        "target/skelios/rust",
-        "--config",
-        "profile.release.lto=\"fat\"",
-        "--config",
-        "profile.release.opt-level=\"z\"",
-        "--config",
-        "profile.release.strip=false",
+        "rustc", "--locked", "-p", "exact-apple-session", "--release", "--lib",
+        "--target", target, "--crate-type", "staticlib", "--target-dir", "target/skelios/rust",
+        "--config", "profile.release.lto=\"fat\"", "--config", "profile.release.opt-level=\"z\"",
+        "--config", "profile.release.strip=false",
     ]);
     for package in ["exact-kernel", "exact-runner", "taffy"] {
         args.extend([
@@ -72,11 +58,7 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
         reference,
     } = options;
     let platform = if simulator { "simulator" } else { "device" };
-    let flavor = if development {
-        "development"
-    } else {
-        "release"
-    };
+    let flavor = if development { "development" } else { "release" };
     let app = if reference { "reference" } else { app };
     let out = root().join(format!("target/skelios/{platform}-{app}-{flavor}"));
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
@@ -98,6 +80,8 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
     let mut navigation = false;
     let mut appearance = false;
     let mut heading = false;
+    let mut button = false;
+    let mut field = false;
     let mut sources = vec![root().join("apple/swift/App.swift")];
     if reference {
         sources.push(root().join("apple/swift/Reference.swift"));
@@ -107,16 +91,7 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
                 .map_err(|e| {
                     Failure::finding(
                         format!("hello compilation refused: {e:?}"),
-                        &[
-                            "cargo",
-                            "run",
-                            "-p",
-                            "exact-apple-tool",
-                            "--",
-                            "build",
-                            "simulator",
-                            "development",
-                        ],
+                        &["cargo", "run", "-p", "exact-apple-tool", "--", "build", "simulator", "development"],
                     )
                 })?;
         let bytes = plan.encode();
@@ -124,6 +99,11 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
         navigation = header.contains("exact_links_router(");
         appearance = crate::selection::appearance(&plan);
         heading = navigation || crate::selection::heading(&plan);
+        button = crate::selection::native(&plan, "Button");
+        field = crate::selection::native(&plan, "Field");
+        if button || field { sources.push(root().join("apple/swift/Control.swift")); }
+        if button { sources.push(root().join("apple/swift/Button.swift")); }
+        if field { sources.push(root().join("apple/swift/Field.swift")); }
         let registry = if appearance { registry } else { registry + "extension SessionView { func style(_ id: UInt32) {} ; func refreshAppearance() {} ; func mountOrder(_ roots: [UInt32]) -> [UInt32] { snapshot?.subtree(roots) ?? [] } }\n" };
         if appearance { sources.push(root().join("apple/swift/Style.swift")); }
         let registry = if heading { registry } else { registry + "extension SessionView { func headingFont(_ id: UInt32) -> UIFont? { nil } }\n" };
@@ -132,11 +112,7 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
         fs::write(out.join("Links.swift"), registry).map_err(|e| e.to_string())?;
         sources.push(out.join("Links.swift"));
         if development {
-            fs::write(
-                bundle.join("hello.sites"),
-                map.development_table(&bytes, &root())?,
-            )
-            .map_err(|e| e.to_string())?;
+            fs::write(bundle.join("hello.sites"), map.development_table(&bytes, &root())?).map_err(|e| e.to_string())?;
         }
         fs::write(bundle.join("hello.plan"), bytes).map_err(|e| e.to_string())?;
         if app == "notes" {
@@ -162,13 +138,7 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
             sources.push(root().join("apple/swift/Navigation.swift"));
         }
         if development && app == "notes" {
-            sources.push(root().join("apple/tests/swift/Notes.swift"));
-            sources.push(root().join("apple/tests/swift/Comparison.swift"));
-            sources.push(root().join("apple/tests/swift/Fixtures.swift"));
-            sources.push(root().join("apple/tests/swift/Drawing.swift"));
-            sources.push(root().join("apple/tests/swift/SceneChecks.swift"));
-            sources.push(root().join("apple/tests/swift/Timing.swift"));
-            sources.push(root().join("apple/tests/swift/Back.swift"));
+            sources.extend(["Notes", "Comparison", "Fixtures", "Drawing", "SceneChecks", "Buttons", "Fields", "Timing", "Back"].map(|name| root().join(format!("apple/tests/swift/{name}.swift"))));
         }
     }
     let bridge = if reference {
@@ -178,52 +148,20 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
     };
     fs::write(out.join("Bridge.h"), bridge).map_err(|e| e.to_string())?;
     let mut args = strings(&[
-        "--sdk",
-        sdk_name,
-        "swiftc",
-        "-parse-as-library",
-        "-Osize",
-        "-whole-module-optimization",
-        "-swift-version",
-        "5",
-        "-module-name",
-        "ExactHello",
-        "-sdk",
-        &sdk,
-        "-target",
-        triple,
-        "-import-objc-header",
+        "--sdk", sdk_name, "swiftc", "-parse-as-library", "-Osize", "-whole-module-optimization",
+        "-swift-version", "5", "-module-name", "ExactHello", "-sdk", &sdk,
+        "-target", triple, "-import-objc-header",
     ]);
     args.push(out.join("Bridge.h").display().to_string());
-    args.extend([
-        "-I".into(),
-        out.display().to_string(),
-        "-I".into(),
-        root().join("apple/include").display().to_string(),
-        "-module-cache-path".into(),
-        root()
-            .join("target/skelios/swift-cache")
-            .display()
-            .to_string(),
-    ]);
+    for directory in [out.clone(), root().join("apple/include")] {
+        args.extend(["-I".into(), directory.display().to_string()]);
+    }
+    args.extend(["-module-cache-path".into(), root().join("target/skelios/swift-cache").display().to_string()]);
     if !development {
-        args.extend(strings(&[
-            "-Xfrontend",
-            "-disable-reflection-metadata",
-            "-Xlinker",
-            "-no_function_starts",
-        ]));
+        args.extend(strings(&["-Xfrontend", "-disable-reflection-metadata", "-Xlinker", "-no_function_starts"]));
     }
-    if heading { args.extend(strings(&["-D", "HEADING"])); }
-    if appearance { args.extend(strings(&["-D", "APPEARANCE"])); }
-    if navigation {
-        args.extend(strings(&["-D", "NAVIGATION"]));
-    }
-    if app == "notes" {
-        args.extend(strings(&["-D", "NOTES"]));
-    }
-    if development {
-        args.extend(strings(&["-D", "DEVELOPMENT"]));
+    for (needed, flag) in [(heading,"HEADING"), (button,"BUTTON"), (field,"FIELD"), (appearance,"APPEARANCE"), (navigation,"NAVIGATION"), (app == "notes","NOTES"), (development,"DEVELOPMENT")] {
+        if needed { args.extend(strings(&["-D", flag])); }
     }
     if simulator {
         sources.push(root().join("apple/swift/Observation.swift"));
@@ -231,30 +169,13 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
             sources.push(root().join("apple/swift/AppliedTree.swift"));
         }
         args.extend(strings(&["-D", "OBSERVATION"]));
-        run(
-            "xcrun",
-            &[
-                strings(&[
-                    "--sdk",
-                    sdk_name,
-                    "clang",
-                    "-target",
-                    triple,
-                    "-isysroot",
-                    &sdk,
-                    "-Oz",
-                    "-c",
-                ]),
-                vec![
-                    root().join("apple/swift/Clock.c").display().to_string(),
-                    "-I".into(),
-                    root().join("apple/include").display().to_string(),
-                    "-o".into(),
-                    out.join("Clock.o").display().to_string(),
-                ],
-            ]
-            .concat(),
-        )?;
+        let mut clock = strings(&["--sdk", sdk_name, "clang", "-target", triple, "-isysroot", &sdk, "-Oz", "-c"]);
+        clock.extend([
+            root().join("apple/swift/Clock.c").display().to_string(),
+            "-I".into(), root().join("apple/include").display().to_string(),
+            "-o".into(), out.join("Clock.o").display().to_string(),
+        ]);
+        run("xcrun", &clock)?;
         args.push(out.join("Clock.o").display().to_string());
     }
     args.extend(sources.iter().map(|p| p.display().to_string()));
@@ -275,20 +196,8 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
         args.push(archive.display().to_string());
     }
     args.extend(strings(&[
-        "-framework",
-        "UIKit",
-        "-framework",
-        "QuartzCore",
-        "-framework",
-        "Security",
-        "-liconv",
-        "-Xlinker",
-        "-dead_strip",
-        "-Xlinker",
-        "-no_adhoc_codesign",
-        "-Xlinker",
-        "-map",
-        "-Xlinker",
+        "-framework", "UIKit", "-framework", "QuartzCore", "-framework", "Security", "-liconv",
+        "-Xlinker", "-dead_strip", "-Xlinker", "-no_adhoc_codesign", "-Xlinker", "-map", "-Xlinker",
     ]));
     args.push(out.join("link.map").display().to_string());
     if !simulator {
@@ -308,26 +217,10 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
     let markers = [
         ("--open-own-url", holds("--open-own-url"), development),
         ("ownURL", holds("ownURL"), development),
-        (
-            "exact_session_development_sites",
-            symbols.contains("exact_session_development_sites"),
-            development && !reference,
-        ),
-        (
-            "accessibility automation entry unavailable",
-            holds("accessibility automation entry unavailable"),
-            development && app == "notes",
-        ),
-        (
-            "revisionWork",
-            !reference && symbols.contains("revisionWork"),
-            development && !reference,
-        ),
-        (
-            "sceneDidBecomeActive",
-            symbols.contains("sceneDidBecomeActive"),
-            development,
-        ),
+        ("exact_session_development_sites", symbols.contains("exact_session_development_sites"), development && !reference),
+        ("accessibility automation entry unavailable", holds("accessibility automation entry unavailable"), development && app == "notes"),
+        ("revisionWork", !reference && symbols.contains("revisionWork"), development && !reference),
+        ("sceneDidBecomeActive", symbols.contains("sceneDidBecomeActive"), development),
         ("org.exact.skeleton", holds("org.exact.skeleton"), simulator),
     ];
     if let Some((marker, found, _)) = markers.iter().find(|(_, found, want)| found != want) {
@@ -336,31 +229,12 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
         } else {
             format!("the {flavor} {platform} executable lacks {marker:?}, so its absence elsewhere proves nothing; name a marker the instrument links")
         };
-        return Err(Failure::finding(
-            message,
-            &[
-                "cargo",
-                "run",
-                "-p",
-                "exact-apple-tool",
-                "--",
-                "build",
-                platform,
-            ],
-        ));
+        return Err(Failure::finding(message, &["cargo", "run", "-p", "exact-apple-tool", "--", "build", platform]));
     }
     run("xcrun", &["strip".into(), executable.display().to_string()])?;
     fs::write(bundle.join("Info.plist"), plist(&identifier)).map_err(|e| e.to_string())?;
     if simulator {
-        run(
-            "/usr/bin/codesign",
-            &[
-                "--force".into(),
-                "--sign".into(),
-                "-".into(),
-                bundle.display().to_string(),
-            ],
-        )?;
+        run("/usr/bin/codesign", &["--force".into(), "--sign".into(), "-".into(), bundle.display().to_string()])?;
     }
     let executable_bytes = fs::metadata(&executable).map_err(|e| e.to_string())?.len();
     let ledger = ledger::of_bundle(&out.join("link.map"), &bundle, &executable)?;
@@ -371,27 +245,13 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
             ledger.values().sum::<u64>()
         )));
     }
-    let product = Product {
-        bundle_bytes,
-        bundle,
-        executable,
-        identifier,
-        executable_bytes,
-        ledger,
-    };
-    fs::write(
-        out.join("product.json"),
-        serde_json::to_vec_pretty(&product).unwrap(),
-    )
-    .map_err(|e| e.to_string())?;
+    let product = Product { bundle_bytes, bundle, executable, identifier, executable_bytes, ledger };
+    fs::write(out.join("product.json"), serde_json::to_vec_pretty(&product).unwrap()).map_err(|e| e.to_string())?;
     Ok(product)
 }
 
 pub fn outcome(product: &Product) -> Result<Outcome> {
-    let mut outcome = Outcome::new(
-        serde_json::to_value(product).unwrap(),
-        "The Apple bundle is linked.",
-    );
+    let mut outcome = Outcome::new(serde_json::to_value(product).unwrap(), "The Apple bundle is linked.");
     for path in [
         product.executable.clone(),
         product.bundle.join("Info.plist"),

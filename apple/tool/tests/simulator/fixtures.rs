@@ -518,3 +518,9 @@ mod reader;
 
 #[path = "rulings.rs"]
 mod rulings;
+
+#[path = "buttons.rs"]
+mod buttons;
+
+#[path = "fields.rs"]
+mod fields;

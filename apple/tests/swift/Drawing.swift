@@ -7,10 +7,10 @@ func colour(_ colour: UIColor?, in view: UIView) -> [CGFloat] {
     return [r, g, b, a]
 }
 func appearance(_ view: UIView) -> [String: Any] {
-    let label = view as? UILabel, font = label?.font
+    let label = view as? UILabel, field = view as? UITextField, font = label?.font ?? field?.font
     let weight = (font?.fontDescriptor.object(forKey: .traits) as? [UIFontDescriptor.TraitKey: Any])?[.weight] as? NSNumber
     return ["font": font.map { [$0.fontName, $0.pointSize, weight ?? 0] as [Any] } ?? [],
-            "ink": colour(label?.textColor, in: view), "background": colour(view.backgroundColor, in: view),
+            "ink": colour(label?.textColor ?? field?.textColor, in: view), "background": colour(view.backgroundColor, in: view),
             "alpha": view.alpha, "opacity": view.layer.opacity, "isHidden": view.isHidden,
             "clips": view.clipsToBounds, "direction": view.effectiveUserInterfaceLayoutDirection.rawValue]
 }
@@ -30,6 +30,7 @@ func contentPixels(_ host: SessionView) -> Data {
 func renderingSeed(_ host: SessionView) {
     guard let label = host.views.keys.sorted().compactMap({ host.views[$0] as? UILabel }).first else { return }
     switch host.seed {
+    case "field-keeps-enabled": for field in host.views.values.compactMap({ $0 as? UITextField }) { field.isEnabled = true }
     case "drops-joined-tail": for control in host.views.values.compactMap({$0 as? UIControl}) {control.accessibilityLabel=control.accessibilityLabel?.components(separatedBy:" ").first}
     case "render-font-name": label.font = UIFont(name: "Courier", size: label.font.pointSize)!
     case "render-font-size": label.font = label.font.withSize(label.font.pointSize + 4)

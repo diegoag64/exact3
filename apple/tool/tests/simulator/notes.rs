@@ -44,7 +44,7 @@ fn find(e: &mut impl Engine, id: &str) -> Option<u32> {
         _ => panic!("Find returns a node"),
     }
 }
-fn prepare() -> Result<(Vec<Value>, Vec<u8>)> {
+pub(super) fn prepare() -> Result<(Vec<Value>, Vec<u8>)> {
     let app = root().join("apps/notes");
     let table: toml::Value =
         toml::from_str(&fs::read_to_string(app.join("slice.toml")).unwrap()).unwrap();

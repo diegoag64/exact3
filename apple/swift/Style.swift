@@ -31,7 +31,6 @@ extension SessionView {
     }
     func clip(_ id: UInt32, _ view: UIView) {
         let r: ExactSceneClipRect? = snapshot?.row(id, .cliprect)
-
         guard let r = r else { view.layer.mask = nil; return }
         let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer(); mask.frame = seeded("moves-scroll-clip") ? CGRect(origin:.zero,size:view.bounds.size) : view.bounds
         mask.path = CGPath(rect: CGRect(x: CGFloat(r.x), y: CGFloat(r.y), width: CGFloat(r.width), height: CGFloat(r.height)), transform: nil); view.layer.mask = mask

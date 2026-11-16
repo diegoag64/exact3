@@ -122,7 +122,7 @@ func fixtureRuns(_ host: SessionView, completion: @escaping ([[String: Any]]) ->
                 if view.seed == "drops-fixture-action" { for control in view.views.values.compactMap({ $0 as? UIControl }) {control.removeTarget(nil, action:nil,for:.allEvents)} }
             } catch { failures.append(String(describing: error)) }
             comparePresentation(view, expected: expected) { checks in
-                record(checks + scenePressChecks(view, expected))
+                record(checks + sceneInputChecks(view, expected))
                 for node in expected.nodes where expected.inert(node.node) || node.flags & SceneFlag.disabled != 0 {
                     guard let control=view.views[node.node] as? UIControl else {continue};let count=presses.count
                     control.sendActions(for:.touchUpInside)

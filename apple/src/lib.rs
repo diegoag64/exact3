@@ -213,6 +213,18 @@ pub unsafe extern "C" fn exact_session_press(raw: *mut c_void, target: *const Ta
     })
 }
 /// # Safety
+/// Session and target are live; text is readable for len. This posts without running a handler.
+#[no_mangle]
+pub unsafe extern "C" fn exact_session_text(raw: *mut c_void, target: *const Target, bytes: *const u8, len: usize) -> bool {
+    let s = &mut *raw.cast::<Session>();
+    let t = *target;
+    let result = read(bytes, len).map(str::to_owned);
+    match result {
+        Ok(text) => s.post(Event::Shown { revision: t.revision, generation: t.generation, input: Box::new(Event::Text { node: t.node, text }) }),
+        Err(error) => s.record(Err(error)),
+    }
+}
+/// # Safety
 /// Session is live and exclusive. Called only after a completed platform pop.
 #[no_mangle]
 pub unsafe extern "C" fn exact_session_back(raw: *mut c_void) -> bool {

@@ -58,3 +58,15 @@ fn hello_reaches_no_heading_adapter() {
     let plan=contract::compile_path_mapped(&crate::root().join("apps/hello/app.contract")).unwrap().0;
     assert!(!heading(&plan));
 }
+
+#[test]
+fn native_sources_follow_the_control_kinds_the_plan_reaches() {
+    for (body, button, field) in [
+        ("text \"Hello\"", false, false),
+        ("button\n      text \"Action\"", true, false),
+        ("input value=\"Value\"", false, true),
+    ] {
+        let plan = contract::compile(&format!("component Test\n  view\n    {body}\n")).unwrap();
+        assert_eq!((native(&plan, "Button"), native(&plan, "Field")), (button, field));
+    }
+}

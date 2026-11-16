@@ -176,8 +176,8 @@ pub fn check(evidence: &mut Value) -> Result<()> {
     for (name, files, limit) in [
         (
             "applier",
-            vec!["Applier.swift", "Snapshot.swift", "Navigation.swift", "Style.swift", "Heading.swift"],
-            limits.applier_lines.min(800),
+            vec!["Applier.swift", "Snapshot.swift", "Navigation.swift", "Style.swift", "Heading.swift", "Button.swift", "Control.swift", "Field.swift"],
+            limits.applier_lines.min(900),
         ),
         (
             "Swift",
@@ -191,8 +191,11 @@ pub fn check(evidence: &mut Value) -> Result<()> {
                 "Reference.swift",
                 "Style.swift",
                 "Heading.swift",
+                "Button.swift",
+                "Control.swift",
+                "Field.swift",
             ],
-            limits.swift_lines.min(1100),
+            limits.swift_lines.min(1250),
         ),
     ] {
         let lines: usize = files

@@ -23,7 +23,7 @@ func platformTree(_ host: SessionView) -> NSDictionary {
                 max(-$0.adjustedContentInset.left, $0.contentSize.width - $0.bounds.width + $0.adjustedContentInset.right),
                 max(-$0.adjustedContentInset.top, $0.contentSize.height - $0.bounds.height + $0.adjustedContentInset.bottom)] } ?? []
             return [["scroll": extent + (scroll.map { [$0.contentOffset.x, $0.contentOffset.y] } ?? []), "node": view.tag, "class": String(describing: type(of: view)),
-                     "frame": rect(view.convert(view.bounds, to: space ?? host)), "text": (view as? UILabel)?.text ?? "",
+                     "frame": rect(view.convert(view.bounds, to: space ?? host)), "text": (view as? UILabel)?.text ?? (view as? UITextField)?.text ?? "",
                      "enabled": (view as? UIControl)?.isEnabled ?? view.isUserInteractionEnabled,
                      "element": view.isAccessibilityElement, "hidden": view.accessibilityElementsHidden,
                      "label": view.accessibilityLabel ?? "", "traits": view.accessibilityTraits.rawValue,
@@ -45,6 +45,8 @@ func platformTree(_ host: SessionView) -> NSDictionary {
         if let other = view as? SessionView, other !== host { return [] }
         if view !== host && (view.isHidden || view.alpha <= 0) { return [] }
         if view is UINavigationBar { return [] }
+        // Native control internals are UIKit's; face/value checks use its public surface.
+        if host.views[UInt32(clamping: view.tag)] === view && (view is UIButton || view is UITextField) { return [] }
         let children = view.subviews.flatMap(unmapped)
         if host.views[UInt32(clamping: view.tag)] === view { return children }
         return [["class": String(describing: type(of: view)), "frame": rect(view.convert(view.bounds, to: host)),

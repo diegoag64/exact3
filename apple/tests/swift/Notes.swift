@@ -12,6 +12,7 @@ final class NotesDrive {
     init(_ host: SessionView) { self.host = host }
     func start() {
         do {
+            if CommandLine.arguments.contains("--native-field-suite") { host.seedOverride = "" }
             try enablePlatformAccessibility()
             if CommandLine.arguments.contains("--applier-fixtures") {
                 try fixtureRuns(host) { [self] rows in write(["fixtures": rows]) }
@@ -85,12 +86,15 @@ final class NotesDrive {
         ancestor.accessibilityElementsHidden = hidden
         let a11y = external.filter { $0["node"] != nil }.map { ["label": $0["label"]!, "traits": $0["traits"]!] }
         let expected = snapshot.order.filter { snapshot.role($0) != .none }.map {
-            ["label": snapshot.name($0), "traits": snapshot.role($0).traits.rawValue] as [String: Any]
+            ["label": snapshot.name($0), "traits": snapshot.role($0).traits.union(snapshot.node($0)?.kind == SceneKind.field.rawValue ? UITextField().accessibilityTraits : []).rawValue] as [String: Any]
         }
         records.append(["step":at+1,"delivery": result["delivery"] ?? NSNull(), "cancelled": result["cancelled"] ?? [], "name": current["name"] ?? "", "texts": texts, "url": result["url"] ?? "",
             "accessibility": a11y, "expectedAccessibility": expected, "windowAccessibility": external, "pushed": host.navigation.values.contains { $0.viewControllers.count > 1 }, "turns": result["turns"] ?? [],
             "presses": presses, "checks": checks + host.workFailures, "work": host.workHistory, "trace": host.navigationTrace, "objects": host.views.keys.sorted(), "refusal": result["refusal"] as? String ?? "", "presenterFailure": host.failure?.text ?? "", "refusedChanges": host.refusedChanges])
         at += 1; finishing = false; host.afterPresentation = nil
+        if at == 7 && CommandLine.arguments.contains("--native-field-suite") {
+            fieldAcceptance(host, nodes["title"]!) { [self] failures in write(["fields": failures]) }; return
+        }
         DispatchQueue.main.async { [weak self] in self?.next() }
     }
     func write(_ value: [String: Any]) {

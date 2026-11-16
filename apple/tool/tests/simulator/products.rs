@@ -103,11 +103,13 @@ pub(super) fn comparison_programs() -> Vec<Value> {
     let mut returned=app("entry-scroll-offset-restored",vec![scrolled.clone(),pushed,scrolled]);returned["personScroll"]=json!(true);returned["press"]=json!(1);result.push(returned);
     result.extend([json!({"name":"ack-held-one-update","timing":1}),json!({"name":"ack-held-two-updates","timing":2})]);
     result.extend(super::rulings::programs());
+    result.extend(super::buttons::programs());
+    result.extend(super::fields::programs());
     result
 }
 
 #[test]
-#[ignore = "A native Button must have the platform appearance and title before its adapter lands."]
+#[ignore = "creates and deletes its own simulator for the native platform title"]
 fn native_button_has_platform_appearance_and_title() {
     let mut t = list();
     t.items[1].node.kind = Kind::Button as u32;

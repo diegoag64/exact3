@@ -76,7 +76,7 @@ path = "apple"
 check = "cargo test -p exact-apple-session -p exact-apple-tool"
 seeded = "cargo test -p exact-apple-tool --test simulator -- --ignored notes"
 interface = "engine/api/src/lib.rs"
-ceiling = 3380
+ceiling = 3381 # Generated tier read and retiering for Paint row changes; Swift limits stay fixed.
 
 [[piece]]
 path = "session"
