@@ -48,6 +48,7 @@ cargo test -p exact-apple-tool --test simulator -- --ignored walking_skeleton
 cargo test -p exact-apple-tool --test ratchets -- --ignored
 ```
 
+<<<<<<< ours
 The notes test builds its plan from `apps/notes/app.contract`, selects steps
 from `slice.toml` and embeds their JSON and fixture bodies in a development
 bundle. A press first hit-tests the visible text centre from the window and requires the
@@ -256,3 +257,400 @@ at moved frames, with plain and rounded backgrounds; no first-revision defect re
 `applier_fix_seeds` restores each of the four fixed defects and sets first-revision paint
 frames to zero. Every mutation must fail its corresponding comparison.
 Clip input remains represented by the two exact observations in `awaited.toml`.
+=======
+Device executable and bundle sizes must stay at or below `ratchets.toml`'s
+ceilings. `ledger.toml` attributes every measured byte by group; its measured
+groups must sum exactly to the measured executable and bundle. A recorded
+group may grow by the larger of 1% and 256 bytes. New groups fail; smaller or
+missing groups pass. Totals more than 1% below their ceilings produce advice
+and replacement tables in `result.ratchets.advice`, without a finding.
+
+To re-record, run `prebuild device` and both `build device` commands above.
+Copy each build result's `ledger` to its app table in `ledger.toml`, and its
+`executable_bytes` and `bundle_bytes` to `[device.<app>]` in `ratchets.toml`,
+then run the ratchet recheck. Size failures print the groups that grew and the
+tables to write after attribution. The applier is also held below 500 lines.
+
+## Launch
+
+`launchProxy` reads kernel process start to the target time of the first
+post-commit display-link callback. It estimates a display opportunity; an
+outside observation is needed to establish presentation. Simulator checks
+report ten interleaved hello/reference pairs with medians, max-minus-min
+spreads and paired differences. A device comparison must use the same boundary
+for every app; a commit time, a predicted vsync and an observed presentation
+are different boundaries.
+
+Device observation specimens are release builds with a common draw boundary.
+Their labels record the first content draw inside the initial Core Animation
+commit. The launch stamp predicts the first display-grid instant strictly
+after that draw, using the display link's timestamp and measured interval,
+including when its callback arrives late. This matches exact2's `present`
+estimator; a trace must still establish whether the predicted frame presented.
+The original callback target remains as `postCommitDisplayLinkTargetUnix`.
+Set `EXACT_PHONE_IDENTITY` to the signing identity and `EXACT_PHONE_PROFILE`
+to a provisioning profile file that covers both dedicated identifiers. These
+values remain in the environment; the build does not save them in source.
+Missing variables refuse with the environment class before compilation.
+
+```sh
+cargo run -p exact-apple-tool -- prebuild device
+cargo run -p exact-apple-tool -- build device observe
+cargo run -p exact-apple-tool -- build device observe reference
+cargo run -p exact-apple-tool -- launch session 15 target/skelios/device-hello-release-observe/Hello.app target/skelios/device-reference-release-observe/Hello.app
+```
+
+Observation products use `org.exact3-phone.hello` and
+`org.exact3-phone.reference`, in separate `*-release-observe` directories.
+The unsigned size specimens retain their identifiers, compile flags and bytes.
+The SDK check `observation_specimens_preserve_ratcheted_bytes_at_signature`
+builds both forms and compares the complete unsigned executable, plist and plan
+before and after reaching the observation build's signing callback.
+
+A session requires exactly one connected physical device. Every specimen must
+have a distinct, uninstalled `org.exact3-phone.` identifier and a valid signature.
+It installs all specimens, then launches them in argument order in each round,
+discarding the first round. The standalone collector checks the lock and power
+flags exposed by the device tool and rests ten seconds before every launch.
+The physical comparison below uses a temporary adapter that reads the
+observation specimens’ power and thermal reports around each exact2 launch.
+
+Each process supplies its own unique `--tree` document. Missing, stale,
+ambiguous or inconsistent stamps refuse the session. Every reading, including
+discarded launches, is printed and saved under a unique `target/phone/`
+directory. The envelope and `summary.json` contain retained readings, medians,
+minima, max-minus-min spreads, and every later-minus-earlier paired difference.
+`readings.jsonl` and the copied documents survive a failure. Normal completion
+and reported failures terminate only recorded app PIDs and attempt to uninstall
+every installed specimen, reporting every cleanup failure. Host and device wall
+clocks must agree for the process-start freshness check.
+
+`launch device N signed.app` remains an alias for a one-specimen session.
+Physical measurements and equality with another tree's presented frame require
+qualification on the phone. The simulator proxy retains its original
+post-commit display-link target. Neither prediction records render-server presentation.
+Xcode's App Launch initial-frame phase is separate evidence: its installed
+model ends that phase at the initial Core Animation commit.
+
+On an iPhone Duo (iPhone19,4), iOS 27.1, one sitting retained fifteen
+process-cold launches of each specimen in exact3, exact2, reference order.
+Each specimen's first launch after install was discarded; every launch
+followed ten seconds of rest. All reports in this acquisition agree: Low Power
+Mode off, thermal nominal, battery full and level 100% throughout. Reports
+from exact3 and reference bracket each retained exact2 launch. There are no
+locked launches, missing-document retries or thermal discards in that block.
+
+The attempted single App Launch recording covers those launches and reaches
+its 18-minute time limit. Its host process does not finalize within the
+twenty-minute bound after acquisition; termination returns exit 1. Export of
+the saved bundle fails with `Document Missing Template Error`. Consequently
+this block has predictions, no usable current App Launch witnesses or phases.
+
+The authorized fallback without a recorder is attempted once. Its first five
+observation reports have thermal state 2 and its sixth state 1; all report
+Low Power Mode off and battery full at 100%. Each launch is discarded; the first five refusals rest sixty seconds.
+The sixth ends the session, with zero fallback launches retained. No short
+witness block is started after this condition stop. Nothing on the phone is
+changed. All specimens are uninstalled and the dedicated prefix inventory
+is empty. This pass retains fifteen per specimen but does not complete the
+fallback or obtain a new phase comparison.
+
+| Current fifteen-launch draw-grid prediction or pair | N | Median ms | Minimum ms | Spread ms |
+| --- | --- | --- | --- | --- |
+| exact2 hello | 15 | 88.800 | 80.600 | 40.100 |
+| exact3 hello | 15 | 113.533 | 99.132 | 22.313 |
+| UIKit reference | 15 | 106.958 | 97.152 | 95.422 |
+| exact3 − exact2 | 15 | 22.909 | -10.606 | 45.055 |
+| exact3 − reference | 15 | 7.709 | -79.041 | 97.408 |
+
+The App Launch values below are the earlier three-launch block, retained
+as historical evidence, not witnesses of the fifteen launches above. Its
+interval is PID-resolved kernel first-thread creation to Initial Frame
+Rendering end, with exec independently confirmed. The installed lifecycle
+model ends that phase at the initial Core Animation commit.
+
+| Prior App Launch reading or pair | N | Median ms | Minimum ms | Spread ms |
+| --- | --- | --- | --- | --- |
+| exact2 hello | 3 | 92.449 | 77.700 | 33.908 |
+| exact3 hello | 3 | 106.159 | 100.650 | 5.592 |
+| UIKit reference | 3 | 105.864 | 104.705 | 8.157 |
+| exact3 − exact2 | 3 | 8.201 | -5.449 | 33.991 |
+| exact3 − reference | 3 | 0.295 | -12.212 | 13.749 |
+
+The phase table is likewise from the earlier block (three per specimen).
+Repeated rows are summed within each process; spread is maximum minus minimum.
+The creation interval and gaps are derived; other labels are exported rows.
+A dash means no exported row, not zero cost. There is no separate dynamic
+loading row, and medians of phases need not sum to the median total.
+
+| Prior App Launch phase (N=3 per specimen) | exact2 median / spread ms | exact3 median / spread ms | UIKit median / spread ms |
+| --- | --- | --- | --- |
+| Process creation to first lifecycle row | 0.937 / 13.063 | 0.742 / 0.222 | 0.689 / 9.660 |
+| Initializing - System Interface Initialization | 11.836 / 3.626 | 9.037 / 3.456 | 8.407 / 3.233 |
+| Initializing - Static Runtime Initialization | 3.846 / 1.671 | 3.946 / 0.535 | 3.984 / 0.566 |
+| Launching - UIKit Initialization | 15.845 / 2.690 | 71.120 / 2.389 | 76.439 / 1.586 |
+| Launching - UIKit Scene Creation | 8.057 / 1.404 | 7.291 / 0.308 | 7.472 / 0.778 |
+| Launching - didFinishLaunchingWithOptions() | 6.723 / 10.903 | — (no row) | — (no row) |
+| Launching - sceneWillConnectTo() | 5.523 / 1.257 | 3.345 / 0.445 | 3.225 / 0.149 |
+| Launching - sceneWillEnterForeground() | 0.001 / 0.001 | — (no row) | — (no row) |
+| Launching - Initial Frame Rendering | 20.974 / 9.952 | 6.314 / 4.447 | 4.601 / 0.336 |
+| Gaps between exported launch rows | 7.738 / 4.497 | 0.487 / 0.612 | 0.215 / 0.257 |
+
+Exact2 remains faster than the reference in the fifteen-launch prediction
+block: 88.800 versus 106.958 ms. Inspection of all three bundles finds scene
+manifests in all three and no launch storyboard in any. Exact3 and reference
+have identical plists: named scene configuration, explicit scene delegate,
+empty `UILaunchScreen`, minimum iOS 16, hidden status bar and controller-based
+status-bar appearance disabled. Exact2 uses a minimal scene manifest, an
+unnamed configuration supplied by its delegate, a named launch-screen color,
+minimum iOS 17 and neither status-bar override. There is no reference-only
+scene manifest or storyboard. The inspection does not establish a time cost
+for these differences; no specimen configuration is changed.
+
+Before drawing, exact2 records constructor facts and starts declared preloads,
+creates its session and host hooks in `didFinishLaunching`, creates its window
+and view during scene connection, then boots the baked plan and applies its
+first tree at layout. Exact3 creates the window, reads `hello.plan`, boots
+and lays out its Rust session and applies its snapshot. The reference follows
+the same window path and creates and sizes one UIKit label. Exact2 implements
+`didFinishLaunching` and `sceneWillEnterForeground`; the other two do not,
+so absent trace rows do not imply zero work. The earlier three witnesses put
+UIKit initialization at 15.845 / 71.120 / 76.439 ms for exact2 / exact3 /
+reference and initial frame rendering at 20.974 / 6.314 / 4.601 ms. These older
+rows locate a difference but cannot attribute the fifteen-launch result.
+
+Exact2's constructor suppresses its metrics when `ActivePrewarm=1`; every
+retained log is unsuppressed, so prewarming does not explain its advantage.
+All thirty retained exact3 and reference documents report the same variable
+absent after the first frame; those later samples do not establish its
+constructor-time value. The remaining UIKit initialization difference and
+the reference's slow launches remain unexplained by this inspection.
+
+The earlier nine draw-grid predictions agree with their witnesses within
+one sampled display interval (16.668 ms), largest absolute gap 10.948 ms.
+There is no witness-agreement result for the new fifteen-launch block. The
+original later callback targets remain unqualified.
+
+| Signed installed payload | Executable bytes | Bundle bytes |
+| --- | --- | --- |
+| exact2 hello | 17,796,608 | 17,862,145 |
+| exact3 hello | 3,864,816 | 3,890,636 |
+| UIKit reference | 154,064 | 179,240 |
+
+These are logical sizes of signed payloads accepted by installation,
+measured before transfer and confirmed by installed-app inventory, not device
+filesystem readback or physical allocation. Exact2 source is
+`297d181c32a3020c93136d333e4f4c2b5d1f54e7`; exact3 observation source is
+`0bc56d9`. Its observation-only prewarm field preserves ordinary size bytes.
+
+This reading establishes fifteen valid draw-grid predictions per specimen
+in one nominal sitting, including paired differences and the slow reference
+launches. It supplies no new App Launch lifecycle timing or observed displayed
+frame. The earlier trace ends at an initial content commit; neither it nor
+the prediction establishes physical presentation, L2 content timing, causal
+configuration cost, oldest-device performance or field performance.
+
+### Configuration experiment, partial
+
+The fifteen-launch reading above is unchanged. A subsequent sitting starts only
+after discarded reference observations, two minutes apart, report thermal
+state 1 then nominal. Low Power Mode is off and the battery full at 100%.
+Control A and full-configuration B have distinct dedicated bundle identifiers.
+Both use the reference's screen and observation sources. B substitutes the
+minimum iOS 17 target and plist value, named launch-screen colour and asset,
+minimal scene manifest with an unnamed delegate-supplied configuration, absent
+status-bar overrides, and a delegate implementing `didFinishLaunching`.
+
+The first acquisition retains two nominal interleaved launches per specimen,
+with each first launch discarded and ten seconds of rest before every launch.
+Its three-minute App Launch recording exceeds a four-minute finalization
+bound; termination leaves a bundle that fails export with
+`Document Missing Template Error`. These two-launch predictions have no phases.
+One retry uses an 85-second recording and a ten-minute finalization bound.
+Three thermal-state-1 setup launches are discarded with sixty-second rests;
+the next setup round is nominal and discarded. Its first recorded round stops
+before exact3 because a specimen PID was not recorded as started by the
+adapter. The adapter refuses to terminate it. No further acquisition follows.
+All specimens are uninstalled and the dedicated prefix inventory is empty.
+
+The short retry recording finalizes and exports. A, exact2 and B supply one
+partial-round witness each; A and B agree on conditions around exact2. Exact3
+has no current witness. Five retained witnesses per variant were required;
+this experiment is incomplete. Values below are the single observed values,
+also their N=1 medians; no spread is established. Total is PID-resolved first
+thread creation to initial content commit, with exec independently checked.
+
+| Partial App Launch phase, ms | A (N=1) | B (N=1) | exact2 (N=1) | exact3 (N=0) |
+| --- | ---: | ---: | ---: | ---: |
+| Process creation to first lifecycle row | 0.668 | 0.556 | 0.914 | — |
+| Initializing - System Interface Initialization | 7.499 | 6.675 | 10.978 | — |
+| Initializing - Static Runtime Initialization | 4.477 | 4.129 | 4.293 | — |
+| Launching - UIKit Initialization | 71.730 | 74.121 | 15.410 | — |
+| Launching - UIKit Scene Creation | 6.865 | 6.357 | 7.406 | — |
+| Launching - didFinishLaunchingWithOptions() | — | 0.000 | 6.834 | — |
+| Launching - sceneWillConnectTo() | 3.150 | 3.223 | 5.469 | — |
+| Launching - sceneWillEnterForeground() | — | — | 0.001 | — |
+| Launching - Initial Frame Rendering | 4.199 | 4.142 | 19.877 | — |
+| Gaps between exported launch rows | 0.190 | 0.198 | 6.936 | — |
+| Total | 98.778 | 99.402 | 78.117 | — |
+
+The cause is not established by the required experiment. In this partial
+witness B remains 58.711 ms above exact2 in UIKit initialization, so all five
+configuration groups together do not remove that launch's gap. Main-thread
+samples resolve through the thread table and are restricted to each PID's
+UIKit interval. A has six consecutive 10 ms samples under the accessibility
+settings loader from 13.289 to 63.289 ms; B likewise from 15.900 to 65.900 ms.
+Both enter dyld beneath `GuidedAccessManager`'s client-bundle loading. Exact2
+has one brief sampled accessibility-loader stack and no sampled dyld bundle
+loading in its 15.410 ms UIKit interval. It still performs accessibility work;
+absence of a sample does not prove absence of a call. Exact2's executable
+directly links SafariServices and A/B do not. Eager loading of that dependency
+closure is a candidate explanation, rather than the constructor or declared
+preloads being established as the cause. The profile's configured period is
+10 ms despite a requested 1 ms; sample weights are not measured durations.
+No single-difference bisection, link counterfactual or exact3 before/after
+reading is completed. Exact3's regular and observation configuration is unchanged.
+
+### Direct-link experiment
+
+With nominal thermal reports, Low Power Mode off and battery full at 100%,
+three retained rounds per variant use one 85-second App Launch recording each,
+exported before the next round. Launch order is A, exact2, variant; first
+launches after installation are discarded and every launch rests ten seconds.
+C force-links all 22 direct dependencies present in exact2 and absent in A,
+verified with `otool -L`. Halving to D (11), E (5) and F (2) preserves the saving:
+SafariServices and ImageIO together remove the UIKit-initialization gap. Their
+individual necessity is unresolved. `-needed_framework` retains each load
+command; they use 96 and 80 header bytes, with zero added file bytes in the
+154,048-byte signed reference executable. Exact3 is unchanged; the proposed
+links fit its current header padding, but its resulting size and launch remain
+unmeasured. These attached development traces cannot establish whether the
+accessibility bundle loads without developer tools: a detached Home Screen
+launch with persisted loaded-image observations, then retrieval, would test
+that. All rounds are nominal, all exports succeed, and every prefix inventory
+is empty after uninstall. Below, each cell lists the three retained launches
+in order; total ends at initial content commit, not physical presentation.
+
+| Session (added links) | Bundle | UIKit initialization, ms | Total, ms |
+| --- | --- | --- | --- |
+| C (22) | A | 73.129, 74.691, 77.631 | 101.115, 108.796, 115.061 |
+| C (22) | exact2 | 25.514, 14.559, 14.296 | 113.719, 88.346, 88.826 |
+| C (22) | C | 19.345, 16.972, 17.068 | 54.459, 58.438, 60.588 |
+| D (11) | A | 73.928, 73.960, 78.255 | 103.150, 110.645, 115.144 |
+| D (11) | exact2 | 15.082, 16.409, 14.720 | 77.023, 105.335, 87.754 |
+| D (11) | D | 17.662, 17.245, 16.498 | 51.430, 62.560, 61.168 |
+| E (5) | A | 70.019, 73.988, 77.036 | 97.720, 112.189, 113.925 |
+| E (5) | exact2 | 18.261, 18.624, 15.135 | 82.343, 109.896, 89.968 |
+| E (5) | E | 20.981, 16.606, 17.227 | 55.283, 59.967, 61.045 |
+| F (2) | A | 74.064, 75.556, 75.835 | 101.457, 112.467, 112.842 |
+| F (2) | exact2 | 15.806, 18.353, 15.204 | 79.239, 108.103, 92.294 |
+| F (2) | F | 19.405, 18.248, 19.727 | 54.040, 59.880, 53.351 |
+
+### Individual links
+
+Three retained A/F/G/H rounds, first launches discarded, ten-second rests and
+one exported 85-second recording per round isolate the links at nominal thermal
+state, Low Power Mode off and full battery at 100%. SafariServices alone (G)
+matches the pair (F); ImageIO alone (H) does not. SafariServices is sufficient
+and necessary among these two candidates, with zero added signed reference file
+bytes. System load commands and the pass 6 dyld stacks do not isolate a smaller
+sufficient library in SafariServices' dependency closure.
+
+| Bundle | N | UIKit by launch, ms | Total by launch, ms | Median UIKit / total, ms |
+| --- | ---: | --- | --- | --- |
+| A | 3 | 72.315, 71.797, 120.985 | 99.117, 110.955, 153.899 | 72.315 / 110.955 |
+| F | 3 | 19.190, 17.758, 20.141 | 53.170, 62.790, 65.731 | 19.190 / 62.790 |
+| G | 3 | 19.227, 17.273, 18.385 | 52.855, 61.656, 63.087 | 18.385 / 61.656 |
+| H | 3 | 74.957, 71.094, 77.408 | 114.317, 99.303, 113.899 | 74.957 / 113.899 |
+
+### Hello with the sufficient link
+
+X and Y use identical hello sources; Y adds only a force-retained SafariServices
+load command, verified with otool -L. Three retained X/Y/A rounds use the same
+conditions, first-launch discard, ten-second rests and exported short
+recordings. Signed executables without the temporary stamp are 3,864,816 /
+3,864,816 bytes; delta +0. The table lists stamped test products. The file clock
+reads up to 17.345 ms later than App Launch across nine witnessed launches,
+exceeding the 10 ms agreement limit; the external lifecycle witness is
+authoritative.
+
+| Bundle | N | UIKit by launch, ms | Total by launch, ms | Median UIKit / total, ms | Signed executable bytes |
+| --- | ---: | --- | --- | --- | ---: |
+| X | 3 | 71.569, 77.116, 77.704 | 101.900, 120.510, 115.456 | 77.116 / 115.456 | 3,865,296 |
+| Y | 3 | 18.982, 17.973, 18.407 | 57.723, 73.589, 67.538 | 18.407 / 67.538 | 3,865,296 |
+| A | 3 | 73.213, 75.673, 90.774 | 102.185, 116.007, 122.048 | 75.673 / 116.007 | 154,544 |
+
+### Launches without recording
+
+Ten retained A/F/X/Y rounds use identical stamped products, ten-second rests and
+first-launch discards, with no lane-started recorder or debugger. Conditions
+stay nominal, Low Power Mode off and battery full. Paired medians are F - A
+-44.203 ms and Y - X -43.894 ms (N=10). A devicectl launch is still not a Home
+Screen tap. These later after-commit marks establish no presentation time or
+benefit across nearly every app. One partial attempt refused an unowned process
+and cleaned up; the full retry supplies these readings. All specimens are
+uninstalled, the inventory is empty, and build.rs and device.rs are unchanged.
+
+| Bundle | N | After-commit marks in round order, ms | Median, ms | Minimum, ms | Spread, ms |
+| --- | ---: | --- | ---: | ---: | ---: |
+| A | 10 | 101.622, 103.920, 107.090, 99.922, 100.740, 112.912, 98.295, 100.652, 97.799, 99.724 | 100.696 | 97.799 | 15.113 |
+| F | 10 | 57.333, 59.176, 60.471, 55.763, 58.582, 65.455, 54.998, 56.405, 64.709, 55.869 | 57.958 | 54.998 | 10.457 |
+| X | 10 | 104.382, 102.530, 151.637, 100.401, 116.323, 101.645, 97.092, 100.719, 101.877, 103.869 | 102.203 | 97.092 | 54.545 |
+| Y | 10 | 58.610, 65.159, 54.942, 59.798, 67.541, 58.550, 58.307, 54.883, 57.184, 61.656 | 58.580 | 54.883 | 12.658 |
+
+
+### Why linking SafariServices helps
+
+On an iPhone Duo (iPhone19,4), iOS 27.1, UIKit’s AccessibilitySettingsLoader
+and Guided Access client-bundle loads activate 437 delayed images; Foundation
+then resolves their framework paths and discovers classes. Early direct
+`dlopen` also saves time, while early `NSBundle` loading restores the cost.
+Five fresh Home Screen launches per app save 37.130 ms paired (A/G medians
+94.857/57.417 ms), beside 39.700 ms in the earlier development controls
+and 45.419 ms in five new pairs taken after retrieval.
+Both paths have the same main/commit image counts: A 650/1,093, G 1,251/1,257,
+with both accessibility bundles loaded at commit. One resumed prewarmed
+process per app is excluded. The link costs zero executable file bytes,
+about 2–3 ms before main and no measured added physical footprint in the
+controls; three hello pairs save 40.251 ms. MessageUI is the smallest of eight
+tested roots within a 10 ms tolerance of SafariServices, without proving a
+minimum. Recommend retaining `-needed_framework SafariServices` by default
+for iOS builds, provisionally qualified by this OS and policy reading. Withdraw
+or requalify it if paired in-process totals lose the saving, first-commit image
+growth is unexplained or the byte/memory tradeoff changes. Other OS versions,
+a policy-disabled phone and the smallest sufficient link remain unmeasured.
+The client load is conditional on Guided Access policy and bundle identity.
+No shipping link declaration changes here. Both test apps are removed and the
+test-prefix inventory is empty.
+[LLP 1177.013](../llp/1177.013-why-linking-safariservices-shortens-uikits-start.research.md)
+records the caller chain, individual Home Screen and control totals, memory,
+withdrawal conditions and limits.
+
+## Boundary
+
+`scene/tables/scene.json` generates the Rust C-layout records, C declarations,
+Swift getters and Rust JSON debug rendering during the Cargo build. Generated
+files are build outputs. Swift retains an immutable Rust-owned revision and
+keeps only platform objects by node id. Releasing a session does not invalidate
+a taken revision; the consumer releases each revision separately.
+
+Boot is synchronous in the closed boot set. M0 requests only `RunnerLinks::CORE`,
+settles the plan, sets the platform body size, lays out the safe-area viewport,
+and walks the settled kernel. Resize sets the runner's viewport and root font
+size, lays out again and walks again; each revision is a whole snapshot that
+follows the last one the host took, so an untaken one is replaced. M1 replaces
+the walk with change receipts and adds deltas, acknowledgement and coalescing. The only admitted node is text;
+the table also declares the three tier predicates the wider reader will use.
+
+UIKit supplies the body font, colour and background. Its label measurement is
+injected into the kernel; Swift applies the resulting frame without Auto
+Layout. The viewport comes from UIKit's safe area. Development provenance is
+generated from the compiler's mapped tag and the end of hello's single source
+line. M1 needs complete compiler expression ranges. Release omits this source
+table; the build checks the executable for its symbol and source filename.
+
+Owned sources contain no mutable globals. The copied kernel's colour-role
+implementation still has process-wide tables and thread state; moving those
+under the kernel/session is work for its owning lane. The two-session smoke
+test does not establish isolation for those colour operations.
+>>>>>>> theirs
