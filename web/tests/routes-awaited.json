@@ -21,10 +21,6 @@
         ]
       },
       {
-        "op": "reload",
-        "reason": "page lifecycle reload awaits comparison"
-      },
-      {
         "op": "pagehide",
         "reason": "page lifecycle pagehide awaits comparison"
       },

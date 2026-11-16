@@ -14,7 +14,8 @@ export async function observe(page,ref,p,i,errors){
   if(!i)await ref.page.navigate(ref.origin+want.url);
   else {
     const h=await ref.page.call('Page.getNavigationHistory'),delta=want.historyPosition-previous.historyPosition;
-    if(['back','forward'].includes(step.op)){
+    if(step.op==='reload')await ref.page.reload();
+    else if(['back','forward'].includes(step.op)){
       const index=h.currentIndex+(step.op==='back'?-1:1);if(index>0&&h.entries[index])await ref.page.call('Page.navigateToHistoryEntry',{entryId:h.entries[index].id});
     } else if(want.url!==previous.url||delta||want.visit!==previous.visit){
       // Native departure retains the pressed control in the bfcache. Arrival uses body focus.

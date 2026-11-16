@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {emittedTests} from '../routes-publication.mjs';import {keyboardTests} from '../keyboard-browser.mjs';
 let chrome, profile, socket, serial=0;
-const pending=new Map(),listeners=new Set(),errors=new Map();
+const pending=new Map(),listeners=new Set(),errors=new Map(),network=new Map();
 function call(method,params={},sessionId) {
   const id=++serial;return new Promise((resolve,reject)=>{
     const timeout=setTimeout(()=>{pending.delete(id);reject(Error(`${method} deadline`));},10000);
@@ -21,7 +21,7 @@ beforeAll(async()=>{
   profile=mkdtempSync(join(tmpdir(),'exact-routes-'));
   const executable=process.env.CHROME??(process.platform==='darwin'?'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome':Bun.which('google-chrome'));
   if(!executable)throw Error('Install Chrome or set CHROME');
-  chrome=Bun.spawn([executable,'--headless=new','--remote-debugging-port=0',`--user-data-dir=${profile}`,'--no-first-run','--disable-background-networking','about:blank'],{stdout:'ignore',stderr:'pipe'});
+  chrome=Bun.spawn([executable,'--no-sandbox','--headless=new','--remote-debugging-port=0',`--user-data-dir=${profile}`,'--no-first-run','--disable-background-networking','about:blank'],{stdout:'ignore',stderr:'pipe'});
   const reader=chrome.stderr.getReader();let output='';
   while(!output.includes('DevTools listening on ')){const {done,value}=await reader.read();if(done)throw Error(output);output+=new TextDecoder().decode(value);}
   const endpoint=output.match(/DevTools listening on (ws:\/\/\S+)/)[1];
@@ -29,7 +29,11 @@ beforeAll(async()=>{
   socket=new WebSocket(endpoint);await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});
   socket.onmessage=({data})=>{
     const m=JSON.parse(data);if(m.id){const p=pending.get(m.id);if(p){pending.delete(m.id);clearTimeout(p.timeout);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}}
-    else {if(m.method==='Runtime.exceptionThrown'){if(!errors.has(m.sessionId))errors.set(m.sessionId,[]);errors.get(m.sessionId).push(m.params);}for(const f of listeners)f(m);}
+    else {const net=network.get(m.sessionId);if(net){
+      if(m.method==='Page.frameNavigated'&&!m.params.frame.parentId)net.loader=m.params.frame.loaderId;
+      if(m.method==='Network.requestWillBeSent'){const ticket=/\/__work\/(\d+)$/.exec(m.params.request.url)?.[1];if(ticket)net.requests.set(m.params.requestId,{ticket:Number(ticket),loader:m.params.loaderId});}
+      if(m.method==='Network.loadingFailed'&&m.params.canceled){const request=net.requests.get(m.params.requestId);if(request)net.cancelled.push(request);}
+    }if(m.method==='Runtime.exceptionThrown'){if(!errors.has(m.sessionId))errors.set(m.sessionId,[]);errors.get(m.sessionId).push(m.params);}for(const f of listeners)f(m);}
   };
 },30000);
 afterAll(async()=>{
@@ -41,8 +45,9 @@ async function tab() {
   const {targetId}=await call('Target.createTarget',{url:'about:blank'});
   const {sessionId}=await call('Target.attachToTarget',{targetId,flatten:true});
   const send=(method,params)=>call(method,params,sessionId);
-  await send('Page.enable');await send('Runtime.enable');
-  return {sessionId,call:send,errors:()=>errors.get(sessionId)||[],
+  network.set(sessionId,{requests:new Map(),cancelled:[],loader:null});await send('Network.enable');await send('Page.enable');await send('Runtime.enable');
+  return {sessionId,call:send,aborts:()=>{const n=network.get(sessionId);return n.cancelled.filter(r=>r.loader===n.loader).map(r=>r.ticket);},errors:()=>errors.get(sessionId)||[],
+    async reload(){const loaded=event('Page.loadEventFired',sessionId);await send('Page.reload');await loaded;},
     async navigate(url){const loaded=event('Page.loadEventFired',sessionId);await send('Page.navigate',{url});await loaded;},
     async evaluate(expression){const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;},
     close:()=>call('Target.closeTarget',{targetId}),

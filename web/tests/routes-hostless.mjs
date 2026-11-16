@@ -4,38 +4,42 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {Node} from './saves-hostless.mjs';
 import {compareFrame,comparisons,at as checkpoint} from './comparison.mjs';
-import {documentFor,seeds,replyFor,history,listed,served} from './routes-publication.mjs';
+import {documentFor,seeds,replyFor,history as historyKey,listed,served} from './routes-publication.mjs';
 const sites=new Map();
 function site(path){if(!sites.has(path)){const table=JSON.parse(readFileSync(join(path,'routes.json'))),scripts=new Map();sites.set(path,{table,html:f=>readFileSync(join(path,f),'utf8'),script(f,html){if(!scripts.has(f))scripts.set(f,new vm.Script(html.split('<script>')[1].split('</script>')[0]));return scripts.get(f);}});}return sites.get(path);}
 export async function compareRoute(p,path){
   assert.ok(!p.unavailable,'reference unavailable: '+p.unavailable);
   const s=site(path),row=documentFor(s.table,p.scenario.entry),html=s.html(row.document);
-  const document={head:{insertAdjacentHTML(){}},title:html.match(/<title>(.*?)<\/title>/)?.[1],createElement(tag){return new Node(tag,this)},activeElement:null};
-  const root=document.body=new Node('body',document);document.currentScript={parentElement:root};
-  const location=new URL('https://routes.invalid'+p.scenario.entry),events=new Map(),entries=[],fetches=[];let at=-1;
+  let document,root,context,x,fetches=[];
+  const location=new URL('https://routes.invalid'+p.scenario.entry),events=new Map(),entries=[];let at=-1;
   const move=(value)=>{if(value===undefined)return;const url=new URL(value,location);location.href=url.href;};
-  const navigation={get currentEntry(){return this.entries()[at]},entries(){return entries.map((e,index)=>({index,key:String(index),url:location.origin+e.url,getState:()=>e.nstate}))},updateCurrentEntry({state}){entries[at].nstate=state;},addEventListener(name,f){events.set('navigation:'+name,[f]);},traverseTo(key){history.go(Number(key)-at);return {finished:new Promise(resolve=>queueMicrotask(resolve))};}};
+  const navigation={get currentEntry(){return this.entries()[at]},entries(){return entries.map((e,index)=>({index,key:String(index),url:location.origin+e.url,getState:()=>structuredClone(e.nstate)}))},updateCurrentEntry({state}){entries[at].nstate=structuredClone(state);},addEventListener(name,f){events.set('navigation:'+name,[f]);},traverseTo(key){history.go(Number(key)-at);return {finished:new Promise(resolve=>queueMicrotask(resolve))};}};
   const history={get state(){return entries[at]?.state},replaceState(state,_,url){move(url);entries[at<0?at=0:at]={...entries[at],state,url:location.pathname+location.search};},pushState(state,_,url){move(url);entries.length=++at;entries.push({state,url:location.pathname+location.search});},go(delta){const index=at+delta;if(!entries[index])return;at=index;move(entries[at].url);queueMicrotask(()=>{for(const f of events.get('navigation:currententrychange')||[])f({navigationType:'traverse'});});}};
   entries.push({url:location.pathname+location.search});at=0;
+  function boot(){events.clear();const row=documentFor(s.table,location.pathname+location.search),html=s.html(row.document);
+  document={head:{insertAdjacentHTML(){}},title:html.match(/<title>(.*?)<\/title>/)?.[1],createElement(tag){return new Node(tag,this)},activeElement:null};
+  root=document.body=new Node('body',document);document.currentScript={parentElement:root};
   // A browser rejects an aborted fetch with AbortError; the reply itself is scheduled by the history.
-  const context=vm.createContext({document,location,history,navigation,console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,
+  context=vm.createContext({document,location,history,navigation,console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,
     addEventListener(name,f){if(!events.has(name))events.set(name,[]);events.get(name).push(f)},
     fetch(url,options){fetches.push({url,options});return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError'))));},
   });
+    s.script(row.document,html).runInContext(context);x=root.routeCheck;assert.ok(x,'emitted route hook');
+  }
   compareFrame(row.status??200,served(p.entry),p.name+' document status','document status');
   if(p.entry.refusal?.reason==='UnknownRoute'){compareFrame({scripts:(html.match(/<script/g)||[]).length},{scripts:0},p.name+' stateless document','script');return 1;}
-  s.script(row.document,html).runInContext(context);
-  const x=root.routeCheck;assert.ok(x,'emitted route hook');
+  boot();
   if(p.entry.refusal){compareFrame(x.entry,p.entry,p.name+' entry refusal','entry');return 1;}
   const settle=async()=>{for(let n=0;n<6;n++)await Promise.resolve();};let frames=0;
   for(let i=0;i<p.expected.length;i++)try{
     if(i){const s=p.steps[i-1];
-      if(s.op==='back'||s.op==='forward')history.go(s.op==='back'?-1:1);
+      if(s.op==='reload'){for(const f of events.get('pagehide')||[])f({persisted:false});await settle();fetches=[];boot();}
+      else if(s.op==='back'||s.op==='forward')history.go(s.op==='back'?-1:1);
       else if(s.op==='reply')x.reply(s.ticket,replyFor(s,p.expected[i]));
       else if(s.op==='land')root.exact.land();
       else if(s.op==='quiet'){}
       else if(s.op==='press')root.querySelector(`[data-testid=${s.id}]`).click();
-      else if(s.op==='edit'){const n=root.querySelector('[data-testid=title]');n.value=s.value;n.dispatchEvent({type:'input'});}
+      else if(s.op==='edit'){const n=root.querySelector('[data-testid=title]');if(n){n.value=s.value;n.dispatchEvent({type:'input'});}}
       else if(s.op==='push'&&p.scenario.subject==='apps/notes')root.querySelector(`[data-testid=row-${s.url.split('/').at(-1)}]`).click();
       else if(s.op==='open'&&p.scenario.subject==='apps/notes')x.open(s.url);
       else if(s.url){const n=root.querySelector('[data-testid=destination]');n.value=s.url;n.dispatchEvent({type:'input'});root.querySelector(`[data-testid=${s.op==='replace'?'replaceTo':s.op}]`).click();}
@@ -48,7 +52,7 @@ export async function compareRoute(p,path){
     const expected={...p.expected[i]};delete expected.plain;delete expected.painted;compareFrame(f,expected,`${p.name} hostless step ${i}`);compareFrame(location.pathname+location.search,p.expected[i].url,`${p.name} address ${i}`,'address');
     compareFrame(fetches.map(({url,options:o},n)=>({ticket:n+1,url,method:o.method,body:o.body||'',headers:o.headers,forced:o.cache==='reload'})),p.expected[i].requests,`${p.name} fetches ${i}`,'requests sent');
     compareFrame(fetches.flatMap(({options:o},n)=>o.signal.aborted?[n+1]:[]),p.expected[i].cancelled,`${p.name} aborts ${i}`,'requests aborted');frames++;
-  }catch(error){throw checkpoint(i,error);}
+  }catch(error){error.message=historyKey(p.scenario.entry,p.steps)+": "+error.message;throw checkpoint(i,error);}
   return frames;
 }
 // The history product: one page per line on stdin; each disagreement is reported once, by its shortest history.
@@ -56,7 +60,7 @@ async function product(path){
   const failures=new Map();let runs=0,frames=0,line='';const start=performance.now();
   const run=async text=>{const p=JSON.parse(text);runs++;
     try{frames+=await compareRoute(p,path);}catch(error){if(!error.comparison)throw error;
-      const k={history:history(p.scenario.entry,p.steps.slice(0,error.checkpoint??0)),reason:error.reason};failures.set(JSON.stringify(k),k);}};
+      const k={history:historyKey(p.scenario.entry,p.steps.slice(0,error.checkpoint??0)),reason:error.reason};failures.set(JSON.stringify(k),k);}};
   for await(const chunk of Bun.stdin.stream()){line+=new TextDecoder().decode(chunk);const rows=line.split('\n');line=rows.pop();for(const r of rows)if(r)await run(r);}
   if(line)await run(line);
   console.info('ROUTES_PRODUCT='+JSON.stringify({runs,frames,ms:performance.now()-start,failures:[...failures.values()]}));

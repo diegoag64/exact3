@@ -373,11 +373,11 @@ pub(crate) fn slots(plan: &Plan) -> Vec<u32> {
     reached.into_iter().filter(|id| plan.router != Some(exact_plan::SlotsId(*id))).collect()
 }
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Checked<()> {
-    if crate::admission::clock::enabled(plan) {
-        return crate::mutation::script(plan, page, census, census.development);
-    }
     if crate::routes::enabled(plan) {
         return crate::routes::script(plan, page, census);
+    }
+    if crate::admission::clock::enabled(plan) {
+        return crate::mutation::script(plan, page, census, census.development);
     }
     if !plan.mutations.is_empty() {
         return crate::mutation::script(plan, page, census, census.development);

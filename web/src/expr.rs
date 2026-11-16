@@ -111,8 +111,8 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
         F::Sin | F::Cos => Refused("Math.sin and Math.cos may differ in the last bits, and Chrome's do from the runner's (sin(2.5)); the page would need the runner's routine"),
         F::Map | F::Filter => Refused("never a call: the compiler writes the Map and Filter operations"),
         F::Push | F::Replace | F::Go | F::Open | F::Stack | F::Top | F::SearchParam | F::EncodeRouteSegment
-        | F::Fragment => Elsewhere("a route function, lowered by routes::call where the page carries a router; compared by the routes check"),
-        F::Back | F::Select | F::Depth | F::Params => Refused(ROUTER),
+        | F::Fragment | F::Back | F::Select => Elsewhere("a route function, lowered by routes::call where the page carries a router; compared by the routes check"),
+        F::Depth | F::Params => Refused(ROUTER),
         F::FormatTime => Lowered("$time({0},{1},{2})"),
         F::FormatDate | F::FormatNumber | F::FormatDecimal | F::FormatDay | F::CalendarDiff => Refused(INTL),
         F::T => Refused("the plan's localized strings are not carried to the page"),

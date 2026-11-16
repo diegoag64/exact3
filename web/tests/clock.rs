@@ -18,6 +18,17 @@ fn clock_publication() {
         page.contains("const T=["),
         "an admitted timer must emit its helper"
     );
+    let document = result.result["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["file"] == "index.html")
+        .unwrap();
+    let growth = clock_document_growth(
+        document["raw"].as_u64().unwrap(),
+        document["brotli"].as_u64().unwrap(),
+    );
+    assert!(growth.is_empty(), "{growth:?}");
     let bytes = clock_bytes(&page);
     let lines = std::str::from_utf8(&bytes)
         .unwrap()
@@ -25,6 +36,44 @@ fn clock_publication() {
         .count()
         .max(include_str!("../src/clock.js").lines().count());
     check_clock_cost(&bytes, lines);
+}
+
+fn clock_document_growth(raw: u64, brotli: u64) -> Vec<String> {
+    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    [("raw", raw), ("brotli", brotli)]
+        .into_iter()
+        .filter_map(|(key, size)| {
+            let limit = limits["clock"]
+                .get(key)
+                .and_then(toml::Value::as_integer)
+                .expect("record clock document bytes in web/ratchets.toml")
+                as u64;
+            (size > limit)
+                .then(|| format!("clock.{key} = {size}: growth needs a recorded exception"))
+        })
+        .collect()
+}
+#[test]
+fn seeded_clock_document_growth_is_refused() {
+    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    assert!(clock_document_growth(0, 0).is_empty());
+    for (key, raw, brotli) in [
+        (
+            "raw",
+            limits["clock"]["raw"].as_integer().unwrap() as u64 + 1,
+            0,
+        ),
+        (
+            "brotli",
+            0,
+            limits["clock"]["brotli"].as_integer().unwrap() as u64 + 1,
+        ),
+    ] {
+        let failures = clock_document_growth(raw, brotli);
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].starts_with(&format!("clock.{key} =")));
+        println!("clock document seed refused: {}", failures[0]);
+    }
 }
 
 #[derive(Default)]
@@ -55,7 +104,17 @@ fn event(r: &mut exact_runner::Runner<Held>, id: &str, event: exact_runner::Even
 }
 #[test]
 fn clock_runner_trace() {
-    let plan = contract::compile_path(&fixture().join("app.contract")).unwrap();
+    runner_trace(fixture().join("app.contract"), false);
+}
+#[test]
+fn clock_tabs_runner_trace() {
+    runner_trace(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/clock-tabs.contract"),
+        true,
+    );
+}
+fn runner_trace(path: PathBuf, pushed: bool) {
+    let plan = contract::compile_path(&path).unwrap();
     let mut r = exact_runner::Runner::boot(
         plan,
         Held,
@@ -64,6 +123,9 @@ fn clock_runner_trace() {
         "/",
     )
     .unwrap();
+    if pushed {
+        event(&mut r, "enter", exact_runner::Event::Press);
+    }
     let mut requests = vec![];
     let mut trace = vec![];
     for (at, text, capture) in [
@@ -273,4 +335,30 @@ fn clock_without_resources_still_emits_a_helper() {
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let page = std::fs::read_to_string(options.out.join("index.html")).unwrap();
     assert!(page.contains("const T=["), "timer admission without helper");
+}
+
+#[test]
+fn clock_hook_words_in_keys_remain_literals() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(fixture().join("app.json"), dir.path().join("app.json")).unwrap();
+    let key = "/*clock.release*//*clock.retire*/";
+    let source = std::fs::read_to_string(fixture().join("app.contract")).unwrap();
+    std::fs::write(
+        dir.path().join("app.contract"),
+        source.replace("key=draft", &format!("key=\"{key}\"")),
+    )
+    .unwrap();
+    let out = dir.path().join("site");
+    let result = exact_static_web::build(&exact_static_web::Build {
+        app: dir.path().into(),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(
+        page.contains(&serde_json::to_string(key).unwrap()),
+        "a timer key's authored hook words must retain their value"
+    );
 }

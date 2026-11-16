@@ -92,9 +92,30 @@ script_brotli = 3962
 # +14 raw and +2 Brotli over the row (+6 over 346) bind the default clock's setTimeout and
 # clearTimeout, which throw when called as methods of another object.
 [clock]
-helper_lines = 60
+# The expression-table lowering shares the timer turn: 23661/7324 -> 21368/6804 document bytes.
+# +14 raw / +3 Brotli: the bound default clock.
+raw = 21382
+brotli = 6807
+helper_lines = 4
 helper_raw = 595
 helper_brotli = 352
+
+# Several roots and instance-owned scalar state share the existing route transaction runtime.
+# Shipped core: 236 -> 366; URL and development glue bring the total to 406.
+# Growth buys retained root stacks, scalar frames, retirement and browser entry ownership.
+# The pass-2 ceiling exception adds 139 lines for pinned formatting of changed Rust hunks.
+# Formatting changes no emitted bytes: shipped core 505; all route source 545.
+# +2: a page with a timer takes the route runtime (the one-shot deadline's two conditions).
+[routes_source]
+# +1 formats the timer guard: a timer input already owns its transaction.
+lines = 548
+
+# Tabs pay for root selection and retained scalar frames; unused pages keep their exact bytes.
+# Browser-entry focus restoration adds 126 raw / 19 Brotli script bytes.
+[tabs]
+# Merged node/property runtime adds 10 raw / 7 Brotli bytes for element namespaces.
+script = 25474
+script_brotli = 7418
 
 # Exact Studio's canvas (apps/studio): the board's cards from a live list resource, two
 # mutations that refresh it, and a text input. Set at the first measured size.

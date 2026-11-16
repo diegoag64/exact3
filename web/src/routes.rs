@@ -9,7 +9,8 @@ use serde_json::json;
 
 pub(crate) fn enabled(plan: &Plan) -> bool {
     plan.router.is_some()
-        && (crate::admission::clock::enabled(plan)
+        && (expanded(plan) && client(plan)
+            || crate::admission::clock::enabled(plan)
             || plan
                 .routes
                 .iter()
@@ -128,7 +129,8 @@ pub(crate) fn varies(plan: &Plan, sample: &str) -> bool {
     stateful(plan) || sample.contains("__exact_") || !plan.query_params.is_empty() || crate::url_inputs::needed(plan)
 }
 pub(crate) fn stateful(plan: &Plan) -> bool {
-    crate::admission::clock::enabled(plan)
+    (expanded(plan) && client(plan) && retained(plan) && !plan.handlers.is_empty())
+        || crate::admission::clock::enabled(plan)
         || joined(plan)
         || (!plan.handlers.is_empty()
             && plan.resources.len() == 1
@@ -136,6 +138,35 @@ pub(crate) fn stateful(plan: &Plan) -> bool {
             && plan.type_(plan.resources[0].ty).kind == exact_plan::TypeKind::Record)
 }
 pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
+    if expanded(plan)
+        && !plan.mutations.is_empty()
+        && plan
+            .handlers
+            .iter()
+            .any(|h| h.event == exact_plan::EventKind::Input && h.args.len > 0)
+    {
+        return Err(refusal(
+            STATIC,
+            "Routed inputs with captured arguments and mutations need parameter-frame lowering",
+            "Move the mutation or the captured input argument outside the child component",
+        )
+        .into());
+    }
+    if expanded(plan)
+        && retained(plan)
+        && !plan.handlers.is_empty()
+        && !plan
+            .resources
+            .iter()
+            .any(|r| plan.type_(r.ty).kind == exact_plan::TypeKind::Record)
+    {
+        return Err(refusal(
+            STATIC,
+            "Routed state without a record resource needs a general development projection",
+            "Add a resource-independent routed projection before admitting this shape",
+        )
+        .into());
+    }
     if !stateful(plan) && (!plan.resources.is_empty() || !plan.mutations.is_empty() || !plan.handlers.is_empty() || plan.slots.len() != 1) {
         return Err(refusal(
             STATIC,
@@ -149,12 +180,12 @@ pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
         .iter()
         .filter(|r| !r.notfound && r.parent.is_none())
         .count()
-        != 1
+        == 0
     {
         return Err(refusal(
             STATIC,
-            "URL shells need one route root",
-            "Use one route root until tab projection is implemented",
+            "URL shells need a route root",
+            "Declare a literal tab root",
         )
         .into());
     }
@@ -162,12 +193,41 @@ pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
 }
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Result<(), String> {
     admit(plan).map_err(|d| d.message.clone())?;
-    if stateful(plan) { return crate::mutation::script(plan, page, census, census.development); }
+    if stateful(plan) {
+        let start = page.html.len();
+        let mut lowered = plan.clone();
+        // Input is installed by the DOM node; the event wrapper below supplies its scalar.
+        if expanded(plan) && plan.mutations.is_empty() {
+            for h in &mut lowered.handlers {
+                if h.event == exact_plan::EventKind::Input {
+                    h.event = exact_plan::EventKind::Press;
+                }
+            }
+        }
+        crate::mutation::script(&lowered, page, census, census.development)?;
+        let mut script = page.html.split_off(start);
+        for runtime in [
+            include_str!("route-session.js"),
+            include_str!("route-dev.js"),
+        ] {
+            script = script.replace(runtime, &route_template(runtime, expanded(plan)));
+        }
+        if expanded(plan) {
+            script = instances(&lowered, plan, script, census)?;
+        }
+        page.html.push_str(&script);
+        return Ok(());
+    }
     let mut js = format!(
         "<script>(()=>{{const r=document.currentScript.parentElement;{}",
         prelude(plan)
     );
     js.push_str("let nav;const routeTop=()=>nav;try{const d=routeURL(location.pathname+location.search,true);let depth=0,row=d.row;while(row.parent!==null){depth++;row=routeRows[row.parent];}nav=[d.row.notfound?1:depth,d.row.name,d.url,routeRows.find(r=>!r.notfound&&r.parent===null).name,paramNames.map(n=>d.params[n]),location.hash.slice(1)];if(location.pathname+location.search!==d.url)history.replaceState(history.state,'',d.url+location.hash);}catch(refusal){r.textContent=JSON.stringify(refusal);return;}const k='';");
+    if expanded(plan) {
+        js=js.replace("let nav;", "const roots=routeRows.filter(r=>!r.notfound&&r.parent===null);let nav;")
+            .replace("d.row.notfound?1:depth", "d.row.notfound?roots.length:depth?roots.length+depth-1:roots.findIndex(r=>r.name===row.name)")
+            .replace("routeRows.find(r=>!r.notfound&&r.parent===null).name", "(row.notfound?roots[0]:row).name");
+    }
     let helper=if plan.regions.iter().any(|r|r.kind==exact_plan::RegionKind::Each){"function each("}else{"function patch("};
     let runtime = include_str!("resource.js")
         .split_once(helper)
@@ -193,6 +253,11 @@ pub(crate) fn call(
     let pop = |s: &mut Vec<String>| s.pop().ok_or("route argument".to_string());
     Ok(match f {
         EncodeRouteSegment => format!("((v)=>{{if(!v||v==='.'||v==='..'||/[\\/\\\\]/.test(v))throw Error('Use a non-empty path segment without separators');return urlEncode(v)}})({})",pop(stack)?),
+        Select => {
+            let name = pop(stack)?; let nav = pop(stack)?;
+            format!("routeMove('select',{nav},{name})")
+        }
+        Back => format!("routeMove('back',{},'')", pop(stack)?),
         Stack => format!("{}.stack", pop(stack)?),
         Top => {
             pop(stack)?;
@@ -215,6 +280,196 @@ pub(crate) fn call(
 }
 
 pub(crate) fn joined(plan: &Plan) -> bool {
-    !plan.handlers.is_empty() && plan.resources.len()==2 && plan.mutations.len()==1
-        && [exact_plan::TypeKind::List,exact_plan::TypeKind::Record].into_iter().all(|kind|plan.resources.iter().filter(|r|plan.type_(r.ty).kind==kind).count()==1)
+    (expanded(plan) && client(plan) && retained(plan) && !plan.handlers.is_empty())
+        || !plan.handlers.is_empty()
+            && plan.resources.len() == 2
+            && plan.mutations.len() == 1
+            && [exact_plan::TypeKind::List, exact_plan::TypeKind::Record]
+                .into_iter()
+                .all(|kind| {
+                    plan.resources
+                        .iter()
+                        .filter(|r| plan.type_(r.ty).kind == kind)
+                        .count()
+                        == 1
+                })
+}
+
+/// A visit frame and several roots are linked only by plans that use them.
+fn expanded(plan: &Plan) -> bool {
+    plan.slots.iter().any(|s| s.owner.is_some())
+        || plan
+            .routes
+            .iter()
+            .filter(|r| !r.notfound && r.parent.is_none())
+            .count()
+            > 1
+        || plan.actions.iter().any(|a| {
+            exact_runner::vm::instructions(plan.code(a.body)).any(|i| {
+                i.is_ok_and(|i| {
+                    i.op == exact_plan::Opcode::Call
+                        && [
+                            exact_plan::Stdlib::Select as u32,
+                            exact_plan::Stdlib::Back as u32,
+                        ]
+                        .contains(&(i.args[0] as u32))
+                })
+            })
+        })
+}
+fn route_template(source: &str, tabs: bool) -> String {
+    let mut out = String::new();
+    let mut rest = source;
+    while let Some((head, tail)) = rest.split_once("/*tabs{*/") {
+        out.push_str(head);
+        let (yes, tail) = tail.split_once("/*}else{*/").expect("route alternative");
+        let (no, tail) = tail.split_once("/*}tabs*/").expect("route alternative end");
+        out.push_str(if tabs { yes } else { no });
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+fn instances(
+    plan: &Plan,
+    authored: &Plan,
+    mut script: String,
+    census: &Census,
+) -> Result<String, String> {
+    let (head, tail) = script
+        .split_once("const view=()=>")
+        .ok_or("route view boundary")?;
+    let (view, tail) = tail
+        .split_once(";const sourceNames=")
+        .ok_or("route source boundary")?;
+    let mut view = view.to_owned();
+    let reached = crate::resource::slots(plan);
+    let mut depths = vec![0; reached.len()];
+    let mut instrument = Census::default();
+    instrument.sites = census.sites.clone();
+    for (i, id) in reached.iter().enumerate() {
+        if let Some(owner) = plan.slots[*id as usize].owner {
+            let mut arm = Some(owner);
+            while let Some(a) = arm {
+                let region = plan.region(plan.arm(a).region);
+                depths[i] += usize::from(region.kind == exact_plan::RegionKind::Each);
+                arm = region.arm;
+            }
+            let body = crate::resource::children(plan, None, Some(owner), &mut instrument)?;
+            view = code_replace(&view, &body, &format!("(routeLocal({i},k),{body})"));
+        }
+    }
+    if plan.mutations.is_empty() && plan.timers.is_empty() && !crate::resource::guarded(plan, None)
+    {
+        view = view
+            .replace(
+                "e=>{e.stopPropagation();",
+                "e=>{e.stopPropagation();turn(()=>{",
+            )
+            .replace("gates();render()}", "})}");
+    }
+    if plan.mutations.is_empty() {
+        for h in authored
+            .handlers
+            .iter()
+            .filter(|h| h.event == exact_plan::EventKind::Input)
+        {
+            let body = crate::resource::expr(plan, plan.action(h.action).body)?;
+            view = code_replace(
+                &view,
+                &body,
+                &format!("{{const p{}=e.target.value;{body}}}", h.args.len),
+            );
+        }
+    }
+    for (i, id) in reached.iter().enumerate().rev() {
+        if plan.slots[*id as usize].owner.is_none() {
+            continue;
+        }
+        view = code_replace(&view, &format!("s{i}"), &format!("routeLocal({i},k).value"));
+        view = code_replace(&view, &format!("write({i},"), &format!("routeWrite({i},k,"));
+    }
+    // Each nested key carries the parent identity, including a retained tab's name.
+    for (id, region) in plan.regions.iter().enumerate() {
+        if region.kind == exact_plan::RegionKind::Each {
+            view=view.replace(&format!("(items)=>{{const k='r{id}:'+key;"),&format!("(items,parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);"));
+        }
+    }
+    view = view.replace("})([v,...items]))", "})([v,...items],k))");
+    let runtime = include_str!("route-instances.js");
+    script = format!("{head}const routeDepth={};{runtime}const view=()=>{{routeSeen=new Set();return {view}}};const sourceNames={tail}",json!(depths));
+    script = script.replace("sequence};", "sequence,instances:structuredClone(routeLocals)};")
+        .replace("sequence=saved.sequence;", "sequence=saved.sequence;routeLocals=saved.instances;")
+        .replace("patch(r,prepared);routeCommit();", "patch(r,prepared);routeCommit();for(const key of routeLocals.keys())if(!routeSeen.has(key))routeLocals.delete(key);");
+    Ok(script)
+}
+
+// Specialisation sees JavaScript tokens, never the contents of authored strings.
+fn code_replace(source: &str, from: &str, to: &str) -> String {
+    let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut out = String::new();
+    let mut at = 0;
+    while at < source.len() {
+        let rest = &source[at..];
+        let c = rest.chars().next().unwrap();
+        if ['\'', '"', '`'].contains(&c) {
+            let mut escaped = false;
+            let mut end = at + c.len_utf8();
+            for ch in source[end..].chars() {
+                end += ch.len_utf8();
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == c {
+                    break;
+                }
+            }
+            out.push_str(&source[at..end]);
+            at = end;
+            continue;
+        }
+        let end = at + from.len();
+        let boundary = (!from.chars().next().is_some_and(ident)
+            || !source[..at].chars().next_back().is_some_and(ident))
+            && (!from.chars().next_back().is_some_and(ident)
+                || !source
+                    .get(end..)
+                    .and_then(|s| s.chars().next())
+                    .is_some_and(ident));
+        if rest.starts_with(from) && boundary {
+            out.push_str(to);
+            at = end;
+        } else {
+            out.push(c);
+            at += c.len_utf8();
+        }
+    }
+    out
+}
+
+fn retained(plan: &Plan) -> bool {
+    plan.slots.len() > 1
+        || !plan.mutations.is_empty()
+        || plan.actions.iter().any(|a| {
+            exact_runner::vm::instructions(plan.code(a.body)).any(|i| {
+                i.is_ok_and(|i| {
+                    i.op == exact_plan::Opcode::Call
+                        && [
+                            exact_plan::Stdlib::Select as u32,
+                            exact_plan::Stdlib::Back as u32,
+                        ]
+                        .contains(&(i.args[0] as u32))
+                })
+            })
+        })
+}
+
+// Document-only links and settled child counters retain their static projection.
+fn client(plan: &Plan) -> bool {
+    plan.routes.iter().any(|r| r.tab)
+        || plan
+            .resources
+            .iter()
+            .any(|r| plan.type_(r.ty).kind == exact_plan::TypeKind::Record)
 }

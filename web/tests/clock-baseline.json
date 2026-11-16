@@ -37,5 +37,18 @@
       "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
       "index.html": "92b0e62a7f8095c12a07092b740a42945982f4c417162c2acc643aa432408b1d"
     }
+  },
+  "tabs": {
+    "app": "apps/web-fixture/tabs",
+    "revision": "ca5952851478101a7701a48227d1011dd951d65b",
+    "files": {
+      "404.html": "db7ca09c7a042bad4da1bb4b6e45b4ca93def8c511ca7ed5ce56f812037963b6",
+      "cart/index.html": "9821f0c7c0e6cd7c7216ecff1a8ea73fe49559e4b2a9dceacf34f8e9dfbd9f49",
+      "index.html": "ba6e45c4cbce634d22baa1386795d068f8f2d01f6e9852c32a974ce03181911e",
+      "routes/1.html": "0732c066cd60422ed1258835dc5a412ae9193bb335b992a517312d8e0bfbfae1",
+      "routes/2.html": "654dda601fb5fca726c73c0d3948f1329e863cf2fac4544efb8f3c682300575a",
+      "routes.json": "4ed027aa781314d9dab2610fb5f016de9ad1abf835978b24e120dbec1a56c7f2",
+      "search/index.html": "bd85db769f077ff817edbd671a6ca3f7634e82b31b1adb993816cf0adbb6d79b"
+    }
   }
 }

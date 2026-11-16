@@ -82,6 +82,13 @@ interface = "web/src/lib.rs"
 # arms are deleted; CSS names are read from Contract's. Release publications retain their bytes.
 # 3707 -> 3811 (+104) buys one-shot timer emission, gate and key transitions,
 # stale-owner refusal and wiring; timer-free publications retain their bytes.
+# 3707 -> 3828 (+121) buys retained tab stacks and keyed scalar visit frames,
+# transactional retirement, reload and browser-entry ownership. One-root pages
+# keep their emitted bytes; the fixed-shape admission and view-key rewrite are replaced.
+# 3828 -> 3967 (+139) applies pinned formatting to changed route hunks;
+# the runtime, admission and emitted bytes are unchanged.
+# 4071 -> 4104 (+33) buys exactly-once timer hooks, eight missing/duplicate
+# hook seeds, and timer routing without a second input turn. Shipped helper bytes stay flat.
 # 3811 -> 4349 (+538) buys exhaustive node/property dispositions, namespace creation,
 # typed value printers, reference preflight and routed-link refusal; the two whitelists are deleted.
 # The merged ceiling adds the independently qualified timer and node/property changes.
@@ -95,9 +102,12 @@ interface = "web/src/lib.rs"
 # Both meet at 4190; +3 buys one predicate for the transactional turn that a mutation or
 # a timer selects (resource.rs, used by the translator and the timer's sites) and a
 # scalar equality printed `===` as its row states. The timer's page retains its bytes.
+# The merged ceiling is 4193 from the expression and timer subjects plus 293
+# accepted route lines: retained stacks/frames (121), formatting (139), hooks (33).
 # The merged expression and node/property contributions are counted together:
 # 4193 accepted expression/timer lines plus 538 node/property lines = 4731.
-ceiling = 4731
+# The merged web tree counts 5024 lines: 4731 from main plus 293 accepted route lines.
+ceiling = 5024
 
 [[piece]]
 path = "cli"
