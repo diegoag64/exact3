@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn an_activated_file_input_can_hold_by_view_without_an_authored_id() {
         let source =
-            "component App\n  view\n    input type=\"file\" testId=\"files\" multiple=true\n";
+            "component App\n  view\n    input aria-label=\"Files\" type=\"file\" testId=\"files\" multiple=true\n";
         let mut runner = Runner::boot(
             contract::compile(source).unwrap(),
             (),
@@ -440,7 +440,7 @@ mod tests {
         ] {
             for accept in ["image/*", mime] {
                 let source = format!(
-                    "component App\n  view\n    input type=\"file\" accept=\"{accept}\" id=\"one\"\n"
+                    "component App\n  view\n    input aria-label=\"Files\" type=\"file\" accept=\"{accept}\" id=\"one\"\n"
                 );
                 let mut runner = Runner::boot(
                     contract::compile(&source).unwrap(),

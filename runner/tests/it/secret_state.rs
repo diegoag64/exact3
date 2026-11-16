@@ -23,8 +23,8 @@ component App
     pw = v
   view
     column
-      input testId="who" value=who
-      input type="password" testId="pw" value=pw input=typed
+      input aria-label="Username" testId="who" value=who
+      input aria-label="Password" type="password" testId="pw" value=pw input=typed
 "#;
 
 #[test]

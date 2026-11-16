@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn an_open_is_answered_at_the_element_its_id_names() {
         let plan = contract::compile(
-            "component App\n  view\n    column\n      input id=\"opened\" display=\"none\"\n",
+            "component App\n  view\n    column\n      input aria-label=\"Document\" id=\"opened\" display=\"none\"\n",
         )
         .unwrap();
         let kernel = exact_kernel::Kernel::with_monospace();

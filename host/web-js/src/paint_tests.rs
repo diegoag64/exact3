@@ -849,7 +849,7 @@ impl exact_runner::DataSource for ManyItems {
 #[test]
 fn a_symbols_own_tint_is_its_colour_here_too_a_states_as_well() {
     let plan = contract::compile(
-        "component App\n  state off = false\n  action go\n  view\n    column color=\"#0000ff\"\n      image \"symbol:search\" testId=\"symbol\" -exact-tint-color=\"#ff0000\"\n      button press=go testId=\"drawn\" appearance=\"none\"\n        image \"symbol:star\" testId=\"stated\" disabled=off -exact-tint-color=\"#ff0000\"\n          :disabled\n            -exact-tint-color=\"#00ff00\"\n      button press=go testId=\"lock\"\n        image \"symbol:lock\" testId=\"face\" -exact-tint-color=\"#ff0000\"\n        text \"Lock\"\n      image \"assets/mark.png\" testId=\"raster\" -exact-tint-color=\"#ff0000\"\n",
+        "component App\n  state off = false\n  action go\n  view\n    column color=\"#0000ff\"\n      image \"symbol:search\" testId=\"symbol\" -exact-tint-color=\"#ff0000\"\n      button aria-label=\"Star\" press=go testId=\"drawn\" appearance=\"none\"\n        image \"symbol:star\" testId=\"stated\" disabled=off -exact-tint-color=\"#ff0000\"\n          :disabled\n            -exact-tint-color=\"#00ff00\"\n      button press=go testId=\"lock\"\n        image \"symbol:lock\" testId=\"face\" -exact-tint-color=\"#ff0000\"\n        text \"Lock\"\n      image \"assets/mark.png\" testId=\"raster\" -exact-tint-color=\"#ff0000\"\n",
     )
     .unwrap();
     let sites = crate::emit::Sites::new(&plan).unwrap();

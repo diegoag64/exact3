@@ -254,7 +254,7 @@ fn visual_grammars_follow_literal_class_and_computed_rows() {
 
 #[test]
 fn decoration_styles_link_their_visual_grammars() {
-    let field = "component A\n  view\n    textarea decorations=TextDecorations(value=\"a\", spans=[TextDecorationSpan(name=\"glow\", start=0, end=1)])\n";
+    let field = "component A\n  view\n    textarea aria-label=\"Editor\" decorations=TextDecorations(value=\"a\", spans=[TextDecorationSpan(name=\"glow\", start=0, end=1)])\n";
     assert_eq!(used(field), Uses::NONE);
     assert_eq!(
         used(&format!("decoration glow color=\"#000\"\n{field}")),
@@ -335,7 +335,7 @@ fn documents_are_a_plan_that_runs_save_file_or_a_file_picker() {
 fn the_picker_is_a_file_input_or_show_picker() {
     // @ref LLP 1069.002 — linked by use on the web (the web core's size).
     assert!(!used("component A\n  view\n    text \"a\"\n").has(Capability::Picker));
-    let input = used("component A\n  view\n    input type=\"file\" accept=\"image/*\" id=\"f\"\n");
+    let input = used("component A\n  view\n    input aria-label=\"Field\" type=\"file\" accept=\"image/*\" id=\"f\"\n");
     assert!(input.has(Capability::Picker));
 }
 
@@ -345,7 +345,7 @@ fn the_picker_is_a_file_input_or_show_picker() {
 #[test]
 fn the_media_picker_is_a_file_input_that_accepts_only_media() {
     let input = |attrs: &str| {
-        used(&format!("component A\n  view\n    column\n      input type=\"file\" id=\"f\"{attrs}\n      text \"a\"\n"))
+        used(&format!("component A\n  view\n    column\n      input aria-label=\"Field\" type=\"file\" id=\"f\"{attrs}\n      text \"a\"\n"))
     };
     for media in [" accept=\"image/*\"", " accept=\"image/png, video/mp4\""] {
         let uses = input(media);
@@ -406,11 +406,19 @@ fn a_grouped_list_is_a_list_whose_appearance_is_auto() {
 #[test]
 fn dates_are_a_date_or_time_control() {
     for kind in ["date", "time", "datetime-local"] {
-        let plan = format!("component A\n  view\n    input type=\"{kind}\" value=\"\"\n");
+        let plan = format!(
+            "component A\n  view\n    input aria-label=\"Field\" type=\"{kind}\" value=\"\"\n"
+        );
         assert!(used(&plan).has(Capability::Dates), "{kind}");
     }
-    assert!(!used("component A\n  view\n    input value=\"\"\n").has(Capability::Dates));
-    assert!(!used("component A\n  view\n    input type=\"file\"\n").has(Capability::Dates));
+    assert!(
+        !used("component A\n  view\n    input aria-label=\"Field\" value=\"\"\n")
+            .has(Capability::Dates)
+    );
+    assert!(
+        !used("component A\n  view\n    input aria-label=\"Field\" type=\"file\"\n")
+            .has(Capability::Dates)
+    );
 }
 
 /// LLP 1035.006.000 D5: a tip links the tips capability (TipKit on Apple);

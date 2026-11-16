@@ -49,14 +49,14 @@ component Row
                   row align-items="center" gap=12 flex=1 min-width=0
                     box width=28 height=24
                     text m.title font-size=17 line-height="22px"
-                  button press=save(m.id) testId=`save-${m.id}` min-width=44 min-height=44
+                  button aria-label="Save" press=save(m.id) testId=`save-${m.id}` min-width=44 min-height=44
                 text m.body font-size=17 line-height="22px" white-space="pre-wrap"
                 if saved
                   text "Saved for later" font-size=12 line-height="16px"
                 if m.attachment
                   row align-self="flex-start" padding=8
                     text "Weekend itinerary.pdf" font-size=12 line-height="14px"
-          button width=90 flex-shrink=0
+          button aria-label="Delete" width=90 flex-shrink=0
 "##;
 
 const COUNT: usize = 10_000;

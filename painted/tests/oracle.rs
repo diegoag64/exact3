@@ -643,12 +643,11 @@ fn seeded_missing_style_only_border_row_is_refused() {
 }
 
 #[test]
-fn empty_button_name_is_left_to_the_platform() {
-    let r = source("component Symbol\n  view\n    button width=40 height=34\n");
-    let output = exact_painted::read(&snapshot(r.kernel(), &[])).unwrap();
-    assert!(output.accessibility[0].name.is_empty());
-    assert!(output.accessibility[0].platform_name);
-    names(r.kernel(), &output.accessibility).unwrap();
+fn empty_button_name_is_refused_before_the_platform() {
+    let error =
+        contract::compile("component Symbol\n  view\n    button width=40 height=34\n").unwrap_err();
+    assert_eq!(error.id, "lower-control-unnamed");
+    assert!(error.message.contains("aria-label"));
 }
 
 #[test]

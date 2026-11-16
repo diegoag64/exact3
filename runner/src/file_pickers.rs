@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn a_permission_names_a_document_a_mode_and_an_element() {
         let plan = contract::compile(
-            "component App\n  view\n    column\n      input id=\"asked\" display=\"none\"\n",
+            "component App\n  view\n    column\n      input aria-label=\"Document\" id=\"asked\" display=\"none\"\n",
         )
         .unwrap();
         struct NoData;

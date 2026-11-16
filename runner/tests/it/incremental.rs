@@ -675,7 +675,7 @@ component Deck
     moved = item
   view
     column
-      input value=query change=typeQuery testId="q"
+      input aria-label="Search" value=query change=typeQuery testId="q"
       text title
       text `${performanceNow()}`
       button press=revise

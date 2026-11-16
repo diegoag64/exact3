@@ -228,7 +228,8 @@ component Card
     taps = taps + 1
   view
     column
-      text `${item.label}:${taps}:${position}:${1 / item.id > 0}` testId=item.label press=bump
+      button press=bump
+        text `${item.label}:${taps}:${position}:${1 / item.id > 0}` testId=item.label
       if item.shown
         text "extra" testId=`${item.label}-extra`
 "#;
@@ -254,8 +255,11 @@ component Card
     let a = shown(&r, "a").0;
     let b = shown(&r, "b").0;
     let c = shown(&r, "c").0;
-    r.dispatch(r.kernel().node_by_key(b).unwrap().id, Event::Press)
-        .unwrap();
+    r.dispatch(
+        r.kernel().node_by_key(b).unwrap().parent.unwrap(),
+        Event::Press,
+    )
+    .unwrap();
     let item = |id, label, visible| {
         Value::record(vec![
             Value::Number(id),
@@ -328,7 +332,8 @@ component Card
     taps = taps + 1
   view
     column
-      text `${item}:${initial}:${taps}:${position}` testId=`row-${position}` press=bump
+      button press=bump
+        text `${item}:${initial}:${taps}:${position}` testId=`row-${position}`
       if item == "extra"
         text "extra" testId=`extra-${position}`
 "#;
@@ -354,7 +359,7 @@ component Card
     let original = indexed.kernel().find_by_test_id("row-0")[0];
     for r in [&mut indexed, &mut general] {
         let key = r.kernel().find_by_test_id("row-0")[0];
-        let id = r.kernel().node_by_key(key).unwrap().id;
+        let id = r.kernel().node_by_key(key).unwrap().parent.unwrap();
         r.dispatch(id, Event::Press).unwrap();
     }
     for labels in [
@@ -413,7 +418,8 @@ component Counter
   action bump
     taps = taps + 1
   view
-    text `${label}:${taps}` testId=label press=bump
+    button press=bump
+      text `${label}:${taps}` testId=label
 "#;
     struct Unused;
     impl DataSource for Unused {
@@ -431,7 +437,7 @@ component Counter
         )
         .unwrap();
         let target = r.kernel().find_by_test_id("target")[0];
-        let id = r.kernel().node_by_key(target).unwrap().id;
+        let id = r.kernel().node_by_key(target).unwrap().parent.unwrap();
         r.dispatch(id, Event::Press).unwrap();
         let before_growth = r.last_instance_work().rows_scanned;
         let group = |id, labels| Value::record(vec![Value::Number(id), Value::list(labels)]);
@@ -449,7 +455,7 @@ component Counter
         )
         .unwrap();
         let target = r.kernel().find_by_test_id("target")[0];
-        let id = r.kernel().node_by_key(target).unwrap().id;
+        let id = r.kernel().node_by_key(target).unwrap().parent.unwrap();
         r.dispatch(id, Event::Press).unwrap();
         assert_eq!(
             r.kernel()

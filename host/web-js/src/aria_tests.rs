@@ -90,7 +90,7 @@ fn aria_disabled_is_an_attribute_for_static_and_bound_values() {
 #[test]
 fn an_active_descendant_uses_the_live_hosts_attribute_static_and_bound() {
     let plan = contract::compile(
-        "component App\n  state active = \"option-a\"\n  view\n    column\n      input aria-activedescendant=\"option-b\"\n      input aria-activedescendant=active\n",
+        "component App\n  state active = \"option-a\"\n  view\n    column\n      input aria-label=\"Field\" aria-activedescendant=\"option-b\"\n      input aria-label=\"Field\" aria-activedescendant=active\n",
     )
     .unwrap();
     let js = crate::emit::emit(&plan, false, false).unwrap().js;

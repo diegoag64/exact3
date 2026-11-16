@@ -91,7 +91,7 @@ component App
   derive faces = [AtomFace(source="@a", label="", icon="", title="", color=c, backgroundColor="", direction="", ariaLabel="")]
   view
     column
-      textarea value="@a " markup="markdown" atoms="mention" atomFaces=faces
+      textarea aria-label="Editor" value="@a " markup="markdown" atoms="mention" atomFaces=faces
       text "x" color=c
 "#,
         )
@@ -243,7 +243,7 @@ component App
   state name = "systemRedColor"
   derive faces = [AtomFace(source="@a", label="", icon="", title="", color="brand", backgroundColor="-exact-platform-color(web Highlight, #ffffff)", direction="", ariaLabel=""), AtomFace(source="@b", label="", icon="", title="", color=`-exact-platform-color(web ${name}, #ff0000)`, backgroundColor="", direction="", ariaLabel="")]
   view
-    textarea value="@a @b " markup="markdown" atoms="mention" atomFaces=faces
+    textarea aria-label="Editor" value="@a @b " markup="markdown" atoms="mention" atomFaces=faces
 "#,
         )
         .unwrap();

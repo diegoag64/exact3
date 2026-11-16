@@ -80,7 +80,7 @@ const FACE: &str =
 fn a_pin_above_reads_a_faces_colour_again() {
     let mut r = boot(plan(
         "pin",
-        &format!("atom mention prefix=\"@\"\ncomponent App\n  state dim = false\n  derive faces = [{FACE}, color=\"ink\", backgroundColor=\"\")]\n  action flip\n    dim = not dim\n  view\n    column\n      button press=flip testId=\"flip\"\n        text \"flip\"\n      column -exact-mode=(dim ? \"dark-style=dim\" : \"dark-style=black\")\n        textarea value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"editor\"\n"),
+        &format!("atom mention prefix=\"@\"\ncomponent App\n  state dim = false\n  derive faces = [{FACE}, color=\"ink\", backgroundColor=\"\")]\n  action flip\n    dim = not dim\n  view\n    column\n      button press=flip testId=\"flip\"\n        text \"flip\"\n      column -exact-mode=(dim ? \"dark-style=dim\" : \"dark-style=black\")\n        textarea aria-label=\"Editor\" value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"editor\"\n"),
     ));
     assert_eq!(paint(&r, "color"), "light-dark(#111111ff, #eeeeeeff)");
     press(&mut r, "flip");
@@ -94,7 +94,7 @@ fn a_pin_above_reads_a_faces_colour_again() {
 fn painted(name: &str, color: &str, background: &str, head: &str) -> Runner<NoData> {
     boot(plan(
         name,
-        &format!("{head}atom mention prefix=\"@\"\ncomponent App\n  derive faces = [{FACE}, color=\"{color}\", backgroundColor=\"{background}\")]\n  action dim\n    setMode(\"dark-style\", \"dim\")\n  view\n    column\n      button press=dim testId=\"dim\"\n        text \"dim\"\n      textarea value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"editor\"\n"),
+        &format!("{head}atom mention prefix=\"@\"\ncomponent App\n  derive faces = [{FACE}, color=\"{color}\", backgroundColor=\"{background}\")]\n  action dim\n    setMode(\"dark-style\", \"dim\")\n  view\n    column\n      button press=dim testId=\"dim\"\n        text \"dim\"\n      textarea aria-label=\"Editor\" value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"editor\"\n"),
     ))
 }
 
@@ -193,7 +193,7 @@ fn paint_of(r: &Runner<NoData>, test: &str, key: &str) -> String {
 fn a_read_again_weighs_the_faces_as_last_set() {
     let mut r = boot(plan(
         "as-set",
-        &format!("atom mention prefix=\"@\"\ncomponent App\n  state shown = false\n  derive faces = [{FACE}, color=\"ink\", backgroundColor=\"brand\")]\n  action show\n    shown = true\n  view\n    column\n      button press=show testId=\"show\"\n        text \"show\"\n      textarea value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"a\"\n      if shown\n        textarea value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"b\"\n"),
+        &format!("atom mention prefix=\"@\"\ncomponent App\n  state shown = false\n  derive faces = [{FACE}, color=\"ink\", backgroundColor=\"brand\")]\n  action show\n    shown = true\n  view\n    column\n      button press=show testId=\"show\"\n        text \"show\"\n      textarea aria-label=\"Editor\" value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"a\"\n      if shown\n        textarea aria-label=\"Editor\" value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"b\"\n"),
     ));
     r.set_token("brand", "12px", &[]).unwrap();
     press(&mut r, "show");
@@ -238,7 +238,7 @@ fn a_read_again_weighs_the_faces_as_last_set() {
 fn faces_that_read_no_token_leave_the_index() {
     let mut r = boot(plan(
         "plain",
-        &format!("atom mention prefix=\"@\"\ncomponent App\n  state c = \"ink\"\n  derive faces = [{FACE}, color=c, backgroundColor=\"\")]\n  action plain\n    c = \"#ff0000\"\n  action token\n    c = \"ink\"\n  view\n    column\n      button press=plain testId=\"plain\"\n        text \"plain\"\n      button press=token testId=\"token\"\n        text \"token\"\n      textarea value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"editor\"\n"),
+        &format!("atom mention prefix=\"@\"\ncomponent App\n  state c = \"ink\"\n  derive faces = [{FACE}, color=c, backgroundColor=\"\")]\n  action plain\n    c = \"#ff0000\"\n  action token\n    c = \"ink\"\n  view\n    column\n      button press=plain testId=\"plain\"\n        text \"plain\"\n      button press=token testId=\"token\"\n        text \"token\"\n      textarea aria-label=\"Editor\" value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"editor\"\n"),
     ));
     let editor = view(&r, "editor").unwrap();
     assert_eq!(indexed(&r), [editor]);
@@ -259,7 +259,7 @@ fn faces_that_read_no_token_leave_the_index() {
 fn an_unmounted_nodes_faces_leave_the_index() {
     let mut r = boot(plan(
         "unmount",
-        &format!("atom mention prefix=\"@\"\ncomponent App\n  state shown = true\n  derive faces = [{FACE}, color=\"ink\", backgroundColor=\"\")]\n  action hide\n    shown = not shown\n  view\n    column\n      button press=hide testId=\"hide\"\n        text \"hide\"\n      if shown\n        textarea value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"editor\"\n"),
+        &format!("atom mention prefix=\"@\"\ncomponent App\n  state shown = true\n  derive faces = [{FACE}, color=\"ink\", backgroundColor=\"\")]\n  action hide\n    shown = not shown\n  view\n    column\n      button press=hide testId=\"hide\"\n        text \"hide\"\n      if shown\n        textarea aria-label=\"Editor\" value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"editor\"\n"),
     ));
     let editor = view(&r, "editor").unwrap();
     assert_eq!(indexed(&r), [editor]);
@@ -279,7 +279,7 @@ fn an_unmounted_nodes_faces_leave_the_index() {
 fn cleared_faces_leave_the_index() {
     let mut plan = plan(
         "clear",
-        &format!("atom mention prefix=\"@\"\ncomponent App\n  state bad = false\n  state broken: AtomFace[] = []\n  state word = \"text\"\n  derive faces = [{FACE}, color=\"ink\", backgroundColor=\"\")]\n  action spoil\n    bad = true\n  view\n    column\n      button press=spoil testId=\"spoil\"\n        text word\n      textarea value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=(bad ? broken : faces) testId=\"editor\"\n"),
+        &format!("atom mention prefix=\"@\"\ncomponent App\n  state bad = false\n  state broken: AtomFace[] = []\n  state word = \"text\"\n  derive faces = [{FACE}, color=\"ink\", backgroundColor=\"\")]\n  action spoil\n    bad = true\n  view\n    column\n      button press=spoil testId=\"spoil\"\n        text word\n      textarea aria-label=\"Editor\" value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=(bad ? broken : faces) testId=\"editor\"\n"),
     );
     let slot = |plan: &exact_plan::Plan, name: &str| {
         plan.slots
@@ -347,7 +347,7 @@ fn a_runner_booted_after_an_edited_one_is_dropped_starts_from_its_tokens() {
 fn shared(name: &str) -> crate::Program {
     crate::Program::new(plan(
         name,
-        &format!("atom mention prefix=\"@\"\ncomponent App\n  derive faces = [{FACE}, color=\"ink\", backgroundColor=\"brand\")]\n  view\n    column\n      textarea value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"editor\"\n"),
+        &format!("atom mention prefix=\"@\"\ncomponent App\n  derive faces = [{FACE}, color=\"ink\", backgroundColor=\"brand\")]\n  view\n    column\n      textarea aria-label=\"Editor\" value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"editor\"\n"),
     ))
 }
 

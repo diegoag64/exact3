@@ -75,7 +75,7 @@ fn an_enumerated_colour_above_a_symbol_lowers_to_one_class_write() {
 #[test]
 fn r1_a_node_that_hears_a_press_keeps_its_effects() {
     refused(
-        "text \"x\" press=set(\"b\") color=(s == \"a\" ? \"#000000\" : \"#007AFF\")",
+        "button \"x\" press=set(\"b\") color=(s == \"a\" ? \"#000000\" : \"#007AFF\")",
         Refusal::Pressable,
     );
     refused(

@@ -514,7 +514,7 @@ fn the_design_readers_structure_moves_for_what_the_plan_keeps() {
 #[test]
 fn state_looks_are_sheet_rules_for_the_nodes_set() {
     let part = ":active\n          background-color = \"surface.card\"\n          opacity = 0.6\n          -exact-press-scale = 0.95\n        :hover\n          border-color = \"brand\"\n        :focus-visible\n          background-color = \"surface.card\"\n          color = \"brand\"\n";
-    let view = format!("component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column\n      column testId=\"card\" press=go background-color=\"#ffffff\"\n        {part}        text \"c\"\n      column testId=\"same\" press=go\n        {part}        text \"d\"\n      column testId=\"plain\" press=go\n        text \"p\"\n      column testId=\"cleared\" press=go opacity=0.5\n        :hover\n          opacity = \"unset\"\n        text \"u\"\n");
+    let view = format!("component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column\n      button appearance=\"none\" testId=\"card\" press=go background-color=\"#ffffff\"\n        {part}        text \"c\"\n      button appearance=\"none\" testId=\"same\" press=go\n        {part}        text \"d\"\n      button appearance=\"none\" testId=\"plain\" press=go\n        text \"p\"\n      button appearance=\"none\" testId=\"cleared\" press=go opacity=0.5\n        :hover\n          opacity = \"unset\"\n        text \"u\"\n");
     let out = emitted("looks", DESIGN, &view);
     assert_eq!(
         out.js.matches("\"data-exact-looks\":\"1\"").count(),

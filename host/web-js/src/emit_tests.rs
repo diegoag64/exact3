@@ -229,7 +229,7 @@ fn a_constant_template_family_emits_as_a_literal_stack() {
 #[test]
 fn bubbling_focus_uses_the_dom_binder_without_a_wrapper_tab_stop() {
     let plan = contract::compile(
-        "component App\n  state target = \"\"\n  action heard(e: FocusEvent)\n    target = e.target\n  view\n    column focusin=heard focusout=heard testId=\"wrapper\"\n      input id=\"child\"\n",
+        "component App\n  state target = \"\"\n  action heard(e: FocusEvent)\n    target = e.target\n  view\n    column focusin=heard focusout=heard testId=\"wrapper\"\n      input aria-label=\"Field\" id=\"child\"\n",
     )
     .unwrap();
     let js = crate::emit::emit(&plan, false, false).unwrap().js;
@@ -362,7 +362,7 @@ fn outline_none_is_any_focusable_elements_own_declaration() {
 #[test]
 fn outline_none_is_a_fields_own_declaration() {
     let plan = contract::compile(
-        "component App\n  state t = \"\"\n  state quiet = true\n  action w(v: string)\n    t = v\n  view\n    column\n      textarea value=t input=w outline=\"none\"\n      input value=t input=w outline=(quiet ? \"none\" : none)\n      input value=t input=w\n",
+        "component App\n  state t = \"\"\n  state quiet = true\n  action w(v: string)\n    t = v\n  view\n    column\n      textarea aria-label=\"Editor\" value=t input=w outline=\"none\"\n      input aria-label=\"Field\" value=t input=w outline=(quiet ? \"none\" : none)\n      input aria-label=\"Field\" value=t input=w\n",
     )
     .unwrap();
     let out = crate::emit::emit(&plan, false, false).unwrap();
@@ -486,7 +486,7 @@ fn user_select_is_written_for_webkit_too() {
 #[test]
 fn resize_is_written_as_css() {
     let plan = contract::compile(
-        "component App\n  state wide = false\n  view\n    column\n      textarea resize=\"vertical\"\n      textarea resize=(wide ? \"both\" : \"block\")\n",
+        "component App\n  state wide = false\n  view\n    column\n      textarea aria-label=\"Editor\" resize=\"vertical\"\n      textarea aria-label=\"Editor\" resize=(wide ? \"both\" : \"block\")\n",
     )
     .unwrap();
     let out = crate::emit::emit(&plan, false, false).unwrap();
@@ -517,7 +517,7 @@ fn a_literal_progress_value_is_its_attribute() {
 #[test]
 fn paragraph_dirs_is_written_before_the_editor_mounts() {
     let plan = contract::compile(
-        "component App\n  state dirs = \"ltr rtl\"\n  view\n    column\n      textarea value=\"\" markup=\"markdown\" paragraphDirs=\"rtl\"\n      textarea value=\"\" markup=\"markdown\" paragraphDirs=dirs\n",
+        "component App\n  state dirs = \"ltr rtl\"\n  view\n    column\n      textarea aria-label=\"Editor\" value=\"\" markup=\"markdown\" paragraphDirs=\"rtl\"\n      textarea aria-label=\"Editor\" value=\"\" markup=\"markdown\" paragraphDirs=dirs\n",
     )
     .unwrap();
     let js = crate::emit::emit(&plan, false, false).unwrap().js;
@@ -689,7 +689,7 @@ fn static_authored_clears_keep_inline_css_over_platform_rules() {
       header color="inherit" testId="bar"
         text "Title" role="heading" aria-level=1
         button "Action" color="unset" testId="action"
-      input placeholder="Hint" testId="placeholder"
+      input aria-label="Field" placeholder="Hint" testId="placeholder"
         ::placeholder
           color="unset"
 "##,
@@ -1191,7 +1191,7 @@ fn a_canvas_inside_a_canvas_reads_the_other_name() {
 #[test]
 fn a_native_elements_own_role_is_not_restated() {
     let plan = contract::compile(
-        "component App\n  state v = \"a\"\n  action pick(s: string)\n    v = s\n  view\n    column\n      select value=v change=pick\n        option value=\"a\"\n          text \"A\"\n      button press=pick(\"b\") role=\"radio\" aria-checked=true\n        text \"B\"\n",
+        "component App\n  state v = \"a\"\n  action pick(s: string)\n    v = s\n  view\n    column\n      select aria-label=\"Choice\" value=v change=pick\n        option value=\"a\"\n          text \"A\"\n      button press=pick(\"b\") role=\"radio\" aria-checked=true\n        text \"B\"\n",
     )
     .unwrap();
     let js = crate::emit::emit(&plan, false, false).unwrap().js;

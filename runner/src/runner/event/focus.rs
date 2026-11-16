@@ -119,8 +119,8 @@ mod tests {
       if shown
         for label in ["wrapper"] key=label
           column focusout=left(label) testId="wrapper"
-            input blur=remove testId="a"
-      input testId="c" focus=remove
+            input aria-label="Field" blur=remove testId="a"
+      input aria-label="Field" testId="c" focus=remove
       text log testId="log"
 "#;
         let mut r = super::Runner::boot(
@@ -179,10 +179,10 @@ mod tests {
       if first
         column focusout=left("outer") testId="outer"
           column focusout=left("first") testId="first"
-            input blur=removeFirst testId="a"
+            input aria-label="Field" blur=removeFirst testId="a"
       if second
         column focusout=left("second") testId="second"
-          input blur=removeSecond testId="b"
+          input aria-label="Field" blur=removeSecond testId="b"
       text log testId="log"
 "#,
                 if stop { "stopPropagation()" } else { "" }
