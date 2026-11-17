@@ -24,6 +24,15 @@ final class SessionView: UIView {
     var installing = false
 #endif
     var acknowledgement: CFRunLoopObserver?
+#if REPORTS
+    let reports = ScrollReports()
+#endif
+#if CLOCK
+    let wake = Wake()
+#endif
+#if LIST_ACCEPTANCE
+    var listAcceptance: ListChecks?
+#endif
     var viewport = CGSize.zero
     var font = Float(UIFont.preferredFont(forTextStyle: .body).pointSize)
 #if DEVELOPMENT
@@ -83,7 +92,12 @@ final class SessionView: UIView {
                 if !ok { throw NSError(domain: sessionError(), code: 1) }
             }
 #endif
-            guard session != nil else { throw NSError(domain: "session creation refused; inspect the app log", code: 1) }; take()
+            guard session != nil else { throw NSError(domain: "session creation refused; inspect the app log", code: 1) }
+#if CLOCK && !RESIDENT
+            if !exact_session_live_clock(session!, { hostNow() }) { throw NSError(domain: sessionError(), code: 1) }
+            wake.live = true
+#endif
+            take()
         } catch { refuse(String(describing: error)) }
     }
 #if NAVIGATION
@@ -177,6 +191,9 @@ final class SessionView: UIView {
 #if IMAGE_ACCEPTANCE
         if imageAcceptance == nil && CommandLine.arguments.contains("--image-suite") { imageAcceptance = ImageProductChecks(self) }
 #endif
+#if LIST_ACCEPTANCE
+        if listAcceptance == nil && CommandLine.arguments.contains("--list-suite") { listAcceptance = ListChecks(self) }
+#endif
 #if IMAGE_ACCESSIBILITY_ACCEPTANCE
         if mixedAcceptance == nil && CommandLine.arguments.contains("--image-accessibility-suite") { mixedAcceptance = MixedChecks(self) }
 #endif
@@ -185,6 +202,9 @@ final class SessionView: UIView {
 #endif
 #if RESIDENT
         guard hostStarted else { return }
+#endif
+#if CLOCK
+        wake.rearm(self)
 #endif
         guard acknowledgement == nil, let session = session else { return }
         guard let raw = exact_session_take(session) else {
@@ -506,6 +526,9 @@ final class SessionView: UIView {
 #if APPEARANCE
                 (view as? SceneScroll)?.host = self; (view as? SceneBox)?.host = self
 #endif
+#if REPORTS
+                (view as? UIScrollView)?.delegate = self
+#endif
                 if let label = view as? UILabel { label.numberOfLines = 0; label.textColor = .label }
             }
             if views[id] == nil { worked("created", id) }
@@ -609,6 +632,12 @@ final class SessionView: UIView {
     }
     func dispose() {
         if let acknowledgement = acknowledgement { CFRunLoopObserverInvalidate(acknowledgement) }; acknowledgement = nil
+#if CLOCK
+        wake.cancel()
+#endif
+#if REPORTS
+        if let observer = reports.observer { CFRunLoopObserverInvalidate(observer) }; reports.observer = nil
+#endif
 #if IMAGES
         for view in views.values { (view as? SceneImageView)?.cancelImage() }
         pendingImageSizes.removeAll()

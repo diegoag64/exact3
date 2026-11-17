@@ -1184,11 +1184,13 @@ dependencies = [
  "contract-lower",
  "exact-apple-tool",
  "exact-diag",
+ "exact-engine-api",
  "exact-forma",
  "exact-plan",
  "exact-session",
  "exact-session-host",
  "exact-session-host-conformance",
+ "exact-session-host-interim",
  "serde",
  "serde_json",
 ]

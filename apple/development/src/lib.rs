@@ -1,6 +1,6 @@
 //! Development-only records; no network transport is installed on this link path.
 use exact_apple_session::Session;
-use exact_engine_api::{Answered as Asked, Engine, Question};
+use exact_engine_api::{Answered as Asked, Cause, Engine, Event, Question};
 use exact_loader::Exchange;
 use exact_session_host::{Answered, Applied, Record, Through, Ticket, Verdict, Work};
 use serde_json::{json, Value};
@@ -113,8 +113,31 @@ impl Listener {
             }
             Record::Relaunch => return Err("the carrier relaunches".into()),
             Record::SetStyle { .. } => return Err("the iOS host refuses `set-style`".into()),
-            Record::Scroll { .. } => return Err("the iOS host refuses `scroll`".into()),
-            Record::Clock { .. } => return Err("the iOS host refuses `clock`".into()),
+            // UIKit moved its scroll view; its report entered through the session's queue.
+            Record::Scroll { .. } => Answered::Scrolled {
+                position: serde_json::from_value(shown).map_err(|e| e.to_string())?,
+                through: Through::Platform,
+            },
+            // The development host's session clock is a seek clock: only this input moves it.
+            Record::Clock { by_ms } => {
+                let e = s.engine()?;
+                if e.post(Event::Clock { by_ms }) != Verdict::Queued || e.run() != Verdict::Accepted
+                {
+                    return Err("clock advance refused; inspect the engine record".into());
+                }
+                let turns = e.turns(0);
+                let now_ms = turns.iter().filter_map(|t| match t.cause {
+                    Cause::Event(Event::Clock { by_ms: Some(ms) })
+                        if t.verdict == Verdict::Accepted =>
+                    {
+                        Some(ms)
+                    }
+                    _ => None,
+                });
+                Answered::Clocked {
+                    now_ms: now_ms.sum(),
+                }
+            }
         })
     }
     fn output(&mut self, value: Value, count: *mut usize) -> *const u8 {
@@ -154,6 +177,10 @@ pub unsafe extern "C" fn exact_host_begin(
             }
             Record::Texts(id) if id.is_empty() => json!({"screen":true}),
             Record::Texts(id) => json!({"texts":Listener::node(s,id.clone())?}),
+            Record::Scroll { test_id, motion } => {
+                let node = Listener::node(s, test_id.clone())?;
+                json!({"scroll": node.ok_or("no target; scroll a mounted test id")?, "motion": motion})
+            }
             Record::Back => json!({"back":true}),
             Record::SetToken { .. } => json!({"edited":true}),
             Record::Style { test_id, property } if property == "text_color" => {

@@ -213,6 +213,8 @@ pub fn check(evidence: &mut Value) -> Result<()> {
             "ImageView.swift",
             "ImageLoader.swift",
             "Accessibility.swift",
+            "Reports.swift",
+            "Wake.swift",
         ])
         .collect();
     for (name, files, limit) in [

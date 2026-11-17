@@ -24,7 +24,13 @@ An unfocusable box without paint makes no view. An authored accessible box synth
 `UIAccessibilityElement` when a client asks. UIKit retains its navigation bar
 accessibility. A scroll node makes a `UIScrollView`; its content extent is
 recomputed through every node in its content space, stopping before a nested scroller's content. A field is a read-only
-label in this pass. The platform owns live scroll offsets.
+label in this pass. The platform owns live scroll offsets: in an app with a list, each
+scroll view's newest offset is posted as a scroll observation at most once a frame, before
+the run loop sleeps (`Reports.swift`), and the engine's list decides its window and edges
+from it. In an app with a timer, the session clock is the device's monotonic clock and one
+`DispatchSourceTimer` is armed for the engine's next deadline, or none (`Wake.swift`); its
+leeway is the timers' declared tolerance or a tenth of the wait. The development host keeps
+a seek clock that only `clock` moves, and carries the wake unarmed.
 
 An acknowledgement runs in a before-waiting observer, after layout, once no
 layer under a navigation bar differs from its presentation: UIKit's bar chrome

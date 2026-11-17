@@ -111,6 +111,28 @@ pub fn style_refusals(plan: &exact_plan::Plan) -> Vec<(u32, &'static str)> {
         .collect()
 }
 
+/// A list's window and edges read the offset UIKit's scroll views report (LLP 1172.005 E2):
+/// an app with no list carries no report.
+pub fn reports(plan: &exact_plan::Plan) -> bool {
+    let kernel: serde_json::Value =
+        serde_json::from_str(include_str!("../../../kernel/tables/schema.json"))
+            .expect("kernel schema");
+    let list = kernel["nodeTypes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["name"] == "List")
+        .expect("list row")["id"]
+        .as_u64();
+    plan.nodes
+        .iter()
+        .any(|n| Some(u64::from(n.node_type)) == list)
+}
+/// A timer needs the session clock's wake. The development host carries it unarmed: its
+/// session clock is a seek clock that only `clock` moves.
+pub fn clock(plan: &exact_plan::Plan) -> bool {
+    !plan.timers.is_empty()
+}
 /// Optional native image roots are absent from an app that selects no image.
 pub fn image_roots(symbols: &str) -> Vec<&'static str> {
     [

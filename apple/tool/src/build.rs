@@ -136,11 +136,13 @@ fn app_product_at(
         mut button,
         mut field,
         mut scroll,
+        mut reports,
+        mut clock,
         mut text_styles,
         mut images,
         mut accessibility,
     ) = (
-        false, false, false, false, false, false, false, false, false,
+        false, false, false, false, false, false, false, false, false, false, false,
     );
     let mut sources = vec![root().join("apple/swift/App.swift")];
     if reference {
@@ -202,6 +204,11 @@ fn app_product_at(
         } else {
             create
         };
+        if development && app == "apple-list" && resident.is_none() {
+            sources.push(root().join("apple/tool/tests/list/ListChecks.swift"));
+            fs::write(bundle.join("fixtures.json"), list_fixtures(app_dir)?)
+                .map_err(|e| e.to_string())?;
+        }
         if images && development && app == "apple-images" {
             sources.push(root().join("apple/tool/tests/images/ProductChecks.swift"));
         }
@@ -235,6 +242,14 @@ fn app_product_at(
         button = resident.is_some() || crate::selection::native(&plan, "Button");
         field = resident.is_some() || crate::selection::native(&plan, "Field");
         scroll = resident.is_some() || crate::selection::native(&plan, "Scroll");
+        reports = resident.is_some() || crate::selection::reports(&plan);
+        clock = resident.is_some() || crate::selection::clock(&plan);
+        if reports {
+            sources.push(root().join("apple/swift/Reports.swift"));
+        }
+        if clock {
+            sources.push(root().join("apple/swift/Wake.swift"));
+        }
         if button || field {
             sources.push(root().join("apple/swift/Control.swift"));
         }
@@ -397,6 +412,8 @@ fn app_product_at(
     for (needed, flag) in [
         (resident.is_some(), "RESIDENT"),
         (scroll, "SCROLL"),
+        (reports, "REPORTS"),
+        (clock, "CLOCK"),
         (
             sources.iter().any(|p| p.ends_with("TransportHost.swift")),
             "TRANSPORT",
@@ -420,6 +437,10 @@ fn app_product_at(
             images && development && app == "apple-images",
             "IMAGE_ACCEPTANCE",
         ),
+        (
+            development && app == "apple-list" && resident.is_none(),
+            "LIST_ACCEPTANCE",
+        ),
         (navigation, "NAVIGATION"),
         (app == "notes", "NOTES"),
         (development, "DEVELOPMENT"),
@@ -427,7 +448,12 @@ fn app_product_at(
         let resident_feature = resident.is_some()
             && !matches!(
                 flag,
-                "NOTES" | "TRANSPORT" | "IMAGES" | "IMAGE_ACCEPTANCE" | "ACCESSIBILITY_ACCEPTANCE"
+                "NOTES"
+                    | "TRANSPORT"
+                    | "IMAGES"
+                    | "IMAGE_ACCEPTANCE"
+                    | "ACCESSIBILITY_ACCEPTANCE"
+                    | "LIST_ACCEPTANCE"
             );
         if needed || resident_feature {
             args.extend(strings(&["-D", flag]));
@@ -646,3 +672,23 @@ fn launch_link(manifest: &serde_json::Value) -> Result<bool> {
 #[cfg(test)]
 #[path = "launch_link_tests.rs"]
 mod launch_link_tests;
+
+/// The list fixture's answers for its in-process check: each page and the search, from the
+/// app's own data, answered at once.
+fn list_fixtures(app_dir: &Path) -> Result<String> {
+    let row = |prefix: &str, file: &str| -> Result<serde_json::Value> {
+        let body =
+            fs::read_to_string(app_dir.join("data").join(file)).map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({"prefix": prefix, "method": "GET", "body": body}))
+    };
+    let mut rows = (1..=4)
+        .map(|n| {
+            row(
+                &format!("https://list.example/rows/{n}"),
+                &format!("page-{n}.json"),
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
+    rows.push(row("https://list.example/search/", "search.json")?);
+    Ok(serde_json::Value::Array(rows).to_string())
+}

@@ -58,8 +58,9 @@ final class HostListener {
             let actionText = record.withUnsafeBytes { b in stringBytes { exact_host_begin(state, host.session!, b.bindMemory(to: UInt8.self).baseAddress, b.count, $0) } }
             let action = try JSONSerialization.jsonObject(with: Data(actionText.utf8)) as! [String: Any]
             if let error = action["error"] as? String { throw NSError(domain: error, code: 1) }
-            if (try? JSONSerialization.jsonObject(with: record) as? [String: Any])?["open"] != nil { host.hostStarted = true }
-            var shown: Any = [String](), tree: [String] = [], platform = false
+            let opening = (try? JSONSerialization.jsonObject(with: record) as? [String: Any])?["open"] != nil
+            if opening { host.hostStarted = true }
+            var shown: Any = [String](), tree: [String] = [], platform = false, scrolled: UIScrollView?
             if let node = action["press"] as? NSNumber {
                 guard let control = host.views[node.uint32Value] as? UIControl, let window = host.window else { throw NSError(domain: "press needs a mounted control", code: 1) }
                 if seed == "engine-input" {
@@ -77,6 +78,17 @@ final class HostListener {
 #else
                 _ = exact_session_back(host.session!); _ = exact_session_run(host.session!)
 #endif
+            } else if let node = action["scroll"] as? NSNumber {
+                // UIKit's own scroll view moves; its report enters through the session's queue.
+                guard let scroll = host.views[node.uint32Value] as? UIScrollView else { throw NSError(domain: "scroll needs a mounted scroll view", code: 1) }
+                let at = mainAxis(scroll), motion = action["motion"]
+                var to = (motion as? String) == "End" ? at.maximum : (motion as? String) == "Start" ? 0 : at.offset
+                if let by = (motion as? [String: Any])?["By"] as? Double { to = at.offset + by }
+                if let offset = (motion as? [String: Any])?["Offset"] as? Double { to = offset }
+                to = min(max(0, to), at.maximum)
+                let inset = scroll.adjustedContentInset
+                scroll.setContentOffset(at.across ? CGPoint(x: to - inset.left, y: scroll.contentOffset.y) : CGPoint(x: scroll.contentOffset.x, y: to - inset.top), animated: false)
+                host.flushReports(); scrolled = scroll; platform = true
             } else if let node = action["texts"] as? NSNumber, let root = host.views[node.uint32Value] ?? controllerView(node.uint32Value) {
                 if seed == "scene-texts" {
                     if let field = root as? UITextField { field.text = "platform text sentinel" }
@@ -96,8 +108,11 @@ final class HostListener {
                 shown = (action["style"] as? NSNumber).flatMap { platformColour(host.views[$0.uint32Value]) }.map { $0 as Any } ?? NSNull()
             }
             settled { [self] in
+                if let scroll = scrolled { let at = mainAxis(scroll); shown = ["offset": at.offset, "maximum": at.maximum] }
                 let data = try! JSONSerialization.data(withJSONObject: shown, options: [.fragmentsAllowed])
                 let answer = data.withUnsafeBytes { b in stringBytes { exact_host_end(state, host.session!, b.bindMemory(to: UInt8.self).baseAddress, b.count, platform, $0) } }
+                // Seeded: the development host runs on the machine's clock and arms its wake.
+                if seed == "live-clock", opening { _ = exact_session_live_clock(host.session!, { hostNow() }); host.wake.live = true }
                 settled { [self] in
                     do {
                         var value = try JSONSerialization.jsonObject(with: Data(answer.utf8)) as! [String: Any]

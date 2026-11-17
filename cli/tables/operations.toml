@@ -1344,7 +1344,7 @@ handler = "exact_session::cli::scroll"
 hosts = ["web", "ios"]
 engine = true
 target = { name = "test-id", required = true, help = "The scroll container test id." }
-args = [{ name = "to", type = "string", required = false, help = "start or end." }, { name = "by", type = "string", required = false, help = "Signed logical pixels." }]
+args = [{ name = "to", type = "string", required = false, help = "start, end or px." }, { name = "by", type = "string", required = false, help = "Signed logical pixels." }]
 side_effects = []
 progress = "none"
 cancellation = "instant"
@@ -1387,7 +1387,7 @@ output = '''
 [[operation]]
 verb = "clock"
 summary = "Advance the session clock."
-description = """Advance virtual time by +<ms>, firing deadlines in order, or settle to the next deadline. Web and iOS use real time and refuse this verb."""
+description = """Advance virtual time by +<ms>, firing deadlines in order, or settle to the next deadline. iOS moves its development clock."""
 handler = "exact_session::cli::clock"
 hosts = ["web", "ios"]
 engine = true

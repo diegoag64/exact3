@@ -669,7 +669,8 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
             let h = p.handler(id);
             let site = format!("handler:{}", id.0);
             let event = format!("{:?}", h.event);
-            if !["Press", "Input"].contains(&event.as_str()) && !(event == "Navigate" && !live) {
+            // A list's `reachend` runs in the engine from UIKit's scroll report (LLP 1172.005 E6).
+            if !["Press", "Input", "Reachend"].contains(&event.as_str()) && !(event == "Navigate" && !live) {
                 add(
                     &mut f,
                     "apple",

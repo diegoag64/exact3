@@ -1,0 +1,66 @@
+//! The paged list and the debounce on UIKit (`apps/apple-list`): exact3's list asks for each
+//! page at the offset a hand-built UITableView asks at, over a scripted drag and fling, and
+//! neither asks twice; the debounce's one wake asks once on the machine's clock; closing the
+//! search disarms it; an idle app arms no timer and wakes nothing for five seconds.
+use exact_apple_tool::{
+    build::{self, Options},
+    root,
+    simulator::Simulator,
+    Result,
+};
+use std::fs;
+
+#[test]
+#[ignore = "builds the list fixture and runs it on a dedicated simulator"]
+fn the_list_asks_where_a_hand_built_table_asks_and_the_wake_is_one_timer() -> Result<()> {
+    build::prebuild(true)?;
+    let options = Options {
+        simulator: true,
+        development: true,
+        reference: false,
+    };
+    let product = build::build_app(options, "apple-list")?;
+    let mut device = Simulator::named(&format!("alist1-list-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        device.install(&product)?;
+        let out = root().join("target/alist1-list");
+        fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+        // Each seed mutates one behaviour the boundary claims; the check must name it.
+        for (seed, refusal) in [
+            ("control", ""),
+            ("reports-reset-offset", "the edge fired"),
+            ("reports-only-at-end", "page 2 asked at"),
+            ("keeps-wake", "a wake armed after the search closed"),
+        ] {
+            let report = device.documents(&product)?.join("list.json");
+            let _ = fs::remove_file(&report);
+            let pid = device.start(&product, &["--list-suite", "--applier-seed", seed])?;
+            let row = device.tree(&product, "list.json", pid)?;
+            device.stop(pid)?;
+            fs::write(
+                out.join(format!("{seed}.json")),
+                serde_json::to_vec_pretty(&row).unwrap(),
+            )
+            .map_err(|e| e.to_string())?;
+            let failures: Vec<String> = row["failures"]
+                .as_array()
+                .ok_or("the report has no failures")?
+                .iter()
+                .map(|f| f.as_str().unwrap_or_default().to_string())
+                .collect();
+            eprintln!("{seed}: {failures:?}\n  {row}");
+            if refusal.is_empty() {
+                assert!(failures.is_empty(), "control: {failures:#?}");
+            } else {
+                assert!(
+                    failures.iter().any(|f| f.starts_with(refusal)),
+                    "seed {seed} escaped: {failures:#?}"
+                );
+            }
+        }
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}

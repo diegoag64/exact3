@@ -2419,7 +2419,7 @@ Move the container and deliver its edge observations. Refuse a target that does 
 Hosts: web, ios; or none, for the session's engine.
 Target: <test-id>, required. The scroll container test id.
 Arguments:
-  --to <string>  optional. start or end.
+  --to <string>  optional. start, end or px.
   --by <string>  optional. Signed logical pixels.
 Global flags: --json, --strict, --help.
 Side effects: none.
@@ -2533,7 +2533,7 @@ exact clock: Advance the session clock.
 
 Usage: exact clock [host] <advance>
 
-Advance virtual time by +<ms>, firing deadlines in order, or settle to the next deadline. Web and iOS use real time and refuse this verb.
+Advance virtual time by +<ms>, firing deadlines in order, or settle to the next deadline. iOS moves its development clock.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <advance>, required. +<ms> or settle.

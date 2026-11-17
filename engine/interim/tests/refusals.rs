@@ -64,10 +64,10 @@ fn a_pushed_url_the_location_table_refuses_is_a_refused_turn() {
     assert_eq!(engine.url(), "/items/b?q=second");
 }
 
-/// A host's scroll observation resolves to a scroll, which this engine takes only as its own
-/// input (`Event::Scroll`): the observation is a turn refused by name, not a panic.
+/// A host's scroll observation resolves to a scroll, run inside the observation's own turn:
+/// the container stands at the reported offset, and the turn records the observation.
 #[test]
-fn a_scroll_observation_is_refused_by_name() {
+fn a_scroll_observation_moves_its_container_in_its_own_turn() {
     use exact_scene::{Observation, Observed, Phase};
     let source = "component App\n  view\n    scroll overflow=\"auto\" width=64 height=32 testId=\"scroll\"\n      text \"content\" height=128\n";
     let app = std::env::temp_dir().join(format!("exact-interim-scroll-{}", std::process::id()));
@@ -103,10 +103,27 @@ fn a_scroll_observation_is_refused_by_name() {
         }),
         Verdict::Queued
     );
-    assert_eq!(engine.run(), Verdict::AppRefused);
-    let turn = engine.turns(0).last().unwrap().index;
-    let refusal = engine.detail(turn).and_then(|d| d.refusal.clone());
-    assert!(refusal.unwrap_or_default().contains("post it as a scroll"));
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let turns = engine.turns(0);
+    assert!(matches!(
+        turns.last().unwrap().cause,
+        Cause::Event(Event::Observed { .. })
+    ));
+    let by = Event::Scroll {
+        node,
+        motion: ScrollMotion::By(0.0),
+        position: None,
+    };
+    assert_eq!(engine.post(by), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let at = engine.turns(0).last().unwrap().cause.clone();
+    let Cause::Event(Event::Scroll {
+        position: Some(p), ..
+    }) = at
+    else {
+        panic!("{at:?}")
+    };
+    assert_eq!(p.offset, 10.0);
 }
 
 /// A list whose end action removes it: the scroll that reached its end runs the action, and

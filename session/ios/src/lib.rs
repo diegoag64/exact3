@@ -112,7 +112,7 @@ impl Ios {
                     design: exact_session_host::revision(app)?,
                     host: "ios".into(),
                     platform: Some("ios".into()),
-                    refuses: vec!["set-style".into(), "scroll".into(), "clock".into()],
+                    refuses: vec!["set-style".into()],
                 },
                 device: Some(device),
                 product,
@@ -312,6 +312,8 @@ impl Drop for Ios {
     }
 }
 
+#[cfg(test)]
+mod list_tests;
 #[cfg(test)]
 mod resident_tests;
 #[cfg(test)]

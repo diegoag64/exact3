@@ -658,7 +658,7 @@ fn a_pushed_url_the_location_table_refuses_is_a_refused_turn_on_a_device_host() 
 }
 
 /// UIKit refuses, by name, a scene kind or authored role it does not present, and changes
-/// nothing; one it presents applies. Seeded (LLP 1177.010 W1): a canvas and a list item.
+/// nothing; one it presents applies. Seeded (LLP 1177.010 W1): a canvas and a feed.
 #[test]
 fn a_kind_or_role_uikit_does_not_present_is_refused_by_name() {
     use exact_scene::{Authored, Item, Kind, Node, Role, Tables};
@@ -704,9 +704,9 @@ fn a_kind_or_role_uikit_does_not_present_is_refused_by_name() {
         error.contains("does not present Canvas (node 1)"),
         "{error}"
     );
-    let (ok, error, _) = applied(&revision(Kind::Box, Some(Role::Listitem)));
+    let (ok, error, _) = applied(&revision(Kind::Box, Some(Role::Feed)));
     assert!(
-        !ok && error.contains("does not present listitem (node 1)"),
+        !ok && error.contains("does not present feed (node 1)"),
         "{error}"
     );
     assert_eq!(applied(&revision(Kind::Box, Some(Role::Heading))).0, true);

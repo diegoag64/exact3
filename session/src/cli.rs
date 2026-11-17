@@ -408,11 +408,15 @@ pub fn scroll(request: &Request) -> Outcome {
     let motion = match (request.string("to"), request.string("by")) {
         (Some("start"), None) => ScrollMotion::Start,
         (Some("end"), None) => ScrollMotion::End,
+        (Some(px), None) => match px.parse::<f64>() {
+            Ok(n) if n.is_finite() => ScrollMotion::Offset(n),
+            _ => return conflicting("give `--to start|end|<px>` or `--by <px>`"),
+        },
         (None, Some(px)) => match px.parse::<f64>() {
             Ok(n) if n.is_finite() => ScrollMotion::By(n),
             _ => return conflicting("give a finite pixel count with `--by`"),
         },
-        _ => return conflicting("give `--to start|end` or `--by <px>`"),
+        _ => return conflicting("give `--to start|end|<px>` or `--by <px>`"),
     };
     run(request, |r, client| {
         if let Some(host) = r.host {

@@ -36,7 +36,9 @@ pub enum Event {
         motion: ScrollMotion,
         position: Option<ScrollPosition>,
     },
-    /// Move virtual time by this interval, or to the next deadline when absent.
+    /// Move the session clock by this interval, or to the next deadline when absent. On a
+    /// live clock ([`Deadlines::live_clock`]) only an interval enters: the host's reading less
+    /// the deadline's `now_ms`.
     Clock {
         by_ms: Option<f64>,
     },
@@ -245,6 +247,28 @@ pub trait Engine {
     fn open(&mut self, url: &str) -> Result<String, Refusal>;
     fn url(&self) -> String;
     fn turns(&self, from: u64) -> Vec<Turn>;
+}
+/// The session clock's earliest deadline (LLP 1172.005 E1, E13), read after each turn.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Deadline {
+    /// When it is due, on the session clock, in milliseconds.
+    pub at_ms: f64,
+    /// The session clock as the last turn left it.
+    pub now_ms: f64,
+    /// How late a wake may come: the timers' declared tolerance.
+    pub tolerance_ms: f64,
+}
+/// An engine whose plan has a timer. The host owns the wake-up: after each turn it reads
+/// [`Deadlines::deadline`] and keeps one native timer armed for it, or none; on firing it posts
+/// the clock's reading as an [`Event::Clock`]. A host whose plan has no timer names this trait
+/// nowhere and links no wake.
+pub trait Deadlines: Engine {
+    /// Make the session clock the host's monotonic clock, in milliseconds: every turn reads it
+    /// as it starts. Without one (development, where the agent's `clock` moves time) the
+    /// session clock is a seek clock that moves only on `Clock`. Refused before `open`.
+    fn live_clock(&mut self, now_ms: Box<dyn FnMut() -> f64>) -> Verdict;
+    /// The earliest deadline, or `None` when nothing is due and no wake may be armed.
+    fn deadline(&self) -> Option<Deadline>;
 }
 /// An engine whose plan has an app source (LLP 1172.005 E20). A host drains calls only when its
 /// plan has one, so a host whose plan has none names this trait nowhere and links no carrier.

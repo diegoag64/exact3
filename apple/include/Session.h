@@ -43,6 +43,11 @@ void *exact_revision_fixture(const uint8_t *, size_t);
 const uint32_t *exact_snapshot_all(const void *, size_t *);
 
 bool exact_session_development_sites(void *, const uint8_t *, size_t);
+bool exact_session_scrolled(void *, uint64_t, const ExactSceneTarget *, double);
+typedef double (*ExactNow)(void);
+bool exact_session_live_clock(void *, ExactNow);
+bool exact_session_deadline(void *, double, double *, double *);
+bool exact_session_wake(void *, double);
 const uint32_t *exact_snapshot_children(const void *, uint32_t, size_t *);
 
 size_t exact_snapshot_observe(const void *, const uint8_t *, size_t, uint8_t *, size_t);

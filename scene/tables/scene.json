@@ -313,7 +313,7 @@
     },
     {
       "name": "listitem",
-      "uikit": null,
+      "uikit": "",
       "name_from": "author",
       "control": false
     },

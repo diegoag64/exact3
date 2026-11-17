@@ -180,6 +180,78 @@ fn notes_cli_token_colour() {
     walk::close(&app, &dir, &["ios"]).unwrap();
 }
 
+/// `scroll` and `clock` aimed at iOS through the built command, on the list fixture: three
+/// scrolls to the end ask pages 2, 3 and 4, the fourth asks nothing; the clock short of the
+/// debounce asks nothing and past it asks the search once.
+#[test]
+#[ignore = "leases an iOS simulator and runs the list fixture"]
+fn list_scroll_and_clock_cli_ios() {
+    let built = Command::new(env!("CARGO"))
+        .args(["build", "-p", "exact-cli", "--bins"])
+        .status();
+    assert!(built.unwrap().success());
+    let app = exact_apple_tool::root().join("apps/apple-list");
+    let dir = exact_session::default_dir(&app).unwrap();
+    assert!(
+        !exact_session::socket(&dir).exists(),
+        "a session already runs; close it first"
+    );
+    let run = |words: &[&str]| {
+        let answer = exact(&app, words).unwrap();
+        assert_eq!(answer["verdict"], "pass", "{words:?}: {answer}");
+        eprintln!(
+            "exact {}\n{}",
+            words.join(" "),
+            answer["text"].as_str().unwrap_or_default()
+        );
+        answer["result"].clone()
+    };
+    let outstanding = |want: &[&str]| {
+        let result = run(&["requests", "ios"]);
+        let asked = result["outstanding"].as_array().unwrap().clone();
+        let urls: Vec<_> = asked
+            .iter()
+            .map(|w| w["url"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(urls, want);
+        asked.first().map(|w| w["ticket"].to_string())
+    };
+    let walked = std::panic::catch_unwind(|| {
+        run(&["open", "/"]);
+        run(&["open", "ios", "/"]);
+        let mut ticket = outstanding(&["https://list.example/rows/1"]).unwrap();
+        run(&["answer", "ios", &ticket, "--body", "data/page-1.json"]);
+        for n in 2..=5 {
+            let scrolled = run(&["scroll", "ios", "rows", "--to", "end"]);
+            assert_eq!(
+                scrolled["position"]["offset"],
+                scrolled["position"]["maximum"]
+            );
+            if n == 5 {
+                outstanding(&[]);
+                break;
+            }
+            ticket = outstanding(&[&format!("https://list.example/rows/{n}")]).unwrap();
+            run(&[
+                "answer",
+                "ios",
+                &ticket,
+                "--body",
+                &format!("data/page-{n}.json"),
+            ]);
+        }
+        run(&["type", "ios", "search", "--text", "a"]);
+        run(&["clock", "ios", "+299"]);
+        outstanding(&[]);
+        run(&["clock", "ios", "+1"]);
+        outstanding(&["https://list.example/search/a"]);
+        run(&["scroll", "ios", "rows", "--to", "100"]);
+    });
+    let closed = walk::close(&app, &dir, &["ios"]);
+    walked.unwrap();
+    assert_eq!(closed, Ok(()));
+}
+
 #[test]
 #[ignore = "leases an iOS simulator"]
 fn state_and_presented_wait_rows_ios() {

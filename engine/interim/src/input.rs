@@ -25,17 +25,18 @@ impl<S: Answering> Interim<S> {
     }
     pub(super) fn input(&mut self, event: Event, within: bool) -> Verdict {
         match event {
-            // An observation resolves to a scroll inside its own turn, where a scroll's turn
-            // cannot begin: refused by name.
-            Event::Scroll { .. } if within => {
-                let why = "a scroll observation is not applied here: post it as a scroll";
-                self.at.refusal = Some(why.into());
-                Verdict::AppRefused
+            // A platform's scroll report, resolved inside the observation's turn: the list's
+            // window and edges read it there, as they read a posted scroll in its own.
+            Event::Scroll { node, motion, .. } if within => {
+                match self.scroll_position(node, motion) {
+                    Ok(position) => self.scroll(node, motion, position),
+                    Err(v) => v,
+                }
             }
-            Event::Clock { by_ms } => self.clock(by_ms),
+            Event::Clock { by_ms } => self.clock(by_ms, None),
             Event::Scroll { node, motion, .. } => self.scroll_turn(node, motion),
-            // Cannot happen: `run` sends only scroll and clock, and an observation resolves
-            // only to a scroll.
+            // Cannot happen: `run` sends only scroll and clock, an observation resolves only
+            // to a scroll, and a live clock's part sends only these.
             _ => unreachable!("input part receives only scroll and clock"),
         }
     }
@@ -222,7 +223,8 @@ impl<S: Answering> Interim<S> {
         Verdict::AppRefused
     }
     #[inline(never)]
-    pub(super) fn clock(&mut self, by_ms: Option<f64>) -> Verdict {
+    /// `refused` names why this clock input cannot move the session clock, if it cannot.
+    pub(super) fn clock(&mut self, by_ms: Option<f64>, refused: Option<&'static str>) -> Verdict {
         let Some(r) = &self.runner else {
             return Verdict::Ended;
         };
@@ -231,8 +233,9 @@ impl<S: Answering> Interim<S> {
             .map(|by| now + by)
             .or_else(|| r.timer_due_ms())
             .unwrap_or(now);
-        if !end.is_finite() || end < now || end > 9007199254740991.0 {
-            return self.turn(Cause::Event(Event::Clock { by_ms }), |_| {
+        if refused.is_some() || !end.is_finite() || end < now || end > 9007199254740991.0 {
+            return self.turn(Cause::Event(Event::Clock { by_ms }), |me| {
+                me.at.refusal = refused.map(String::from);
                 Verdict::AppRefused
             });
         }
@@ -302,5 +305,38 @@ impl<const INPUTS: bool> Selected<INPUTS> {
         } else {
             Verdict::AppRefused
         }
+    }
+}
+impl<S: Answering> Interim<S> {
+    /// A live clock's input part: an interval moves the session clock to the host's reading;
+    /// a settle to the next deadline would move it past that reading, so it is refused.
+    fn live_input(&mut self, event: Event, within: bool) -> Verdict {
+        if let Event::Clock { by_ms: None } = event {
+            let why = "a live clock moves to the host's reading: post `Clock` with the reading less the deadline's `now_ms`";
+            return self.clock(None, Some(why));
+        }
+        self.input(event, within)
+    }
+}
+// Inline, so that only a host that lends a clock or reads a deadline instantiates these: an
+// unused copy would take part in the release link's function merging.
+impl Deadlines for Interim {
+    #[inline]
+    fn live_clock(&mut self, now_ms: Box<dyn FnMut() -> f64>) -> Verdict {
+        let Some(runner) = self.runner.as_mut() else {
+            return Verdict::Ended;
+        };
+        runner.set_live_clock(Some(now_ms));
+        self.input = Self::live_input;
+        Verdict::Accepted
+    }
+    #[inline]
+    fn deadline(&self) -> Option<Deadline> {
+        let r = self.runner.as_ref()?;
+        Some(Deadline {
+            at_ms: r.timer_due_ms()?,
+            now_ms: r.now_ms(),
+            tolerance_ms: r.timer_tolerance_ms(),
+        })
     }
 }

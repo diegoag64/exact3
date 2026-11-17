@@ -355,7 +355,7 @@ budget_ms = 400
 measured_ms = 166
 # Processor readings_ms = [166, 83, 91, 88, 84]
 package = "exact-apple-session"
-paths = ["apps/web-fixture/routes"]
+paths = ["apps/web-fixture/routes", "apps/apple-list"]
 reason = "Whole-suite median 2.106 s justifies the complete library. Current library samples: 0.714, 0.088, 0.072 s. Session and C revision lifecycles block; all targets remain hourly."
 
 [[unit]]
@@ -366,6 +366,23 @@ measured_ms = 112
 package = "exact-apple-session"
 paths = ["apps/product-tabs"]
 reason = "The product screen's roles and states reach the Apple consumer and change in place, through the walk and receipt publishers; without the selection no state is read."
+
+[[unit]]
+check = "cargo test -p exact-engine-interim --test list_and_time"
+gate = false
+package = "exact-engine-interim"
+paths = ["engine/api", "engine/interim", "apps/apple-list"]
+reason = "A platform's scroll report asks each page once at the reach margin, and a live session clock's debounce asks once after the last keystroke, on a fake clock and the machine's; three seeds refused (LLP 1172.005 E1, E6). Warm, 7.0 to 8.3 s of processor time, which the interim's blocking selection has no room for; hourly, as the complete interim suite."
+
+[[unit]]
+check = "cargo test -p exact-apple-tool --test list -- --ignored"
+gate = false
+package = "exact-apple-tool"
+paths = ["apple", "scene", "engine/interim", "apps/apple-list"]
+requires = ["xcrun --find simctl"]
+reason = "The list fixture on a dedicated simulator: pages asked at a hand-built UITableView's offsets over a drag and a fling, one wake for the debounce, none after the search closes or while idle for five seconds; three seeds refused. It prebuilds the simulator catalogue."
+measured_ms = 288000
+budget_ms = 576000
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test accessibility -- --ignored"
@@ -901,8 +918,8 @@ budget_ms = 1800
 check = "cargo test -p exact-session-ios --test cli -- --ignored --test-threads=1"
 gate = false
 package = "exact-session-ios"
-paths = ["apple", "session/ios", "cli/src/session.rs", "session/tests/support/walk.rs", "session/src", "apps/notes"]
-reason = "The shared notes CLI walk and partial-launch cleanup create and delete their own simulators."
+paths = ["apple", "session/ios", "cli/src/session.rs", "session/tests/support/walk.rs", "session/src", "apps/notes", "apps/apple-list"]
+reason = "The shared notes CLI walk, the list fixture's `scroll ios` and `clock ios`, and partial-launch cleanup create and delete their own simulators."
 requires = ["xcrun --find simctl"]
 measured_ms = 7160
 budget_ms = 14400
@@ -1017,9 +1034,9 @@ budget_ms = 8200
 check = "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --skip crash_holder_child"
 gate = false
 package = "exact-session-ios"
-paths = ["apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/notes"]
+paths = ["apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/notes", "apps/apple-list"]
 requires = ["xcrun --find simctl"]
-reason = "Retained token, resident launch and lifecycle seeds create and delete dedicated simulators. Hostless session and carrier seeds remain blocking."
+reason = "The list fixture's walk, engine against iOS, with a live development clock refused; retained token, resident launch and lifecycle seeds create and delete dedicated simulators. Hostless session and carrier seeds remain blocking."
 
 [[unit]]
 check = "bun test web/tests/styles-browser.test.mjs"

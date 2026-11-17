@@ -69,6 +69,13 @@ fn facts(kernel: &Kernel) -> Missing {
                     | PropId::NavigationBack
                     | PropId::NavigationPresentation
                     | PropId::Href
+                    // A list's policy is the engine's; UIKit reports its offset (LLP 1172.005 E6).
+                    | PropId::Virtualized
+                    | PropId::EstimatedItemHeight
+                    | PropId::EstimatedItemWidth
+                    | PropId::InitialItemCount
+                    | PropId::ListRows
+                    | PropId::ReachMargin
             ) {
                 add("side record", p.name().into());
             }

@@ -18,5 +18,7 @@ exact-forma = { path = "../../forma" }
 exact-plan = { path = "../../plan" }
 
 [dev-dependencies]
+exact-session-host-interim = { path = "../host/interim" }
+exact-engine-api = { path = "../../engine/api" }
 exact-session-host-conformance = { path = "../host/tests/conformance" }
 exact-session = { path = ".." }

@@ -320,6 +320,7 @@ pub unsafe extern "C" fn exact_session_refuse(
     s.record(r)
 }
 
+pub mod inputs;
 mod observation;
 
 macro_rules! input_constructors {

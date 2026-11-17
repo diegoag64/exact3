@@ -106,7 +106,7 @@ final class ScreenController: UIViewController {
 #if !RESIDENT
             session.open(location)
 #endif
-#if TRANSPORT
+#if TRANSPORT && !LIST_ACCEPTANCE
             if !CommandLine.arguments.contains("--notes-suite") { carriers.append(TransportOwner(session)) }
 #endif
         }

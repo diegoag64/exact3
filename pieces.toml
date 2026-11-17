@@ -222,7 +222,11 @@ interface = "engine/api/src/lib.rs"
 # Applier hooks, selection from role and state bindings, its sources and publisher.
 # +29 buys selected image-state publication, simulator checks and their cache inputs through the shared host.
 # +4: the listener answers the state read and the screen root's texts, and names the observation record.
-ceiling = 6160 # Counted on the merged tree.
+# +301 (alist1) buys UIKit's side of a list and a timer, each linked by use: the scroll reports,
+# coalesced a frame, and the one native wake (Reports.swift, Wake.swift and their Applier hooks);
+# the C entries that post a report, lend the clock, read the deadline and wake; the development
+# host's `scroll` and `clock` answers; the build's selection of both and the list fixture's check.
+ceiling = 6461 # Counted on the merged tree.
 
 
 [[piece]]
@@ -296,7 +300,8 @@ interface = "session/api/src/lib.rs"
 # wait's evaluation, moved here from the engine piece (which falls by 122) so no host
 # links it: the root paths an expression reads through its derives, a named refusal of
 # resources and mutations, and the expression over a host's values in the VM.
-ceiling = 5198 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
+# +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
+ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
 # 4,332 -> 4,488 (+156) buys `verify` served by the session (LLP 1172.025 A8): the request
 # and the verifier the session binary links, routed by the loop (api, +4; lib.rs, +38); the
 # walk on a worker of its own under a handle (handles.rs, +46; hosts.rs, +3); the command's
@@ -398,7 +403,9 @@ interface = "engine/api/src/lib.rs"
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.
 # +8 lets the image publisher receive the selected accessibility reader.
 # Image route facts add 5 lines and replace 7 build-guard lines.
-ceiling = 5577 # Counted on the merged tree.
+# +41 (alist1) buys the deadline and live-clock interface (engine/api) and the interim's live clock,
+# its deadline and a scroll report run in its observation's turn, less the refusal it replaces.
+ceiling = 5618 # Counted on the merged tree.
 
 interim = "engine/interim"
 
