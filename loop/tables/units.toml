@@ -1811,3 +1811,17 @@ package = "exact-session-ios"
 paths = ["apple", "session/ios", "apps/apple-tabs"]
 requires = ["xcrun --find simctl"]
 reason = "The real CLI observes tab content and structural roots, refuses covered content by name, and times out a visible-text wait while that content is covered."
+
+[[unit]]
+check = "target/debug/exact-loop locks"
+prepare = "trials/layout-contract/prepare"
+gate = true
+cargo_inputs = true
+paths = ["loop", "trials/layout-contract/prepare", "trials/layout-contract/taffy-hook.patch"]
+builds = "Cargo checks every standalone resolution offline without compiling; exclusive ownership prevents concurrent Cargo writers."
+quiet = true
+exclusive = ["build-directory"]
+measured_ms = 1511
+budget_ms = 3100
+# Processor readings_ms = [1491, 1508, 1505, 1502, 1511]
+reason = "Every tracked or unignored Cargo.lock beside a manifest must satisfy Cargo offline before landing. All manifests and locks are inputs; source-only changes reuse the receipt. The layout trial's existing preparation supplies its generated patch manifest. Cargo permits extra unused packages; pruning those is outside this freshness check."

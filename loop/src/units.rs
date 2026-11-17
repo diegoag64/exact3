@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const UNITS: &str = "loop/tables/units.toml";
-pub(crate) const KEYS: &str = "whole_tables check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms max_format_files exclusive quiet warm builds";
+pub(crate) const KEYS: &str = "whole_tables cargo_inputs check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms max_format_files exclusive quiet warm builds";
 
 /// The keys the gate reads; other keys of a copy table are measurements.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -20,6 +20,9 @@ pub struct Unit {
     pub id: String,
     #[serde(default)]
     pub(crate) whole_tables: bool,
+    /// Read all repository manifests and locks, including full workspace controls.
+    #[serde(default)]
+    pub(crate) cargo_inputs: bool,
     pub check: String,
     pub prepare: Option<String>,
     pub budget_ms: Option<u64>,
@@ -267,6 +270,36 @@ impl Units {
                 package: Some(name.clone()),
                 ..Unit::default()
             });
+        }
+        if units.iter().any(|u| u.cargo_inputs) {
+            let listing = capture(
+                root,
+                &[
+                    "git",
+                    "ls-files",
+                    "--cached",
+                    "--others",
+                    "--exclude-standard",
+                    "-z",
+                    "--",
+                    ":(glob)**/Cargo.toml",
+                    ":(glob)**/Cargo.lock",
+                ],
+                &[],
+                deadline,
+            )?;
+            let paths: BTreeSet<_> = listing
+                .split('\0')
+                .filter(|p| crate::lockfiles::input(p) && root.join(p).is_file())
+                .collect();
+            for unit in units.iter_mut().filter(|u| u.cargo_inputs) {
+                let extra: Vec<_> = paths
+                    .iter()
+                    .filter(|p| !unit.paths.iter().any(|prefix| under(p, prefix)))
+                    .map(|p| p.to_string())
+                    .collect();
+                unit.paths.extend(extra);
+            }
         }
         let mut inputs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for unit in &units {

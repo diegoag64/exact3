@@ -229,6 +229,7 @@ dependencies = [
  "exact-location",
  "exact-model",
  "exact-plan",
+ "exact-route",
  "exact-runner",
  "exact-scene",
  "serde_json",
@@ -303,6 +304,7 @@ dependencies = [
 name = "exact-location"
 version = "0.1.0"
 dependencies = [
+ "exact-route",
  "serde",
 ]
 

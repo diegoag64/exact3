@@ -5,11 +5,14 @@ use exact_loop::{gate, GateOptions};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate selections [--margin-ms N] | gate measure ROW... [--check] | gate check [--range A..B] [--summary] | queue submit BRANCH --message TEXT | hourly";
+const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate selections [--margin-ms N] | gate measure ROW... [--check] | gate check [--range A..B] [--summary] | exact-loop locks | queue submit BRANCH --message TEXT | hourly";
 
 fn execute() -> Result<serde_json::Value, String> {
     let mut args = std::env::args().skip(1).peekable();
     let mut operation = args.next().ok_or(USAGE)?;
+    if operation == "locks" && args.peek().is_none() {
+        return exact_loop::lockfiles::check(&std::env::current_dir().map_err(|e| e.to_string())?);
+    }
     if operation == "gate"
         && args.peek().is_some_and(|a| a == "check" || a == "measure" || a == "selections")
     {

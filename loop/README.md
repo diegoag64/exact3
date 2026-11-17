@@ -519,3 +519,21 @@ not add run-phase Cargo calls: undeclared shared builds and overlapping shared w
 are both zero. Development records carry these counts. The acceptance check runs 8
 and 64 generated cases, checks that every filter accepts a test, and refuses excess
 admission scans, undeclared builds and a writer overlapping readers.
+
+### Lock freshness
+
+`target/debug/exact-loop locks` checks every tracked or unignored `Cargo.lock`
+beside a manifest with `cargo tree --locked --offline --depth 0`. Cargo
+resolves without downloading sources or writing locks. The JSON lists every
+failed lock, its diagnostic, and the offline refresh command. Extra unused
+packages that Cargo accepts are outside this check's scope.
+
+The blocking row declares `cargo_inputs = true`: discovery adds every tracked
+or unignored `Cargo.toml` and `Cargo.lock` as an input, including the complete
+root files. Source edits elsewhere reuse the receipt. The layout trial's
+existing preparation supplies its generated patch manifest before the check.
+For N locks the check runs one inventory and exactly N Cargo commands,
+independent of retained source and build-product sizes; JSON prints both counts.
+The acceptance tests check 1 and 8 locks and refuse an implementation that
+runs Cargo twice per lock. Cargo's internal resolution work also depends on
+the manifest closures; the command count does not bound that internal work.

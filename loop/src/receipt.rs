@@ -189,7 +189,7 @@ impl Inputs {
         entry: &[String],
         prose: &impl Fn(&str) -> bool,
     ) -> Option<String> {
-        if path == "Cargo.lock" && !unit.whole_tables {
+        if path == "Cargo.lock" && !unit.whole_tables && !unit.cargo_inputs {
             if let Some(graph) = self.locks.get(&entry[0]) {
                 return crate::lock::project(graph, &units.command_packages(unit))
                     .map(|v| format!("{}{v}", entry[1]));
@@ -260,7 +260,7 @@ impl Units {
         table: Option<&toml::Value>,
     ) -> Option<String> {
         if let Some(value) = table.filter(|_| partial(path)) {
-            if unit.whole_tables {
+            if unit.whole_tables || unit.cargo_inputs && crate::lockfiles::input(path) {
                 return Some(value.to_string());
             }
             if let Some(raw) = value.as_str() {
