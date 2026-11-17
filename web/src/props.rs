@@ -10,6 +10,7 @@ pub(crate) enum Printer {
     Number,
     Boolean,
     Presence,
+    InversePresence,
     Tokens,
     Reference,
     References,
@@ -20,6 +21,8 @@ pub(crate) enum Target {
     Any,
     Input,
     FormControl,
+    Disableable,
+    Field,
     Value,
     Button,
     Dialog,
@@ -87,7 +90,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::Closedby => Attribute("closedby", Printer::String, Target::Dialog),
         P::Inert => Attribute("inert", Printer::Presence, Target::Any),
         P::Autofocus => Attribute("autofocus", Printer::Presence, Target::Any),
-        P::Disabled => Attribute("disabled", Printer::Presence, Target::FormControl),
+        P::Disabled => Attribute("disabled", Printer::Presence, Target::Disableable),
         P::Checked => Attribute("checked", Printer::Presence, Target::Input),
         P::Multiple => Attribute("multiple", Printer::Presence, Target::Input),
         P::TabIndex => Attribute("tabindex", Printer::Number, Target::Any),
@@ -109,8 +112,8 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::Max => Attribute("max", Printer::String, Target::Value),
         P::Step => Attribute("step", Printer::String, Target::Input),
         P::EnterKeyHint => Attribute("enterkeyhint", Printer::String, Target::Input),
-        P::Autocomplete => Attribute("autocomplete", Printer::String, Target::Input),
-        P::Name => Attribute("name", Printer::String, Target::Input),
+        P::Autocomplete => Attribute("autocomplete", Printer::String, Target::Field),
+        P::Name => Attribute("name", Printer::String, Target::FormControl),
         P::Rows => Attribute("rows", Printer::Number, Target::Input),
         P::Maxlength => Attribute("maxlength", Printer::Number, Target::Input),
         P::Target => NotYet("anchor browsing contexts need navigation reference cases"),
@@ -164,17 +167,36 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::NavigationScroll => Inert("the browser scrolls the author's document; no platform bar follows this scroller"),
         P::DisabledStyled => Inert("authored CSS owns disabled paint; the web adds no native dimming overlay"),
         P::Scope => Attribute("scope", Printer::String, Target::TableHeader),
+        P::Editable => Attribute("readonly", Printer::InversePresence, Target::Input),
+        P::Datetime | P::TimeFormat => Behaviour(super::nodes::TIME_REFUSAL),
         P::ColSpan | P::Dataset | P::NativeId | P::RowSpan | P::Sandbox |
         P::Src => NotYet("this element or compound value needs its browser cases"),
         P::Virtualized => List("data-exact-list", Printer::Boolean),
         P::EstimatedItemHeight => List("data-exact-estimate", Printer::Number),
         P::ReachMargin => List("data-exact-margin", Printer::String),
-        P::ShowsScrollIndicator | P::Selectable | P::GroupedRowSeparator | P::Focusable | P::Editable |
+        P::ButtonStyle => Behaviour("buttonStyle needs platform button-style projection; use a native button with authored CSS"),
+        P::Destructive => Behaviour("destructive needs menu or grouped-action styling; use an authored button color"),
+        P::GroupedRowSeparator => Behaviour("groupedRowSeparator needs grouped-list separator layout; use hr"),
+        P::ListStyle => Behaviour("listStyle needs grouped-list layout and separators; use a list with authored CSS"),
+        P::GroupedAction => Behaviour("groupedAction needs grouped-list action placement; use an authored button"),
+        P::ContextPopover => Behaviour("contextPopover needs a context-menu presenter with anchoring, focus and dismissal; use a button and showModal"),
+        P::ContextPreview => Behaviour("contextPreview needs a context-menu preview controller; use authored dialog content"),
+        P::ContextTarget => Behaviour("contextTarget needs a context-menu presenter; use a button and showModal"),
+        P::ContextMagnify => Behaviour("contextMagnify needs native preview gesture ownership; use authored dialog content"),
+        P::ToolbarPlacement => Behaviour("toolbarPlacement needs toolbar layout and overflow; use an authored header"),
+        P::BackgroundMaterial => Behaviour("backgroundMaterial needs material and backdrop compositing; use an authored background-color"),
+        P::SwipeContent => Behaviour("swipeContent needs a swipe-action presenter and gesture ownership; use explicit buttons"),
+        P::SwipeLeading => Behaviour("swipeLeading needs a swipe-action presenter and gesture ownership; use explicit buttons"),
+        P::SwipeTrailing => Behaviour("swipeTrailing needs a swipe-action presenter and gesture ownership; use explicit buttons"),
+        P::MenuRemove => Behaviour("menuRemove needs a menu controller; use authored dialog buttons"),
+        P::MenuKeys => Behaviour("menuKeys needs a menu keyboard controller; use authored dialog buttons"),
+        P::MenuOrder => Behaviour("menuOrder needs a menu controller; use authored dialog buttons"),
+        P::MenuPlacement => Inert("desktop menu placement retains the ordinary button on the web"),
+        P::ShowsScrollIndicator | P::Selectable | P::Focusable |
         P::ScrollLocked | P::NativeViewModuleName | P::NativeViewProps | P::ScrollTop |
-        P::ScrollFollowEnd | P::KeyboardDismissMode | P::ContextTarget | P::BackgroundMaterial | P::RetainFocus |
-        P::SwipeIndicator | P::ScrollLeft | P::NavigationPresentation | P::EmojiPicker | P::ContextMagnify |
-        P::SwipeContent | P::SwipeLeading | P::SwipeTrailing | P::Destructive | P::NavigationSource |
-        P::NavigationDetent | P::ToolbarPlacement | P::HeightDragFor | P::TransformDragFor | P::ReorderFor |
+        P::ScrollFollowEnd | P::KeyboardDismissMode | P::RetainFocus |
+        P::SwipeIndicator | P::ScrollLeft | P::NavigationPresentation | P::EmojiPicker | P::NavigationSource |
+        P::NavigationDetent | P::HeightDragFor | P::TransformDragFor | P::ReorderFor |
         P::ListItemKey | P::EstimatedItemWidth | P::InitialItemCount |
         P::NavigationSplit | P::Hatch | P::ScrollRestoration | P::ScrollStart | P::Poster |
         P::Autoplay | P::Controls | P::Loop | P::Muted | P::Preload |
@@ -193,18 +215,16 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::TargetX | P::TargetY | P::PreserveAlpha | P::SurfaceScale | P::DiffuseConstant |
         P::SpecularConstant | P::SpecularExponent | P::Azimuth | P::Elevation | P::LightX |
         P::LightY | P::LightZ | P::PointsAtX | P::PointsAtY | P::PointsAtZ |
-        P::LimitingConeAngle | P::GlassGroup | P::ButtonStyle | P::SymbolEffectValue | P::ListStyle |
-        P::SharedElement | P::ContextPopover | P::ContextPreview | P::ReorderGroup | P::FocusGuide |
+        P::LimitingConeAngle | P::GlassGroup | P::SymbolEffectValue | P::SharedElement | P::ReorderGroup | P::FocusGuide |
         P::MediaTitle | P::MediaArtist | P::MediaAlbum | P::MediaArtwork | P::SeekbackwardOffset |
         P::SeekforwardOffset | P::ColorSpace | P::ColorType | P::StatusBarStyle | P::StatusBarAnimation |
-        P::IntersectMargin | P::MenuPlacement | P::MenuRemove | P::ListRows |
+        P::IntersectMargin | P::ListRows |
         P::NavigationGrabber | P::Wakelock | P::MidiInputs | P::NavigationInitialDetent |
-        P::Datetime | P::TimeFormat | P::Start | P::End | P::TextReservation |
-        P::Decorations | P::DecorationStyles | P::DefaultSurface | P::GroupedAction |
-        P::Partition | P::AppleAllowsBackForwardNavigationGestures | P::AppleAllowsMagnification | P::AppleInactiveSchedulingPolicy | P::Atoms |
+        P::Start | P::End | P::TextReservation |
+        P::Decorations | P::DecorationStyles | P::DefaultSurface | P::Partition | P::AppleAllowsBackForwardNavigationGestures | P::AppleAllowsMagnification | P::AppleInactiveSchedulingPolicy | P::Atoms |
         P::AtomStyles | P::AtomFaces | P::Orientationlock | P::KeepMounted |
-        P::MenuKeys | P::ParagraphDirs | P::NavigationHistory | P::ReturnPresses | P::SystemBarsHidden |
-        P::SvgRelativeFontWeight | P::MenuOrder | P::GlassInteractive | P::Tip | P::TipMessage |
+        P::ParagraphDirs | P::NavigationHistory | P::ReturnPresses | P::SystemBarsHidden |
+        P::SvgRelativeFontWeight | P::GlassInteractive | P::Tip | P::TipMessage |
         P::TipImage | P::TipDone => Behaviour("this property needs host behaviour beyond an HTML attribute"),
     }
 }
@@ -212,8 +232,30 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
 pub(crate) fn is_presence(id: PropId) -> bool {
     matches!(
         disposition(id),
-        Disposition::Attribute(_, Printer::Presence, _)
+        Disposition::Attribute(_, Printer::Presence | Printer::InversePresence, _)
     )
+}
+
+pub(crate) fn editor_scope(control: bool, editable: bool) -> Result<(), String> {
+    if control && editable {
+        Err("readonly needs a text input or textarea; use disabled on this control".into())
+    } else {
+        Ok(())
+    }
+}
+pub(crate) fn omitted(id: PropId, value: &str) -> bool {
+    match disposition(id) {
+        Disposition::Attribute(_, Printer::Presence, _) => value == "false",
+        Disposition::Attribute(_, Printer::InversePresence, _) => value == "true",
+        _ => false,
+    }
+}
+pub(crate) fn live(plan: &Plan) -> bool {
+    plan.bindings.iter().any(|b| {
+        b.kind == exact_plan::BindingKind::Prop
+            && b.id == PropId::Editable as u16
+            && crate::active::reads_state(plan, b.expr)
+    })
 }
 
 pub(crate) fn accepts(target: Target, tag: &str, namespace: &str) -> bool {
@@ -221,7 +263,9 @@ pub(crate) fn accepts(target: Target, tag: &str, namespace: &str) -> bool {
         Target::Any => true,
         Target::Input => matches!(tag, "input" | "textarea"),
         Target::FormControl => matches!(tag, "input" | "textarea" | "button" | "select"),
-        Target::Value => matches!(tag, "input" | "textarea" | "progress"),
+        Target::Disableable => matches!(tag, "input" | "textarea" | "button" | "select" | "option"),
+        Target::Field => matches!(tag, "input" | "textarea" | "select"),
+        Target::Value => matches!(tag, "input" | "textarea" | "select" | "option" | "progress"),
         Target::Button => matches!(tag, "button" | "input"),
         Target::Dialog => tag == "dialog",
         Target::TableHeader => tag == "th" && namespace == super::nodes::HTML,
@@ -273,10 +317,10 @@ pub(crate) fn attribute(
     let (name, printer) = row(id, tag, namespace)?;
     let bad = || format!("property {} needs a {printer:?} value", id.name());
     let text = match printer {
-        Printer::Presence => {
+        Printer::Presence | Printer::InversePresence => {
             return match value.as_bool() {
-                Some(true) => Ok(format!(" {name}")),
-                Some(false) => Ok(String::new()),
+                Some(v) if v == (printer == Printer::Presence) => Ok(format!(" {name}")),
+                Some(_) => Ok(String::new()),
                 None => Err(bad()),
             }
         }
@@ -351,11 +395,16 @@ pub(crate) fn expression(
             target_site(plan, None, target)?;
         }
     }
-    let value = if printer == Printer::Presence {
+    let value = if matches!(printer, Printer::Presence | Printer::InversePresence) {
+        let (yes, no) = if printer == Printer::Presence {
+            ("\"\"", "null")
+        } else {
+            ("null", "\"\"")
+        };
         match value {
-            "true" => "\"\"".into(),
-            "false" => "null".into(),
-            _ => format!("({value}?\"\":null)"),
+            "true" => yes.into(),
+            "false" => no.into(),
+            _ => format!("({value}?{yes}:{no})"),
         }
     } else if printer == Printer::Tokens {
         match serde_json::from_str::<String>(value) {
@@ -405,23 +454,21 @@ fn image_url(source: &str) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn literal(plan: &crate::plan::Plan, site: usize, id: PropId) -> Option<String> {
+fn binding(plan: &Plan, site: usize, id: PropId) -> Option<exact_plan::BindingsRow> {
     plan.node(exact_plan::NodesId(site as u32))
         .bindings
         .iter()
         .map(|b| plan.binding(b))
         .find(|b| b.kind == exact_plan::BindingKind::Prop && b.id == id as u16)
+}
+pub(crate) fn literal(plan: &Plan, site: usize, id: PropId) -> Option<String> {
+    binding(plan, site, id)
         .and_then(|b| lower(plan, b.expr, &Scope::default()).ok())
         .and_then(|v| serde_json::from_str(&v).ok())
 }
-fn has_prop(plan: &crate::plan::Plan, site: usize, id: PropId) -> bool {
-    plan.node(exact_plan::NodesId(site as u32))
-        .bindings
-        .iter()
-        .any(|b| {
-            let b = plan.binding(b);
-            b.kind == exact_plan::BindingKind::Prop && b.id == id as u16
-        })
+
+pub(crate) fn has_prop(plan: &Plan, site: usize, id: PropId) -> bool {
+    binding(plan, site, id).is_some()
 }
 fn arms(plan: &crate::plan::Plan, site: usize) -> Vec<exact_plan::ArmsId> {
     fn collect(
@@ -819,6 +866,9 @@ pub(crate) fn attribute_at(
     (tag, ns): (&str, &str),
     ids: &[String],
 ) -> Result<String, String> {
+    if id == PropId::Value && tag == "select" {
+        return Ok(String::new());
+    }
     let (site, path) = runner.site_of(node.id).ok_or("property has no plan site")?;
     let site = site.0 as usize;
     if id == PropId::ImageSource
@@ -983,3 +1033,20 @@ pub(crate) const RASTER_TINT: &str = "style tint_color on browser images needs a
 #[cfg(test)]
 #[path = "image_hint_tests.rs"]
 mod image_hint_tests;
+
+pub(crate) fn stepped_range(plan: &Plan, site: usize) -> bool {
+    literal(plan, site, PropId::Type).as_deref() == Some("range")
+        && has_prop(plan, site, PropId::Step)
+}
+pub(crate) fn range_min(plan: &Plan, site: usize, scope: &Scope) -> Result<String, String> {
+    let Some(binding) = binding(plan, site, PropId::Min) else {
+        return Ok("0".into());
+    };
+    let value = lower(plan, binding.expr, scope)?;
+    if let Ok(text) = serde_json::from_str::<String>(&value) {
+        let mut props = exact_kernel::PropList::new();
+        props.set(PropId::Min, text.into());
+        return Ok(exact_kernel::Range::of(&props).min.to_string());
+    }
+    Ok(format!("($num(String({value}))??0)"))
+}

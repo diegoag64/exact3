@@ -393,8 +393,9 @@ fn dynamic(
     local.title = title.to_string();
     let mut page = projection::Page::default();
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
+    page.html = crate::head::wire(&cold_plan, page.html, &local)?;
     projection::nodes::runtime(&cold_plan, &mut page.html, false)?;
-    let html = crate::head::wire(&cold_plan, page.html, &local)?;
+    let html = page.html;
     let html = crate::expr::helpers(html, false);
     let body = html
         .strip_prefix("<script>(()=>{")

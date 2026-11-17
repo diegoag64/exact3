@@ -36,10 +36,9 @@ fn controlled_event_paths_publish() {
 }
 
 #[test]
-fn unadmitted_controls_refuse_publication() {
+fn native_controls_admit_publication() {
     for node in [
         "select value=draft input=edit aria-label=\"Choice\"\n      option \"A\" value=\"a\"\n      option \"B\" value=\"b\"",
-        "textarea value=draft input=edit aria-label=\"Draft\"",
         "input type=\"checkbox\" checked=checked input=keep aria-label=\"Check\"",
     ] {
         let source = format!("component App\n  state draft = \"a\"\n  state checked = false\n  action edit(value: string)\n    draft = \"a\"\n  action keep(value: bool)\n    checked = false\n  view\n    {node}\n");
@@ -48,7 +47,7 @@ fn unadmitted_controls_refuse_publication() {
         std::fs::write(temp.path().join("app.contract"), source).unwrap();
         let result = exact_static_web::build(&exact_static_web::Build {app:temp.path().into(),out:temp.path().join("site"),development:true,fragment:None});
         println!("CONTROL_ADMISSION={node}: {:?}", result.findings.iter().map(|d| &d.message).collect::<Vec<_>>());
-        assert_ne!(result.exit_code, 0);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     }
 }
 

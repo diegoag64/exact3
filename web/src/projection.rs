@@ -116,6 +116,7 @@ pub(crate) fn project(
             let result = crate::resource::script(plan, &mut page, context.census);
             context.census.take("plan:script", result, ());
         }
+        page.html = crate::head::wire(plan, page.html, context.census).map_err(unsupported)?;
         if context.census.refusals.is_empty() {
             page.html = crate::viewport_list::finish(plan, std::mem::take(&mut page.html))
                 .map_err(unsupported)?;
@@ -128,9 +129,6 @@ pub(crate) fn project(
     } else {
         page.html
             .push_str(&page.active.script(plan, context.census));
-    }
-    if live {
-        page.html = crate::head::wire(plan, page.html, context.census).map_err(unsupported)?;
     }
     Ok(page)
 }
@@ -232,9 +230,9 @@ fn emit_checked(
         }
         return Ok(());
     }
-    let markup = crate::markup::content(plan, site.0 as usize).map_err(unsupported)?;
     let (tag, namespace) = nodes::element(node.node_type, node.props)
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
+    let markup = crate::markup::content(plan, site.0 as usize).map_err(unsupported)?;
     let heading = heading_tag(node.props).map_err(|e| unsupported(e).range(range.clone()))?;
     let tag = heading.as_deref().unwrap_or(tag);
     let pressable = node.node_type == NodeType::Pressable && tag == "button";
@@ -247,6 +245,13 @@ fn emit_checked(
     } else {
         String::new()
     } + if pressable { " type=\"button\"" } else { "" };
+    let stepped_range = props::stepped_range(plan, site.0 as usize);
+    if stepped_range {
+        attrs.push_str(&format!(
+            " min=\"{}\"",
+            exact_kernel::Range::of(node.props).min
+        ));
+    }
     for (id, value) in node.props.iter() {
         let key = format!("property {}:{}", site.0, id.name());
         census.want(key.clone());
@@ -255,6 +260,7 @@ fn emit_checked(
         }
         let result = (|| -> Result<(), Box<Diagnostic>> {
             match id {
+                PropId::Min if stepped_range => {}
                 PropId::AccessibilityRole
                     if node.node_type == NodeType::TextInput
                         && value.as_str() == Some("textbox") => {}
@@ -291,8 +297,10 @@ fn emit_checked(
                 PropId::AccessibilityRole
                     if node.node_type == NodeType::Pressable
                         && value.as_str() == Some(if pressable { "button" } else { "link" }) => {}
-                PropId::Type if node.node_type == NodeType::Control && tag == "progress" => {}
-                PropId::Type if node.node_type == NodeType::Control => {
+                PropId::Type
+                    if node.node_type == NodeType::Control
+                        && matches!(tag, "progress" | "select") => {}
+                PropId::Type if node.node_type == NodeType::Control && tag == "button" => {
                     attrs.push_str(" type=\"button\"")
                 }
                 PropId::AccessibilityRole
@@ -355,6 +363,7 @@ fn emit_checked(
     {
         attrs.push_str(&format!(" data-x=\"{}\"", site.0));
     }
+    attrs.push_str(&nodes::extra_attributes(node, runner.kernel()));
     let form = crate::active::events::form(plan, &plan.node(site));
     if form {
         page.html.push_str(&format!(
@@ -372,6 +381,17 @@ fn emit_checked(
         page.html.push_str(&format!(" style=\"{}\"", escape(&css)));
     }
     page.html.push('>');
+    if tag == "select" {
+        page.html.push_str(&format!(
+            "<option data-k=\"b{}\" data-control-blank role=\"none\" hidden disabled{}></option>",
+            site.0,
+            if runner.kernel().select_chosen(node.id).is_none() {
+                " selected"
+            } else {
+                ""
+            }
+        ));
+    }
     if node.node_type == NodeType::Image {
         if let Some(source) = node
             .props
@@ -382,7 +402,7 @@ fn emit_checked(
                 .push_str(&props::symbol(source).map_err(unsupported)?.1);
         }
     }
-    if matches!(tag, "input" | "img") {
+    if nodes::is_void(tag) {
         if form {
             page.html.push_str("</form>");
         }
@@ -428,6 +448,13 @@ fn styles(
     let mut css =
         nodes::default_css(node.node_type, node.style.mask.has(StyleId::OverflowY)).to_owned();
     for id in node.style.mask.union(node.style.written).iter() {
+        if !nodes::keep_style(
+            node.props.str(PropId::SemanticTag).unwrap_or(""),
+            id as u16,
+            node.style.written.has(id),
+        ) {
+            continue;
+        }
         let key = format!("style {site}:{}", id.name());
         census.want(key.clone());
         css.push_str(&styles::declaration(node.style, id, plan)?);

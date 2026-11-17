@@ -5,6 +5,8 @@ pub(crate) enum Carried {
     None,
     Text,
     Control,
+    Checked,
+    Number,
     Key,
     Scroll,
     Location,
@@ -128,6 +130,16 @@ pub(crate) fn admit(kind: EventKind) -> Result<Lowered, String> {
         Disposition::Refused(reason) => Err(reason.into()),
     }
 }
+pub(crate) fn on_control(mut row: Lowered, kind: &str) -> Lowered {
+    if matches!(row.carried, Carried::Text | Carried::Control) {
+        row.carried = match kind {
+            "checkbox" => Carried::Checked,
+            "range" => Carried::Number,
+            _ => Carried::Text,
+        };
+    }
+    row
+}
 pub(crate) fn extended(kind: EventKind) -> bool {
     matches!(
         disposition(kind),
@@ -153,6 +165,8 @@ pub(crate) fn arguments(row: Lowered, count: usize) -> Result<Vec<&'static str>,
         Carried::None => &[],
         Carried::Location => &["e.location"],
         Carried::Text => &["e.target.value"],
+        Carried::Checked => &["e.target.checked"],
+        Carried::Number => &["controlNumber(e.target.value)"],
         Carried::Control => &[
             "e.target.type==='checkbox'?e.target.checked:e.target.type==='range'?Number(e.target.value):e.target.value",
         ],
@@ -195,6 +209,7 @@ fn kinds(plan: &Plan) -> Vec<EventKind> {
 pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
     runtime_for(&kinds(plan), multiple(plan), input, false)
 }
+pub(crate) const INPUT_RUNTIME: &str = "if(row.event[0]==='input'){n.onbeforeinput=()=>{n._eventEnding=false};n.addEventListener('compositionstart',()=>{n._eventEnding=false;n._eventComposing=true});n.addEventListener('compositionend',e=>{n._eventComposing=false;run(e);n._eventEnding=true});n.addEventListener('input',e=>{if(e.isComposing||n._eventComposing)return;if(n._eventEnding){n._eventEnding=false;return}run(e)});return;}";
 fn runtime_for(kinds: &[EventKind], multi: bool, input: bool, owned: bool) -> String {
     let rows: Vec<_> = kinds
         .iter()
@@ -234,7 +249,7 @@ fn runtime_for(kinds: &[EventKind], multi: bool, input: bool, owned: bool) -> St
         "if((n._eventAttached??=new Set()).has(id))return;n._eventAttached.add(id);const run=e=>{if(r.isConnected&&r.contains(n)&&n._events[id])n._events[id](e)};"
     } else { "if(n._eventAttached)return;n._eventAttached=true;const run=e=>{if(r.isConnected&&r.contains(n)&&n._eventRun)n._eventRun(e)};" });
     if (input || multi) && kinds.contains(&EventKind::Input) {
-        out.push_str("if(row.event[0]==='input'){n.onbeforeinput=()=>{n._eventEnding=false};n.addEventListener('compositionstart',()=>{n._eventEnding=false;n._eventComposing=true});n.addEventListener('compositionend',e=>{n._eventComposing=false;run(e);n._eventEnding=true});n.addEventListener('input',e=>{if(e.isComposing||n._eventComposing)return;if(n._eventEnding){n._eventEnding=false;return}run(e)});return;}");
+        out.push_str(INPUT_RUNTIME);
     }
     if rows.iter().any(|r| r.attachment == Attachment::Frame) {
         out.push_str("if(row.event[1]==='Frame'){let pending=false;n.addEventListener('scroll',()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;run({target:n,stopPropagation(){}})})},{passive:true});return;}");

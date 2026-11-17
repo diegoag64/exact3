@@ -25,6 +25,19 @@ fn every_generated_event_has_one_disposition() {
 #[test]
 fn event_payloads_and_attachments_follow_the_runner() {
     assert_eq!(admit(E::Input).unwrap().carried, Carried::Text);
+    for kind in ["checkbox", "range", "select"] {
+        let input = events::on_control(admit(E::Input).unwrap(), kind);
+        let change = events::on_control(admit(E::Change).unwrap(), kind);
+        assert_eq!(
+            input.carried,
+            match kind {
+                "checkbox" => Carried::Checked,
+                "range" => Carried::Number,
+                _ => Carried::Text,
+            }
+        );
+        assert_eq!(events::arguments(input, 1), events::arguments(change, 1));
+    }
     assert_eq!(admit(E::Key).unwrap().carried, Carried::Key);
     assert_eq!(admit(E::Scroll).unwrap().carried, Carried::Scroll);
     assert_eq!(admit(E::Scroll).unwrap().attachment, Attachment::Frame);

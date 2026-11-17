@@ -12,6 +12,10 @@ fn finite_and_keyed_control_targets_publish() {
     });
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+    assert!(
+        html.contains("aria-controls=") && html.contains("pane-north"),
+        "finite control targets are published"
+    );
     if let Some(path) = std::env::var_os("EXACT_CONTROLS_PAGE") {
         std::fs::write(path, html).unwrap();
     }

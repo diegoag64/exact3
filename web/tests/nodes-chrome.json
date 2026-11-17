@@ -35,7 +35,7 @@
   },
   {
    "property": "groupedRowSeparator",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "groupedRowSeparator needs grouped-list separator layout; use hr"
   },
   {
    "property": "focusable",
@@ -44,10 +44,6 @@
   {
    "property": "nativeId",
    "reason": "this element or compound value needs its browser cases"
-  },
-  {
-   "property": "editable",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
   },
   {
    "property": "scrollLocked",
@@ -107,11 +103,11 @@
   },
   {
    "property": "contextTarget",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "contextTarget needs a context-menu presenter; use a button and showModal"
   },
   {
    "property": "backgroundMaterial",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "backgroundMaterial needs material and backdrop compositing; use an authored background-color"
   },
   {
    "property": "retainFocus",
@@ -135,23 +131,23 @@
   },
   {
    "property": "contextMagnify",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "contextMagnify needs native preview gesture ownership; use authored dialog content"
   },
   {
    "property": "swipeContent",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "swipeContent needs a swipe-action presenter and gesture ownership; use explicit buttons"
   },
   {
    "property": "swipeLeading",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "swipeLeading needs a swipe-action presenter and gesture ownership; use explicit buttons"
   },
   {
    "property": "swipeTrailing",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "swipeTrailing needs a swipe-action presenter and gesture ownership; use explicit buttons"
   },
   {
    "property": "destructive",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "destructive needs menu or grouped-action styling; use an authored button color"
   },
   {
    "property": "navigationSource",
@@ -163,7 +159,7 @@
   },
   {
    "property": "toolbarPlacement",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "toolbarPlacement needs toolbar layout and overflow; use an authored header"
   },
   {
    "property": "heightDragFor",
@@ -575,7 +571,7 @@
   },
   {
    "property": "buttonStyle",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "buttonStyle needs platform button-style projection; use a native button with authored CSS"
   },
   {
    "property": "symbolEffectValue",
@@ -583,7 +579,7 @@
   },
   {
    "property": "listStyle",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "listStyle needs grouped-list layout and separators; use a list with authored CSS"
   },
   {
    "property": "sharedElement",
@@ -599,11 +595,11 @@
   },
   {
    "property": "contextPopover",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "contextPopover needs a context-menu presenter with anchoring, focus and dismissal; use a button and showModal"
   },
   {
    "property": "contextPreview",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "contextPreview needs a context-menu preview controller; use authored dialog content"
   },
   {
    "property": "reorderGroup",
@@ -663,11 +659,11 @@
   },
   {
    "property": "menuPlacement",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "desktop menu placement retains the ordinary button on the web"
   },
   {
    "property": "menuRemove",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "menuRemove needs a menu controller; use authored dialog buttons"
   },
   {
    "property": "listRows",
@@ -699,11 +695,11 @@
   },
   {
    "property": "datetime",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "live time formatting needs locale, zone and scheduled updates; use text with formatted content"
   },
   {
    "property": "timeFormat",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "live time formatting needs locale, zone and scheduled updates; use text with formatted content"
   },
   {
    "property": "start",
@@ -735,7 +731,7 @@
   },
   {
    "property": "groupedAction",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "groupedAction needs grouped-list action placement; use an authored button"
   },
   {
    "property": "partition",
@@ -779,7 +775,7 @@
   },
   {
    "property": "menuKeys",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "menuKeys needs a menu keyboard controller; use authored dialog buttons"
   },
   {
    "property": "paragraphDirs",
@@ -811,7 +807,7 @@
   },
   {
    "property": "menuOrder",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "menuOrder needs a menu controller; use authored dialog buttons"
   },
   {
    "property": "glassInteractive",
@@ -1166,6 +1162,18 @@
   "generated": "<div id=\"target\"><input type=\"a &amp; &lt; b\"></div>",
   "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'input',key:'n1'+k,attrs:{type:\"a & \\u003c b\"},children:[],press:null}],press:null}]",
   "reference": "<div id=\"target\"><input type=\"a &amp; &lt; b\"></div>",
+  "same": true
+ },
+ "editable=true": {
+  "generated": "<div id=\"target\"><input></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'input',key:'n1'+k,attrs:{},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><input></div>",
+  "same": true
+ },
+ "editable=false": {
+  "generated": "<div id=\"target\"><input readonly></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'input',key:'n1'+k,attrs:{readonly:\"\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><input readonly></div>",
   "same": true
  },
  "value=\"sample\"": {

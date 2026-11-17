@@ -38,6 +38,62 @@ fn mechanisms() -> Vec<Mechanism> {
         row("numeric-derive", "bindings.rs:selection; derive.rs:validation", "", "  state n@ = 1\n  derive @ = 10 / n@\n  action edit@\n    n@ = 2\n", "      text `${@}` testId=\"@\"\n      input submit=edit@ aria-label=\"Numeric\"\n", "10"),
         row("list-derive", "bindings.rs:selection; derive.rs:call", "", "  state n@ = 2\n  derive @ = range(n@)\n  action edit@\n    n@ = 3\n", "      text @.join(\",\") testId=\"@\"\n      input submit=edit@ aria-label=\"List\"\n", "0,1"),
         row("trapping-derive", "derive.rs:validation (unread root)", "", "  state n@ = 1\n  derive trap@ = 10 / n@\n  action edit@\n    n@ = 0\n", "      text `${n@}` testId=\"@\"\n      input submit=edit@ aria-label=\"Trap\"\n", "1"),
+        row(
+            "native-readonly",
+            "props.rs:Editable; props.rs:live",
+            "",
+            "  state @ = false\n  action edit@\n    @ = not @\n",
+            "      input readonly=@ aria-label=\"Draft\"\n      button press=edit@\n        text \"Toggle\"\n      text `${@}` testId=\"@\"\n",
+            "false",
+        ),
+        row(
+            "desktop-menu-hint",
+            "props.rs:MenuPlacement",
+            "",
+            "  state @ = 0\n  action edit@\n    @ = @ + 1\n",
+            "      button -exact-menu=\"file\" press=edit@\n        text `${@}` testId=\"@\"\n",
+            "0",
+        ),
+        row(
+            "native-separator",
+            "nodes.rs:element(hr)",
+            "",
+            "",
+            "      column testId=\"@\"\n        hr\n        text \"Separator\"\n",
+            "Separator",
+        ),
+        row(
+            "native-range",
+            "nodes.rs:control_row(Range); events.rs:on_control",
+            "",
+            "  state @ = 2\n  action edit@(v: number)\n    @ = v\n",
+            "      input type=\"range\" value=@ min=0 max=10 input=edit@ aria-label=\"Amount\"\n      text `${@}` testId=\"@\"\n",
+            "2",
+        ),
+        row(
+            "native-switch",
+            "nodes.rs:control_row(Switch)",
+            "",
+            "  state @ = false\n  action edit@(v: bool)\n    @ = v\n",
+            "      input type=\"checkbox\" role=\"switch\" checked=@ input=edit@ aria-label=\"Switch\"\n      text `${@}` testId=\"@\"\n",
+            "false",
+        ),
+        row(
+            "native-checkbox",
+            "nodes.rs:control_row; events.rs:on_control",
+            "",
+            "  state @ = false\n  action edit@(v: bool)\n    @ = v\n",
+            "      input type=\"checkbox\" checked=@ input=edit@ aria-label=\"Check\"\n      text `${@}` testId=\"@\"\n",
+            "false",
+        ),
+        row(
+            "native-select",
+            "nodes.rs:controlled; props.rs:Value",
+            "",
+            "  state @ = \"b\"\n  action edit@(v: string)\n    @ = v\n",
+            "      select value=@ change=edit@ aria-label=\"Choice\"\n        option \"Alpha\" value=\"a\"\n        option \"Beta\" value=\"b\"\n      text @ testId=\"@\"\n",
+            "b",
+        ),
         row("controlled-input", "events.rs:runtime_for(input); nodes.rs:runtime", "", "  state @ = \"Draft\"\n  action edit@(v: string)\n    @ = v\n", "      input value=@ input=edit@ aria-label=\"Draft\"\n      text @ testId=\"@\"\n", "Draft"),
         row("keyed-list", "bindings.rs:selection(retained); resource.rs:each", "", "  state @ = [\"One\", \"Two\"]\n  action more@\n    @ = @.concat([\"Three\"])\n", "      column testId=\"@\"\n        for item in @ key=item\n          text item\n      input submit=more@ aria-label=\"Append\"\n", "OneTwo"),
         row("indexed-list", "expr.rs:indexed; routes.rs:instances", "", "  state @ = [\"One\", \"Two\"]\n  action more@\n    @ = @.concat([\"Three\"])\n", "      column testId=\"@\"\n        for item, i in @ key=i\n          text `${i}:${item}`\n      input submit=more@ aria-label=\"Append\"\n", "0:One1:Two"),
@@ -248,6 +304,8 @@ fn mechanisms() -> Vec<Mechanism> {
         "      text \"Root\" testId=\"@\"\n",
         "Root",
     ));
+    rows.push(row("native-select-press", "nodes.rs:declared control click; resource.rs:event", "", "  state value@ = \"b\"\n  state @ = 0\n  action activate@\n    @ = @ + 1\n", "      select value=value@ press=activate@ aria-label=\"Control\"\n        option \"Alpha\" value=\"a\"\n        option \"Beta\" value=\"b\"\n      text `${@}` testId=\"@\"\n", "0"));
+
     rows
 }
 fn source(rows: &[Mechanism], ids: &[usize]) -> String {
@@ -355,7 +413,7 @@ fn qualifies(name: &str, exit: i32, findings: &[exact_diag::Diagnostic]) -> bool
 fn every_mechanism_and_pair_publishes() {
     let start = Instant::now();
     let rows = mechanisms();
-    assert_eq!(rows.len(), 65);
+    assert_eq!(rows.len(), 73);
     let inputs = cases(rows.len());
     let temp = tempfile::tempdir().unwrap();
     let mut results = vec![];

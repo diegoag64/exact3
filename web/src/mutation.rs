@@ -45,6 +45,9 @@ pub(crate) fn script(
     let reached = slots(plan);
     let emitted_start = census.emitted_handlers;
     let mut js = "<script>(()=>{const r=document.currentScript.parentElement;".to_owned();
+    if crate::projection::nodes::controlled(plan) {
+        js.push_str("document.currentScript.remove();");
+    }
     if development {
         js.push_str(if crate::resource::sources::platforms(plan) {
             "const $work={derives:{},bindings:0,writes:0,parses:0,turns:0,leafWork:0,rowVisits:0,patchRows:0,domScans:0};r.turnWork=$work;"
@@ -372,7 +375,8 @@ pub(crate) fn script(
             js.push_str(&format!("const routeFrame=r.routeCheck.frame;r.routeCheck.frame=()=>({{...routeFrame(),detail:resources[{detail}].value}});"));
         }
     }
-    if crate::routes::joined(plan)
+    if !crate::projection::nodes::controlled(plan)
+        && crate::routes::joined(plan)
         && plan
             .nodes
             .iter()

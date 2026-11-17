@@ -183,4 +183,7 @@ import './turn-correctness-browser.test.mjs';
 import "./modal-derive-browser.test.mjs";
 import "./mechanism-matrix-browser.test.mjs";
 
+import "./native-controls-browser.test.mjs";
 import "./turn-shop-browser.test.mjs";
+
+import './control-slice-browser.test.mjs';

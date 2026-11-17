@@ -21,7 +21,11 @@ pub(crate) fn selection(plan: &Plan) -> (bool, bool) {
     let retained = plan.regions.iter().any(|r| {
         r.kind == exact_plan::RegionKind::Each && crate::regions::included(plan, r.parent, r.arm)
     });
-    (derive, derive || retained)
+    let select = crate::projection::nodes::controlled(plan)
+        && plan.nodes.iter().any(|n| {
+            crate::projection::nodes::plan_element(plan, &n).is_ok_and(|(tag, _)| tag == "select")
+        });
+    (derive, derive || retained || select)
 }
 pub(crate) fn scoped(plan: &Plan) -> bool {
     plan.facts.cold_region.is_none()
@@ -142,7 +146,11 @@ pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Str
         values.into_iter().collect::<Vec<_>>().join(",")
     ))
 }
-fn codes(plan: &Plan, parent: Option<NodesId>, arm: Option<ArmsId>) -> (Vec<Code>, bool) {
+pub(crate) fn codes(
+    plan: &Plan,
+    parent: Option<NodesId>,
+    arm: Option<ArmsId>,
+) -> (Vec<Code>, bool) {
     let mut all = vec![];
     let mut navigation = false;
     for (id, node) in plan
@@ -175,12 +183,13 @@ fn codes(plan: &Plan, parent: Option<NodesId>, arm: Option<ArmsId>) -> (Vec<Code
 pub(crate) fn region_codes(plan: &Plan, arm: ArmsId) -> Vec<Code> {
     codes(plan, None, Some(arm)).0
 }
-fn navigation_input(mut deps: String) -> String {
+fn append_input(mut deps: String, value: &str) -> String {
     deps.pop();
     if deps.len() > 1 {
         deps.push(',');
     }
-    deps.push_str("nav]");
+    deps.push_str(value);
+    deps.push(']');
     deps
 }
 pub(crate) fn row(plan: &Plan, id: usize, scope: &Scope, row: String) -> Result<String, String> {
@@ -190,24 +199,18 @@ pub(crate) fn row(plan: &Plan, id: usize, scope: &Scope, row: String) -> Result<
     let node = plan.node(NodesId(id as u32));
     let (mut all, navigation) = codes(plan, Some(NodesId(id as u32)), node.arm);
     all.extend(node.bindings.iter().map(|b| plan.binding(b).expr));
-    let fast = crate::leaf_updates::indices(
-        plan,
-        &node
-            .bindings
-            .iter()
-            .map(|b| plan.binding(b).expr)
-            .collect::<Vec<_>>(),
-    );
+    // Selection reads option values and implicit labels as well as its own model.
+    let own = node
+        .bindings
+        .iter()
+        .map(|b| plan.binding(b).expr)
+        .collect::<Vec<_>>();
+    let select =
+        crate::projection::nodes::plan_element(plan, &node).is_ok_and(|(tag, _)| tag == "select");
+    let fast = crate::leaf_updates::indices(plan, if select { &all } else { &own });
     let mut deps = inputs(plan, all, scope)?;
-    if !fast.is_empty() {
-        deps.pop();
-        for slot in &fast {
-            if deps.len() > 1 {
-                deps.push(',');
-            }
-            deps.push_str(&format!("s{slot}"));
-        }
-        deps.push(']');
+    for slot in &fast {
+        deps = append_input(deps, &format!("s{slot}"));
     }
     if plan.router.is_some()
         && (navigation
@@ -217,7 +220,7 @@ pub(crate) fn row(plan: &Plan, id: usize, scope: &Scope, row: String) -> Result<
                     && b.id == exact_kernel::PropId::NavigationKey as u16
             }))
     {
-        deps = navigation_input(deps);
+        deps = append_input(deps, "nav");
     }
     Ok(if fast.is_empty() {
         format!("kept('n{id}',k,{deps},()=>({row}))")
@@ -230,6 +233,24 @@ pub(crate) fn row(plan: &Plan, id: usize, scope: &Scope, row: String) -> Result<
                 .join(",")
         )
     })
+}
+pub(crate) fn options(
+    plan: &Plan,
+    id: usize,
+    scope: &Scope,
+    children: String,
+) -> Result<String, String> {
+    if !plan.facts.binding_graph.get() {
+        return Ok(children);
+    }
+    let node = plan.node(NodesId(id as u32));
+    let (all, _) = codes(plan, Some(NodesId(id as u32)), node.arm);
+    let fast = crate::leaf_updates::indices(plan, &all);
+    let mut deps = inputs(plan, all, scope)?;
+    for slot in fast {
+        deps = append_input(deps, &format!("s{slot}"));
+    }
+    Ok(format!("kept('o{id}',k,{deps},()=>({children}))"))
 }
 pub(crate) fn hidden(
     plan: &Plan,
@@ -245,7 +266,7 @@ pub(crate) fn hidden(
     let (codes, navigation) = codes(plan, Some(NodesId(id as u32)), node.arm);
     let mut deps = inputs(plan, codes, scope)?;
     if plan.router.is_some() && navigation {
-        deps = navigation_input(deps);
+        deps = append_input(deps, "nav");
     }
     let inert = inert
         .strip_prefix(",inert:")

@@ -132,7 +132,7 @@ fn prop_values(printer: props::Printer, id: P) -> Vec<(String, String)> {
 fn prop_literal_values(printer: props::Printer, id: P) -> Vec<(&'static str, &'static str)> {
     use props::Printer::*;
     match printer {
-        Presence | Boolean => vec![("true", "true"), ("false", "false")],
+        Presence | InversePresence | Boolean => vec![("true", "true"), ("false", "false")],
         Number => vec![("2", "2"), ("0", "0")],
         Reference | References => vec![("\"target\"", "target"), ("\"\"", "")],
         Image => vec![("\"/image.svg\"", "/image.svg")],
@@ -199,9 +199,11 @@ fn cases() -> Value {
     for id in P::ALL {
         if let props::Disposition::Attribute(name, printer, target) = props::disposition(id) {
             let (kind, tag) = match target {
-                props::Target::Input | props::Target::FormControl | props::Target::Value => {
-                    (N::TextInput, "input")
-                }
+                props::Target::Input
+                | props::Target::FormControl
+                | props::Target::Disableable
+                | props::Target::Field
+                | props::Target::Value => (N::TextInput, "input"),
                 props::Target::Image => (N::Image, "img"),
                 props::Target::Svg(tags) => match tags.split_ascii_whitespace().next().unwrap() {
                     "svg" => (N::SvgViewport, "svg"),
@@ -231,8 +233,11 @@ fn cases() -> Value {
                 // through the same plan path rather than a browser-created twin.
                 let (generated, live) = projection(kind, Some((id, &authored)), svg);
 
-                let attribute = if printer == props::Printer::Presence {
-                    if text == "true" {
+                let attribute = if matches!(
+                    printer,
+                    props::Printer::Presence | props::Printer::InversePresence
+                ) {
+                    if (text == "true") == (printer == props::Printer::Presence) {
                         format!(" {name}")
                     } else {
                         String::new()
@@ -630,5 +635,49 @@ fn seeded_email_selection_hook_refuses_missing_and_duplicate_anchors() {
     for replacement in [String::new(), anchor.repeat(2)] {
         let mut source = replacement;
         assert!(nodes::runtime(&plan, &mut source, false).is_err());
+    }
+}
+
+#[test]
+fn chrome_properties_without_a_presenter_refuse_with_the_mechanism_and_fix() {
+    for id in [
+        P::ButtonStyle,
+        P::Destructive,
+        P::GroupedRowSeparator,
+        P::ListStyle,
+        P::GroupedAction,
+        P::ContextPopover,
+        P::ContextPreview,
+        P::ContextTarget,
+        P::ContextMagnify,
+        P::ToolbarPlacement,
+        P::BackgroundMaterial,
+        P::SwipeContent,
+        P::SwipeLeading,
+        P::SwipeTrailing,
+        P::MenuRemove,
+        P::MenuKeys,
+        P::MenuOrder,
+    ] {
+        let props::Disposition::Behaviour(reason) = props::disposition(id) else {
+            panic!("{} needs its declared refusal", id.name())
+        };
+        assert!(
+            reason.contains("needs") && reason.contains("; use "),
+            "{reason}"
+        );
+        let result = props::attribute(
+            id,
+            &exact_kernel::PropValue::Bool(true),
+            "button",
+            nodes::HTML,
+            &[],
+        );
+        assert!(
+            result.is_err(),
+            "{} must emit no inert attribute",
+            id.name()
+        );
+        assert!(result.unwrap_err().contains(id.name()));
     }
 }

@@ -449,6 +449,20 @@ brotli = 624
 raw = 135
 brotli = 114
 
+[native_controls]
+# Immediate repairs and an independent observation replace the activation, selection and end helpers.
+raw = 201
+brotli = 102
+
+[native_checkbox]
+# Checked-property projection and captured event delivery include the shared control helper.
+raw = 422
+brotli = 166
+
+[native_range]
+# Only numeric control events link this conversion helper.
+raw = 51
+brotli = 29
 # Route snapshots use declared visit frames; unrelated actions capture no scrollers.
 # Scroll retry observes later content only while an entry cannot reach its offsets.
 # Public fixture script marginals are measured with native window reset in history and keyed presentation identity in focus.
@@ -467,6 +481,21 @@ brotli = 273
 raw = 2587
 brotli = 854
 
+
+[native_choices]
+# Selection indexes include disabled default choices and rebuild when option inputs change.
+raw = 388
+brotli = 210
+
+[native_observation]
+# One platform reading and observation-only blur/change listeners; no ownership or replay.
+raw = 1155
+brotli = 429
+
+[native_snapshot]
+# Before a persisted document snapshot, controlled properties repaint without readers or turns.
+raw = 122
+brotli = 107
 # Width branches use one document and the platform carrier until CSS lowering
 # preserves browser-owned state. These rows include the complete cold document.
 [viewport_presence]

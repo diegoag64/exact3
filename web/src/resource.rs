@@ -1,6 +1,7 @@
 //! The asynchronous slice is held to Engine::deliver until LLP 1172.011 step 3a.
 pub(crate) use crate::expr::expr;
 use crate::expr::{lower, Scope};
+use crate::projection::props;
 use crate::{active, census::Census, plan::Plan, projection::Page};
 use exact_kernel::{NodeType, PropId};
 use exact_plan::{ArmsId, BindingKind, Code, NodesId, Opcode, RegionKind};
@@ -18,7 +19,9 @@ pub(crate) fn link_color(plan: &Plan, b: &exact_plan::BindingsRow, tag: &str) ->
 }
 pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
     !snapshot
-        && (crate::commands::enabled(plan)
+        && (props::live(plan)
+            || crate::projection::nodes::controlled(plan)
+            || crate::commands::enabled(plan)
             || crate::active::events::multiple(plan)
             || crate::admission::clock::enabled(plan)
             || !plan.resources.is_empty()
@@ -40,6 +43,8 @@ pub(crate) fn transactional(plan: &Plan) -> bool {
 }
 fn transactional_fact(plan: &Plan) -> bool {
     sources::platforms(plan)
+        || props::live(plan)
+        || crate::projection::nodes::controlled(plan)
         || !plan.mutations.is_empty()
         || plan
             .slots
@@ -209,7 +214,13 @@ fn nested(
         );
         let heading = census.take(format!("node:{id}"), heading_tag(plan, &node), None);
         let tag = heading.as_deref().unwrap_or(&element);
-        census.input |= tag == "input" && node.handlers.len <= 1;
+        census.input |= (tag == "input" && node.node_type != NodeType::Control as u8
+            || matches!(tag, "select" | "input")
+                && node
+                    .handlers
+                    .iter()
+                    .any(|id| plan.handler(id).event == exact_plan::EventKind::Input))
+            && node.handlers.len <= 1;
         census.events_multiple |= node.handlers.len > 1;
         let pressable = node.node_type == NodeType::Pressable as u8 && tag == "button";
         let (mut attrs, mut styles, mut text, mut press, mut inert) =
@@ -244,6 +255,9 @@ fn nested(
             }
             let emitted = (|| -> Checked<()> {
                 if b.kind == BindingKind::Style {
+                    if !crate::projection::nodes::keep_style(tag, b.id, b.written) {
+                        return Ok(());
+                    }
                     if !crate::projection::STYLES
                         .iter()
                         .any(|(s, ..)| *s as u16 == b.id)
@@ -315,15 +329,21 @@ fn nested(
                         n if n == PropId::AccessibilityRole as u16
                             && pressable
                             && value == "\"button\"" => {}
-                        n if PropId::from_wire(n)
-                            .is_some_and(crate::projection::props::is_presence)
-                            && value == "false" => {}
+                        n if PropId::from_wire(n).is_some_and(|id| props::omitted(id, &value))
+                            && !(n == PropId::Checked as u16
+                                && crate::projection::nodes::needs_control(
+                                    plan, node_site, &node,
+                                )) => {}
                         n if [PropId::NavigationKey as u16, PropId::NavigationBack as u16]
                             .contains(&n)
                             && plan
                                 .handlers
                                 .iter()
                                 .any(|h| h.event == exact_plan::EventKind::Navigate) => {}
+                        n if n == PropId::Value as u16
+                            && tag == "select"
+                            && !crate::projection::nodes::needs_control(plan, node_site, &node) => {
+                        }
                         n if n == PropId::SemanticTag as u16 => {}
                         n if n == PropId::ListRows as u16
                             && node.node_type == NodeType::List as u8 => {}
@@ -331,7 +351,7 @@ fn nested(
                             || census.development && plan.router.is_some())
                             && [PropId::NavigationKey as u16, PropId::NavigationBack as u16]
                                 .contains(&n) => {}
-                        n if n == PropId::Type as u16 && tag == "progress" => {}
+                        n if n == PropId::Type as u16 && matches!(tag, "progress" | "select") => {}
                         n if n == PropId::AccessibilityRole as u16
                             && node.node_type == NodeType::Control as u8
                             && value == "\"progressbar\"" => {}
@@ -343,7 +363,7 @@ fn nested(
                             ]
                             .contains(&n) => {}
                         n if n == PropId::Text as u16 => text = Some(value),
-                        n => attrs.push(crate::projection::props::expression_scoped(
+                        n => attrs.push(props::expression_scoped(
                             plan,
                             node_site,
                             PropId::from_wire(n).ok_or("unknown property")?,
@@ -363,6 +383,21 @@ fn nested(
             if !census.drops(&key) {
                 census.record(key, "script");
             }
+        }
+        let controlled = crate::projection::nodes::needs_control(plan, id, &node);
+        let kind = props::literal(plan, id, PropId::Type);
+        if controlled
+            && kind.as_deref() == Some("checkbox")
+            && !props::has_prop(plan, id, PropId::Checked)
+        {
+            attrs.push("checked:null".into());
+        }
+        if props::stepped_range(plan, id) {
+            attrs.retain(|a| !a.starts_with("min:"));
+            attrs.insert(0, format!("min:{}", props::range_min(plan, id, scope)?));
+        }
+        if kind.as_deref() == Some("range") {
+            attrs.sort_by_key(|a| usize::from(a.starts_with("value:")));
         }
         if let Some(site) = census.sites.get_mut(id) {
             if let Some(selection) = crate::provenance::selection_expression(site, scope)? {
@@ -413,7 +448,17 @@ fn nested(
             let site = format!("handler:{}", id.0);
             let mut body = census.lower(plan, plan.action(h.action).body, scope, &site);
             let event = match crate::active::events::admit(h.event) {
-                Ok(event) => event,
+                Ok(event) => {
+                    if node.node_type == NodeType::Control as u8 {
+                        crate::active::events::on_control(
+                            event,
+                            &props::literal(plan, node_site.0 as usize, PropId::Type)
+                                .unwrap_or_default(),
+                        )
+                    } else {
+                        event
+                    }
+                }
                 Err(why) => {
                     census.refuse(&site, why);
                     continue;
@@ -455,12 +500,9 @@ fn nested(
             } else {
                 let body = if h.event == exact_plan::EventKind::Input {
                     format!(
-                        "const p{}=e.target.value;{body}",
-                        if census.development || crate::active::events::multiple(plan) {
-                            h.args.len
-                        } else {
-                            0
-                        }
+                        "const p{}={};{body}",
+                        h.args.len,
+                        crate::active::events::arguments(event, 1)?[0]
                     )
                 } else {
                     body
@@ -494,6 +536,12 @@ fn nested(
         } else {
             format!("children:{}", {
                 let children = nested(plan, Some(NodesId(id as u32)), node.arm, census, scope)?;
+                let children = if tag == "select" {
+                    let children = format!("[{{tag:'option',key:'b{id}'+k,attrs:{{'data-control-blank':'',role:'none',hidden:'',disabled:''}},text:''}},...{children}]");
+                    crate::bindings::options(plan, id, scope, children)?
+                } else {
+                    children
+                };
                 let children = if shell {
                     shell_children = Some(children);
                     inert = ",inert:children.every(row=>row.inert===true)".into();
@@ -549,18 +597,22 @@ fn nested(
             .filter(|kind| {
                 node.handlers.len == 1
                     && (crate::active::events::extended(*kind)
+                        || (*kind == exact_plan::EventKind::Press
+                            && node.node_type == NodeType::Control as u8
+                            && matches!(tag, "input" | "select"))
                         || (*kind == exact_plan::EventKind::Input
                             && !(census.development || transactional(plan))))
             })
             .map(crate::active::events::event_field)
             .unwrap_or_default();
         let row = format!(
-            "{{tag:'{tag}'{},key:'n{id}'+k,attrs:{{{}}},{content}{interaction}{event}{inert}}}",
+            "{{tag:'{tag}'{}{},key:'n{id}'+k,attrs:{{{}}},{content}{interaction}{event}{inert}}}",
             if namespace == crate::projection::nodes::SVG {
                 format!(",ns:{}", quote(namespace))
             } else {
                 String::new()
             },
+            if controlled { ",control:1" } else { "" },
             attrs.join(",")
         );
         let row = match shell_children {
