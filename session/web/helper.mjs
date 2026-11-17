@@ -129,7 +129,7 @@ try{
   server=createServer((req,res)=>{
     try{
       const path=req.url.split(/[?#]/)[0].split('/').map(decodeURIComponent);
-      const row=routes.find(r=>r.pattern.split('/').length===path.length&&r.pattern.split('/').every((p,i)=>p.startsWith(':')?!!path[i]:p===path[i]));
+      const row=routes.find(r=>r.url===req.url)??routes.find(r=>r.head_path&&JSON.stringify(r.url.split('/').map(decodeURIComponent))===JSON.stringify(path))??routes.find(r=>!r.url&&!r.notfound&&r.pattern.split('/').length===path.length&&r.pattern.split('/').every((p,i)=>p.startsWith(':')?!!path[i]:p===path[i]))??routes.find(r=>r.notfound);
       res.setHeader('Content-Type','text/html');res.statusCode=row?.status??(row?200:404);
       if(row?.redirect){res.setHeader('Location',row.redirect);res.end();}
       else res.end(readFileSync(join(site,row?.document??'404.html')));

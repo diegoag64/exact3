@@ -28,11 +28,13 @@ pub(crate) fn escape(text: &str) -> String {
 
 pub(crate) struct Page {
     pub html: String,
+    pub head: exact_runner::head::Head,
     pub elements: BTreeMap<String, Range>,
     active: crate::active::Active,
 }
 
 struct Context<'a> {
+    plan: &'a crate::plan::Plan<'a>,
     map: &'a contract::SourceMap,
     app: &'a Path,
     routes: &'a [(String, String)],
@@ -49,15 +51,18 @@ pub(crate) fn project(
     census: &mut crate::census::Census,
     live: bool,
 ) -> Result<Page, Box<Diagnostic>> {
+    let plan = &crate::plan::Plan::new(runner.plan());
     if census.development {
-        census.sites = provenance::sites(runner.plan(), map, app).map_err(unsupported)?;
+        census.sites = provenance::sites(plan, map, app).map_err(unsupported)?;
     }
     let mut page = Page {
         html: String::new(),
+        head: runner.head(),
         elements: BTreeMap::new(),
         active: Default::default(),
     };
     let mut context = Context {
+        plan,
         map,
         app,
         routes,
@@ -87,11 +92,14 @@ pub(crate) fn project(
         emit(node, &index.to_string(), runner, &mut page, &mut context)?;
     }
     if live {
-        crate::resource::script(runner.plan(), &mut page, context.census).map_err(unsupported)?;
-        nodes::runtime(runner.plan(), &mut page.html).map_err(unsupported)?;
+        crate::resource::script(plan, &mut page, context.census).map_err(unsupported)?;
+        nodes::runtime(plan, &mut page.html, context.census.development).map_err(unsupported)?;
     } else {
         page.html
-            .push_str(&page.active.script(runner.plan(), context.census));
+            .push_str(&page.active.script(plan, context.census));
+    }
+    if live {
+        page.html = crate::head::wire(plan, page.html, context.census).map_err(unsupported)?;
     }
     Ok(page)
 }
@@ -104,6 +112,7 @@ fn emit(
     context: &mut Context<'_>,
 ) -> Result<(), Box<Diagnostic>> {
     let Context {
+        plan,
         map,
         app,
         routes,
@@ -115,6 +124,19 @@ fn emit(
         .site_of(node.id)
         .ok_or_else(|| unsupported("A node lacks its plan site"))?
         .0;
+    if census.native {
+        let row = plan.node(site);
+        for key in row
+            .bindings
+            .iter()
+            .map(|b| format!("binding {}", b.0))
+            .chain(row.handlers.iter().map(|h| format!("handler {}", h.0)))
+        {
+            if !census.drops(&key) {
+                census.record(key, "markup");
+            }
+        }
+    }
     // The live plan emits the full document list, without the runner's window wrappers.
     if *live
         && node.node_type == NodeType::List
@@ -128,7 +150,7 @@ fn emit(
     let requirement = if node.is_inline_run() {
         Some("inline run projection")
     } else if node.is_root
-        && !crate::routes::joined(runner.plan())
+        && !crate::routes::joined(plan)
         && matches!(
             node.style.get(StyleId::Height),
             RowValue::Dimension(exact_kernel::Dimension::Percent(_))
@@ -143,13 +165,31 @@ fn emit(
             .range(range)
             .into());
     }
+    if node.node_type == NodeType::Head {
+        for (id, _) in node.props.iter() {
+            if crate::head::field(id).is_none() {
+                return Err(unsupported(format!(
+                    "head property {} needs its document projection",
+                    id.name()
+                ))
+                .into());
+            }
+        }
+        if !*live {
+            for id in plan.node(site).bindings.iter() {
+                census.record(format!("binding {}", id.0), "markup");
+            }
+        }
+        return Ok(());
+    }
+    let markup = crate::markup::content(plan, site.0 as usize).map_err(unsupported)?;
     let (tag, namespace) = nodes::element(node.node_type, node.props)
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
     let heading = heading_tag(node.props).map_err(|e| unsupported(e).range(range.clone()))?;
     let tag = heading.as_deref().unwrap_or(tag);
     let pressable = node.node_type == NodeType::Pressable && tag == "button";
     let reset = if pressable { RESET } else { "" };
-    let css = styles(&node, site.0, runner.plan(), census)
+    let css = styles(&node, site.0, plan, census)
         .map(|css| format!("{reset}{css}"))
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
     let mut attrs = if *live {
@@ -181,25 +221,14 @@ fn emit(
                         .into());
                 }
                 let raw = value.as_str().unwrap_or("");
-                if raw.contains('#') {
-                    return Err(unsupported("A link fragment needs navigation lowering")
-                        .range(range.clone())
-                        .into());
-                }
-                let href = if runner.plan().router.is_some()
-                    && raw.starts_with('/')
-                    && !raw.starts_with("//")
-                {
-                    crate::routes::address(runner.plan(), raw).map_err(|why| {
-                        unsupported(format!("Unreachable link {raw}: {why}")).range(range.clone())
-                    })?
-                } else {
-                    exact_route::canonical(raw)
-                };
+                let href = crate::routes::href(plan, raw).map_err(|why| {
+                    unsupported(format!("Unreachable link {raw}: {why}")).range(range.clone())
+                })?;
+                let target = href.split('#').next().unwrap();
                 if href.starts_with('/')
                     && !href.starts_with("//")
-                    && (!runner.route_matches(&href)
-                        || (!*live && !routes.iter().any(|(url, _)| url == &href)))
+                    && (!runner.route_matches(target)
+                        || (!*live && !routes.iter().any(|(url, _)| url == target)))
                 {
                     return Err(unsupported(format!("Unreachable link {href}"))
                         .range(range.clone())
@@ -225,18 +254,18 @@ fn emit(
             PropId::AccessibilityRole | PropId::AccessibilityHeadingLevel if heading.is_some() => {}
             PropId::FontShorthand if heading.is_some() => {}
             _ => attrs.push_str(
-                &props::attribute_at(runner, node, id, value, tag, namespace, ids).map_err(
+                &props::attribute_at(plan, runner, node, id, value, tag, namespace, ids).map_err(
                     |e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()),
                 )?,
             ),
         }
         // Document identity and native anchor roles are supplied by the HTML element.
-        for binding in runner.plan().node(site).bindings.iter() {
-            let b = runner.plan().binding(binding);
+        for binding in plan.node(site).bindings.iter() {
+            let b = plan.binding(binding);
             if b.kind == exact_plan::BindingKind::Prop
                 && b.id == id as u16
                 && !*live
-                && !crate::active::reads_state(runner.plan(), b.expr)
+                && !crate::active::reads_state(plan, b.expr)
             {
                 census.record(format!("binding {}", binding.0), "markup");
             }
@@ -244,10 +273,11 @@ fn emit(
         census.record(key, "markup");
     }
     if !*live
+        && !census.native
         && page
             .active
             .node(
-                runner,
+                plan,
                 site,
                 tag == "a",
                 node.props.str(PropId::Text) == Some(""),
@@ -256,6 +286,17 @@ fn emit(
             .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?
     {
         attrs.push_str(&format!(" data-x=\"{}\"", site.0));
+    }
+    let form = crate::active::events::form(plan, &plan.node(site));
+    if form {
+        page.html.push_str(&format!(
+            "<form novalidate{}>",
+            if *live {
+                format!(" data-k=\"f{}\"", site.0)
+            } else {
+                String::new()
+            }
+        ));
     }
     page.elements.insert(path.into(), range);
     page.html.push_str(&format!("<{tag}{attrs}"));
@@ -274,9 +315,15 @@ fn emit(
         }
     }
     if matches!(tag, "input" | "img") {
+        if form {
+            page.html.push_str("</form>");
+        }
         return Ok(());
     }
-    if matches!(
+    if let Some(markup) = markup {
+        page.html
+            .push_str(&markup.html(live.then_some(site.0 as usize)));
+    } else if matches!(
         node.node_type,
         NodeType::Text | NodeType::SvgText | NodeType::SvgTSpan
     ) {
@@ -307,7 +354,7 @@ pub(crate) use styles::STYLES;
 fn styles(
     node: &NodeRef<'_>,
     site: u32,
-    plan: &exact_plan::Plan,
+    plan: &crate::plan::Plan,
     census: &mut crate::census::Census,
 ) -> Result<String, String> {
     let mut css = String::new();

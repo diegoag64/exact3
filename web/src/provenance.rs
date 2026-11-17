@@ -60,7 +60,7 @@ fn location(file: &Path, at: [u32; 4], app: &Path) -> Result<Range, String> {
 
 /// Read the same plan-bound compiler table installed by the engine's development host.
 pub(crate) fn sites(
-    plan: &exact_plan::Plan,
+    plan: &crate::plan::Plan,
     map: &contract::SourceMap,
     app: &Path,
 ) -> Result<Vec<serde_json::Value>, String> {

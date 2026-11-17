@@ -1,0 +1,302 @@
+use std::path::{Path, PathBuf};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+#[test]
+fn root_style_choices() {
+    let source = include_str!("root-styles.contract");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        root().join("apps/hello/app.json"),
+        dir.path().join("app.json"),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    let result = exact_static_web::build(&exact_static_web::Build {
+        app: dir.path().into(),
+        out: dir.path().join("site"),
+        development: false,
+        fragment: None,
+    });
+    let awaited: Vec<String> = serde_json::from_str(include_str!("root-awaited.json")).unwrap();
+    if awaited.iter().any(|s| s == "style choices") {
+        assert_ne!(
+            result.exit_code, 0,
+            "remove the passing style class from the awaited list"
+        );
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|d| d.id == "web.static-required"),
+            "{:?}",
+            result.findings
+        );
+        return;
+    }
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(dir.path().join("site/index.html")).unwrap();
+    let plan = contract::compile_path(&dir.path().join("app.contract")).unwrap();
+    let mut runner = exact_runner::Runner::boot(
+        plan,
+        (),
+        exact_kernel::Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let mut states = vec![];
+    for _ in 0..3 {
+        let mut styles = serde_json::Map::new();
+        for id in ["choice", "row-red", "row-blue"] {
+            let key = runner.kernel().find_by_test_id(id)[0];
+            let node = runner.kernel().node_by_key(key).unwrap();
+            styles.insert(id.into(), serde_json::json!({"color":format!("#{:08x}", match node.computed(exact_kernel::StyleId::TextColor) {exact_kernel::RowValue::ColorValue(exact_kernel::ColorValue::Fixed(c))=>c.0, _=>panic!("fixed color fixture")}), "width":format!("{:?}", node.style.width)}));
+        }
+        states.push(styles);
+        let key = runner.kernel().find_by_test_id("next")[0];
+        let view = runner.kernel().node_by_key(key).unwrap().id;
+        runner.dispatch(view, exact_runner::Event::Press).unwrap();
+    }
+    println!("STYLE_STATES={}", serde_json::to_string(&states).unwrap());
+    if let Ok(path) = std::env::var("EXACT_ROOT_STYLES") {
+        std::fs::write(
+            path,
+            serde_json::to_string(&serde_json::json!({"html":html,"states":states})).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn seeded_style_alternative_is_checked_before_publication() {
+    for replacement in ["\"not-a-colour\"", "`${step}`"] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            root().join("apps/hello/app.json"),
+            dir.path().join("app.json"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("app.contract"),
+            include_str!("root-styles.contract").replace("\"inherit\"", replacement),
+        )
+        .unwrap();
+        let out = dir.path().join("site");
+        let result = exact_static_web::build(&exact_static_web::Build {
+            app: dir.path().into(),
+            out: out.clone(),
+            development: false,
+            fragment: None,
+        });
+        assert_ne!(
+            result.exit_code, 0,
+            "{replacement} must refuse even in the inactive arm"
+        );
+        assert!(!out.exists(), "a refused style must publish nothing");
+        println!(
+            "style alternative seed refused: {replacement}: {}",
+            result.findings[0].message
+        );
+    }
+}
+
+#[test]
+fn root_document_head_cases() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        root().join("apps/hello/app.json"),
+        dir.path().join("app.json"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("app.contract"),
+        include_str!("root-head.contract"),
+    )
+    .unwrap();
+    let out = dir.path().join("site");
+    let built = exact_static_web::build(&exact_static_web::Build {
+        app: dir.path().into(),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    let awaited: Vec<String> = serde_json::from_str(include_str!("root-awaited.json")).unwrap();
+    if awaited.iter().any(|c| c == "document head") {
+        assert_ne!(
+            built.exit_code, 0,
+            "remove the passing head class from awaited"
+        );
+        assert!(
+            built
+                .findings
+                .iter()
+                .any(|d| d.message.contains("Head projection")),
+            "{:?}",
+            built.findings
+        );
+        return;
+    }
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let plan = contract::compile_path(&dir.path().join("app.contract")).unwrap();
+    let mut runner = exact_runner::Runner::boot(
+        plan,
+        (),
+        exact_kernel::Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let mut frames = vec![];
+    for (url, press) in [
+        ("/", false),
+        ("/", true),
+        ("/detail", false),
+        ("/empty", false),
+        ("/missing", false),
+        ("/", false),
+    ] {
+        if press {
+            let key = runner.kernel().find_by_test_id("change")[0];
+            let view = runner.kernel().node_by_key(key).unwrap().id;
+            runner.dispatch(view, exact_runner::Event::Press).unwrap();
+        } else {
+            runner.host_go(url).unwrap();
+        }
+        let head = runner.head();
+        frames.push(serde_json::json!({"url":url,"press":press,"title":head.title,"description":head.description,"status":head.status}));
+    }
+    let mut pages = serde_json::Map::new();
+    for (url, file, title) in [
+        ("/", "index.html", "Home &amp; room"),
+        ("/detail", "detail/index.html", "Deep &lt;title&gt;"),
+        ("/empty", "empty/index.html", "Hello"),
+        ("/missing", "404.html", "Missing"),
+    ] {
+        let html = std::fs::read_to_string(out.join(file)).unwrap();
+        assert!(
+            html.contains(&format!("<title>{title}</title>")),
+            "{url}: cold head is in HTML"
+        );
+        assert_eq!(html.matches("<title>").count(), 1);
+        pages.insert(url.into(), html.into());
+    }
+    let routes: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("routes.json")).unwrap()).unwrap();
+    assert!(routes
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["document"] == "404.html" && r["status"] == 404));
+    assert!(routes
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["document"] == "detail/index.html" && r["status"] == 503));
+    drop(runner);
+    let embedded_out = dir.path().join("embedded");
+    let embedded = exact_static_web::build(&exact_static_web::Build {
+        app: dir.path().into(),
+        out: embedded_out.clone(),
+        development: false,
+        fragment: Some("embed".into()),
+    });
+    assert_eq!(embedded.exit_code, 0, "{:?}", embedded.findings);
+    let fragment = std::fs::read_to_string(embedded_out.join("index.html")).unwrap();
+    assert!(!fragment.contains("documentHead"));
+    let helper = format!(
+        "const headDefault=\"Hello\";{}if(parent===r)documentHead();",
+        include_str!("../src/head.js")
+    );
+    assert!(pages["/"]
+        .as_str()
+        .unwrap()
+        .contains(include_str!("../src/head.js")));
+    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    use std::io::Write;
+    let mut compressed = Vec::new();
+    {
+        let mut encoder = brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22);
+        encoder.write_all(helper.as_bytes()).unwrap();
+    }
+    for (key, size) in [("raw", helper.len()), ("brotli", compressed.len())] {
+        let limit = limits["root_head"][key].as_integer().unwrap() as usize;
+        assert!(size <= limit, "head {key} {size} exceeds {limit}");
+        assert!(!(limit + 1 <= limit));
+    }
+    println!(
+        "HEAD_HELPER={}/{} raw/Brotli",
+        helper.len(),
+        compressed.len()
+    );
+    if let Ok(path) = std::env::var("EXACT_ROOT_HEAD") {
+        std::fs::write(
+            path,
+            serde_json::to_vec(
+                &serde_json::json!({"pages":pages,"frames":frames,"embedded":fragment}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn root_table_scope_cases() {
+    for scope in ["col", "row"] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            root().join("apps/hello/app.json"),
+            dir.path().join("app.json"),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("app.contract"),format!("component Scope\n  view\n    table\n      tbody\n        tr\n          th scope=\"{scope}\"\n            text \"Header\"\n")).unwrap();
+        let result = exact_static_web::build(&exact_static_web::Build {
+            app: dir.path().into(),
+            out: dir.path().join("site"),
+            development: false,
+            fragment: None,
+        });
+        if include_str!("root-awaited.json").contains("table scope") {
+            assert_ne!(result.exit_code, 0);
+            assert!(result.findings[0].message.contains("scope"));
+            continue;
+        }
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = std::fs::read_to_string(dir.path().join("site/index.html")).unwrap();
+        assert!(html.contains(&format!("scope=\"{scope}\"")));
+        assert!(!html.contains("<script"));
+    }
+}
+
+#[test]
+fn root_table_caption_is_native_markup() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        root().join("apps/hello/app.json"),
+        dir.path().join("app.json"),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("app.contract"),"component Table\n  view\n    table\n      caption\n        text \"Table caption\"\n      tbody\n        tr\n          td\n            text \"Cell\"\n").unwrap();
+    let out = dir.path().join("site");
+    let built = exact_static_web::build(&exact_static_web::Build {
+        app: dir.path().into(),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    if include_str!("root-awaited.json").contains("table caption") {
+        assert_ne!(built.exit_code, 0);
+        assert!(built.findings[0].message.contains("caption"));
+        return;
+    }
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(html.contains("<caption"));
+    assert!(!html.contains("<script"));
+    if let Ok(path) = std::env::var("EXACT_ROOT_CAPTION") {
+        std::fs::write(path, html).unwrap();
+    }
+}

@@ -42,7 +42,7 @@ fn resource_used_by_later_node_names_its_declaration() {
 
 #[test]
 fn timer_without_handlers_does_not_borrow_a_text_range() {
-    let source = "component App\n  action tick\n    let done = true\n  task clock mount\n    every(1000, tick)\n  view\n    text \"Static\"\n";
+    let source = "component App\n  action tick\n    let done = true\n  task clock mount\n    after(1000, tick, wait=frame)\n  view\n    text \"Static\"\n";
     let (_temp, request) = fixture(source);
     let d = refused(&request, "timer");
     assert!(!d.message.contains("Node 0"), "{d:?}");
@@ -194,7 +194,6 @@ fn repeated_static_sites_still_ship_no_script() {
     assert!(!html.contains("<script"));
 }
 
-
 fn url_script(request: &Build) {
     let result = build(request);
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
@@ -209,7 +208,10 @@ fn url_script(request: &Build) {
 #[test]
 fn a_url_shell_refuses_local_slots_without_handlers() {
     let (_temp,request)=fixture("routes nav\n  home \"/\" render=build\ncomponent App\n  state count = 0\n  view\n    column\n      text top(nav).url\n      text `${count}`\n");
-    refused(&request,"Routed state needs visit-owned history and retirement lowering");
+    refused(
+        &request,
+        "Routed state needs visit-owned history and retirement lowering",
+    );
 }
 
 /// Depth and inner value are generated: an option inside an option is refused whatever the inner value.
@@ -217,22 +219,76 @@ fn a_url_shell_refuses_local_slots_without_handlers() {
 #[test]
 fn nested_option_lowering_refuses_each_generated_depth() {
     use exact_plan::{asm::Asm, builder::PlanBuilder, Opcode};
-    let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!("../tests/routes-disagreements.json")).unwrap();
-    let listed: Vec<_> = rows.iter().filter(|w| w["subject"] == "lowering").map(|w| w["check"].as_str().unwrap().to_owned()).collect();
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../tests/routes-disagreements.json")).unwrap();
+    let listed: Vec<_> = rows
+        .iter()
+        .filter(|w| w["subject"] == "lowering")
+        .map(|w| w["check"].as_str().unwrap().to_owned())
+        .collect();
     let mut observed = vec![];
     for depth in 1..=3 {
         for inner in ["none", "1"] {
             let mut builder = PlanBuilder::new(0, 1);
             let mut asm = Asm::new();
-            if inner == "none" { asm.op(Opcode::None, &[]); } else { asm.number(1.); }
-            for _ in 0..depth { asm.op(Opcode::Some, &[]); }
+            if inner == "none" {
+                asm.op(Opcode::None, &[]);
+            } else {
+                asm.number(1.);
+            }
+            for _ in 0..depth {
+                asm.op(Opcode::Some, &[]);
+            }
             asm.op(Opcode::Return, &[]);
             let code = builder.code(asm);
             let plan = builder.finish().unwrap();
+            let plan = crate::plan::Plan::new(&plan);
             let nested = depth + usize::from(inner == "none") >= 2;
             let refused = resource::expr(&plan, code).is_err_and(|e| e.contains("nested option"));
-            if nested != refused { observed.push(format!("some depth {depth} of {inner}")); }
+            if nested != refused {
+                observed.push(format!("some depth {depth} of {inner}"));
+            }
         }
     }
-    assert_eq!(observed, listed, "a lowering disagreement is unlisted, or a listed one agrees");
+    assert_eq!(
+        observed, listed,
+        "a lowering disagreement is unlisted, or a listed one agrees"
+    );
+}
+
+#[test]
+fn repeating_no_op_action_still_publishes_its_deadline() {
+    let (_temp,request)=fixture("component App\n  action tick\n    let done = true\n  task clock mount\n    every(1000, tick)\n  view\n    text \"Static\"\n");
+    let built = build(&request);
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+    assert!(html.contains("repeat:true"));
+}
+
+// Whether lowering the fixture root's tree with `lower` fills the plan-wide
+// facts of the plan it was given, once, and reads them back from there.
+fn reads_given_facts(lower: impl Fn(&crate::plan::Plan, &mut census::Census)) -> bool {
+    let entry =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/app.contract");
+    let (compiled, _) = contract::compile_path_mapped(&entry).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let mut census = census::Census::default();
+    census.development = true;
+    lower(&plan, &mut census);
+    let (slots, writable) = (plan.facts.slots.get(), plan.facts.writable.get());
+    slots.is_some_and(|s| std::ptr::eq(crate::resource::slots(&plan), s.as_slice()))
+        && writable.is_some_and(|w| std::ptr::eq(crate::active::writable(&plan), w))
+}
+#[test]
+fn lowering_reads_plan_facts_computed_once() {
+    assert!(reads_given_facts(|plan, census| {
+        crate::resource::children(plan, None, None, census).unwrap();
+    }));
+}
+// The seed lowers through a fresh plan, as each expression once recomputed its facts.
+#[test]
+fn seeded_lowering_with_fresh_facts_is_refused() {
+    assert!(!reads_given_facts(|plan, census| {
+        crate::resource::children(&crate::plan::Plan::new(plan), None, None, census).unwrap();
+    }));
 }

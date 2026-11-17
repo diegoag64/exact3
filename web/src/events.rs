@@ -16,6 +16,7 @@ pub(crate) enum Attachment {
     Frame,
     Edge,
     Navigation,
+    Form,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Lowered {
@@ -40,7 +41,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Focus => Disposition::Lowered(Lowered { dom: "focus", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
         E::Blur => Disposition::Lowered(Lowered { dom: "blur", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
         E::Key => Disposition::Lowered(Lowered { dom: "keydown", inline: false, carried: Carried::Key, attachment: Attachment::Listener }),
-        E::Submit => Disposition::Refused("submit needs native form element projection before its DOM listener can be exposed"),
+        E::Submit => Disposition::Lowered(Lowered { dom: "submit", inline: false, carried: Carried::None, attachment: Attachment::Form }),
         E::Load => Disposition::Refused("load needs its own web delivery mechanism"),
         E::Message => Disposition::Refused("message needs its own web delivery mechanism"),
         E::Contextmenu => Disposition::Refused("contextmenu needs its own web delivery mechanism"),
@@ -178,17 +179,36 @@ pub(crate) fn event_field(kind: EventKind) -> String {
 }
 #[path = "reach.rs"]
 pub(crate) mod reach;
+pub(crate) fn form(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    node.node_type == exact_kernel::NodeType::TextInput as u8
+        && node
+            .handlers
+            .iter()
+            .any(|h| plan.handler(h).event == EventKind::Submit)
+}
+pub(crate) fn multiple(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|n| n.handlers.len > 1)
+}
 pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
     let rows: Vec<_> = plan
         .handlers
         .iter()
-        .filter(|h| extended(h.event) || (input && h.event == EventKind::Input))
+        .filter(|h| multiple(plan) || extended(h.event) || (input && h.event == EventKind::Input))
         .filter_map(|h| admit(h.event).ok())
         .collect();
     if rows.is_empty() {
         return String::new();
     }
-    let mut out = "function attachEvent(n,row){n._eventRun=row.press;".to_string();
+    let mut out = if multiple(plan) {
+        "function attachEvent(n,row){const id=row.event.join(':');(n._events??={})[id]=row.press;"
+    } else {
+        "function attachEvent(n,row){n._eventRun=row.press;"
+    }
+    .to_string();
+    if rows.iter().any(|row| row.attachment == Attachment::Form) {
+        out="r.addEventListener('submit',e=>{const n=e.target.matches('[data-submit]')?e.target:e.target.querySelector('[data-submit]');if(n&&r.isConnected&&r.contains(n)){e.preventDefault();n._submitRun(e)}});".to_string()+&out;
+        out.push_str("if(row.event[1]==='Form'){n._submitRun=row.press;n.setAttribute('data-submit','');return;}");
+    }
     if rows
         .iter()
         .any(|row| row.attachment == Attachment::Navigation)
@@ -199,8 +219,10 @@ pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
         out = reach::RUNTIME.to_string() + &out;
         out.push_str("if(row.event[1]==='Edge'){listEdge(n,row);return;}");
     }
-    out.push_str("if(n._eventAttached)return;n._eventAttached=true;const run=e=>{if(r.isConnected&&r.contains(n)&&n._eventRun)n._eventRun(e)};");
-    if input && plan.handlers.iter().any(|h| h.event == EventKind::Input) {
+    out.push_str(if multiple(plan) {
+        "if((n._eventAttached??=new Set()).has(id))return;n._eventAttached.add(id);const run=e=>{if(r.isConnected&&r.contains(n)&&n._events[id])n._events[id](e)};"
+    } else { "if(n._eventAttached)return;n._eventAttached=true;const run=e=>{if(r.isConnected&&r.contains(n)&&n._eventRun)n._eventRun(e)};" });
+    if (input || multiple(plan)) && plan.handlers.iter().any(|h| h.event == EventKind::Input) {
         out.push_str("if(row.event[0]==='input'){n.onbeforeinput=()=>{n._eventEnding=false};n.addEventListener('compositionstart',()=>{n._eventEnding=false;n._eventComposing=true});n.addEventListener('compositionend',e=>{n._eventComposing=false;run(e);n._eventEnding=true});n.addEventListener('input',e=>{if(e.isComposing||n._eventComposing)return;if(n._eventEnding){n._eventEnding=false;return}run(e)});return;}");
     }
     if rows.iter().any(|r| r.attachment == Attachment::Frame) {
@@ -215,13 +237,21 @@ pub(crate) fn wire(plan: &Plan, runtime: &str, anchor: &str) -> Result<String, S
     if helper.is_empty() {
         return Ok(runtime.into());
     }
-    let replacement = format!("if(row.event)attachEvent(node,row);else{{{anchor}}}");
+    let replacement = if multiple(plan) {
+        format!("if(row.events){{for(const event of row.events)attachEvent(node,event);node.onclick=null;node._press=null;}}else if(row.event)attachEvent(node,row);else{{{anchor}}}")
+    } else {
+        format!("if(row.event)attachEvent(node,row);else{{{anchor}}}")
+    };
     let mut runtime = replace_once(runtime, anchor, &replacement)?;
     if anchor == "if(row.tag!=='input')node.onclick=row.press?node._door:null;" {
         runtime = replace_once(
             &runtime,
             "if(row.tag==='input'){input(node);}",
-            "if(row.tag==='input'&&!row.event){input(node);}",
+            if multiple(plan) {
+                "if(row.tag==='input'&&!row.event&&!row.events){input(node);}"
+            } else {
+                "if(row.tag==='input'&&!row.event){input(node);}"
+            },
         )?;
     }
     Ok(helper + &runtime)

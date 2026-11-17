@@ -1,6 +1,7 @@
 //! The web disposition of every generated property, shared by static and
 //! live projection. Attribute rows name their value printer and element scope.
 use crate::expr::{lower, Scope};
+use crate::plan::Plan;
 use exact_kernel::{PropId, PropValue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +23,7 @@ pub(crate) enum Target {
     Value,
     Button,
     Dialog,
+    TableHeader,
     Image,
     Link,
     Svg(&'static str),
@@ -150,19 +152,21 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::PrimitiveUnits => Attribute("primitiveUnits", Printer::String, Target::Svg("filter")),
         P::PathLength => Attribute("pathLength", Printer::Number, Target::Svg("path circle ellipse rect line polyline polygon")),
         P::Text => Text,
+        P::Markup => Elsewhere("constant reader pieces lower into ordinary child elements"),
         P::SemanticTag => Element,
         P::NavigationKey => Route,
         P::NavigationBack => Route,
         P::FontShorthand => Typography,
         P::HeadCanonical | P::HeadDescription | P::HeadEdited | P::HeadImage | P::HeadRobots |
-        P::HeadStatus | P::HeadTitle | P::InteractiveWidget => Metadata("document metadata needs a head-output seam"),
+        P::HeadStatus | P::HeadTitle | P::InteractiveWidget => Metadata("document metadata needs its supported head field projection"),
         P::ViewportFit => Elsewhere("the standalone document owns viewport metadata"),
         P::AlertPart => Elsewhere("alert parts supply the dialog label and description"),
         P::NavigationBar => Inert("the browser presents the author's header, not a platform navigation bar"),
         P::NavigationScroll => Inert("the browser scrolls the author's document; no platform bar follows this scroller"),
         P::DisabledStyled => Inert("authored CSS owns disabled paint; the web adds no native dimming overlay"),
+        P::Scope => Attribute("scope", Printer::String, Target::TableHeader),
         P::ColSpan | P::Dataset | P::NativeId | P::RowSpan | P::Sandbox |
-        P::Scope | P::Src => NotYet("this element or compound value needs its browser cases"),
+        P::Src => NotYet("this element or compound value needs its browser cases"),
         P::Virtualized => List("data-exact-list", Printer::Boolean),
         P::EstimatedItemHeight => List("data-exact-estimate", Printer::Number),
         P::ReachMargin => List("data-exact-margin", Printer::String),
@@ -179,7 +183,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::Volume | P::PlaybackRate | P::CurrentTime | P::Paused | P::PreservesPitch |
         P::AllowsPictureInPicturePlayback | P::CanStartPictureInPictureAutomaticallyFromInline | P::EntersFullScreenWhenPlaybackBegins | P::ExitsFullScreenWhenPlaybackEnds | P::ShowsTimecodes |
         P::AllowsVideoFrameAnalysis | P::RequiresLinearPlayback | P::PreferredPeakBitRate | P::PreferredForwardBufferDuration | P::AutomaticallyWaitsToMinimizeStalling |
-        P::PreventsDisplaySleepDuringVideoPlayback | P::PlaybackVisibilityThreshold | P::Markup | P::Action | P::ScrollDocument |
+        P::PreventsDisplaySleepDuringVideoPlayback | P::PlaybackVisibilityThreshold |  P::Action | P::ScrollDocument |
         P::Refreshing | P::BitmapWidth | P::BitmapHeight | P::Fe | P::In |
         P::In2 | P::Result | P::StdDeviation | P::FeDx | P::FeDy |
         P::Operator | P::K1 | P::K2 | P::K3 | P::K4 |
@@ -221,6 +225,7 @@ pub(crate) fn accepts(target: Target, tag: &str, namespace: &str) -> bool {
         Target::Value => matches!(tag, "input" | "textarea" | "progress"),
         Target::Button => matches!(tag, "button" | "input"),
         Target::Dialog => tag == "dialog",
+        Target::TableHeader => tag == "th" && namespace == super::nodes::HTML,
         Target::Image => tag == "img",
         Target::Link => matches!(tag, "a" | "use" | "image"),
         Target::Svg(tags) => {
@@ -314,7 +319,7 @@ fn references(id: PropId, printer: Printer, text: &str, ids: &[String]) -> Resul
 /// A live row uses native attribute semantics too. `null` removes a presence
 /// attribute, while false ARIA states remain the string `false`.
 pub(crate) fn expression(
-    plan: &exact_plan::Plan,
+    plan: &crate::plan::Plan,
     id: PropId,
     value: &str,
     tag: &str,
@@ -329,7 +334,7 @@ pub(crate) fn expression(
     if id == PropId::Href && namespace == super::nodes::HTML && crate::routes::enabled(plan) {
         let value = match serde_json::from_str::<String>(value) {
             Ok(raw) => crate::resource::quote(&if raw.starts_with('/') && !raw.starts_with("//") {
-                crate::routes::address(plan, &raw)?
+                crate::routes::href(plan, &raw)?
             } else {
                 raw
             }),
@@ -399,7 +404,7 @@ fn image_url(source: &str) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn literal(plan: &exact_plan::Plan, site: usize, id: PropId) -> Option<String> {
+pub(crate) fn literal(plan: &crate::plan::Plan, site: usize, id: PropId) -> Option<String> {
     plan.node(exact_plan::NodesId(site as u32))
         .bindings
         .iter()
@@ -408,7 +413,7 @@ pub(crate) fn literal(plan: &exact_plan::Plan, site: usize, id: PropId) -> Optio
         .and_then(|b| lower(plan, b.expr, &Scope::default()).ok())
         .and_then(|v| serde_json::from_str(&v).ok())
 }
-fn has_prop(plan: &exact_plan::Plan, site: usize, id: PropId) -> bool {
+fn has_prop(plan: &crate::plan::Plan, site: usize, id: PropId) -> bool {
     plan.node(exact_plan::NodesId(site as u32))
         .bindings
         .iter()
@@ -417,9 +422,9 @@ fn has_prop(plan: &exact_plan::Plan, site: usize, id: PropId) -> bool {
             b.kind == exact_plan::BindingKind::Prop && b.id == id as u16
         })
 }
-fn arms(plan: &exact_plan::Plan, site: usize) -> Vec<exact_plan::ArmsId> {
+fn arms(plan: &crate::plan::Plan, site: usize) -> Vec<exact_plan::ArmsId> {
     fn collect(
-        plan: &exact_plan::Plan,
+        plan: &crate::plan::Plan,
         parent: Option<exact_plan::NodesId>,
         arm: Option<exact_plan::ArmsId>,
         out: &mut Vec<exact_plan::ArmsId>,
@@ -438,11 +443,11 @@ fn arms(plan: &exact_plan::Plan, site: usize) -> Vec<exact_plan::ArmsId> {
     collect(plan, n.parent, n.arm, &mut out);
     out
 }
-fn repeated_site(plan: &exact_plan::Plan, site: usize) -> bool {
+fn repeated_site(plan: &crate::plan::Plan, site: usize) -> bool {
     let n = plan.node(exact_plan::NodesId(site as u32));
     crate::admission::repeated(plan, n.parent, n.arm)
 }
-fn instance_id(plan: &exact_plan::Plan, site: usize, name: &str) -> String {
+fn instance_id(plan: &crate::plan::Plan, site: usize, name: &str) -> String {
     let depth = arms(plan, site)
         .iter()
         .filter(|a| {
@@ -455,7 +460,7 @@ fn instance_id(plan: &exact_plan::Plan, site: usize, name: &str) -> String {
         crate::resource::quote(&format!("{name}@{site}:"))
     )
 }
-fn route_owner(plan: &exact_plan::Plan, site: usize) -> Option<usize> {
+fn route_owner(plan: &crate::plan::Plan, site: usize) -> Option<usize> {
     let n = plan.node(exact_plan::NodesId(site as u32));
     if literal(plan, site, PropId::NavigationKey).is_some() {
         return Some(site);
@@ -470,7 +475,7 @@ fn route_owner(plan: &exact_plan::Plan, site: usize) -> Option<usize> {
     }
     route_owner(plan, parent?.0 as usize)
 }
-fn target_site(plan: &exact_plan::Plan, from: Option<usize>, name: &str) -> Result<usize, String> {
+fn target_site(plan: &crate::plan::Plan, from: Option<usize>, name: &str) -> Result<usize, String> {
     let candidates: Vec<_> = (0..plan.nodes.len())
         .filter(|&i| literal(plan, i, PropId::Id).as_deref() == Some(name))
         .collect();
@@ -495,7 +500,7 @@ fn target_site(plan: &exact_plan::Plan, from: Option<usize>, name: &str) -> Resu
 /// Per-site attributes share the same declaration and value printer. References
 /// select a lifetime before emission; a repeated target follows its row's key.
 pub(crate) fn expression_at(
-    plan: &exact_plan::Plan,
+    plan: &crate::plan::Plan,
     site: usize,
     id: PropId,
     value: &str,
@@ -621,7 +626,7 @@ pub(crate) fn expression_at(
     Ok(out)
 }
 fn alert_targets(
-    plan: &exact_plan::Plan,
+    plan: &crate::plan::Plan,
     site: usize,
 ) -> Result<Vec<(&'static str, usize)>, String> {
     let mut out = vec![];
@@ -648,7 +653,7 @@ fn alert_targets(
     Ok(out)
 }
 /// Document metadata is evaluated at build, never replayed as a DOM attribute.
-pub(crate) fn document(plan: &exact_plan::Plan, mut html: String) -> Result<String, String> {
+pub(crate) fn document(plan: &crate::plan::Plan, mut html: String) -> Result<String, String> {
     let mut fit = None;
     for b in plan
         .bindings
@@ -683,6 +688,7 @@ pub(crate) fn document(plan: &exact_plan::Plan, mut html: String) -> Result<Stri
 }
 
 pub(crate) fn attribute_at(
+    plan: &Plan,
     runner: &exact_runner::Runner<()>,
     node: exact_kernel::NodeRef<'_>,
     id: PropId,
@@ -691,7 +697,6 @@ pub(crate) fn attribute_at(
     ns: &str,
     ids: &[String],
 ) -> Result<String, String> {
-    let plan = runner.plan();
     let (site, path) = runner.site_of(node.id).ok_or("property has no plan site")?;
     let site = site.0 as usize;
     if id == PropId::ImageSource

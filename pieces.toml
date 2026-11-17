@@ -159,13 +159,30 @@ interface = "web/src/lib.rs"
 # Routed input owns canonical anchors, selected navigation, its byte checks and frame seeds.
 # The integrated source also owns image hints and the shared development surface.
 # +7 retains reactive link ink beside the editable development style table.
-# +340 measured lines buy the supplemental value audit and expression-guard continuation.
-# The reservation was 400 lines; the measured ceiling lowers it by 60.
+# Finite style lowering adds 82 accepted lines when integrated.
+# Document head lowering uses 149 counted lines for cold metadata and the same-document updater.
+# Native table-header scope adds four counted lines and no helper.
+# Constant reader pieces and keyed static/live child projection add 231 counted source lines, no runtime helper.
+# Repeating deadlines add twelve counted source lines by selecting phase advancement through the existing scheduler.
+# Literal-only no-op actions add two counted lines and no runtime bytes.
+# Resource-independent route admission removes 15 lines; its optional development detail probe removes three.
+# Native table captions add one table row, no runtime helper.
+# Independent event doors add 33 counted source lines; other pages retain their bytes.
+# Native form submission and selection-API checks add 54 counted source lines.
+# Up to 45 lines preserve native fragments around the canonical route address.
+# Local assets and named path refusals add 58 counted lines and no runtime helper.
+# Native-route proof and its binding census add 149 counted lines and no runtime helper.
+# Up to 100 lines materialize linked cold URLs for authored document metadata.
+# Nine counted lines retain routed input events, computed router values and formatted lowering code.
 # +13 buys the development page's state read: its held root state names and `state`, which
 # answers paths with persisted values, and the presentation hold the held-page row uses.
+# +340 measured lines buy the supplemental value audit and expression-guard continuation.
+# The reservation was 400 lines; the measured ceiling lowers it by 60.
 ceiling = 7502 # Counted on the merged tree: the audit and the state read together.
 grow = [
   [80, "Style observations on the page: the resolved style trace per node, by test id and by numeric node, in the development host only"],
+  [919, "The fixture root publishes: the lowerings listed above, counted on the merged tree."],
+  [54, "Plan-wide facts (slots read, slots written, reachable arithmetic) are computed once per plan, not once per lowered expression: the plan wrapper is 25 lines, its imports and test bindings the rest."],
 ]
 
 [[piece]]

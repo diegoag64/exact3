@@ -15,12 +15,16 @@ export const history=(entry,steps)=>[entry,...steps.map(s=>[s.op,s.url??s.ticket
 export const seeds=Object.freeze({'late-reply-applied':'return-A-old-first','back-does-not-cancel':'back-cancel','raw-url-entry':'plus','refused-address':'refused-live','double-back':'double-back','stateless-script':'stateless'});
 export function documentFor(table,raw) {
   const path=raw.split(/[?#]/)[0];
+  const exact=table.find(row=>row.url===raw);if(exact)return exact;
+  const samePath=(a,b)=>{try{return JSON.stringify(a.split('/').map(decodeURIComponent))===JSON.stringify(b.split('/').map(decodeURIComponent));}catch{return false;}};
+  const known=table.find(row=>row.head_path&&samePath(row.url,path));if(known)return known;
   const redirect=table.find(row=>row.redirect&&row.pattern===raw);if(redirect)return redirect;
   for(const row of table) {
+    if(row.notfound||row.url)continue;
     let a;try{a=path.split('/').map(decodeURIComponent);}catch{continue;}const b=row.pattern.split('/');
     if(a.length===b.length&&b.every((s,i)=>s.startsWith(':')?!!a[i]:s===a[i]))return row;
   }
-  return {document:'404.html',status:404};
+  return table.find(row=>row.notfound)??{document:'404.html',status:404};
 }
 export function publication(site,select=documentFor) {
   const table=JSON.parse(readFileSync(join(site,'routes.json'))),received=[],held=new Map(),closed=[],documents=[];let epoch=0;

@@ -1,6 +1,5 @@
-//! One-shot deadlines use the runner's gate/key transition (LLP 1172.011 E10).
-use crate::resource;
-use exact_plan::Plan;
+//! Deadlines use the runner's gate/key transition (LLP 1172.011 E10).
+use crate::{plan::Plan, resource};
 
 const HOOKS: [&str; 4] = [
     "/*clock.sample*/()=>performance.now()",
@@ -20,8 +19,6 @@ pub(crate) fn requirement(plan: &Plan, snapshot: bool) -> Option<&'static str> {
     plan.timers.iter().find_map(|t| {
         if t.frame {
             Some("an animation clock")
-        } else if !t.once {
-            Some("a repeating timer")
         } else if t.change {
             Some("a change task")
         } else if t.wait != 0 {
@@ -52,8 +49,9 @@ pub(crate) fn wire(plan: &Plan, runtime: String) -> Result<String, String> {
     let mut keys = Vec::new();
     for t in &plan.timers {
         rows.push(format!(
-            "{{d:{},k:null,at:Infinity,f:()=>{{{}}}}}",
+            "{{d:{},{}k:null,at:Infinity,f:()=>{{{}}}}}",
             t.interval_ms,
+            if t.once { "" } else { "repeat:true," },
             resource::expr(plan, plan.action(t.action).body)?
         ));
         keys.push(format!(
@@ -71,16 +69,30 @@ pub(crate) fn wire(plan: &Plan, runtime: String) -> Result<String, String> {
         .replace(HOOKS[2], "tick(timing);")
         .replace(HOOKS[3], "c.clear(h);")
         .replace(HOOKS[1], &format!("const timing=[{}];", keys.join(",")));
-    Ok(format!(
-        "const T=[{}];{}{runtime}",
-        rows.join(","),
-        include_str!("clock.js")
-    ))
+    let helper = if plan.timers.iter().any(|t| !t.once) {
+        interval(include_str!("clock.js"))?
+    } else {
+        include_str!("clock.js").into()
+    };
+    Ok(format!("const T=[{}];{}{runtime}", rows.join(","), helper))
+}
+
+fn interval(source: &str) -> Result<String, String> {
+    crate::active::events::replace_once(source, "t.at=Infinity;turn(t.f);", "const at=t.at,key=t.k;t.at=t.repeat?at+t.d:Infinity;turn(t.f);if(t.repeat&&t.k===key&&t.at===at+t.d&&!globalThis.exactClock)t.at=at+(Math.floor((c.now()-at)/t.d)+1)*t.d;")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn seeded_interval_hook_refuses_missing_and_duplicate_firing() {
+        let source = include_str!("clock.js");
+        let anchor = "t.at=Infinity;turn(t.f);";
+        assert!(interval(source).is_ok());
+        for replacement in [String::new(), anchor.repeat(2)] {
+            assert!(interval(&source.replace(anchor, &replacement)).is_err());
+        }
+    }
     #[test]
     fn seeded_clock_hooks_refuse_missing_and_duplicate_anchors() {
         let plan = contract::compile_path(
@@ -92,6 +104,7 @@ mod tests {
                 .as_path(),
         )
         .unwrap();
+        let plan = crate::plan::Plan::new(&plan);
         let runtime = include_str!("mutation.js");
         assert!(wire(&plan, runtime.into()).is_ok());
         for anchor in HOOKS {

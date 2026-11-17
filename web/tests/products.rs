@@ -209,8 +209,8 @@ fn reviewed_admission_holes_are_refused_and_controls_build() {
             "fragment",
             ("?category=storage", "?category=storage#list"),
             false,
-            "web.static-required",
-            "fragment",
+            "",
+            "",
         ),
         (
             "nonanchor",
@@ -268,6 +268,17 @@ fn reviewed_admission_holes_are_refused_and_controls_build() {
             "{name}: {:?}",
             result.findings
         );
+        if name == "fragment" {
+            assert!(
+                result
+                    .artifacts
+                    .iter()
+                    .any(|a| std::fs::read_to_string(&a.path)
+                        .unwrap_or_default()
+                        .contains("?category=storage#list")),
+                "native fragments remain in the published href"
+            );
+        }
         if !id.is_empty() {
             assert_eq!(result.findings[0].id, id, "{name}");
             assert!(!temp.path().join("site").exists());

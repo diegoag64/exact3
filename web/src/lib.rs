@@ -3,13 +3,18 @@
 
 mod active;
 mod admission;
+mod assets;
 pub mod audit;
 mod census;
 mod diagnostic;
 mod expr;
+mod head;
 mod lowering;
+mod markup;
 mod mutation;
+mod native_route;
 mod output;
+mod plan;
 mod projection;
 mod provenance;
 mod resource;
@@ -96,6 +101,7 @@ fn prepare_recorded(
     census: &mut census::Census,
 ) -> Result<Prepared, Box<Diagnostic>> {
     census.development = options.development;
+    census.document = options.fragment.is_none();
     use diagnostic::{refusal, INPUT, IO};
     let app = options.app.canonicalize().map_err(|e| {
         refusal(
@@ -149,8 +155,9 @@ fn prepare_recorded(
             )
         })?,
     };
+    census.title = title.into();
     let entry = app.join("app.contract");
-    let (plan, map) = contract::compile_path_mapped(&entry).map_err(|e| {
+    let (compiled, map) = contract::compile_path_mapped(&entry).map_err(|e| {
         let mut d = refusal(
             INPUT,
             e.message.clone(),
@@ -173,6 +180,7 @@ fn prepare_recorded(
         d
     })?;
 
+    let plan = plan::Plan::new(&compiled);
     let graph = contract::source_graph(&entry);
     if !graph.errors.is_empty() {
         return Err(refusal(
@@ -200,12 +208,20 @@ fn prepare_recorded(
         let bytes = std::fs::read(path).map_err(|e| {
             refusal(
                 IO,
-                format!("Cannot read input: {e}"),
+                format!("Cannot read input {}: {e}", name.display()),
                 "Restore the named input",
             )
         })?;
         inputs.insert(name.to_string_lossy().into_owned(), bytes);
     }
+    let assets = assets::collect(&plan, &app).map_err(|why| {
+        refusal(
+            INPUT,
+            why,
+            "Restore the referenced asset inside the app directory",
+        )
+    })?;
+    inputs.extend(assets.clone());
     let snapshot = snapshot::Snapshot::read(manifest.get("web"), &app, &mut inputs)?;
     admission::admit(&plan, &map, &app, snapshot.is_some())?;
     census.plan(&plan);
@@ -235,16 +251,20 @@ fn prepare_recorded(
         }
     };
     let routed = routes::enabled(&plan) && snapshot.is_none();
-    let (mut routes, route_table) = if routed {
+    let (mut routes, mut route_table) = if routed {
         let (routes, table) = routes::documents(&plan, exact_paths)?;
         (routes, Some(table))
     } else {
         (routes(&plan)?, None)
     };
+    if let Some(table) = &mut route_table {
+        head::cold_documents(&plan, &mut routes, table)
+            .map_err(|why| refusal(diagnostic::STATIC, why, "Provide a finite cold URL closure"))?;
+    }
     if let Some(snapshot) = &snapshot {
         for url in &snapshot.url_states {
             if exact_route::canonical(url) != *url
-                || !projection::boot(plan.clone(), url)?.route_matches(url)
+                || !projection::boot(compiled.clone(), url)?.route_matches(url)
             {
                 return Err(refusal(
                     INPUT,
@@ -259,7 +279,7 @@ fn prepare_recorded(
         }
     }
     census.mixed = routed && routes.iter().any(|(url, _)| !routes::varies(&plan, url));
-    let mut files = BTreeMap::new();
+    let mut files = assets;
     let mut elements = BTreeMap::new();
     if let Some(table) = route_table {
         files.insert("routes.json".into(), table);
@@ -270,8 +290,17 @@ fn prepare_recorded(
             serde_json::to_vec(&routes.iter().cloned().collect::<BTreeMap<_, _>>()).unwrap(),
         );
     }
+    let mut statuses = BTreeMap::new();
     for (url, file) in &routes {
-        let page = projection::boot(plan.clone(), url)
+        census.native = routed
+            && options.fragment.is_none()
+            && !options.development
+            && snapshot.is_none()
+            && native_route::prove(&plan, url);
+        if census.native {
+            census.mixed = true;
+        }
+        let page = projection::boot(compiled.clone(), url)
             .and_then(|mut runner| {
                 if let Some(snapshot) = &snapshot {
                     snapshot.settle(&mut runner, census)?;
@@ -283,7 +312,8 @@ fn prepare_recorded(
                     &routes,
                     census,
                     options.development
-                        || resource::live(&plan, snapshot.is_some())
+                        || !census.native
+                            && resource::live(&plan, snapshot.is_some())
                             && (!routed || routes::varies(&plan, url)),
                 )
             })
@@ -293,16 +323,19 @@ fn prepare_recorded(
                 }
                 d
             })?;
+        if let Some(status) = page.head.status {
+            statuses.insert(file.clone(), status);
+        }
         let html = match &options.fragment {
-            None => projection::props::document(&plan, document(title, lang, &page.html)).map_err(
-                |why| {
+            None => head::document(document(title, lang, &page.html), &page.head)
+                .and_then(|html| projection::props::document(&plan, html))
+                .map_err(|why| {
                     refusal(
                         diagnostic::STATIC,
                         why,
                         "Give the standalone document one constant viewport-fit",
                     )
-                },
-            )?,
+                })?,
             Some(root) => format!(
                 "<style>@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif}}}}</style>{}",
                 page.html
@@ -321,6 +354,26 @@ fn prepare_recorded(
             elements.insert(format!("{url}#{path}"), range);
         }
         files.insert(file.clone(), expr::helpers(html).into_bytes());
+    }
+    if !statuses.is_empty() {
+        if let Some(bytes) = files.get_mut("routes.json") {
+            let mut rows: serde_json::Value = serde_json::from_slice(bytes)
+                .map_err(|e| refusal(INPUT, e.to_string(), "Restore the route table"))?;
+            if let Some(rows) = rows.as_array_mut() {
+                if let Some(status) = statuses.get("404.html") {
+                    rows.push(json!({"notfound":true,"document":"404.html","status":status}));
+                }
+                for row in rows {
+                    if row.get("redirect").is_none() {
+                        if let Some(status) = row["document"].as_str().and_then(|f| statuses.get(f))
+                        {
+                            row["status"] = json!(status);
+                        }
+                    }
+                }
+            }
+            *bytes = serde_json::to_vec(&rows).unwrap();
+        }
     }
     files
         .entry("404.html".into())
@@ -353,7 +406,7 @@ fn valid_root(root: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn routes(plan: &exact_plan::Plan) -> Result<Vec<(String, String)>, Box<Diagnostic>> {
+fn routes(plan: &crate::plan::Plan) -> Result<Vec<(String, String)>, Box<Diagnostic>> {
     if plan.routes.is_empty() {
         return Ok(vec![("/".into(), "index.html".into())]);
     }

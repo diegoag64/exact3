@@ -120,7 +120,8 @@ helper_brotli = 352
 # +2: a page with a timer takes the route runtime (the one-shot deadline's two conditions).
 [routes_source]
 # +1 formats the timer guard: a timer input already owns its transaction.
-lines = 843 # Canonical input, development-owned turns and their combined transaction guard.
+# +1: the helper-ceiling test binds its two plans to the facts each lowering reads once.
+lines = 890 # +46 measured lines buy native fragments, routed input and computed router values, including helper pricing and hook seeds.
 
 # Tabs pay for root selection and retained scalar frames; unused pages keep their exact bytes.
 # Browser-entry focus restoration adds 126 raw / 19 Brotli script bytes.
@@ -290,3 +291,55 @@ brotli = 129
 [routed_input_pages]
 raw = 23887
 brotli = 7027
+
+# Selected metadata updater, default title and root-patch call; unused pages pay zero.
+[root_head]
+raw = 656
+brotli = 304
+
+# Repeating pages select phase advancement; one-shot pages retain their exact helper.
+[root_repeat]
+raw = 918
+brotli = 436
+
+# Multiple event doors retain composition and independently current closures.
+[root_multi]
+raw = 825
+brotli = 332
+
+# Native submit listener and input composition, with the multiple-event attachment hooks.
+[root_submit]
+raw = 1140
+brotli = 418
+
+# Canonical hrefs with native fragments; linked only when an href reaches a fragment.
+[fragment_href]
+raw = 264
+brotli = 146
+
+# The root marketing document and its sole image; no script is delivered.
+[fixture_root]
+raw = 1888
+brotli = 517
+closure_raw = 2396
+closure_brotli = 789
+script = 0
+
+# Every cold document of the root publication has its own delivered-byte ceiling.
+[fixture_root_routes]
+"404.html" = { raw = 1452, brotli = 351 }
+"counter/index.html" = { raw = 83315, brotli = 20151 }
+"docs/index.html" = { raw = 32882, brotli = 9110 }
+"form/index.html" = { raw = 83429, brotli = 20150 }
+"head/10.html" = { raw = 84138, brotli = 20293 }
+"head/11.html" = { raw = 84076, brotli = 20213 }
+"head/12.html" = { raw = 84308, brotli = 20251 }
+"head/13.html" = { raw = 84153, brotli = 20261 }
+"head/14.html" = { raw = 84151, brotli = 20313 }
+"head/15.html" = { raw = 84152, brotli = 20313 }
+"head/8.html" = { raw = 84134, brotli = 20316 }
+"head/9.html" = { raw = 84135, brotli = 20298 }
+"index.html" = { raw = 1888, brotli = 517 }
+"live/index.html" = { raw = 83520, brotli = 20200 }
+"products/index.html" = { raw = 84496, brotli = 20281 }
+"routes/4.html" = { raw = 83323, brotli = 20125 }

@@ -221,7 +221,7 @@ fn feed_refuses_a_live_style_without_constant_typed_conversion() {
     assert!(
         result.findings[0]
             .message
-            .contains("resource style needs a constant number or string"),
+            .contains("resource style needs finite literal alternatives"),
         "{:?}",
         result.findings
     );

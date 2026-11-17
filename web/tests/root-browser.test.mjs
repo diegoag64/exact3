@@ -1,0 +1,286 @@
+import {test, expect} from 'bun:test';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {resolve} from 'node:path';
+import {cdpBrowser} from '../../tools/browser/launch.mjs';
+import {fixtureReady} from './support/browser.mjs';
+
+const root=resolve(import.meta.dir,'../..');
+test('finite CSS alternatives follow runner states and row frames in Chrome',async()=>{
+  const dir=mkdtempSync(resolve(tmpdir(),'exact-root-styles-'));
+  let browser,server,html;
+  try {
+    const path=resolve(dir,'styles.json');
+    const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','root','root_style_choices','--','--nocapture'],{cwd:root,env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_ROOT_STYLES:path},stdout:'pipe',stderr:'inherit'});
+    const output=await new Response(child.stdout).text();
+    expect(await child.exited,output).toBe(0);
+    const data=JSON.parse(readFileSync(path,'utf8'));
+    expect(data.states.length).toBe(3);
+    server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
+    browser=await cdpBrowser();
+    async function compare(mutate=s=>s){
+      html=mutate(data.html);
+      const {targetId,sessionId}=await browser.page();
+      const call=(m,p)=>browser.cdp.send(m,p,sessionId);
+      const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
+      try {
+        await call('Page.enable');await call('Page.navigate',{url:server.url.href});
+        await fixtureReady({evaluate},'style choices',"!!document.querySelector('[data-testid=next]')?.onclick");
+        for(const state of data.states){
+          const actual=await evaluate(`Object.fromEntries(${JSON.stringify(Object.keys(state))}.map(id=>{const e=document.querySelector('[data-testid="'+id+'"]'),s=getComputedStyle(e);const c=s.color.match(/[0-9.]+/g).slice(0,3).map(Number);return [id,{color:'#'+c.map(x=>x.toString(16).padStart(2,'0')).join('')+'ff',width:e.style.width}]}))`);
+          for(const [id,s] of Object.entries(state)){
+            expect(actual[id].color,id+' color').toBe(s.color);
+            expect(actual[id].width,id+' width').toBe(s.width==='Auto'?'':Number(/Points\((.*)\)/.exec(s.width)[1])+'px');
+          }
+          await evaluate("document.querySelector('[data-testid=next]').click()");
+        }
+      } finally {await browser.cdp.send('Target.closeTarget',{targetId});}
+    }
+    await compare();
+    for(const [name,from,to]of [
+      ['wrong alternative','color:unset;','color:#ff0000ff;'],
+      ['wrong row frame','(v===0)?"color:','(v!==0)?"color:'],
+      ['missing CSS unit','width:40px;','width:40;'],
+    ]){
+      const mutate=s=>s.replace(from,to);
+      expect(mutate(data.html),name+' applies').not.toBe(data.html);
+      await expect(compare(mutate),name+' is refused').rejects.toThrow();
+      console.info('style choice seed refused: '+name);
+    }
+    console.info('style choices: 3 runner states, 9 node comparisons; no helper bytes');
+  } finally {await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
+},120000);
+
+test('document head follows runner depth, order, navigation and removal in Chrome',async()=>{
+  const dir=mkdtempSync(resolve(tmpdir(),'exact-root-head-'));
+  let browser,server,data,embedding=false,mutate=s=>s;
+  try{
+    const path=resolve(dir,'heads.json');
+    const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','root','root_document_head_cases','--','--nocapture'],{cwd:root,env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_ROOT_HEAD:path},stdout:'inherit',stderr:'inherit'});
+    expect(await child.exited).toBe(0);data=JSON.parse(readFileSync(path,'utf8'));
+    server=Bun.serve({port:0,fetch:req=>new Response(mutate((embedding?'<title>Host</title><meta name="description" content="Host description"><body><main id="embed">'+data.embedded+'</main>':data.pages[new URL(req.url).pathname]??data.pages['/missing'])),{headers:{'content-type':'text/html'}})});
+    browser=await cdpBrowser();
+    async function page(run){
+      const {targetId,sessionId}=await browser.page();const call=(m,p)=>browser.cdp.send(m,p,sessionId);
+      const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
+      try{await call('Page.enable');await run({call,evaluate});}finally{await browser.cdp.send('Target.closeTarget',{targetId});}
+    }
+    async function compare(change=s=>s){
+      mutate=change;
+      await page(async p=>{
+        await p.call('Page.navigate',{url:server.url.href});
+        await fixtureReady(p,'document head',"!!document.querySelector('[data-route-navigate]')?._navigateRun");
+        await p.evaluate("self.headDocument='retained'");
+        for(const [i,f]of data.frames.entries()){
+          if(i){if(f.press)await p.evaluate("document.querySelector('[data-testid=change]').click()");else await p.evaluate(`navigation.navigate(${JSON.stringify(f.url)});true`);}
+          await fixtureReady(p,'head movement',`location.pathname===${JSON.stringify(f.url)}`);
+          await p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+          expect(await p.evaluate('self.headDocument'),'same document').toBe('retained');
+          const actual=await p.evaluate(`({title:document.title,description:document.head.querySelector('meta[name="description"]')?.content??null})`);
+          expect(actual).toEqual({title:f.title??'Hello',description:f.description});
+        }
+      });
+    }
+    expect(data.frames.length).toBe(6);
+    await compare();
+    for(const [name,from,to]of [
+      ['head depth','d>=best[k][0]','d<=best[k][0]'],
+      ['head removal','else m?.remove();','else void 0;'],
+      ['head update','best.title?.[1]??headDefault','headDefault'],
+    ]){
+      const seed=s=>s.replace(from,to);expect(seed(data.pages['/']),name+' applies exactly once').not.toBe(data.pages['/']);
+      await expect(compare(seed),name+' is refused').rejects.toThrow();console.info('head seed refused: '+name);
+    }
+    mutate=s=>s;
+    for(const [url,expected]of [['/','Home & room'],['/detail','Deep <title>'],['/empty','Hello'],['/missing','Missing']])await page(async p=>{
+      await p.call('Emulation.setScriptExecutionDisabled',{value:true});await p.call('Page.navigate',{url:new URL(url,server.url).href});
+      await fixtureReady(p,'cold head',`document.title===${JSON.stringify(expected)}`);
+      expect(await p.evaluate('document.title')).toBe(expected);
+    });
+    embedding=true;
+    await page(async p=>{
+      await p.call('Page.navigate',{url:server.url.href});
+      await fixtureReady(p,'embedded head',"!!document.querySelector('[data-route-navigate]')?._navigateRun");
+      await p.evaluate("document.querySelector('[data-testid=change]').click()");
+      expect(await p.evaluate('document.title')).toBe('Host');
+      expect(await p.evaluate('document.head.querySelector(\'meta[name="description"]\').content')).toBe('Host description');
+    });
+    console.info('head: 6 runner checkpoints, 4 cold documents; embedded mounts own no head');
+  }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
+},120000);
+
+test('constant Markdown rows match the existing browser reader without a parser in the page',async()=>{
+  const dir=mkdtempSync(resolve(tmpdir(),'exact-root-markup-'));let browser,server,data,html;
+  try{
+    const path=resolve(dir,'markup.json');
+    const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','root-markup','--','--nocapture'],{cwd:root,env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_ROOT_MARKUP:path},stdout:'inherit',stderr:'inherit'});
+    expect(await child.exited).toBe(0);data=JSON.parse(readFileSync(path,'utf8'));
+    server=Bun.serve({port:0,fetch:req=>{
+      const path=new URL(req.url).pathname;
+      if(path==='/reference.js'||path==='/urls.js')return new Response(Bun.file(resolve(root,'host/web/navigation',path==='/reference.js'?'markup.js':'urls.js')),{headers:{'content-type':'text/javascript'}});
+      return new Response(html,{headers:{'content-type':'text/html'}});
+    }});browser=await cdpBrowser();
+    async function compare(source){
+      html=source;const {targetId,sessionId}=await browser.page();const call=(m,p)=>browser.cdp.send(m,p,sessionId);
+      const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
+      try{
+        await call('Page.enable');await call('Page.navigate',{url:server.url.href});await fixtureReady({evaluate},'constant markup',"document.readyState==='complete'&&!!document.querySelector('[data-testid=markup] span')");
+        return await evaluate(`(async()=>{
+          const actual=document.querySelector('[data-testid=markup]'),ref=document.createElement('div');ref.id='reference';ref.style.cssText=actual.style.cssText;actual.style.width=ref.style.width='400px';actual.after(ref);
+          const {renderMarkup}=await import('/reference.js');renderMarkup(ref,JSON.stringify(${JSON.stringify(data.pieces)}));
+          const read=e=>{const origin=e.getBoundingClientRect(),nodes=[],walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;while(n=walker.nextNode()){const s=getComputedStyle(n.parentElement),range=document.createRange();range.selectNode(n);const b=range.getBoundingClientRect();nodes.push([n.textContent,s.fontSize,s.fontWeight,s.fontStyle,s.fontFamily,s.textDecorationLine,s.opacity,...[b.x-origin.x,b.y-origin.y,b.width,b.height].map(n=>Math.round(n*10)/10)]);}return [nodes,e.querySelectorAll('br').length,[...e.querySelectorAll('a')].map(a=>[a.getAttribute('href'),a.target,a.rel])];};return [read(actual),read(ref)];})()`);
+      }finally{await browser.cdp.send('Target.closeTarget',{targetId});}
+    }
+    expect(data.pieces.length).toBeGreaterThanOrEqual(12);
+    for(const mode of ['static','live']){
+      const pair=await compare(data[mode]);expect(pair[0],mode).toEqual(pair[1]);
+      for(const [name,mutate]of [
+        ['mono',s=>s.replaceAll('font-family:ui-monospace,monospace;','font-family:serif;')],
+        ['line break',s=>s.replace(/<br[^>]*>/g,'').replaceAll('tag:"br"','tag:"wbr"')],
+        ['escaped text',s=>s.replaceAll('&lt;safe&gt;','WRONG').replaceAll('\\u003csafe>','WRONG')],
+      ]){
+        const seeded=mutate(data[mode]);expect(seeded,name+' applies').not.toBe(data[mode]);const pair=await compare(seeded);expect(pair[0],name+' is refused').not.toEqual(pair[1]);
+      }
+    }
+    console.info('markup: static and live rows match the shared parser and browser reader; zero helper bytes');
+  }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
+},120000);
+
+test('repeating timers follow runner deadline order, rekeying and retirement on virtual and real clocks',async()=>{
+  const dir=mkdtempSync(resolve(tmpdir(),'exact-root-repeat-'));let browser,server,data,html;
+  const virtual=`let now=0,serial=0;const queue=new Map(),stale=[];self.exactClock={now:()=>now,set:(f,d)=>{const id=++serial;queue.set(id,{f,at:now+d});return id},clear:id=>{if(queue.has(id))stale.push(queue.get(id));queue.delete(id)}};self.advance=at=>{let n=0;for(;;){if(n++>1000)throw Error('deadline loop');const next=[...queue].filter(([,x])=>x.at<=at).sort((a,b)=>a[1].at-b[1].at||a[0]-b[0])[0];if(!next)break;now=next[1].at;queue.delete(next[0]);next[1].f()}now=at};self.staleFire=()=>{for(const t of stale.splice(0))t.f()};`;
+  try{
+    const path=resolve(dir,'repeat.json');const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','root-repeat','--','--nocapture'],{cwd:root,env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_ROOT_REPEAT:path},stdout:'inherit',stderr:'inherit'});
+    expect(await child.exited).toBe(0);data=JSON.parse(readFileSync(path,'utf8'));server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});browser=await cdpBrowser();
+    async function page(injected,run){const {targetId,sessionId}=await browser.page();const call=(m,p)=>browser.cdp.send(m,p,sessionId),evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};try{await call('Page.enable');if(injected)await call('Page.addScriptToEvaluateOnNewDocument',{source:injected});await call('Page.navigate',{url:server.url.href});await run({call,evaluate});}finally{await browser.cdp.send('Target.closeTarget',{targetId});}}
+    async function compare(mutate=s=>s,detach=false){html=mutate(data.html);await page(virtual,async p=>{
+      await fixtureReady(p,'repeating timer',"!!document.querySelector('[data-testid=rekey]')?.onclick");
+      for(const f of data.frames){await p.evaluate(`advance(${f.at});${f.press?`document.querySelector('[data-testid=${f.press}]').click();`:''}staleFire()`);expect(await p.evaluate("document.querySelector('[data-testid=trace]').textContent")).toBe(f.trace);}
+      if(detach){const before=await p.evaluate("self.retired=document.querySelector('[data-testid=trace]');retired.textContent");await p.evaluate('document.body.remove();advance(10000);staleFire()');expect(await p.evaluate('retired.textContent')).toBe(before);}
+    });}
+    expect(data.frames.length).toBe(12);await compare();await compare(s=>s,true);
+    for(const [name,from,to,detach]of [
+      ['interval stays spent','t.repeat?at+t.d:Infinity','Infinity',false],
+      ['wrong tie order','b.at<a.at','b.at<=a.at',false],
+      ['lost phase','at+t.d','at+t.d+1',false],
+      ['unmounted interval','||!r.isConnected','',true],
+    ]){const seed=s=>s.replace(from,to);expect(seed(data.html),name+' applies').not.toBe(data.html);await expect(compare(seed,detach),name+' is refused').rejects.toThrow();console.info('repeating seed refused: '+name);}
+    html=data.real;
+    await page('self.errors=[];addEventListener("error",e=>errors.push(e.message));',async p=>{
+      await fixtureReady(p,'real interval',"document.querySelector('[data-testid=count]')?.textContent==='3'");
+      await p.evaluate('new Promise(r=>setTimeout(r,80))');
+      expect(await p.evaluate("document.querySelector('[data-testid=count]').textContent")).toBe('3');expect(await p.evaluate('errors')).toEqual([]);
+    });
+    console.info('repeating: 12 runner checkpoints; real default clock stops at exactly 3 effects without throwing');
+  }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
+},120000);
+
+test('independent route roots carry shared state without requiring a resource',async()=>{
+  const dir=mkdtempSync(resolve(tmpdir(),'exact-root-routes-'));let browser,server,data,html;
+  try{
+    const path=resolve(dir,'routes.json');const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','root-route','--','--nocapture'],{cwd:root,env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_ROOT_ROUTES:path},stdout:'inherit',stderr:'inherit'});expect(await child.exited).toBe(0);data=JSON.parse(readFileSync(path,'utf8'));server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});browser=await cdpBrowser();
+    async function compare(mutate=s=>s){html=mutate(data.html);const {targetId,sessionId}=await browser.page();const call=(m,p)=>browser.cdp.send(m,p,sessionId),evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};try{
+      await call('Page.enable');await call('Page.navigate',{url:server.url.href});await fixtureReady({evaluate},'independent route roots',"!!document.querySelector('[data-route-navigate]')?._navigateRun");await evaluate('self.rootDocument="retained"');
+      for(const f of data.frames){if(f.op==='press')await evaluate(`document.querySelector('[data-testid=${f.arg}]').click()`);else if(f.op==='navigate')await evaluate(`navigation.navigate(${JSON.stringify(f.arg)});true`);await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');expect(await evaluate('self.rootDocument')).toBe('retained');const actual=await evaluate(`Object.fromEntries(['route','count','calls'].map(id=>[id,document.querySelector('[data-testid='+id+']').textContent]))`);expect(actual).toEqual({route:f.route,count:f.count,calls:f.calls});}
+    }finally{await browser.cdp.send('Target.closeTarget',{targetId});}}
+    expect(data.frames.length).toBe(7);await compare();
+    for(const [name,from,to]of [['selected root','nav.tabs.find(t=>t[0]===nav.tab)','nav.tabs[0]'],['navigate argument','e.location',"'/'"],['state write','s0+1','s0']]){
+      const seed=s=>s.replace(from,to);expect(seed(data.html),name+' applies').not.toBe(data.html);await expect(compare(seed),name+' is refused').rejects.toThrow();console.info('root projection seed refused: '+name);
+    }
+    console.info('resource-independent roots: 7 runner checkpoints; no new helper');
+  }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
+},120000);
+
+test('table captions use the platform caption element without script',async()=>{
+  const dir=mkdtempSync(resolve(tmpdir(),'exact-root-caption-'));let browser,server,html;
+  try{const path=resolve(dir,'caption.html'),child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','root','root_table_caption_is_native_markup'],{cwd:root,env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_ROOT_CAPTION:path},stdout:'inherit',stderr:'inherit'});expect(await child.exited).toBe(0);const original=readFileSync(path,'utf8');html=original;server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});browser=await cdpBrowser();
+    async function compare(){const{targetId,sessionId}=await browser.page();try{await browser.cdp.send('Page.enable',{},sessionId);await browser.cdp.send('Page.navigate',{url:server.url.href},sessionId);const evaluate=async expression=>(await browser.cdp.send('Runtime.evaluate',{expression,returnByValue:true},sessionId)).result.value;await fixtureReady({evaluate},'table caption',"document.readyState==='complete'");expect(await evaluate("[document.querySelector('table')?.caption?.constructor.name,document.querySelector('table')?.caption?.textContent,document.scripts.length]")).toEqual(['HTMLTableCaptionElement','Table caption',0]);}finally{await browser.cdp.send('Target.closeTarget',{targetId});}}
+    await compare();expect(original.split('<caption').length).toBe(2);html=original.replace('<caption','<div').replace('</caption>','</div>');await expect(compare()).rejects.toThrow();
+  }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
+},120000);
+
+test('multiple native events keep their separate listeners through repeated renders',async()=>{
+  const dir=mkdtempSync(resolve(tmpdir(),'exact-root-multi-'));let browser,server,data,html;
+  try{const path=resolve(dir,'multi.json'),child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','root-multi','--','--nocapture'],{cwd:root,env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_ROOT_MULTI:path},stdout:'inherit',stderr:'inherit'});expect(await child.exited).toBe(0);data=JSON.parse(readFileSync(path,'utf8'));server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});browser=await cdpBrowser();
+    async function compare(mutate=s=>s,source=data.html){html=mutate(source);const{targetId,sessionId}=await browser.page(),call=(m,p)=>browser.cdp.send(m,p,sessionId),evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};try{
+      await call('Page.enable');await call('Page.navigate',{url:server.url.href});await fixtureReady({evaluate},'multiple native events',"!!document.querySelector('[data-testid=field]')?._events");
+      let frame=0;const capture=async()=>expect(await evaluate(`Object.fromEntries(['trace','value'].map(id=>[id,document.querySelector('[data-testid='+id+']').textContent]))`)).toEqual(data.frames[frame++]);const tab=async modifiers=>{for(const type of ['keyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key:'Tab',code:'Tab',windowsVirtualKeyCode:9,modifiers});};
+      await capture();await tab(0);await capture();await call('Input.insertText',{text:'a'});await capture();await call('Input.insertText',{text:'b'});await capture();await tab(0);await capture();await tab(8);await capture();await call('Input.insertText',{text:'c'});await capture();expect(frame).toBe(7);
+    }finally{await browser.cdp.send('Target.closeTarget',{targetId});}}
+    expect(data.frames.length).toBe(7);expect(typeof data.routed).toBe('string');await compare();await compare(s=>s,data.routed);
+    for(const[name,mutate]of [['shared handler slot',s=>s.replaceAll('n._events[id]','n._events.first')],['duplicate listeners',s=>s.replace('if((n._eventAttached??=new Set()).has(id))return;','n._eventAttached??=new Set();')]]){const seed=mutate(data.html);expect(seed,name+' applies').not.toBe(data.html);await expect(compare(mutate),name+' is refused').rejects.toThrow();console.info('multiple-event seed refused: '+name);}
+  }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
+},120000);
+
+test('Enter and requestSubmit deliver the native form submit event exactly once',async()=>{
+  const dir=mkdtempSync(resolve(tmpdir(),'exact-root-submit-'));let browser,server,data,html,documents=0;
+  try{const path=resolve(dir,'submit.json'),child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','root-submit','--','--nocapture'],{cwd:root,env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_ROOT_SUBMIT:path},stdout:'inherit',stderr:'inherit'});expect(await child.exited).toBe(0);data=JSON.parse(readFileSync(path,'utf8'));server=Bun.serve({port:0,fetch:()=>{documents++;return new Response(html,{headers:{'content-type':'text/html'}})}});browser=await cdpBrowser();
+    async function compare(mutate=s=>s){html=mutate(data.html);const{targetId,sessionId}=await browser.page(),call=(m,p)=>browser.cdp.send(m,p,sessionId),evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};try{
+      await call('Page.enable');await call('Page.navigate',{url:server.url.href});await fixtureReady({evaluate},'native form submit',"!!document.querySelector('[data-testid=field]')?._submitRun");const count=documents;await evaluate('self.submitDocument="retained";self.submits=[];document.addEventListener("submit",e=>submits.push(e),true)');
+      expect(await evaluate("document.querySelector('[data-testid=field]').form?.constructor.name")).toBe('HTMLFormElement');
+      let frame=0;const capture=async()=>expect(await evaluate(`Object.fromEntries(['trace','value'].map(id=>[id,document.querySelector('[data-testid='+id+']').textContent]))`)).toEqual(data.frames[frame++]);const enter=async()=>{for(const type of ['keyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,...(type==='keyDown'?{text:'\r',unmodifiedText:'\r'}:{})});};
+      await capture();await evaluate("document.querySelector('[data-testid=field]').focus()");await call('Input.insertText',{text:'invalid'});await capture();expect(await evaluate("document.querySelector('[data-testid=field]').validity.typeMismatch")).toBe(true);await enter();await capture();await evaluate("document.querySelector('[data-testid=field]').select()");await call('Input.insertText',{text:'valid@example.invalid'});await capture();await enter();await capture();await evaluate("document.querySelector('[data-testid=field]').form.requestSubmit()");await capture();
+      expect(await evaluate('self.submitDocument')).toBe('retained');expect(documents).toBe(count);expect(await evaluate('submits.map(e=>[e.isTrusted,e.defaultPrevented,e.target.localName])')).toEqual([[true,true,'form'],[true,true,'form'],[true,true,'form']]);expect(frame).toBe(6);
+    }finally{await browser.cdp.send('Target.closeTarget',{targetId});}}
+    expect(data.frames.length).toBe(6);await compare();
+    for(const[name,mutate]of [['native form owner',s=>s.replaceAll("tag:'form'","tag:'div'").replaceAll('<form','<div').replaceAll('</form>','</div>')],['submit cancellation',s=>s.replace('e.preventDefault();n._submitRun(e)','n._submitRun(e)')]]){const seed=mutate(data.html);expect(seed,name+' applies').not.toBe(data.html);await expect(compare(mutate),name+' is refused').rejects.toThrow();console.info('submit seed refused: '+name);}
+  }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
+},120000);
+
+test('routed href fragments retain native anchor scrolling in the same document',async()=>{
+  const dir=mkdtempSync(resolve(tmpdir(),'exact-root-fragments-'));let browser,server,mutate=s=>s;
+  try{const site=resolve(dir,'site'),child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','root-full'],{cwd:root,env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_ROOT_SITE:site},stdout:'inherit',stderr:'inherit'});expect(await child.exited).toBe(0);const table=JSON.parse(readFileSync(resolve(site,'routes.json'),'utf8'));const{documentFor}=await import('./routes-publication.mjs');
+    server=Bun.serve({port:0,fetch:req=>{const u=new URL(req.url),row=u.pathname.startsWith('/assets/')?{document:u.pathname.slice(1)}:documentFor(table,u.pathname+u.search);const content=readFileSync(resolve(site,row.document),'utf8');return new Response(row.document.endsWith('.html')?mutate(content):content,{status:row.status??200,headers:{'content-type':row.document.endsWith('.svg')?'image/svg+xml':'text/html'}})}});browser=await cdpBrowser();
+    async function compare(change=s=>s){mutate=change;const{targetId,sessionId}=await browser.page(),call=(m,p)=>browser.cdp.send(m,p,sessionId),evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};try{
+      await call('Page.enable');await call('Page.addScriptToEvaluateOnNewDocument',{source:'self.failures=[];addEventListener("error",e=>failures.push(e.message));'});await call('Page.navigate',{url:new URL('/counter',server.url).href});await fixtureReady({evaluate},'root fragment entry',"document.readyState==='complete'&&!!document.querySelector('[data-testid=counter-increment]')?.onclick");await evaluate('self.fragmentDocument="retained"');
+      const click=async id=>{const point=await evaluate(`(()=>{const n=document.querySelector('[data-testid=${id}]');n.scrollIntoView({block:'center'});const b=n.getBoundingClientRect();return{x:b.x+b.width/2,y:b.y+b.height/2}})()`);for(const type of ['mousePressed','mouseReleased'])await call('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});};
+      await click('nav-docs');await fixtureReady({evaluate},'documentation route',"location.pathname==='/docs'&&!!document.querySelector('[data-testid=article-repeat-link]')");expect(await evaluate('fragmentDocument')).toBe('retained');expect(await evaluate("document.querySelector('[data-testid=article-repeat-link]').getAttribute('href')")).toBe('/docs#repeat');await click('article-repeat-link');await fixtureReady({evaluate},'native fragment',"location.hash==='#repeat'");await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');expect(await evaluate('scrollY')).toBeGreaterThan(1000);expect(await evaluate('failures')).toEqual([]);
+    }finally{await browser.cdp.send('Target.closeTarget',{targetId});}}
+    await compare();const seed=s=>s.replace("return(path?routeHrefBase(path):'')+raw.slice(at);","return(path?routeHrefBase(path):'');");const counter=readFileSync(resolve(site,'counter/index.html'),'utf8');expect(seed(counter)).not.toBe(counter);await expect(compare(seed)).rejects.toThrow();console.info('fragment seed refused: lost fragment');
+  }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
+},120000);
+
+test('the complete root journey matches runner checkpoints and native cold heads',async()=>{
+  const dir=mkdtempSync(resolve(tmpdir(),'exact-root-journey-'));let browser,server,mutate=s=>s;
+  const virtual=`let now=0,serial=0;self.queue=new Map();const stale=[];self.exactClock={now:()=>now,set:(f,d)=>{const id=++serial;queue.set(id,{f,at:now+d});return id},clear:id=>{if(queue.has(id))stale.push(queue.get(id));queue.delete(id)}};self.advance=at=>{let n=0;for(;;){if(n++>1000)throw Error('deadline loop');const next=[...queue].filter(([,x])=>x.at<=at).sort((a,b)=>a[1].at-b[1].at||a[0]-b[0])[0];if(!next)break;now=next[1].at;queue.delete(next[0]);next[1].f()}now=at};self.staleFire=()=>{for(const t of stale.splice(0))t.f()};self.errors=[];addEventListener('error',e=>errors.push(e.message));`;
+  try{
+    const site=resolve(dir,'site'),child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','root-full','fixture_root_publishes_against_its_bar'],{cwd:root,env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_ROOT_SITE:site},stdout:'inherit',stderr:'inherit'});expect(await child.exited).toBe(0);const data=JSON.parse(readFileSync(resolve(site,'reading.json'),'utf8')),table=JSON.parse(readFileSync(resolve(site,'routes.json'),'utf8'));const{documentFor}=await import('./routes-publication.mjs');
+    server=Bun.serve({port:0,fetch:req=>{const u=new URL(req.url),row=u.pathname.startsWith('/assets/')?{document:u.pathname.slice(1)}:documentFor(table,u.pathname+u.search),content=readFileSync(resolve(site,row.document),'utf8');return new Response(row.document.endsWith('.html')?mutate(content):content,{status:row.status??200,headers:{'content-type':row.document.endsWith('.svg')?'image/svg+xml':'text/html'}})}});browser=await cdpBrowser();
+    async function page(injected,run){const{targetId,sessionId}=await browser.page(),call=(m,p)=>browser.cdp.send(m,p,sessionId),evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};try{await call('Page.enable');if(injected)await call('Page.addScriptToEvaluateOnNewDocument',{source:injected});await run({call,evaluate});}finally{await browser.cdp.send('Target.closeTarget',{targetId});}}
+    async function compare(change=s=>s){mutate=change;await page(virtual,async p=>{
+      await p.call('Page.navigate',{url:server.url.href});
+      const click=async selector=>{const point=await p.evaluate(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});if(!n)throw Error('missing input '+${JSON.stringify(selector)});n.scrollIntoView({block:'center'});const b=n.getBoundingClientRect();return{x:b.x+b.width/2,y:b.y+b.height/2}})()`);for(const type of ['mousePressed','mouseReleased'])await p.call('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});};
+      for(const [index,f]of data.frames.entries()){
+        if(f.op==='navigate'){
+          const selector='a[href="'+f.arg+'"]';const linked=await p.evaluate(`!!document.querySelector(${JSON.stringify(selector)})`);
+          if(linked)await click(selector);else await p.evaluate(`navigation.navigate(${JSON.stringify(f.arg)});true`);
+        }else if(f.op==='press')await click('[data-testid="'+f.arg+'"]');
+        else if(f.op==='input'){await p.evaluate("document.querySelector('[data-testid=reply-address]').select()");await p.call('Input.insertText',{text:f.arg});}
+        else if(f.op==='submit'){for(const type of ['keyDown','keyUp'])await p.call('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,...(type==='keyDown'?{text:'\r',unmodifiedText:'\r'}:{})});}
+        else if(f.op==='advance')await p.evaluate(`advance(${Number(f.arg)});true`);
+        else if(f.op==='back'||f.op==='forward')await p.evaluate(`navigation.${f.op}();true`);
+        await fixtureReady(p,'root checkpoint '+index,`document.readyState==='complete'&&location.pathname+location.search===${JSON.stringify(f.url)}`);
+        await p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');await p.evaluate('staleFire();true');
+        const keys=Object.keys(f.state.values),actual=await p.evaluate(`({title:document.title,description:document.head.querySelector('meta[name="description"]')?.content??null,values:Object.fromEntries(${JSON.stringify(keys)}.map(id=>{const n=document.querySelector('[data-testid="'+id+'"]');return [id,${JSON.stringify(f.state.values)}[id]===true||${JSON.stringify(f.state.values)}[id]===false?!!n:n?.textContent??null]}))})`);
+        const{status,...expected}=f.state;expect(actual,'root checkpoint '+index+' '+f.op+' '+f.arg).toEqual(expected);
+        expect(await p.evaluate('queue.size?Math.min(...[...queue.values()].map(t=>t.at)):null'),'deadline '+index).toBe(f.timer_due);expect(await p.evaluate('errors'),'root exceptions '+index).toEqual([]);
+        if(index===0){expect(await p.evaluate('document.scripts.length')).toBe(0);expect(await p.evaluate("(async()=>{const n=document.querySelector('[data-testid=hero-image]');await n.decode();return [n.complete,n.naturalWidth,n.naturalHeight]})()" )).toEqual([true,960,480]);}
+      }
+    });}
+    expect(data.frames.length).toBe(35);await compare();
+    for(const[name,from,to]of [['computed router top','routeMove("go", nav, p0).stack.at(-1)','routeTop()'],['email selection API',"&&node.selectionStart!==null",''],['closed interval owner','if(k!==t.k)','if(k!==null&&k!==t.k)']]){const source=readFileSync(resolve(site,'counter/index.html'),'utf8'),seed=s=>s.replaceAll(from,to);expect(seed(source),name+' applies').not.toBe(source);await expect(compare(seed),name+' is refused').rejects.toThrow();console.info('root journey seed refused: '+name);}
+    mutate=s=>s;
+    expect(data.cold.length).toBe(14);
+    for(const cold of data.cold)await page('',async p=>{
+      await p.call('Emulation.setScriptExecutionDisabled',{value:true});await p.call('Page.navigate',{url:new URL(cold.url,server.url).href});await fixtureReady(p,'cold head '+cold.url,"document.readyState==='complete'");
+      expect(await p.evaluate(`({title:document.title,description:document.head.querySelector('meta[name="description"]')?.content??null,status:performance.getEntriesByType('navigation')[0].responseStatus})`),cold.url).toEqual({title:cold.title,description:cold.description??null,status:cold.status});
+      if(cold.url.startsWith('/products/')&&!cold.url.includes('/absent'))expect(await p.evaluate("!!document.querySelector('[data-testid=product-detail]')")).toBe(true);
+    });
+    await page('',async p=>{await p.call('Emulation.setScriptExecutionDisabled',{value:true});await p.call('Page.navigate',{url:new URL('/products/%66old-box?category=absent',server.url).href});await fixtureReady(p,'encoded cold head',"document.readyState==='complete'");expect(await p.evaluate("[document.title,performance.getEntriesByType('navigation')[0].responseStatus]")).toEqual(['Foldroom objects',200]);});
+    await page('self.errors=[];addEventListener("error",e=>errors.push(e.message));',async p=>{
+      await p.call('Page.navigate',{url:new URL('/live',server.url).href});await fixtureReady(p,'root default clock',"document.querySelector('[data-testid=live-count]')?.textContent==='1 update'");
+      expect(await p.evaluate("document.querySelector('[data-testid=live-item-0]').textContent")).toBe('Box folded');await p.evaluate("document.querySelector('[data-testid=nav-docs]').click()");await fixtureReady(p,'real clock leave',"!!document.querySelector('[data-testid=docs-page]')");await p.evaluate('new Promise(r=>setTimeout(r,1200))');expect(await p.evaluate('errors')).toEqual([]);expect(await p.evaluate('document.title')).toBe('How this fixture works');
+    });
+    console.info('root journey: 35 runner checkpoints, 14 cold heads plus encoded entry, native controls and a real-clock update');
+  }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
+},180000);

@@ -2,9 +2,9 @@
 #[path = "events.rs"]
 pub(crate) mod events;
 use crate::lowering::{lower, parameters, Expr};
+use crate::plan::Plan;
 use exact_kernel::PropId;
-use exact_plan::{BindingKind, NodesId, Plan};
-use exact_runner::Runner;
+use exact_plan::{BindingKind, NodesId};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Handler = (u32, bool, Vec<(u32, Expr)>);
@@ -21,13 +21,12 @@ pub(crate) struct Active {
 impl Active {
     pub fn node(
         &mut self,
-        runner: &Runner<()>,
+        plan: &Plan,
         site: NodesId,
         anchor: bool,
         empty: bool,
         census: &mut crate::census::Census,
     ) -> Result<bool, String> {
-        let plan = runner.plan();
         let node = plan.node(site);
         crate::census::Census::one_handler(node.handlers.len)?;
         let mut marked = false;
@@ -395,7 +394,10 @@ pub(crate) fn resource_inputs<'a>(
         .chain(r.each.iter())
         .map(|id| plan.arg(id).expr)
 }
-pub(crate) fn writable(plan: &Plan) -> BTreeSet<u32> {
+pub(crate) fn writable<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
+    plan.facts.writable.get_or_init(|| written(plan))
+}
+fn written(plan: &Plan) -> BTreeSet<u32> {
     plan.handlers
         .iter()
         .flat_map(|h| {
@@ -408,7 +410,7 @@ pub(crate) fn writable(plan: &Plan) -> BTreeSet<u32> {
         .collect()
 }
 pub(crate) fn depends(plan: &Plan, code: exact_plan::Code) -> bool {
-    !access(plan, code, exact_plan::Opcode::LoadSlot).is_disjoint(&writable(plan))
+    !access(plan, code, exact_plan::Opcode::LoadSlot).is_disjoint(writable(plan))
 }
 pub(crate) fn reads_state(plan: &Plan, code: exact_plan::Code) -> bool {
     access(plan, code, exact_plan::Opcode::LoadSlot)

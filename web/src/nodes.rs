@@ -44,7 +44,7 @@ pub(crate) const fn disposition(kind: NodeType) -> Disposition {
         SvgForeignObject => Element("foreignObject", SVG),
         SvgFilter => Element("filter", SVG),
         SvgFe => NotYet("filter primitives need their fe tag and lighting child cases"),
-        Head => NotYet("document metadata needs a head-output seam"),
+        Head => Element("template", HTML),
         NativeView => Behaviour("a native module needs its own web implementation"),
         Canvas => Behaviour("a drawing surface needs its renderer and lifecycle"),
         WebView => NotYet("an embedded document needs its navigation and message policy"),
@@ -99,6 +99,8 @@ pub(crate) fn element(kind: NodeType, props: &PropList) -> Result<(&str, &str), 
                     | "li"
                     | "span"
                     | "table"
+                    | "caption"
+                    | "form"
                     | "thead"
                     | "tbody"
                     | "tfoot"
@@ -116,13 +118,32 @@ pub(crate) fn element(kind: NodeType, props: &PropList) -> Result<(&str, &str), 
 
 /// Specialise only pages that use a new DOM operation. The existing live row
 /// writers share this seam; unused operations add no shipped bytes (P9).
-pub(crate) fn runtime(plan: &exact_plan::Plan, html: &mut String) -> Result<(), String> {
+pub(crate) fn runtime(
+    plan: &crate::plan::Plan,
+    html: &mut String,
+    development: bool,
+) -> Result<(), String> {
     let image_values = plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Prop
             && b.id == PropId::ImageSource as u16
             && !crate::expr::lower(plan, b.expr, &Default::default())
                 .is_ok_and(|v| serde_json::from_str::<String>(&v).is_ok())
     });
+    if plan.nodes.iter().enumerate().any(|(i, n)| {
+        n.node_type == NodeType::TextInput as u8
+            && super::props::literal(plan, i, PropId::Type).is_some_and(|t| {
+                !["text", "search", "url", "tel", "password"].contains(&t.as_str())
+            })
+    }) && (development
+        || crate::resource::transactional(plan)
+        || crate::routes::enabled(plan) && crate::routes::stateful(plan))
+    {
+        *html = crate::active::events::replace_once(
+            html,
+            "if(fresh&&row.tag==='input')node.setSelectionRange",
+            "if(fresh&&row.tag==='input'&&node.selectionStart!==null)node.setSelectionRange",
+        )?;
+    }
     if image_values && html.contains("$image(") {
         let anchor = "<script>(()=>{";
         let helper = super::props::image_runtime();
@@ -203,7 +224,7 @@ pub(crate) fn runtime(plan: &exact_plan::Plan, html: &mut String) -> Result<(), 
 /// Element selection is fixed at build. An authored link still selects an
 /// anchor when its destination is live; type and semantic tag must be literal.
 pub(crate) fn plan_element(
-    plan: &exact_plan::Plan,
+    plan: &crate::plan::Plan,
     node: &exact_plan::NodesRow,
 ) -> Result<(String, &'static str), String> {
     let mut props = PropList::new();

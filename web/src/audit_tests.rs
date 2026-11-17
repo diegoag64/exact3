@@ -57,6 +57,7 @@ component App
 "#,
     )
     .unwrap();
+    let p = crate::plan::Plan::new(&p);
     let code = p
         .bindings
         .iter()
@@ -78,6 +79,7 @@ component App
 fn zero_argument_refusal_never_panics() {
     let p =
         contract::compile("component App\n  view\n    text performanceNow().toString()\n").unwrap();
+    let p = crate::plan::Plan::new(&p);
     let code = p
         .bindings
         .iter()
@@ -122,6 +124,7 @@ component App
 "#,
     )
     .unwrap();
+    let p = crate::plan::Plan::new(&p);
     assert!(routes::input(&p));
     assert!(plan(&p, false).iter().any(|f| f
         .class
@@ -131,6 +134,7 @@ component App
 #[test]
 fn refused_statement_keeps_the_compiled_result_shape() {
     let p = contract::compile("component App\n  action run\n    focus(\"target\")\n  view\n    button press=run\n      text \"Run\"\n").unwrap();
+    let p = crate::plan::Plan::new(&p);
     let errors = expr::audit(&p, p.actions[0].body, &expr::Scope::default());
     assert_eq!(errors, ["resource Command lowering"]);
 }

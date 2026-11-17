@@ -32,10 +32,10 @@ const LADDER: &[Rung] = &[];
 
 /// A refusal retained to exercise the ladder even when the whole canvas builds.
 const TIMER: Rung = Rung {
-    claim: "a repeating timer",
+    claim: "a timer with a wait policy",
     code: STATIC,
-    term: "timer",
-    cut: &[("every(250, reread)", "after(250, reread)")],
+    term: "wait",
+    cut: &[("after(250, reread, wait=frame)", "after(250, reread)")],
 };
 
 /// A source being cut, and for each of its lines the line of the original it came from.
@@ -347,19 +347,19 @@ fn seeded_rungs_that_are_lifted_or_misnamed_are_refused() {
         "the emitter now builds `the cards are a grid`: move whole.contract {} into app.contract and delete this rung",
         spans(&lines)
     )]);
-    let repeating = whole.replacen("after(250, reread)", "every(250, reread)", 1);
-    assert_ne!(repeating, whole, "the seed changes the canvas");
+    let waiting = whole.replacen("after(250, reread)", "after(250, reread, wait=frame)", 1);
+    assert_ne!(waiting, whole, "the seed changes the canvas");
     let misnamed = Rung {
         term: "a deadline",
         ..TIMER
     };
-    let (wrong, _) = climb(repeating.clone(), &[misnamed]);
+    let (wrong, _) = climb(waiting.clone(), &[misnamed]);
     assert_eq!(wrong.len(), 1);
     assert!(
-        wrong[0].starts_with("`a repeating timer` is refused `web.static-required: "),
+        wrong[0].starts_with("`a timer with a wait policy` is refused `web.static-required: "),
         "{wrong:?}"
     );
-    let (wrong, _) = climb(repeating, &[heading]);
+    let (wrong, _) = climb(waiting, &[heading]);
     assert!(wrong[0].ends_with(
         "is refused before `the canvas has a heading` and no rung names it: add a rung for it here"
     ), "{wrong:?}");
@@ -371,7 +371,7 @@ fn seeded_rungs_that_are_lifted_or_misnamed_are_refused() {
 fn seeded_a_reworded_refusal_holds_its_rung_and_another_code_does_not() {
     let reworded = Refusal {
         code: STATIC.into(),
-        message: "A repeating timer needs a delivery".into(),
+        message: "A timer wait policy needs a delivery".into(),
     };
     assert!(reworded.of(&TIMER));
     let other = Refusal {
@@ -401,7 +401,10 @@ fn seeded_a_built_canvas_that_departs_from_the_cut_one_is_refused() {
 fn seeded_absent_and_repeated_rung_anchors_are_refused() {
     for (text, hits) in [
         ("no timer", 0),
-        ("every(250, reread) every(250, reread)", 2),
+        (
+            "after(250, reread, wait=frame) after(250, reread, wait=frame)",
+            2,
+        ),
     ] {
         let refusal = Cut::new(text.into()).cut(&TIMER).err().expect("refused");
         assert!(

@@ -228,14 +228,20 @@ fn std_site() {
     }
     println!("SITE_URL={address}");
     std::io::stdout().flush().unwrap();
+    listen(listener, &site);
+}
+
+fn listen(listener: TcpListener, site: &std::path::Path) {
     let stopping = Arc::new(AtomicBool::new(false));
     let mut connections = Vec::new();
+    let mut sockets = Vec::new();
     for connection in listener.incoming() {
         let stream = connection.unwrap();
         if stopping.load(Ordering::Acquire) {
             break;
         }
-        let site = site.clone();
+        sockets.push(stream.try_clone().unwrap());
+        let site = site.to_owned();
         let stopping = stopping.clone();
         let address = listener.local_addr().unwrap();
         connections.push(std::thread::spawn(move || {
@@ -244,6 +250,9 @@ fn std_site() {
                 let _ = TcpStream::connect(address);
             }
         }));
+    }
+    for socket in sockets {
+        let _ = socket.shutdown(std::net::Shutdown::Both);
     }
     for thread in connections {
         thread.join().unwrap();
@@ -412,6 +421,7 @@ fn serve(mut stream: TcpStream, site: &std::path::Path) -> bool {
         stream.write_all(&bytes)
     })();
     connected(sent);
+    let _ = stream.shutdown(std::net::Shutdown::Both);
     stop
 }
 
@@ -430,6 +440,51 @@ fn connected<T>(result: std::io::Result<T>) -> Option<T> {
         }
         Err(error) => panic!("fixture connection: {error}"),
     }
+}
+
+#[test]
+fn seeded_idle_client_does_not_block_server_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let site = dir.path().to_owned();
+    let (finished, done) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        listen(listener, &site);
+        finished.send(()).unwrap();
+    });
+    let mut idle = TcpStream::connect(address).unwrap();
+    idle.write_all(b"GET /").unwrap();
+    let mut normal = TcpStream::connect(address).unwrap();
+    normal
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    normal
+        .write_all(b"GET /__stdout HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    let mut delivered = Vec::new();
+    let complete = normal.read_to_end(&mut delivered);
+    drop(normal);
+    let mut stop = TcpStream::connect(address).unwrap();
+    stop.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    stop.write_all(b"GET /__stop HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    let mut response = Vec::new();
+    stop.read_to_end(&mut response).unwrap();
+    let stopped = done.recv_timeout(std::time::Duration::from_secs(2)).is_ok();
+    drop(idle);
+    server.join().unwrap();
+    assert!(
+        complete.is_ok(),
+        "a completed response closes even while shutdown holds a socket handle"
+    );
+    assert!(delivered.ends_with(b"Output remains open"));
+    assert!(response.ends_with(b"Stopped"));
+    assert!(
+        stopped,
+        "an idle owned connection must not keep the fixture alive after stop"
+    );
 }
 
 #[test]

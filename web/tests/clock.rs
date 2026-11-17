@@ -236,7 +236,6 @@ fn seeded_clock_cost_refuses_growth() {
 fn clock_uncovered_kinds_are_named_refusals() {
     let source = std::fs::read_to_string(fixture().join("app.contract")).unwrap();
     for (declaration, expected) in [
-        ("every(300, submit)", "a repeating timer"),
         ("every(frame, submit)", "an animation clock"),
         (
             "after(300, submit, wait=frame)",

@@ -1,10 +1,10 @@
 //! Pattern documents and their URL projection (LLP 1172.011).
+use crate::plan::Plan;
 use crate::{
     census::Census,
     diagnostic::{refusal, STATIC},
     projection::Page,
 };
-use exact_plan::Plan;
 use serde_json::json;
 
 pub(crate) fn input(plan: &Plan) -> bool {
@@ -64,6 +64,44 @@ pub(crate) fn address(plan: &Plan, raw: &str) -> Result<String, String> {
         Err(error) => Err(error.to_string()),
     }
 }
+pub(crate) fn href(plan: &Plan, raw: &str) -> Result<String, String> {
+    let (base, fragment) = raw
+        .split_once('#')
+        .map_or((raw, None), |(b, f)| (b, Some(f)));
+    let base = if base.is_empty() {
+        String::new()
+    } else if plan.router.is_some() && base.starts_with('/') && !base.starts_with("//") {
+        address(plan, base)?
+    } else {
+        exact_route::canonical(base)
+    };
+    Ok(base + &fragment.map_or(String::new(), |f| format!("#{f}")))
+}
+fn fragment_links(plan: &Plan) -> bool {
+    crate::active::walk(
+        plan,
+        plan.bindings
+            .iter()
+            .filter(|b| {
+                b.kind == exact_plan::BindingKind::Prop && b.id == exact_kernel::PropId::Href as u16
+            })
+            .map(|b| b.expr)
+            .collect(),
+    )
+    .iter()
+    .any(|i| {
+        i.op == exact_plan::Opcode::Str
+            && plan.str(exact_plan::StrId(i.args[0] as u32)).contains('#')
+    })
+}
+fn fragment_href(source: &str) -> Result<String, String> {
+    let base = crate::active::events::replace_once(
+        source,
+        "function routeHref(",
+        "function routeHrefBase(",
+    )?;
+    Ok(base+"function routeHref(raw){const at=raw.indexOf('#');if(at<0)return routeHrefBase(raw);const path=raw.slice(0,at);return(path?routeHrefBase(path):'')+raw.slice(at);}")
+}
 fn navigation_helpers(plan: &Plan) -> Result<String, String> {
     let authored = plan
         .handlers
@@ -97,7 +135,11 @@ fn navigation_helpers(plan: &Plan) -> Result<String, String> {
                 .ok()
                 .is_none_or(|js| serde_json::from_str::<String>(&js).is_err())
     }) {
-        js = include_str!("route-href.js").to_owned() + &js;
+        js = if fragment_links(plan) {
+            fragment_href(include_str!("route-href.js"))?
+        } else {
+            include_str!("route-href.js").into()
+        } + &js;
     }
     Ok(js)
 }
@@ -294,21 +336,6 @@ pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
         )
         .into());
     }
-    if expanded(plan)
-        && retained(plan)
-        && !plan.handlers.is_empty()
-        && !plan
-            .resources
-            .iter()
-            .any(|r| plan.type_(r.ty).kind == exact_plan::TypeKind::Record)
-    {
-        return Err(refusal(
-            STATIC,
-            "Routed state without a record resource needs a general development projection",
-            "Add a resource-independent routed projection before admitting this shape",
-        )
-        .into());
-    }
     if !stateful(plan)
         && (!plan.resources.is_empty()
             || !plan.mutations.is_empty()
@@ -344,16 +371,21 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     }
     if census.development || stateful(plan) {
         let start = page.html.len();
-        let mut lowered = plan.clone();
+        let mut lowered = exact_plan::Plan::clone(plan);
         // Input is installed by the DOM node; the event wrapper below supplies its scalar.
         if !census.development && expanded(plan) && plan.mutations.is_empty() {
-            for h in &mut lowered.handlers {
-                if h.event == exact_plan::EventKind::Input {
+            for (i, h) in lowered.handlers.iter_mut().enumerate() {
+                if h.event == exact_plan::EventKind::Input
+                    && !plan
+                        .nodes
+                        .iter()
+                        .any(|n| n.handlers.len > 1 && n.handlers.iter().any(|h| h.0 as usize == i))
+                {
                     h.event = exact_plan::EventKind::Press;
                 }
             }
         }
-        crate::mutation::script(&lowered, page, census, census.development)?;
+        crate::mutation::script(&Plan::new(&lowered), page, census, census.development)?;
         let mut script = page.html.split_off(start);
         for runtime in [
             include_str!("route-session.js"),
@@ -362,7 +394,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             script = script.replace(runtime, &route_template(runtime, expanded(plan)));
         }
         if expanded(plan) {
-            script = instances(&lowered, plan, script, census)?;
+            script = instances(&Plan::new(&lowered), plan, script, census)?;
         }
         if visit_state(plan) {
             if !census.development
@@ -434,8 +466,8 @@ pub(crate) fn call(
         Back => format!("routeMove('back',{},'')", pop(stack)?),
         Stack => format!("{}.stack", pop(stack)?),
         Top => {
-            pop(stack)?;
-            "routeTop()".into()
+            let router = pop(stack)?;
+            if router == "nav" { "routeTop()".into() } else { format!("{router}.stack.at(-1)") }
         }
         SearchParam => {
             let name = pop(stack)?;
@@ -537,6 +569,7 @@ fn instances(
     if !census.development
         && plan.mutations.is_empty()
         && plan.timers.is_empty()
+        && !crate::active::events::multiple(plan)
         && !crate::resource::guarded(plan, None)
     {
         view = view
@@ -547,11 +580,10 @@ fn instances(
             .replace("gates();render()}", "})}");
     }
     if !census.development && plan.mutations.is_empty() {
-        for h in authored
-            .handlers
-            .iter()
-            .filter(|h| h.event == exact_plan::EventKind::Input)
-        {
+        for (_i, h) in authored.handlers.iter().enumerate().filter(|(i, h)| {
+            h.event == exact_plan::EventKind::Input
+                && plan.handlers[*i].event != exact_plan::EventKind::Input
+        }) {
             let body = crate::resource::expr(plan, plan.action(h.action).body)?;
             view = code_replace(
                 &view,
@@ -711,6 +743,7 @@ fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
         "../../apps/web-fixture/routes/navigate/app.contract"
     ))
     .unwrap();
+    let (links, navigate) = (Plan::new(&links), Plan::new(&navigate));
     let view = crate::resource::children(&links, None, None, &mut Census::default()).unwrap();
     let ink = view
         .split_once("((v)=>{if(v==='inherit')")
@@ -732,6 +765,10 @@ fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
             crate::active::events::runtime(&navigate, false),
         ),
         ("routed_href", include_str!("route-href.js").into()),
+        (
+            "fragment_href",
+            fragment_href(include_str!("route-href.js")).unwrap(),
+        ),
     ];
     let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
     let mut failures = vec![];
@@ -757,4 +794,14 @@ fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn seeded_fragment_href_hook_refuses_missing_and_duplicate_names() {
+    let source = include_str!("route-href.js");
+    let anchor = "function routeHref(";
+    assert!(fragment_href(source).is_ok());
+    for replacement in [String::new(), anchor.repeat(2)] {
+        assert!(fragment_href(&source.replace(anchor, &replacement)).is_err());
+    }
 }

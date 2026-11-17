@@ -1,7 +1,7 @@
 //! Supplemental value guards over plan sites, including unmounted arms.
-use crate::{active, admission, expr, lowering, projection, resource, routes};
+use crate::{active, admission, expr, lowering, plan::Plan, projection, resource, routes};
 use exact_kernel::{NodeType, PropId};
-use exact_plan::{BindingKind, Code, Plan};
+use exact_plan::{BindingKind, Code};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -13,7 +13,8 @@ pub struct Finding {
 
 /// The audit calls the emitter's validators independently. An error at one
 /// owner does not prevent any other owner or any other rule from being read.
-pub fn plan(p: &Plan, snapshot: bool) -> Vec<Finding> {
+pub fn plan(p: &exact_plan::Plan, snapshot: bool) -> Vec<Finding> {
+    let p = &Plan::new(p);
     let mut out = BTreeSet::new();
     let mut record = |rule: &'static str, site: String, result: Result<(), String>| {
         if let Err(class) = result {
@@ -62,11 +63,13 @@ pub fn plan(p: &Plan, snapshot: bool) -> Vec<Finding> {
                         }
                         continue;
                     }
-                    let structural = matches!(
-                        prop,
-                        PropId::Text | PropId::SemanticTag | PropId::NavigationKey
-                    ) || prop == PropId::ListRows
-                        && n.node_type == NodeType::List as u8
+                    let structural = n.node_type == NodeType::Head as u8
+                        && crate::head::field(prop).is_some()
+                        || matches!(
+                            prop,
+                            PropId::Text | PropId::SemanticTag | PropId::NavigationKey
+                        )
+                        || prop == PropId::ListRows && n.node_type == NodeType::List as u8
                         || matches!(prop, PropId::NavigationBack)
                             && (routes::joined(p) || routes::input(p))
                         || [
@@ -153,7 +156,7 @@ pub fn plan(p: &Plan, snapshot: bool) -> Vec<Finding> {
             );
         }
     }
-    for id in resource::slots(p) {
+    for &id in resource::slots(p) {
         let s = &p.slots[id as usize];
         let site = format!("slot:{id}");
         record("value", site.clone(), resource::sources::state(p, s));
@@ -224,9 +227,9 @@ pub fn plan(p: &Plan, snapshot: bool) -> Vec<Finding> {
         }
     }
     for (i, t) in p.timers.iter().enumerate() {
-        let mut single = p.clone();
+        let mut single = exact_plan::Plan::clone(p);
         single.timers = vec![t.clone()];
-        if let Some(why) = admission::clock::requirement(&single, snapshot) {
+        if let Some(why) = admission::clock::requirement(&Plan::new(&single), snapshot) {
             record("value", format!("timer:{i}"), Err(why.into()));
         }
         for code in [t.gate, t.key, p.action(t.action).body] {

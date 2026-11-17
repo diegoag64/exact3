@@ -1,5 +1,6 @@
 //! Plan expressions lower to the closed literal, variable and call form (LLP 1177.009).
-use exact_plan::{bytes::Reader, Code, Opcode, Plan, Stdlib};
+use crate::plan::Plan;
+use exact_plan::{bytes::Reader, Code, Opcode, Stdlib};
 use std::collections::BTreeSet;
 
 #[derive(Clone)]

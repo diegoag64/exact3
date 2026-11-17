@@ -1,13 +1,16 @@
+use crate::plan::Plan;
 use crate::{
     active,
     diagnostic::{refusal, STATIC},
 };
-use exact_plan::Plan;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(crate) struct Census {
     pub development: bool,
+    pub native: bool,
+    pub document: bool,
+    pub title: String,
     pub sites: Vec<serde_json::Value>,
     pub styles: BTreeMap<usize, String>,
     /// Some documents of this publication are static and others live, so an item may be markup in one and script in another.
@@ -83,9 +86,9 @@ impl Census {
             .expected
             .iter()
             .filter(|key| {
-                self.emitted
-                    .get(*key)
-                    .is_none_or(|c| c.len() != 1 && !(self.mixed && c.iter().eq(["markup", "script"].iter())))
+                self.emitted.get(*key).is_none_or(|c| {
+                    c.len() != 1 && !(self.mixed && c.iter().eq(["markup", "script"].iter()))
+                })
             })
             .cloned()
             .collect();

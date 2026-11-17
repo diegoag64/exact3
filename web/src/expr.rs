@@ -5,8 +5,9 @@
 //! (LLP 1177.010 W1). The check over this table is `expr_tests.rs`, against
 //! the runner and the browser's recorded results (`web/tests/expr-chrome.json`).
 
+use crate::plan::Plan;
 use crate::resource::{guarded, quote, slots, transactional};
-use exact_plan::{Code, Opcode, Plan, Stdlib, TypeKind, TypesId, Value};
+use exact_plan::{Code, Opcode, Stdlib, TypeKind, TypesId, Value};
 use exact_runner::vm::instructions;
 
 /// What the web does with one operation or function.
@@ -210,6 +211,7 @@ struct Entry {
     option: bool,
     failure: bool,
     value: Option<Value>,
+    choice: Option<Box<(String, Entry, Entry)>>,
 }
 
 fn entry(js: String, scalar: bool) -> Entry {
@@ -232,6 +234,7 @@ fn known(v: Value) -> Option<Entry> {
         option,
         failure: false,
         value: Some(v),
+        choice: None,
     })
 }
 
@@ -290,14 +293,38 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
 
 /// Code `code` as script inside `scope`.
 pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
-    lower_checked(plan, code, scope, None)
+    Ok(lower_checked(plan, code, scope, false, None)?.js)
+}
+
+/// Map finite literal alternatives without changing the expression's conditions.
+pub(crate) fn choices(
+    plan: &Plan,
+    code: Code,
+    scope: &Scope,
+    emit: impl Fn(&Value) -> Checked<String>,
+) -> Checked<String> {
+    fn map(value: &Entry, emit: &impl Fn(&Value) -> Checked<String>) -> Checked<String> {
+        if let Some(v) = &value.value {
+            emit(v)
+        } else if let Some(branch) = &value.choice {
+            let (condition, yes, no) = &**branch;
+            Ok(format!(
+                "({condition}?{}:{})",
+                map(yes, emit)?,
+                map(no, emit)?
+            ))
+        } else {
+            Err("resource style needs finite literal alternatives; use constant CSS values in each branch".into())
+        }
+    }
+    map(&lower_checked(plan, code, scope, true, None)?, &emit)
 }
 
 /// Continue past refused values while retaining their stack position. Compiled
 /// code supplies the stack discipline; refused statements produce no value.
 pub(crate) fn audit(plan: &Plan, code: Code, scope: &Scope) -> Vec<String> {
     let mut errors = vec![];
-    if let Err(e) = lower_checked(plan, code, scope, Some(&mut errors)) {
+    if let Err(e) = lower_checked(plan, code, scope, false, Some(&mut errors)) {
         errors.push(e);
     }
     errors
@@ -307,8 +334,9 @@ fn lower_checked(
     plan: &Plan,
     code: Code,
     scope: &Scope,
+    alternatives: bool,
     mut errors: Option<&mut Vec<String>>,
-) -> Checked<String> {
+) -> Checked<Entry> {
     let (mut stack, mut locals, mut choices) = (Vec::<Entry>::new(), Vec::<Entry>::new(), vec![]);
     let mut statements = String::new();
     // Conditionals awaiting their join, innermost last, with the callbacks open at each.
@@ -333,12 +361,17 @@ fn lower_checked(
                             return Err("resource branch result shape".into());
                         }
                         let no = pop(&mut stack)?;
-                        let js = if yes_statements.is_empty() && no_statements.is_empty() {
+                        let pure = yes_statements.is_empty() && no_statements.is_empty();
+                        let js = if pure {
                             format!("({condition}?{}:{})", yes.js, no.js)
                         } else {
                             format!("(()=>{{if({condition}){{{yes_statements}return {};}}else{{{no_statements}return {};}}}})()",yes.js,no.js)
                         };
-                        stack.push(entry(js, yes.scalar && no.scalar));
+                        let scalar = yes.scalar && no.scalar;
+                        stack.push(Entry {
+                            choice: pure.then(|| Box::new((condition, yes, no))),
+                            ..entry(js, scalar)
+                        });
                     }
                     None => {
                         if stack.len() != base {
@@ -455,14 +488,22 @@ fn lower_checked(
                 }
                 Opcode::LoadDerive => {
                     let d = &plan.derives[id as usize];
-                    let value = expr(plan, d.body)?;
+                    let mut value =
+                        lower_checked(plan, d.body, &Scope::default(), alternatives, None)?;
                     let js = match guarded(plan, None) {
-                        true => format!("finite({value},{})", quote(plan.str(d.name))),
-                        false => value,
+                        true => format!("finite({},{})", value.js, quote(plan.str(d.name))),
+                        false => std::mem::take(&mut value.js),
                     };
                     Some(Entry {
                         option: typed(Some(d.ty)),
-                        ..entry(js, false)
+                        js,
+                        scalar: false,
+                        value: if alternatives {
+                            value.value.take()
+                        } else {
+                            None
+                        },
+                        ..value
                     })
                 }
                 Opcode::None => Some(Entry {
@@ -675,8 +716,29 @@ fn lower_checked(
         }
     }
     match (statements.is_empty(), stack.len()) {
-        (true, 1) => Ok(stack.pop().unwrap().js),
-        (false, 0) => Ok(statements),
+        (true, 0)
+            if plan.actions.iter().any(|a| a.body == code)
+                && instructions(plan.code(code)).all(|i| {
+                    i.is_ok_and(|i| {
+                        matches!(
+                            i.op,
+                            Opcode::Bool
+                                | Opcode::Number
+                                | Opcode::Str
+                                | Opcode::Unit
+                                | Opcode::BindLocal
+                                | Opcode::LoadLocal
+                                | Opcode::DropLocal
+                                | Opcode::Pop
+                                | Opcode::Return
+                        )
+                    })
+                }) =>
+        {
+            Ok(entry(String::new(), false))
+        }
+        (true, 1) => Ok(stack.pop().unwrap()),
+        (false, 0) => Ok(entry(statements, false)),
         _ => Err("resource expression result".into()),
     }
 }

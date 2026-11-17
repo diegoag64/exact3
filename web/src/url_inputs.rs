@@ -1,7 +1,8 @@
 use std::{collections::BTreeSet, path::Path};
 
+use crate::plan::Plan;
 use exact_diag::Diagnostic;
-use exact_plan::{bytes::Reader, Code, Opcode, Operand, Plan, Stdlib};
+use exact_plan::{bytes::Reader, Code, Opcode, Operand, Stdlib};
 
 use crate::{
     diagnostic::{refusal, STATIC},
@@ -51,7 +52,7 @@ fn reject(input: &str, site: Option<usize>, map: &contract::SourceMap, app: &Pat
     d
 }
 
-fn reads(plan: &Plan, code: Code, query_snapshot: bool) -> Option<&'static str> {
+pub(crate) fn reads(plan: &Plan, code: Code, query_snapshot: bool) -> Option<&'static str> {
     let mut pending = vec![code];
     let mut visited = BTreeSet::new();
     let location_fields: BTreeSet<_> = plan

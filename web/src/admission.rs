@@ -1,8 +1,8 @@
 #[path = "clock.rs"]
 pub(crate) mod clock;
 
+use crate::plan::Plan;
 use exact_diag::Diagnostic;
-use exact_plan::Plan;
 use std::path::Path;
 
 use crate::{

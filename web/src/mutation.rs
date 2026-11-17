@@ -1,10 +1,11 @@
 //! Transactional mutation lowering, compared with the runner (LLP 1172.011 E10).
+use crate::plan::Plan;
 use crate::{
     census::Census,
     projection::Page,
     resource::{children, decode, expr, quote, slots},
 };
-use exact_plan::{Opcode, Plan, TypeKind};
+use exact_plan::{Opcode, TypeKind};
 use exact_runner::vm::instructions;
 type Checked<T> = Result<T, String>;
 pub(crate) fn script(
@@ -246,12 +247,13 @@ pub(crate) fn script(
         js.push_str(include_str!("route-dev.js"));
     }
     if crate::routes::joined(plan) && development {
-        let detail = plan
+        if let Some(detail) = plan
             .resources
             .iter()
             .position(|r| plan.type_(r.ty).kind == TypeKind::Record)
-            .unwrap();
-        js.push_str(&format!("const routeFrame=r.routeCheck.frame;r.routeCheck.frame=()=>({{...routeFrame(),detail:resources[{detail}].value}});"));
+        {
+            js.push_str(&format!("const routeFrame=r.routeCheck.frame;r.routeCheck.frame=()=>({{...routeFrame(),detail:resources[{detail}].value}});"));
+        }
     }
     if development {
         let targets = serde_json::json!([

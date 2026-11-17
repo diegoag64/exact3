@@ -51,14 +51,15 @@ async function mount(cases, seed = '') {
         const host=document.createElement('div');host.style.cssText='position:relative;width:320px;height:180px;';
         document.body.append(host);const shadow=host.attachShadow({mode:'open'});
         if(mode==='live'){const k='';patch(shadow,eval(c.live));}else shadow.innerHTML=c[mode];
-        const e=shadow.firstElementChild.firstElementChild;
+        const e=c.attribute==='scope'?shadow.querySelector('th'):shadow.firstElementChild.firstElementChild;
         if(mode!=='reference'){
           if(seed==='namespace'&&e.localName==='path'){const wrong=document.createElement('path');for(const a of e.attributes)wrong.setAttribute(a.name,a.value);e.replaceWith(wrong);}
           if(seed==='reference'&&c.attribute==='aria-controls')e.setAttribute('aria-controls','absent');
           if(seed==='boolean'&&c.key==='disabled=false')e.setAttribute('disabled','false');
+          if(seed==='scope'&&c.attribute==='scope')e.setAttribute('scope',e.scope==='row'?'col':'row');
           if(seed==='element'&&c.attribute==='placeholder'){e.removeAttribute('placeholder');shadow.firstElementChild.setAttribute('placeholder','sample');}
         }
-        samples.push(shadow.firstElementChild.firstElementChild);
+        samples.push(c.attribute==='scope'?shadow.querySelector('th'):shadow.firstElementChild.firstElementChild);
       }
       window.samples.push(samples);
     }
@@ -119,7 +120,7 @@ for(const table of ['kinds','properties'])test(`every projected ${table} row mat
 },120000);
 
 test('namespace, unresolved reference, false presence and wrong element seeds are refused',async()=>{
-  for(const [seed,table,key] of [['namespace','kinds','SvgPath'],['reference','properties','accessibilityControls="target"'],['boolean','properties','disabled=false'],['element','properties','placeholder="sample"']]){
+  for(const [seed,table,key] of [['namespace','kinds','SvgPath'],['reference','properties','accessibilityControls="target"'],['boolean','properties','disabled=false'],['element','properties','placeholder="sample"'],['scope','properties','scope="col"']]){
     const c=data[table].find(c=>c.key===key);expect(c).toBeDefined();
     expect(await compare([c])).toEqual({});
     expect(Object.keys(await compare([c],seed))).toEqual([key]);

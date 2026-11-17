@@ -1259,6 +1259,7 @@ dependencies = [
  "exact-forma",
  "exact-kernel",
  "exact-location",
+ "exact-markdown",
  "exact-op",
  "exact-plan",
  "exact-route",
@@ -1268,6 +1269,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml 1.2.1+spec-1.1.0",
+ "url",
 ]
 
 [[package]]

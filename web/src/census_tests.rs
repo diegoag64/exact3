@@ -112,6 +112,7 @@ fn seeded_emitter_omissions_fail_the_same_census() {
 #[test]
 fn resource_reads_follow_transitive_resource_and_derive_inputs() {
     let plan = contract::compile("component App\n  state count = 0\n  derive input = count + 1\n  resource first = load(input) as shape string\n  resource second = load(first.length) as shape string\n  action increment\n    count = count + 1\n  view\n    button press=increment\n      text \"Add\"\n").unwrap();
+    let plan = crate::plan::Plan::new(&plan);
     let second = plan
         .resources
         .iter()
@@ -126,7 +127,7 @@ fn resource_reads_follow_transitive_resource_and_derive_inputs() {
 }
 
 #[test]
-fn resource_two_press_handlers_are_refused_like_static_handlers() {
+fn resource_multiple_handlers_require_live_projection() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut plan =
         contract::compile_path(&root.join("apps/web-fixture/feed/app.contract")).unwrap();
@@ -141,7 +142,7 @@ fn resource_two_press_handlers_are_refused_like_static_handlers() {
     plan.nodes.to_mut()[first].handlers.len = 2;
     plan.nodes.to_mut()[second].handlers.len = 0;
     let mut census = Census::default();
-    census.plan(&plan);
+    census.plan(&crate::plan::Plan::new(&plan));
     for live in [false, true] {
         let d = crate::projection::project(
             &crate::projection::boot(plan.clone(), "/").unwrap(),
@@ -152,14 +153,18 @@ fn resource_two_press_handlers_are_refused_like_static_handlers() {
             &[],
             &mut Census::default(),
             live,
-        )
-        .err()
-        .expect("two handlers must be refused");
-        assert_eq!(d.id, "web.static-required");
-        assert!(
-            d.message.contains("one handler per node is required"),
-            "{d:?}"
         );
+        if live {
+            assert!(!d
+                .expect("multiple handlers use the live event table")
+                .html
+                .is_empty());
+        } else {
+            let refusal = d
+                .err()
+                .expect("the single-handler projection refuses multiple handlers");
+            assert!(refusal.message.contains("one handler per node"));
+        }
     }
 }
 
@@ -167,6 +172,7 @@ fn resource_two_press_handlers_are_refused_like_static_handlers() {
 fn seeded_record_two_emit_one_fails_the_handler_census() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let plan = contract::compile_path(&root.join("apps/web-fixture/feed/app.contract")).unwrap();
+    let plan = crate::plan::Plan::new(&plan);
     let mut census = Census::default();
     census.plan(&plan);
     for id in 0..plan.handlers.len() {

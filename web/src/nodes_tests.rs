@@ -38,6 +38,18 @@ fn literal(kind: N) -> &'static str {
 }
 
 fn projection(kind: N, property: Option<(P, &str)>, svg: bool) -> (String, String) {
+    if let Some((P::Scope, value)) = property {
+        let app = root().join("apps/web-fixture/nodes");
+        let source=format!("component Scope\n  view\n    table id=\"target\"\n      tbody\n        tr\n          th scope={value}\n");
+        let (plan, map) =
+            contract::compile_path_source_mapped(&app.join("app.contract"), &source).unwrap();
+        let runner = super::boot(plan.clone(), "/").unwrap();
+        let page =
+            super::project(&runner, &map, &app, &[], &mut Default::default(), false).unwrap();
+        let plan = crate::plan::Plan::new(&plan);
+        let live = crate::resource::children(&plan, None, None, &mut Default::default()).unwrap();
+        return (page.html, live);
+    }
     let value = property.map_or("\"sample\"", |(_, v)| v);
     let authored = if value == "true" || value == "false" {
         format!("inert={value}")
@@ -94,11 +106,17 @@ fn projection(kind: N, property: Option<(P, &str)>, svg: bool) -> (String, Strin
     let runner =
         super::boot(plan.clone(), "/").unwrap_or_else(|e| panic!("{kind:?} {property:?}: {e:?}"));
     let page = super::project(&runner, &map, &app, &[], &mut Default::default(), false).unwrap();
+    let plan = crate::plan::Plan::new(&plan);
     let live = crate::resource::children(&plan, None, None, &mut Default::default()).unwrap();
     (page.html, live)
 }
 
 fn prop_values(printer: props::Printer, id: P) -> Vec<(String, String)> {
+    if id == P::Scope {
+        return ["row", "col"]
+            .map(|v| (serde_json::to_string(v).unwrap(), v.into()))
+            .into();
+    }
     if let Some((values, _)) = id.image_hint() {
         return values
             .iter()
@@ -159,6 +177,7 @@ fn cases() -> Value {
     let mut refused = vec![];
     for kind in N::ALL {
         match nodes::disposition(kind) {
+            nodes::Disposition::Element(..) if kind == N::Head => {} // Document metadata is compared with the runner by the root head journey.
             nodes::Disposition::Element(_, ns) => {
                 let svg = ns == nodes::SVG && kind != N::Svg;
                 let (generated, live) = projection(kind, None, svg);
@@ -201,6 +220,7 @@ fn cases() -> Value {
                 },
                 props::Target::Button => (N::Control, "button"),
                 props::Target::Dialog => (N::View, "dialog"),
+                props::Target::TableHeader => (N::View, "th"),
                 props::Target::Link => (N::SvgUse, "use"),
                 props::Target::Any => (N::View, "div"),
             };
@@ -238,8 +258,13 @@ fn cases() -> Value {
                     format!("</{tag}>")
                 };
                 let outer = if svg { "svg" } else { "div" };
+                let reference = if id == P::Scope {
+                    format!("<table id=\"target\"><tbody><tr><th{attribute} style=\"font-weight:700;text-align:center;\"></th></tr></tbody></table>")
+                } else {
+                    format!("<{outer} id=\"target\"><{tag}{attribute}{fixed}>{end}</{outer}>")
+                };
                 properties.push(json!({"key":format!("{}={authored}",id.name()),"property":id.name(),"attribute":name,
-                    "generated":generated,"live":live,"reference":format!("<{outer} id=\"target\"><{tag}{attribute}{fixed}>{end}</{outer}>")}));
+                    "generated":generated,"live":live,"reference":reference}));
             }
         } else {
             let reason = match props::disposition(id) {
@@ -260,6 +285,7 @@ fn cases() -> Value {
         }
     }
     let plan = contract::compile("component Runtime\n  state on = true\n  view\n    column\n      svg\n      view inert=on\n").unwrap();
+    let plan = crate::plan::Plan::new(&plan);
     let mut runtime = include_str!("resource.js")
         .split_once("function patch(")
         .unwrap()
@@ -269,7 +295,7 @@ fn cases() -> Value {
         .0
         .to_string();
     runtime.insert_str(0, "function patch(");
-    nodes::runtime(&plan, &mut runtime).unwrap();
+    nodes::runtime(&plan, &mut runtime, false).unwrap();
     json!({"kinds":kinds,"properties":properties,"refused":refused,"runtime":runtime})
 }
 
@@ -422,6 +448,7 @@ fn nodes_live_reference_targets_are_checked_before_publication() {
         ),
     ] {
         let plan = contract::compile(&seed).unwrap();
+        let plan = crate::plan::Plan::new(&plan);
         let result = crate::resource::children(&plan, None, None, &mut Default::default());
         if accepted {
             result.unwrap();
@@ -436,8 +463,9 @@ fn nodes_item_boolean_selects_presence_removal_without_state_reads() {
     let source = include_str!("../../apps/web-fixture/nodes/live.contract")
         .replace("disabled=disabled", "disabled=false");
     let plan = contract::compile(&source).unwrap();
+    let plan = crate::plan::Plan::new(&plan);
     let mut runtime = include_str!("resource.js").to_string();
-    nodes::runtime(&plan, &mut runtime).unwrap();
+    nodes::runtime(&plan, &mut runtime, false).unwrap();
     assert!(runtime.contains("if(value===null)node.removeAttribute(name)"));
 }
 
@@ -445,11 +473,12 @@ fn nodes_item_boolean_selects_presence_removal_without_state_reads() {
 fn seeded_property_hooks_refuse_missing_and_duplicate_anchors() {
     let plan =
         contract::compile(include_str!("../../apps/web-fixture/wprops/app.contract")).unwrap();
+    let plan = crate::plan::Plan::new(&plan);
     let html = format!(
         "<script>(()=>{{const source=$image(value);{}</script>",
         include_str!("resource.js")
     );
-    nodes::runtime(&plan, &mut html.clone()).unwrap();
+    nodes::runtime(&plan, &mut html.clone(), false).unwrap();
     for anchor in [
         "<script>(()=>{",
         include_str!("resource.js")
@@ -459,7 +488,9 @@ fn seeded_property_hooks_refuse_missing_and_duplicate_anchors() {
     ] {
         assert_eq!(html.matches(anchor).count(), 1);
         for replacement in [String::new(), format!("{anchor}{anchor}")] {
-            assert!(nodes::runtime(&plan, &mut html.replacen(anchor, &replacement, 1)).is_err());
+            assert!(
+                nodes::runtime(&plan, &mut html.replacen(anchor, &replacement, 1), false).is_err()
+            );
         }
     }
 }
@@ -467,6 +498,7 @@ fn seeded_property_hooks_refuse_missing_and_duplicate_anchors() {
 fn seeded_viewport_metadata_refuses_missing_duplicate_and_conflicting_values() {
     let source = "component Meta\n  view\n    column\n      view viewport-fit=\"cover\"\n";
     let plan = contract::compile(source).unwrap();
+    let plan = crate::plan::Plan::new(&plan);
     let html = "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head><body></body></html>".to_string();
     assert!(props::document(&plan, html.clone())
         .unwrap()
@@ -477,6 +509,7 @@ fn seeded_viewport_metadata_refuses_missing_duplicate_and_conflicting_values() {
     }
     let plan =
         contract::compile(&format!("{source}      view viewport-fit=\"contain\"\n")).unwrap();
+    let plan = crate::plan::Plan::new(&plan);
     assert!(props::document(&plan, html)
         .unwrap_err()
         .contains("conflicts"));
@@ -528,12 +561,13 @@ fn seeded_symbol_hook_refuses_absent_and_duplicate_contents() {
         "../../apps/web-fixture/wprops/symbols-live.contract"
     ))
     .unwrap();
+    let plan = crate::plan::Plan::new(&plan);
     let html = format!("{}\n'data-symbol':", include_str!("resource.js"));
-    nodes::runtime(&plan, &mut html.clone()).unwrap();
+    nodes::runtime(&plan, &mut html.clone(), false).unwrap();
     let anchor = "else patch(node,row.children);";
     assert_eq!(html.matches(anchor).count(), 1);
     for replacement in [String::new(), format!("{anchor}{anchor}")] {
-        assert!(nodes::runtime(&plan, &mut html.replacen(anchor, &replacement, 1)).is_err());
+        assert!(nodes::runtime(&plan, &mut html.replacen(anchor, &replacement, 1), false).is_err());
     }
 }
 
@@ -549,4 +583,18 @@ fn portable_symbol_rows_and_unknown_platform_names_have_named_outcomes() {
 mod property_acceptance {
     use crate as exact_static_web;
     include!("../tests/wprops.rs");
+}
+
+#[test]
+fn seeded_email_selection_hook_refuses_missing_and_duplicate_anchors() {
+    let plan = contract::compile_path(&root().join("web/tests/root-submit.contract")).unwrap();
+    let plan = crate::plan::Plan::new(&plan);
+    let anchor = "if(fresh&&row.tag==='input')node.setSelectionRange";
+    let mut source = anchor.to_string();
+    nodes::runtime(&plan, &mut source, false).unwrap();
+    assert!(source.contains("selectionStart!==null"));
+    for replacement in [String::new(), anchor.repeat(2)] {
+        let mut source = replacement;
+        assert!(nodes::runtime(&plan, &mut source, false).is_err());
+    }
 }

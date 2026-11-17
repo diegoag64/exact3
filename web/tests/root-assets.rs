@@ -1,0 +1,85 @@
+use std::path::{Path, PathBuf};
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+fn fixture() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        root().join("apps/hello/app.json"),
+        dir.path().join("app.json"),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("app.contract"),"component Asset\n  view\n    image \"assets/picture.svg\" alt=\"Picture\" width=16 height=16\n").unwrap();
+    std::fs::create_dir(dir.path().join("assets")).unwrap();
+    std::fs::write(dir.path().join("assets/picture.svg"),b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"red\"/></svg>").unwrap();
+    dir
+}
+fn build(app: &Path, out: &Path) -> exact_op::Envelope {
+    exact_static_web::build(&exact_static_web::Build {
+        app: app.into(),
+        out: out.into(),
+        development: false,
+        fragment: None,
+    })
+}
+fn identical(app: &Path, out: &Path) -> bool {
+    std::fs::read(app.join("assets/picture.svg")).unwrap()
+        == std::fs::read(out.join("assets/picture.svg")).unwrap()
+}
+#[test]
+fn local_assets_keep_their_bytes_and_build_identity() {
+    let dir = fixture();
+    let out = dir.path().join("first");
+    let first = build(dir.path(), &out);
+    assert_eq!(first.exit_code, 0, "{:?}", first.findings);
+    assert!(identical(dir.path(), &out));
+    std::fs::write(out.join("assets/picture.svg"), b"wrong published bytes").unwrap();
+    assert!(
+        !identical(dir.path(), &out),
+        "a changed asset must fail the same closure check"
+    );
+    let changed = std::fs::read_to_string(dir.path().join("assets/picture.svg"))
+        .unwrap()
+        .replace("red", "blue");
+    std::fs::write(dir.path().join("assets/picture.svg"), changed).unwrap();
+    let out = dir.path().join("second");
+    let second = build(dir.path(), &out);
+    assert_eq!(second.exit_code, 0);
+    assert!(identical(dir.path(), &out));
+    assert_ne!(
+        first.receipt.input["inputs_sha256"],
+        second.receipt.input["inputs_sha256"]
+    );
+    std::fs::remove_file(dir.path().join("assets/picture.svg")).unwrap();
+    let out = dir.path().join("missing");
+    let missing = build(dir.path(), &out);
+    assert_ne!(missing.exit_code, 0);
+    assert!(
+        missing.findings[0].message.contains("assets/picture.svg"),
+        "{:?}",
+        missing.findings
+    );
+    assert!(!out.exists());
+}
+#[test]
+#[cfg(unix)]
+fn seeded_asset_symlink_cannot_publish_bytes_outside_the_app() {
+    let dir = fixture();
+    let other = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        other.path(),
+        std::fs::read(dir.path().join("assets/picture.svg")).unwrap(),
+    )
+    .unwrap();
+    std::fs::remove_file(dir.path().join("assets/picture.svg")).unwrap();
+    std::os::unix::fs::symlink(other.path(), dir.path().join("assets/picture.svg")).unwrap();
+    let out = dir.path().join("site");
+    let refused = build(dir.path(), &out);
+    assert_ne!(refused.exit_code, 0);
+    assert!(
+        refused.findings[0].message.contains("escapes the app"),
+        "{:?}",
+        refused.findings
+    );
+    assert!(!out.exists());
+}

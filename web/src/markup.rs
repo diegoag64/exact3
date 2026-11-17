@@ -1,0 +1,225 @@
+//! Constant reader pieces lower into the same elements and rows as ordinary text.
+use crate::{lowering::Expr, plan::Plan, projection::escape, resource::quote};
+use exact_kernel::PropId;
+use exact_plan::{BindingKind, NodesId};
+use std::collections::BTreeMap;
+
+struct Node {
+    tag: &'static str,
+    attrs: BTreeMap<String, String>,
+    text: Option<String>,
+    children: Vec<Node>,
+}
+impl Node {
+    fn new(tag: &'static str) -> Self {
+        Self {
+            tag,
+            attrs: BTreeMap::new(),
+            text: None,
+            children: vec![],
+        }
+    }
+    fn html(&self, site: Option<usize>, serial: &mut usize) -> String {
+        let n = *serial;
+        *serial += 1;
+        let key = site.map_or(String::new(), |site| format!(" data-k=\"m{site}-{n}\""));
+        let attrs = self
+            .attrs
+            .iter()
+            .map(|(k, v)| format!(" {k}=\"{}\"", escape(v)))
+            .collect::<String>();
+        if self.tag == "br" {
+            return format!("<br{key}{attrs}>");
+        }
+        format!(
+            "<{}{key}{attrs}>{}{}</{}>",
+            self.tag,
+            self.text.as_deref().map(escape).unwrap_or_default(),
+            self.children
+                .iter()
+                .map(|n| n.html(site, serial))
+                .collect::<String>(),
+            self.tag
+        )
+    }
+    fn row(&self, site: usize, serial: &mut usize) -> String {
+        let n = *serial;
+        *serial += 1;
+        let content = if let Some(text) = &self.text {
+            format!("text:{}", quote(text))
+        } else {
+            format!(
+                "children:[{}]",
+                self.children
+                    .iter()
+                    .map(|c| c.row(site, serial))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
+        format!(
+            "{{tag:{},key:'m{site}-{n}'+k,attrs:{},{content}}}",
+            quote(self.tag),
+            serde_json::to_string(&self.attrs).unwrap()
+        )
+    }
+}
+pub(crate) struct Content {
+    nodes: Vec<Node>,
+}
+impl Content {
+    pub(crate) fn html(&self, site: Option<usize>) -> String {
+        let mut serial = 0;
+        self.nodes
+            .iter()
+            .map(|n| n.html(site, &mut serial))
+            .collect()
+    }
+    pub(crate) fn rows(&self, site: usize) -> String {
+        let mut serial = 0;
+        format!(
+            "[{}]",
+            self.nodes
+                .iter()
+                .map(|n| n.row(site, &mut serial))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    }
+}
+fn append<'a>(nodes: &'a mut Vec<Node>, paragraph: Option<usize>) -> &'a mut Vec<Node> {
+    match paragraph {
+        Some(i) => &mut nodes[i].children,
+        None => nodes,
+    }
+}
+pub(crate) fn content(plan: &Plan, site: usize) -> Result<Option<Content>, String> {
+    let binding = |prop| {
+        plan.node(NodesId(site as u32))
+            .bindings
+            .iter()
+            .map(|b| plan.binding(b))
+            .find(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
+    };
+    let Some(markup) = binding(PropId::Markup) else {
+        return Ok(None);
+    };
+    if !matches!(crate::lowering::lower(plan,markup.expr)?.value,Expr::Text(ref s) if s=="markdown")
+    {
+        return Err("markup needs the constant markdown reader".into());
+    }
+    let text = binding(PropId::Text).ok_or("markup needs text")?;
+    let Expr::Text(source) = crate::lowering::lower(plan, text.expr)?.value else {
+        return Err("markup needs constant text; lower its reader pieces before publishing".into());
+    };
+    let (mut nodes, mut paragraph, mut start) = (vec![], None, true);
+    for piece in exact_markdown::pieces(&source) {
+        let exact_markdown::Piece {
+            text,
+            scale,
+            weight,
+            italic,
+            mono,
+            strike,
+            href,
+            role,
+            source: _,
+            indent,
+            hang,
+            atom,
+        } = piece;
+        if atom.is_some() {
+            return Err("markup atoms need their own reader activation".into());
+        }
+        let mut style = String::new();
+        if scale != 1.0 {
+            style.push_str(&format!("font-size:{scale}em;"));
+        }
+        if weight != 0 {
+            style.push_str(&format!("font-weight:{weight};"));
+        }
+        if italic {
+            style.push_str("font-style:italic;");
+        }
+        if mono {
+            style.push_str("font-family:ui-monospace,monospace;");
+        }
+        if strike {
+            style.push_str("text-decoration:line-through;");
+        }
+        if matches!(
+            role,
+            exact_markdown::Role::Marker | exact_markdown::Role::Quote
+        ) {
+            style.push_str("opacity:0.62;");
+        }
+        let link = !href.is_empty()
+            && role == exact_markdown::Role::Link
+            && url::Url::parse("https://markup.invalid/")
+                .and_then(|base| base.join(&href))
+                .is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "mailto" | "tel"));
+        let make = || {
+            let mut node = Node::new(if link { "a" } else { "span" });
+            if !style.is_empty() {
+                node.attrs.insert("style".into(), style.clone());
+            }
+            if link {
+                node.attrs.insert("href".into(), href.trim().into());
+                if href.trim().starts_with("//")
+                    || href.trim().to_ascii_lowercase().starts_with("http:")
+                    || href.trim().to_ascii_lowercase().starts_with("https:")
+                {
+                    node.attrs.insert("target".into(), "_blank".into());
+                    node.attrs.insert("rel".into(), "external noopener".into());
+                }
+            }
+            node
+        };
+        let lines = text.split('\n').collect::<Vec<_>>();
+        for (i, line) in lines.iter().enumerate() {
+            let newline = i + 1 < lines.len();
+            if line.is_empty() && !newline {
+                continue;
+            }
+            if start {
+                start = false;
+                paragraph = None;
+                if indent > 0.0 {
+                    let mut node = Node::new("span");
+                    node.attrs.insert(
+                        "style".into(),
+                        format!("display:block;padding-left:{indent}px;"),
+                    );
+                    paragraph = Some(nodes.len());
+                    nodes.push(node);
+                }
+            }
+            let mut node = make();
+            if hang {
+                node.attrs.entry("style".into()).or_default().push_str("display:inline-flex;justify-content:flex-end;width:40px;white-space:pre;text-indent:0;");
+                if let Some(at) = paragraph {
+                    nodes[at]
+                        .attrs
+                        .entry("style".into())
+                        .or_default()
+                        .push_str("text-indent:-40px;");
+                }
+            }
+            if newline {
+                if !line.is_empty() {
+                    let mut text = Node::new("span");
+                    text.text = Some((*line).into());
+                    node.children.push(text);
+                }
+                node.children.push(Node::new("br"));
+            } else {
+                node.text = Some((*line).into());
+            }
+            append(&mut nodes, paragraph).push(node);
+            if newline {
+                start = true;
+            }
+        }
+    }
+    Ok(Some(Content { nodes }))
+}

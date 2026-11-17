@@ -30,7 +30,6 @@ fn routes_tabs_admission() {
         assert_eq!(built.exit_code, 0, "{:?}", built.findings);
     }
 }
-
 #[test]
 fn routes_tabs_movements() {
     comparison(false);
@@ -408,23 +407,20 @@ fn routes_tabs_static_roots_ship_no_script() {
 #[test]
 fn routes_tabs_named_refusals() {
     let source = std::fs::read_to_string(generate::root().join(TABS).join("app.contract")).unwrap();
+    let hidden = ["resource product =", "pending(product)", "failed(product)"];
     let no_record = source
         .lines()
-        .filter(|line| {
-            !line.contains("resource product =")
-                && !line.contains("pending(product)")
-                && !line.contains("failed(product)")
-        })
+        .filter(|line| !hidden.iter().any(|term| line.contains(term)))
         .collect::<Vec<_>>()
         .join("\n");
     for (name,text,message) in [
-        ("without-record",no_record,"Routed state without a record resource needs a general development projection"),
+        ("resource-independent",no_record,""),
         ("captured-input-mutation",source.replace("  state count = 0","  state count = 0\n  mutation saved as shape Product"),"Routed inputs with captured arguments and mutations need parameter-frame lowering"),
         ("owned-request",source.replace("  state draft = \"\"","  state draft = \"\"\n  resource local = read(\"a\") as shape Product else empty()").replace("  view\n    input", "  view\n    text local.title\n    input"),"only the root, the root file's first component"),
     ] {
         let dir=tempfile::tempdir().unwrap();let app=dir.path().join(name);std::fs::create_dir(&app).unwrap();std::fs::write(app.join("app.contract"),text).unwrap();std::fs::copy(generate::root().join(TABS).join("app.json"),app.join("app.json")).unwrap();
         let r=exact_static_web::build(&exact_static_web::Build{app,out:dir.path().join("site"),development:true,fragment:None});
-        assert_ne!(r.exit_code,0,"{name}");assert!(r.findings[0].message.starts_with(message),"{name}: {:?}",r.findings);println!("named refusal: {name}: {message}");
+        if message.is_empty(){assert_eq!(r.exit_code,0,"{name}: {:?}",r.findings);}else{assert_ne!(r.exit_code,0,"{name}");assert!(r.findings[0].message.starts_with(message),"{name}: {:?}",r.findings);println!("named refusal: {name}: {message}");}
     }
 }
 #[test]

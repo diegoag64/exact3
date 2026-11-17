@@ -18,8 +18,12 @@ mod clock;
 mod diagnostic;
 #[path = "../../../web/src/expr.rs"]
 mod expr;
+#[path = "../../../web/src/head.rs"]
+mod head;
 #[path = "../../../web/src/lowering.rs"]
 mod lowering;
+#[path = "../../../web/src/markup.rs"]
+mod markup;
 #[path = "../../../web/src/mutation.rs"]
 mod mutation;
 #[path = "../../../web/src/projection.rs"]
@@ -502,15 +506,6 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                 at.clone(),
             );
         }
-        if n.handlers.len > 1 {
-            add(
-                &mut f,
-                "web",
-                "one handler per node is required".into(),
-                format!("node:{i}"),
-                at.clone(),
-            );
-        }
         if !live
             && admission::repeated(p, n.parent, n.arm)
             && (!n.handlers.is_empty()
@@ -547,31 +542,17 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                     );
                 }
                 if projection::STYLES.iter().any(|(s, ..)| *s as u16 == b.id) {
-                    let value = lowering::lower(p, b.expr).ok().and_then(|b| match b.value {
-                        lowering::Expr::Number(n) => Some(exact_plan::Value::Number(n)),
-                        lowering::Expr::Text(t) => Some(exact_plan::Value::str(&t)),
-                        _ => None,
+                    let scope = (0..p.regions.len()).fold(expr::Scope::default(), |s, _| {
+                        s.with(Some("row".into()), Some("index".into()), false)
                     });
-                    let checked = value.map(|v| {
-                        let mut style = exact_kernel::StyleProps::default();
-                        exact_runner::bridge::set_binding_style(&mut style, &b, &v, p)
-                            .map_err(|e| format!("{e:?}"))
-                            .and_then(|id| projection::styles::declaration(&style, id, p))
-                    });
-                    if let Some(Err(e)) = checked {
+                    if let Err(e) = projection::styles::expression(p, &b, &scope) {
+                        if live
+                            && projection::nodes::plan_element(p, &n)
+                                .is_ok_and(|(tag, _)| resource::link_color(p, &b, &tag))
+                        {
+                            continue;
+                        }
                         add(&mut f, "web", e, site.clone(), at.clone());
-                    } else if checked.is_none()
-                        && live
-                        && !projection::nodes::plan_element(p, &n)
-                            .is_ok_and(|(tag, _)| resource::link_color(p, &b, &tag))
-                    {
-                        add(
-                            &mut f,
-                            "web",
-                            "resource style needs a constant number or string".into(),
-                            site.clone(),
-                            at.clone(),
-                        );
                     }
                 }
                 let (_, carried, heading_only, _) =
@@ -589,7 +570,9 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                 let name = props.iter().find(|r| r["id"] == b.id).unwrap()["name"]
                     .as_str()
                     .unwrap();
-                let accepted = (b.id == P::ListRows as u16 && n.node_type == N::List as u8)
+                let accepted = (n.node_type == N::Head as u8
+                    && P::from_wire(b.id).and_then(head::field).is_some())
+                    || (b.id == P::ListRows as u16 && n.node_type == N::List as u8)
                     || matches!(
                         projection::props::disposition(P::from_wire(b.id).unwrap()),
                         projection::props::Disposition::Attribute(..)

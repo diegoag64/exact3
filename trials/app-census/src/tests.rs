@@ -132,6 +132,14 @@ fn every_recorded_publication_has_a_clean_web_audit() {
     assert!(accepted >= 20, "only {accepted} publications checked");
 }
 #[test]
+fn root_all_classes_stay_retired() {
+    let app = root().join("apps/web-fixture");
+    let (plan, map) = contract::compile_path_all(&app.join("app.contract"), true).unwrap();
+    let findings = audit(&plan, &map.unwrap(), &app);
+    assert!(findings["web"].is_null(), "{}", findings["web"]);
+}
+
+#[test]
 fn compiler_all_diagnostics_reproduces_the_recorded_refusals() {
     for (name, expected) in [("web-fixture", json!({})), ("forma-starter", json!({}))] {
         let errors =

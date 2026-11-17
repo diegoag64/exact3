@@ -34,9 +34,7 @@ fn event_payloads_and_attachments_follow_the_runner() {
         admit(E::Navigate).unwrap().attachment,
         Attachment::Navigation
     );
-    for kind in [E::Submit] {
-        assert!(admit(kind).is_err());
-    }
+    assert_eq!(admit(E::Submit).unwrap().attachment, Attachment::Form);
 }
 
 #[test]
@@ -161,28 +159,32 @@ fn publication_hashes_at(app: &str, source: &std::path::Path) -> PageHashes {
 #[test]
 fn events_unchanged_pages_keep_all_main_artifacts() {
     let mut actual = PageHashes::new();
-    for app in ["apps/hello", "apps/notes", "apps/studio"]
-        .into_iter()
-        .map(String::from)
-        .chain(
-            [
-                "products",
-                "feed",
-                "counter",
-                "draft",
-                "saves",
-                "routes",
-                "tabs",
-                "clock",
-                "expr",
-                "nodes",
-                "sources",
-                "src3-items",
-                "src3-constructors",
-            ]
-            .map(|name| format!("apps/web-fixture/{name}")),
-        )
-    {
+    for app in [
+        "apps/hello",
+        "apps/notes",
+        "apps/studio",
+        "apps/web-fixture",
+    ]
+    .into_iter()
+    .map(String::from)
+    .chain(
+        [
+            "products",
+            "feed",
+            "counter",
+            "draft",
+            "saves",
+            "routes",
+            "tabs",
+            "clock",
+            "expr",
+            "nodes",
+            "sources",
+            "src3-items",
+            "src3-constructors",
+        ]
+        .map(|name| format!("apps/web-fixture/{name}")),
+    ) {
         actual.extend(publication_hashes(&app));
     }
     assert!(
@@ -200,6 +202,55 @@ fn events_unchanged_pages_keep_all_main_artifacts() {
         "PAGE_IDENTITY={} apps, {} artifacts",
         actual.len(),
         actual.values().map(|files| files.len()).sum::<usize>()
+    );
+}
+
+#[test]
+#[ignore = "records pinned main's complete publication matrix, then compares the merged tree"]
+fn root_all_published_artifacts_keep_main_bytes() {
+    let baseline: PageHashes = serde_json::from_str(include_str!("events-baseline.json")).unwrap();
+    let reading: serde_json::Value =
+        serde_json::from_str(include_str!("../../trials/app-census/data/web-now.json")).unwrap();
+    let mut apps = baseline
+        .into_keys()
+        .collect::<std::collections::BTreeSet<_>>();
+    for entry in reading["entries"].as_array().unwrap() {
+        if entry["now"]["web"]["exit"] == 0 {
+            apps.insert(entry["now"]["app"].as_str().unwrap().to_string());
+        }
+    }
+    assert!(apps.len() >= 21, "retain every previously published app");
+    let path =
+        std::env::var("EXACT_ROOT_PUBLICATIONS").expect("name the pinned main publication matrix");
+    if std::env::var("EXACT_ROOT_RECORD").as_deref() != Ok("1") {
+        let pinned: PageHashes = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        apps = pinned.into_keys().collect();
+    }
+    let actual: PageHashes = apps
+        .iter()
+        .flat_map(|app| publication_hashes(app))
+        .collect();
+    let path =
+        std::env::var("EXACT_ROOT_PUBLICATIONS").expect("name the pinned main publication matrix");
+    if std::env::var("EXACT_ROOT_RECORD").as_deref() == Ok("1") {
+        std::fs::write(&path, serde_json::to_vec(&actual).unwrap()).unwrap();
+    }
+    let expected: PageHashes = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(
+        actual.len() >= 25 && actual.values().map(|files| files.len()).sum::<usize>() >= 80,
+        "retain at least 25 accepted apps and 80 published artifacts"
+    );
+    let failures = page_failures(&expected, &actual);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    println!(
+        "ROOT_PAGE_IDENTITY={} apps, {} artifacts, {} HTML pages",
+        actual.len(),
+        actual.values().map(|files| files.len()).sum::<usize>(),
+        actual
+            .values()
+            .flat_map(|files| files.keys())
+            .filter(|file| file.ends_with(".html"))
+            .count()
     );
 }
 #[test]
@@ -275,6 +326,13 @@ fn cases() -> serde_json::Value {
         .handlers
         .iter()
         .map(|h| format!("{:?}", h.event)),
+    );
+    actual.extend(
+        contract::compile(include_str!("root-submit.contract"))
+            .unwrap()
+            .handlers
+            .iter()
+            .map(|h| format!("{:?}", h.event)),
     );
     let expected: std::collections::BTreeSet<_> = (0..85)
         .filter_map(E::from_wire)
@@ -625,11 +683,12 @@ mod reach;
 fn surface_count_holds(html: &str) -> bool {
     html.matches("r.sessionHost=").count() == 1
 }
-#[test]
-fn development_publications_carry_one_surface_and_release_carries_none() {
+// Each development page of `apps` carries one session surface, and the page
+// without it is refused. Answers the number of pages read.
+fn development_surfaces<'a>(apps: impl IntoIterator<Item = &'a str>) -> usize {
     let expected: PageHashes = serde_json::from_str(include_str!("events-baseline.json")).unwrap();
     let mut pages = 0;
-    for app in expected.keys() {
+    for app in apps {
         let temp = tempfile::tempdir().unwrap();
         let out = temp.path().join("site");
         let result = exact_static_web::build(&exact_static_web::Build {
@@ -650,8 +709,23 @@ fn development_publications_carry_one_surface_and_release_carries_none() {
             pages += 1;
         }
     }
+    pages
+}
+// Every published app, hourly: each development build compresses every page.
+#[test]
+fn development_publications_carry_one_surface_and_release_carries_none() {
+    let expected: PageHashes = serde_json::from_str(include_str!("events-baseline.json")).unwrap();
+    let pages = development_surfaces(expected.keys().map(String::as_str));
     assert!(pages >= 27, "accepted development page floor: {pages}");
     println!("DEVELOPMENT_SURFACES={pages}");
+}
+// The blocking representative: hello's static page and the counter's two live pages.
+#[test]
+fn development_surface_representatives_hold() {
+    assert_eq!(
+        development_surfaces(["apps/hello", "apps/web-fixture/counter"]),
+        3
+    );
 }
 
 #[test]

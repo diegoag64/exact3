@@ -455,6 +455,7 @@ fn every_lowered_row_presents_what_the_runner_presents() {
     let source = source();
     let mut failures = vec![];
     let plan = contract::compile(&source).unwrap_or_else(|e| panic!("the fixture compiles: {e:?}"));
+    let plan = crate::plan::Plan::new(&plan);
     let reached = crate::active::walk(
         &plan,
         plan.bindings

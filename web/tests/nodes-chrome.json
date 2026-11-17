@@ -18,10 +18,6 @@
    "reason": "media needs its playback and completion policy"
   },
   {
-   "kind": "Head",
-   "reason": "document metadata needs a head-output seam"
-  },
-  {
    "kind": "SvgFe",
    "reason": "filter primitives need their fe tag and lighting child cases"
   },
@@ -83,7 +79,7 @@
   },
   {
    "property": "interactiveWidget",
-   "reason": "document metadata needs a head-output seam"
+   "reason": "document metadata needs its supported head field projection"
   },
   {
    "property": "src",
@@ -335,7 +331,7 @@
   },
   {
    "property": "markup",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "constant reader pieces lower into ordinary child elements"
   },
   {
    "property": "action",
@@ -343,23 +339,23 @@
   },
   {
    "property": "headTitle",
-   "reason": "document metadata needs a head-output seam"
+   "reason": "document metadata needs its supported head field projection"
   },
   {
    "property": "headDescription",
-   "reason": "document metadata needs a head-output seam"
+   "reason": "document metadata needs its supported head field projection"
   },
   {
    "property": "headImage",
-   "reason": "document metadata needs a head-output seam"
+   "reason": "document metadata needs its supported head field projection"
   },
   {
    "property": "headCanonical",
-   "reason": "document metadata needs a head-output seam"
+   "reason": "document metadata needs its supported head field projection"
   },
   {
    "property": "headRobots",
-   "reason": "document metadata needs a head-output seam"
+   "reason": "document metadata needs its supported head field projection"
   },
   {
    "property": "scrollDocument",
@@ -367,7 +363,7 @@
   },
   {
    "property": "headStatus",
-   "reason": "document metadata needs a head-output seam"
+   "reason": "document metadata needs its supported head field projection"
   },
   {
    "property": "refreshing",
@@ -599,7 +595,7 @@
   },
   {
    "property": "headEdited",
-   "reason": "document metadata needs a head-output seam"
+   "reason": "document metadata needs its supported head field projection"
   },
   {
    "property": "contextPopover",
@@ -795,10 +791,6 @@
   },
   {
    "property": "rowSpan",
-   "reason": "this element or compound value needs its browser cases"
-  },
-  {
-   "property": "scope",
    "reason": "this element or compound value needs its browser cases"
   },
   {
@@ -2176,6 +2168,18 @@
   "generated": "<div id=\"target\"><div aria-sort=\"a &amp; &lt; b\"></div></div>",
   "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'div',key:'n1'+k,attrs:{'aria-sort':\"a & \\u003c b\"},children:[],press:null}],press:null}]",
   "reference": "<div id=\"target\"><div aria-sort=\"a &amp; &lt; b\"></div></div>",
+  "same": true
+ },
+ "scope=\"row\"": {
+  "generated": "<table id=\"target\"><tbody><tr><th scope=\"row\" style=\"font-weight:700;text-align:center;\"></th></tr></tbody></table>",
+  "live": "[{tag:'table',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'tbody',key:'n1'+k,attrs:{},children:[{tag:'tr',key:'n2'+k,attrs:{},children:[{tag:'th',key:'n3'+k,attrs:{scope:\"row\",style:\"font-weight:700;\"+\"text-align:center;\"},children:[],press:null}],press:null}],press:null}],press:null}]",
+  "reference": "<table id=\"target\"><tbody><tr><th scope=\"row\" style=\"font-weight:700;text-align:center;\"></th></tr></tbody></table>",
+  "same": true
+ },
+ "scope=\"col\"": {
+  "generated": "<table id=\"target\"><tbody><tr><th scope=\"col\" style=\"font-weight:700;text-align:center;\"></th></tr></tbody></table>",
+  "live": "[{tag:'table',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'tbody',key:'n1'+k,attrs:{},children:[{tag:'tr',key:'n2'+k,attrs:{},children:[{tag:'th',key:'n3'+k,attrs:{scope:\"col\",style:\"font-weight:700;\"+\"text-align:center;\"},children:[],press:null}],press:null}],press:null}],press:null}]",
+  "reference": "<table id=\"target\"><tbody><tr><th scope=\"col\" style=\"font-weight:700;text-align:center;\"></th></tr></tbody></table>",
   "same": true
  }
 }

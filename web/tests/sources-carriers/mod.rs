@@ -61,7 +61,7 @@ fn requests_number_product_matches_declared_engine_requests() {
     let expected = exact_runner::runner::declared_request(&plan, "write", &args, |_| None).unwrap();
     let mut child=std::process::Command::new("bun").args(["-e","const {code,args}=JSON.parse(await Bun.stdin.text());console.log(JSON.stringify(Function('return '+code)()(args)))"])
             .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
-    let input = serde_json::json!({"code":format!("(()=>{{{REQUEST_HELPERS}return {}}})()",request(&plan,&plan.fetches[1]).unwrap()),"args":["a{alpha} !'()*é",["nested",numbers,null,"yes"],1.]});
+    let input = serde_json::json!({"code":format!("(()=>{{{REQUEST_HELPERS}return {}}})()",request(&crate::plan::Plan::new(&plan),&plan.fetches[1]).unwrap()),"args":["a{alpha} !'()*é",["nested",numbers,null,"yes"],1.]});
     child
         .stdin
         .take()
@@ -88,6 +88,7 @@ fn seeded_source_hooks_refuse_duplicate_and_missing_anchors() {
         "../../../apps/web-fixture/requests/app.contract"
     ))
     .unwrap();
+    let plan = crate::plan::Plan::new(&plan);
     let runtime = include_str!("../../src/mutation.js");
     for hook in [
         "release();scan(true);verdict='Accepted';",
@@ -124,7 +125,7 @@ fn requests_carriers_follow_engine_admission() {
             }
         };
         plan.fetches[1].body = id;
-        let lowered = request(&plan, &plan.fetches[1]);
+        let lowered = request(&crate::plan::Plan::new(&plan), &plan.fetches[1]);
         if ["", "json"].contains(&body) {
             assert!(lowered.is_ok());
         } else {
@@ -140,6 +141,7 @@ fn requests_carriers_follow_engine_admission() {
             &format!("header \"X-Schema\" \"{text}\""),
         );
         let plan = contract::compile(&source).unwrap();
+        let plan = crate::plan::Plan::new(&plan);
         let result = request(&plan, &plan.fetches[1]);
         if why.is_empty() {
             assert!(result.is_ok());
@@ -181,6 +183,7 @@ fn requests_mechanism_costs() {
         "../../../apps/web-fixture/requests/app.contract"
     ))
     .unwrap();
+    let plan = crate::plan::Plan::new(&plan);
     let args = plan
         .fetches
         .iter()
@@ -320,6 +323,7 @@ fn requests_resource_features_are_refused_by_name() {
         "../../../apps/web-fixture/requests/resource.contract"
     ))
     .unwrap();
+    let plan = crate::plan::Plan::new(&plan);
     assert!(resource(&plan, &plan.resources[0]).is_ok());
     for (feature, why) in [
         (1, "resource placeholder source"),
@@ -356,6 +360,7 @@ fn requests_changed_read_arguments_name_the_missing_identity() {
             "    column\n      button press=change\n        text \"Change\"",
         );
     let plan = contract::compile(&source).unwrap();
+    let plan = crate::plan::Plan::new(&plan);
     assert!(arguments(&plan, &plan.resources[0])
         .unwrap_err()
         .starts_with("resource changing arguments"));
@@ -380,6 +385,7 @@ fn seeded_requests_spent_growth_is_refused() {
 fn seeded_requests_clock_release_hook_is_required_once() {
     let plan =
         contract::compile(include_str!("../../../apps/web-fixture/clock/app.contract")).unwrap();
+    let plan = crate::plan::Plan::new(&plan);
     let runtime =
         include_str!("../../src/mutation.js").replace("/*clock.release*/", "tick(timing);");
     assert!(wire(&plan, runtime.clone()).is_ok());
@@ -403,6 +409,7 @@ fn seeded_src3_initializers_refuse_state_and_source_reads_by_name() {
             "Draft(other, title=\"record\")",
         );
     let plan = contract::compile(&source).unwrap();
+    let plan = crate::plan::Plan::new(&plan);
     let slot = plan
         .slots
         .iter()
@@ -437,7 +444,7 @@ fn seeded_src3_initializers_refuse_state_and_source_reads_by_name() {
         len: bytes.len() as u32,
     };
     plan.code.to_mut().extend(bytes);
-    let refusal = state(&plan, &slot).unwrap_err();
+    let refusal = state(&crate::plan::Plan::new(&plan), &slot).unwrap_err();
     assert!(
         refusal.contains("initializer `draft`") && refusal.contains("reads source `read`"),
         "{refusal}"

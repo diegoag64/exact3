@@ -13,6 +13,27 @@
     "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
     "index.html": "375282dfe1f3f985eeb949c346412aac5e01245e34de0e7fe45e507d7cd83ddd"
   },
+  "apps/web-fixture": {
+    "404.html": "f7af74bc428e57fd2a54ddbc9db4dc2caf740e4842bba43d00a38234532e3288",
+    "assets/hero.svg": "5067a5e10e5fb6feac658fb1b675fe4ceb036f4284aaae2ffeadddc397cef806",
+    "assets/object.svg": "399e4ffc4d33cfde596b0993989490a5bbcd836fec775343ed985088b6d855ac",
+    "counter/index.html": "4f3c339a1f4bfca98eea04b4a071e532378bc5e1d5251f295997bf54095a5304",
+    "docs/index.html": "391b41b0b4b07cb25401f5c00e07fb5466c6c929f360a40b0034e252e9ba562a",
+    "form/index.html": "d0345aea90ba46b21d1586c0e6dadabdaba3262ddb72fb6903fca76e67afba40",
+    "head/10.html": "3c86cd104d5d5f9372d116b3fc56fe34e3ff42c581a785b163c795e61caa4cf7",
+    "head/11.html": "b54b6fcf0c25bbad33ce14a8564a39f3e8642dd14f82550e3250a051735f003e",
+    "head/12.html": "1375c864bf4a950e6ca8902eed62397be95250c38e7f33a536c06b3b9fa9828b",
+    "head/13.html": "1cafe282b7bc18ea1fffb5224d352b4e704e13ebba9477bb755d28dd522147fb",
+    "head/14.html": "4f81af9b2c055abcbcf352f432de688868664b108820704973c8f7af9bfd6816",
+    "head/15.html": "3088db1b1e691f4600f05407efeab1acddab171d45174e8cd6ebaa976141b311",
+    "head/8.html": "2d341e2b36bd0cc556cb5a682a65f002d7f9b0ed85c5cfe835f1a211156ef177",
+    "head/9.html": "34028cd30e1945233e505e247b93f202e952ab35fb4a3dff5c5c7befcc50219e",
+    "index.html": "5b420e55729cb9cff1fccce3e71f8929ac374e77413545848cf4c16b02c3232b",
+    "live/index.html": "97694c223444bb785123b9f0d321d68fc73d5cb041fa6a7df48ab5cf9358a06b",
+    "products/index.html": "e8a256f53e707955128fbe4cf6fef546a0904c1d8743692e9bd67ef2b1e93b35",
+    "routes.json": "8c4ddf7ed8517664680c0c2b92acac08c570b0af24f5a12a5f3abdae3bde105c",
+    "routes/4.html": "65c0083bfe245dd92217a7f5c8e25893eebea1398a3779979b8c651037fd788b"
+  },
   "apps/web-fixture/clock": {
     "404.html": "1fe01f13d0d1ffec5b4b2438c24b7736e18cf85d786868878662e35347f4ecf3",
     "away/index.html": "3432b2b217b9198e132a4cbf47a883dd41b471402ba3bbd600840debdb4e6c79",

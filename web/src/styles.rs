@@ -10,6 +10,23 @@
 use contract_lower::{style_names::STYLE_NAMES, tags::AttrTarget};
 use exact_kernel::{Dimension, RowValue, StyleId, StyleProps};
 
+pub(crate) fn expression(
+    plan: &crate::plan::Plan,
+    binding: &exact_plan::BindingsRow,
+    scope: &crate::expr::Scope,
+) -> Result<String, String> {
+    crate::expr::choices(plan, binding.expr, scope, |value| {
+        let mut style = StyleProps::default();
+        let id = if exact_runner::bridge::unsets(binding.id, value) {
+            StyleId::from_bit(binding.id as u32).ok_or("unknown style")?
+        } else {
+            exact_runner::bridge::set_binding_style(&mut style, binding, value, plan)
+                .map_err(|e| format!("{e:?}"))?
+        };
+        declaration(&style, id, plan).map(|css| crate::resource::quote(&css))
+    })
+}
+
 /// How a printed row's value becomes CSS text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Printer {
@@ -192,7 +209,7 @@ pub(crate) const STYLES: [(StyleId, &str, Printer); printed()] = {
 pub(crate) fn declaration(
     style: &StyleProps,
     id: StyleId,
-    plan: &exact_plan::Plan,
+    plan: &crate::plan::Plan,
 ) -> Result<String, String> {
     let Disposition::Print(printer) = disposition(id) else {
         return Err(format!("style {} projection", id.name()));
@@ -214,7 +231,7 @@ fn value(
     style: &StyleProps,
     id: StyleId,
     printer: Printer,
-    plan: &exact_plan::Plan,
+    plan: &crate::plan::Plan,
 ) -> Result<String, String> {
     use exact_kernel::style::relative::Unit;
     if !style.mask.has(id) {
@@ -320,7 +337,7 @@ fn bits_text(id: StyleId, bits: f64) -> Option<String> {
 
 /// The CSS family list of the plan's stack `handle`. A family whose faces the
 /// plan carries needs its font delivered, which the page does not yet do.
-fn stack(plan: &exact_plan::Plan, handle: usize) -> Option<String> {
+fn stack(plan: &crate::plan::Plan, handle: usize) -> Option<String> {
     use exact_plan::StackMemberKind as K;
     let row = plan.stacks.get(handle)?;
     let members = row.members.iter().map(|id| {

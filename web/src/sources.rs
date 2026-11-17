@@ -1,7 +1,8 @@
 //! Source row kinds and their wire forms. Expressions already lower lists and
 //! records; decoding adds JSON shape validation and declared-field projection.
 use super::{quote, transactional, Checked};
-use exact_plan::{Plan, TypeKind, TypesId};
+use crate::plan::Plan;
+use exact_plan::{TypeKind, TypesId};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Form {
@@ -249,6 +250,7 @@ mod tests {
             "../../apps/web-fixture/src3-items/app.contract"
         ))
         .unwrap();
+        let plan = crate::plan::Plan::new(&plan);
         let runtime = include_str!("mutation.js");
         assert!(super::wire(&plan, runtime.into()).is_ok());
         for anchor in ["function gates(){", "function commitView(){"] {
@@ -261,6 +263,7 @@ mod tests {
     fn seeded_source_runtime_hooks_refuse_missing_text() {
         let plan =
             contract::compile(include_str!("../../apps/web-fixture/sources/app.contract")).unwrap();
+        let plan = crate::plan::Plan::new(&plan);
         let runtime = include_str!("mutation.js");
         assert!(super::wire(&plan, runtime.into()).is_ok());
         for hook in [

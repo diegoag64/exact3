@@ -1,7 +1,8 @@
 //! Build-time URL documents and declared response bytes; the runner evaluates both.
 use crate::diagnostic::{refusal, STATIC};
+use crate::plan::Plan;
 use exact_diag::Diagnostic;
-use exact_plan::{asm::Asm, BindingKind, NodesId, Plan, Stdlib};
+use exact_plan::{asm::Asm, BindingKind, NodesId, Stdlib};
 use exact_runner::{Outcome, Response, Runner};
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
