@@ -984,3 +984,7 @@ impl Engine for Shell {
 #[cfg(test)]
 #[path = "../tests/acceptance/mod.rs"]
 mod acceptance;
+
+#[cfg(test)]
+#[path = "../tests/completions/identity.rs"]
+mod completion_identity;

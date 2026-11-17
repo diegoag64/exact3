@@ -456,6 +456,7 @@ interface = "engine/api/src/lib.rs"
 # it. The evaluator moved to the session (wait3), down from wait2's +94.
 grow = [
   [273, "Style origins for every style property: the origin types in their own interface crate and the selected reader, development only; the old core style module and owning query are removed"],
+    [6, "Test-only entry points inspect each engine capability without a forgeable public constructor"],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.

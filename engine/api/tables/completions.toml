@@ -1,0 +1,357 @@
+# LLP 1177.008 §3. Rows split mixed families by receiving protocol, never by an invented site count.
+# This test-only inventory is beside the interface; release hosts never read or link it.
+# compares is what this entry reads at the door, not a producer guard or ticket cancellation.
+# generation includes the named node generation where the protocol has no UI generation.
+# Absent means no typed receiver; a generic AppRefused is not a named family refusal.
+[family]
+Q = 1281
+A = 344
+M = 48
+C = 128
+F = 167
+B = 25
+E = 298
+D = 20
+Y = 6
+X = 55
+N = 2
+V = 4
+J = 1
+
+[[row]]
+id = "q-http"
+explorer = ["generation-ticket-alias", "mutation-refetch-generation-ticket-alias", "restored-request-ticket-alias"]
+family = "Q"
+kind = "one-shot reply"
+protocol = ["exact_engine_api::Engine::deliver", "exact_engine_api::Reply::Response", "exact_engine_api::Reply::Failed"]
+compares = { session = true, generation = false, owner = false }
+in_turn = "exclusive borrow"
+status = "carried"
+interim = "http"
+shell = "http"
+evidence = "engine/interim/src/lib.rs: Engine::deliver; engine/shell/src/lib.rs: Engine::deliver; apple/src/drive.rs"
+scope = "HTTP response and transport failure only; ticket cancellation protects superseded requests, but generation and owner fields are not read."
+finding = ["reply-generation-field", "reply-owner-field"]
+
+[[row]]
+id = "q-call"
+family = "Q"
+kind = "one-shot reply"
+protocol = ["exact_engine_api::Engine::deliver", "exact_engine_api::Reply::Called", "exact_engine_api::Calls::take_calls"]
+compares = { session = true, generation = false, owner = false }
+in_turn = "exclusive borrow"
+status = "carried"
+interim = "call"
+shell = "absent"
+evidence = "engine/calls/src/source.rs: AppSources; session/src/carried.rs"
+scope = "The resident engine host carries app calls; the shell issues none. Presence and native package callbacks are separate absent protocols."
+finding = ["reply-generation-field", "reply-owner-field"]
+
+[[row]]
+id = "q-stream"
+family = "Q"
+kind = "subscription"
+protocol = []
+compares = { session = false, generation = false, owner = false }
+in_turn = "unavailable"
+status = "absent"
+interim = "absent"
+shell = "absent"
+evidence = "engine/api/src/lib.rs: Reply"
+scope = "Generic stream fulfillment has no message, ordering or end entry. M3 ports its carriers."
+finding = []
+
+[[row]]
+id = "a-announcement"
+family = "A"
+kind = "subscription"
+protocol = []
+compares = { session = false, generation = false, owner = false }
+in_turn = "unavailable"
+status = "absent"
+interim = "absent"
+shell = "absent"
+evidence = "engine/api/src/lib.rs: Event"
+scope = "No topic binding, announcement or subscription sequence entry. M3 ports package subscriptions."
+finding = []
+
+[[row]]
+id = "m-event"
+family = "M"
+kind = "subscription"
+protocol = []
+compares = { session = false, generation = false, owner = false }
+in_turn = "unavailable"
+status = "absent"
+interim = "absent"
+shell = "absent"
+evidence = "engine/api/src/lib.rs: Event"
+scope = "No typed module event, activation or presence binding. M3 ports these producers."
+finding = []
+
+[[row]]
+id = "m-presence"
+family = "M"
+kind = "one-shot reply"
+protocol = []
+compares = { session = false, generation = false, owner = false }
+in_turn = "unavailable"
+status = "absent"
+interim = "absent"
+shell = "absent"
+evidence = "engine/api/src/lib.rs: Reply"
+scope = "A presence reply has no issued presence capability. Reply::Called answers app functions, not presence. M3 ports presence."
+finding = []
+
+[[row]]
+id = "m-view"
+family = "M"
+kind = "native view"
+protocol = []
+compares = { session = false, generation = false, owner = false }
+in_turn = "unavailable"
+status = "absent"
+interim = "absent"
+shell = "absent"
+evidence = "engine/api/src/lib.rs: Event"
+scope = "A module view event has no incarnation protocol. M3 ports native module views."
+finding = []
+
+[[row]]
+id = "c-clock"
+explorer = ["restored-timer-instance-alias"]
+family = "C"
+kind = "clock"
+protocol = ["exact_engine_api::Event::Clock", "exact_engine_api::Deadlines::deadline", "exact_engine_api::Deadlines::live_clock"]
+compares = { session = false, generation = false, owner = false }
+in_turn = "queued"
+status = "carried"
+interim = "clock"
+shell = "absent; Clock and timer plans refused; no Deadlines trait"
+evidence = "engine/interim/src/input.rs: Deadlines and clock; engine/shell/src/host.rs: clock; apple/src/inputs.rs"
+scope = "Current-session clock input covers one-shot and repeating tasks. No captured timer/session/re-arm identity; live monotonic deadlines exist only on the interim."
+finding = ["clock-session", "clock-generation", "clock-owner"]
+
+[[row]]
+id = "f-fact"
+family = "F"
+kind = "host fact"
+protocol = []
+compares = { session = false, generation = false, owner = false }
+in_turn = "unavailable"
+status = "absent"
+interim = "absent"
+shell = "absent"
+evidence = "engine/api/src/lib.rs: Event"
+scope = "No appearance, reachability, location, preferences or general geometry fact entry. M3 ports these subscriptions."
+finding = []
+
+[[row]]
+id = "f-image"
+family = "F"
+kind = "host fact"
+protocol = ["exact_image_api::ImageObservations::image_sizes"]
+compares = { session = true, generation = true, owner = true }
+in_turn = "exclusive borrow"
+status = "carried"
+interim = "image"
+shell = "absent"
+evidence = "engine/interim/src/images.rs: ImageScene::sizes; apple/images/src/lib.rs"
+scope = "Optional image dimensions compare session, node generation, live node and current source. No separate UI generation field exists in ImageSize; do not count the entire mixed F family."
+finding = []
+
+[[row]]
+id = "b-feedback"
+family = "B"
+kind = "subscription"
+protocol = []
+compares = { session = false, generation = false, owner = false }
+in_turn = "unavailable"
+status = "absent"
+interim = "absent"
+shell = "absent"
+evidence = "engine/api/src/lib.rs: Event"
+scope = "No collection/region feedback revision or retained action binding entry. M3 ports these protocols."
+finding = []
+
+[[row]]
+id = "b-scroll"
+family = "B"
+kind = "input"
+protocol = ["exact_engine_api::Event::Observed", "exact_scene::Observed::Scroll"]
+compares = { session = true, generation = true, owner = true }
+in_turn = "queued"
+status = "carried"
+interim = "scroll observation"
+shell = "admission only; scroll commit refused"
+evidence = "engine/host/src/lib.rs: Host::observed; apple/src/inputs.rs"
+scope = "Scroll observation checks session, UI generation, displayed revision and current node generation."
+finding = []
+
+[[row]]
+id = "b-shown"
+family = "B"
+kind = "input"
+protocol = ["exact_engine_api::Event::Shown", "exact_engine_api::Event::Press", "exact_engine_api::Event::Text"]
+compares = { session = false, generation = true, owner = true }
+in_turn = "queued"
+status = "carried"
+interim = "shown"
+shell = "shown"
+evidence = "engine/host/src/lib.rs: Host::shown; apple/src/lib.rs"
+scope = "Shown input compares displayed and live node generations; it carries no session id. Node generation is not UI generation."
+finding = ["shown-session"]
+
+[[row]]
+id = "e-input"
+family = "E"
+kind = "input"
+protocol = ["exact_engine_api::Event::Press", "exact_engine_api::Event::Text", "exact_engine_api::Event::Back", "exact_engine_api::Event::Scroll"]
+compares = { session = false, generation = false, owner = false }
+in_turn = "queued"
+status = "carried"
+interim = "input"
+shell = "press/text/back; scroll commit refused"
+evidence = "engine/interim/src/lib.rs: Engine::run; engine/shell/src/lib.rs: Engine::run; session/src/cli.rs"
+scope = "Current dispatch target only; raw input and Back have no captured session, generation or owner. These are trusted current inputs, not delayed binding capabilities."
+finding = ["input-session", "input-generation", "input-owner"]
+
+[[row]]
+id = "e-value"
+family = "E"
+kind = "input"
+protocol = ["exact_engine_api::Event::Observed", "exact_scene::Observed::Value", "exact_scene::Observed::Composition"]
+compares = { session = true, generation = true, owner = true }
+in_turn = "queued"
+status = "interface"
+interim = "value observation"
+shell = "value observation"
+evidence = "engine/host/src/lib.rs: Host::observed"
+scope = "The typed observation entry accepts platform text value and composition. No platform host currently posts these kinds; Apple text posts Shown(Text)."
+finding = []
+
+[[row]]
+id = "e-native"
+family = "E"
+kind = "input"
+protocol = []
+compares = { session = false, generation = false, owner = false }
+in_turn = "unavailable"
+status = "absent"
+interim = "absent"
+shell = "absent"
+evidence = "engine/api/src/lib.rs: Event"
+scope = "No media, picker, location or activation event entry; the ordinary input subset does not stand for all native events. M3 ports these producers."
+finding = []
+
+[[row]]
+id = "d-update"
+family = "D"
+kind = "update control"
+protocol = []
+compares = { session = false, generation = false, owner = false }
+in_turn = "unavailable"
+status = "absent"
+interim = "absent"
+shell = "absent"
+evidence = "engine/api/src/lib.rs: Engine"
+scope = "No candidate preparation/activation token protocol. M3 ports delivery and signing."
+finding = []
+
+[[row]]
+id = "y-durable"
+family = "Y"
+kind = "durable receiver"
+protocol = []
+compares = { session = false, generation = false, owner = false }
+in_turn = "unavailable"
+status = "absent"
+interim = "absent"
+shell = "absent"
+evidence = "engine/api/src/lib.rs: Reply"
+scope = "No persisted registration, logical operation or attempt receiver. A one-shot HTTP capability is not durable. M3 ports background transfers."
+finding = []
+
+[[row]]
+id = "x-executor"
+family = "X"
+kind = "executor reply"
+protocol = ["exact_engine_api::Engine::deliver", "exact_engine_api::Reply::Response", "exact_engine_api::Reply::Failed"]
+compares = { session = true, generation = false, owner = false }
+in_turn = "exclusive borrow"
+status = "interface"
+interim = "http"
+shell = "http"
+evidence = "engine/api/src/lib.rs: Engine::deliver; engine/interim/src/lib.rs: http"
+scope = "The terminal HTTP reply kind fits the door; no copied executor is connected to this Rust interface. Progress, stream and cancellation are separate missing entries."
+finding = ["reply-generation-field", "reply-owner-field"]
+
+[[row]]
+id = "x-stream"
+family = "X"
+kind = "subscription"
+protocol = []
+compares = { session = false, generation = false, owner = false }
+in_turn = "unavailable"
+status = "absent"
+interim = "absent"
+shell = "absent"
+evidence = "engine/api/src/lib.rs: Reply"
+scope = "No executor run generation, progress, message sequence or cancellation delivery. M3 ports executor carriers."
+finding = []
+
+[[row]]
+id = "n-view"
+family = "N"
+kind = "native view"
+protocol = []
+compares = { session = false, generation = false, owner = false }
+in_turn = "unavailable"
+status = "absent"
+interim = "absent"
+shell = "absent"
+evidence = "engine/api/src/lib.rs: Event"
+scope = "No module incarnation or snapshot token receiver. M3 ports native module views."
+finding = []
+
+[[row]]
+id = "v-event"
+family = "V"
+kind = "browser event"
+protocol = ["exact_engine_api::Event::Shown", "exact_engine_api::Event::Press", "exact_engine_api::Event::Text"]
+compares = { session = false, generation = true, owner = true }
+in_turn = "queued"
+status = "interface"
+interim = "shown"
+shell = "shown"
+evidence = "engine/host/src/lib.rs: Host::shown"
+scope = "A browser can address displayed input with this record, but its current JS host does not drive the Rust engine. Observer subscriptions and arbitrary DOM events have no entry."
+finding = ["shown-session"]
+
+[[row]]
+id = "v-observer"
+family = "V"
+kind = "subscription"
+protocol = []
+compares = { session = false, generation = false, owner = false }
+in_turn = "unavailable"
+status = "absent"
+interim = "absent"
+shell = "absent"
+evidence = "engine/api/src/lib.rs: Event"
+scope = "No resize/intersection observer binding or revocation protocol. M3 ports remaining observers."
+finding = []
+
+[[row]]
+id = "j-reply"
+family = "J"
+kind = "browser reply"
+protocol = ["exact_engine_api::Engine::deliver", "exact_engine_api::Reply::Response", "exact_engine_api::Reply::Failed"]
+compares = { session = true, generation = false, owner = false }
+in_turn = "exclusive borrow"
+status = "interface"
+interim = "http"
+shell = "http"
+evidence = "engine/api/src/lib.rs: Reply; engine/interim/src/lib.rs: Engine::deliver"
+scope = "Browser HTTP resource/mutation answers fit this kind; the JS host has its own door and does not carry this Rust capability."
+finding = ["reply-generation-field", "reply-owner-field"]

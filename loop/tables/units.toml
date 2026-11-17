@@ -657,11 +657,12 @@ reason = "The complete package suite blocks changes to its declared inputs."
 [[unit]]
 check = "cargo test -p exact-engine-api"
 gate = true
-budget_ms = 400
-measured_ms = 186
-# Processor readings_ms = [172, 132, 173, 132, 186]
+paths = ["engine/api", "llp/1177.008-the-budget-for-the-edges.research.md", "explore-runner/known.toml"]
+budget_ms = 2000
+measured_ms = 989
+# Processor readings_ms = [835, 986, 989, 939, 893]
 package = "exact-engine-api"
-reason = "The complete package suite blocks changes to its declared inputs."
+reason = "The completion inventory resolves its protocol paths and the hostless matrix checks every present receiving kind against both engines; missing protocols and identity comparisons remain counted findings."
 
 [[unit]]
 check = "cargo test -p exact-engine-slice"
@@ -1400,3 +1401,12 @@ gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture", "engine", "runner", "plan", "tools/browser/launch.mjs", "package.json", "bun.lock"]
 reason = "The published web bar reruns every exact delivered closure, five lab samples, real cold and warm inputs, HTTP cache and bfcache. It refuses missing readings and static script; the full fixture product list currently violates its zero-script bar. Phone and field readings need their named hardware and deployment."
+
+[[unit]]
+check = "cargo test -p exact-engine-interim -p exact-engine-shell --lib completion_capability"
+gate = true
+paths = ["engine/api", "engine/interim", "engine/shell"]
+measured_ms = 265
+budget_ms = 600
+# Processor readings_ms = [265, 149, 195, 155, 198]
+reason = "Private capability mutations check the inventory against both engines without exposing a forgeable public capability. The table and both-engine hostless matrix run in the API suite."

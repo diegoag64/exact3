@@ -1,0 +1,130 @@
+//! The completion inventory is a checked projection of the door (LLP 1172.005 E11–E13, E20).
+#[path = "completions/borrowing.rs"]
+mod borrowing;
+#[path = "completions/clock.rs"]
+mod clock;
+#[path = "completions/events.rs"]
+mod events;
+#[path = "completions/harness.rs"]
+mod harness;
+#[path = "completions/images.rs"]
+mod images;
+#[path = "completions/inventory.rs"]
+mod inventory;
+#[path = "completions/replies.rs"]
+mod replies;
+
+// An exhaustive destructuring keeps new variants and fields visible to this audit. Paths
+// above are rustc-resolved; these are the complete payloads of the current door enums.
+fn closed_input(event: exact_engine_api::Event) {
+    use exact_engine_api::Event;
+    match event {
+        Event::Press { node } => {
+            let _ = node;
+        }
+        Event::Text { node, text } => {
+            let _ = (node, text);
+        }
+        Event::Back => {}
+        Event::Scroll {
+            node,
+            motion,
+            position,
+        } => {
+            let _ = (node, motion, position);
+        }
+        Event::Clock { by_ms } => {
+            let _ = by_ms;
+        }
+        Event::Observed { record, value } => {
+            let _ = (record, value);
+        }
+        Event::Shown {
+            revision,
+            generation,
+            input,
+        } => {
+            let _ = (revision, generation);
+            closed_input(*input);
+        }
+    }
+}
+fn closed_reply(reply: exact_engine_api::Reply) {
+    use exact_engine_api::Reply;
+    match reply {
+        Reply::Response {
+            status,
+            headers,
+            body,
+        } => {
+            let _ = (status, headers, body);
+        }
+        Reply::Failed { kind, message } => {
+            let _ = (kind, message);
+        }
+        Reply::Called(result) => {
+            let _ = result;
+        }
+    }
+}
+
+#[test]
+fn completion_matrix() {
+    let table = inventory::load();
+    assert!(inventory::verify(&table).is_empty());
+    let mut tested = std::collections::BTreeSet::new();
+    for row in &table.row {
+        if row.status == "absent" {
+            assert!(row.protocol.is_empty());
+            closed_input(exact_engine_api::Event::Back);
+            closed_reply(harness::response(0));
+            println!(
+                "{}: absent in both engines; closed door enums audited",
+                row.id
+            );
+            continue;
+        }
+        // Equal protocol rows share a running acceptance check. Their scope and status
+        // remain separate: a possible browser carrier is not a carried browser host.
+        let (group, compares) = match row.kind.as_str() {
+            "one-shot reply" | "executor reply" | "browser reply" => {
+                ("replies", [true, false, false])
+            }
+            "clock" => ("clock", [false, false, false]),
+            "host fact" => ("images", [true, true, true]),
+            "input" | "browser event" if row.protocol.iter().any(|p| p.ends_with("::Observed")) => {
+                ("observations", [true, true, true])
+            }
+            "input" | "browser event" if row.protocol.iter().any(|p| p.ends_with("::Shown")) => {
+                ("shown", [false, true, true])
+            }
+            "input" => ("input", [false, false, false]),
+            other => panic!("{}: no running check for {other}", row.id),
+        };
+        if tested.insert(group) {
+            match group {
+                "replies" => { replies::reply_identity_matrix(); replies::issuing_exposes_work_and_never_runs_a_reply_inline(); }
+                "clock" => { clock::completion_deadlines_use_both_seek_and_platform_monotonic_clocks(); clock::completion_known_clock_has_no_session_or_arming_generation(); clock::completion_shell_names_clock_and_scroll_as_unimplemented_and_stays_usable(); }
+                "images" => images::completion_image_observations_compare_identity_and_keep_the_session_usable(),
+                "observations" => { events::completion_observations_and_shown_inputs_check_identity_and_queue(); events::completion_live_scroll_observation_moves_only_the_interim_container(); events::completion_composition_waits_for_completion_and_cancellation_writes_nothing(); }
+                "shown" | "input" => events::completion_known_current_inputs_and_shown_records_have_no_session_identity(),
+                _ => unreachable!(),
+            }
+        }
+        assert_eq!(
+            [
+                row.compares.session,
+                row.compares.generation,
+                row.compares.owner
+            ],
+            compares,
+            "{}: identity declaration differs from its measured protocol",
+            row.id
+        );
+        println!(
+            "{}: {group} checked; interim={}; shell={}",
+            row.id, row.interim, row.shell
+        );
+    }
+    assert_eq!(tested.len(), 6);
+}

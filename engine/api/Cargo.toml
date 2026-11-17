@@ -10,3 +10,16 @@ exact-model = { path = "../../model" }
 exact-scene = { path = "../../scene" }
 exact-location = { path = "../../location" }
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+toml = "0.8"
+serde_json = "1"
+exact-engine-interim = { path = "../interim" }
+exact-engine-shell = { path = "../shell" }
+exact-engine-calls = { path = "../calls" }
+exact-engine-images = { path = "../images" }
+exact-image-api = { path = "images" }
+exact-scene-images = { path = "../../scene/images" }
+exact-runner = { path = "../../runner" }
+exact-plan = { path = "../../plan" }
+contract = { path = "../../contract/cli" }

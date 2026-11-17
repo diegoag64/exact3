@@ -821,3 +821,7 @@ mod image_access;
 mod observe;
 
 mod development;
+
+#[cfg(test)]
+#[path = "../tests/completions/identity.rs"]
+mod completion_identity;
