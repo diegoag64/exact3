@@ -1284,3 +1284,16 @@ mod shared_rule_tests {
         assert_eq!(mutation_then(false, true, action), None);
     }
 }
+
+impl<D: DataSource> Runner<D> {
+    /// Lend a mounted node's committed evaluation frame to an optional reader.
+    /// The generic call has no release instantiation unless a host selects it.
+    pub fn read_at<T>(
+        &self,
+        view: exact_kernel::ViewId,
+        read: impl FnOnce(&Env<'_>) -> T,
+    ) -> Option<T> {
+        let (_, frames) = self.find(view)?;
+        Some(read(&self.env(&[], &frames)))
+    }
+}

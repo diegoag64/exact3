@@ -1,4 +1,4 @@
-//! The acceptance path keeps missing selection records visible until their reader lands.
+//! Selection acceptance runs through the mounted engine and the real browser.
 //! Equal values on opposing declarations require the decision, not a value comparison.
 mod support;
 use exact_engine_api::{Answered, Engine, Event, Question, Verdict};
@@ -12,6 +12,7 @@ const CASES: [(&str, &str, [u64; 2], &str); 3] = [
     ("folded", "opacity", [15, 17], "state"),
     ("mode", "row_gap", [9, 10], "mode"),
 ];
+const TAG_DEFAULT_SOURCE: &str = "style Written\n  color=\"LinkText\"\nstyle Empty\n  opacity=0.4\ncomponent App\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n      link href=\"/\" disabled=on testId=\"state-link\"\n        :disabled\n          color=\"LinkText\"\n        text \"go\"\n      link href=\"/\" class=(on ? Written : Empty) testId=\"class-link\"\n        text \"go\"\n      button \"flip\" press=flip testId=\"flip\"\n";
 fn fixture(app: &Path) {
     std::fs::create_dir_all(app).unwrap();
     std::fs::write(
@@ -89,21 +90,23 @@ fn node(e: &mut Interim, id: &str) -> u32 {
     n
 }
 #[test]
-fn selected_declaration_acceptance_records_six_engine_gaps() {
+fn selected_declarations_follow_each_engine_revision() {
     let scratch = support::Scratch::new("selection-engine");
     fixture(&scratch.0);
     let mut e = Interim::new(&scratch.0.join("app.contract"), 1).unwrap();
     e.open("/").unwrap();
-    let mut gaps = vec![];
+
     for revision in 0..2 {
         for (id, property, lines, reason) in CASES {
             let n = node(&mut e, id);
+            let before = std::time::Instant::now();
             let trace = serde_json::to_value(e.style_trace(n, property).unwrap()).unwrap();
-            let result = accepts(&trace, lines[revision], reason, revision);
-            eprintln!("selection {id} revision={revision}: {result:?}");
-            if let Err(e) = result {
-                gaps.push(format!("{id}/{revision}: {e}"));
-            }
+            println!(
+                "WHY_READ {id}/{revision} {} us",
+                before.elapsed().as_micros()
+            );
+            accepts(&trace, lines[revision], reason, revision)
+                .unwrap_or_else(|e| panic!("{id}/{revision}: {e}: {trace}"));
         }
         if revision == 0 {
             let n = node(&mut e, "flip");
@@ -111,40 +114,40 @@ fn selected_declaration_acceptance_records_six_engine_gaps() {
             assert_eq!(e.run(), Verdict::Accepted);
         }
     }
-    assert_eq!(
-        gaps,
-        [
-            "conditional/0",
-            "folded/0",
-            "mode/0",
-            "conditional/1",
-            "folded/1",
-            "mode/1"
-        ]
-        .map(|s| format!("{s}: missing selected declaration")),
-        "update the pending cases only with their reader"
-    );
 }
 #[test]
-fn seeded_losing_declaration_is_refused_by_the_selection_acceptance() {
-    for (_, _, lines, reason) in CASES {
-        for revision in 0..2 {
-            let candidates = lines.map(|line| declaration_range(line, reason));
-            let input = if reason == "mode" {
-                json!({"kind":reason,"axis":"density","value":(["compact","roomy"][revision])})
-            } else {
-                json!({"kind":reason,"name":"disabled","value":revision==1,"reads":["on"]})
-            };
-            let mut trace =
-                json!([{"selection":{"winner":revision,"candidates":candidates,"inputs":[input]}}]);
-            accepts(&trace, lines[revision], reason, revision).unwrap();
-            trace[0]["selection"]["winner"] = json!(1 - revision);
-            assert_eq!(
-                accepts(&trace, lines[revision], reason, revision),
-                Err("wrong winning range".into())
-            );
-        }
-    }
+fn seeded_losing_declaration_is_refused_through_the_real_reader() {
+    let scratch = support::Scratch::new("selection-loser");
+    fixture(&scratch.0);
+    let path = scratch.0.join("app.contract");
+    let mut engine = Interim::new(&path, 1).unwrap();
+    engine.open("/").unwrap();
+    let n = node(&mut engine, "conditional");
+    let (plan, map) = contract::compile_path_mapped(&path).unwrap();
+    let table = map.development_table(&plan.encode(), &scratch.0).unwrap();
+    let trace =
+        serde_json::to_value(engine.style_trace_from(n, "opacity", &table).unwrap()).unwrap();
+    accepts(&trace, 5, "condition", 0).unwrap();
+    let source = include_str!("style_origins/selection.contract");
+    assert_eq!(source.matches("class=(on ? Yes : No)").count(), 1);
+    std::fs::write(
+        &path,
+        source.replace("class=(on ? Yes : No)", "class=(not on ? Yes : No)"),
+    )
+    .unwrap();
+    let (seeded, map) = contract::compile_path_mapped(&path).unwrap();
+    assert_eq!(
+        plan.encode(),
+        seeded.encode(),
+        "equal values hide the wrong branch from the release plan"
+    );
+    let seeded = map.development_table(&seeded.encode(), &scratch.0).unwrap();
+    let trace =
+        serde_json::to_value(engine.style_trace_from(n, "opacity", &seeded).unwrap()).unwrap();
+    assert_eq!(
+        accepts(&trace, 5, "condition", 0),
+        Err("wrong winning range".into())
+    );
 }
 #[test]
 fn development_table_bytes_for_the_three_workloads() {
@@ -161,7 +164,7 @@ fn development_table_bytes_for_the_three_workloads() {
     }
 }
 
-fn cli_gaps(web: bool) {
+fn cli_selection(web: bool) {
     use std::sync::Arc;
     let scratch = support::Scratch::new(if web {
         "selection-web"
@@ -202,10 +205,9 @@ fn cli_gaps(web: bool) {
                 let named = words("why", &[id, property]);
                 assert_eq!(named["verdict"], "pass", "{named}");
                 let trace = &named["result"]["why"]["style"];
-                assert_eq!(
-                    accepts(trace, lines[revision], reason, revision),
-                    Err("missing selected declaration".into())
-                );
+                accepts(trace, lines[revision], reason, revision)
+                    .unwrap_or_else(|e| panic!("{id}/{revision}: {e}: {named}"));
+                eprintln!("WHY {id}/{revision}: {}", named["result"]["text"]);
                 let n = trace[0]["node"].as_u64().unwrap();
                 for number in [n.to_string(), format!("node {n}")] {
                     let numbered = words("why", &[&number, property]);
@@ -223,13 +225,13 @@ fn cli_gaps(web: bool) {
     }
 }
 #[test]
-fn selected_declaration_acceptance_records_cli_gaps_by_id_and_number() {
-    cli_gaps(false);
+fn selected_declarations_reach_cli_by_id_and_number() {
+    cli_selection(false);
 }
 #[test]
 #[ignore = "real browser selection acceptance runs hourly"]
-fn hourly_selected_declaration_acceptance_records_web_gaps_by_id_and_number() {
-    cli_gaps(true);
+fn hourly_selected_declarations_reach_web_by_id_and_number() {
+    cli_selection(true);
 }
 
 #[test]
@@ -269,5 +271,355 @@ fn hourly_mode_projection_gap_is_named_at_both_initial_states() {
                 .contains("style mode projection"),
             "{result}"
         );
+    }
+}
+
+#[test]
+fn selections_use_row_frames_and_leave_an_absent_class_at_its_default() {
+    let scratch = support::Scratch::new("selection-frames");
+    let source="style Yes\n  opacity=0.4\nstyle No\n  opacity=0.4\nstyle Empty\n  direction=\"ltr\"\ncomponent App\n  state items = [false, true]\n  view\n    column\n      for item in items key=item\n        text \"same\" class=(item ? Yes : No) testId=`row-${item}`\n        text \"fallback\" class=(item ? Yes : Empty) testId=`fallback-${item}`\n";
+    std::fs::write(scratch.0.join("app.contract"), source).unwrap();
+    let mut engine = Interim::new(&scratch.0.join("app.contract"), 1).unwrap();
+    engine.open("/").unwrap();
+    for flag in [false, true] {
+        for prefix in ["row", "fallback"] {
+            let n = node(&mut engine, &format!("{prefix}-{flag}"));
+            let trace = engine.style_trace(n, "opacity").unwrap();
+            let selection = trace[0].selection.as_ref().unwrap();
+            if prefix == "fallback" && !flag {
+                assert_eq!(
+                    selection.candidates.len(),
+                    1,
+                    "an absent arm invents no declaration: {trace:?}"
+                );
+                assert!(selection.winner.is_none(), "{trace:?}");
+                assert!(matches!(
+                    trace[0].origin,
+                    exact_style_api::StyleOrigin::Default { .. }
+                ));
+            } else {
+                let at = &selection.candidates[selection.winner.unwrap()];
+                assert_eq!(at.line, if flag { 2 } else { 4 }, "{trace:?}");
+            }
+            assert!(
+                matches!(&selection.inputs[0],exact_style_api::SelectionInput::Condition {value,..} if *value==flag)
+            );
+        }
+    }
+}
+
+#[test]
+fn development_choices_keep_condition_and_mode_setting_ranges_out_of_the_plan() {
+    let scratch = support::Scratch::new("selection-ranges");
+    fixture(&scratch.0);
+    let path = scratch.0.join("app.contract");
+    let (plan, map) = contract::compile_path_mapped(&path).unwrap();
+    assert_eq!(
+        plan.encode(),
+        contract::compile_path(&path).unwrap().encode()
+    );
+    let bytes = map.development_table(&plan.encode(), &scratch.0).unwrap();
+    let table = contract::SourceMap::read_development_table(&bytes, &plan.encode()).unwrap();
+    let source = include_str!("style_origins/selection.contract");
+    let mut conditions = 0;
+    let mut pins = 0;
+    for site in 0..plan.nodes.len() {
+        let key = ((site as u64) << 32) | exact_kernel::StyleId::Opacity as u64;
+        if let Some(record) = table.selection(key) {
+            let range = &record["inputs"][0]["range"];
+            assert_eq!(
+                &source[range["start"].as_u64().unwrap() as usize
+                    ..range["end"].as_u64().unwrap() as usize],
+                "on"
+            );
+            conditions += 1;
+        }
+        let key = ((site as u64) << 32) | exact_kernel::StyleId::Mode as u64;
+        if let Some(range) = table.get(3, key) {
+            assert_eq!(
+                &source[range.range[0] as usize..range.range[1] as usize],
+                "-exact-mode=(on ? \"density=roomy\" : \"density=compact\")"
+            );
+            pins += 1;
+        }
+    }
+    assert_eq!((conditions, pins), (2, 1));
+    let locations = u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;
+    let old_bytes = 68 + locations;
+    let payload: Value = serde_json::from_slice(&bytes[40 + locations..bytes.len() - 32]).unwrap();
+    println!("SELECTION_TABLE {old_bytes} -> {} bytes (+{}); row metadata {}, token metadata {}, shared program {} JSON bytes",bytes.len(),bytes.len()-old_bytes,serde_json::to_vec(&payload["rows"]).unwrap().len(),serde_json::to_vec(&payload["tokens"]).unwrap().len(),serde_json::to_vec(&payload["program"]).unwrap().len());
+}
+
+#[test]
+fn wall_cost_of_one_notes_why_read() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes/app.contract");
+    let compiled = exact_engine_interim::Compiled::new(&app).unwrap();
+    let mut samples = vec![];
+    for _ in 0..7 {
+        let mut engine = Interim::compiled(&compiled, 1).unwrap();
+        engine.open("/").unwrap();
+        let node = engine.scene()[0].node.unwrap();
+        let start = std::time::Instant::now();
+        assert!(!engine.style_trace(node, "row_gap").unwrap().is_empty());
+        samples.push(start.elapsed().as_nanos());
+    }
+    println!("WHY_READ notes row_gap wall_ns={}; minimum of seven single reads, including source compilation",samples.into_iter().min().unwrap());
+}
+
+#[test]
+fn every_mounted_style_writer_in_the_selection_trace_has_a_record() {
+    use exact_plan::BindingKind;
+    let scratch = support::Scratch::new("selection-writers");
+    fixture(&scratch.0);
+    let (plan, map) = contract::compile_path_mapped(&scratch.0.join("app.contract")).unwrap();
+    let bytes = map.development_table(&plan.encode(), &scratch.0).unwrap();
+    let mut engine = Interim::new(&scratch.0.join("app.contract"), 1).unwrap();
+    engine.open("/").unwrap();
+    let (mut writes, mut selections) = (0, 0);
+    for revision in 0..2 {
+        let writers = engine
+            .read_development(|runner, plan, _| {
+                let mut writers = std::collections::BTreeSet::new();
+                for (node, site, _) in runner.sites_all() {
+                    for b in plan.node(site).bindings.iter().map(|b| plan.binding(b)) {
+                        if b.kind == BindingKind::Style {
+                            writers.insert((node, b.id));
+                        }
+                    }
+                }
+                Ok(writers)
+            })
+            .unwrap();
+        for (node, id) in writers {
+            let row = exact_kernel::StyleId::from_bit(id as u32).unwrap();
+            let trace = engine.style_trace_from(node, row.name(), &bytes).unwrap();
+            assert_eq!(trace[0].node, node);
+            assert_eq!(trace[0].property, row.name());
+            writes += 1;
+            selections += usize::from(trace[0].selection.is_some());
+        }
+        if revision == 0 {
+            let flip = node(&mut engine, "flip");
+            engine.post(Event::Press { node: flip });
+            assert_eq!(engine.run(), Verdict::Accepted);
+        }
+    }
+    let expected = plan
+        .nodes
+        .iter()
+        .flat_map(|n| n.bindings.iter())
+        .filter(|b| plan.binding(*b).kind == BindingKind::Style)
+        .count();
+    assert!(
+        expected >= 12,
+        "the fixture must exercise at least twelve live writers"
+    );
+    assert_eq!(
+        writes,
+        2 * expected,
+        "visit every planned writer at both revisions"
+    );
+    assert_eq!(
+        selections, 8,
+        "two class, two state and four mode-selected gap reads"
+    );
+    println!("RUNTIME_WRITERS states=2 writes={writes} selections={selections}");
+}
+
+#[test]
+fn mode_selection_uses_the_nodes_effective_colour_scheme() {
+    let scratch = support::Scratch::new("selection-scheme");
+    std::fs::write(scratch.0.join("app.contract"),"component App\n  view\n    column -exact-mode=\"tone=hard\"\n      text \"light\" color-scheme=\"light\" color=\"ink\" testId=\"light\"\n      text \"dark\" color-scheme=\"dark\" color=\"ink\" testId=\"dark\"\n").unwrap();
+    std::fs::write(scratch.0.join("app.forma"),"forma selection\n\naxes\n  tone = soft | hard under scheme=dark\n\ntheme\n  ink = #111111\n    when tone=hard: light-dark(#111111, #222222)\n").unwrap();
+    let mut engine = Interim::new(&scratch.0.join("app.contract"), 1).unwrap();
+    engine.open("/").unwrap();
+    for (id, line) in [("light", 7), ("dark", 8)] {
+        let n = node(&mut engine, id);
+        let trace = engine.style_trace(n, "text_color").unwrap();
+        let selection = trace[0].selection.as_ref().unwrap();
+        assert_eq!(
+            selection.candidates[selection.winner.unwrap()].line,
+            line,
+            "{trace:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "runtime writer census on workload plans runs hourly"]
+fn hourly_runtime_style_writers_on_notes_and_feed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut failures = vec![];
+    let mut count = 0;
+    for name in ["apps/notes", "apps/web-fixture/feed"] {
+        let app = root.join(name);
+        let (plan, map) = contract::compile_path_mapped(&app.join("app.contract")).unwrap();
+        let bytes = map.development_table(&plan.encode(), &app).unwrap();
+        let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
+        engine.open("/").unwrap();
+        let writers = engine
+            .read_development(|runner, plan, _| {
+                let mut writers = std::collections::BTreeSet::new();
+                for (node, site, _) in runner.sites_all() {
+                    for b in plan.node(site).bindings.iter().map(|b| plan.binding(b)) {
+                        if b.kind == exact_plan::BindingKind::Style {
+                            writers.insert((node, b.id));
+                        }
+                    }
+                }
+                Ok(writers)
+            })
+            .unwrap();
+        assert!(
+            !writers.is_empty(),
+            "{name}: census accepted no live writers"
+        );
+        let planned = writers.len();
+        let mut read = 0;
+        for (node, id) in writers {
+            let row = exact_kernel::StyleId::from_bit(id as u32).unwrap();
+            match engine.style_trace_from(node, row.name(), &bytes) {
+                Ok(trace)
+                    if trace
+                        .first()
+                        .is_some_and(|v| v.node == node && v.property == row.name()) =>
+                {
+                    read += 1
+                }
+                other => failures.push(format!("{name} node={node} {}: {other:?}", row.name())),
+            }
+        }
+        assert_eq!(
+            read, planned,
+            "{name}: generator floor is every mounted binding"
+        );
+        println!(
+            "RUNTIME_WRITERS {name} nodes={} accepted={read}/{planned}",
+            engine.scene().len()
+        );
+        count += read;
+    }
+    assert!(count > 0);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn seeded_losing_declaration_is_refused_by_the_real_reader() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder};
+    let scratch = support::Scratch::new("selection-reader-loser");
+    fixture(&scratch.0);
+    let path = scratch.0.join("app.contract");
+    let (plan, map) = contract::compile_path_mapped(&path).unwrap();
+    let bytes = map.development_table(&plan.encode(), &scratch.0).unwrap();
+    let mut engine = Interim::new(&path, 1).unwrap();
+    engine.open("/").unwrap();
+    let start = 40 + u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;
+    for revision in 0..2 {
+        for (id, property, lines, reason) in CASES {
+            let n = node(&mut engine, id);
+            let good = engine.style_trace_from(n, property, &bytes).unwrap();
+            accepts(
+                &serde_json::to_value(&good).unwrap(),
+                lines[revision],
+                reason,
+                revision,
+            )
+            .unwrap();
+            let loser = 1 - good[0].selection.as_ref().unwrap().winner.unwrap();
+            let mut payload: Value =
+                serde_json::from_slice(&bytes[start..bytes.len() - 32]).unwrap();
+            if id == "mode" {
+                let tuple = engine
+                    .read_development(|runner, _, _| Ok(runner.tuple_at(n) as usize))
+                    .unwrap();
+                let token = plan
+                    .theme
+                    .iter()
+                    .position(|t| plan.str(t.name) == "space")
+                    .unwrap()
+                    .to_string();
+                payload["tokens"][&token]["tuples"][tuple][0]["winner"] = json!(loser);
+            } else {
+                let key = engine
+                    .read_development(|runner, _, _| {
+                        Ok(((runner.site_of(n).unwrap().0 .0 as u64) << 32)
+                            | exact_kernel::StyleId::Opacity as u64)
+                    })
+                    .unwrap()
+                    .to_string();
+                let program: Vec<u8> = serde_json::from_value(payload["program"].clone()).unwrap();
+                let mut builder =
+                    PlanBuilder::from_plan(exact_plan::Plan::decode(&program).unwrap());
+                let mut constant = Asm::new();
+                constant.number(loser as f64);
+                let losing = builder.code(constant);
+                payload["rows"][&key]["winner"] = json!([losing.offset, losing.len]);
+                payload["program"] = json!(builder.finish().unwrap().encode());
+            }
+            let mut seeded = bytes[..start].to_vec();
+            seeded.extend(serde_json::to_vec(&payload).unwrap());
+            let digest = contract::plan_digest(&seeded);
+            seeded.extend(
+                (0..digest.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&digest[i..i + 2], 16).unwrap()),
+            );
+            let turns = engine.turns(0).len();
+            let error = engine
+                .style_trace_from(n, property, &seeded)
+                .expect_err("reader accepted the losing declaration");
+            assert!(
+                error.contains("losing declaration"),
+                "{id}/{revision}: {error}"
+            );
+            assert_eq!(
+                engine.turns(0).len(),
+                turns,
+                "a refused read advances no revision"
+            );
+        }
+        if revision == 0 {
+            let flip = node(&mut engine, "flip");
+            engine.post(Event::Press { node: flip });
+            assert_eq!(engine.run(), Verdict::Accepted);
+        }
+    }
+}
+
+#[test]
+fn a_tag_default_is_not_attributed_to_a_class_or_state_that_did_not_apply() {
+    let scratch = support::Scratch::new("selection-tag-default");
+    let source = TAG_DEFAULT_SOURCE;
+    std::fs::write(scratch.0.join("app.contract"), source).unwrap();
+    let mut engine = Interim::new(&scratch.0.join("app.contract"), 1).unwrap();
+    engine.open("/").unwrap();
+    for revision in 0..2 {
+        for id in ["state-link", "class-link"] {
+            let n = node(&mut engine, id);
+            let trace = engine.style_trace(n, "text_color").unwrap();
+            let selected = trace[0].selection.as_ref().unwrap();
+            assert_eq!(
+                trace[0].value, "LinkText",
+                "equal values must still name the selected declaration"
+            );
+            assert_eq!(selected.candidates.len(), 1, "{trace:?}");
+            assert_eq!(selected.winner.is_some(), revision == 1, "{trace:?}");
+            if revision == 0 {
+                let line = source
+                    .lines()
+                    .position(|l| l.contains(&format!("testId=\"{id}\"")))
+                    .unwrap() as u32
+                    + 1;
+                assert!(
+                    matches!(&trace[0].origin,exact_style_api::StyleOrigin::ComponentDefault {range} if range.line==line),
+                    "{trace:?}"
+                );
+            }
+        }
+        if revision == 0 {
+            let flip = node(&mut engine, "flip");
+            engine.post(Event::Press { node: flip });
+            assert_eq!(engine.run(), Verdict::Accepted);
+        }
     }
 }

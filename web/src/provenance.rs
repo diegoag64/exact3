@@ -72,9 +72,23 @@ pub(crate) fn sites(
             let at = table
                 .get(0, id as u64)
                 .ok_or("A node has no development site; rebuild the mapped plan")?;
-            Ok(serde_json::json!({"file":at.path,"position":at.position,
+            let mut site = serde_json::json!({"file":at.path,"position":at.position,
             "origins":style_origins(&table,plan,id as u64),
-            "site":{"source":{"file":0,"start":at.range[0],"end":at.range[1]},"tokens":[]}}))
+            "site":{"source":{"file":0,"start":at.range[0],"end":at.range[1]},"tokens":[]}});
+            let mut selections = serde_json::Map::new();
+            for row in exact_kernel::StyleId::ALL {
+                if let Some(record) = table.selection(((id as u64) << 32) | row as u64) {
+                    selections.insert(row.name().into(), record.clone());
+                }
+            }
+            if !selections.is_empty() {
+                site["selections"] = serde_json::Value::Object(selections);
+                site["selection_program"] = serde_json::json!(table
+                    .selection_program()?
+                    .ok_or("missing selection program")?
+                    .encode());
+            }
+            Ok(site)
         })
         .collect()
 }
@@ -113,4 +127,76 @@ fn style_origins(
         tokens.insert(plan.str(t.name).into(), json!(links));
     }
     json!({"bindings":origins,"tokens":tokens})
+}
+
+/// Read a compiler decision through the page's existing expression emitter.
+pub(crate) fn selection_expression(
+    site: &serde_json::Value,
+    scope: &crate::expr::Scope,
+) -> Result<Option<String>, String> {
+    let Some(records) = site.get("selections") else {
+        return Ok(None);
+    };
+    let program: Vec<u8> =
+        serde_json::from_value(site["selection_program"].clone()).map_err(|e| e.to_string())?;
+    let plan = exact_plan::Plan::decode(&program).map_err(|e| e.to_string())?;
+    let projected = crate::plan::Plan::new(&plan);
+    let lower = |code: &serde_json::Value| {
+        let pair: [u32; 2] = serde_json::from_value(code.clone()).map_err(|e| e.to_string())?;
+        crate::expr::lower(
+            &projected,
+            exact_plan::Code {
+                offset: pair[0],
+                len: pair[1],
+            },
+            scope,
+        )
+    };
+    let mut rows = vec![];
+    for (property, record) in records
+        .as_object()
+        .ok_or("invalid declaration selections")?
+    {
+        let winner = lower(&record["winner"])?;
+        let mut inputs = vec![];
+        for i in record["inputs"]
+            .as_array()
+            .ok_or("missing selection inputs")?
+        {
+            let value = lower(&i["code"])?;
+            let pair: [u32; 2] =
+                serde_json::from_value(i["code"].clone()).map_err(|e| e.to_string())?;
+            let reads = contract::DevelopmentTable::selection_reads(
+                &plan,
+                exact_plan::Code {
+                    offset: pair[0],
+                    len: pair[1],
+                },
+            )?;
+            inputs.push(format!(
+                "{{kind:{},name:{},value:{value},reads:{}}}",
+                serde_json::json!(if i["name"].is_null() {
+                    "condition"
+                } else {
+                    "state"
+                }),
+                i["name"],
+                serde_json::json!(reads)
+            ));
+        }
+        let guards = record["guards"]
+            .as_array()
+            .ok_or("missing declaration guards; rebuild development sites")?
+            .iter()
+            .map(&lower)
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.push(format!(
+            "{}:{{candidates:{},winner:{winner},inputs:[{}],guards:[{}]}}",
+            serde_json::json!(property),
+            record["candidates"],
+            inputs.join(","),
+            guards.join(",")
+        ));
+    }
+    Ok(Some(format!("JSON.stringify({{{}}})", rows.join(","))))
 }

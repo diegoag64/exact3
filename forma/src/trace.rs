@@ -31,6 +31,9 @@ pub(crate) fn on() -> bool {
 /// a line no tuple selects in none.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ByTuple {
+    /// The base or `when` selected on the light and dark side of each tuple.
+    /// Recorded by the existing selector only during a traced check.
+    pub selected: Vec<[Option<usize>; 2]>,
     /// Each distinct reading: the tokens named, by their index in
     /// `Folding::tokens`, and the unset base names read bare, first time
     /// each.

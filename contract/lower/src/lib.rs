@@ -75,6 +75,7 @@ mod routes;
 mod row_look;
 mod scale;
 mod scroll_bounds;
+mod selection;
 mod shape_types;
 mod sharing;
 mod shorthands;
@@ -112,6 +113,7 @@ pub use lint::{lint, lint_unused};
 use lint::{unknown_attr, unknown_tag};
 pub use native::{is_module_tag, module_tags};
 pub use native_typed::{DeclaredView, DeclaredViews, EVENT_MARKER};
+pub use selection::Selection;
 pub use sites::{ButtonSite, Declared, NodeSite, Origin, Sites, Written};
 pub use states::PRESS_OPACITY_TO;
 pub use swipe_rows::expand_row_deletes;
@@ -507,7 +509,7 @@ fn lower_with_sites(
     // place.
     match lower_body(&mut l, checked, asset_root) {
         Ok(()) => {
-            let mut plan = l.b.finish().map_err(|e| LowerError {
+            let mut plan = std::mem::take(&mut l.b).finish().map_err(|e| LowerError {
                 id: "lower-invalid-plan",
                 message: format!("{e:?}"),
                 span: root.span,
@@ -518,6 +520,7 @@ fn lower_with_sites(
                 Profile::Web => "gui",
             }
             .into();
+            l.selection_program(&plan)?;
             Ok((plan, l.sites))
         }
         Err(fatal) => {

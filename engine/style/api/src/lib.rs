@@ -53,7 +53,7 @@ pub struct StyleValue {
     pub property: String,
     pub value: String,
     pub origin: StyleOrigin,
-    /// The live declaration decision, absent until the selected reader can qualify it.
+    /// The live declaration decision for a conditional class, state part or token mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<SelectedDeclaration>,
 }

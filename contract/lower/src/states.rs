@@ -114,6 +114,7 @@ pub(crate) struct Folded {
 pub struct Fold {
     pub base: Option<(Span, String)>,
     pub parts: Vec<(&'static str, Span)>,
+    pub selection: Option<crate::selection::Choice>,
 }
 
 /// Whether a row `name` (as written) is one `state` takes, a side's colour
@@ -363,7 +364,12 @@ fn cases(
 /// node's row may be: an arm of `value` that is no value is `under`'s, and
 /// where `under` is none too the choice is a chain whose last arm alone is
 /// none (`busy && on ? 0.5 : none`), the one place a row takes no value.
-fn choose(condition: Expr, value: Expr, under: Expr, span: Span) -> Result<Expr, LowerError> {
+pub(crate) fn choose(
+    condition: Expr,
+    value: Expr,
+    under: Expr,
+    span: Span,
+) -> Result<Expr, LowerError> {
     if !matches!(under, Expr::None(_)) || !unset_in(&value) {
         return Ok(Expr::Ternary(
             Box::new(condition),
@@ -423,6 +429,7 @@ impl Lowerer<'_> {
         class_len: usize,
         scope: &Scope,
         locals: u16,
+        choices: &std::collections::BTreeMap<String, crate::selection::Choice>,
     ) -> Result<Option<Folded>, LowerError> {
         // Each part's row, and whether its class (or sheet) wrote it.
         let parts: Vec<(&str, Attr, bool)> = expanded
@@ -578,6 +585,7 @@ impl Lowerer<'_> {
                                     let fold = Fold {
                                         base: a.written.then(|| (a.span, a.name.clone())),
                                         parts: Vec::new(),
+                                        selection: choices.get(&a.name).cloned(),
                                     };
                                     (value, *class, fold)
                                 }
@@ -601,6 +609,29 @@ impl Lowerer<'_> {
                     // (Two parts of one state each stay: a later one with a
                     // `none` arm, or over fewer sides, leaves the earlier's.)
                     fold.parts.push((state, row.span));
+                    if self.sites.is_some() {
+                        let base = fold.selection.take().unwrap_or_else(|| match &fold.base {
+                            Some((span, _)) => crate::selection::Choice::row(&under, *span),
+                            None => crate::selection::Choice::unwritten(row.span),
+                        });
+                        let selected = if *class {
+                            choices
+                                .get(&contract_syntax::state::state_attr(
+                                    &format!(":{state}"),
+                                    &row.name,
+                                ))
+                                .cloned()
+                        } else {
+                            None
+                        }
+                        .unwrap_or_else(|| crate::selection::Choice::row(&v, row.span));
+                        fold.selection = Some(crate::selection::Choice::choose(
+                            condition.clone(),
+                            selected,
+                            base,
+                            Some(state),
+                        )?);
+                    }
                     let value = choose(condition.clone(), v, under, row.span)?;
                     folded.push((l, value, row.span, row.written && !metric, by_class, fold));
                 }

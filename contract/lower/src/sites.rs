@@ -11,6 +11,11 @@ use exact_plan::{BindingKind, BindingsRow};
 /// Where every row the map describes came from, in plan order.
 #[derive(Debug, Clone)]
 pub struct Sites {
+    /// Declaration choices, compiled separately from the release plan.
+    pub selections: Vec<crate::Selection>,
+    /// The development evaluator's plan, absent when no choice needs it.
+    pub selection_program: Option<exact_plan::Plan>,
+    pub(crate) pending: Vec<crate::selection::Pending>,
     /// Last authored tokens keyed by diagnostic declaration spans.
     pub extents: std::collections::BTreeMap<Span, Span>,
     /// Every component instantiation, the root first (`Expanded::instances`).
@@ -183,6 +188,9 @@ impl Sites {
             site
         };
         Sites {
+            selections: Vec::new(),
+            selection_program: None,
+            pending: Vec::new(),
             extents: file.names.extents.clone(),
             instances: ex.instances.clone(),
             regions: Vec::new(),

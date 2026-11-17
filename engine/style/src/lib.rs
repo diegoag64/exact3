@@ -6,6 +6,7 @@ use exact_plan::Plan;
 use exact_runner::{agent, Runner};
 use exact_style_api::*;
 use serde_json::Value as Json;
+mod selection;
 
 /// Validate from the schema, before looking for a target.
 pub fn style_property(property: &str) -> Result<StyleId, String> {
@@ -132,9 +133,15 @@ fn read_trace<S: Answering>(
     if row == StyleId::TextColor && value.len() == 7 && value.starts_with('#') {
         value.push_str("ff");
     }
+    let site = runner.site_of(node).map(|(site, _)| site.0);
+    let key = site.map(|site| ((site as u64) << 32) | row as u64);
+    let mut selection = key
+        .map(|key| selection::resolve(runner, node, key, table))
+        .transpose()?
+        .flatten();
     if let Some(from) = source.filter(|n| *n != node) {
         let mut trace = vec![StyleValue {
-            selection: None,
+            selection,
             node,
             property: property.into(),
             value,
@@ -148,16 +155,14 @@ fn read_trace<S: Answering>(
     }
     if source.is_none() {
         return Ok(vec![StyleValue {
-            selection: None,
+            selection,
             node,
             property: property.into(),
             value,
             origin: StyleOrigin::Default { owner },
         }]);
     }
-    let site = runner.site_of(node).map(|(site, _)| site.0);
     let token = runner.row_token(node, row);
-    let key = site.map(|site| ((site as u64) << 32) | row as u64);
     let mut origin = match key {
         Some(key) => {
             if let Some(range) = style_range(table, 3, key) {
@@ -181,6 +186,19 @@ fn read_trace<S: Answering>(
         }
         None => StyleOrigin::Default { owner },
     };
+    if let Some(selected) = &selection {
+        if let Some(winner) = selected.winner {
+            let range = selected.candidates[winner].clone();
+            origin = match selected.inputs.first() {
+                Some(SelectionInput::Condition { .. }) => StyleOrigin::Shared {
+                    declaration: range,
+                    applying: style_range(table, 0, site.unwrap() as u64)
+                        .ok_or("missing applying declaration")?,
+                },
+                _ => StyleOrigin::Authored { range },
+            };
+        }
+    }
     if let Some((names, text, _, _)) = token {
         let name = names.first().cloned().unwrap_or(text);
         if let Some(index) = plan.theme.iter().position(|t| plan.str(t.name) == name) {
@@ -189,6 +207,37 @@ fn read_trace<S: Answering>(
                 style_range(table, 6, ((index as u64) << 32) | links.len() as u64)
             {
                 links.push(range);
+            }
+            if let Some(selected) = table.token_selection(
+                index,
+                runner.tuple_at(node) as usize,
+                n.color_scheme_dark()
+                    .unwrap_or(runner.viewport().preferences.dark),
+            ) {
+                links =
+                    serde_json::from_value(selected["links"].clone()).map_err(|e| e.to_string())?;
+                let candidates: Vec<StyleRange> =
+                    serde_json::from_value(selected["candidates"].clone())
+                        .map_err(|e| e.to_string())?;
+                let winner = selected["winner"]
+                    .as_u64()
+                    .ok_or("invalid selected token")? as usize;
+                if candidates.get(winner) != links.first() {
+                    return Err(
+                        "losing declaration claimed as token winner; rebuild development sites"
+                            .into(),
+                    );
+                }
+                selection = Some(SelectedDeclaration {
+                    candidates,
+                    winner: Some(winner),
+                    inputs: runner
+                        .modes_of_view(node)
+                        .ok_or("missing effective mode")?
+                        .into_iter()
+                        .map(|(axis, value)| SelectionInput::Mode { axis, value })
+                        .collect(),
+                });
             }
             if links.is_empty() {
                 return Err(format!(
@@ -203,7 +252,7 @@ fn read_trace<S: Answering>(
         }
     }
     Ok(vec![StyleValue {
-        selection: None,
+        selection,
         node,
         property: property.into(),
         value,

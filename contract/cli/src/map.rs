@@ -9,6 +9,8 @@ use std::io::Write;
 
 #[path = "component_costs.rs"]
 mod component_costs;
+#[path = "selection_sites.rs"]
+mod selection_sites;
 #[path = "style_sites.rs"]
 mod style_sites;
 
@@ -532,8 +534,39 @@ pub struct DevelopmentLocation {
     pub position: [u32; 4],
 }
 /// One lookup for source-backed and delivered development sessions.
-pub struct DevelopmentTable(std::collections::BTreeMap<(u8, u64), DevelopmentLocation>);
+pub struct DevelopmentTable(
+    std::collections::BTreeMap<(u8, u64), DevelopmentLocation>,
+    serde_json::Value,
+);
 impl DevelopmentTable {
+    /// Compiler selection programs, keyed by node and style row.
+    pub fn selection(&self, key: u64) -> Option<&serde_json::Value> {
+        self.1["rows"].get(key.to_string())
+    }
+    /// Token candidates and selected alias chains for one tuple and colour scheme.
+    pub fn token_selection(
+        &self,
+        token: usize,
+        tuple: usize,
+        dark: bool,
+    ) -> Option<serde_json::Value> {
+        let t = self.1["tokens"].get(token.to_string())?;
+        let side = t["tuples"].get(tuple)?.get(usize::from(dark))?;
+        Some(
+            serde_json::json!({"candidates":t["candidates"],"winner":side["winner"],"links":side["links"]}),
+        )
+    }
+    /// The separate development evaluator, never linked into a release app.
+    pub fn selection_program(&self) -> Result<Option<exact_plan::Plan>, String> {
+        let Some(bytes) = self.1.get("program") else {
+            return Ok(None);
+        };
+        let bytes: Vec<u8> = serde_json::from_value(bytes.clone()).map_err(|e| e.to_string())?;
+        exact_plan::Plan::decode(&bytes)
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+
     /// The location of plan node `id` (kind 0), write `id` (kind 1) or region `id` (kind 2).
     pub fn get(&self, kind: u8, id: u64) -> Option<&DevelopmentLocation> {
         self.0.get(&(kind, id))
@@ -645,6 +678,14 @@ impl SourceMap {
                 out.extend_from_slice(&n.to_le_bytes());
             }
         }
+        let selections = self.selection_sites(plan)?;
+        if selections != serde_json::Value::Null {
+            let locations = out.split_off(36);
+            out[3] = 2;
+            out.extend_from_slice(&(locations.len() as u32).to_le_bytes());
+            out.extend_from_slice(&locations);
+            out.extend_from_slice(&serde_json::to_vec(&selections).map_err(|e| e.to_string())?);
+        }
         out.extend_from_slice(&Sha256::digest(&out));
         Ok(out)
     }
@@ -652,7 +693,7 @@ impl SourceMap {
     #[inline(never)]
     pub fn read_development_table(bytes: &[u8], plan: &[u8]) -> Result<DevelopmentTable, String> {
         let invalid = "development sites: corrupt table; rebuild the development bundle";
-        if bytes.len() < 68 || &bytes[..4] != b"XST\x01" {
+        if bytes.len() < 68 || &bytes[..3] != b"XST" || ![1, 2].contains(&bytes[3]) {
             return Err(invalid.into());
         }
         if bytes[4..36] != Sha256::digest(plan)[..] {
@@ -665,6 +706,24 @@ impl SourceMap {
             return Err(invalid.into());
         }
         input = &input[36..];
+        let selections = if bytes[3] == 2 {
+            let length = u32::from_le_bytes(
+                input
+                    .get(..4)
+                    .ok_or(invalid)?
+                    .try_into()
+                    .map_err(|_| invalid)?,
+            ) as usize;
+            let (locations, payload) = input
+                .get(4..)
+                .ok_or(invalid)?
+                .split_at_checked(length)
+                .ok_or(invalid)?;
+            input = locations;
+            serde_json::from_slice(payload).map_err(|_| invalid)?
+        } else {
+            serde_json::Value::Null
+        };
         let mut entries = std::collections::BTreeMap::new();
         fn take<'a>(input: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
             let out = input.get(..n)?;
@@ -703,7 +762,7 @@ impl SourceMap {
                 return Err(invalid.into());
             }
         }
-        Ok(DevelopmentTable(entries))
+        Ok(DevelopmentTable(entries, selections))
     }
 }
 

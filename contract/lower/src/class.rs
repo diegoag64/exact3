@@ -33,6 +33,14 @@ pub(crate) fn rows<'s>(
     style: &dyn Fn(&str) -> Option<&'s [Attr]>,
     unwritten: &[(StyleId, Expr)],
 ) -> Result<Option<(String, Vec<Attr>)>, LowerError> {
+    rows_mapped(attrs, style, unwritten, None)
+}
+pub(crate) fn rows_mapped<'s>(
+    attrs: &[Attr],
+    style: &dyn Fn(&str) -> Option<&'s [Attr]>,
+    unwritten: &[(StyleId, Expr)],
+    mut choices: Option<&mut std::collections::BTreeMap<String, crate::selection::Choice>>,
+) -> Result<Option<(String, Vec<Attr>)>, LowerError> {
     let Some(c) = attrs.iter().find(|a| a.name == "class") else {
         return Ok(None);
     };
@@ -84,6 +92,15 @@ pub(crate) fn rows<'s>(
                         format!("`class=(cond ? {a} : {b})`: `{}` is set by one style and not the other; set it in both or neither", s.name),
                         s.span,
                     );
+                }
+                if let Some(choices) = &mut choices {
+                    let choice = |side: &[Attr], value: &Expr| {
+                        match side.iter().rfind(|r|r.name==s.name) {
+                            Some(row)=>crate::selection::Choice::row(value,row.span),
+                            None=>crate::selection::Choice::unwritten(s.span),
+                        }
+                    };
+                    choices.insert(s.name.clone(), crate::selection::Choice::choose((**cond).clone(),choice(&sa,&va),choice(&sb,&vb),None)?);
                 }
                 // The same literal on both sides is that literal: what lets
                 // a shared `font-family` be chosen.

@@ -116,6 +116,7 @@ struct Checker<'a> {
     /// Per token, the values (`None` the default, else a `when`) some
     /// tuple selected.
     selected: Vec<BTreeSet<Option<usize>>>,
+    selected_by_tuple: HashMap<(usize, usize), [Option<usize>; 2]>,
 }
 
 /// The checked tokens, the tuple count and the dials' values, or the diagnostics.
@@ -167,6 +168,7 @@ pub(crate) fn check(design: &Design, vocab: &Vocab) -> CheckResult {
         refused: vec![false; design.tokens.len()],
         refused_names: HashSet::new(),
         selected: vec![BTreeSet::new(); design.tokens.len()],
+        selected_by_tuple: HashMap::new(),
     };
     for r in &vocab.roles {
         let row = if r.system {
@@ -260,6 +262,16 @@ pub(crate) fn check(design: &Design, vocab: &Vocab) -> CheckResult {
                     };
                     token.by_tuple.at.push(at as u8);
                 }
+            }
+            if c.traced {
+                token.by_tuple.selected = (0..tuples)
+                    .map(|t| {
+                        c.selected_by_tuple
+                            .get(&(i, t))
+                            .copied()
+                            .unwrap_or([None, None])
+                    })
+                    .collect();
             }
             token.names = c.refs[i]
                 .iter()
@@ -1005,10 +1017,16 @@ impl<'a> Checker<'a> {
         let digits = self.digits(tuple);
         let chosen = self.select(t, &digits, false);
         self.selected[i].insert(chosen);
+        if self.traced {
+            self.selected_by_tuple.insert((i, tuple), [chosen, chosen]);
+        }
         let folded = match chosen {
             Some(w) if t.whens[w].conds.iter().any(|(a, _)| self.under(a)) => {
                 let base = self.select(t, &digits, true);
                 self.selected[i].insert(base);
+                if self.traced {
+                    self.selected_by_tuple.insert((i, tuple), [base, chosen]);
+                }
                 self.under_value(i, tuple, w, base).map(Value::Color)
             }
             Some(w) => self.fold_kind(tuple, &t.whens[w].value, self.kinds[i]),

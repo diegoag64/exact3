@@ -22,7 +22,7 @@ fn origin(o: &StyleOrigin, app: &Path, out: &mut String) -> Result<(), String> {
             out.push_str(&format!("  component default at {}\n", range(r)))
         }
         StyleOrigin::Token {
-            name: _,
+            name: token_name,
             binding,
             links,
         } => {
@@ -38,7 +38,15 @@ fn origin(o: &StyleOrigin, app: &Path, out: &mut String) -> Result<(), String> {
                     .next()
                     .filter(|s| !s.is_empty())
                     .ok_or("token source has no name; rebuild development sites")?;
-                out.push_str(&format!("  token {name} at {}\n", range(link)));
+                if name == "when" {
+                    let condition = declaration.split(':').next().unwrap_or(declaration).trim();
+                    out.push_str(&format!(
+                        "  token {token_name} {condition} at {}\n",
+                        range(link)
+                    ));
+                } else {
+                    out.push_str(&format!("  token {name} at {}\n", range(link)));
+                }
             }
         }
         StyleOrigin::Inherited { node, property } => {
@@ -62,6 +70,35 @@ fn text(trace: &StyleTrace, app: &Path) -> Result<String, String> {
             row.node, row.property, row.value
         ));
         origin(&row.origin, app, &mut out)?;
+        if let Some(selection) = &row.selection {
+            if let Some(winner) = selection.winner {
+                out.push_str(&format!(
+                    "  winning declaration at {}\n",
+                    range(&selection.candidates[winner])
+                ));
+            }
+            for input in &selection.inputs {
+                use exact_style_api::SelectionInput::*;
+                let reason = match input {
+                    Condition { value, reads } => {
+                        format!("condition = {value}; reads {}", reads.join(", "))
+                    }
+                    State { name, value, reads } => {
+                        format!("state :{name} = {value}; reads {}", reads.join(", "))
+                    }
+                    Mode { axis, value } => format!("effective mode {axis}={value}"),
+                };
+                out.push_str(&format!("  {reason}\n"));
+            }
+            for (i, candidate) in selection.candidates.iter().enumerate() {
+                if Some(i) != selection.winner {
+                    out.push_str(&format!(
+                        "  declaration at {} loses this selection\n",
+                        range(candidate)
+                    ));
+                }
+            }
+        }
     }
     Ok(out)
 }

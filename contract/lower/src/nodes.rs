@@ -86,7 +86,14 @@ impl Lowerer<'_> {
             )
             .collect();
         let styles = |name: &str| self.styles.get(name).map(Vec::as_slice);
-        let (class_label, mut expanded) = crate::class::rows(attrs, &styles, &unwritten)?.unzip();
+        let mut class_choices = std::collections::BTreeMap::new();
+        let (class_label, mut expanded) = crate::class::rows_mapped(
+            attrs,
+            &styles,
+            &unwritten,
+            self.sites.is_some().then_some(&mut class_choices),
+        )?
+        .unzip();
         if let (Some(rows), Some(card)) = (&mut expanded, shadow_part) {
             grouped::shadow::class_rows(rows, card);
         }
@@ -453,7 +460,15 @@ impl Lowerer<'_> {
                 a.span,
             );
         }
-        let states = self.fold_states(expanded, target, &implied, class_len, scope, locals)?;
+        let states = self.fold_states(
+            expanded,
+            target,
+            &implied,
+            class_len,
+            scope,
+            locals,
+            &class_choices,
+        )?;
         let expanded = states.as_ref().map_or(expanded, |s| s.attrs.as_slice());
         let mut bindings: Vec<BindingsRow> = Vec::new();
         let mut handlers: Vec<(EventKind, exact_plan::ActionsId, Vec<Code>)> = Vec::new();
@@ -601,7 +616,9 @@ impl Lowerer<'_> {
         }
         let flex = tags::flex_container(tag, expanded);
         self.element_children = !children.is_empty();
+        let mut row_choices = std::collections::BTreeMap::new();
         for (index, a) in expanded.iter().enumerate() {
+            let first_binding = bindings.len();
             if let Some(e) = flex.and_then(|f| tags::multicol_on_flex(f, a).err()) {
                 self.errors.push(e);
                 continue;
@@ -643,9 +660,8 @@ impl Lowerer<'_> {
                 let pressed = states.as_ref().is_some_and(|s| index >= s.pressed);
                 // Where an author wrote it (LLP 1122 D6; the source map
                 // checks the name at the place against the source). A
-                // conditional class's row is either style's, and a folded
-                // `:disabled` or `:checked` row is a choice over the base
-                // and its part: both say nowhere.
+                // conditional class and folded state keep their choices in
+                // the separate development selection program.
                 // A written row's origin is its place's: a class's row is
                 // one of the class's attributes, whatever a rewrite (an
                 // animation composed, a grouped list's rows inserted) did
@@ -677,6 +693,17 @@ impl Lowerer<'_> {
                 let fold = (states.as_ref())
                     .filter(|s| index >= s.base_len && index < s.pressed)
                     .map(|s| &s.folds[index - s.base_len]);
+                let choice = fold
+                    .and_then(|f| f.selection.clone())
+                    .or_else(|| class_choices.get(&a.name).cloned());
+                for b in &bindings[first_binding..] {
+                    if b.kind == BindingKind::Style {
+                        row_choices.remove(&b.id);
+                        if let Some(c) = &choice {
+                            row_choices.insert(b.id, c.clone());
+                        }
+                    }
+                }
                 let origin = match fold {
                     Some(fold) => {
                         let class_of = |span: &Span| {
@@ -1067,6 +1094,14 @@ impl Lowerer<'_> {
                 .find(|(node, _)| node == span)
                 .map(|(_, identity)| identity.clone());
             sites.nodes.push(site);
+            for (row, choice) in row_choices {
+                sites.pending.push(crate::selection::Pending {
+                    key: ((id.0 as u64) << 32) | row as u64,
+                    choice,
+                    scope: scope.clone(),
+                    locals,
+                });
+            }
         }
         let children = if let Some(sections) = sections {
             std::borrow::Cow::Owned(sections)

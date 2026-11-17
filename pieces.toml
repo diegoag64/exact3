@@ -187,6 +187,7 @@ grow = [
   [598, "Emitter refusal collection, scoped finite CSS and id references, activation inputs, dialog commands and implicit scrolling; duplicate audits and style alternatives are deleted, and plan-wide lowering facts are cached."],
   [9, "Published local asset literals keep their address at every route depth"],
   [1, "Name the conditional join tuple for expression lowering; 8555 to 8556 counted lines."],
+  [95, "Development pages read compiler selection programs in their lexical scope and refuse a losing declaration through its emitted candidate guard"],
   [923, "Route and scalar-region selection, checked navigation handoff, listener retirement and cold URL shells retain transient state without storing it; behavioral seeds, per-page slots and plan-wide selection facts qualify the boundary."],
 ]
 
@@ -356,6 +357,7 @@ interface = "session/api/src/lib.rs"
 grow = [
   [138, "`style` and `why <node> <property>` print each resolved value's chain of origins with source-backed token names, and select the reader"],
   [22, "A build target reads its existing host record without launching or moving the checkpoint"],
+  [37, "Style and why print the selected declaration, current decision inputs and losing declarations"],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -471,6 +473,7 @@ grow = [
   [273, "Style origins for every style property: the origin types in their own interface crate and the selected reader, development only; the old core style module and owning query are removed"],
   [199, "Optional native activation, cancellable dismissal, Navigate and native header layout, with stable core panic locations"],
   [28, "The development style interface names a selected candidate and its condition, state or mode inputs; acceptance retains the unimplemented decisions"],
+  [141, "Development readers resolve compiler selections and validate candidate guards in mounted node frames; token aliases follow effective modes and the node colour scheme"],
     [6, "Test-only entry points inspect each engine capability without a forgeable public constructor"],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),

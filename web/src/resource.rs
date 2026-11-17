@@ -348,6 +348,9 @@ fn nested(
             }
         }
         if let Some(site) = census.sites.get_mut(id) {
+            if let Some(selection) = crate::provenance::selection_expression(site, scope)? {
+                attrs.push(format!("'data-selection':{selection}"));
+            }
             site["site"]["tokens"] = serde_json::json!(tokens.into_iter().collect::<Vec<_>>());
             attrs.push(format!("'data-site':{id}"));
             census.styles.insert(
