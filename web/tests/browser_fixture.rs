@@ -653,12 +653,12 @@ fn seeded_exact_render_admission() {
     let refusal = &result.findings[0];
     assert_eq!(refusal.id, "web.static-required");
     assert!(
-        refusal.message == "Node 0 needs style press_scale projection",
+        refusal.message == "style press_scale projection",
         "{refusal:?}"
     );
     assert_eq!(
         refusal.fixes[0].title,
-        "Remove the named feature, or add its static projection to the element table"
+        "Remove the named requirement or add its web lowering"
     );
     assert!(!request.out.exists());
     println!("seed refused: {}", refusal.message);

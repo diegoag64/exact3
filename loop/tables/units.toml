@@ -1099,7 +1099,7 @@ paths = ["web", "apps", "trials/app-census"]
 reason = "All event checks include the 45-artifact main baseline and the four recorded event-policy audits. Prepare compiles the app census and its source-imported web tests on every hourly run."
 
 [[unit]]
-check = "bun test web/tests/events-browser.test.mjs"
+check = "bun test web/tests/events-browser.test.mjs web/tests/finite-browser.test.mjs"
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/events", "engine", "runner", "plan", "tools/browser/launch.mjs"]

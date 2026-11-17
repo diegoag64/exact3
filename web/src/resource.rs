@@ -18,7 +18,8 @@ pub(crate) fn link_color(plan: &Plan, b: &exact_plan::BindingsRow, tag: &str) ->
 }
 pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
     !snapshot
-        && (crate::active::events::multiple(plan)
+        && (crate::commands::enabled(plan)
+            || crate::active::events::multiple(plan)
             || crate::admission::clock::enabled(plan)
             || !plan.resources.is_empty()
             || !plan.mutations.is_empty()
@@ -32,8 +33,18 @@ pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
 /// Whether the page runs each action as a transactional turn (several writes, forced
 /// refreshes): mutations, deadlines and list edges select that turn.
 pub(crate) fn transactional(plan: &Plan) -> bool {
-    crate::active::events::multiple(plan)
-        || !plan.mutations.is_empty()
+    *plan
+        .facts
+        .transactional
+        .get_or_init(|| transactional_fact(plan))
+}
+fn transactional_fact(plan: &Plan) -> bool {
+    !plan.mutations.is_empty()
+        || plan
+            .slots
+            .iter()
+            .any(|s| s.owner.is_some() && sources::delayed(plan, &s))
+        || crate::active::events::multiple(plan)
         || sources::keyed(plan)
         || crate::admission::clock::enabled(plan)
         || plan.handlers.iter().any(|h| {
@@ -44,6 +55,7 @@ pub(crate) fn transactional(plan: &Plan) -> bool {
                     | exact_plan::EventKind::Submit
             )
         })
+        || crate::commands::enabled(plan)
 }
 // Only reachable arithmetic can make a finite input non-finite.
 pub(crate) fn guarded(plan: &Plan, root: Option<Code>) -> bool {
@@ -104,9 +116,44 @@ pub(crate) fn children(
     arm: Option<ArmsId>,
     census: &mut Census,
 ) -> Checked<String> {
-    let mut scope = Scope::default();
-    scope.turns = census.development;
+    let mut scope = arm.map(|a| Scope::at_arm(plan, a)).unwrap_or_default();
+    scope.turns = census.development || transactional(plan);
     nested(plan, parent, arm, census, &scope)
+}
+// A container made solely of visit rows shares their collective inertness.
+pub(crate) fn navigation_shell(plan: &Plan, id: NodesId) -> bool {
+    fn visits(plan: &Plan, parent: Option<NodesId>, arm: Option<ArmsId>) -> Option<bool> {
+        let mut found = false;
+        for node in plan
+            .nodes
+            .iter()
+            .filter(|n| n.parent == parent && n.arm == arm)
+        {
+            if !node.bindings.iter().any(|b| {
+                plan.binding(b).kind == BindingKind::Prop
+                    && plan.binding(b).id == PropId::NavigationKey as u16
+            }) {
+                return None;
+            }
+            found = true;
+        }
+        for region in plan
+            .regions
+            .iter()
+            .filter(|r| r.parent == parent && r.arm == arm)
+        {
+            for arm in region.arms.iter() {
+                found |= visits(plan, None, Some(arm))?;
+            }
+        }
+        Some(found)
+    }
+    plan.node(id).handlers.len == 0
+        && !plan.node(id).bindings.iter().any(|b| {
+            plan.binding(b).kind == BindingKind::Prop
+                && plan.binding(b).id == PropId::NavigationKey as u16
+        })
+        && visits(plan, Some(id), plan.node(id).arm) == Some(true)
 }
 fn nested(
     plan: &Plan,
@@ -136,14 +183,36 @@ fn nested(
         .filter(|(_, n)| n.parent == parent && n.arm == arm)
     {
         let node_site = id;
-        crate::active::events::reach::admit(plan, id)?;
+        census.take(
+            format!("node:{id}"),
+            crate::active::events::reach::admit(plan, id),
+            (),
+        );
         let mut tokens = std::collections::BTreeMap::new();
-        let (element, namespace) = crate::projection::nodes::plan_element(plan, &node)?;
-        let heading = heading_tag(plan, &node)?;
+        let element_result = crate::projection::nodes::plan_element(plan, &node);
+        let invalid_element = element_result.is_err();
+        let (element, namespace) = census.take(
+            format!("node:{id}"),
+            element_result,
+            ("div".into(), crate::projection::nodes::HTML),
+        );
+        let heading = census.take(format!("node:{id}"), heading_tag(plan, &node), None);
         let tag = heading.as_deref().unwrap_or(&element);
         let pressable = node.node_type == NodeType::Pressable as u8 && tag == "button";
         let (mut attrs, mut styles, mut text, mut press, mut inert) =
             (vec![], vec![], None, "null".to_string(), String::new());
+        let mut link_ink = None;
+        let mut live_styles = Vec::new();
+        let default_css = crate::projection::nodes::default_css(
+            NodeType::from_wire(node.node_type).ok_or("node kind beyond the schema")?,
+            node.bindings.iter().any(|b| {
+                plan.binding(b).kind == BindingKind::Style
+                    && plan.binding(b).id == exact_kernel::StyleId::OverflowY as u16
+            }),
+        );
+        if !default_css.is_empty() {
+            styles.push(quote(default_css));
+        }
         if node.node_type == NodeType::Head as u8 {
             attrs.push("'data-head':true".into());
         }
@@ -153,106 +222,123 @@ fn nested(
         }
         for id in node.bindings.iter() {
             let b = plan.binding(id);
-            let value = lower(plan, b.expr, scope)?;
-            if b.kind == BindingKind::Style {
-                if !crate::projection::STYLES
-                    .iter()
-                    .any(|(s, ..)| *s as u16 == b.id)
-                {
-                    return Err(format!("resource style {} projection", b.id));
-                }
-                if link_color(plan, &b, tag) {
-                    let mut style = exact_kernel::StyleProps::default();
-                    let style_id = exact_runner::bridge::set_binding_style(
-                        &mut style,
-                        &b,
-                        &exact_plan::Value::str("LinkText"),
-                        plan,
-                    )
-                    .map_err(|e| format!("{e:?}"))?;
-                    let color = crate::projection::styles::declaration(&style, style_id, plan)?;
-                    let ink = format!("((v)=>{{if(v==='inherit')return 'color:inherit;';if(v==='LinkText')return {};throw Error('A live routed link tint needs LinkText or inherit')}})({value})",quote(&color));
-                    styles.push(ink);
-                    census.record(format!("binding {}", id.0), "script");
-                    continue;
-                }
-                if let Ok(body) = crate::lowering::lower(plan, b.expr) {
-                    if let crate::lowering::Expr::Text(value) = body.value {
-                        let (_, names) = exact_kernel::style::theme::recorded(|| {
-                            let mut style = exact_kernel::StyleProps::default();
-                            exact_runner::bridge::set_binding_style(
-                                &mut style,
-                                &b,
-                                &exact_plan::Value::str(&value),
-                                plan,
-                            )
-                        });
-                        if !names.is_empty() {
-                            tokens.insert(exact_kernel::StyleId::ALL[b.id as usize].name(), value);
-                        }
-                    }
-                }
-                styles.push(crate::projection::styles::expression(plan, &b, scope)?);
-            } else if b.kind == BindingKind::Prop {
-                match b.id {
-                    n if node.node_type == NodeType::Head as u8
-                        && PropId::from_wire(n).and_then(crate::head::field).is_some() =>
-                    {
-                        let field = crate::head::field(PropId::from_wire(n).unwrap()).unwrap();
-                        attrs.push(format!("'data-head-{field}':{value}"));
-                    }
-                    n if n == PropId::NavigationKey as u16
-                        && !outlet.is_empty()
-                        && !node
-                            .bindings
-                            .iter()
-                            .any(|b| plan.binding(b).id == PropId::NavigationBack as u16) =>
-                    {
-                        inert = format!(",inert:{value}!=={outlet}")
-                    }
-                    n if n == PropId::AccessibilityRole as u16
-                        && pressable
-                        && value == "\"button\"" => {}
-                    n if PropId::from_wire(n)
-                        .is_some_and(crate::projection::props::is_presence)
-                        && value == "false" => {}
-                    n if [PropId::NavigationKey as u16, PropId::NavigationBack as u16]
-                        .contains(&n)
-                        && plan
-                            .handlers
-                            .iter()
-                            .any(|h| h.event == exact_plan::EventKind::Navigate) => {}
-                    n if n == PropId::SemanticTag as u16 => {}
-                    n if n == PropId::ListRows as u16 && node.node_type == NodeType::List as u8 => {
-                    }
-                    n if (crate::routes::joined(plan)
-                        || census.development && plan.router.is_some())
-                        && [PropId::NavigationKey as u16, PropId::NavigationBack as u16]
-                            .contains(&n) => {}
-                    n if n == PropId::Type as u16 && tag == "progress" => {}
-                    n if n == PropId::AccessibilityRole as u16
-                        && node.node_type == NodeType::Control as u8
-                        && value == "\"progressbar\"" => {}
-                    n if heading.is_some()
-                        && [
-                            PropId::AccessibilityRole as u16,
-                            PropId::AccessibilityHeadingLevel as u16,
-                            PropId::FontShorthand as u16,
-                        ]
-                        .contains(&n) => {}
-                    n if n == PropId::Text as u16 => text = Some(value),
-                    n => attrs.push(crate::projection::props::expression_at(
-                        plan,
-                        node_site,
-                        PropId::from_wire(n).ok_or("unknown property")?,
-                        &value,
-                        tag,
-                        namespace,
-                    )?),
-                }
-            } else {
-                return Err("resource binding projection".into());
+            let site = format!("binding:{}", id.0);
+            let value = census.lower(plan, b.expr, scope, &site);
+            if census.refusals.keys().any(|(owner, _)| owner == &site)
+                || invalid_element && b.id == PropId::ImageSource as u16
+            {
+                continue;
             }
+            let emitted = (|| -> Checked<()> {
+                if b.kind == BindingKind::Style {
+                    if !crate::projection::STYLES
+                        .iter()
+                        .any(|(s, ..)| *s as u16 == b.id)
+                    {
+                        return Err(format!("resource style {} projection", b.id));
+                    }
+                    if link_color(plan, &b, tag) {
+                        let mut style = exact_kernel::StyleProps::default();
+                        let style_id = exact_runner::bridge::set_binding_style(
+                            &mut style,
+                            &b,
+                            &exact_plan::Value::str("LinkText"),
+                            plan,
+                        )
+                        .map_err(|e| format!("{e:?}"))?;
+                        let color = crate::projection::styles::declaration(&style, style_id, plan)?;
+                        let ink = format!("((v)=>{{if(v==='inherit')return 'color:inherit;';if(v==='LinkText')return {};throw Error('A live routed link tint needs LinkText or inherit')}})({value})",quote(&color));
+                        link_ink = Some(ink.clone());
+                        styles.push(ink);
+                        census.record(format!("binding {}", id.0), "script");
+                        return Ok(());
+                    }
+                    let css = crate::expr::finite(plan, b.expr, scope, &mut |value| {
+                        let mut style = exact_kernel::StyleProps::default();
+                        let (result, names) = exact_kernel::style::theme::recorded(|| {
+                            if exact_runner::bridge::unsets(b.id, value) {
+                                Ok(exact_kernel::StyleId::from_bit(b.id as u32)
+                                    .expect("validated style"))
+                            } else {
+                                exact_runner::bridge::set_binding_style(&mut style, &b, value, plan)
+                            }
+                        });
+                        let id = result.map_err(|e| format!("{e:?}"))?;
+                        if !names.is_empty() {
+                            tokens.insert(id.name(), value.text().to_string());
+                        }
+                        crate::projection::styles::declaration(&style, id, plan)
+                            .map(|css| quote(&css))
+                    })?;
+                    if serde_json::from_str::<String>(&css).is_ok() {
+                        styles.push(css);
+                    } else {
+                        live_styles.push(css);
+                    }
+                } else if b.kind == BindingKind::Prop {
+                    match b.id {
+                        n if node.node_type == NodeType::Head as u8
+                            && PropId::from_wire(n).and_then(crate::head::field).is_some() =>
+                        {
+                            let field = crate::head::field(PropId::from_wire(n).unwrap()).unwrap();
+                            attrs.push(format!("'data-head-{field}':{value}"));
+                        }
+                        n if n == PropId::NavigationKey as u16
+                            && !outlet.is_empty()
+                            && !node
+                                .bindings
+                                .iter()
+                                .any(|b| plan.binding(b).id == PropId::NavigationBack as u16) =>
+                        {
+                            inert = format!(",inert:{value}!=={outlet}")
+                        }
+                        n if n == PropId::AccessibilityRole as u16
+                            && pressable
+                            && value == "\"button\"" => {}
+                        n if PropId::from_wire(n)
+                            .is_some_and(crate::projection::props::is_presence)
+                            && value == "false" => {}
+                        n if [PropId::NavigationKey as u16, PropId::NavigationBack as u16]
+                            .contains(&n)
+                            && plan
+                                .handlers
+                                .iter()
+                                .any(|h| h.event == exact_plan::EventKind::Navigate) => {}
+                        n if n == PropId::SemanticTag as u16 => {}
+                        n if n == PropId::ListRows as u16
+                            && node.node_type == NodeType::List as u8 => {}
+                        n if (crate::routes::joined(plan)
+                            || census.development && plan.router.is_some())
+                            && [PropId::NavigationKey as u16, PropId::NavigationBack as u16]
+                                .contains(&n) => {}
+                        n if n == PropId::Type as u16 && tag == "progress" => {}
+                        n if n == PropId::AccessibilityRole as u16
+                            && node.node_type == NodeType::Control as u8
+                            && value == "\"progressbar\"" => {}
+                        n if heading.is_some()
+                            && [
+                                PropId::AccessibilityRole as u16,
+                                PropId::AccessibilityHeadingLevel as u16,
+                                PropId::FontShorthand as u16,
+                            ]
+                            .contains(&n) => {}
+                        n if n == PropId::Text as u16 => text = Some(value),
+                        n => attrs.push(crate::projection::props::expression_scoped(
+                            plan,
+                            node_site,
+                            PropId::from_wire(n).ok_or("unknown property")?,
+                            &value,
+                            tag,
+                            namespace,
+                            scope,
+                        )?),
+                    }
+                } else {
+                    return Err("resource binding projection".into());
+                }
+                Ok(())
+            })();
+            census.take(site, emitted, ());
             let key = format!("binding {}", id.0);
             if !census.drops(&key) {
                 census.record(key, "script");
@@ -268,22 +354,20 @@ fn nested(
                     .filter_map(|s| serde_json::from_str::<String>(s).ok())
                     .collect(),
             );
-            let dynamic = styles
-                .iter()
-                .filter(|s| serde_json::from_str::<String>(s).is_err())
-                .cloned()
-                .collect::<Vec<_>>();
-            attrs.push(format!(
-                "style:hostStyles[{id}]{}",
-                if dynamic.is_empty() {
-                    String::new()
-                } else {
-                    format!("+{}", dynamic.join("+"))
-                }
-            ));
+            let mut style = format!("style:hostStyles[{id}]");
+            if let Some(ink) = link_ink {
+                style.push_str(&format!("+{ink}"));
+            }
+            for css in &live_styles {
+                style.push_str(&format!("+{css}"));
+            }
+            attrs.push(style);
         }
-        if census.sites.is_empty() && !styles.is_empty() {
-            attrs.push(format!("style:{}", styles.join("+")));
+        if census.sites.is_empty() {
+            styles.extend(live_styles);
+            if !styles.is_empty() {
+                attrs.push(format!("style:{}", styles.join("+")));
+            }
         }
         let mut handlers = Vec::new();
         let node_site = exact_plan::NodesId(id as u32);
@@ -300,8 +384,15 @@ fn nested(
                 census.emitted_handlers += 1;
                 continue;
             }
-            let event = crate::active::events::admit(h.event)?;
-            let mut body = lower(plan, plan.action(h.action).body, scope)?;
+            let site = format!("handler:{}", id.0);
+            let mut body = census.lower(plan, plan.action(h.action).body, scope, &site);
+            let event = match crate::active::events::admit(h.event) {
+                Ok(event) => event,
+                Err(why) => {
+                    census.refuse(&site, why);
+                    continue;
+                }
+            };
             if census.development && plan.router.is_some() && tag == "a" {
                 body = "e.preventDefault();".to_owned() + &body;
             }
@@ -326,7 +417,7 @@ fn nested(
             for (index, arg) in args.iter().enumerate().rev() {
                 body = format!(
                     "((p{index})=>{{{body}}})({});",
-                    lower(plan, plan.arg(*arg).expr, scope)?
+                    census.lower(plan, plan.arg(*arg).expr, scope, &site)
                 );
             }
             press = if !(census.development || transactional(plan)) {
@@ -368,6 +459,8 @@ fn nested(
                 census.record(key, "script");
             }
         }
+        let shell = !outlet.is_empty() && navigation_shell(plan, NodesId(id as u32));
+        let mut shell_children = None;
         let content = if let Some(markup) = crate::markup::content(plan, id)? {
             format!("children:{}", markup.rows(id))
         } else if let Some(t) = text {
@@ -375,6 +468,13 @@ fn nested(
         } else {
             format!("children:{}", {
                 let children = nested(plan, Some(NodesId(id as u32)), node.arm, census, scope)?;
+                let children = if shell {
+                    shell_children = Some(children);
+                    inert = ",inert:children.every(row=>row.inert===true)".into();
+                    "children".into()
+                } else {
+                    children
+                };
                 let property = |prop: PropId| {
                     node.bindings
                         .iter()
@@ -427,6 +527,10 @@ fn nested(
             },
             attrs.join(",")
         );
+        let row = match shell_children {
+            Some(children) => format!("((children)=>({row}))({children})"),
+            None => row,
+        };
         let row = if crate::active::events::form(plan, &node) {
             format!("{{tag:'form',key:'f{id}'+k,attrs:{{novalidate:''}},children:[{row}]}}")
         } else {
@@ -440,7 +544,7 @@ fn nested(
         .enumerate()
         .filter(|(_, r)| r.parent == parent && r.arm == arm)
     {
-        let subject = lower(plan, region.subject, scope)?;
+        let subject = census.lower(plan, region.subject, scope, &format!("region:{id}"));
         // Each arm is one frame; a row binds its item (and its index, where the plan reads one), a match's first arm its value.
         let joined = crate::routes::joined(plan);
         let v = scope.next(joined);
@@ -464,7 +568,8 @@ fn nested(
                         scope.with(Some(v.clone()), None, subject.ends_with(".failure"))
                     }
                     _ => scope.with(None, None, false),
-                };
+                }
+                .in_region(id as u32);
                 nested(plan, None, Some(a), census, &inner)
             })
             .collect::<Checked<Vec<_>>>()?;
@@ -482,10 +587,13 @@ fn nested(
             (RegionKind::When, [a,b]) if indexed => format!("...({subject}?((items,indices)=>{a})([undefined,...items],[undefined,...indices]):((items,indices)=>{b})([undefined,...items],[undefined,...indices]))"),
             (RegionKind::When, [a,b]) if joined => format!("...({subject}?((items)=>{a})([undefined,...items]):((items)=>{b})([undefined,...items]))"),
             (RegionKind::When, [a,b]) => format!("...({subject}?{a}:{b})"),
+            (RegionKind::Each, [a]) if indexed && plan.slots.iter().any(|s| s.owner.is_some() && sources::delayed(plan, &s)) => format!(
+                "...each({subject},([v,x])=>((items,indices)=>{})([v,...items],[x,...indices]),([v,x],key)=>((items,indices,parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})([v,...items],[x,...indices],k))",key()?),
             (RegionKind::Each, [a]) if indexed => format!(
                 "...each({subject},([v,x])=>((items,indices)=>{})([v,...items],[x,...indices]),([v,x],key)=>((items,indices)=>{{const k='r{id}:'+key;return {a}}})([v,...items],[x,...indices]))",key()?),
             (RegionKind::Each, [a]) if joined => format!(
                 "...each({subject},v=>((items)=>{})([v,...items]),(v,key)=>((items)=>{{const k='r{id}:'+key;return {a}}})([v,...items]))", key()?),
+            (RegionKind::Each, [a]) if plan.slots.iter().any(|s| s.owner.is_some() && sources::delayed(plan, &s)) => format!("...each({subject},{}=>{},({row},key)=>((parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})(k))", if index.is_some() { format!("({row})") } else { row.clone() }, key()?),
             (RegionKind::Each, [a]) => format!("...each({subject},{}=>{},({row},key)=>{{const k='r{id}:'+key;return {a}}})", if index.is_some() { format!("({row})") } else { row.clone() }, key()?),
             (RegionKind::Match, [a,b]) if indexed => format!("...(({v})=>((items,indices)=>{v}===null?{b}:{a})([{v},...items],[undefined,...indices]))({subject})"),
             (RegionKind::Match, [a, b]) => format!("...(({v})=>{v}===null?{b}:{a})({subject})"),
@@ -495,7 +603,38 @@ fn nested(
     }
     rows.sort_by_key(|r| r.0);
     let rows = rows.into_iter().map(|r| r.1).collect::<Vec<_>>().join(",");
-    Ok(format!("[{rows}]"))
+    let mut initializers = Vec::new();
+    if let Some(owner) = arm.filter(|_| parent.is_none()) {
+        let dynamic = plan
+            .slots
+            .iter()
+            .any(|s| s.owner == Some(owner) && sources::delayed(plan, &s));
+        if dynamic {
+            for (i, id) in slots(plan).iter().enumerate() {
+                let slot = &plan.slots[*id as usize];
+                if slot.owner == Some(owner) {
+                    initializers.push(if sources::delayed(plan, slot) {
+                        let value = census.lower(plan, slot.init, scope, &format!("slot:{id}"));
+                        format!("routeLocal({i},k,()=>{value})")
+                    } else {
+                        format!("routeLocal({i},k)")
+                    });
+                }
+            }
+        }
+    } else if parent.is_none()
+        && plan
+            .slots
+            .iter()
+            .any(|s| s.owner.is_none() && sources::delayed(plan, &s))
+    {
+        initializers.push("initialize()".into());
+    }
+    if initializers.is_empty() {
+        Ok(format!("[{rows}]"))
+    } else {
+        Ok(format!("({},[{rows}])", initializers.join(",")))
+    }
 }
 pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a [u32] {
     plan.facts.slots.get_or_init(|| reached(plan))
@@ -522,6 +661,19 @@ fn reached(plan: &Plan) -> Vec<u32> {
     for code in codes {
         reached.extend(active::access(plan, code, Opcode::LoadSlot));
     }
+    loop {
+        let before = reached.len();
+        for id in reached.clone() {
+            reached.extend(active::access(
+                plan,
+                plan.slots[id as usize].init,
+                Opcode::LoadSlot,
+            ));
+        }
+        if reached.len() == before {
+            break;
+        }
+    }
     reached
         .into_iter()
         .filter(|id| plan.router != Some(exact_plan::SlotsId(*id)))
@@ -532,17 +684,28 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         return crate::routes::script(plan, page, census);
     }
     if census.development || transactional(plan) {
-        return crate::mutation::script(plan, page, census, census.development);
+        crate::mutation::script(plan, page, census, census.development)?;
+        if census.refusals.is_empty()
+            && plan
+                .slots
+                .iter()
+                .any(|s| s.owner.is_some() && sources::delayed(plan, &s))
+        {
+            page.html =
+                crate::routes::instances(plan, plan, std::mem::take(&mut page.html), census)?;
+        }
+        return Ok(());
     }
     if plan.router.is_some() || !plan.mutations.is_empty() {
         return Err("resource routes or mutations".into());
     }
     let mut js = "<script>(()=>{const r=document.currentScript.parentElement;".to_string();
     for (id, index) in slots(plan).iter().enumerate() {
-        let slot = &plan.slots[*index as usize];
-        sources::state(plan, slot)?;
-        js.push_str(&format!("let s{id}={};", expr(plan, slot.init)?));
+        census.record(format!("slot {index}"), "script");
+        let init = sources::initial(plan, *index, census);
+        js.push_str(&format!("let s{id}={init};"));
     }
+    js.push_str(&sources::root_initializers(plan, census));
     if sources::extended(plan) {
         js.push_str(&sources::helpers(plan));
     }

@@ -184,6 +184,7 @@ grow = [
   [80, "Style observations on the page: the resolved style trace per node, by test id and by numeric node, in the development host only"],
   [919, "The fixture root publishes: the lowerings listed above, counted on the merged tree."],
   [54, "Plan-wide facts (slots read, slots written, reachable arithmetic) are computed once per plan, not once per lowered expression: the plan wrapper is 25 lines, its imports and test bindings the rest."],
+  [598, "Emitter refusal collection, scoped finite CSS and id references, activation inputs, dialog commands and implicit scrolling; duplicate audits and style alternatives are deleted, and plan-wide lowering facts are cached."],
   [9, "Published local asset literals keep their address at every route depth"],
   [1, "Name the conditional join tuple for expression lowering; 8555 to 8556 counted lines."],
 ]

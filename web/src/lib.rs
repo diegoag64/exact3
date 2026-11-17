@@ -4,8 +4,8 @@
 mod active;
 mod admission;
 mod assets;
-pub mod audit;
 mod census;
+mod commands;
 mod diagnostic;
 mod expr;
 mod head;
@@ -64,17 +64,38 @@ pub struct Build {
 struct Prepared {
     files: BTreeMap<String, Vec<u8>>,
     inputs_sha256: String,
+    closure: serde_json::Value,
+}
+
+/// Run publication preparation, collecting its refusals without writing output.
+pub fn check(options: &Build) -> Vec<Diagnostic> {
+    prepare(options).err().unwrap_or_default()
 }
 
 pub fn build(options: &Build) -> Envelope {
     let start = Instant::now();
     let (outcome, hash) = match prepare(options) {
         Ok(prepared) => match output::publish(&options.out, prepared.files) {
-            Ok(outcome) => (outcome, Some(prepared.inputs_sha256)),
+            Ok(mut outcome) => {
+                outcome.result["closure"] = prepared.closure;
+                (outcome, Some(prepared.inputs_sha256))
+            }
             Err(d) => (Outcome::refused(vec![*d]), Some(prepared.inputs_sha256)),
         },
-        Err(d) => (Outcome::refused(vec![*d]), None),
+        Err(d) => (Outcome::refused(d), None),
     };
+    let mut outcome = outcome;
+    if !outcome.findings.is_empty() {
+        let mut counts = BTreeMap::<&str, usize>::new();
+        for finding in &outcome.findings {
+            *counts.entry(&finding.id).or_default() += 1;
+        }
+        outcome.text = counts
+            .into_iter()
+            .map(|(name, count)| format!("{name}: {count}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+    }
     Envelope::new(
         Some("build"),
         outcome,
@@ -92,11 +113,35 @@ pub fn build(options: &Build) -> Envelope {
     )
 }
 
-fn prepare(options: &Build) -> Result<Prepared, Box<Diagnostic>> {
+fn prepare(options: &Build) -> Result<Prepared, Vec<Diagnostic>> {
     prepare_recorded(options, &mut census::Census::default())
 }
 
 fn prepare_recorded(
+    options: &Build,
+    census: &mut census::Census,
+) -> Result<Prepared, Vec<Diagnostic>> {
+    let result = prepare_inner(options, census);
+    match (result, census.refusals.is_empty()) {
+        (Ok(prepared), true) => Ok(prepared),
+        (Err(d), true) => Err(vec![*d]),
+        (result, false) => {
+            let app = options.app.canonicalize().unwrap();
+            let (plan, map) = contract::compile_path_mapped(&app.join("app.contract"))
+                .expect("The emission plan already compiled");
+            let mut errors = census.diagnostics(&plan::Plan::new(&plan), &map, &app);
+            if let Err(d) = result {
+                errors.push(*d);
+            }
+            errors.sort_by(|a, b| {
+                (&a.id, &a.message, &a.actual).cmp(&(&b.id, &b.message, &b.actual))
+            });
+            Err(errors)
+        }
+    }
+}
+
+fn prepare_inner(
     options: &Build,
     census: &mut census::Census,
 ) -> Result<Prepared, Box<Diagnostic>> {
@@ -223,7 +268,7 @@ fn prepare_recorded(
     })?;
     inputs.extend(assets.clone());
     let snapshot = snapshot::Snapshot::read(manifest.get("web"), &app, &mut inputs)?;
-    admission::admit(&plan, &map, &app, snapshot.is_some())?;
+    admission::admit(&plan, &map, &app, snapshot.is_some(), census)?;
     census.plan(&plan);
     let mut digest = Sha256::new();
     digest.update(b"exact-static-web-v1\0");
@@ -292,6 +337,11 @@ fn prepare_recorded(
     }
     let mut statuses = BTreeMap::new();
     for (url, file) in &routes {
+        let previous = census
+            .refusals
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
         census.native = routed
             && options.fragment.is_none()
             && !options.development
@@ -323,6 +373,13 @@ fn prepare_recorded(
                 }
                 d
             })?;
+        if file == "404.html" {
+            for (key, d) in &mut census.refusals {
+                if !previous.contains(key) {
+                    d.message = format!("Authored notfound route: {}", d.message);
+                }
+            }
+        }
         if let Some(status) = page.head.status {
             statuses.insert(file.clone(), status);
         }
@@ -390,8 +447,11 @@ fn prepare_recorded(
                 .map_err(|e| refusal(diagnostic::IO, e.to_string(), "Rebuild the site"))?,
         );
     }
-    census.finish(&plan, resource::live(&plan, snapshot.is_some()))?;
+    if census.refusals.is_empty() {
+        census.finish(&plan, resource::live(&plan, snapshot.is_some()))?;
+    }
     Ok(Prepared {
+        closure: json!(census.emitted),
         files,
         inputs_sha256: hash,
     })

@@ -1,3 +1,5 @@
+# The implicit ScrollView default corrects wprops/index.html: 9457/2721 -> 9492/2736 raw/Brotli.
+# That page declares an implicit scroll view; the other 79 prior artifacts are unchanged.
 # Brotli quality 11, window 22. The delivered closure is the one document.
 # Control names are content (LLP 1172.024 V11); the publication baseline holds
 # these named pages. Raw/Brotli before -> after, with no runtime change:
@@ -121,7 +123,7 @@ helper_brotli = 352
 [routes_source]
 # +1 formats the timer guard: a timer input already owns its transaction.
 # +1: the helper-ceiling test binds its two plans to the facts each lowering reads once.
-lines = 890 # +46 measured lines buy native fragments, routed input and computed router values, including helper pricing and hook seeds.
+lines = 947 # Main contributes 890; activation initializers, lexical scope and seeds add 54, and cached route classification adds 3.
 
 # Tabs pay for root selection and retained scalar frames; unused pages keep their exact bytes.
 # Browser-entry focus restoration adds 126 raw / 19 Brotli script bytes.
@@ -292,6 +294,22 @@ brotli = 129
 raw = 23887
 brotli = 7027
 
+# Selected instance helper: +17 raw and +12 Brotli over constant initialization.
+[activation_initializers]
+raw = 387
+brotli = 199
+root_raw = 117
+root_brotli = 78
+
+# Dialog effect validation and release are linked only by a reached command.
+[browser_commands]
+raw = 354
+brotli = 197
+
+# Navigation-only containers adopt one server row per live row before input.
+[navigation_container_boot]
+raw = 32
+brotli = 24
 # Selected metadata updater, default title and root-patch call; unused pages pay zero.
 [root_head]
 raw = 656

@@ -35,18 +35,13 @@ reproduced for the metadata and provenance tests. Production publication always 
 Compiler errors use `compile_path_all`. Engine construction uses the actual
 required link roster; all selected implementations are copied runner code.
 The raw boot and copied Caltrain bake distinguish an absent data carrier from
-an absent scene kind. The actual web publication retains its first refusal;
-the accompanying audit walks every plan node, binding, handler, resource and
-region against the emitter's tables. Existing web modules are compiled directly
-from their source paths, rather than copied into this trial. The opcode roster
-is read from the emitter's expression implementation. The shared web value audit also checks property printers, reached slot
-initializers and timer expressions. Its expression collector continues past a
-refused value using the compiled stack discipline, retaining later guards in
-the same expression. Findings deduplicate by class and owner, independently of
-the validator or source location that supplied the evidence. The collector
-also checks handler arguments and state initializers that the first-expression
-scanner did not visit. A source inventory proving every emitter refusal has an
-audit rule is still absent; this is additional coverage, not a total census.
+an absent scene kind. The web side calls the emitter's preparation check and stores every diagnostic it returns.
+That is the same pass publication uses: each reachable refused node, binding, expression,
+handler, initializer or head entry records its site and continues with a shaped placeholder.
+Any recorded refusal prevents publication. Compiler and route-enumeration failures stop
+before emission; source request/decode rows and timer/runtime hook construction can still
+stop their stage at its first refusal. The native audit remains separate.
+Findings deduplicate by class and owner, with source locations from the emitter.
 
 Apple counts distinguish absent scene kinds, fields the scene does not carry,
 input events with no carrier, absent app crates and manifest surfaces. A style

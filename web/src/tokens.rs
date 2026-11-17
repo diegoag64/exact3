@@ -82,7 +82,15 @@ fn rebuilt(app: &Path, design: &str, source: &str) -> Result<(serde_json::Value,
             crate::prepare_recorded(&build, &mut census)
         })
     })
-    .map_err(|e| format!("{}; repair the source before editing", e.message))?;
+    .map_err(|e| {
+        format!(
+            "{}; repair the source before editing",
+            e.iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })?;
     let mut shape = String::new();
     for (name, bytes) in prepared.files.iter().filter(|(n, _)| n.ends_with(".html")) {
         // The script renders the live page from its tables; the markup is the first paint.
@@ -152,7 +160,15 @@ fn edit_tokens(
             crate::prepare_recorded(&build, &mut census)
         })
     })
-    .map_err(|e| format!("{name}: {}; repair the design before editing", e.message))?;
+    .map_err(|e| {
+        format!(
+            "{name}: {}; repair the design before editing",
+            e.iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })?;
     Ok((
         edit.text,
         serde_json::json!({"styles":census.styles,"sites":census.sites}),

@@ -12,6 +12,13 @@ pub(crate) enum Disposition {
     NotYet(&'static str),
 }
 
+pub(crate) fn default_css(kind: NodeType, explicit_overflow: bool) -> &'static str {
+    match (kind, explicit_overflow) {
+        (NodeType::List | NodeType::ScrollView, false) => "overflow-y:auto;",
+        _ => "",
+    }
+}
+
 pub(crate) const fn disposition(kind: NodeType) -> Disposition {
     use Disposition::*;
     use NodeType::*;

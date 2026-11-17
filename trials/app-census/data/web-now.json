@@ -1,10 +1,24 @@
 {
-  "commit": "5d79a3902fbf0143d51deda313d2fc4413b04ff6",
+  "commit": "1c33eeda5d8b502837d940825ba8b86b11425a5e",
   "entries": [
     {
       "now": {
         "app": "apps/apple-images",
-        "audit": {},
+        "audit": {
+          "web": {
+            "style tint_color on browser images needs a template image mask; use a symbol or inline SVG with currentColor": {
+              "count": 1,
+              "example": "apple-images/app.contract:29:13",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-images/app.contract:29:13",
+                  "site": "node:9"
+                }
+              ]
+            }
+          }
+        },
         "compiler": {
           "bytes": 3390,
           "counts": {},
@@ -20,7 +34,7 @@
           "exit": 1,
           "first_findings": [
             {
-              "actual": null,
+              "actual": "node:9",
               "class": "finding",
               "consequences": [],
               "doc": "web/README.md#refusals",
@@ -37,7 +51,7 @@
                     "kind": "command"
                   },
                   "applicability": "none",
-                  "title": "Remove the named feature, or add its static projection to the element table"
+                  "title": "Remove the named requirement or add its web lowering"
                 }
               ],
               "host_fact": {
@@ -47,7 +61,90 @@
               "id": "web.static-required",
               "lost": "No site is published.",
               "message": "style tint_color on browser images needs a template image mask; use a symbol or inline SVG with currentColor",
-              "range": null,
+              "range": {
+                "column": 13,
+                "end": 1060,
+                "file": "apple-images/app.contract",
+                "line": 29,
+                "start": 723
+              },
+              "related": [],
+              "severity": "error"
+            }
+          ],
+          "session_surface": false
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
+        "app": "apps/apple-list",
+        "audit": {
+          "web": {
+            "a percentage-height root containing block": {
+              "count": 1,
+              "example": "apple-list/app.contract:55:5",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "apple-list/app.contract:55:5",
+                  "site": "node:0"
+                }
+              ]
+            }
+          }
+        },
+        "compiler": {
+          "bytes": 3117,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 7
+        },
+        "engine": {},
+        "session-web": {
+          "class": "development publication refused",
+          "location": "session/web/src/lib.rs:87"
+        },
+        "web": {
+          "exit": 1,
+          "first_findings": [
+            {
+              "actual": "node:0",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "a percentage-height root containing block",
+              "range": {
+                "column": 5,
+                "end": 1993,
+                "file": "apple-list/app.contract",
+                "line": 55,
+                "start": 1503
+              },
               "related": [],
               "severity": "error"
             }
@@ -63,61 +160,6 @@
         "app": "apps/apple-text",
         "audit": {
           "apple": {
-            "style not carried:font_style": {
-              "count": 1,
-              "example": "apps/apple-text/app.contract:12:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:12:7",
-                  "site": "binding:33"
-                }
-              ]
-            },
-            "style not carried:font_variant_numeric": {
-              "count": 1,
-              "example": "apps/apple-text/app.contract:10:9",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:10:9",
-                  "site": "binding:27"
-                }
-              ]
-            },
-            "style not carried:letter_spacing": {
-              "count": 1,
-              "example": "apps/apple-text/app.contract:11:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:11:7",
-                  "site": "binding:30"
-                }
-              ]
-            },
-            "style not carried:line_clamp": {
-              "count": 1,
-              "example": "apps/apple-text/app.contract:7:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:7:7",
-                  "site": "binding:16"
-                }
-              ]
-            },
-            "style not carried:line_height": {
-              "count": 1,
-              "example": "apps/apple-text/app.contract:13:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:13:7",
-                  "site": "binding:37"
-                }
-              ]
-            },
             "style not carried:opacity": {
               "count": 2,
               "example": "apps/apple-text/app.contract:18:7",
@@ -171,52 +213,17 @@
                   "site": "binding:72"
                 }
               ]
-            },
-            "style not carried:text_decoration_line": {
-              "count": 2,
-              "example": "apps/apple-text/app.contract:9:9",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:9:9",
-                  "site": "binding:24"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:15:7",
-                  "site": "binding:43"
-                }
-              ]
-            },
-            "style not carried:text_overflow": {
+            }
+          },
+          "web": {
+            "Route / needs request-time route enumeration": {
               "count": 1,
-              "example": "apps/apple-text/app.contract:7:7",
+              "example": "plan",
               "sites": [
                 {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:7:7",
-                  "site": "binding:17"
-                }
-              ]
-            },
-            "style not carried:white_space": {
-              "count": 3,
-              "example": "apps/apple-text/app.contract:14:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:14:7",
-                  "site": "binding:40"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:16:7",
-                  "site": "binding:46"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/apple-text/app.contract:17:7",
-                  "site": "binding:49"
+                  "evidence": "emitter refusal",
+                  "location": "plan",
+                  "site": "plan"
                 }
               ]
             }
@@ -702,133 +709,6 @@
                   "site": "binding:1546"
                 }
               ]
-            },
-            "style not carried:font_style": {
-              "count": 1,
-              "example": "apps/caltrain/app.contract:13:1",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:13:1",
-                  "site": "binding:57"
-                }
-              ]
-            },
-            "style not carried:letter_spacing": {
-              "count": 22,
-              "example": "apps/caltrain/app.contract:326:15",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:326:15",
-                  "site": "binding:273"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:390:17",
-                  "site": "binding:499"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:394:17",
-                  "site": "binding:512"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:390:17",
-                  "site": "binding:537"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:394:17",
-                  "site": "binding:550"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:431:17",
-                  "site": "binding:797"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:434:17",
-                  "site": "binding:836"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:439:17",
-                  "site": "binding:879"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:431:17",
-                  "site": "binding:1101"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:434:17",
-                  "site": "binding:1140"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:439:17",
-                  "site": "binding:1183"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:326:15",
-                  "site": "binding:1326"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:390:17",
-                  "site": "binding:1562"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:394:17",
-                  "site": "binding:1575"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:390:17",
-                  "site": "binding:1600"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:394:17",
-                  "site": "binding:1613"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:431:17",
-                  "site": "binding:1860"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:434:17",
-                  "site": "binding:1899"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:439:17",
-                  "site": "binding:1942"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:431:17",
-                  "site": "binding:2164"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:434:17",
-                  "site": "binding:2203"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:439:17",
-                  "site": "binding:2246"
-                }
-              ]
             }
           },
           "engine": {
@@ -875,537 +755,36 @@
             }
           },
           "web": {
-            "Rust data crate not linked": {
+            "Declaration activities needs a resource answer or refresh": {
               "count": 1,
-              "example": "apps/caltrain/data/Cargo.toml",
+              "example": "caltrain/app.contract:106:3",
               "sites": [
                 {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/data/Cargo.toml",
-                  "site": "data/Cargo.toml"
+                  "evidence": "emitter refusal",
+                  "location": "caltrain/app.contract:106:3",
+                  "site": "a resource answer or refresh"
                 }
               ]
             },
-            "Rust logic crate not linked": {
+            "Node 29 needs a drawing surface": {
               "count": 1,
-              "example": "apps/caltrain/logic/Cargo.toml",
+              "example": "caltrain/app.contract:255:7",
               "sites": [
                 {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/logic/Cargo.toml",
-                  "site": "logic/Cargo.toml"
+                  "evidence": "emitter refusal",
+                  "location": "caltrain/app.contract:255:7",
+                  "site": "a drawing surface"
                 }
               ]
             },
-            "a drawing surface": {
-              "count": 7,
-              "example": "web/src/admission.rs:64",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "web/src/admission.rs:64",
-                  "site": "a drawing surface:0"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "web/src/admission.rs:64",
-                  "site": "a drawing surface:1"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "web/src/admission.rs:64",
-                  "site": "a drawing surface:2"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "web/src/admission.rs:64",
-                  "site": "a drawing surface:3"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "web/src/admission.rs:64",
-                  "site": "a drawing surface:4"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "web/src/admission.rs:64",
-                  "site": "a drawing surface:5"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "web/src/admission.rs:64",
-                  "site": "a drawing surface:6"
-                }
-              ]
-            },
-            "event:Hover": {
-              "count": 12,
-              "example": "apps/caltrain/app.contract:488:5",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:488:5",
-                  "site": "handler:31"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:488:5",
-                  "site": "handler:33"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:488:5",
-                  "site": "handler:35"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:488:5",
-                  "site": "handler:45"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:488:5",
-                  "site": "handler:47"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:488:5",
-                  "site": "handler:49"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:488:5",
-                  "site": "handler:75"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:488:5",
-                  "site": "handler:77"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:488:5",
-                  "site": "handler:79"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:488:5",
-                  "site": "handler:89"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:488:5",
-                  "site": "handler:91"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:488:5",
-                  "site": "handler:93"
-                }
-              ]
-            },
-            "event:Load": {
-              "count": 2,
-              "example": "apps/caltrain/app.contract:228:17",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:228:17",
-                  "site": "handler:2"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:228:17",
-                  "site": "handler:5"
-                }
-              ]
-            },
-            "event:Message": {
-              "count": 2,
-              "example": "apps/caltrain/app.contract:228:17",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:228:17",
-                  "site": "handler:3"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:228:17",
-                  "site": "handler:6"
-                }
-              ]
-            },
-            "mutation needs a declared source": {
-              "count": 10,
-              "example": "plan:handler:11",
-              "sites": [
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:11",
-                  "site": "handler:11"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:12",
-                  "site": "handler:12"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:13",
-                  "site": "handler:13"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:14",
-                  "site": "handler:14"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:15",
-                  "site": "handler:15"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:55",
-                  "site": "handler:55"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:56",
-                  "site": "handler:56"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:57",
-                  "site": "handler:57"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:58",
-                  "site": "handler:58"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:59",
-                  "site": "handler:59"
-                }
-              ]
-            },
-            "property focusGuide projection: this property needs host behaviour beyond an HTML attribute": {
-              "count": 6,
-              "example": "apps/caltrain/app.contract:314:7",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/caltrain/app.contract:314:7",
-                  "site": "binding:1259"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/caltrain/app.contract:333:15",
-                  "site": "binding:1350"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/caltrain/app.contract:455:7",
-                  "site": "binding:1677"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/caltrain/app.contract:314:7",
-                  "site": "binding:206"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/caltrain/app.contract:333:15",
-                  "site": "binding:297"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/caltrain/app.contract:455:7",
-                  "site": "binding:614"
-                }
-              ]
-            },
-            "property fontShorthand needs its structural projection": {
+            "Static settlement failed: Data { resource: \"location\", error: UnknownSource(\"defaultLocation\") }": {
               "count": 1,
-              "example": "apps/caltrain/app.contract:13:1",
+              "example": "plan",
               "sites": [
                 {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/caltrain/app.contract:13:1",
-                  "site": "binding:59"
-                }
-              ]
-            },
-            "property navigationBack needs its structural projection": {
-              "count": 1,
-              "example": "apps/caltrain/app.contract:216:5",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/caltrain/app.contract:216:5",
-                  "site": "binding:2"
-                }
-              ]
-            },
-            "resource Command lowering": {
-              "count": 8,
-              "example": "plan:handler:16",
-              "sites": [
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:16",
-                  "site": "handler:16"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:17",
-                  "site": "handler:17"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:51",
-                  "site": "handler:51"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:52",
-                  "site": "handler:52"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:60",
-                  "site": "handler:60"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:61",
-                  "site": "handler:61"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:7",
-                  "site": "handler:7"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:8",
-                  "site": "handler:8"
-                }
-              ]
-            },
-            "resource needs a declared source": {
-              "count": 11,
-              "example": "apps/caltrain/app.contract:106:3",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:106:3",
-                  "site": "resource:0:activities"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:109:3",
-                  "site": "resource:1:clock"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:142:3",
-                  "site": "resource:2:location"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:144:3",
-                  "site": "resource:3:station"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:145:3",
-                  "site": "resource:4:northBoard"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:146:3",
-                  "site": "resource:5:southBoard"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:147:3",
-                  "site": "resource:6:nearby"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:148:3",
-                  "site": "resource:7:allStations"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:149:3",
-                  "site": "resource:8:matches"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:150:3",
-                  "site": "resource:9:delivery"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:151:3",
-                  "site": "resource:10:viewport"
-                }
-              ]
-            },
-            "resource node projection": {
-              "count": 9,
-              "example": "apps/caltrain/app.contract:228:17",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:228:17",
-                  "site": "node:17:WebView"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:228:17",
-                  "site": "node:25:WebView"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:255:7",
-                  "site": "node:29:Canvas"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:397:11",
-                  "site": "node:95:Canvas"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:413:15",
-                  "site": "node:107:Canvas"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:413:15",
-                  "site": "node:156:Canvas"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:397:11",
-                  "site": "node:268:Canvas"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:413:15",
-                  "site": "node:280:Canvas"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:413:15",
-                  "site": "node:329:Canvas"
-                }
-              ]
-            },
-            "resource property focusGuide projection": {
-              "count": 6,
-              "example": "apps/caltrain/app.contract:314:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:314:7",
-                  "site": "binding:206"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:333:15",
-                  "site": "binding:297"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:455:7",
-                  "site": "binding:614"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:314:7",
-                  "site": "binding:1259"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:333:15",
-                  "site": "binding:1350"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:455:7",
-                  "site": "binding:1677"
-                }
-              ]
-            },
-            "resource property sandbox projection": {
-              "count": 2,
-              "example": "apps/caltrain/app.contract:228:17",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:228:17",
-                  "site": "binding:113"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:228:17",
-                  "site": "binding:153"
-                }
-              ]
-            },
-            "resource property src projection": {
-              "count": 2,
-              "example": "apps/caltrain/app.contract:228:17",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:228:17",
-                  "site": "binding:112"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:228:17",
-                  "site": "binding:152"
-                }
-              ]
-            },
-            "resource standard function:PerformanceNow": {
-              "count": 1,
-              "example": "plan:timer:0",
-              "sites": [
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:timer:0",
-                  "site": "timer:0"
-                }
-              ]
-            },
-            "resource style needs finite literal alternatives; use constant CSS values in each branch": {
-              "count": 1,
-              "example": "apps/caltrain/app.contract:216:5",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/caltrain/app.contract:216:5",
-                  "site": "binding:9"
-                }
-              ]
-            },
-            "source state initializer `nowMs` reads state `seededEpoch`; use a constant value": {
-              "count": 1,
-              "example": "plan:slot:2",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "plan:slot:2",
-                  "site": "slot:2"
+                  "evidence": "emitter refusal",
+                  "location": "plan",
+                  "site": "plan"
                 }
               ]
             }
@@ -1465,6 +844,76 @@
                 "line": 106,
                 "start": 3766
               },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "a drawing surface",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": "A route whose complete state settles at build time",
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement, or build this route with an emitter that supports active regions"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "Node 29 needs a drawing surface",
+              "range": {
+                "column": 7,
+                "end": 12837,
+                "file": "caltrain/app.contract",
+                "line": 255,
+                "start": 12451
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": null,
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Provide a finite cold URL closure"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "Static settlement failed: Data { resource: \"location\", error: UnknownSource(\"defaultLocation\") }",
+              "range": null,
               "related": [],
               "severity": "error"
             }
@@ -3300,83 +2749,6 @@
                 }
               ]
             },
-            "style not carried:font_style": {
-              "count": 9,
-              "example": "apps/duo-lab/app.contract:5:1",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:5:1",
-                  "site": "binding:76"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:112:11",
-                  "site": "binding:2114"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:113:11",
-                  "site": "binding:2118"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:112:11",
-                  "site": "binding:2145"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:113:11",
-                  "site": "binding:2149"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:386:7",
-                  "site": "binding:2180"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:386:7",
-                  "site": "binding:2358"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:386:7",
-                  "site": "binding:2539"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:335:23",
-                  "site": "binding:2714"
-                }
-              ]
-            },
-            "style not carried:font_variant_numeric": {
-              "count": 4,
-              "example": "apps/duo-lab/arrangement.contract:101:11",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:101:11",
-                  "site": "binding:1260"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:101:11",
-                  "site": "binding:1370"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:101:11",
-                  "site": "binding:1609"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:101:11",
-                  "site": "binding:1719"
-                }
-              ]
-            },
             "style not carried:hyphens": {
               "count": 13,
               "example": "apps/duo-lab/app.contract:214:25",
@@ -3445,37 +2817,6 @@
                   "evidence": "refusal-table audit; all plan sites, including unmounted arms",
                   "location": "apps/duo-lab/app.contract:274:25",
                   "site": "binding:906"
-                }
-              ]
-            },
-            "style not carried:line_height": {
-              "count": 5,
-              "example": "apps/duo-lab/app.contract:298:27",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:298:27",
-                  "site": "binding:1047"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:426:17",
-                  "site": "binding:2340"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:426:17",
-                  "site": "binding:2518"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:426:17",
-                  "site": "binding:2699"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:357:23",
-                  "site": "binding:2925"
                 }
               ]
             },
@@ -3627,17 +2968,6 @@
                   "site": "binding:2825"
                 }
               ]
-            },
-            "style not carried:white_space": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:357:23",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:357:23",
-                  "site": "binding:2893"
-                }
-              ]
             }
           },
           "engine": {
@@ -3679,1630 +3009,25 @@
             }
           },
           "web": {
-            "dimension height projection": {
-              "count": 5,
-              "example": "apps/duo-lab/arrangement.contract:91:5",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:91:5",
-                  "site": "binding:1169"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:91:5",
-                  "site": "binding:1332"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:91:5",
-                  "site": "binding:1518"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:91:5",
-                  "site": "binding:1681"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:322:25",
-                  "site": "binding:2345"
-                }
-              ]
-            },
-            "dimension left projection": {
-              "count": 2,
-              "example": "apps/duo-lab/app.contract:318:23",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:318:23",
-                  "site": "binding:2303"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:348:21",
-                  "site": "binding:2811"
-                }
-              ]
-            },
-            "dimension margin_left projection": {
-              "count": 4,
-              "example": "apps/duo-lab/app.contract:210:21",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:210:21",
-                  "site": "binding:136"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:261:21",
-                  "site": "binding:690"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:334:21",
-                  "site": "binding:2709"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:342:21",
-                  "site": "binding:2766"
-                }
-              ]
-            },
-            "dimension margin_right projection": {
-              "count": 4,
-              "example": "apps/duo-lab/app.contract:210:21",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:210:21",
-                  "site": "binding:137"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:261:21",
-                  "site": "binding:691"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:334:21",
-                  "site": "binding:2710"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:342:21",
-                  "site": "binding:2767"
-                }
-              ]
-            },
-            "dimension max_height projection": {
+            "Declaration paneSupport needs a resource answer or refresh": {
               "count": 1,
-              "example": "apps/duo-lab/app.contract:348:21",
+              "example": "duo-lab/app.contract:103:3",
               "sites": [
                 {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:348:21",
-                  "site": "binding:2814"
+                  "evidence": "emitter refusal",
+                  "location": "duo-lab/app.contract:103:3",
+                  "site": "a resource answer or refresh"
                 }
               ]
             },
-            "dimension padding_bottom projection": {
-              "count": 11,
-              "example": "apps/duo-lab/arrangement.contract:92:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1174"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1337"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1523"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1686"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:315:23",
-                  "site": "binding:2170"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:318:23",
-                  "site": "binding:2309"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:325:25",
-                  "site": "binding:2486"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:331:25",
-                  "site": "binding:2667"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:334:21",
-                  "site": "binding:2704"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:342:21",
-                  "site": "binding:2761"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:348:21",
-                  "site": "binding:2818"
-                }
-              ]
-            },
-            "dimension padding_left projection": {
-              "count": 17,
-              "example": "apps/duo-lab/app.contract:202:19",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:202:19",
-                  "site": "binding:108"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:254:23",
-                  "site": "binding:666"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:278:23",
-                  "site": "binding:930"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:282:19",
-                  "site": "binding:948"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:287:23",
-                  "site": "binding:975"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:292:19",
-                  "site": "binding:1010"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:295:21",
-                  "site": "binding:1033"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1175"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1338"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1524"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1687"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:315:23",
-                  "site": "binding:2171"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:322:25",
-                  "site": "binding:2349"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:325:25",
-                  "site": "binding:2487"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:328:25",
-                  "site": "binding:2530"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:331:25",
-                  "site": "binding:2668"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:358:7",
-                  "site": "binding:2930"
-                }
-              ]
-            },
-            "dimension padding_right projection": {
-              "count": 18,
-              "example": "apps/duo-lab/app.contract:202:19",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:202:19",
-                  "site": "binding:106"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:254:23",
-                  "site": "binding:667"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:278:23",
-                  "site": "binding:931"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:282:19",
-                  "site": "binding:946"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:287:23",
-                  "site": "binding:976"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:292:19",
-                  "site": "binding:1008"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:295:21",
-                  "site": "binding:1034"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1176"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1339"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1525"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1688"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:318:23",
-                  "site": "binding:2308"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:322:25",
-                  "site": "binding:2348"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:325:25",
-                  "site": "binding:2485"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:328:25",
-                  "site": "binding:2529"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:331:25",
-                  "site": "binding:2666"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:334:21",
-                  "site": "binding:2712"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:342:21",
-                  "site": "binding:2769"
-                }
-              ]
-            },
-            "dimension padding_top projection": {
-              "count": 13,
-              "example": "apps/duo-lab/app.contract:202:19",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:202:19",
-                  "site": "binding:105"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:282:19",
-                  "site": "binding:945"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:292:19",
-                  "site": "binding:1007"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1173"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1336"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1522"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:92:7",
-                  "site": "binding:1685"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:315:23",
-                  "site": "binding:2169"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:318:23",
-                  "site": "binding:2307"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:322:25",
-                  "site": "binding:2347"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:328:25",
-                  "site": "binding:2528"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:334:21",
-                  "site": "binding:2703"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:342:21",
-                  "site": "binding:2760"
-                }
-              ]
-            },
-            "dimension right projection": {
+            "Static settlement failed: Data { resource: \"paneSupport\", error: UnknownSource(\"arrangementSupport\") }": {
               "count": 1,
-              "example": "apps/duo-lab/app.contract:348:21",
+              "example": "plan",
               "sites": [
                 {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:348:21",
-                  "site": "binding:2812"
-                }
-              ]
-            },
-            "dimension top projection": {
-              "count": 5,
-              "example": "apps/duo-lab/arrangement.contract:91:5",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:91:5",
-                  "site": "binding:1163"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:91:5",
-                  "site": "binding:1326"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:91:5",
-                  "site": "binding:1512"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:91:5",
-                  "site": "binding:1675"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:325:25",
-                  "site": "binding:2481"
-                }
-              ]
-            },
-            "dimension width projection": {
-              "count": 6,
-              "example": "apps/duo-lab/arrangement.contract:91:5",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:91:5",
-                  "site": "binding:1168"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:91:5",
-                  "site": "binding:1331"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:91:5",
-                  "site": "binding:1517"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:91:5",
-                  "site": "binding:1680"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:315:23",
-                  "site": "binding:2166"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:318:23",
-                  "site": "binding:2304"
-                }
-              ]
-            },
-            "event:Heightrelease": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:349:23",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:349:23",
-                  "site": "handler:73"
-                }
-              ]
-            },
-            "id reference \"panel-arrangement\" from site Some(445) matches target sites []; give exactly one target in the same row or one unconditional target": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:377:9",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:377:9",
-                  "site": "binding:3014"
-                }
-              ]
-            },
-            "id reference \"panel-combos\" from site Some(439) matches target sites []; give exactly one target in the same row or one unconditional target": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:371:9",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:371:9",
-                  "site": "binding:2988"
-                }
-              ]
-            },
-            "id reference \"panel-fold\" from site Some(427) matches target sites []; give exactly one target in the same row or one unconditional target": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:359:9",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:359:9",
-                  "site": "binding:2936"
-                }
-              ]
-            },
-            "id reference \"panel-images\" from site Some(433) matches target sites []; give exactly one target in the same row or one unconditional target": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:365:9",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:365:9",
-                  "site": "binding:2962"
-                }
-              ]
-            },
-            "id reference \"panel-keyboard\" from site Some(442) matches target sites []; give exactly one target in the same row or one unconditional target": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:374:9",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:374:9",
-                  "site": "binding:3001"
-                }
-              ]
-            },
-            "id reference \"panel-panes\" from site Some(430) matches target sites []; give exactly one target in the same row or one unconditional target": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:362:9",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:362:9",
-                  "site": "binding:2949"
-                }
-              ]
-            },
-            "id reference \"panel-reflow\" from site Some(436) matches target sites []; give exactly one target in the same row or one unconditional target": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:368:9",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:368:9",
-                  "site": "binding:2975"
-                }
-              ]
-            },
-            "id references need a constant target; author a stable id": {
-              "count": 31,
-              "example": "apps/duo-lab/arrangement.contract:106:11",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement.contract:106:11",
-                  "site": "binding:1291"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement.contract:108:11",
-                  "site": "binding:1300"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement.contract:106:11",
-                  "site": "binding:1401"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement.contract:108:11",
-                  "site": "binding:1410"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement.contract:106:11",
-                  "site": "binding:1640"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement.contract:108:11",
-                  "site": "binding:1649"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement.contract:106:11",
-                  "site": "binding:1750"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement.contract:108:11",
-                  "site": "binding:1759"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:40:11",
-                  "site": "binding:1811"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:42:11",
-                  "site": "binding:1820"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:1844"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:1854"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:1864"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:1874"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:96:5",
-                  "site": "binding:1886"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:96:5",
-                  "site": "binding:1895"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:96:5",
-                  "site": "binding:1904"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:96:5",
-                  "site": "binding:1913"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:1934"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:1944"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:1954"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:1972"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:1982"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:1992"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:2010"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:2020"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:2030"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:2040"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:2058"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:2068"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:87:5",
-                  "site": "binding:2078"
-                }
-              ]
-            },
-            "property destructive projection: this property needs host behaviour beyond an HTML attribute": {
-              "count": 4,
-              "example": "apps/duo-lab/arrangement.contract:108:11",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement.contract:108:11",
-                  "site": "binding:1301"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement.contract:108:11",
-                  "site": "binding:1411"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement.contract:108:11",
-                  "site": "binding:1650"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement.contract:108:11",
-                  "site": "binding:1760"
-                }
-              ]
-            },
-            "property fontShorthand needs its structural projection": {
-              "count": 9,
-              "example": "apps/duo-lab/arrangement-view.contract:112:11",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:112:11",
-                  "site": "binding:2116"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:113:11",
-                  "site": "binding:2120"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:112:11",
-                  "site": "binding:2147"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:113:11",
-                  "site": "binding:2151"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:386:7",
-                  "site": "binding:2182"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:386:7",
-                  "site": "binding:2360"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:386:7",
-                  "site": "binding:2541"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:335:23",
-                  "site": "binding:2716"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:5:1",
-                  "site": "binding:78"
-                }
-              ]
-            },
-            "property groupedAction projection: this property needs host behaviour beyond an HTML attribute": {
-              "count": 6,
-              "example": "apps/duo-lab/app.contract:219:25",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:219:25",
-                  "site": "binding:252"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:223:25",
-                  "site": "binding:296"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:232:25",
-                  "site": "binding:407"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:248:25",
-                  "site": "binding:609"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:265:25",
-                  "site": "binding:759"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:274:25",
-                  "site": "binding:893"
-                }
-              ]
-            },
-            "property groupedRowSeparator projection: this property needs host behaviour beyond an HTML attribute": {
-              "count": 18,
-              "example": "apps/duo-lab/app.contract:214:25",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:214:25",
-                  "site": "binding:190"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:219:25",
-                  "site": "binding:253"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:221:25",
-                  "site": "binding:276"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:223:25",
-                  "site": "binding:297"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:225:25",
-                  "site": "binding:320"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:230:25",
-                  "site": "binding:382"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:232:25",
-                  "site": "binding:408"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:234:25",
-                  "site": "binding:432"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:239:25",
-                  "site": "binding:494"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:241:25",
-                  "site": "binding:520"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:243:25",
-                  "site": "binding:547"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:248:25",
-                  "site": "binding:610"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:250:25",
-                  "site": "binding:633"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:263:25",
-                  "site": "binding:734"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:265:25",
-                  "site": "binding:760"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:269:27",
-                  "site": "binding:816"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:272:25",
-                  "site": "binding:868"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:274:25",
-                  "site": "binding:894"
-                }
-              ]
-            },
-            "property hatch projection: this property needs host behaviour beyond an HTML attribute": {
-              "count": 12,
-              "example": "apps/duo-lab/app.contract:201:17",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:201:17",
-                  "site": "binding:100"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement.contract:31:7",
-                  "site": "binding:1145"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement.contract:31:7",
-                  "site": "binding:1494"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:74:7",
-                  "site": "binding:2084"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:109:5",
-                  "site": "binding:2092"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:109:5",
-                  "site": "binding:2123"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:231:27",
-                  "site": "binding:397"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:240:27",
-                  "site": "binding:509"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:242:27",
-                  "site": "binding:535"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:256:25",
-                  "site": "binding:672"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:264:27",
-                  "site": "binding:749"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:273:27",
-                  "site": "binding:883"
-                }
-              ]
-            },
-            "property heightDragFor projection: this property needs host behaviour beyond an HTML attribute": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:349:23",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:349:23",
-                  "site": "binding:2828"
-                }
-              ]
-            },
-            "property interactiveWidget projection: document metadata needs its supported head field projection": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:195:5",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:195:5",
-                  "site": "binding:5"
-                }
-              ]
-            },
-            "property listStyle projection: this property needs host behaviour beyond an HTML attribute": {
-              "count": 2,
-              "example": "apps/duo-lab/app.contract:210:21",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:210:21",
-                  "site": "binding:135"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:261:21",
-                  "site": "binding:689"
-                }
-              ]
-            },
-            "property navigationBack needs its structural projection": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:195:5",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:195:5",
-                  "site": "binding:3"
-                }
-              ]
-            },
-            "property retainFocus projection: this property needs host behaviour beyond an HTML attribute": {
-              "count": 3,
-              "example": "apps/duo-lab/app.contract:205:23",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:205:23",
-                  "site": "binding:124"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:232:25",
-                  "site": "binding:424"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/duo-lab/app.contract:265:25",
-                  "site": "binding:776"
-                }
-              ]
-            },
-            "resource Command lowering": {
-              "count": 9,
-              "example": "plan:handler:1",
-              "sites": [
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:1",
-                  "site": "handler:1"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:13",
-                  "site": "handler:13"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:15",
-                  "site": "handler:15"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:17",
-                  "site": "handler:17"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:28",
-                  "site": "handler:28"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:32",
-                  "site": "handler:32"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:44",
-                  "site": "handler:44"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:48",
-                  "site": "handler:48"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "plan:handler:74",
-                  "site": "handler:74"
-                }
-              ]
-            },
-            "resource NativeProps lowering": {
-              "count": 5,
-              "example": "apps/duo-lab/app.contract:201:17",
-              "sites": [
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "apps/duo-lab/app.contract:201:17",
-                  "site": "binding:103"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "apps/duo-lab/arrangement.contract:31:7",
-                  "site": "binding:1154"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "apps/duo-lab/arrangement.contract:31:7",
-                  "site": "binding:1503"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:36:5",
-                  "site": "binding:1786"
-                },
-                {
-                  "evidence": "shared emitter expression audit",
-                  "location": "apps/duo-lab/arrangement-view.contract:74:7",
-                  "site": "binding:2090"
-                }
-              ]
-            },
-            "resource needs a declared source": {
-              "count": 9,
-              "example": "apps/duo-lab/app.contract:103:3",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:103:3",
-                  "site": "resource:0:paneSupport"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:104:3",
-                  "site": "resource:1:viewport"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:105:3",
-                  "site": "resource:2:items"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:106:3",
-                  "site": "resource:3:rows"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:107:3",
-                  "site": "resource:4:doc"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:108:3",
-                  "site": "resource:5:feed"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:109:3",
-                  "site": "resource:6:keyboardRows"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:18:3",
-                  "site": "resource:7:viewport@ArrangementScreen"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:20:3",
-                  "site": "resource:8:viewport@ArrangementView"
-                }
-              ]
-            },
-            "resource property dataset projection": {
-              "count": 5,
-              "example": "apps/duo-lab/app.contract:201:17",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:201:17",
-                  "site": "binding:103"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:31:7",
-                  "site": "binding:1154"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:31:7",
-                  "site": "binding:1503"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:36:5",
-                  "site": "binding:1786"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:74:7",
-                  "site": "binding:2090"
-                }
-              ]
-            },
-            "resource property destructive projection": {
-              "count": 4,
-              "example": "apps/duo-lab/arrangement.contract:108:11",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:108:11",
-                  "site": "binding:1301"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:108:11",
-                  "site": "binding:1411"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:108:11",
-                  "site": "binding:1650"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:108:11",
-                  "site": "binding:1760"
-                }
-              ]
-            },
-            "resource property groupedAction projection": {
-              "count": 6,
-              "example": "apps/duo-lab/app.contract:219:25",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:219:25",
-                  "site": "binding:252"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:223:25",
-                  "site": "binding:296"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:232:25",
-                  "site": "binding:407"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:248:25",
-                  "site": "binding:609"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:265:25",
-                  "site": "binding:759"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:274:25",
-                  "site": "binding:893"
-                }
-              ]
-            },
-            "resource property groupedRowSeparator projection": {
-              "count": 18,
-              "example": "apps/duo-lab/app.contract:214:25",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:214:25",
-                  "site": "binding:190"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:219:25",
-                  "site": "binding:253"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:221:25",
-                  "site": "binding:276"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:223:25",
-                  "site": "binding:297"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:225:25",
-                  "site": "binding:320"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:230:25",
-                  "site": "binding:382"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:232:25",
-                  "site": "binding:408"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:234:25",
-                  "site": "binding:432"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:239:25",
-                  "site": "binding:494"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:241:25",
-                  "site": "binding:520"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:243:25",
-                  "site": "binding:547"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:248:25",
-                  "site": "binding:610"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:250:25",
-                  "site": "binding:633"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:263:25",
-                  "site": "binding:734"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:265:25",
-                  "site": "binding:760"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:269:27",
-                  "site": "binding:816"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:272:25",
-                  "site": "binding:868"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:274:25",
-                  "site": "binding:894"
-                }
-              ]
-            },
-            "resource property hatch projection": {
-              "count": 12,
-              "example": "apps/duo-lab/app.contract:201:17",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:201:17",
-                  "site": "binding:100"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:231:27",
-                  "site": "binding:397"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:240:27",
-                  "site": "binding:509"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:242:27",
-                  "site": "binding:535"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:256:25",
-                  "site": "binding:672"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:264:27",
-                  "site": "binding:749"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:273:27",
-                  "site": "binding:883"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:31:7",
-                  "site": "binding:1145"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement.contract:31:7",
-                  "site": "binding:1494"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:74:7",
-                  "site": "binding:2084"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:109:5",
-                  "site": "binding:2092"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:109:5",
-                  "site": "binding:2123"
-                }
-              ]
-            },
-            "resource property heightDragFor projection": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:349:23",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:349:23",
-                  "site": "binding:2828"
-                }
-              ]
-            },
-            "resource property interactiveWidget projection": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:195:5",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:195:5",
-                  "site": "binding:5"
-                }
-              ]
-            },
-            "resource property listStyle projection": {
-              "count": 2,
-              "example": "apps/duo-lab/app.contract:210:21",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:210:21",
-                  "site": "binding:135"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:261:21",
-                  "site": "binding:689"
-                }
-              ]
-            },
-            "resource property retainFocus projection": {
-              "count": 3,
-              "example": "apps/duo-lab/app.contract:205:23",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:205:23",
-                  "site": "binding:124"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:232:25",
-                  "site": "binding:424"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:265:25",
-                  "site": "binding:776"
-                }
-              ]
-            },
-            "resource style needs finite literal alternatives; use constant CSS values in each branch": {
-              "count": 5,
-              "example": "apps/duo-lab/app.contract:334:21",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:334:21",
-                  "site": "binding:2711"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:342:21",
-                  "site": "binding:2768"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:348:21",
-                  "site": "binding:2813"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:348:21",
-                  "site": "binding:2817"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:348:21",
-                  "site": "binding:2819"
-                }
-              ]
-            },
-            "source state initializer `settings#11` reads state `arrangementSeed`; use a constant value": {
-              "count": 1,
-              "example": "plan:slot:27",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "plan:slot:27",
-                  "site": "slot:27"
-                }
-              ]
-            },
-            "style position_area projection": {
-              "count": 4,
-              "example": "apps/duo-lab/arrangement-view.contract:57:9",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:57:9",
-                  "site": "binding:1926"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:61:9",
-                  "site": "binding:1964"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:65:9",
-                  "site": "binding:2002"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/arrangement-view.contract:70:9",
-                  "site": "binding:2050"
-                }
-              ]
-            },
-            "style transition projection": {
-              "count": 1,
-              "example": "apps/duo-lab/app.contract:348:21",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/duo-lab/app.contract:348:21",
-                  "site": "binding:2825"
+                  "evidence": "emitter refusal",
+                  "location": "plan",
+                  "site": "plan"
                 }
               ]
             }
@@ -5357,6 +3082,38 @@
                 "line": 103,
                 "start": 2760
               },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": null,
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named feature, or add its static projection to the element table"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "Static settlement failed: Data { resource: \"paneSupport\", error: UnknownSource(\"arrangementSupport\") }",
+              "range": null,
               "related": [],
               "severity": "error"
             }
@@ -6931,19 +4688,7 @@
       "now": {
         "app": "apps/forma-starter",
         "audit": {
-          "apple": {
-            "style not carried:font_variant_numeric": {
-              "count": 1,
-              "example": "apps/forma-starter/app.contract:20:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/forma-starter/app.contract:20:7",
-                  "site": "binding:47"
-                }
-              ]
-            }
-          }
+          "web": {}
         },
         "compiler": {
           "bytes": 2570,
@@ -7115,7 +4860,9 @@
     {
       "now": {
         "app": "apps/hello",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 442,
           "counts": {},
@@ -7215,7 +4962,9 @@
     {
       "now": {
         "app": "apps/notes",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 4527,
           "counts": {},
@@ -7334,225 +5083,25 @@
         "app": "apps/product-tabs",
         "audit": {
           "web": {
-            "Bool lowering": {
-              "count": 3,
-              "example": "plan:handler:10",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "plan:handler:10",
-                  "site": "handler:10"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "plan:handler:11",
-                  "site": "handler:11"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "plan:handler:9",
-                  "site": "handler:9"
-                }
-              ]
-            },
-            "Eq lowering": {
-              "count": 6,
-              "example": "apps/product-tabs/app.contract:32:9",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:32:9",
-                  "site": "binding:15"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:34:9",
-                  "site": "binding:25"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:36:9",
-                  "site": "binding:35"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:39:9",
-                  "site": "binding:47"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:41:11",
-                  "site": "binding:61"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:43:11",
-                  "site": "binding:70"
-                }
-              ]
-            },
-            "active binding beyond text or input value": {
-              "count": 8,
-              "example": "apps/product-tabs/app.contract:32:9",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:32:9",
-                  "site": "binding:15"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:34:9",
-                  "site": "binding:25"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:36:9",
-                  "site": "binding:35"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:38:7",
-                  "site": "binding:44"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:41:11",
-                  "site": "binding:61"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:43:11",
-                  "site": "binding:70"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:46:11",
-                  "site": "binding:85"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:59:7",
-                  "site": "binding:137"
-                }
-              ]
-            },
-            "active binding beyond text, input value or image source": {
-              "count": 8,
-              "example": "apps/product-tabs/app.contract:59:7",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/product-tabs/app.contract:59:7",
-                  "site": "binding:137"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/product-tabs/app.contract:32:9",
-                  "site": "binding:15"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/product-tabs/app.contract:34:9",
-                  "site": "binding:25"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/product-tabs/app.contract:36:9",
-                  "site": "binding:35"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/product-tabs/app.contract:38:7",
-                  "site": "binding:44"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/product-tabs/app.contract:41:11",
-                  "site": "binding:61"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/product-tabs/app.contract:43:11",
-                  "site": "binding:70"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/product-tabs/app.contract:46:11",
-                  "site": "binding:85"
-                }
-              ]
-            },
-            "mutable region structure": {
+            "Plan needs mutable region structure": {
               "count": 1,
-              "example": "apps/product-tabs/app.contract:65:9",
+              "example": "plan",
               "sites": [
                 {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:65:9",
-                  "site": "region:0"
+                  "evidence": "emitter refusal",
+                  "location": "plan",
+                  "site": "mutable region structure"
                 }
               ]
             },
-            "non-scalar or persisted active state": {
-              "count": 8,
-              "example": "apps/product-tabs/app.contract:38:7",
+            "Unreachable link /returns": {
+              "count": 1,
+              "example": "product-tabs/app.contract:57:7",
               "sites": [
                 {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:38:7",
-                  "site": "binding:44"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:46:11",
-                  "site": "binding:85"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:54:9",
-                  "site": "binding:118"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/product-tabs/app.contract:59:7",
-                  "site": "binding:137"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "plan:handler:5",
-                  "site": "handler:5"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "plan:handler:6",
-                  "site": "handler:6"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "plan:handler:7",
-                  "site": "handler:7"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "plan:handler:8",
-                  "site": "handler:8"
-                }
-              ]
-            },
-            "property type is not supported on progress; use its declared element": {
-              "count": 2,
-              "example": "apps/product-tabs/app.contract:53:9",
-              "sites": [
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/product-tabs/app.contract:53:9",
-                  "site": "binding:109"
-                },
-                {
-                  "evidence": "shared emitter value audit",
-                  "location": "apps/product-tabs/app.contract:54:9",
-                  "site": "binding:115"
+                  "evidence": "emitter refusal",
+                  "location": "product-tabs/app.contract:57:7",
+                  "site": "binding:131"
                 }
               ]
             }
@@ -7603,6 +5152,44 @@
               "range": null,
               "related": [],
               "severity": "error"
+            },
+            {
+              "actual": "binding:131",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "Unreachable link /returns",
+              "range": {
+                "column": 7,
+                "end": 2642,
+                "file": "product-tabs/app.contract",
+                "line": 57,
+                "start": 2557
+              },
+              "related": [],
+              "severity": "error"
             }
           ],
           "session_surface": false
@@ -7614,7 +5201,9 @@
     {
       "now": {
         "app": "apps/studio",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 7121,
           "counts": {},
@@ -7703,34 +5292,9 @@
                   "site": "node:198"
                 }
               ]
-            },
-            "style not carried:font_variant_numeric": {
-              "count": 4,
-              "example": "apps/web-fixture/app.contract:75:11",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/app.contract:75:11",
-                  "site": "binding:38"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/app.contract:101:11",
-                  "site": "binding:342"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/app.contract:134:21",
-                  "site": "binding:418"
-                },
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/app.contract:176:7",
-                  "site": "binding:480"
-                }
-              ]
             }
-          }
+          },
+          "web": {}
         },
         "compiler": {
           "bytes": 49785,
@@ -7870,8 +5434,32 @@
     },
     {
       "now": {
+        "app": "apps/web-fixture/back-hint",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 535,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 2
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
         "app": "apps/web-fixture/clock",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 2480,
           "counts": {},
@@ -8013,7 +5601,9 @@
     {
       "now": {
         "app": "apps/web-fixture/counter",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 1840,
           "counts": {},
@@ -8120,8 +5710,32 @@
     },
     {
       "now": {
+        "app": "apps/web-fixture/dialog-command",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 1829,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 11
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
         "app": "apps/web-fixture/draft",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 2363,
           "counts": {},
@@ -8217,6 +5831,28 @@
         }
       },
       "stored_commit": "39a095395b8a5138c0a96c83a6c3b553e11fec62"
+    },
+    {
+      "now": {
+        "app": "apps/web-fixture/dynamic-controls",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 1948,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 10
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
     },
     {
       "now": {
@@ -8322,7 +5958,8 @@
                 }
               ]
             }
-          }
+          },
+          "web": {}
         },
         "compiler": {
           "bytes": 3654,
@@ -8343,7 +5980,9 @@
     {
       "now": {
         "app": "apps/web-fixture/expr",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 11808,
           "counts": {},
@@ -8458,7 +6097,9 @@
     {
       "now": {
         "app": "apps/web-fixture/feed",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 2636,
           "counts": {},
@@ -8570,6 +6211,72 @@
     },
     {
       "now": {
+        "app": "apps/web-fixture/finite-values",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 1524,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 5
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
+        "app": "apps/web-fixture/list-default",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 1808,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 8
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
+        "app": "apps/web-fixture/navigation-shell",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 2803,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 10
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
         "app": "apps/web-fixture/nodes",
         "audit": {
           "apple": {
@@ -8606,7 +6313,8 @@
                 }
               ]
             }
-          }
+          },
+          "web": {}
         },
         "compiler": {
           "bytes": 1408,
@@ -8754,7 +6462,9 @@
     {
       "now": {
         "app": "apps/web-fixture/pages",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 3865,
           "counts": {},
@@ -8871,7 +6581,9 @@
     {
       "now": {
         "app": "apps/web-fixture/products",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 2798,
           "counts": {},
@@ -8987,19 +6699,7 @@
       "now": {
         "app": "apps/web-fixture/reach",
         "audit": {
-          "apple": {
-            "gesture/event not carried:Reachend": {
-              "count": 1,
-              "example": "apps/web-fixture/reach/app.contract:20:7",
-              "sites": [
-                {
-                  "evidence": "refusal-table audit; all plan sites, including unmounted arms",
-                  "location": "apps/web-fixture/reach/app.contract:20:7",
-                  "site": "handler:0"
-                }
-              ]
-            }
-          }
+          "web": {}
         },
         "compiler": {
           "bytes": 1643,
@@ -9019,8 +6719,234 @@
     },
     {
       "now": {
+        "app": "apps/web-fixture/refusals",
+        "audit": {
+          "web": {
+            "browser Command focus needs its declared web lowering; use a supported browser command": {
+              "count": 1,
+              "example": "refusals/app.contract:15:7",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "refusals/app.contract:15:7",
+                  "site": "handler:0"
+                }
+              ]
+            },
+            "id reference \"absent\" from site Some(2) matches target sites []; give exactly one target in the same row or one unconditional target": {
+              "count": 1,
+              "example": "refusals/app.contract:13:9",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "refusals/app.contract:13:9",
+                  "site": "binding:5"
+                }
+              ]
+            },
+            "imageSource symbol:sf/flag.checkered has no licensed portable web glyph; supply application SVG art or a browser image URL": {
+              "count": 1,
+              "example": "refusals/app.contract:11:7",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "refusals/app.contract:11:7",
+                  "site": "node:1"
+                }
+              ]
+            },
+            "resource standard function:PerformanceNow": {
+              "count": 1,
+              "example": "refusals/app.contract:15:7",
+              "sites": [
+                {
+                  "evidence": "emitter refusal",
+                  "location": "refusals/app.contract:15:7",
+                  "site": "handler:0"
+                }
+              ]
+            }
+          }
+        },
+        "compiler": {
+          "bytes": 1328,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 6
+        },
+        "engine": {},
+        "session-web": {
+          "class": "development publication refused",
+          "location": "session/web/src/lib.rs:87"
+        },
+        "web": {
+          "exit": 1,
+          "first_findings": [
+            {
+              "actual": "handler:0",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "browser Command focus needs its declared web lowering; use a supported browser command",
+              "range": {
+                "column": 7,
+                "end": 397,
+                "file": "refusals/app.contract",
+                "line": 15,
+                "start": 362
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "binding:5",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "id reference \"absent\" from site Some(2) matches target sites []; give exactly one target in the same row or one unconditional target",
+              "range": {
+                "column": 9,
+                "end": 355,
+                "file": "refusals/app.contract",
+                "line": 13,
+                "start": 302
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "node:1",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "imageSource symbol:sf/flag.checkered has no licensed portable web glyph; supply application SVG art or a browser image URL",
+              "range": {
+                "column": 7,
+                "end": 278,
+                "file": "refusals/app.contract",
+                "line": 11,
+                "start": 246
+              },
+              "related": [],
+              "severity": "error"
+            },
+            {
+              "actual": "handler:0",
+              "class": "finding",
+              "consequences": [],
+              "doc": "web/README.md#refusals",
+              "expected": null,
+              "fixes": [
+                {
+                  "action": {
+                    "argv": [
+                      "exact",
+                      "build",
+                      "web",
+                      "<app>"
+                    ],
+                    "kind": "command"
+                  },
+                  "applicability": "none",
+                  "title": "Remove the named requirement or add its web lowering"
+                }
+              ],
+              "host_fact": {
+                "fact": "This emitter supports static elements, declared URL/resource snapshots, document links, scalar action parameters, text input and declared asynchronous list resources.",
+                "host": "web"
+              },
+              "id": "web.static-required",
+              "lost": "No site is published.",
+              "message": "resource standard function:PerformanceNow",
+              "range": {
+                "column": 7,
+                "end": 397,
+                "file": "refusals/app.contract",
+                "line": 15,
+                "start": 362
+              },
+              "related": [],
+              "severity": "error"
+            }
+          ],
+          "session_surface": false
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
         "app": "apps/web-fixture/requests",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 2485,
           "counts": {},
@@ -9039,8 +6965,32 @@
     },
     {
       "now": {
+        "app": "apps/web-fixture/routed-items",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 3201,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 13
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
         "app": "apps/web-fixture/routes",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 5968,
           "counts": {},
@@ -9155,7 +7105,9 @@
     {
       "now": {
         "app": "apps/web-fixture/routes/gates",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 3211,
           "counts": {},
@@ -9339,7 +7291,9 @@
     {
       "now": {
         "app": "apps/web-fixture/routes/links",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 2830,
           "counts": {},
@@ -9372,7 +7326,8 @@
                 }
               ]
             }
-          }
+          },
+          "web": {}
         },
         "compiler": {
           "bytes": 1408,
@@ -9393,7 +7348,9 @@
     {
       "now": {
         "app": "apps/web-fixture/saves",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 6652,
           "counts": {},
@@ -9500,7 +7457,9 @@
     {
       "now": {
         "app": "apps/web-fixture/sources",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 2211,
           "counts": {},
@@ -9607,7 +7566,9 @@
     {
       "now": {
         "app": "apps/web-fixture/src3-constructors",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 1405,
           "counts": {},
@@ -9627,7 +7588,9 @@
     {
       "now": {
         "app": "apps/web-fixture/src3-items",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 2103,
           "counts": {},
@@ -9646,8 +7609,32 @@
     },
     {
       "now": {
+        "app": "apps/web-fixture/state-inputs",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 2595,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 12
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
         "app": "apps/web-fixture/tabs",
-        "audit": {},
+        "audit": {
+          "web": {}
+        },
         "compiler": {
           "bytes": 4187,
           "counts": {},
@@ -9771,6 +7758,28 @@
     },
     {
       "now": {
+        "app": "apps/web-fixture/value-projections",
+        "audit": {
+          "web": {}
+        },
+        "compiler": {
+          "bytes": 903,
+          "counts": {},
+          "method": "compile_path_all",
+          "nodes": 3
+        },
+        "engine": {},
+        "web": {
+          "exit": 0,
+          "first_findings": [],
+          "session_surface": true
+        }
+      },
+      "stored": null,
+      "stored_commit": ""
+    },
+    {
+      "now": {
         "app": "apps/web-fixture/wprops",
         "audit": {
           "apple": {
@@ -9785,7 +7794,8 @@
                 }
               ]
             }
-          }
+          },
+          "web": {}
         },
         "compiler": {
           "bytes": 3414,

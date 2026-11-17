@@ -35,7 +35,6 @@ pub(crate) enum Disposition {
     Text,
     Element,
     Route,
-    Typography,
     Metadata(&'static str),
     Elsewhere(&'static str),
     Inert(&'static str),
@@ -155,8 +154,8 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::Markup => Elsewhere("constant reader pieces lower into ordinary child elements"),
         P::SemanticTag => Element,
         P::NavigationKey => Route,
-        P::NavigationBack => Route,
-        P::FontShorthand => Typography,
+        P::NavigationBack => Inert("browser history owns Back; the native bar hint emits no element"),
+        P::FontShorthand => Elsewhere("the compiler expands font shorthand into its style rows"),
         P::HeadCanonical | P::HeadDescription | P::HeadEdited | P::HeadImage | P::HeadRobots |
         P::HeadStatus | P::HeadTitle | P::InteractiveWidget => Metadata("document metadata needs its supported head field projection"),
         P::ViewportFit => Elsewhere("the standalone document owns viewport metadata"),
@@ -477,9 +476,83 @@ fn route_owner(plan: &crate::plan::Plan, site: usize) -> Option<usize> {
     }
     route_owner(plan, parent?.0 as usize)
 }
-fn target_site(plan: &crate::plan::Plan, from: Option<usize>, name: &str) -> Result<usize, String> {
+fn id_binding(plan: &crate::plan::Plan, site: usize) -> Option<exact_plan::BindingsRow> {
+    plan.node(exact_plan::NodesId(site as u32))
+        .bindings
+        .iter()
+        .map(|b| plan.binding(b))
+        .find(|b| b.kind == exact_plan::BindingKind::Prop && b.id == PropId::Id as u16)
+}
+fn id_scope(plan: &crate::plan::Plan, site: usize) -> crate::expr::Scope {
+    arms(plan, site)
+        .last()
+        .map(|a| crate::expr::Scope::at_arm(plan, *a))
+        .unwrap_or_default()
+}
+// An injective template of the list key names one possible row. Other data
+// expressions cannot prove a unique target and retain the named refusal.
+fn keyed_template(plan: &crate::plan::Plan, site: usize) -> Option<(String, String)> {
+    let binding = id_binding(plan, site)?;
+    let context = arms(plan, site);
+    let region = plan.region(plan.arm(*context.last()?).region);
+    if region.kind != exact_plan::RegionKind::Each {
+        return None;
+    }
+    let scope = id_scope(plan, site);
+    let value = crate::expr::lower(plan, binding.expr, &scope).ok()?;
+    let key = crate::expr::lower(plan, region.key, &scope).ok()?;
+    let literals: Vec<_> = exact_runner::vm::instructions(plan.code(binding.expr))
+        .filter_map(|i| i.ok())
+        .filter(|i| i.op == exact_plan::Opcode::Str)
+        .map(|i| plan.str(exact_plan::StrId(i.args[0] as u32)).to_string())
+        .chain(std::iter::once(String::new()))
+        .collect();
+    for key_value in [&key, &format!("String({key})")] {
+        for prefix in &literals {
+            for suffix in &literals {
+                let mut expected = key_value.to_string();
+                if !prefix.is_empty() {
+                    expected = format!("({}+{expected})", crate::resource::quote(prefix));
+                }
+                if !suffix.is_empty() {
+                    expected = format!("({expected}+{})", crate::resource::quote(suffix));
+                }
+                if value == expected {
+                    return Some((prefix.clone(), suffix.clone()));
+                }
+            }
+        }
+    }
+    None
+}
+fn possible_id(plan: &crate::plan::Plan, site: usize, name: &str) -> bool {
+    if literal(plan, site, PropId::Id).as_deref() == Some(name) {
+        return true;
+    }
+    if let Some((prefix, suffix)) = keyed_template(plan, site) {
+        return name
+            .strip_prefix(&prefix)
+            .and_then(|s| s.strip_suffix(&suffix))
+            .is_some();
+    }
+    let Some(binding) = id_binding(plan, site) else {
+        return false;
+    };
+    let mut found = false;
+    crate::expr::finite(plan, binding.expr, &id_scope(plan, site), &mut |v| {
+        found |= v.text() == name;
+        Ok(crate::resource::quote(&v.text()))
+    })
+    .is_ok()
+        && found
+}
+pub(crate) fn target_site(
+    plan: &crate::plan::Plan,
+    from: Option<usize>,
+    name: &str,
+) -> Result<usize, String> {
     let candidates: Vec<_> = (0..plan.nodes.len())
-        .filter(|&i| literal(plan, i, PropId::Id).as_deref() == Some(name))
+        .filter(|&i| possible_id(plan, i, name))
         .collect();
     let context = from.map(|i| arms(plan, i)).unwrap_or_default();
     let visible: Vec<_> = candidates
@@ -487,7 +560,9 @@ fn target_site(plan: &crate::plan::Plan, from: Option<usize>, name: &str) -> Res
         .copied()
         .filter(|&i| {
             let target = arms(plan, i);
-            (target.is_empty() || (from.is_some() && context.starts_with(&target)))
+            (target.is_empty()
+                || keyed_template(plan, i).is_some()
+                || (from.is_some() && context.starts_with(&target)))
                 && from.is_none_or(|source| {
                     route_owner(plan, i).is_none()
                         || route_owner(plan, i) == route_owner(plan, source)
@@ -501,6 +576,7 @@ fn target_site(plan: &crate::plan::Plan, from: Option<usize>, name: &str) -> Res
 }
 /// Per-site attributes share the same declaration and value printer. References
 /// select a lifetime before emission; a repeated target follows its row's key.
+#[cfg(test)]
 pub(crate) fn expression_at(
     plan: &crate::plan::Plan,
     site: usize,
@@ -508,6 +584,18 @@ pub(crate) fn expression_at(
     value: &str,
     tag: &str,
     ns: &str,
+) -> Result<String, String> {
+    expression_scoped(plan, site, id, value, tag, ns, &id_scope(plan, site))
+}
+
+pub(crate) fn expression_scoped(
+    plan: &crate::plan::Plan,
+    site: usize,
+    id: PropId,
+    value: &str,
+    tag: &str,
+    ns: &str,
+    scope: &crate::expr::Scope,
 ) -> Result<String, String> {
     if id == PropId::ImageSource {
         if let Ok(source) = serde_json::from_str::<String>(value) {
@@ -531,36 +619,67 @@ pub(crate) fn expression_at(
         _ => None,
     };
     if matches!(printer, Some(Printer::Reference | Printer::References)) {
-        let text: String = serde_json::from_str(value)
-            .map_err(|_| "id references need a constant target; author a stable id")?;
-        if printer == Some(Printer::Reference) && text.split_ascii_whitespace().count() > 1 {
-            return Err(format!("property {} needs one id", id.name()));
-        }
-        let values = text
-            .split_ascii_whitespace()
-            .map(|name| {
-                let target = target_site(plan, Some(site), name)?;
-                Ok(if repeated_site(plan, target) {
-                    instance_id(plan, target, name)
-                } else {
-                    crate::resource::quote(name)
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
         let (name, _) = row(id, tag, ns)?;
-        return Ok(format!(
-            "{}:{}",
-            if name.contains('-') {
-                format!("'{name}'")
-            } else {
-                name.into()
-            },
-            if values.is_empty() {
+        let resolve = |text: &str| -> Result<String, String> {
+            if printer == Some(Printer::Reference) && text.split_ascii_whitespace().count() > 1 {
+                return Err(format!("property {} needs one id", id.name()));
+            }
+            let values = text
+                .split_ascii_whitespace()
+                .map(|name| {
+                    let target = target_site(plan, Some(site), name)?;
+                    Ok(
+                        if repeated_site(plan, target)
+                            && literal(plan, target, PropId::Id).is_some()
+                        {
+                            instance_id(plan, target, name)
+                        } else {
+                            crate::resource::quote(name)
+                        },
+                    )
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(if values.is_empty() {
                 "\"\"".into()
             } else {
                 values.join("+' '+")
+            })
+        };
+        let lowered = if let Ok(text) = serde_json::from_str::<String>(value) {
+            resolve(&text)?
+        } else {
+            let binding = plan
+                .node(exact_plan::NodesId(site as u32))
+                .bindings
+                .iter()
+                .map(|b| plan.binding(b))
+                .find(|b| b.kind == exact_plan::BindingKind::Prop && b.id == id as u16)
+                .ok_or("reference binding is absent")?;
+            match crate::expr::finite(plan, binding.expr, scope, &mut |v| resolve(&v.text())) {
+                Ok(value) => value,
+                Err(_) => {
+                    let matches = (0..plan.nodes.len())
+                        .filter(|&target| {
+                            keyed_template(plan, target).is_some()
+                                && arms(plan, target) == arms(plan, site)
+                                && id_binding(plan, target).is_some_and(|b| {
+                                    crate::expr::lower(plan, b.expr, scope).as_deref() == Ok(value)
+                                })
+                        })
+                        .count();
+                    if matches != 1 {
+                        return Err("id references need finite targets or one matching keyed-row id; replace the unbounded target with literal alternatives".into());
+                    }
+                    value.into()
+                }
             }
-        ));
+        };
+        let name = if name.contains('-') {
+            format!("'{name}'")
+        } else {
+            name.into()
+        };
+        return Ok(format!("{name}:{lowered}"));
     }
     if id == PropId::Id && repeated_site(plan, site) {
         if let Some(name) = literal(plan, site, id) {
@@ -727,7 +846,7 @@ pub(crate) fn attribute_at(
         ));
     }
     let target_id = |target: usize, name: &str| -> Result<String, String> {
-        if !repeated_site(plan, target) {
+        if !repeated_site(plan, target) || literal(plan, target, PropId::Id).is_none() {
             return Ok(name.into());
         }
         fn find(

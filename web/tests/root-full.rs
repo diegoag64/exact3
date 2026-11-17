@@ -15,24 +15,6 @@ fn fixture_root_publishes_against_its_bar() {
             .map(|q| plan.str(q.name))
             .collect::<Vec<_>>()
     );
-    assert!(
-        exact_static_web::audit::plan(&plan, false).is_empty(),
-        "root audit: {:?}",
-        exact_static_web::audit::plan(&plan, false)
-    );
-    let mut seeded = plan.clone();
-    let head = seeded
-        .nodes
-        .iter()
-        .find(|n| n.node_type == exact_kernel::NodeType::Head as u8)
-        .unwrap();
-    let binding = head.bindings.iter().next().unwrap();
-    seeded.bindings.to_mut()[binding.0 as usize].id =
-        exact_kernel::PropId::InteractiveWidget as u16;
-    assert!(
-        !exact_static_web::audit::plan(&seeded, false).is_empty(),
-        "an unsupported head field must remain refused"
-    );
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("site");
     let built = exact_static_web::build(&exact_static_web::Build {

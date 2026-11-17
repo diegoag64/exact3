@@ -273,11 +273,13 @@ fn reads_given_facts(lower: impl Fn(&crate::plan::Plan, &mut census::Census)) ->
     let (compiled, _) = contract::compile_path_mapped(&entry).unwrap();
     let plan = crate::plan::Plan::new(&compiled);
     let mut census = census::Census::default();
-    census.development = true;
     lower(&plan, &mut census);
     let (slots, writable) = (plan.facts.slots.get(), plan.facts.writable.get());
     slots.is_some_and(|s| std::ptr::eq(crate::resource::slots(&plan), s.as_slice()))
         && writable.is_some_and(|w| std::ptr::eq(crate::active::writable(&plan), w))
+        && plan.facts.transactional.get().is_some()
+        && plan.facts.joined.get().is_some()
+        && plan.facts.indexed.get().is_some()
 }
 #[test]
 fn lowering_reads_plan_facts_computed_once() {

@@ -16,6 +16,10 @@ pub(crate) struct Facts {
     pub(crate) writable: OnceCell<BTreeSet<u32>>,
     /// Whether any reachable code does arithmetic (`resource::guarded`).
     pub(crate) guarded: OnceCell<bool>,
+    pub(crate) commands: OnceCell<bool>,
+    pub(crate) transactional: OnceCell<bool>,
+    pub(crate) joined: OnceCell<bool>,
+    pub(crate) indexed: OnceCell<bool>,
 }
 
 impl<'p> Plan<'p> {

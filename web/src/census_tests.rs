@@ -67,15 +67,17 @@ fn every_admitted_plan_accounts_for_every_item() {
                     }
                 }
             }
-            Err(d) => {
-                if d.message.contains("Unaccounted") {
-                    missing.push(format!(
-                        "{}: {}",
-                        path.strip_prefix(root).unwrap().display(),
-                        d.message
-                    ));
+            Err(ds) => {
+                for d in ds {
+                    if d.message.contains("Unaccounted") {
+                        missing.push(format!(
+                            "{}: {}",
+                            path.strip_prefix(root).unwrap().display(),
+                            d.message
+                        ));
+                    }
+                    *refused.entry(d.id.to_string()).or_default() += 1;
                 }
-                *refused.entry(d.id.to_string()).or_default() += 1;
             }
         }
     }
@@ -102,7 +104,8 @@ fn seeded_emitter_omissions_fail_the_same_census() {
         census.omit = Some(key.into());
         let refusal = prepare_recorded(&options, &mut census)
             .err()
-            .expect("seed must be refused");
+            .expect("seed must be refused")
+            .remove(0);
         assert!(refusal.message.contains("Unaccounted"), "{refusal:?}");
         assert!(refusal.message.contains(key), "{refusal:?}");
         println!("seed refused: {}", refusal.message);
@@ -144,6 +147,7 @@ fn resource_multiple_handlers_require_live_projection() {
     let mut census = Census::default();
     census.plan(&crate::plan::Plan::new(&plan));
     for live in [false, true] {
+        let mut recorded = Census::default();
         let d = crate::projection::project(
             &crate::projection::boot(plan.clone(), "/").unwrap(),
             &contract::compile_path_mapped(&root.join("apps/web-fixture/feed/app.contract"))
@@ -151,7 +155,7 @@ fn resource_multiple_handlers_require_live_projection() {
                 .1,
             &root.join("apps/web-fixture/feed"),
             &[],
-            &mut Census::default(),
+            &mut recorded,
             live,
         );
         if live {
@@ -160,10 +164,11 @@ fn resource_multiple_handlers_require_live_projection() {
                 .html
                 .is_empty());
         } else {
-            let refusal = d
-                .err()
-                .expect("the single-handler projection refuses multiple handlers");
-            assert!(refusal.message.contains("one handler per node"));
+            d.unwrap();
+            assert!(recorded
+                .refusals
+                .values()
+                .any(|d| d.message.contains("one handler per node")));
         }
     }
 }
@@ -185,4 +190,64 @@ fn seeded_record_two_emit_one_fails_the_handler_census() {
         "{refusal}"
     );
     println!("seed refused: {refusal}");
+}
+
+#[test]
+fn seeded_early_expression_return_loses_a_refusal() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let mut request = options(
+        &root.join("apps/web-fixture/refusals"),
+        &temp.path().join("site"),
+    );
+    request.development = true;
+    let full = prepare_recorded(&request, &mut Census::default())
+        .err()
+        .unwrap();
+    assert_eq!(full.len(), 4, "{full:?}");
+    let mut seeded = Census::default();
+    seeded.first_expression_refusal = true;
+    let short = prepare_recorded(&request, &mut seeded).err().unwrap();
+    assert_eq!(
+        short.len(),
+        3,
+        "early-return seed must lose exactly the later statement: {short:?}"
+    );
+    assert!(!request.out.exists());
+    println!(
+        "early-return seed refused: expected 4 refusals, received {}",
+        short.len()
+    );
+}
+
+mod collection_acceptance {
+    use crate as exact_static_web;
+    include!("../tests/collection.rs");
+}
+
+#[test]
+fn publication_reports_the_selected_site_closure() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let app = root.join("apps/web-fixture/counter");
+    let temp = tempfile::tempdir().unwrap();
+    let result = build(&options(&app, &temp.path().join("site")));
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let plan = contract::compile_path(&app.join("app.contract")).unwrap();
+    let complete = |closure: &serde_json::Value| {
+        plan.nodes.iter().all(|n| {
+            n.bindings
+                .iter()
+                .all(|b| closure.get(format!("binding {}", b.0)).is_some())
+                && n.handlers
+                    .iter()
+                    .all(|h| closure.get(format!("handler {}", h.0)).is_some())
+        })
+    };
+    assert!(complete(&result.result["closure"]), "{}", result.result);
+    let mut seeded = result.result["closure"].clone();
+    seeded.as_object_mut().unwrap().remove("binding 0");
+    assert!(
+        !complete(&seeded),
+        "an omitted closure entry must fail the same coverage check"
+    );
 }

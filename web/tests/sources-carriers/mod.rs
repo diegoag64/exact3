@@ -397,7 +397,7 @@ fn seeded_requests_clock_release_hook_is_required_once() {
 }
 
 #[test]
-fn seeded_src3_initializers_refuse_state_and_source_reads_by_name() {
+fn seeded_src3_initializers_admit_earlier_state_and_refuse_unavailable_inputs() {
     let original = include_str!("../../../apps/web-fixture/src3-constructors/app.contract");
     let source = original
         .replace(
@@ -415,9 +415,17 @@ fn seeded_src3_initializers_refuse_state_and_source_reads_by_name() {
         .iter()
         .find(|s| plan.str(s.name) == "draft")
         .unwrap();
-    let refusal = state(&plan, slot).unwrap_err();
+    state(&plan, &slot).unwrap();
+    let mut seeded = plan.clone();
+    seeded.slots.swap(0, 1);
+    let slot = seeded
+        .slots
+        .iter()
+        .find(|s| seeded.str(s.name) == "draft")
+        .unwrap();
+    let refusal = state(&crate::plan::Plan::new(&seeded), &slot).unwrap_err();
     assert!(
-        refusal.contains("initializer `draft`") && refusal.contains("reads state `other`"),
+        refusal.contains("initializer `draft`") && refusal.contains("reads state `draft`"),
         "{refusal}"
     );
     let source=original.replace("component App", "source read() as shape Draft\n  url \"https://constructors.example/read\"\n\ncomponent App\n  resource answer = read() as shape Draft");

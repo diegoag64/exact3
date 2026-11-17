@@ -300,3 +300,38 @@ fn root_table_caption_is_native_markup() {
         std::fs::write(path, html).unwrap();
     }
 }
+
+#[test]
+fn seeded_unsupported_head_fields_refuse_publication_in_mounted_and_unmounted_arms() {
+    for guard in ["true", "false"] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            root().join("apps/hello/app.json"),
+            dir.path().join("app.json"),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("app.contract"), format!("component App\n  state visible = {guard}\n  action flip\n    visible = not visible\n  view\n    column\n      head title=\"Valid\" description=\"Metadata\" status=503\n      button press=flip\n        text \"Flip\"\n      if visible\n        head interactive-widget=\"resizes-content\"\n")).unwrap();
+        let out = dir.path().join("site");
+        let options = exact_static_web::Build {
+            app: dir.path().into(),
+            out: out.clone(),
+            development: true,
+            fragment: None,
+        };
+        let refused = exact_static_web::build(&options);
+        assert_ne!(
+            refused.exit_code, 0,
+            "an unsupported head field must refuse"
+        );
+        assert!(
+            refused
+                .findings
+                .iter()
+                .any(|d| d.message.contains("interactiveWidget")
+                    || d.message.contains("interactive-widget")),
+            "{:?}",
+            refused.findings
+        );
+        assert!(!out.exists());
+    }
+}

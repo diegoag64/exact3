@@ -92,8 +92,15 @@ pub(crate) fn project(
         emit(node, &index.to_string(), runner, &mut page, &mut context)?;
     }
     if live {
-        crate::resource::script(plan, &mut page, context.census).map_err(unsupported)?;
-        nodes::runtime(plan, &mut page.html, context.census.development).map_err(unsupported)?;
+        if !context.census.emitted_live || context.census.refusals.is_empty() {
+            context.census.emitted_live = true;
+            let result = crate::resource::script(plan, &mut page, context.census);
+            context.census.take("plan:script", result, ());
+        }
+        if context.census.refusals.is_empty() {
+            nodes::runtime(plan, &mut page.html, context.census.development)
+                .map_err(unsupported)?;
+        }
     } else {
         page.html
             .push_str(&page.active.script(plan, context.census));
@@ -105,6 +112,30 @@ pub(crate) fn project(
 }
 
 fn emit(
+    node: NodeRef<'_>,
+    path: &str,
+    runner: &Runner<()>,
+    page: &mut Page,
+    context: &mut Context<'_>,
+) -> Result<(), Box<Diagnostic>> {
+    match emit_checked(node, path, runner, page, context) {
+        Ok(()) => Ok(()),
+        Err(d) => {
+            let site = runner.site_of(node.id).unwrap().0 .0;
+            let message = d
+                .message
+                .strip_prefix(&format!("Node {site} needs "))
+                .unwrap_or(&d.message);
+            context.census.refuse(format!("node:{site}"), message);
+            for (index, child) in node.child_nodes().enumerate() {
+                emit(child, &format!("{path}/{index}"), runner, page, context)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn emit_checked(
     node: NodeRef<'_>,
     path: &str,
     runner: &Runner<()>,
@@ -203,62 +234,79 @@ fn emit(
         if census.drops(&key) {
             continue;
         }
-        match id {
-            PropId::AccessibilityRole
-                if node.node_type == NodeType::TextInput && value.as_str() == Some("textbox") => {}
-            PropId::Text
-                if matches!(
-                    node.node_type,
-                    NodeType::Text | NodeType::SvgText | NodeType::SvgTSpan
-                ) => {}
-            PropId::NavigationKey => {}
-            PropId::SemanticTag => {}
-            PropId::NavigationBack if value.as_str() == Some("") => {}
-            PropId::Href if namespace == nodes::HTML => {
-                if tag != "a" {
-                    return Err(unsupported("A link handler needs anchor projection")
-                        .range(range.clone())
-                        .into());
+        let result = (|| -> Result<(), Box<Diagnostic>> {
+            match id {
+                PropId::AccessibilityRole
+                    if node.node_type == NodeType::TextInput
+                        && value.as_str() == Some("textbox") => {}
+                PropId::Text
+                    if matches!(
+                        node.node_type,
+                        NodeType::Text | NodeType::SvgText | NodeType::SvgTSpan
+                    ) => {}
+                PropId::NavigationKey => {}
+                PropId::SemanticTag => {}
+                PropId::NavigationBack if value.as_str() == Some("") => {}
+                PropId::Href if namespace == nodes::HTML => {
+                    if tag != "a" {
+                        return Err(unsupported("A link handler needs anchor projection")
+                            .range(range.clone())
+                            .into());
+                    }
+                    let raw = value.as_str().unwrap_or("");
+                    let href = crate::routes::href(plan, raw).map_err(|why| {
+                        unsupported(format!("Unreachable link {raw}: {why}")).range(range.clone())
+                    })?;
+                    let target = href.split('#').next().unwrap();
+                    if href.starts_with('/')
+                        && !href.starts_with("//")
+                        && (!runner.route_matches(target)
+                            || (!*live && !routes.iter().any(|(url, _)| url == target)))
+                    {
+                        return Err(unsupported(format!("Unreachable link {href}"))
+                            .range(range.clone())
+                            .into());
+                    }
+                    attrs.push_str(&format!(" href=\"{}\"", escape(&href)));
                 }
-                let raw = value.as_str().unwrap_or("");
-                let href = crate::routes::href(plan, raw).map_err(|why| {
-                    unsupported(format!("Unreachable link {raw}: {why}")).range(range.clone())
-                })?;
-                let target = href.split('#').next().unwrap();
-                if href.starts_with('/')
-                    && !href.starts_with("//")
-                    && (!runner.route_matches(target)
-                        || (!*live && !routes.iter().any(|(url, _)| url == target)))
-                {
-                    return Err(unsupported(format!("Unreachable link {href}"))
-                        .range(range.clone())
-                        .into());
+                PropId::AccessibilityRole
+                    if node.node_type == NodeType::Pressable
+                        && value.as_str() == Some(if pressable { "button" } else { "link" }) => {}
+                PropId::Type if node.node_type == NodeType::Control && tag == "progress" => {}
+                PropId::Type if node.node_type == NodeType::Control => {
+                    attrs.push_str(" type=\"button\"")
                 }
-                attrs.push_str(&format!(" href=\"{}\"", escape(&href)));
+                PropId::AccessibilityRole
+                    if node.node_type == NodeType::Control
+                        && value.as_str()
+                            == Some(if tag == "progress" {
+                                "progressbar"
+                            } else {
+                                "button"
+                            }) => {}
+                PropId::AccessibilityRole | PropId::AccessibilityHeadingLevel
+                    if heading.is_some() => {}
+                PropId::FontShorthand if heading.is_some() => {}
+                _ => attrs.push_str(
+                    &props::attribute_at(plan, runner, node, id, value, (tag, namespace), ids)
+                        .map_err(|e| {
+                            unsupported(format!("Node {} needs {e}", site.0)).range(range.clone())
+                        })?,
+                ),
             }
-            PropId::AccessibilityRole
-                if node.node_type == NodeType::Pressable
-                    && value.as_str() == Some(if pressable { "button" } else { "link" }) => {}
-            PropId::Type if node.node_type == NodeType::Control && tag == "progress" => {}
-            PropId::Type if node.node_type == NodeType::Control => {
-                attrs.push_str(" type=\"button\"")
-            }
-            PropId::AccessibilityRole
-                if node.node_type == NodeType::Control
-                    && value.as_str()
-                        == Some(if tag == "progress" {
-                            "progressbar"
-                        } else {
-                            "button"
-                        }) => {}
-            PropId::AccessibilityRole | PropId::AccessibilityHeadingLevel if heading.is_some() => {}
-            PropId::FontShorthand if heading.is_some() => {}
-            _ => attrs.push_str(
-                &props::attribute_at(plan, runner, node, id, value, (tag, namespace), ids)
-                    .map_err(|e| {
-                        unsupported(format!("Node {} needs {e}", site.0)).range(range.clone())
-                    })?,
-            ),
+            Ok(())
+        })();
+        if let Err(d) = result {
+            let binding = runner.plan().node(site).bindings.iter().find(|b| {
+                let b = runner.plan().binding(*b);
+                b.kind == exact_plan::BindingKind::Prop && b.id == id as u16
+            });
+            let owner = binding.map_or_else(
+                || format!("node:{}", site.0),
+                |b| format!("binding:{}", b.0),
+            );
+            let prefix = format!("Node {} needs ", site.0);
+            census.refuse(owner, d.message.strip_prefix(&prefix).unwrap_or(&d.message));
         }
         // Document identity and native anchor roles are supplied by the HTML element.
         for binding in plan.node(site).bindings.iter() {
@@ -358,7 +406,8 @@ fn styles(
     plan: &crate::plan::Plan,
     census: &mut crate::census::Census,
 ) -> Result<String, String> {
-    let mut css = String::new();
+    let mut css =
+        nodes::default_css(node.node_type, node.style.mask.has(StyleId::OverflowY)).to_owned();
     for id in node.style.mask.union(node.style.written).iter() {
         let key = format!("style {site}:{}", id.name());
         census.want(key.clone());

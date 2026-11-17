@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default)]
 pub(crate) struct Census {
     pub development: bool,
+    pub emitted_live: bool,
+    pub refusals: BTreeMap<(String, String), exact_diag::Diagnostic>,
     pub native: bool,
     pub document: bool,
     pub title: String,
@@ -20,8 +22,106 @@ pub(crate) struct Census {
     pub emitted: BTreeMap<String, BTreeSet<&'static str>>,
     #[cfg(test)]
     pub omit: Option<String>,
+    #[cfg(test)]
+    pub first_expression_refusal: bool,
 }
 impl Census {
+    pub fn refuse(&mut self, site: impl Into<String>, message: impl Into<String>) {
+        let (site, message) = (site.into(), message.into());
+        self.refusals
+            .entry((site.clone(), message.clone()))
+            .or_insert_with(|| {
+                refusal(
+                    STATIC,
+                    message,
+                    "Remove the named requirement or add its web lowering",
+                )
+                .actual(site)
+            });
+    }
+    pub fn take<T>(
+        &mut self,
+        site: impl Into<String>,
+        result: Result<T, String>,
+        placeholder: T,
+    ) -> T {
+        match result {
+            Ok(value) => value,
+            Err(why) => {
+                self.refuse(site, why);
+                placeholder
+            }
+        }
+    }
+    pub fn lower(
+        &mut self,
+        plan: &Plan,
+        code: exact_plan::Code,
+        scope: &crate::expr::Scope,
+        site: &str,
+    ) -> String {
+        let (value, errors) = crate::expr::collect(plan, code, scope);
+        #[cfg(test)]
+        let errors = if self.first_expression_refusal {
+            errors.into_iter().take(1).collect()
+        } else {
+            errors
+        };
+        for why in errors {
+            self.refuse(site, why);
+        }
+        value
+    }
+    pub fn diagnostics(
+        &self,
+        plan: &Plan,
+        map: &contract::SourceMap,
+        app: &std::path::Path,
+    ) -> Vec<exact_diag::Diagnostic> {
+        self.refusals
+            .iter()
+            .map(|((site, _), d)| {
+                let mut d = d.clone();
+                let (kind, id) = site.split_once(':').unwrap_or((site, ""));
+                let id = id.parse::<usize>().ok();
+                let node = id.and_then(|id| match kind {
+                    "node" => Some(id),
+                    "binding" => plan
+                        .nodes
+                        .iter()
+                        .position(|n| n.bindings.iter().any(|b| b.0 as usize == id)),
+                    "handler" => plan
+                        .nodes
+                        .iter()
+                        .position(|n| n.handlers.iter().any(|h| h.0 as usize == id)),
+                    _ => None,
+                });
+                d.range = d
+                    .range
+                    .or_else(|| node.and_then(|n| crate::provenance::range(map, n, app).ok()))
+                    .or_else(|| {
+                        id.and_then(|i| match kind {
+                            "mutation" => plan.mutations[i].then.and_then(|id| {
+                                crate::provenance::declared(
+                                    map,
+                                    plan.str(plan.action(id).name),
+                                    app,
+                                )
+                                .ok()
+                                .flatten()
+                            }),
+                            "slot" => {
+                                crate::provenance::declared(map, plan.str(plan.slots[i].name), app)
+                                    .ok()
+                                    .flatten()
+                            }
+                            _ => None,
+                        })
+                    });
+                d
+            })
+            .collect()
+    }
     pub fn one_handler(count: u32) -> Result<(), String> {
         if count > 1 {
             Err("one handler per node is required".into())

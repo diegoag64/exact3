@@ -14,6 +14,8 @@ mod admission;
 mod census;
 #[path = "../../../web/src/clock.rs"]
 mod clock;
+#[path = "../../../web/src/commands.rs"]
+mod commands;
 #[path = "../../../web/src/diagnostic.rs"]
 mod diagnostic;
 #[path = "../../../web/src/expr.rs"]
@@ -26,6 +28,10 @@ mod lowering;
 mod markup;
 #[path = "../../../web/src/mutation.rs"]
 mod mutation;
+#[path = "../../../web/src/native_route.rs"]
+mod native_route;
+#[path = "../../../web/src/plan.rs"]
+mod plan;
 #[path = "../../../web/src/projection.rs"]
 mod projection;
 #[path = "../../../web/src/provenance.rs"]
@@ -191,6 +197,22 @@ fn survey_mode(app: &Path, apple: bool) -> Value {
         development: true,
         fragment: None,
     });
+    let mut reported = Findings::default();
+    for d in &built.findings {
+        let at = d
+            .range
+            .as_ref()
+            .map(|r| format!("{}:{}:{}", r.file, r.line, r.column))
+            .unwrap_or_else(|| "plan".into());
+        reported.add(
+            "web",
+            d.message.clone(),
+            d.actual.clone().unwrap_or_else(|| "plan".into()),
+            at,
+            "emitter refusal",
+        );
+    }
+    out["audit"]["web"] = reported.value().get("web").cloned().unwrap_or(json!({}));
     out["web"] = json!({"exit":built.exit_code,"first_findings":built.findings, "session_surface": tmp.join("index.html").exists() && std::fs::read_to_string(tmp.join("index.html")).unwrap().contains("r.sessionHost=")});
     if tmp.exists() {
         std::fs::remove_dir_all(tmp).unwrap();
@@ -256,7 +278,7 @@ fn survey_mode(app: &Path, apple: bool) -> Value {
     out["coverage"] = json!({
         "compiler":"compile_path_all, all diagnostics; blocked plans have no downstream table counts",
         "engine":"open and first scene; named link roster and resource carriers audited across the plan",
-        "web":"real development publication, plus admission, opcode and projection tables across the plan; dynamic value guards remain first-per-expression",
+        "web":"real development publication; refusals collected by the emitter",
         "apple":"real simulator development/release builds to first refusal; scene kinds and carried fields audited across the plan",
         "session":"launch prerequisites read from host implementations; no session or browser launched",
         "simulator":"Caltrain development product launches once if built; result and cleanup are recorded under apple-builds"
@@ -417,6 +439,8 @@ fn line(path: &str, needle: &str) -> String {
     format!("{path}:{n}")
 }
 fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
+    let wrapped = plan::Plan::new(p);
+    let p = &wrapped;
     use exact_kernel::{NodeType as N, PropId as P};
     use exact_plan::BindingKind as B;
     let mut f = Findings::default();
@@ -489,38 +513,6 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                 at.clone(),
             );
         }
-        if !matches!(
-            projection::nodes::disposition(N::from_wire(n.node_type).unwrap()),
-            projection::nodes::Disposition::Element(..)
-        ) || (n.node_type == N::Control as u8
-            && !matches!(control.as_deref(), Some("button" | "progress")))
-        {
-            add(
-                &mut f,
-                "web",
-                format!(
-                    "{} node projection",
-                    if live { "resource" } else { "static" }
-                ),
-                format!("node:{i}:{name}"),
-                at.clone(),
-            );
-        }
-        if !live
-            && admission::repeated(p, n.parent, n.arm)
-            && (!n.handlers.is_empty()
-                || n.bindings
-                    .iter()
-                    .any(|id| active::reads_state(p, p.binding(id).expr)))
-        {
-            add(
-                &mut f,
-                "web",
-                "web.repeated-active-site".into(),
-                format!("node:{i}"),
-                at.clone(),
-            );
-        }
         let heading = n
             .bindings
             .iter()
@@ -532,29 +524,6 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
             if b.kind == B::Style {
                 let row = styles.iter().find(|r| r["bit"] == b.id).unwrap();
                 let field = row["field"].as_str().unwrap();
-                if !projection::STYLES.iter().any(|(s, ..)| *s as u16 == b.id) {
-                    add(
-                        &mut f,
-                        "web",
-                        format!("style {field} projection"),
-                        site.clone(),
-                        at.clone(),
-                    );
-                }
-                if projection::STYLES.iter().any(|(s, ..)| *s as u16 == b.id) {
-                    let scope = (0..p.regions.len()).fold(expr::Scope::default(), |s, _| {
-                        s.with(Some("row".into()), Some("index".into()), false)
-                    });
-                    if let Err(e) = projection::styles::expression(p, &b, &scope) {
-                        if live
-                            && projection::nodes::plan_element(p, &n)
-                                .is_ok_and(|(tag, _)| resource::link_color(p, &b, &tag))
-                        {
-                            continue;
-                        }
-                        add(&mut f, "web", e, site.clone(), at.clone());
-                    }
-                }
                 let (_, carried, heading_only, _) =
                     exact_scene_images::uikit_style(b.id.into()).expect("plan style disposition");
                 if !carried && !(heading && heading_only) {
@@ -570,47 +539,6 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                 let name = props.iter().find(|r| r["id"] == b.id).unwrap()["name"]
                     .as_str()
                     .unwrap();
-                let accepted = (n.node_type == N::Head as u8
-                    && P::from_wire(b.id).and_then(head::field).is_some())
-                    || (b.id == P::ListRows as u16 && n.node_type == N::List as u8)
-                    || matches!(
-                        projection::props::disposition(P::from_wire(b.id).unwrap()),
-                        projection::props::Disposition::Attribute(..)
-                            | projection::props::Disposition::List(..)
-                            | projection::props::Disposition::Elsewhere(..)
-                            | projection::props::Disposition::Inert(..)
-                            | projection::props::Disposition::Text
-                            | projection::props::Disposition::Element
-                            | projection::props::Disposition::Route
-                            | projection::props::Disposition::Typography
-                    );
-                if !accepted {
-                    add(
-                        &mut f,
-                        "web",
-                        format!(
-                            "{} property {name} projection",
-                            if live { "resource" } else { "static" }
-                        ),
-                        site.clone(),
-                        at.clone(),
-                    );
-                }
-                if b.id == P::ImageSource as u16 {
-                    if let Some(source) = projection::props::literal(p, i, P::ImageSource)
-                        .filter(|v| v.starts_with("symbol:"))
-                    {
-                        if projection::props::symbol(&source).is_err() {
-                            add(
-                                &mut f,
-                                "web",
-                                "image symbol has no licensed web asset".into(),
-                                site.clone(),
-                                at.clone(),
-                            );
-                        }
-                    }
-                }
                 if name == "presentation" {
                     if let Ok(body) = lowering::lower(p, b.expr) {
                         if let lowering::Expr::Text(value) = body.value {
@@ -633,42 +561,19 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                     }
                 }
             }
-            if !live && active::reads_state(p, b.expr) {
-                if b.kind != B::Prop || ![P::Text as u16, P::Value as u16].contains(&b.id) {
-                    add(
-                        &mut f,
-                        "web",
-                        "active binding beyond text or input value".into(),
-                        site.clone(),
-                        at.clone(),
-                    );
-                }
-                if let Err(e) = lowering::lower(p, b.expr) {
-                    add(&mut f, "web", e, site, at.clone());
-                }
-            }
         }
         for id in n.handlers.iter() {
             let h = p.handler(id);
             let site = format!("handler:{}", id.0);
             let event = format!("{:?}", h.event);
             // A list's `reachend` runs in the engine from UIKit's scroll report (LLP 1172.005 E6).
-            if !["Press", "Input", "Reachend"].contains(&event.as_str()) && !(event == "Navigate" && !live) {
+            if !["Press", "Input", "Reachend"].contains(&event.as_str())
+                && !(event == "Navigate" && !live)
+            {
                 add(
                     &mut f,
                     "apple",
                     format!("gesture/event not carried:{event}"),
-                    site.clone(),
-                    at.clone(),
-                );
-            }
-            if active::events::admit(h.event).is_err()
-                && !(h.event == exact_plan::EventKind::Navigate && !live)
-            {
-                add(
-                    &mut f,
-                    "web",
-                    format!("event:{event}"),
                     site.clone(),
                     at.clone(),
                 );
@@ -683,7 +588,7 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
             .iter()
             .find(|q| p.str(p.sources[q.source.0 as usize].name) == p.str(r.source));
         if fetch.is_none() {
-            for stage in ["web", "apple", "engine"] {
+            for stage in ["apple", "engine"] {
                 let builtin = [
                     "exactActivities",
                     "exactDelivery",
@@ -704,112 +609,16 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                 }
             }
         }
-        if !snapshot {
-            if let Err(e) = resource::sources::resource(p, r) {
-                add(&mut f, "web", e, site.clone(), at.clone());
-            }
-            if let Err(e) = resource::sources::decode(p, r.ty, "v") {
-                add(&mut f, "web", e, site.clone(), at.clone());
-            }
-            if let Some(q) = fetch {
-                if let Err(e) = resource::sources::request(p, q) {
-                    add(&mut f, "web", e, site.clone(), at.clone());
-                }
-            }
-        }
-    }
-    for (i, r) in p.regions.iter().enumerate() {
-        let at = p
-            .nodes
-            .iter()
-            .position(|n| {
-                n.arm
-                    .is_some_and(|a| p.arms[a.0 as usize].region.0 as usize == i)
-            })
-            .map(|n| node_loc(map, n))
-            .unwrap_or_else(|| "plan:region".into());
-        let site = format!("region:{i}");
-        if !live
-            && [r.subject, r.key]
-                .iter()
-                .any(|c| active::reads_state(p, *c))
-        {
-            add(
-                &mut f,
-                "web",
-                "mutable region structure".into(),
-                site.clone(),
-                at.clone(),
-            );
-        }
-        if live
-            && !matches!(
-                r.kind,
-                exact_plan::RegionKind::Each
-                    | exact_plan::RegionKind::Match
-                    | exact_plan::RegionKind::When
-            )
-        {
-            add(
-                &mut f,
-                "web",
-                "resource region beyond keyed each and option match".into(),
-                site,
-                at,
-            );
-        }
-    }
-    for (i, t) in p.timers.iter().enumerate() {
-        if let Some(why) = clock::requirement(p, snapshot) {
-            add(
-                &mut f,
-                "web",
-                why.into(),
-                format!("timer:{i}"),
-                decl_loc(map, p.str(p.action(t.action).name)),
-            );
-        }
     }
     for (i, r) in p.sequences.iter().enumerate() {
-        for stage in ["web", "apple"] {
-            add(
-                &mut f,
-                stage,
-                "a sequence clock".into(),
-                format!("sequence:{i}"),
-                decl_loc(map, p.str(r.name)),
-            );
-        }
+        add(
+            &mut f,
+            "apple",
+            "a sequence clock".into(),
+            format!("sequence:{i}"),
+            decl_loc(map, p.str(r.name)),
+        );
     }
-    for (class, count) in [
-        ("a module event", p.module_events.len()),
-        ("a drawing surface", p.surfaces.len()),
-        ("an interactive look", p.looks.len()),
-        ("an external font", p.faces.len()),
-        ("an animation", p.keyframes.len()),
-    ] {
-        for i in 0..count {
-            add(
-                &mut f,
-                "web",
-                class.into(),
-                format!("{class}:{i}"),
-                line("web/src/admission.rs", "let requirements"),
-            );
-        }
-    }
-    if routes::enabled(p) && !snapshot {
-        if let Err(e) = routes::admit(p) {
-            add(
-                &mut f,
-                "web",
-                e.message,
-                "routes".into(),
-                "web/src/routes.rs".into(),
-            );
-        }
-    }
-
     let links = Interim::required_links(&p.encode()).unwrap();
     for (name, missing) in [
         ("grants", links.grants.is_some()),
@@ -830,7 +639,7 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
         .any(|r| !p.str(r.source).starts_with("exact"))
         && app.join("data/Cargo.toml").exists()
     {
-        for stage in ["web", "apple"] {
+        for stage in ["apple"] {
             add(
                 &mut f,
                 stage,
@@ -841,7 +650,7 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
         }
     }
     if app.join("logic/Cargo.toml").exists() {
-        for stage in ["web", "apple"] {
+        for stage in ["apple"] {
             add(
                 &mut f,
                 stage,
@@ -862,28 +671,23 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
             );
         }
     }
-    for finding in exact_static_web::audit::plan(p, snapshot) {
-        let at = finding
-            .site
-            .strip_prefix("binding:")
-            .and_then(|s| s.parse::<u32>().ok())
-            .and_then(|id| {
-                p.nodes
-                    .iter()
-                    .position(|n| n.bindings.iter().any(|b| b.0 == id))
-            })
-            .map(|id| node_loc(map, id))
-            .unwrap_or_else(|| format!("plan:{}", finding.site));
+    for d in exact_static_web::check(&exact_static_web::Build {
+        app: app.into(),
+        out: app.join("unused-check-output"),
+        development: true,
+        fragment: None,
+    }) {
+        let at = d
+            .range
+            .as_ref()
+            .map(|r| format!("{}:{}:{}", r.file, r.line, r.column))
+            .unwrap_or_else(|| "plan".into());
         f.add(
             "web",
-            finding.class,
-            finding.site,
+            d.message,
+            d.actual.unwrap_or_else(|| "plan".into()),
             at,
-            if finding.rule == "expression" {
-                "shared emitter expression audit"
-            } else {
-                "shared emitter value audit"
-            },
+            "emitter refusal",
         );
     }
     f.value()

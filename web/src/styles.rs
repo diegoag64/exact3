@@ -10,23 +10,6 @@
 use contract_lower::{style_names::STYLE_NAMES, tags::AttrTarget};
 use exact_kernel::{Dimension, RowValue, StyleId, StyleProps};
 
-pub(crate) fn expression(
-    plan: &crate::plan::Plan,
-    binding: &exact_plan::BindingsRow,
-    scope: &crate::expr::Scope,
-) -> Result<String, String> {
-    crate::expr::choices(plan, binding.expr, scope, |value| {
-        let mut style = StyleProps::default();
-        let id = if exact_runner::bridge::unsets(binding.id, value) {
-            StyleId::from_bit(binding.id as u32).ok_or("unknown style")?
-        } else {
-            exact_runner::bridge::set_binding_style(&mut style, binding, value, plan)
-                .map_err(|e| format!("{e:?}"))?
-        };
-        declaration(&style, id, plan).map(|css| crate::resource::quote(&css))
-    })
-}
-
 /// How a printed row's value becomes CSS text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Printer {
@@ -277,6 +260,11 @@ fn value(
             Dimension::Auto => "auto".into(),
             Dimension::Points(n) => format!("{n}px"),
             Dimension::Percent(n) => format!("{n}%"),
+            Dimension::Calc(percent, points) => format!(
+                "calc({percent}% {} {}px)",
+                if points < 0.0 { "-" } else { "+" },
+                points.abs()
+            ),
             Dimension::Viewport(unit, n) => format!("{n}{}", unit.name()),
             Dimension::Env(edge, plus) => {
                 let value = format!("env(safe-area-inset-{})", edge.name());

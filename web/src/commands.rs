@@ -1,0 +1,121 @@
+//! Browser commands validate their declared target before a turn commits.
+use crate::plan::Plan;
+use exact_plan::{Code, Opcode};
+
+const ROWS: &[(&str, &str)] = &[("showModal", "dialog")];
+const HOOKS: &[(&str, &str)] = &[
+    (
+        "forced=new Set();edits=[];ended=new Set();",
+        "forced=new Set();edits=[];ended=new Set();dialogCommands=[];",
+    ),
+    (
+        "/*clock.prepare*/prepared=view();commitView();",
+        "/*clock.prepare*/prepared=view();prepareDialogs();commitView();releaseDialogs();",
+    ),
+];
+const HELPER: &str = "let dialogCommands=[],dialogEffects=[];function prepareDialogs(){dialogEffects=dialogCommands.map(id=>{const e=[...r.querySelectorAll('[id]')].find(e=>e.id===id);if(!e||typeof e.showModal!=='function')throw Error('showModal target '+id+' needs a live dialog');return e;});}function releaseDialogs(){for(const e of dialogEffects)if(!e.open)e.showModal();}";
+
+pub(crate) fn enabled(plan: &Plan) -> bool {
+    *plan.facts.commands.get_or_init(|| enabled_fact(plan))
+}
+fn enabled_fact(plan: &Plan) -> bool {
+    let codes: Vec<Code> = plan
+        .handlers
+        .iter()
+        .map(|h| plan.action(h.action).body)
+        .chain(
+            plan.mutations
+                .iter()
+                .filter_map(|m| m.then.map(|a| plan.action(a).body)),
+        )
+        .chain(plan.timers.iter().map(|t| plan.action(t.action).body))
+        .collect();
+    crate::active::walk(plan, codes)
+        .iter()
+        .any(|i| i.op == Opcode::Command)
+}
+pub(crate) fn lower(plan: &Plan, name: &str, args: &[String]) -> Result<String, String> {
+    let Some((_, tag)) = ROWS.iter().find(|(command, _)| *command == name) else {
+        return Err(format!("browser Command {name} needs its declared web lowering; use a supported browser command"));
+    };
+    let [argument] = args else {
+        return Err(format!("browser Command {name} needs one target id"));
+    };
+    let target: String = serde_json::from_str(argument)
+        .map_err(|_| format!("browser Command {name} needs a constant target id"))?;
+    let site = crate::projection::props::target_site(plan, None, &target)?;
+    let node = plan.node(exact_plan::NodesId(site as u32));
+    let (element, _) = crate::projection::nodes::plan_element(plan, &node)?;
+    if element != *tag
+        || node.arm.is_some()
+        || crate::admission::repeated(plan, node.parent, node.arm)
+    {
+        return Err(format!(
+            "browser Command {name} target {target:?} needs one unconditional {tag} element"
+        ));
+    }
+    Ok(format!("dialogCommands.push({argument});"))
+}
+pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Result<String, String> {
+    if !enabled(plan) {
+        return Ok(runtime);
+    }
+    for &(from, to) in HOOKS {
+        runtime = crate::active::events::replace_once(&runtime, from, to)?;
+    }
+    Ok(format!("{HELPER}{runtime}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn seeded_dialog_command_hooks_refuse_missing_and_duplicate_anchors() {
+        let plan=contract::compile("component App\n  action reveal\n    showModal(\"confirm\")\n  view\n    button press=reveal\n      text \"Reveal\"\n").unwrap();
+        let plan = crate::plan::Plan::new(&plan);
+        let runtime = include_str!("mutation.js");
+        assert!(wire(&plan, runtime.into()).is_ok());
+        for &(from, _) in HOOKS {
+            for changed in [
+                runtime.replace(from, ""),
+                runtime.replace(from, &from.repeat(2)),
+            ] {
+                assert!(wire(&plan, changed).unwrap_err().contains(from));
+            }
+        }
+    }
+    #[test]
+    fn dialog_command_helper_stays_under_its_byte_row() {
+        fn compressed(source: &str) -> usize {
+            let mut output = Vec::new();
+            {
+                let mut w = brotli::CompressorWriter::new(&mut output, 4096, 11, 22);
+                std::io::Write::write_all(&mut w, source.as_bytes()).unwrap();
+            }
+            output.len()
+        }
+        let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+        let accepts = |source: &str| {
+            source.len() <= limits["browser_commands"]["raw"].as_integer().unwrap() as usize
+                && compressed(source)
+                    <= limits["browser_commands"]["brotli"].as_integer().unwrap() as usize
+        };
+        println!(
+            "browser command helper: raw={} Brotli={}",
+            HELPER.len(),
+            compressed(HELPER)
+        );
+        assert!(accepts(HELPER));
+        let seed = format!(
+            "{HELPER}{}",
+            "x".repeat(
+                limits["browser_commands"]["raw"].as_integer().unwrap() as usize + 1 - HELPER.len()
+            )
+        );
+        assert!(!accepts(&seed));
+    }
+    mod acceptance {
+        use crate as exact_static_web;
+        include!("../tests/dialog_commands.rs");
+    }
+}

@@ -435,3 +435,135 @@ fn seeded_src3_constructor_initializers_cannot_share_mutable_objects() {
         "SRC3_SEEDS=shared record and payload-option initializers refused across two instances"
     );
 }
+
+const INIT_IDS: &[&str] = &[
+    "summary", "copied", "value-1", "copied-1", "value-2", "copied-2",
+];
+fn initializer_steps() -> Value {
+    json!([{"reply":0,"body":[{"id":1,"title":"A"},{"id":2,"title":"B"}]},
+      {"press":"edit-1"},{"press":"reload"},
+      {"reply":1,"body":[{"id":1,"title":"C"},{"id":2,"title":"B"}]},
+      {"press":"toggle"},{"press":"toggle"}])
+}
+fn initializer_engine(source: &str, steps: &Value) -> Value {
+    let mut engine = boot(source);
+    let mut work = engine.take_work();
+    let mut frames = vec![texts(&mut engine, INIT_IDS)];
+    for step in steps.as_array().unwrap() {
+        if let Some(id) = step["press"].as_str() {
+            press(&mut engine, id);
+        } else {
+            let index = step["reply"].as_u64().unwrap() as usize;
+            assert_eq!(
+                engine.deliver(
+                    &work[index].capability,
+                    Reply::Response {
+                        status: 200,
+                        headers: vec![],
+                        body: serde_json::to_vec(&step["body"]).unwrap(),
+                    }
+                ),
+                Verdict::Accepted
+            );
+        }
+        work.extend(engine.take_work());
+        frames.push(texts(&mut engine, INIT_IDS));
+    }
+    json!(frames)
+}
+#[test]
+fn initializer_activation_order_retention_and_retirement_match_engine() {
+    let source = include_str!("../../apps/web-fixture/state-inputs/app.contract");
+    let steps = initializer_steps();
+    let expected = initializer_engine(source, &steps);
+    let (temp, result) = publication_source("constructors", source, false);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+    let actual = hostless(&json!({"html":html,"steps":steps,"ids":INIT_IDS})).unwrap();
+    assert_eq!(
+        actual["frames"], expected,
+        "initializer transitions must follow the runner"
+    );
+    assert_eq!(actual["requests"].as_array().unwrap().len(), 2);
+    for (name, from, to) in [
+        (
+            "initializer loses its row input",
+            "{value:init?init():read()[slot]}",
+            "{value:read()[slot]}",
+        ),
+        (
+            "retired row state is kept",
+            "for(const key of routeLocals.keys())if(!routeSeen.has(key))routeLocals.delete(key);",
+            "",
+        ),
+    ] {
+        assert_eq!(html.matches(from).count(), 1, "seed anchor {name}");
+        let seeded = hostless(&json!({"html":html.replace(from,to),"steps":steps,"ids":INIT_IDS}));
+        assert!(
+            seeded.as_ref().is_err() || seeded.unwrap()["frames"] != expected,
+            "{name} must fail the same comparison"
+        );
+    }
+    if let Some(path) = std::env::var_os("EXACT_INITIALIZERS_EXPECTED") {
+        std::fs::write(path, serde_json::to_vec(&expected).unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn dialog_commands_release_only_after_the_runner_accepts() {
+    let source = include_str!("../../apps/web-fixture/dialog-command/app.contract");
+    let plan = contract::compile(source).unwrap();
+    let mut runner = exact_runner::Runner::boot(
+        plan,
+        (),
+        exact_kernel::Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let mut expected_effects = vec![0];
+    let mut expected_counts = vec!["0".to_string()];
+    let mut effects = 0;
+    for id in ["refuse", "reveal"] {
+        let key = runner.kernel().find_first_by_test_id(id).unwrap();
+        let node = runner.kernel().node_by_key(key).unwrap().id;
+        let result = runner.dispatch(node, exact_runner::Event::Press);
+        assert_eq!(result.is_ok(), id == "reveal");
+        effects += runner.take_commands().len();
+        expected_effects.push(effects);
+        let key = runner.kernel().find_first_by_test_id("count").unwrap();
+        expected_counts.push(
+            runner
+                .kernel()
+                .node_by_key(key)
+                .unwrap()
+                .props
+                .str(exact_kernel::PropId::Text)
+                .unwrap()
+                .to_string(),
+        );
+    }
+    let (temp, result) = publication_source("constructors", source, false);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+    let steps = json!([{"press":"refuse"},{"press":"reveal"}]);
+    let run = |html: &str| {
+        hostless(&json!({"html":html,"steps":steps,"ids":["count"],"inspectCommands":true}))
+    };
+    let actual = run(&html).unwrap();
+    assert_eq!(actual["effects"], json!(expected_effects));
+    assert_eq!(
+        actual["frames"],
+        json!(expected_counts
+            .iter()
+            .map(|count| json!({"count":count}))
+            .collect::<Vec<_>>())
+    );
+    let from = "dialogCommands.push(\"confirm\");";
+    assert_eq!(html.matches(from).count(), 2);
+    let seeded = run(&html.replace(from, "r.querySelectorAll('[id]')[0].showModal();"));
+    assert!(
+        seeded.as_ref().is_err() || seeded.unwrap()["effects"] != json!(expected_effects),
+        "an effect before refusal must fail the same runner comparison"
+    );
+}

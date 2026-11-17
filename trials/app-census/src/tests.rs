@@ -43,7 +43,10 @@ fn seeded_control_node_refuses_through_the_same_audit() {
     v["audit"] = audit(&p, &map, &root().join("apps/hello"));
     let refused = control(&v).unwrap_err();
     println!("seeded NativeView in hello refused: {refused}");
-    assert_eq!(v["audit"]["web"]["static node projection"]["count"], 1);
+    assert!(
+        v["audit"]["web"].is_null(),
+        "web findings come from the authored publication"
+    );
     assert_eq!(v["audit"]["apple"]["scene.kind:NativeView"]["count"], 1);
 }
 #[test]
@@ -55,10 +58,13 @@ fn seeded_multiple_refusals_are_all_counted() {
     node.node_type = exact_kernel::NodeType::Canvas as u8;
     plan.nodes.to_mut().push(node);
     let result = audit(&plan, &map.unwrap(), &app);
-    assert_eq!(result["web"]["static node projection"]["count"], 2);
+    assert!(
+        result["web"].is_null(),
+        "web findings come from the authored publication"
+    );
     assert_eq!(result["apple"]["scene.kind:NativeView"]["count"], 1);
     assert_eq!(result["apple"]["scene.kind:Canvas"]["count"], 1);
-    println!("seeded NativeView and Canvas sites retained together across both hosts");
+    println!("seeded NativeView and Canvas sites retained together for the scene");
 }
 #[test]
 fn seeded_link_omission_is_refused_by_name() {

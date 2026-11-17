@@ -70,7 +70,8 @@ pub(crate) const fn opcode(op: Opcode) -> Disposition {
         O::LoadParam | O::StoreSlot | O::Send | O::Refresh | O::PendingMutation | O::FailedMutation
         | O::FailureMutation => Elsewhere(ACTION),
         O::CurrentResource => Refused("the page's resource keeps no record of the call arguments its value answers"),
-        O::Command | O::NativeProps => Refused(NATIVE),
+        O::Command => Elsewhere("the declared browser command table, released after commit"),
+        O::NativeProps => Refused(NATIVE),
     }
 }
 
@@ -154,6 +155,9 @@ pub(crate) fn helpers(html: String) -> String {
 
 /// Each region is a frame, including branches that bind no row index.
 pub(crate) fn indexed(plan: &Plan) -> bool {
+    *plan.facts.indexed.get_or_init(|| indexed_fact(plan))
+}
+fn indexed_fact(plan: &Plan) -> bool {
     crate::active::walk(
         plan,
         plan.bindings
@@ -178,7 +182,8 @@ pub(crate) fn indexed(plan: &Plan) -> bool {
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     pub turns: bool,
-    frames: Vec<(Option<String>, Option<String>, bool)>,
+    frames: Vec<(Option<String>, Option<String>, bool, Option<u32>)>,
+    shift: u32,
 }
 
 impl Scope {
@@ -193,10 +198,56 @@ impl Scope {
     /// `failure` when the value is a resource's failure record.
     pub fn with(&self, value: Option<String>, index: Option<String>, failure: bool) -> Scope {
         let mut inner = self.clone();
-        inner.frames.push((value, index, failure));
+        inner.frames.push((value, index, failure, None));
         inner
     }
-    fn frame(&self, depth: u64) -> Option<&(Option<String>, Option<String>, bool)> {
+    pub fn in_region(mut self, region: u32) -> Self {
+        self.frames.last_mut().expect("a region adds a frame").3 = Some(region);
+        self
+    }
+    pub fn at_arm(plan: &Plan, arm: exact_plan::ArmsId) -> Self {
+        fn ancestry(plan: &Plan, arm: exact_plan::ArmsId, out: &mut Vec<exact_plan::ArmsId>) {
+            let region = plan.region(plan.arm(arm).region);
+            let mut parent = region.parent;
+            let mut enclosing = region.arm;
+            while let Some(id) = parent {
+                let node = plan.node(id);
+                parent = node.parent;
+                enclosing = node.arm;
+            }
+            if let Some(outer) = enclosing {
+                ancestry(plan, outer, out);
+            }
+            out.push(arm);
+        }
+        let mut arms = vec![];
+        ancestry(plan, arm, &mut arms);
+        arms.into_iter().fold(Self::default(), |scope, arm| {
+            let region = plan.region(plan.arm(arm).region);
+            let value = scope.next(crate::routes::joined(plan));
+            let bound = region.kind == exact_plan::RegionKind::Each
+                || region.kind == exact_plan::RegionKind::Match
+                    && region.arms.iter().next() == Some(arm);
+            let index = (region.kind == exact_plan::RegionKind::Each && indexed(plan))
+                .then(|| format!("x{}", value.trim_start_matches('v')));
+            let failure =
+                lower(plan, region.subject, &scope).is_ok_and(|v| v.ends_with(".failure"));
+            scope
+                .with(bound.then_some(value), index, failure)
+                .in_region(plan.arm(arm).region.0)
+        })
+    }
+    fn owner(&self, plan: &Plan, owner: Option<exact_plan::ArmsId>) -> Checked<Self> {
+        let frames = plan
+            .owner_frames(&self.frames, owner, |f| f.3)
+            .ok_or("derive owner is outside its lexical scope")?;
+        Ok(Self {
+            frames: frames.to_vec(),
+            shift: self.shift + (self.frames.len() - frames.len()) as u32,
+            turns: self.turns,
+        })
+    }
+    fn frame(&self, depth: u64) -> Option<&(Option<String>, Option<String>, bool, Option<u32>)> {
         self.frames.iter().rev().nth(depth as usize)
     }
 }
@@ -293,48 +344,50 @@ pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
 
 /// Code `code` as script inside `scope`.
 pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
-    Ok(lower_checked(plan, code, scope, false, None)?.js)
+    lower_checked(plan, code, scope, None).map(|v| v.js)
 }
 
-/// Map finite literal alternatives without changing the expression's conditions.
-pub(crate) fn choices(
+/// Continue past refused values while retaining the compiled result shape.
+pub(crate) fn collect(plan: &Plan, code: Code, scope: &Scope) -> (String, Vec<String>) {
+    let mut errors = vec![];
+    let value = match lower_checked(plan, code, scope, Some(&mut errors)) {
+        Ok(value) => value.js,
+        Err(why) => {
+            errors.push(why);
+            "undefined".into()
+        }
+    };
+    (value, errors)
+}
+
+/// Map only the result's finite leaves, leaving its conditions in their original scopes.
+pub(crate) fn finite(
     plan: &Plan,
     code: Code,
     scope: &Scope,
-    emit: impl Fn(&Value) -> Checked<String>,
+    map: &mut impl FnMut(&Value) -> Checked<String>,
 ) -> Checked<String> {
-    fn map(value: &Entry, emit: &impl Fn(&Value) -> Checked<String>) -> Checked<String> {
-        if let Some(v) = &value.value {
-            emit(v)
-        } else if let Some(branch) = &value.choice {
-            let (condition, yes, no) = &**branch;
+    fn visit(value: Entry, map: &mut impl FnMut(&Value) -> Checked<String>) -> Checked<String> {
+        if let Some(choice) = value.choice {
+            let (condition, yes, no) = *choice;
             Ok(format!(
                 "({condition}?{}:{})",
-                map(yes, emit)?,
-                map(no, emit)?
+                visit(yes, map)?,
+                visit(no, map)?
             ))
+        } else if let Some(value) = value.value {
+            map(&value)
         } else {
-            Err("resource style needs finite literal alternatives; use constant CSS values in each branch".into())
+            Err("value needs finite constant alternatives; replace the unbounded result with literal arms".into())
         }
     }
-    map(&lower_checked(plan, code, scope, true, None)?, &emit)
-}
-
-/// Continue past refused values while retaining their stack position. Compiled
-/// code supplies the stack discipline; refused statements produce no value.
-pub(crate) fn audit(plan: &Plan, code: Code, scope: &Scope) -> Vec<String> {
-    let mut errors = vec![];
-    if let Err(e) = lower_checked(plan, code, scope, false, Some(&mut errors)) {
-        errors.push(e);
-    }
-    errors
+    visit(lower_checked(plan, code, scope, None)?, map)
 }
 
 fn lower_checked(
     plan: &Plan,
     code: Code,
     scope: &Scope,
-    alternatives: bool,
     mut errors: Option<&mut Vec<String>>,
 ) -> Checked<Entry> {
     let (mut stack, mut locals, mut choices) = (Vec::<Entry>::new(), Vec::<Entry>::new(), vec![]);
@@ -368,11 +421,11 @@ fn lower_checked(
                         } else {
                             format!("(()=>{{if({condition}){{{yes_statements}return {};}}else{{{no_statements}return {};}}}})()",yes.js,no.js)
                         };
-                        let scalar = yes.scalar && no.scalar;
-                        stack.push(Entry {
-                            choice: pure.then(|| Box::new((condition, yes, no))),
-                            ..entry(js, scalar)
-                        });
+                        let mut result = entry(js, yes.scalar && no.scalar);
+                        if yes_statements.is_empty() && no_statements.is_empty() {
+                            result.choice = Some(Box::new((condition, yes, no)));
+                        }
+                        stack.push(result);
                     }
                     None => {
                         if stack.len() != base {
@@ -489,23 +542,17 @@ fn lower_checked(
                 }
                 Opcode::LoadDerive => {
                     let d = &plan.derives[id as usize];
-                    let mut value =
-                        lower_checked(plan, d.body, &Scope::default(), alternatives, None)?;
-                    let js = match guarded(plan, None) {
-                        true => format!("finite({},{})", value.js, quote(plan.str(d.name))),
-                        false => std::mem::take(&mut value.js),
-                    };
-                    Some(Entry {
-                        option: typed(Some(d.ty)),
-                        js,
-                        scalar: false,
-                        value: if alternatives {
-                            value.value.take()
-                        } else {
-                            None
-                        },
-                        ..value
-                    })
+                    let mut value = lower_checked(
+                        plan,
+                        d.body,
+                        &scope.owner(plan, d.owner)?,
+                        errors.as_deref_mut(),
+                    )?;
+                    if guarded(plan, None) {
+                        value.js = format!("finite({},{})", value.js, quote(plan.str(d.name)));
+                    }
+                    value.option = typed(Some(d.ty));
+                    Some(value)
                 }
                 Opcode::None => Some(Entry {
                     option: true,
@@ -562,12 +609,16 @@ fn lower_checked(
                         ..entry(js, false)
                     })
                 }
-                Opcode::LoadItem if joined => Some(entry(format!("items[{id}]"), false)),
+                Opcode::LoadItem if joined => {
+                    Some(entry(format!("items[{}]", id + scope.shift), false))
+                }
                 Opcode::LoadItem => Some(entry(
                     frame.and_then(|f| f.0.clone()).ok_or_else(unlowered)?,
                     false,
                 )),
-                Opcode::LoadIndex if joined => Some(entry(format!("indices[{id}]"), true)),
+                Opcode::LoadIndex if joined => {
+                    Some(entry(format!("indices[{}]", id + scope.shift), true))
+                }
                 Opcode::LoadIndex => Some(entry(
                     frame.and_then(|f| f.1.clone()).ok_or_else(unlowered)?,
                     true,
@@ -577,11 +628,18 @@ fn lower_checked(
                     Some(entry("v".into(), false))
                 }
                 Opcode::LoadBound => {
-                    let (name, _, failure) =
+                    let (name, _, failure, _) =
                         frame.filter(|f| f.0.is_some()).ok_or_else(unlowered)?;
                     Some(Entry {
                         failure: *failure,
-                        ..entry(name.clone().unwrap(), false)
+                        ..entry(
+                            if joined && (scope.shift > 0 || id > 0) {
+                                format!("items[{}]", id + scope.shift)
+                            } else {
+                                name.clone().unwrap()
+                            },
+                            false,
+                        )
                     })
                 }
                 Opcode::Eq | Opcode::Ne => {
@@ -666,25 +724,29 @@ fn lower_checked(
                     None
                 }
                 Opcode::Return => None,
-                Opcode::Command | Opcode::NativeProps if errors.is_some() => {
-                    let n = if i.op == Opcode::Command {
-                        i.args[1] as usize
-                    } else {
-                        id as usize * 2
-                    };
+                Opcode::Command => {
+                    let count = i.args[1] as usize;
+                    let args = stack
+                        .split_off(stack.len().checked_sub(count).ok_or("command arguments")?)
+                        .into_iter()
+                        .map(|v| v.js)
+                        .collect::<Vec<_>>();
+                    statements.push_str(&crate::commands::lower(
+                        plan,
+                        plan.str(exact_plan::StrId(id)),
+                        &args,
+                    )?);
+                    None
+                }
+                Opcode::NativeProps if errors.is_some() => {
                     stack.truncate(
                         stack
                             .len()
-                            .checked_sub(n)
+                            .checked_sub(id as usize * 2)
                             .ok_or("refused operation arguments")?,
                     );
                     errors.as_mut().unwrap().push(unlowered());
-                    if i.op == Opcode::Command {
-                        statements.push(';');
-                        None
-                    } else {
-                        Some(entry("undefined".into(), true))
-                    }
+                    Some(entry("undefined".into(), true))
                 }
                 _ => return Err(unlowered()),
             })
@@ -696,7 +758,7 @@ fn lower_checked(
                 Some(errors) => {
                     errors.push(e);
                     match i.op {
-                        Opcode::StoreSlot | Opcode::Refresh | Opcode::Send => {
+                        Opcode::StoreSlot | Opcode::Refresh | Opcode::Send | Opcode::Command => {
                             statements.push(';');
                             None
                         }

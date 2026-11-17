@@ -64,7 +64,8 @@ fn handler_refusal_names_node_range_and_fix_and_preserves_output() {
     assert_eq!(result.verdict, Verdict::Findings);
     let d = &result.findings[0];
     assert_eq!(d.id, "web.static-required", "{d:?}");
-    assert!(d.message.contains("Node 0 needs an event handler"), "{d:?}");
+    assert!(d.message.contains("Command focus"), "{d:?}");
+    assert_eq!(d.actual.as_deref(), Some("handler:0"));
     assert!(d.range.as_ref().unwrap().file.ends_with("active.contract"));
     assert!(!d.fixes.is_empty());
     assert!(!request.out.exists());

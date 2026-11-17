@@ -393,6 +393,9 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         ] {
             script = script.replace(runtime, &route_template(runtime, expanded(plan)));
         }
+        if !census.refusals.is_empty() {
+            return Ok(());
+        }
         if expanded(plan) {
             script = instances(&Plan::new(&lowered), plan, script, census)?;
         }
@@ -486,6 +489,9 @@ pub(crate) fn call(
 }
 
 pub(crate) fn joined(plan: &Plan) -> bool {
+    *plan.facts.joined.get_or_init(|| joined_fact(plan))
+}
+fn joined_fact(plan: &Plan) -> bool {
     (expanded(plan) && client(plan) && retained(plan) && !plan.handlers.is_empty())
         || !plan.handlers.is_empty()
             && plan.resources.len() == 2
@@ -536,7 +542,7 @@ fn route_template(source: &str, tabs: bool) -> String {
     out.push_str(rest);
     out
 }
-fn instances(
+pub(crate) fn instances(
     plan: &Plan,
     authored: &Plan,
     mut script: String,
@@ -562,11 +568,19 @@ fn instances(
                 depths[i] += usize::from(region.kind == exact_plan::RegionKind::Each);
                 arm = region.arm;
             }
-            let body = crate::resource::children(plan, None, Some(owner), &mut instrument)?;
-            view = code_replace(&view, &body, &format!("(routeLocal({i},k),{body})"));
+            if !plan
+                .slots
+                .iter()
+                .any(|s| s.owner == Some(owner) && crate::resource::sources::delayed(plan, &s))
+            {
+                let body = crate::resource::children(plan, None, Some(owner), &mut instrument)?;
+                view = code_replace(&view, &body, &format!("(routeLocal({i},k),{body})"));
+            }
         }
     }
-    if !census.development
+    if plan.router.is_some()
+        && !census.development
+        && !crate::resource::transactional(plan)
         && plan.mutations.is_empty()
         && plan.timers.is_empty()
         && !crate::active::events::multiple(plan)
@@ -607,10 +621,31 @@ fn instances(
     }
     view = view.replace("})([v,...items]))", "})([v,...items],k))");
     let runtime = include_str!("route-instances.js");
+    let dynamic = plan
+        .slots
+        .iter()
+        .any(|s| s.owner.is_some() && crate::resource::sources::delayed(plan, &s));
+    let runtime = if dynamic {
+        checked_route_hooks(
+            runtime.into(),
+            &[
+                (
+                    "function routeLocal(slot,key){",
+                    "function routeLocal(slot,key,init){",
+                ),
+                ("{value:read()[slot]}", "{value:init?init():read()[slot]}"),
+            ],
+        )?
+    } else {
+        runtime.into()
+    };
     script = format!("{head}const routeDepth={};{runtime}const view=()=>{{routeSeen=new Set();return {view}}};const sourceNames={tail}",json!(depths));
     script = script.replace("sequence};", "sequence,instances:structuredClone(routeLocals)};")
         .replace("sequence=saved.sequence;", "sequence=saved.sequence;routeLocals=saved.instances;")
         .replace("patch(r,prepared);routeCommit();", "patch(r,prepared);routeCommit();for(const key of routeLocals.keys())if(!routeSeen.has(key))routeLocals.delete(key);");
+    if plan.router.is_none() {
+        script = checked_route_hooks(script, &[("patch(r,prepared);", "patch(r,prepared);for(const key of routeLocals.keys())if(!routeSeen.has(key))routeLocals.delete(key);")])?;
+    }
     Ok(script)
 }
 
@@ -794,6 +829,28 @@ fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn seeded_initializer_hooks_refuse_missing_and_duplicate_anchors() {
+    for (from, to) in [
+        (
+            "function routeLocal(slot,key){",
+            "function routeLocal(slot,key,init){",
+        ),
+        ("{value:read()[slot]}", "{value:init?init():read()[slot]}"),
+    ] {
+        let runtime = include_str!("route-instances.js");
+        assert!(checked_route_hooks(runtime.into(), &[(from, to)]).is_ok());
+        for changed in [
+            runtime.replace(from, ""),
+            runtime.replace(from, &from.repeat(2)),
+        ] {
+            assert!(checked_route_hooks(changed, &[(from, to)])
+                .unwrap_err()
+                .contains(from));
+        }
+    }
 }
 
 #[test]

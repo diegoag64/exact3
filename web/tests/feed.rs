@@ -57,7 +57,9 @@ fn feed_bytes(html: &[u8], script: &[u8]) {
         for (key, count) in [(raw, bytes.len()), (compressed, brotli)] {
             println!("feed.{key} = {count}");
             if count > ratchets["feed"][key].as_integer().unwrap() as usize {
-                failures.push(format!("feed.{key} = {count}: growth needs a recorded exception"));
+                failures.push(format!(
+                    "feed.{key} = {count}: growth needs a recorded exception"
+                ));
             }
         }
     }
@@ -177,7 +179,10 @@ fn feed_two_press_handlers_are_refused_before_publication() {
     std::fs::copy(feed::app().join("app.json"), app.join("app.json")).unwrap();
     let source = std::fs::read_to_string(feed::app().join("app.contract"))
         .unwrap()
-        .replace("press=refreshFeed testId", "press=refreshFeed press=toggle testId");
+        .replace(
+            "press=refreshFeed testId",
+            "press=refreshFeed press=toggle testId",
+        );
     std::fs::write(app.join("app.contract"), source).unwrap();
     let options = support::options(&app, &temp.path().join("site"));
     let result = exact_static_web::build(&options);
@@ -192,7 +197,10 @@ fn feed_product_generates_valid_plans_for_every_fixture_choice() {
     let product = feed::product();
     let names: std::collections::BTreeSet<_> = product.iter().map(|s| &s.name).collect();
     assert_eq!(names.len(), 3240);
-    assert_eq!(product.iter().map(|s| s.steps.len() + 1).sum::<usize>(), 11520);
+    assert_eq!(
+        product.iter().map(|s| s.steps.len() + 1).sum::<usize>(),
+        11520
+    );
     let sources: std::collections::BTreeSet<_> = product.iter().map(feed::source).collect();
     assert_eq!(sources.len(), 90);
     for source in sources {
@@ -221,7 +229,7 @@ fn feed_refuses_a_live_style_without_constant_typed_conversion() {
     assert!(
         result.findings[0]
             .message
-            .contains("resource style needs finite literal alternatives"),
+            .contains("value needs finite constant alternatives"),
         "{:?}",
         result.findings
     );
@@ -251,8 +259,11 @@ fn hostless_rows(rows: Vec<feed::Scenario>, seed: bool) {
         let source = feed::source(&s);
         if !programs.contains_key(&source) {
             std::fs::write(app.join("app.contract"), &source).unwrap();
-            let plan = contract::compile_path(&app.join("app.contract")).unwrap().encode();
-            let options = support::options(&app, &temp.path().join(format!("site-{}", programs.len())));
+            let plan = contract::compile_path(&app.join("app.contract"))
+                .unwrap()
+                .encode();
+            let options =
+                support::options(&app, &temp.path().join(format!("site-{}", programs.len())));
             let result = exact_static_web::build(&options);
             let html = std::fs::read_to_string(options.out.join("index.html"))
                 .ok()
@@ -264,7 +275,10 @@ fn hostless_rows(rows: Vec<feed::Scenario>, seed: bool) {
             continue;
         };
         let expected = feed::trace_keys(plan, &s.steps, s.keys);
-        let tickets = expected.iter().flat_map(|f| f["released"].as_array().unwrap()).count();
+        let tickets = expected
+            .iter()
+            .flat_map(|f| f["released"].as_array().unwrap())
+            .count();
         let replies: Vec<Vec<_>> = (0..tickets)
             .map(|ticket| {
                 (0..9)
@@ -289,7 +303,11 @@ fn hostless_rows(rows: Vec<feed::Scenario>, seed: bool) {
     fn hostless_batch(payloads: &[serde_json::Value]) -> bool {
         let mut child = std::process::Command::new("bun")
             .arg("web/tests/feed-hostless.mjs")
-            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())
+            .current_dir(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap(),
+            )
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

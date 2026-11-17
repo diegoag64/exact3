@@ -337,11 +337,13 @@ fn resource_inputs_cannot_depend_on_handler_writes() {
                 result.findings
             );
             assert!(
-                result.findings[0].message.contains("writable"),
+                result
+                    .findings
+                    .iter()
+                    .any(|d| d.message.contains("writable") && d.range.is_some()),
                 "{kind}: {:?}",
                 result.findings
             );
-            assert!(result.findings[0].range.is_some());
             println!(
                 "{kind}: {} {}",
                 result.findings[0].id, result.findings[0].message

@@ -42,10 +42,11 @@ pub(crate) fn script(
         js.push_str(include_str!("route-session.js"));
     }
     for (i, id) in reached.iter().enumerate() {
-        let slot = &plan.slots[*id as usize];
-        crate::resource::sources::state(plan, slot)?;
-        js.push_str(&format!("let s{i}={};", expr(plan, slot.init)?));
+        census.record(format!("slot {id}"), "script");
+        let init = crate::resource::sources::initial(plan, *id, census);
+        js.push_str(&format!("let s{i}={init};"));
     }
+    js.push_str(&crate::resource::sources::root_initializers(plan, census));
     let values = (0..reached.len())
         .map(|i| format!("s{i}"))
         .collect::<Vec<_>>()
@@ -133,13 +134,13 @@ pub(crate) fn script(
         }
     }
     js.push_str("],mutations=[");
-    for row in &plan.mutations {
+    for (mutation_id, row) in plan.mutations.iter().enumerate() {
         let slot = reached
             .binary_search(&row.slot.0)
             .map_err(|_| "mutation slot")?;
         let refresh = &plan.mutation_refreshes
             [row.refreshes.start as usize..(row.refreshes.start + row.refreshes.len) as usize];
-        js.push_str(&format!("{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{},pending:false,failure:null,active:[],waiting:[],then:{},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{}],decode:v=>{}}},",quote(match row.mode {exact_plan::MutationMode::Newest=>"newest",exact_plan::MutationMode::Queue=>"queue",_=>"parallel"}),row.then.map(|id|expr(plan,plan.action(id).body).map(|b|format!("()=>{{{b}}}"))).transpose()?.unwrap_or("null".into()),refresh.iter().map(|r|r.resource.0.to_string()).collect::<Vec<_>>().join(","),decode(plan,row.ty,"v")?));
+        js.push_str(&format!("{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{},pending:false,failure:null,active:[],waiting:[],then:{},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{}],decode:v=>{}}},",quote(match row.mode {exact_plan::MutationMode::Newest=>"newest",exact_plan::MutationMode::Queue=>"queue",_=>"parallel"}),row.then.map(|id| { let body=census.lower(plan,plan.action(id).body,&crate::expr::Scope::default(),&format!("mutation:{mutation_id}")); format!("()=>{{{body}}}") }).unwrap_or("null".into()),refresh.iter().map(|r|r.resource.0.to_string()).collect::<Vec<_>>().join(","),decode(plan,row.ty,"v")?));
     }
     if crate::routes::joined(plan) {
         js.push_str(if crate::expr::indexed(plan) {
@@ -196,8 +197,7 @@ pub(crate) fn script(
         runtime.replace("args.forEach(finite);", "")
     };
     let runtime = if routed {
-        runtime
-            .replace("sync();gates();", "sync();routeGates();")
+        route_gate_hook(plan, &runtime)?
             .replace(
                 "return {slots:read(),",
                 "return {navigation:nav,slots:read(),",
@@ -213,6 +213,7 @@ pub(crate) fn script(
     } else {
         runtime
     };
+    let runtime = crate::commands::wire(plan, runtime)?;
     let runtime = crate::admission::clock::wire(plan, runtime)?;
     let runtime = crate::resource::sources::wire(plan, runtime)?;
     js.push_str(&runtime);
@@ -254,6 +255,15 @@ pub(crate) fn script(
         {
             js.push_str(&format!("const routeFrame=r.routeCheck.frame;r.routeCheck.frame=()=>({{...routeFrame(),detail:resources[{detail}].value}});"));
         }
+    }
+    if crate::routes::joined(plan)
+        && plan
+            .nodes
+            .iter()
+            .enumerate()
+            .any(|(id, _)| crate::resource::navigation_shell(plan, exact_plan::NodesId(id as u32)))
+    {
+        js.push_str("document.currentScript.remove();");
     }
     if development {
         let targets = serde_json::json!([
@@ -312,7 +322,7 @@ pub(crate) fn script(
         } else {
             "const hostURL=()=>'/';function hostOpen(raw){if(raw!=='/')return {Err:{reason:'UnknownRoute',detail:raw,fix:'This app declares no routes; open /'}};if(!hostApplied)turn(()=>{});return {Ok:'/'};}"
         });
-        js.push_str(include_str!("host-dev.js"));
+        js.push_str(&host_runtime(plan)?);
         if routed {
             js.push_str("r.routeCheck.open=raw=>{const result=hostOpen(raw);if(result.Err)throw result.Err;return verdict;};");
         }
@@ -323,4 +333,59 @@ pub(crate) fn script(
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
     page.html.push_str(&js);
     Ok(())
+}
+
+fn route_gate_hook(plan: &Plan, runtime: &str) -> Checked<String> {
+    crate::active::events::replace_once(
+        runtime,
+        "sync();gates();",
+        if crate::resource::sources::keyed(plan) {
+            "sync();gates();"
+        } else {
+            "sync();routeGates();"
+        },
+    )
+}
+#[test]
+fn seeded_routed_resource_gate_hook_refuses_absent_and_duplicate_anchors() {
+    let plan = contract::compile("component App\n  view\n    text \"Gate\"\n").unwrap();
+    let runtime = include_str!("mutation.js");
+    let plan = crate::plan::Plan::new(&plan);
+    assert!(route_gate_hook(&plan, runtime).is_ok());
+    for changed in [
+        runtime.replace("sync();gates();", ""),
+        runtime.replace("sync();gates();", "sync();gates();sync();gates();"),
+    ] {
+        assert!(route_gate_hook(&plan, &changed)
+            .unwrap_err()
+            .contains("sync();gates();"));
+    }
+}
+
+const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";
+fn host_runtime(plan: &Plan) -> Checked<String> {
+    let runtime = include_str!("host-dev.js");
+    if crate::resource::sources::keyed(plan) {
+        crate::active::events::replace_once(
+            runtime,
+            MEMBER_TARGET,
+            "hostTargets[0][resources[e.resource].family??e.resource]",
+        )
+    } else {
+        Ok(runtime.into())
+    }
+}
+#[test]
+fn seeded_member_target_hooks_refuse_absent_and_duplicate_anchors() {
+    let runtime = include_str!("host-dev.js");
+    for changed in [
+        runtime.replace(MEMBER_TARGET, ""),
+        runtime.replace(MEMBER_TARGET, &MEMBER_TARGET.repeat(2)),
+    ] {
+        assert!(
+            crate::active::events::replace_once(&changed, MEMBER_TARGET, "member-family")
+                .unwrap_err()
+                .contains(MEMBER_TARGET)
+        );
+    }
 }

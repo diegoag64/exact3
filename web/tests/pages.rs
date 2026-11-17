@@ -125,19 +125,24 @@ fn pages_generated_urls_agree_with_location() {
                 let admitted = table.open(&url).and_then(|value| table.url(&value));
                 let expected = match &admitted {
                     Ok(url) => Some(url.clone()),
-                    Err(e) if e.reason == exact_location::Reason::UnknownRoute => fallback.unmatched_url(&url).ok(),
+                    Err(e) if e.reason == exact_location::Reason::UnknownRoute => {
+                        fallback.unmatched_url(&url).ok()
+                    }
                     Err(_) => None,
                 };
-                let expected_admitted = expected.as_ref().is_some_and(|url| {
-                    table.open(url).is_ok() || fallback.open(url).is_ok()
-                });
+                let expected_admitted = expected
+                    .as_ref()
+                    .is_some_and(|url| table.open(url).is_ok() || fallback.open(url).is_ok());
                 let mut engine =
                     exact_engine_interim::Interim::new(&app().join("app.contract"), 1).unwrap();
                 let actual = engine.open(&url).ok();
-                let actual_admitted = actual.is_some() && matches!(
-                    engine.sync(Question::Find { test_id: "not-found".into() }),
-                    Ok(Answered::Node(None))
-                );
+                let actual_admitted = actual.is_some()
+                    && matches!(
+                        engine.sync(Question::Find {
+                            test_id: "not-found".into()
+                        }),
+                        Ok(Answered::Node(None))
+                    );
                 if actual != expected || actual_admitted != expected_admitted {
                     differences.push(format!("{url:?}: engine={actual:?}, location={expected:?}, admitted={actual_admitted}/{:?}", expected_admitted));
                 }

@@ -177,6 +177,7 @@ impl Active {
             js.push_str(&crate::projection::props::image_runtime());
         }
         for (id, init) in self.slots.iter().filter(|(id, _)| reached.contains(id)) {
+            census.record(format!("slot {id}"), "script");
             js.push_str(&format!("let s{id}={};", init.js()));
         }
         let nodes: BTreeSet<_> = self

@@ -16,7 +16,8 @@ fn root() -> PathBuf {
 // A literal reference for every projected kind, independent of its disposition.
 fn literal(kind: N) -> &'static str {
     match kind {
-        N::View | N::Text | N::ScrollView | N::List => "<div></div>",
+        N::View | N::Text => "<div></div>",
+        N::List | N::ScrollView => "<div style=\"overflow-y:auto;\"></div>",
         N::Image => "<img src=\"/image.svg\" loading=\"lazy\" decoding=\"async\">",
         N::TextInput => "<input>",
         N::Control => "<button type=\"button\"></button>",
@@ -276,7 +277,6 @@ fn cases() -> Value {
                 props::Disposition::Text => "text content is projected by the element",
                 props::Disposition::Element => "the element table projects the semantic tag",
                 props::Disposition::Route => "the URL projection owns this row",
-                props::Disposition::Typography => "heading typography owns this compiler mark",
                 props::Disposition::List(..) => "the list lowering owns containment, estimates and edge margins; its runner and browser comparisons cover these rows",
                 props::Disposition::Attribute(..) => unreachable!(),
             };
@@ -449,11 +449,16 @@ fn nodes_live_reference_targets_are_checked_before_publication() {
     ] {
         let plan = contract::compile(&seed).unwrap();
         let plan = crate::plan::Plan::new(&plan);
-        let result = crate::resource::children(&plan, None, None, &mut Default::default());
+        let mut census = crate::census::Census::default();
+        let result = crate::resource::children(&plan, None, None, &mut census);
         if accepted {
             result.unwrap();
         } else {
-            assert!(result.unwrap_err().contains("target sites []"));
+            result.unwrap();
+            assert!(census
+                .refusals
+                .values()
+                .any(|d| d.message.contains("target sites []")));
         }
     }
 }
@@ -583,6 +588,35 @@ fn portable_symbol_rows_and_unknown_platform_names_have_named_outcomes() {
 mod property_acceptance {
     use crate as exact_static_web;
     include!("../tests/wprops.rs");
+}
+
+mod back_hint_acceptance {
+    use crate as exact_static_web;
+    include!("../tests/back_hint.rs");
+}
+
+mod finite_acceptance {
+    use crate as exact_static_web;
+    include!("../tests/finite_values.rs");
+}
+mod controls_acceptance {
+    use crate as exact_static_web;
+    include!("../tests/dynamic_controls.rs");
+}
+
+mod initializer_acceptance {
+    use crate as exact_static_web;
+    include!("../tests/state_inputs.rs");
+}
+
+mod value_acceptance {
+    use crate as exact_static_web;
+    include!("../tests/value_projections.rs");
+}
+
+mod routed_items_acceptance {
+    use crate as exact_static_web;
+    include!("../tests/routed_items.rs");
 }
 
 #[test]

@@ -103,7 +103,7 @@
   },
   {
    "property": "navigationBack",
-   "reason": "the URL projection owns this row"
+   "reason": "browser history owns Back; the native bar hint emits no element"
   },
   {
    "property": "contextTarget",
@@ -691,7 +691,7 @@
   },
   {
    "property": "fontShorthand",
-   "reason": "heading typography owns this compiler mark"
+   "reason": "the compiler expands font shorthand into its style rows"
   },
   {
    "property": "navigationInitialDetent",
@@ -857,15 +857,15 @@
   "same": true
  },
  "ScrollView": {
-  "generated": "<div id=\"target\"><div title=\"sample\"></div></div>",
-  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'div',key:'n1'+k,attrs:{title:\"sample\"},children:[],press:null}],press:null}]",
-  "reference": "<div id=\"target\"><div title=\"sample\"></div></div>",
+  "generated": "<div id=\"target\"><div title=\"sample\" style=\"overflow-y:auto;\"></div></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'div',key:'n1'+k,attrs:{title:\"sample\",style:\"overflow-y:auto;\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><div style=\"overflow-y:auto;\" title=\"sample\"></div></div>",
   "same": true
  },
  "List": {
-  "generated": "<div id=\"target\"><div title=\"sample\"></div></div>",
-  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'div',key:'n1'+k,attrs:{title:\"sample\"},children:[],press:null}],press:null}]",
-  "reference": "<div id=\"target\"><div title=\"sample\"></div></div>",
+  "generated": "<div id=\"target\"><div title=\"sample\" style=\"overflow-y:auto;\"></div></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'div',key:'n1'+k,attrs:{title:\"sample\",style:\"overflow-y:auto;\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><div style=\"overflow-y:auto;\" title=\"sample\"></div></div>",
   "same": true
  },
  "TextInput": {

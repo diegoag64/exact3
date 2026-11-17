@@ -14,7 +14,8 @@
 
 use super::expr::{function, opcode, Disposition};
 use exact_engine_api::{Answered, Engine, Metrics, Platform, Question, Reply, Viewport};
-use exact_plan::{Opcode, Stdlib};
+use exact_kernel::PropId;
+use exact_plan::{BindingKind, Opcode, Stdlib};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
 
@@ -649,4 +650,64 @@ fn bytes(html: &str) -> Vec<String> {
         }
     }
     failures
+}
+
+#[test]
+fn seeded_first_guard_collector_loses_the_later_guard() {
+    let p = contract::compile(
+        r#"source rows() as shape number
+  url "https://audit.example/rows"
+component App
+  resource values = rows() as shape number else empty()
+  view
+    text (performanceNow().toString() + values.toString())
+"#,
+    )
+    .unwrap();
+    let code = p
+        .bindings
+        .iter()
+        .find(|b| b.kind == BindingKind::Prop && b.id == PropId::Text as u16)
+        .unwrap()
+        .expr;
+    let wanted = "resource text needs a scalar projection";
+    let current = crate::expr::collect(
+        &crate::plan::Plan::new(&p),
+        code,
+        &crate::expr::Scope::default(),
+    )
+    .1;
+    assert!(current.iter().any(|e| e == wanted), "{current:?}");
+    let first = crate::expr::lower(
+        &crate::plan::Plan::new(&p),
+        code,
+        &crate::expr::Scope::default(),
+    )
+    .unwrap_err();
+    assert!(
+        !first.contains(wanted),
+        "the first-guard seed must miss the later rule"
+    );
+    println!("first-guard collector seed refused: {first}; missing {wanted}");
+}
+
+#[test]
+fn zero_argument_refusal_never_panics() {
+    let p =
+        contract::compile("component App\n  view\n    text performanceNow().toString()\n").unwrap();
+    let code = p
+        .bindings
+        .iter()
+        .find(|b| b.kind == BindingKind::Prop && b.id == PropId::Text as u16)
+        .unwrap()
+        .expr;
+    assert_eq!(
+        crate::expr::lower(
+            &crate::plan::Plan::new(&p),
+            code,
+            &crate::expr::Scope::default()
+        )
+        .unwrap_err(),
+        "resource standard function:PerformanceNow"
+    );
 }

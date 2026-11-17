@@ -512,6 +512,31 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
     ))
 }
 
+pub(crate) fn constant(plan: &Plan, slot: &exact_plan::SlotsRow) -> bool {
+    use exact_plan::Opcode::*;
+    exact_runner::vm::instructions(plan.code(slot.init)).all(|i| {
+        i.is_ok_and(|i| {
+            matches!(
+                i.op,
+                Bool | Number
+                    | Str
+                    | None
+                    | Some
+                    | List
+                    | Record
+                    | Unit
+                    | Return
+                    | BindLocal
+                    | LoadLocal
+                    | DropLocal
+                    | Field
+            )
+        })
+    })
+}
+pub(crate) fn delayed(plan: &Plan, slot: &exact_plan::SlotsRow) -> bool {
+    (slot.owner.is_some() || slot.late) && !constant(plan, slot)
+}
 pub(crate) fn state(plan: &Plan, slot: &exact_plan::SlotsRow) -> Checked<()> {
     use exact_plan::Opcode::*;
     if slot.persist {
@@ -519,23 +544,37 @@ pub(crate) fn state(plan: &Plan, slot: &exact_plan::SlotsRow) -> Checked<()> {
             "source persisted state needs a session persistence carrier; remove persist".into(),
         );
     }
+    let index = plan
+        .slots
+        .iter()
+        .position(|s| s.name == slot.name)
+        .ok_or("initializer slot is absent")?;
     for instruction in exact_runner::vm::instructions(plan.code(slot.init)) {
         let i = instruction.map_err(|e| format!("source state initializer instruction: {e:?}"))?;
-        if !matches!(
-            i.op,
-            Bool | Number
-                | Str
-                | None
-                | Some
-                | List
-                | Record
-                | Unit
-                | Return
-                | BindLocal
-                | LoadLocal
-                | DropLocal
-                | Field
-        ) {
+        let allowed = match i.op {
+            LoadSlot => {
+                ((slot.late || slot.owner.is_some())
+                    && plan.slots[i.args[0] as usize].owner.is_none()
+                    && !plan.slots[i.args[0] as usize].late)
+                    || i.args[0] < index as u64
+                    || plan.router.is_some_and(|r| r.0 as u64 == i.args[0])
+            }
+            LoadResource => slot.owner.is_some() || slot.late,
+            LoadItem | LoadBound | LoadIndex => slot.owner.is_some(),
+            StoreSlot | Refresh | Send | Command | NativeProps | PendingMutation
+            | FailedMutation | FailureMutation => false,
+            Call => exact_plan::Stdlib::from_wire(i.args[0] as u8).is_some_and(|f| {
+                matches!(
+                    crate::expr::function(f),
+                    crate::expr::Disposition::Lowered(_) | crate::expr::Disposition::Elsewhere(_)
+                )
+            }),
+            op => matches!(
+                crate::expr::opcode(op),
+                crate::expr::Disposition::Lowered(_)
+            ),
+        };
+        if !allowed {
             let read = match i.op {
                 LoadSlot => format!(
                     "reads state `{}`",
@@ -545,15 +584,47 @@ pub(crate) fn state(plan: &Plan, slot: &exact_plan::SlotsRow) -> Checked<()> {
                     "reads source `{}`",
                     plan.str(plan.resources[i.args[0] as usize].source)
                 ),
-                op => format!("uses {op:?}, beyond constant constructor instructions"),
+                op => format!("uses {op:?}"),
             };
-            return Err(format!(
-                "source state initializer `{}` {read}; use a constant value",
-                plan.str(slot.name)
-            ));
+            return Err(format!("source state initializer `{}` {read} before its input is available; read earlier state, route inputs, or a resource in an activated component", plan.str(slot.name)));
         }
     }
     Ok(())
+}
+pub(crate) fn initial(plan: &Plan, id: u32, census: &mut crate::census::Census) -> String {
+    let slot = &plan.slots[id as usize];
+    let site = format!("slot:{id}");
+    match state(plan, slot) {
+        Err(why) => {
+            census.refuse(site, why);
+            "null".into()
+        }
+        Ok(()) if delayed(plan, slot) => "null".into(),
+        Ok(()) => census.lower(plan, slot.init, &crate::expr::Scope::default(), &site),
+    }
+}
+pub(crate) fn root_initializers(plan: &Plan, census: &mut crate::census::Census) -> String {
+    let body = crate::resource::slots(plan)
+        .iter()
+        .enumerate()
+        .filter_map(|(i, id)| {
+            let slot = &plan.slots[*id as usize];
+            (slot.owner.is_none() && delayed(plan, slot)).then(|| {
+                let value = census.lower(
+                    plan,
+                    slot.init,
+                    &crate::expr::Scope::default(),
+                    &format!("slot:{id}"),
+                );
+                format!("s{i}={value};")
+            })
+        })
+        .collect::<String>();
+    if body.is_empty() {
+        String::new()
+    } else {
+        format!("let initialized=false;function initialize(){{if(!initialized){{{body}initialized=true;}}}}")
+    }
 }
 
 #[cfg(test)]

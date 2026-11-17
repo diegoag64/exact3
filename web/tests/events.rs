@@ -182,6 +182,15 @@ fn events_unchanged_pages_keep_all_main_artifacts() {
             "sources",
             "src3-items",
             "src3-constructors",
+            "back-hint",
+            "dynamic-controls",
+            "finite-values",
+            "state-inputs",
+            "value-projections",
+            "dialog-command",
+            "routed-items",
+            "navigation-shell",
+            "list-default",
         ]
         .map(|name| format!("apps/web-fixture/{name}")),
     ) {

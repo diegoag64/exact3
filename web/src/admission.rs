@@ -20,6 +20,7 @@ pub(crate) fn admit(
     map: &contract::SourceMap,
     app: &Path,
     snapshot: bool,
+    census: &mut crate::census::Census,
 ) -> Result<(), Box<Diagnostic>> {
     let live = crate::resource::live(plan, snapshot);
     for (site, node) in plan.nodes.iter().enumerate() {
@@ -35,7 +36,9 @@ pub(crate) fn admit(
                 "Move the active site outside the loop, or add per-instance active lowering",
             )
             .range(provenance::range(map, site, app).map_err(|e| reject(&e, None, map, app))?);
-            return Err(d.into());
+            census
+                .refusals
+                .insert((format!("node:{site}"), d.message.clone()), d);
         }
     }
     for region in &plan.regions {
@@ -44,7 +47,10 @@ pub(crate) fn admit(
                 .iter()
                 .any(|code| crate::active::reads_state(plan, *code))
         {
-            return Err(reject("mutable region structure", None, map, app).into());
+            let d = reject("mutable region structure", None, map, app);
+            census
+                .refusals
+                .insert(("plan:region".into(), d.message.clone()), d);
         }
     }
     for resource in &plan.resources {
@@ -52,13 +58,15 @@ pub(crate) fn admit(
             && crate::active::resource_inputs(plan, resource)
                 .any(|code| crate::active::depends(plan, code))
         {
-            return Err(reject(
+            let d = reject(
                 "a resource with writable inputs",
                 Some(Source::Declaration(plan.str(resource.name))),
                 map,
                 app,
-            )
-            .into());
+            );
+            census
+                .refusals
+                .insert(("plan:resource".into(), d.message.clone()), d);
         }
     }
     let requirements = [
@@ -99,7 +107,10 @@ pub(crate) fn admit(
     ];
     for (needed, requirement, source) in requirements {
         if needed {
-            return Err(reject(requirement, source, map, app).into());
+            let d = reject(requirement, source, map, app);
+            census
+                .refusals
+                .insert(("plan:requirement".into(), d.message.clone()), d);
         }
     }
     if crate::routes::enabled(plan) && !snapshot {
