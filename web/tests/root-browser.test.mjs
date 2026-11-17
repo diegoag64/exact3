@@ -6,6 +6,7 @@ import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady} from './support/browser.mjs';
 
 const root=resolve(import.meta.dir,'../..');
+function dataSources(site){return JSON.parse(readFileSync(resolve(site,'reading.json'),'utf8')).files.filter(f=>/\.(html|js)$/.test(f.file)).map(f=>readFileSync(resolve(site,f.file),'utf8')).join('\n');}
 test('finite CSS alternatives follow runner states and row frames in Chrome',async()=>{
   const dir=mkdtempSync(resolve(tmpdir(),'exact-root-styles-'));
   let browser,server,html;
@@ -230,13 +231,13 @@ test('Enter and requestSubmit deliver the native form submit event exactly once'
 test('routed href fragments retain native anchor scrolling in the same document',async()=>{
   const dir=mkdtempSync(resolve(tmpdir(),'exact-root-fragments-'));let browser,server,mutate=s=>s;
   try{const site=resolve(dir,'site'),child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','root-full'],{cwd:root,env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_ROOT_SITE:site},stdout:'inherit',stderr:'inherit'});expect(await child.exited).toBe(0);const table=JSON.parse(readFileSync(resolve(site,'routes.json'),'utf8'));const{documentFor}=await import('./routes-publication.mjs');
-    server=Bun.serve({port:0,fetch:req=>{const u=new URL(req.url),row=u.pathname.startsWith('/assets/')?{document:u.pathname.slice(1)}:documentFor(table,u.pathname+u.search);const content=readFileSync(resolve(site,row.document),'utf8');return new Response(row.document.endsWith('.html')?mutate(content):content,{status:row.status??200,headers:{'content-type':row.document.endsWith('.svg')?'image/svg+xml':'text/html'}})}});browser=await cdpBrowser();
+    server=Bun.serve({port:0,fetch:req=>{const u=new URL(req.url),row=(u.pathname.startsWith('/assets/')||u.pathname.endsWith('.js'))?{document:u.pathname.slice(1)}:documentFor(table,u.pathname+u.search);const content=readFileSync(resolve(site,row.document),'utf8');return new Response(/\.(html|js)$/.test(row.document)?mutate(content):content,{status:row.status??200,headers:{'content-type':row.document.endsWith('.svg')?'image/svg+xml':row.document.endsWith('.js')?'application/javascript':'text/html'}})}});browser=await cdpBrowser();
     async function compare(change=s=>s){mutate=change;const{targetId,sessionId}=await browser.page(),call=(m,p)=>browser.cdp.send(m,p,sessionId),evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};try{
       await call('Page.enable');await call('Page.addScriptToEvaluateOnNewDocument',{source:'self.failures=[];addEventListener("error",e=>failures.push(e.message));'});await call('Page.navigate',{url:new URL('/counter',server.url).href});await fixtureReady({evaluate},'root fragment entry',"document.readyState==='complete'&&!!document.querySelector('[data-testid=counter-increment]')?.onclick");await evaluate('self.fragmentDocument="retained"');
       const click=async id=>{const point=await evaluate(`(()=>{const n=document.querySelector('[data-testid=${id}]');n.scrollIntoView({block:'center'});const b=n.getBoundingClientRect();return{x:b.x+b.width/2,y:b.y+b.height/2}})()`);for(const type of ['mousePressed','mouseReleased'])await call('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});};
       await click('nav-docs');await fixtureReady({evaluate},'documentation route',"location.pathname==='/docs'&&!!document.querySelector('[data-testid=article-repeat-link]')");expect(await evaluate('fragmentDocument')).toBe('retained');expect(await evaluate("document.querySelector('[data-testid=article-repeat-link]').getAttribute('href')")).toBe('/docs#repeat');await click('article-repeat-link');await fixtureReady({evaluate},'native fragment',"location.hash==='#repeat'");await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');expect(await evaluate('scrollY')).toBeGreaterThan(1000);expect(await evaluate('failures')).toEqual([]);
     }finally{await browser.cdp.send('Target.closeTarget',{targetId});}}
-    await compare();const seed=s=>s.replace("return(path?routeHrefBase(path):'')+raw.slice(at);","return(path?routeHrefBase(path):'');");const counter=readFileSync(resolve(site,'counter/index.html'),'utf8');expect(seed(counter)).not.toBe(counter);await expect(compare(seed)).rejects.toThrow();console.info('fragment seed refused: lost fragment');
+    await compare();const seed=s=>s.replace("return(path?routeHrefBase(path):'')+raw.slice(at);","return(path?routeHrefBase(path):'');");const counter=dataSources(site);expect(seed(counter)).not.toBe(counter);await expect(compare(seed)).rejects.toThrow();console.info('fragment seed refused: lost fragment');
   }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
 },120000);
 
@@ -245,7 +246,7 @@ test('the complete root journey matches runner checkpoints and native cold heads
   const virtual=`let now=0,serial=0;self.queue=new Map();const stale=[];self.exactClock={now:()=>now,set:(f,d)=>{const id=++serial;queue.set(id,{f,at:now+d});return id},clear:id=>{if(queue.has(id))stale.push(queue.get(id));queue.delete(id)}};self.advance=at=>{let n=0;for(;;){if(n++>1000)throw Error('deadline loop');const next=[...queue].filter(([,x])=>x.at<=at).sort((a,b)=>a[1].at-b[1].at||a[0]-b[0])[0];if(!next)break;now=next[1].at;queue.delete(next[0]);next[1].f()}now=at};self.staleFire=()=>{for(const t of stale.splice(0))t.f()};self.errors=[];addEventListener('error',e=>errors.push(e.message));`;
   try{
     const site=resolve(dir,'site'),child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','root-full','fixture_root_publishes_against_its_bar'],{cwd:root,env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_ROOT_SITE:site},stdout:'inherit',stderr:'inherit'});expect(await child.exited).toBe(0);const data=JSON.parse(readFileSync(resolve(site,'reading.json'),'utf8')),table=JSON.parse(readFileSync(resolve(site,'routes.json'),'utf8'));const{documentFor}=await import('./routes-publication.mjs');
-    server=Bun.serve({port:0,fetch:req=>{const u=new URL(req.url),row=u.pathname.startsWith('/assets/')?{document:u.pathname.slice(1)}:documentFor(table,u.pathname+u.search),content=readFileSync(resolve(site,row.document),'utf8');return new Response(row.document.endsWith('.html')?mutate(content):content,{status:row.status??200,headers:{'content-type':row.document.endsWith('.svg')?'image/svg+xml':'text/html'}})}});browser=await cdpBrowser();
+    server=Bun.serve({port:0,fetch:req=>{const u=new URL(req.url),row=(u.pathname.startsWith('/assets/')||u.pathname.endsWith('.js'))?{document:u.pathname.slice(1)}:documentFor(table,u.pathname+u.search),content=readFileSync(resolve(site,row.document),'utf8');return new Response(/\.(html|js)$/.test(row.document)?mutate(content):content,{status:row.status??200,headers:{'content-type':row.document.endsWith('.svg')?'image/svg+xml':row.document.endsWith('.js')?'application/javascript':'text/html'}})}});browser=await cdpBrowser();
     async function page(injected,run){const{targetId,sessionId}=await browser.page(),call=(m,p)=>browser.cdp.send(m,p,sessionId),evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};try{await call('Page.enable');if(injected)await call('Page.addScriptToEvaluateOnNewDocument',{source:injected});await run({call,evaluate});}finally{await browser.cdp.send('Target.closeTarget',{targetId});}}
     async function compare(change=s=>s){mutate=change;await page(virtual,async p=>{
       await p.call('Page.navigate',{url:server.url.href});
@@ -268,7 +269,25 @@ test('the complete root journey matches runner checkpoints and native cold heads
       }
     });}
     expect(data.frames.length).toBe(35);await compare();
-    for(const[name,from,to]of [['computed router top','routeMove("go", nav, p0).stack.at(-1)','routeTop()'],['email selection API',"&&node.selectionStart!==null",''],['closed interval owner','if(k!==t.k)','if(k!==null&&k!==t.k)']]){const source=readFileSync(resolve(site,'counter/index.html'),'utf8'),seed=s=>s.replaceAll(from,to);expect(seed(source),name+' applies').not.toBe(source);await expect(compare(seed),name+' is refused').rejects.toThrow();console.info('root journey seed refused: '+name);}
+    for(const[name,from,to]of [['computed router top','routeMove("go", nav, p0).stack.at(-1)','routeTop()'],['email selection API',"&&node.selectionStart!==null",''],['closed interval owner','if(k!==t.k)','if(k!==null&&k!==t.k)'],['scalar assignment','write(1,finite((s1+1)','write(1,finite((s1+2)'],['cold slot handoff','Object.hasOwn(regionState.slots,1)','false']]){const source=dataSources(site),seed=s=>s.replaceAll(from,to);expect(seed(source),name+' applies').not.toBe(source);await expect(compare(seed),name+' is refused').rejects.toThrow();console.info('root journey seed refused: '+name);}
+    async function submitHandoff(change=s=>s){mutate=change;await page('',async p=>{
+      await p.call('Page.navigate',{url:new URL('/form',server.url).href});
+      await fixtureReady(p,'cold form submit',"!!document.querySelector('[data-testid=reply-address]')?._submitRun");
+      await p.evaluate("document.querySelector('[data-testid=nav-counter]').click();true");
+      await fixtureReady(p,'form handoff',"location.pathname==='/counter'&&!!document.querySelector('[data-testid=counter-value]')");
+      await p.evaluate('history.back();true');
+      await fixtureReady(p,'return to form',"location.pathname==='/form'&&!!document.querySelector('[data-testid=reply-address]')?._submitRun");
+      await p.evaluate(`(()=>{const n=document.querySelector('[data-testid=reply-address]');let run=n._submitRun;self.submitEffects=0;Object.defineProperty(n,'_submitRun',{configurable:true,get(){submitEffects++;return run},set(v){run=v}});n.focus();})()`);
+      await p.call('Input.insertText',{text:'fold@example.test'});
+      for(const type of ['keyDown','keyUp'])await p.call('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13,...(type==='keyDown'?{text:'\r',unmodifiedText:'\r'}:{})});
+      await fixtureReady(p,'submitted after handoff',"!!document.querySelector('[data-testid=form-success]')");
+      expect(await p.evaluate('submitEffects')).toBe(1);
+    });}
+    await submitHandoff();
+    const retireSeed=s=>s.replaceAll("r.removeEventListener('submit',regionState.submit);",'');
+    expect(retireSeed(dataSources(site))).not.toBe(dataSources(site));
+    await expect(submitHandoff(retireSeed)).rejects.toThrow();
+    console.info('root submit retirement seed refused');
     mutate=s=>s;
     expect(data.cold.length).toBe(14);
     for(const cold of data.cold)await page('',async p=>{

@@ -1,4 +1,10 @@
 {
   "name": "Foldroom",
-  "app": { "id": "org.exact.fixture.web", "name": "Foldroom" }
+  "app": {
+    "id": "org.exact.fixture.web",
+    "name": "Foldroom"
+  },
+  "web_entries": [
+    "/products?category=absent"
+  ]
 }

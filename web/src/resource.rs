@@ -65,39 +65,45 @@ pub(crate) fn guarded(plan: &Plan, root: Option<Code>) -> bool {
     }
 }
 fn arithmetic(plan: &Plan, root: Option<Code>) -> bool {
-    let codes: Vec<_> = plan
-        .bindings
-        .iter()
-        .map(|b| b.expr)
-        .chain(plan.regions.iter().flat_map(|r| [r.subject, r.key]))
-        .chain(plan.handlers.iter().flat_map(|h| {
-            std::iter::once(plan.action(h.action).body)
-                .chain(h.args.iter().map(|a| plan.arg(a).expr))
-        }))
-        .chain(
-            plan.mutations
-                .iter()
-                .filter_map(|m| m.then.map(|a| plan.action(a).body)),
+    let codes: Vec<_> = root.map_or_else(
+        || {
+            if plan.facts.route_arms.is_some() {
+                crate::regions::codes(plan)
+            } else {
+                plan.bindings
+                    .iter()
+                    .map(|b| b.expr)
+                    .chain(plan.regions.iter().flat_map(|r| [r.subject, r.key]))
+                    .chain(plan.handlers.iter().flat_map(|h| {
+                        std::iter::once(plan.action(h.action).body)
+                            .chain(h.args.iter().map(|a| plan.arg(a).expr))
+                    }))
+                    .chain(
+                        plan.mutations
+                            .iter()
+                            .filter_map(|m| m.then.map(|a| plan.action(a).body)),
+                    )
+                    .chain(
+                        plan.timers
+                            .iter()
+                            .flat_map(|t| [t.gate, t.key, plan.action(t.action).body]),
+                    )
+                    .chain(
+                        plan.resources
+                            .iter()
+                            .flat_map(|r| active::resource_inputs(plan, r)),
+                    )
+                    .collect()
+            }
+        },
+        |code| vec![code],
+    );
+    active::walk(plan, codes).iter().any(|i| {
+        matches!(
+            i.op,
+            Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Rem
         )
-        .chain(
-            plan.timers
-                .iter()
-                .flat_map(|t| [t.gate, t.key, plan.action(t.action).body]),
-        )
-        .chain(
-            plan.resources
-                .iter()
-                .flat_map(|r| active::resource_inputs(plan, r)),
-        )
-        .collect();
-    active::walk(plan, root.map_or(codes, |c| vec![c]))
-        .iter()
-        .any(|i| {
-            matches!(
-                i.op,
-                Opcode::Add | Opcode::Sub | Opcode::Mul | Opcode::Div | Opcode::Rem
-            )
-        })
+    })
 }
 #[path = "sources.rs"]
 pub(crate) mod sources;
@@ -176,12 +182,7 @@ fn nested(
         .find(|n| key(n, PropId::NavigationBack).is_some())
         .and_then(|n| key(&n, PropId::NavigationKey))
         .map_or(Ok(String::new()), |b| expr(plan, b.expr))?;
-    for (id, node) in plan
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| n.parent == parent && n.arm == arm)
-    {
+    for (id, node) in plan.nodes_at(parent, arm) {
         let node_site = id;
         census.take(
             format!("node:{id}"),
@@ -198,6 +199,8 @@ fn nested(
         );
         let heading = census.take(format!("node:{id}"), heading_tag(plan, &node), None);
         let tag = heading.as_deref().unwrap_or(&element);
+        census.input |= tag == "input" && node.handlers.len <= 1;
+        census.events_multiple |= node.handlers.len > 1;
         let pressable = node.node_type == NodeType::Pressable as u8 && tag == "button";
         let (mut attrs, mut styles, mut text, mut press, mut inert) =
             (vec![], vec![], None, "null".to_string(), String::new());
@@ -373,6 +376,9 @@ fn nested(
         let node_site = exact_plan::NodesId(id as u32);
         for id in node.handlers.iter() {
             let h = plan.handler(id);
+            if plan.facts.cold_region.is_some() && h.event == exact_plan::EventKind::Navigate {
+                continue;
+            }
             if crate::routes::input(plan)
                 && tag == "a"
                 && crate::snapshot::navigation(plan, node_site, true)
@@ -538,12 +544,7 @@ fn nested(
         };
         rows.push((node.order, row));
     }
-    for (id, region) in plan
-        .regions
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.parent == parent && r.arm == arm)
-    {
+    for (id, region) in plan.regions_at(parent, arm) {
         let subject = census.lower(plan, region.subject, scope, &format!("region:{id}"));
         // Each arm is one frame; a row binds its item (and its index, where the plan reads one), a match's first arm its value.
         let joined = crate::routes::joined(plan);
@@ -562,6 +563,15 @@ fn nested(
             .iter()
             .enumerate()
             .map(|(n, a)| {
+                if plan
+                    .facts
+                    .route_arms
+                    .as_ref()
+                    .and_then(|arms| arms.get(&(id as u32)))
+                    .is_some_and(|selected| *selected != n)
+                {
+                    return Ok("[]".into());
+                }
                 let inner = match region.kind {
                     RegionKind::Each => scope.with(Some(v.clone()), index.clone(), false),
                     RegionKind::Match if n == 0 => {

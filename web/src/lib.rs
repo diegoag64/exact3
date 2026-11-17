@@ -17,6 +17,7 @@ mod output;
 mod plan;
 mod projection;
 mod provenance;
+mod regions;
 mod resource;
 mod routes;
 mod snapshot;
@@ -62,6 +63,7 @@ pub struct Build {
 }
 
 struct Prepared {
+    regions: Option<serde_json::Value>,
     files: BTreeMap<String, Vec<u8>>,
     inputs_sha256: String,
     closure: serde_json::Value,
@@ -78,6 +80,9 @@ pub fn build(options: &Build) -> Envelope {
         Ok(prepared) => match output::publish(&options.out, prepared.files) {
             Ok(mut outcome) => {
                 outcome.result["closure"] = prepared.closure;
+                if let Some(regions) = prepared.regions {
+                    outcome.result["regions"] = regions;
+                }
                 (outcome, Some(prepared.inputs_sha256))
             }
             Err(d) => (Outcome::refused(vec![*d]), Some(prepared.inputs_sha256)),
@@ -305,6 +310,15 @@ fn prepare_inner(
     if let Some(table) = &mut route_table {
         head::cold_documents(&plan, &mut routes, table)
             .map_err(|why| refusal(diagnostic::STATIC, why, "Provide a finite cold URL closure"))?;
+        head::entry_documents(&plan, manifest.get("web_entries"), &mut routes, table).map_err(
+            |why| {
+                refusal(
+                    diagnostic::INPUT,
+                    why,
+                    "Declare canonical web_entries within the cold URL ceiling",
+                )
+            },
+        )?;
     }
     if let Some(snapshot) = &snapshot {
         for url in &snapshot.url_states {
@@ -432,6 +446,15 @@ fn prepare_inner(
             *bytes = serde_json::to_vec(&rows).unwrap();
         }
     }
+    if !options.development && options.fragment.is_none() && snapshot.is_none() {
+        regions::split(&plan, &routes, &mut files, census).map_err(|why| {
+            refusal(
+                diagnostic::STATIC,
+                why,
+                "Restore the region emission boundary",
+            )
+        })?;
+    }
     files
         .entry("404.html".into())
         .or_insert_with(|| document("Not found", lang, "<h1>Not found</h1>").into_bytes());
@@ -451,6 +474,7 @@ fn prepare_inner(
         census.finish(&plan, resource::live(&plan, snapshot.is_some()))?;
     }
     Ok(Prepared {
+        regions: census.regions.clone(),
         closure: json!(census.emitted),
         files,
         inputs_sha256: hash,

@@ -1,0 +1,201 @@
+//! A scalar region has no structural dependency on a write it can make.
+use super::*;
+use exact_kernel::{PropId, ViewId};
+use exact_plan::{BindingKind, EventKind};
+fn visible(runner: &Runner<()>) -> Vec<ViewId> {
+    let mut pending = runner.kernel().roots().to_vec();
+    let mut nodes = vec![];
+    while let Some(id) = pending.pop() {
+        if runner.inactive(id) {
+            continue;
+        }
+        let n = runner.kernel().node(id).unwrap();
+        pending.extend(n.child_nodes().map(|c| c.id));
+        nodes.push(id);
+    }
+    nodes
+}
+pub(super) fn script(plan: &Plan, runner: &Runner<()>) -> Result<Option<String>, String> {
+    if plan
+        .timers
+        .iter()
+        .any(|t| !matches!(evaluate(plan, runner, t.gate), Ok(Value::Bool(false))))
+    {
+        return Ok(None);
+    }
+    let mut handlers = vec![];
+    let mut written = BTreeSet::new();
+    for view in visible(runner) {
+        let site = runner.site_of(view).ok_or("region site")?.0;
+        for id in plan.node(site).handlers.iter() {
+            let h = plan.handler(id);
+            if h.event == EventKind::Navigate
+                || crate::snapshot::navigation(
+                    plan,
+                    site,
+                    runner
+                        .kernel()
+                        .node(view)
+                        .unwrap()
+                        .props
+                        .str(PropId::Href)
+                        .is_some(),
+                )
+            {
+                continue;
+            }
+            if h.event != EventKind::Press || h.args.len != 0 {
+                return Ok(None);
+            }
+            let action = plan.action(h.action);
+            written.extend(active::access(plan, action.body, Opcode::StoreSlot));
+            handlers.push((site, action.body));
+        }
+    }
+    if handlers.is_empty() {
+        return Ok(native_navigation(plan, runner)?.then(String::new));
+    }
+    let mut sites = BTreeSet::new();
+    for view in visible(runner) {
+        if !sites.insert(runner.site_of(view).ok_or("region site")?.0 .0) {
+            return Ok(None);
+        }
+    }
+    // Only a structural dependency on a local write needs the DOM transaction.
+    for r in plan
+        .regions
+        .iter()
+        .filter(|r| included(plan, r.parent, r.arm))
+    {
+        if !active::access(plan, r.subject, Opcode::LoadSlot).is_disjoint(&written) {
+            return Ok(None);
+        }
+    }
+    let mut bindings = vec![];
+    let mut reached = written.clone();
+    for (_, code) in &handlers {
+        reached.extend(active::access(plan, *code, Opcode::LoadSlot));
+    }
+    for view in visible(runner) {
+        let site = runner.site_of(view).unwrap().0;
+        for id in plan.node(site).bindings.iter() {
+            let b = plan.binding(id);
+            let reads = active::access(plan, b.expr, Opcode::LoadSlot);
+            if reads.is_disjoint(&written) {
+                continue;
+            }
+            if b.kind != BindingKind::Prop || b.id != PropId::Text as u16 {
+                return Ok(None);
+            }
+            reached.extend(reads);
+            bindings.push((site, b.expr));
+        }
+    }
+    let mut js = String::new();
+    let mut urls = Vec::new();
+    for view in visible(runner) {
+        let site = runner.site_of(view).unwrap().0;
+        for id in plan.node(site).bindings.iter() {
+            let binding = plan.binding(id);
+            if binding.kind == BindingKind::Prop
+                && binding.id == PropId::Href as u16
+                && crate::url_inputs::reads(plan, binding.expr, false).is_some()
+            {
+                let Ok(value) =
+                    crate::expr::lower(plan, binding.expr, &crate::expr::Scope::default())
+                else {
+                    return Ok(None);
+                };
+                urls.push((site, value));
+            }
+        }
+    }
+    if !urls.is_empty() {
+        js.push_str(&crate::routes::prelude(plan));
+        js.push_str("const d=routeURL(location.pathname+location.search,true),routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];");
+        js.push_str(include_str!("route-href.js"));
+        for (site, value) in urls {
+            js.push_str(&format!(
+                "r.querySelector('[data-k=\"n{}\"]').setAttribute('href',routeHref({value}));",
+                site.0
+            ));
+        }
+    }
+
+    let mut locals = vec![];
+    for id in reached {
+        let i = resource::slots(plan)
+            .binary_search(&id)
+            .map_err(|_| "region slot")?;
+        let init = resource::sources::initial(plan, id, &mut Census::default());
+        js.push_str(&format!(
+            "let s{i}={init};Object.defineProperty(regionState.slots,{i},{{get:()=>s{i}}});"
+        ));
+        locals.push((i, id));
+    }
+    for (site, _) in &bindings {
+        js.push_str(&format!(
+            "const n{}=r.querySelector('[data-k=\"n{}\"]');",
+            site.0, site.0
+        ));
+    }
+    let scope = crate::expr::Scope::default();
+    let values = locals
+        .iter()
+        .map(|(i, _)| format!("s{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    js.push_str(&format!(
+        "const read=()=>[{values}],restore=v=>{{[{values}]=v}};"
+    ));
+    js.push_str("let edits=[];const write=(i,v)=>edits.push([i,v]);function turn(body){const saved=read();edits=[];try{body();for(const [i,v]of edits){switch(i){");
+    for (i, _) in &locals {
+        js.push_str(&format!("case {i}:s{i}=v;break;"));
+    }
+    js.push_str("}}if(read().some((v,i)=>v!==saved[i]))render();return 'Accepted';}catch(error){restore(saved);turn.error=error;return 'CommitRefused';}}function render(){");
+    for (index, (_, code)) in bindings.iter().enumerate() {
+        let value = crate::expr::lower(plan, *code, &scope)?;
+        js.push_str(&format!("const v{index}=String({value});"));
+    }
+    for (index, (site, _)) in bindings.iter().enumerate() {
+        js.push_str(&format!("if(!n{}.firstChild)n{}.append(document.createTextNode(''));if(n{}.firstChild.data!==v{index})n{}.firstChild.data=v{index};",site.0,site.0,site.0,site.0));
+    }
+    js.push('}');
+    for (site, code) in handlers {
+        let body = crate::expr::lower(plan, code, &scope)?;
+        js.push_str(&format!("r.querySelector('[data-k=\"n{}\"]').onclick=e=>{{e.stopPropagation();turn(()=>{{{body}}});}};",site.0));
+    }
+    if js.contains("finite(") {
+        js = include_str!("finite.js").to_string() + &js;
+    }
+    Ok(Some(js))
+}
+
+fn native_navigation(plan: &Plan, runner: &Runner<()>) -> Result<bool, String> {
+    for handler in plan
+        .handlers
+        .iter()
+        .filter(|h| h.event == EventKind::Navigate)
+    {
+        let ops = exact_runner::vm::instructions(plan.code(plan.action(handler.action).body))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("{e:?}"))?;
+        for (index, op) in ops.iter().enumerate().filter(|(_, i)| {
+            i.op == Opcode::StoreSlot && Some(exact_plan::SlotsId(i.args[0] as u32)) != plan.router
+        }) {
+            let Some(previous) = index.checked_sub(1).map(|i| ops[i]) else {
+                return Ok(false);
+            };
+            let value = match previous.op {
+                Opcode::Number => Value::Number(previous.number),
+                Opcode::Bool => Value::Bool(previous.args[0] != 0),
+                Opcode::Str => Value::str(plan.str(exact_plan::StrId(previous.args[0] as u32))),
+                _ => return Ok(false),
+            };
+            if evaluate(plan, runner, plan.slots[op.args[0] as usize].init)? != value {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}

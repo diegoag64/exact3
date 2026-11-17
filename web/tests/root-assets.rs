@@ -111,8 +111,16 @@ fn local_asset_urls_reach_the_published_file_from_nested_routes() {
         reaches_file(&html),
         "nested route must request the published asset"
     );
+    let template = if let Some(regions) = built.result.get("regions") {
+        let path = regions["templates"]["home"]
+            .as_str()
+            .expect("home template address");
+        std::fs::read_to_string(out.join(path.trim_start_matches('/'))).unwrap()
+    } else {
+        html.clone()
+    };
     assert!(
-        html.contains("src:\"/assets/picture.svg\""),
+        template.contains("src:\"/assets/picture.svg\""),
         "live templates use the same publication address"
     );
     let seed = html.replace("/assets/picture.svg", "assets/picture.svg");

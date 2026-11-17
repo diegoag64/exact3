@@ -385,7 +385,10 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
                 }
             }
         }
-        crate::mutation::script(&Plan::new(&lowered), page, census, census.development)?;
+        let mut selected = Plan::new(&lowered);
+        selected.facts.route_arms = plan.facts.route_arms.clone();
+        selected.facts.cold_region = plan.facts.cold_region.clone();
+        crate::mutation::script(&selected, page, census, census.development)?;
         let mut script = page.html.split_off(start);
         for runtime in [
             include_str!("route-session.js"),
@@ -397,7 +400,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             return Ok(());
         }
         if expanded(plan) {
-            script = instances(&Plan::new(&lowered), plan, script, census)?;
+            script = instances(&selected, plan, script, census)?;
         }
         if visit_state(plan) {
             if !census.development
@@ -408,7 +411,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             }
             script = visit_script(script)?;
         }
-        if input(plan) {
+        if input(plan) && plan.facts.cold_region.is_none() {
             let end = "})();</script>";
             script = crate::active::events::replace_once(
                 &script,
@@ -620,6 +623,11 @@ pub(crate) fn instances(
         }
     }
     view = view.replace("})([v,...items]))", "})([v,...items],k))");
+    if plan.facts.cold_region.is_some() {
+        return Ok(format!(
+            "{head}const view=()=>{view};const sourceNames={tail}"
+        ));
+    }
     let runtime = include_str!("route-instances.js");
     let dynamic = plan
         .slots

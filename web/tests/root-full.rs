@@ -160,7 +160,7 @@ fn fixture_root_publishes_against_its_bar() {
         std::fs::write(
             destination.join("reading.json"),
             serde_json::to_vec_pretty(
-                &serde_json::json!({"files":built.result["files"],"cold":cold,"frames":frames}),
+                &serde_json::json!({"files":built.result["files"],"regions":built.result["regions"],"cold":cold,"frames":frames}),
             )
             .unwrap(),
         )

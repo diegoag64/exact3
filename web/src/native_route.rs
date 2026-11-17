@@ -26,19 +26,7 @@ pub(crate) fn prove(plan: &Plan, url: &str) -> bool {
     {
         return false;
     }
-    let table = exact_route::Table {
-        routes: plan
-            .routes
-            .iter()
-            .map(|r| exact_route::Route {
-                name: plan.str(r.name).into(),
-                pattern: plan.str(r.pattern).into(),
-                parent: r.parent.map(|p| p.0 as usize),
-                tab: r.tab,
-                notfound: r.notfound,
-            })
-            .collect(),
-    };
+    let table = plan.route_table();
     let Some(selected) = table.matches(url) else {
         return false;
     };

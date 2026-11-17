@@ -123,7 +123,7 @@ helper_brotli = 352
 [routes_source]
 # +1 formats the timer guard: a timer input already owns its transaction.
 # +1: the helper-ceiling test binds its two plans to the facts each lowering reads once.
-lines = 947 # Main contributes 890; activation initializers, lexical scope and seeds add 54, and cached route classification adds 3.
+lines = 955 # Main contributes 947; cold route-local selection and cached route classification add 8 measured lines.
 
 # Tabs pay for root selection and retained scalar frames; unused pages keep their exact bytes.
 # Browser-entry focus restoration adds 126 raw / 19 Brotli script bytes.
@@ -349,25 +349,38 @@ script = 0
 # One ceiling mechanism for every cold document and its complete delivered closure.
 [fixture_root_routes]
 "404.html" = { raw = 1452, brotli = 351, closure_raw = 1452, closure_brotli = 351, script = 0, script_brotli = 0 }
-"counter/index.html" = { raw = 83318, brotli = 20135, closure_raw = 83318, closure_brotli = 20135, script = 81515, script_brotli = 19797 }
+"counter/index.html" = { raw = 5295, brotli = 1962, closure_raw = 5295, closure_brotli = 1962, script = 3492, script_brotli = 1515 }
 "docs/index.html" = { raw = 32883, brotli = 9107, closure_raw = 33198, closure_brotli = 9284, script = 0, script_brotli = 0 }
-"form/index.html" = { raw = 83432, brotli = 20176, closure_raw = 83432, closure_brotli = 20176, script = 81515, script_brotli = 19797 }
-"head/10.html" = { raw = 84142, brotli = 20293, closure_raw = 84457, closure_brotli = 20470, script = 81515, script_brotli = 19797 }
-"head/11.html" = { raw = 84079, brotli = 20252, closure_raw = 84079, closure_brotli = 20252, script = 0, script_brotli = 0 }
-"head/12.html" = { raw = 84311, brotli = 20221, closure_raw = 84311, closure_brotli = 20221, script = 0, script_brotli = 0 }
-"head/13.html" = { raw = 84157, brotli = 20323, closure_raw = 84472, closure_brotli = 20500, script = 81515, script_brotli = 19797 }
-"head/14.html" = { raw = 84155, brotli = 20303, closure_raw = 84470, closure_brotli = 20480, script = 81515, script_brotli = 19797 }
-"head/15.html" = { raw = 84156, brotli = 20259, closure_raw = 84471, closure_brotli = 20436, script = 81515, script_brotli = 19797 }
-"head/8.html" = { raw = 84138, brotli = 20268, closure_raw = 84453, closure_brotli = 20445, script = 81515, script_brotli = 19797 }
-"head/9.html" = { raw = 84139, brotli = 20278, closure_raw = 84454, closure_brotli = 20455, script = 81515, script_brotli = 19797 }
+"form/index.html" = { raw = 18352, brotli = 4755, closure_raw = 18352, closure_brotli = 4755, script = 16435, script_brotli = 4408 }
+"head/10.html" = { raw = 11510, brotli = 3818, closure_raw = 11825, closure_brotli = 3995, script = 8883, script_brotli = 3174 }
+"head/11.html" = { raw = 2547, brotli = 569, closure_raw = 2547, closure_brotli = 569, script = 0, script_brotli = 0 }
+"head/12.html" = { raw = 2779, brotli = 607, closure_raw = 2779, closure_brotli = 607, script = 0, script_brotli = 0 }
+"head/13.html" = { raw = 11525, brotli = 3825, closure_raw = 11840, closure_brotli = 4002, script = 8883, script_brotli = 3174 }
+"head/14.html" = { raw = 11523, brotli = 3819, closure_raw = 11838, closure_brotli = 3996, script = 8883, script_brotli = 3174 }
+"head/15.html" = { raw = 11524, brotli = 3833, closure_raw = 11839, closure_brotli = 4010, script = 8883, script_brotli = 3174 }
+"head/16.html" = { raw = 2310, brotli = 533, closure_raw = 2310, closure_brotli = 533, script = 0, script_brotli = 0 }
+"head/8.html" = { raw = 11506, brotli = 3810, closure_raw = 11821, closure_brotli = 3987, script = 8883, script_brotli = 3174 }
+"head/9.html" = { raw = 11507, brotli = 3819, closure_raw = 11822, closure_brotli = 3996, script = 8883, script_brotli = 3174 }
 "index.html" = { raw = 1889, brotli = 517, closure_raw = 2397, closure_brotli = 789, script = 0, script_brotli = 0 }
-"live/index.html" = { raw = 83523, brotli = 20164, closure_raw = 83523, closure_brotli = 20164, script = 81515, script_brotli = 19797 }
-"products/index.html" = { raw = 84499, brotli = 20273, closure_raw = 84499, closure_brotli = 20273, script = 0, script_brotli = 0 }
-"routes/4.html" = { raw = 83326, brotli = 20133, closure_raw = 83326, closure_brotli = 20133, script = 81515, script_brotli = 19797 }
+"live/index.html" = { raw = 18147, brotli = 4752, closure_raw = 18147, closure_brotli = 4752, script = 16139, script_brotli = 4377 }
+"products/index.html" = { raw = 2967, brotli = 627, closure_raw = 2967, closure_brotli = 627, script = 0, script_brotli = 0 }
+"routes/3.html" = { raw = 20718, brotli = 5306, closure_raw = 20718, closure_brotli = 5306, script = 17734, script_brotli = 4859 }
+"routes/4.html" = { raw = 19662, brotli = 5406, closure_raw = 19662, closure_brotli = 5406, script = 17851, script_brotli = 5090 }
 
-# Union of files delivered across every published cold document, each file once.
+# Cold documents and every deferred route chunk, each file once.
 [fixture_root_app]
-raw = 1128422
-brotli = 273502
-script = 1059695
-script_brotli = 257361
+raw = 333535
+brotli = 88899
+script = 259565
+script_brotli = 70327
+
+[fixture_root_code]
+"@continuation" = { raw = 27475, brotli = 8513 }
+"counter" = { raw = 8625, brotli = 1644 }
+"docs" = { raw = 46385, brotli = 10956 }
+"form" = { raw = 9422, brotli = 1834 }
+"live" = { raw = 9236, brotli = 1786 }
+"marketing" = { raw = 9130, brotli = 1754 }
+"notfound" = { raw = 8626, brotli = 1605 }
+"product" = { raw = 7862, brotli = 1542 }
+"products" = { raw = 7855, brotli = 1400 }

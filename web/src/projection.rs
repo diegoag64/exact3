@@ -26,6 +26,7 @@ pub(crate) fn escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+#[derive(Default)]
 pub(crate) struct Page {
     pub html: String,
     pub head: exact_runner::head::Head,
@@ -55,12 +56,8 @@ pub(crate) fn project(
     if census.development {
         census.sites = provenance::sites(plan, map, app).map_err(unsupported)?;
     }
-    let mut page = Page {
-        html: String::new(),
-        head: runner.head(),
-        elements: BTreeMap::new(),
-        active: Default::default(),
-    };
+    let mut page = Page::default();
+    page.head = runner.head();
     let mut context = Context {
         plan,
         map,

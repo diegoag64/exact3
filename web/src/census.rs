@@ -7,6 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(crate) struct Census {
+    pub input: bool,
+    pub events_multiple: bool,
+    pub regions: Option<serde_json::Value>,
     pub development: bool,
     pub emitted_live: bool,
     pub refusals: BTreeMap<(String, String), exact_diag::Diagnostic>,
@@ -135,12 +138,16 @@ impl Census {
             .keys()
             .filter(|k| k.starts_with("handler "))
             .count();
-        if count == recorded && count == plan.handlers.len() {
+        let planned = if plan.facts.route_arms.is_some() {
+            crate::regions::handler_count(plan)
+        } else {
+            plan.handlers.len()
+        };
+        if count == recorded && count == planned {
             Ok(())
         } else {
             Err(format!(
-                "Handler census: {count} emitted, {recorded} recorded, {} planned",
-                plan.handlers.len()
+                "Handler census: {count} emitted, {recorded} recorded, {planned} planned"
             ))
         }
     }

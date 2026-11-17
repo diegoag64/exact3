@@ -102,6 +102,43 @@ fn query_independent(plan: &Plan) -> bool {
     true
 }
 
+/// Explicit cold entries complement URLs discovered from visible links.
+pub(crate) fn entry_documents(
+    plan: &Plan,
+    entries: Option<&serde_json::Value>,
+    documents: &mut Vec<(String, String)>,
+    table: &mut Vec<u8>,
+) -> Result<(), String> {
+    let Some(entries) = entries else {
+        return Ok(());
+    };
+    let entries = entries
+        .as_array()
+        .ok_or("web_entries needs an array of URLs")?;
+    let mut rows: Vec<serde_json::Value> =
+        serde_json::from_slice(table).map_err(|e| e.to_string())?;
+    for value in entries {
+        let url = value.as_str().ok_or("web_entries needs URL strings")?;
+        if crate::routes::address(plan, url)? != url {
+            return Err(format!("Noncanonical web entry {url}"));
+        }
+        if documents.iter().any(|(u, _)| u == url) {
+            continue;
+        }
+        if documents.len() >= 64 {
+            return Err("Cold document URL closure exceeds 64 URLs".into());
+        }
+        let file = format!("head/{}.html", documents.len());
+        rows.insert(
+            0,
+            serde_json::json!({"url":url,"document":file,"head_path":false}),
+        );
+        documents.push((url.into(), file));
+    }
+    *table = serde_json::to_vec(&rows).unwrap();
+    Ok(())
+}
+
 /// Known links are cold entries too; a parameter shell cannot supply their head.
 pub(crate) fn cold_documents(
     plan: &Plan,
@@ -189,4 +226,28 @@ mod tests {
             }
         }
     }
+}
+
+#[test]
+fn seeded_cold_entry_declarations_refuse_invalid_urls_and_growth() {
+    let compiled=contract::compile("routes nav\n  home \"/\" render=build\n  away \"/away\" render=build\ncomponent App\n  view\n    text top(nav).name\n").unwrap();
+    let plan = Plan::new(&compiled);
+    let entries = serde_json::json!(["/away"]);
+    let mut docs = vec![("/".into(), "index.html".into())];
+    let mut table = b"[]".to_vec();
+    entry_documents(&plan, Some(&entries), &mut docs, &mut table).unwrap();
+    assert_eq!(docs.len(), 2);
+    for value in [
+        serde_json::json!({}),
+        serde_json::json!([false]),
+        serde_json::json!(["/%61way"]),
+    ] {
+        assert!(
+            entry_documents(&plan, Some(&value), &mut docs.clone(), &mut table.clone()).is_err()
+        );
+    }
+    let mut full = (0..64)
+        .map(|i| (format!("/entry-{i}"), format!("{i}.html")))
+        .collect();
+    assert!(entry_documents(&plan, Some(&entries), &mut full, &mut table).is_err());
 }

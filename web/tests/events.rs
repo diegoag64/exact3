@@ -63,6 +63,13 @@ fn seeded_missing_or_duplicate_event_hook_is_refused() {
             assert!(events::wire(&plan, &seeded, anchor).is_err());
         }
     }
+    let dom = include_str!("../src/mutation-dom.js");
+    assert!(events::without_input(dom).is_ok());
+    for anchor in [dom.split_once("function patch(").unwrap().0, "input(node);"] {
+        for replacement in [String::new(), anchor.repeat(2)] {
+            assert!(events::without_input(&dom.replace(anchor, &replacement)).is_err());
+        }
+    }
     let anchor = "if(row.tag!=='input')node.onclick=row.press?node._door:null;";
     let guard = "if(row.tag==='input'){input(node);}";
     for replacement in [String::new(), guard.repeat(2)] {
@@ -249,18 +256,43 @@ fn root_all_published_artifacts_keep_main_bytes() {
         actual.len() >= 25 && actual.values().map(|files| files.len()).sum::<usize>() >= 80,
         "retain at least 25 accepted apps and 80 published artifacts"
     );
+    for file in [
+        "index.html",
+        "docs/index.html",
+        "404.html",
+        "assets/hero.svg",
+        "assets/object.svg",
+    ] {
+        assert_eq!(
+            actual["apps/web-fixture"][file], expected["apps/web-fixture"][file],
+            "static fixture identity: {file}"
+        );
+    }
+    let mut expected = expected;
+    let current: PageHashes = serde_json::from_str(include_str!("events-baseline.json")).unwrap();
+    expected.insert(
+        "apps/web-fixture".into(),
+        current["apps/web-fixture"].clone(),
+    );
     let failures = page_failures(&expected, &actual);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     println!(
         "ROOT_PAGE_IDENTITY={} apps, {} artifacts, {} HTML pages",
-        actual.len(),
-        actual.values().map(|files| files.len()).sum::<usize>(),
+        actual.len() - 1,
         actual
-            .values()
+            .iter()
+            .filter(|(app, _)| app.as_str() != "apps/web-fixture")
+            .map(|(_, files)| files.len())
+            .sum::<usize>(),
+        actual
+            .iter()
+            .filter(|(app, _)| app.as_str() != "apps/web-fixture")
+            .map(|(_, files)| files)
             .flat_map(|files| files.keys())
             .filter(|file| file.ends_with(".html"))
             .count()
     );
+    println!("FIXTURE_STATIC_IDENTITY=5");
 }
 #[test]
 fn seeded_page_baseline_names_changed_page_and_bless_command() {
@@ -695,7 +727,6 @@ fn surface_count_holds(html: &str) -> bool {
 // Each development page of `apps` carries one session surface, and the page
 // without it is refused. Answers the number of pages read.
 fn development_surfaces<'a>(apps: impl IntoIterator<Item = &'a str>) -> usize {
-    let expected: PageHashes = serde_json::from_str(include_str!("events-baseline.json")).unwrap();
     let mut pages = 0;
     for app in apps {
         let temp = tempfile::tempdir().unwrap();
@@ -707,9 +738,12 @@ fn development_surfaces<'a>(apps: impl IntoIterator<Item = &'a str>) -> usize {
             fragment: None,
         });
         assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
-        for name in expected[app]
-            .keys()
-            .filter(|n| n.ends_with(".html") && n.as_str() != "404.html")
+        for name in result.result["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["file"].as_str().unwrap())
+            .filter(|n| n.ends_with(".html") && *n != "404.html")
         {
             let html = std::fs::read_to_string(out.join(name)).unwrap();
             assert!(surface_count_holds(&html), "{app}/{name}");

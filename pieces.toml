@@ -187,6 +187,7 @@ grow = [
   [598, "Emitter refusal collection, scoped finite CSS and id references, activation inputs, dialog commands and implicit scrolling; duplicate audits and style alternatives are deleted, and plan-wide lowering facts are cached."],
   [9, "Published local asset literals keep their address at every route depth"],
   [1, "Name the conditional join tuple for expression lowering; 8555 to 8556 counted lines."],
+  [923, "Route and scalar-region selection, checked navigation handoff, listener retirement and cold URL shells retain transient state without storing it; behavioral seeds, per-page slots and plan-wide selection facts qualify the boundary."],
 ]
 
 [[piece]]

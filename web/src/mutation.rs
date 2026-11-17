@@ -36,7 +36,10 @@ pub(crate) fn script(
     let reached = slots(plan);
     let emitted_start = census.emitted_handlers;
     let mut js = "<script>(()=>{const r=document.currentScript.parentElement;".to_owned();
-    let routed = plan.router.is_some();
+    let routed = plan.router.is_some() && plan.facts.cold_region.is_none();
+    if let Some(prelude) = &plan.facts.cold_region {
+        js.push_str(prelude);
+    }
     if routed {
         js.push_str(&crate::routes::prelude(plan));
         js.push_str(include_str!("route-session.js"));
@@ -166,7 +169,12 @@ pub(crate) fn script(
             .collect::<Vec<_>>()
             .join(",")
     ));
-    let runtime = include_str!("mutation.js").replace(
+    let runtime = if plan.facts.cold_region.is_some() {
+        include_str!("region-turn.js")
+    } else {
+        include_str!("mutation.js")
+    }
+    .replace(
         "/*finite*/",
         if crate::resource::guarded(plan, None) {
             include_str!("finite.js")
@@ -215,7 +223,11 @@ pub(crate) fn script(
     };
     let runtime = crate::commands::wire(plan, runtime)?;
     let runtime = crate::admission::clock::wire(plan, runtime)?;
-    let runtime = crate::resource::sources::wire(plan, runtime)?;
+    let runtime = if plan.facts.cold_region.is_none() {
+        crate::resource::sources::wire(plan, runtime)?
+    } else {
+        runtime
+    };
     js.push_str(&runtime);
     let each = include_str!("resource.js")
         .split_once("function each(")
@@ -224,23 +236,37 @@ pub(crate) fn script(
         .split_once("function patch(")
         .unwrap()
         .0;
-    js.push_str("function each(");
-    js.push_str(each);
-    js.push_str(
-        &crate::active::events::wire(
-            plan,
+    if plan.facts.cold_region.is_none() || js.contains("...each(") {
+        js.push_str("function each(");
+        js.push_str(each);
+    }
+    let anchor = "if(row.tag!=='input')node.onclick=row.press?node._door:null;";
+    let dom = if plan.facts.cold_region.is_some() {
+        let kinds = crate::regions::handlers(plan);
+        let dom = crate::active::events::wire_for(
+            &kinds,
+            census.events_multiple,
             include_str!("mutation-dom.js"),
-            "if(row.tag!=='input')node.onclick=row.press?node._door:null;",
-        )?
-        .replace(
-            "node._press=row.press;",
-            if crate::routes::joined(plan) {
-                "node._press=row.press;node.inert=!!row.inert;"
-            } else {
-                "node._press=row.press;"
-            },
-        ),
-    );
+            &anchor,
+            true,
+        )?;
+        if census.input {
+            dom
+        } else {
+            crate::active::events::without_input(&dom)?
+        }
+    } else {
+        crate::active::events::wire(plan, include_str!("mutation-dom.js"), &anchor)?
+    };
+    js.push_str(&dom.replace(
+        "node._press=row.press;",
+        if crate::routes::joined(plan) {
+            "node._press=row.press;node.inert=!!row.inert;"
+        } else {
+            "node._press=row.press;"
+        },
+    ));
+
     if development {
         js.push_str(include_str!("mutation-dev.js"));
     }

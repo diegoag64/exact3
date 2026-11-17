@@ -41,6 +41,12 @@ export function closureFiles(files,document,entryURL,observed=[]) {
   for(const name of observed)visit(name,new URL('/'+name,entryURL));
   return [...found];
 }
+export function codeRequestsFail(requests) {
+  const seen=new Set();return requests.flatMap(row=>{const url=new URL(row.url).pathname;if(seen.has(url))return [`route code requested twice: ${url}`];seen.add(url);return [];});
+}
+export function codeBytes(files,regions) {
+  return Object.entries({'@continuation':regions.continuation,...regions.templates}).map(([name,path])=>({name,path,...measureBytes(files,[path.replace(/^\//,'')])}));
+}
 export function checkReading(reading, limits) {
   return ['raw','brotli','script','script_brotli'].flatMap(key=> !Number.isFinite(limits?.[key]) ? [`${key} missing ceiling`] : reading[key]>limits[key] ? [`${key} exceeds ceiling`] : []);
 }
@@ -64,6 +70,7 @@ export function validateCoverage(bar, profiles, readings) {
         if(!i?.outcome)failures.push(`${label}/${kind}: missing presented outcome`);
         if(!i?.event_count||!Number.isFinite(i.duration))failures.push(`${label}/${kind}: missing Event Timing`);
       }
+      failures.push(...codeRequestsFail(s.code_requests??[]).map(f=>`${label}: ${f}`));
     }
   }
   return [...new Set(failures)];
@@ -112,7 +119,7 @@ export function inputPoint(b,v) {
 }
 async function input(p,id,keyboard,typeValue) {
   const expression=selector(id);
-  await p.evaluate(`${expression}.scrollIntoView({block:'center',inline:'nearest'});${expression}.focus();true`);
+  await p.evaluate(`if(!${expression})throw Error('Missing bar input '+${JSON.stringify(id)}+' at '+location.href);${expression}.scrollIntoView({block:'center',inline:'nearest'});${expression}.focus();true`);
   await frames(p);
   const box=await p.evaluate(`(${inputPoint.toString()})(${expression}.getBoundingClientRect(),visualViewport)`);
   if(typeValue!==undefined){
@@ -221,6 +228,7 @@ function predicate(step) {
   const text=step.predicate??'visible',el=selector(step.target),conditions=[`!!${el}`,`!!${el}.getClientRects().length`,`getComputedStyle(${el}).visibility!=='hidden'`];
   if(text.startsWith('text='))conditions.push(`${el}.textContent===${JSON.stringify(text.slice(5).split(';')[0])}`);
   if(text.includes('URL='))conditions.push(`location.pathname+location.search+location.hash===${JSON.stringify(text.split('URL=')[1].split(';')[0])}`);
+  if(text.includes('href='))conditions.push(`${el}.getAttribute('href')===${JSON.stringify(text.split('href=')[1].split(';')[0])}`);
   if(text.includes('role='))conditions.push(`${el}.getAttribute('role')===${JSON.stringify(text.split('role=')[1].split(/[ ;]/)[0])}`);
   if(text.includes('in viewport'))conditions.push(`${el}.getBoundingClientRect().top>=0&&${el}.getBoundingClientRect().top<innerHeight`);
   if(text.includes('image decoded'))conditions.push(`${el}.complete&&${el}.naturalWidth>0`);
@@ -233,6 +241,8 @@ async function declaredLeg(p,route,base) {
   for(const step of route.interaction){
     if(step.op==='navigate')await navigate(p,new URL(step.url,base).href);
     else if(step.op==='back')await p.evaluate('history.back();true');
+    else if(step.op==='forward')await p.evaluate('history.forward();true');
+    else if(step.op==='reload')await navigate(p,await p.evaluate('location.href'));
     else if(step.op==='tap'||step.op==='type')await input(p,step.target,false,step.op==='type'?step.value:undefined);
     else if(step.op==='wait-for'){
       await until(p,predicate(step),step.timeout_ms);checks++;
@@ -255,6 +265,8 @@ async function runSample(route,profile,base,tracePath) {
     sample.resources=resources;
     sample.interactions=[];
     sample.declared_checks=await declaredLeg(p,route,base);
+    sample.code_requests=p.events.filter(e=>e.method==='Network.responseReceived'&&new URL(e.params.response.url).pathname.startsWith('/regions/')).map(e=>({url:e.params.response.url,cached:!!e.params.response.fromDiskCache}));
+
     if(route.measures.includes('inp'))for(const keyboard of [false,true]){
       // A fresh document per cold modality; inline activation shares document delivery.
       const active=await pageFor(profile);try{
@@ -270,7 +282,7 @@ async function runSample(route,profile,base,tracePath) {
 export async function publicationBytes(files,table,base,limits,record) {
   const documents=[],failures=[],p=await pageFor({cpu_slowdown:1});
   try {
-    const urls=new Map();for(const row of table)if(!row.redirect&&!urls.has(row.document))urls.set(row.document,row.url??(row.notfound?'/absent':row.pattern.replace(/:[^/]+/g,'unpublished')));
+    const urls=new Map();for(const row of table)if(!row.redirect&&!urls.has(row.document))urls.set(row.document,row.sample_url??row.url??(row.notfound?'/absent':row.pattern.replace(/:[^/]+/g,'unpublished')));
     for(const [document,url] of urls){try{
       p.events.length=0;await navigate(p,new URL(url,base).href);
       const names=[document,...p.events.filter(e=>e.method==='Network.responseReceived').map(e=>e.params.response.url).filter(u=>new URL(u).pathname!=='/favicon.ico').map(u=>{const parsed=new URL(u);if(parsed.origin!==base.origin)throw Error(`Outside closure: ${parsed.origin}`);return files.has(parsed.pathname.slice(1))?parsed.pathname.slice(1):documentFor(table,parsed.pathname+parsed.search).document;})];
@@ -283,11 +295,11 @@ export async function publicationBytes(files,table,base,limits,record) {
     }catch(error){failures.push(`${document}: ${error.message}`);}}
   }finally{await p.close();}
   for(const name of files.keys())if(name.endsWith('.html')&&!documents.some(d=>d.document===name))failures.push(`${name}: published document has no reading`);
-  const app=measureBytes(files,documents.flatMap(d=>d.files));
+  const app=measureBytes(files,[...documents.flatMap(d=>d.files),...[...files.keys()].filter(n=>n.endsWith('.js'))]);
   if(!record)failures.push(...byteFailures('app closure',app,limits.fixture_root_app));
   return {documents,app,failures};
 }
-export async function run({site=resolve(root,'target/wbar-site'),record=false,only,bytesOnly=false,repeatOnly=false,output=resolve(root,'target/wbar-reading.json')}={}) {
+export async function run({site=resolve(root,'target/wbar-site'),record=false,only,bytesOnly=false,repeatOnly=false,journeysOnly=false,output=resolve(root,'target/wbar-reading.json')}={}) {
   const bar=Bun.TOML.parse(readFileSync(resolve(root,'apps/web-fixture/bar.toml'),'utf8'));
   const limits=Bun.TOML.parse(readFileSync(resolve(root,'web/ratchets.toml'),'utf8'));
   const files=filesIn(site),table=JSON.parse(files.get('routes.json'));
@@ -308,12 +320,16 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,on
   if(!record&&(bar.record?.hardware!==host.hardware||bar.record?.os!==host.os))result.failures.push('Missing reading for this hardware and OS; record five samples under its own profile');
   const traceDir=resolve(root,'target/wbar-traces');mkdirSync(traceDir,{recursive:true});
   try{
+    const receipt=JSON.parse(readFileSync(resolve(site,'reading.json'),'utf8'));
+    if(receipt.regions){result.code=codeBytes(files,receipt.regions);if(!record)for(const row of result.code){const cap=limits.fixture_root_code?.[row.name];result.failures.push(...byteFailures('code '+row.name,row,{raw:cap?.raw,brotli:cap?.brotli,script:cap?.raw,script_brotli:cap?.brotli}));}}
+    else if(limits.fixture_root_code)result.failures.push('Missing region receipt; rebuild the publication with --build');
     const publication=await publicationBytes(files,table,server.url,limits,record);
     result.documents=publication.documents;result.app_closure=publication.app;result.failures.push(...publication.failures);
     if(bytesOnly){writeFileSync(output,JSON.stringify(result,null,2));console.info(JSON.stringify({output,failures:result.failures}));return result;}
     for(const route of bar.route.filter(r=>!only||r.name===only)){
       for(const [profile,definition] of Object.entries(profiles)){
         const row={route:route.name,profile,samples:[]};result.readings.push(row);
+        if(journeysOnly){const p=await pageFor(definition);try{row.declared_checks=await declaredLeg(p,route,server.url);}catch(error){result.failures.push(`${route.name}/${profile}/journey: ${error.message}`);}finally{await p.close();}continue;}
         if(repeatOnly){if(route.measures.includes('inp')){row.cold_exposure={};for(const keyboard of [false,true])try{row.cold_exposure[keyboard?'keyboard':'pointer']=await coldExposure(definition,route,server.url,keyboard);}catch(e){result.failures.push(`${route.name}/${profile}/cold exposure: ${e.message}`);}}const p=await pageFor(definition);try{result.browser??=(await p.browser.cdp.send('Browser.getVersion')).product;row.repeat=await repeat(p,route,server.url,()=>requests.filter(u=>u===route.entry_url).length);}catch(e){result.failures.push(`${route.name}/${profile}/repeat: ${e.message}`);}finally{await p.close();}result.failures.push(...repeatFailures(row.repeat).map(f=>`${route.name}/${profile}: ${f}`));continue;}
         for(let i=0;i<bar.measures.lcp.samples;i++){
           try{row.samples.push(await runSample(route,definition,server.url,resolve(traceDir,`${route.name}-${profile}-${i}.json`)));}
@@ -344,7 +360,7 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,on
       }
       writeFileSync(output,JSON.stringify(result,null,2));
     }
-    if(!repeatOnly)result.failures.push(...validateCoverage({...bar,route:bar.route.filter(r=>!only||r.name===only)},Object.keys(profiles),result.readings));
+    if(!repeatOnly&&!journeysOnly)result.failures.push(...validateCoverage({...bar,route:bar.route.filter(r=>!only||r.name===only)},Object.keys(profiles),result.readings));
     for(const row of result.readings){
       const route=bar.route.find(r=>r.name===row.route),previous=bar.reading?.find(r=>r.route===row.route&&r.profile===row.profile);
       if(!row.lcp)continue;
@@ -375,4 +391,4 @@ export async function buildPublication() {
   if(await child.exited!==0){rmSync(parent,{recursive:true,force:true});throw Error('The bar publication failed; fix its compiler or emitter diagnostic');}
   return {site,close:()=>rmSync(parent,{recursive:true,force:true})};
 }
-if(import.meta.main){const args=process.argv.slice(2);const arg=name=>args.includes(name)?args[args.indexOf(name)+1]:undefined;const build=args.includes('--build')?await buildPublication():null;try{const result=await run({record:args.includes('--record'),bytesOnly:args.includes('--bytes-only'),repeatOnly:args.includes('--repeat-only'),only:arg('--route'),site:build?.site??arg('--site'),output:arg('--output')});process.exitCode=result.failures.length?1:0;}finally{build?.close();}}
+if(import.meta.main){const args=process.argv.slice(2);const arg=name=>args.includes(name)?args[args.indexOf(name)+1]:undefined;const build=args.includes('--build')?await buildPublication():null;try{const result=await run({record:args.includes('--record'),bytesOnly:args.includes('--bytes-only'),repeatOnly:args.includes('--repeat-only'),journeysOnly:args.includes('--journeys-only'),only:arg('--route'),site:build?.site??arg('--site'),output:arg('--output')});process.exitCode=result.failures.length?1:0;}finally{build?.close();}}

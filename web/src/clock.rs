@@ -39,7 +39,11 @@ pub(crate) fn wire(plan: &Plan, runtime: String) -> Result<String, String> {
             .replace(HOOKS[2], "")
             .replace(HOOKS[3], ""));
     }
-    for anchor in HOOKS {
+    for &anchor in if plan.facts.cold_region.is_some() {
+        &HOOKS[1..]
+    } else {
+        &HOOKS[..]
+    } {
         let count = runtime.matches(anchor).count();
         if count != 1 {
             return Err(format!("Timer hook {anchor} occurs {count} times; restore exactly one hook in the emitted runtime"));
@@ -107,7 +111,11 @@ mod tests {
         let plan = crate::plan::Plan::new(&plan);
         let runtime = include_str!("mutation.js");
         assert!(wire(&plan, runtime.into()).is_ok());
-        for anchor in HOOKS {
+        for &anchor in if plan.facts.cold_region.is_some() {
+            &HOOKS[1..]
+        } else {
+            &HOOKS[..]
+        } {
             for changed in [
                 runtime.replace(anchor, ""),
                 runtime.replace(anchor, &anchor.repeat(2)),

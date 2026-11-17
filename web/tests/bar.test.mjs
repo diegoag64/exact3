@@ -1,6 +1,6 @@
 import {test, expect} from 'bun:test';
 import {readFileSync} from 'node:fs';
-import {measureBytes, checkReading, summarize, validateCoverage, inputTimings, traceTimes, inputPoint, cacheAccepted, repeatFailures, closureFiles} from './bar-driver.mjs';
+import {measureBytes, checkReading, codeBytes, codeRequestsFail, summarize, validateCoverage, inputTimings, traceTimes, inputPoint, cacheAccepted, repeatFailures, closureFiles} from './bar-driver.mjs';
 
 const bar = () => Bun.TOML.parse(readFileSync('apps/web-fixture/bar.toml', 'utf8'));
 test('bar counts inline script, all eager assets and one-byte growth through its acceptance path', () => {
@@ -68,4 +68,20 @@ test('prepared imports and preloads count before delivery, including CSS, state 
   const baseline=measureBytes(files,closure);files.set('later.js',Buffer.from('0 '));
   expect(checkReading(measureBytes(files,closureFiles(files,'index.html','https://example.test/')),baseline)).toContain('raw exceeds ceiling');
   files.delete('support.wasm');expect(()=>closureFiles(files,'index.html','https://example.test/')).toThrow('Missing prepared closure file');
+});
+
+test('bar refuses a cold counter over its target and a static list with script', () => {
+  const good={raw:10,brotli:5,script:10,script_brotli:5};
+  expect(checkReading({...good,script_brotli:3073},{...good,script_brotli:3072})).toContain('script_brotli exceeds ceiling');
+  expect(checkReading(good,{...good,script:0,script_brotli:0})).toContain('script exceeds ceiling');
+});
+
+test('all deferred code stays in the app ledger and repeated route requests refuse', () => {
+  const files=new Map([['cold.js',Buffer.from('0')],['later.js',Buffer.from('1')]]);
+  const regions={continuation:'/cold.js',templates:{counter:'/later.js'}};
+  const rows=codeBytes(files,regions);expect(rows.length).toBe(2);
+  const cap={...rows[1]};files.set('later.js',Buffer.from('1 '));
+  expect(checkReading(codeBytes(files,regions)[1],cap)).toContain('raw exceeds ceiling');
+  expect(codeRequestsFail([{url:'https://example.test/regions/a.js'}])).toEqual([]);
+  expect(codeRequestsFail([{url:'https://example.test/regions/a.js'},{url:'https://example.test/regions/a.js'}])).toHaveLength(1);
 });

@@ -1,15 +1,31 @@
 //! A plan with the facts projection reads from all of it. Each expression
 //! lowered reads them, so each is computed once per plan, not once per read.
 
-use std::{cell::OnceCell, collections::BTreeSet, ops::Deref};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet},
+    ops::Deref,
+};
 
 pub(crate) struct Plan<'p> {
     plan: &'p exact_plan::Plan,
     pub(crate) facts: Facts,
 }
 
+type Children = (Vec<usize>, Vec<usize>);
+type ChildrenIndex = BTreeMap<(Option<u32>, Option<u32>), Children>;
+
 #[derive(Default)]
 pub(crate) struct Facts {
+    children: OnceCell<ChildrenIndex>,
+    route_table: OnceCell<exact_route::Table>,
+    /// Guard membership is invariant across route documents.
+    pub(crate) name_guards: OnceCell<Vec<usize>>,
+    pub(crate) route_handlers: OnceCell<usize>,
+    /// A route-name-only guard's selected arm; URL parameters stay live.
+    pub(crate) route_arms: Option<std::collections::BTreeMap<u32, usize>>,
+    /// A cold document needs URL reads, but has not activated the navigation session.
+    pub(crate) cold_region: Option<String>,
     /// Slots the page reads or writes, in id order (`resource::slots`).
     pub(crate) slots: OnceCell<Vec<u32>>,
     /// Slots a handler's action writes (`active::writable`).
@@ -28,6 +44,71 @@ impl<'p> Plan<'p> {
             plan,
             facts: Facts::default(),
         }
+    }
+    pub(crate) fn route_table(&self) -> &exact_route::Table {
+        self.facts.route_table.get_or_init(|| exact_route::Table {
+            routes: self
+                .routes
+                .iter()
+                .map(|r| exact_route::Route {
+                    name: self.str(r.name).into(),
+                    pattern: self.str(r.pattern).into(),
+                    parent: r.parent.map(|p| p.0 as usize),
+                    tab: r.tab,
+                    notfound: r.notfound,
+                })
+                .collect(),
+        })
+    }
+    fn children(
+        &self,
+        parent: Option<exact_plan::NodesId>,
+        arm: Option<exact_plan::ArmsId>,
+    ) -> (&[usize], &[usize]) {
+        self.facts
+            .children
+            .get_or_init(|| {
+                let mut index = ChildrenIndex::new();
+                for (i, n) in self.nodes.iter().enumerate() {
+                    index
+                        .entry((n.parent.map(|p| p.0), n.arm.map(|a| a.0)))
+                        .or_default()
+                        .0
+                        .push(i);
+                }
+                for (i, r) in self.regions.iter().enumerate() {
+                    index
+                        .entry((r.parent.map(|p| p.0), r.arm.map(|a| a.0)))
+                        .or_default()
+                        .1
+                        .push(i);
+                }
+                index
+            })
+            .get(&(parent.map(|p| p.0), arm.map(|a| a.0)))
+            .map_or((&[][..], &[][..]), |(nodes, regions)| {
+                (nodes.as_slice(), regions.as_slice())
+            })
+    }
+    pub(crate) fn nodes_at(
+        &self,
+        parent: Option<exact_plan::NodesId>,
+        arm: Option<exact_plan::ArmsId>,
+    ) -> impl Iterator<Item = (usize, exact_plan::NodesRow)> + '_ {
+        self.children(parent, arm)
+            .0
+            .iter()
+            .map(|i| (*i, self.node(exact_plan::NodesId(*i as u32))))
+    }
+    pub(crate) fn regions_at(
+        &self,
+        parent: Option<exact_plan::NodesId>,
+        arm: Option<exact_plan::ArmsId>,
+    ) -> impl Iterator<Item = (usize, &exact_plan::RegionsRow)> {
+        self.children(parent, arm)
+            .1
+            .iter()
+            .map(|i| (*i, &self.regions[*i]))
     }
 }
 

@@ -189,24 +189,31 @@ pub(crate) fn form(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
 pub(crate) fn multiple(plan: &Plan) -> bool {
     plan.nodes.iter().any(|n| n.handlers.len > 1)
 }
+fn kinds(plan: &Plan) -> Vec<EventKind> {
+    plan.handlers.iter().map(|h| h.event).collect()
+}
 pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
-    let rows: Vec<_> = plan
-        .handlers
+    runtime_for(&kinds(plan), multiple(plan), input, false)
+}
+fn runtime_for(kinds: &[EventKind], multi: bool, input: bool, owned: bool) -> String {
+    let rows: Vec<_> = kinds
         .iter()
-        .filter(|h| multiple(plan) || extended(h.event) || (input && h.event == EventKind::Input))
-        .filter_map(|h| admit(h.event).ok())
+        .copied()
+        .filter(|k| multi || extended(*k) || (input && *k == EventKind::Input))
+        .filter_map(|k| admit(k).ok())
         .collect();
     if rows.is_empty() {
         return String::new();
     }
-    let mut out = if multiple(plan) {
+    let mut out = if multi {
         "function attachEvent(n,row){const id=row.event.join(':');(n._events??={})[id]=row.press;"
     } else {
         "function attachEvent(n,row){n._eventRun=row.press;"
     }
     .to_string();
     if rows.iter().any(|row| row.attachment == Attachment::Form) {
-        out="r.addEventListener('submit',e=>{const n=e.target.matches('[data-submit]')?e.target:e.target.querySelector('[data-submit]');if(n&&r.isConnected&&r.contains(n)){e.preventDefault();n._submitRun(e)}});".to_string()+&out;
+        let owner = if owned { "regionState.submit=" } else { "" };
+        out=format!("r.addEventListener('submit',{owner}e=>{{const n=e.target.matches('[data-submit]')?e.target:e.target.querySelector('[data-submit]');if(n&&r.isConnected&&r.contains(n)){{e.preventDefault();n._submitRun(e)}}}});")+&out;
         out.push_str("if(row.event[1]==='Form'){n._submitRun=row.press;n.setAttribute('data-submit','');return;}");
     }
     if rows
@@ -219,10 +226,10 @@ pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
         out = reach::RUNTIME.to_string() + &out;
         out.push_str("if(row.event[1]==='Edge'){listEdge(n,row);return;}");
     }
-    out.push_str(if multiple(plan) {
+    out.push_str(if multi {
         "if((n._eventAttached??=new Set()).has(id))return;n._eventAttached.add(id);const run=e=>{if(r.isConnected&&r.contains(n)&&n._events[id])n._events[id](e)};"
     } else { "if(n._eventAttached)return;n._eventAttached=true;const run=e=>{if(r.isConnected&&r.contains(n)&&n._eventRun)n._eventRun(e)};" });
-    if (input || multiple(plan)) && plan.handlers.iter().any(|h| h.event == EventKind::Input) {
+    if (input || multi) && kinds.contains(&EventKind::Input) {
         out.push_str("if(row.event[0]==='input'){n.onbeforeinput=()=>{n._eventEnding=false};n.addEventListener('compositionstart',()=>{n._eventEnding=false;n._eventComposing=true});n.addEventListener('compositionend',e=>{n._eventComposing=false;run(e);n._eventEnding=true});n.addEventListener('input',e=>{if(e.isComposing||n._eventComposing)return;if(n._eventEnding){n._eventEnding=false;return}run(e)});return;}");
     }
     if rows.iter().any(|r| r.attachment == Attachment::Frame) {
@@ -233,11 +240,25 @@ pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
 }
 /// Keep press/input output byte-identical when a plan reaches no new mechanism.
 pub(crate) fn wire(plan: &Plan, runtime: &str, anchor: &str) -> Result<String, String> {
-    let helper = self::runtime(plan, anchor == "node.onclick=row.press||null;");
+    wire_for(&kinds(plan), multiple(plan), runtime, anchor, false)
+}
+pub(crate) fn wire_for(
+    kinds: &[EventKind],
+    multi: bool,
+    runtime: &str,
+    anchor: &str,
+    owned: bool,
+) -> Result<String, String> {
+    let helper = runtime_for(
+        kinds,
+        multi,
+        anchor == "node.onclick=row.press||null;",
+        owned,
+    );
     if helper.is_empty() {
         return Ok(runtime.into());
     }
-    let replacement = if multiple(plan) {
+    let replacement = if multi {
         format!("if(row.events){{for(const event of row.events)attachEvent(node,event);node.onclick=null;node._press=null;}}else if(row.event)attachEvent(node,row);else{{{anchor}}}")
     } else {
         format!("if(row.event)attachEvent(node,row);else{{{anchor}}}")
@@ -247,7 +268,7 @@ pub(crate) fn wire(plan: &Plan, runtime: &str, anchor: &str) -> Result<String, S
         runtime = replace_once(
             &runtime,
             "if(row.tag==='input'){input(node);}",
-            if multiple(plan) {
+            if multi {
                 "if(row.tag==='input'&&!row.event&&!row.events){input(node);}"
             } else {
                 "if(row.tag==='input'&&!row.event){input(node);}"
@@ -255,4 +276,12 @@ pub(crate) fn wire(plan: &Plan, runtime: &str, anchor: &str) -> Result<String, S
         )?;
     }
     Ok(helper + &runtime)
+}
+
+pub(crate) fn without_input(runtime: &str) -> Result<String, String> {
+    let helper = include_str!("mutation-dom.js")
+        .split_once("function patch(")
+        .unwrap()
+        .0;
+    replace_once(&replace_once(runtime, helper, "")?, "input(node);", "")
 }

@@ -25,6 +25,7 @@ fn every_bar_target_exists_on_the_route_open_at_that_step() {
                 view(&r, target.as_str().unwrap());
             }
             let mut history: Vec<(String, Option<Runner<Answers>>)> = Vec::new();
+            let mut ahead: Vec<(String, Option<Runner<Answers>>)> = Vec::new();
             let mut url = row["entry_url"].as_str().unwrap().to_owned();
             for step in leg {
                 let resolve = |s: &str| {
@@ -45,6 +46,7 @@ fn every_bar_target_exists_on_the_route_open_at_that_step() {
                 }
                 match step["op"].as_str().unwrap() {
                     "navigate" => {
+                        ahead.clear();
                         history.push((url.clone(), Some(r)));
                         url = resolve(step["url"].as_str().unwrap());
                         r = boot(plan.clone(), &url);
@@ -53,12 +55,27 @@ fn every_bar_target_exists_on_the_route_open_at_that_step() {
                         let (previous, document) = history
                             .pop()
                             .expect("Back needs a prior document or fragment");
-                        url = previous;
+                        let old_url = std::mem::replace(&mut url, previous);
                         if let Some(document) = document {
-                            r = document;
+                            ahead.push((old_url, Some(std::mem::replace(&mut r, document))));
                         } else {
+                            ahead.push((old_url, None));
                             navigate(&mut r, &url);
                         }
+                    }
+                    "forward" => {
+                        let (next, document) =
+                            ahead.pop().expect("Forward needs a traversed entry");
+                        let old_url = std::mem::replace(&mut url, next);
+                        if let Some(document) = document {
+                            history.push((old_url, Some(std::mem::replace(&mut r, document))));
+                        } else {
+                            history.push((old_url, None));
+                            navigate(&mut r, &url);
+                        }
+                    }
+                    "reload" => {
+                        r = boot(plan.clone(), &url);
                     }
                     "wait-for" => {
                         let target = resolve(step["target"].as_str().unwrap());
@@ -76,6 +93,13 @@ fn every_bar_target_exists_on_the_route_open_at_that_step() {
                             .map(|p| p.split(';').next().unwrap())
                         {
                             assert_eq!(text(&r, &target), expected, "{} at {url}", row["name"]);
+                        }
+                        if let Some(expected) = predicate.split("href=").nth(1) {
+                            let id = view(&r, &target);
+                            assert_eq!(
+                                r.kernel().node(id).unwrap().props.str(PropId::Href),
+                                Some(expected.split(';').next().unwrap())
+                            );
                         }
                         if let Some(expected) = predicate.split("URL=").nth(1) {
                             assert_eq!(url, expected.split(';').next().unwrap());
@@ -102,6 +126,7 @@ fn every_bar_target_exists_on_the_route_open_at_that_step() {
                             .str(PropId::Href)
                             .map(str::to_owned)
                         {
+                            ahead.clear();
                             history.push((url.clone(), None));
                             url = href;
                             navigate(&mut r, &url);

@@ -1,0 +1,504 @@
+//! Cold scalar regions and route templates share the existing emitted session.
+use crate::{active, census::Census, plan::Plan, projection, resource};
+use exact_plan::{Code, Opcode, RegionKind, Stdlib, Value};
+use exact_runner::{vm, Runner};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+#[path = "scalar_region.rs"]
+mod scalar;
+
+type Files = BTreeMap<String, Vec<u8>>;
+fn hook(source: &str, from: &str, to: &str) -> Result<String, String> {
+    active::events::replace_once(source, from, to)
+}
+fn chunk(files: &mut Files, source: &str) -> String {
+    let path = format!("regions/{:x}.js", Sha256::digest(source.as_bytes()));
+    files.insert(path.clone(), source.as_bytes().to_vec());
+    format!("/{path}")
+}
+
+// The continuation uses the existing route session unchanged. Owned visits,
+// stored values and asynchronous sources retain their existing lowering.
+fn eligible(plan: &Plan) -> bool {
+    plan.router.is_some()
+        && plan.resources.is_empty()
+        && plan.mutations.is_empty()
+        && !crate::commands::enabled(plan)
+        && plan.slots.iter().all(|s| s.owner.is_none() && !s.persist)
+        && plan.slots.iter().enumerate().all(|(i, s)| {
+            plan.router == Some(exact_plan::SlotsId(i as u32))
+                || matches!(
+                    plan.type_(s.ty).kind,
+                    exact_plan::TypeKind::Number
+                        | exact_plan::TypeKind::String
+                        | exact_plan::TypeKind::Bool
+                ) && exact_runner::vm::is_literal(plan, plan.code(s.init))
+        })
+        && plan
+            .routes
+            .iter()
+            .any(|r| r.render == exact_plan::RenderPolicy::Request)
+        && plan.handlers.iter().all(|h| {
+            h.event == exact_plan::EventKind::Navigate
+                || !active::access(plan, plan.action(h.action).body, Opcode::StoreSlot)
+                    .contains(&plan.router.unwrap().0)
+        })
+}
+
+/// One cold document owns a region; the continuation owns navigation thereafter.
+pub(crate) fn split(
+    plan: &Plan,
+    documents: &[(String, String)],
+    files: &mut Files,
+    census: &mut Census,
+) -> Result<(), String> {
+    if !eligible(plan) {
+        return Ok(());
+    }
+    let Some(source) = documents
+        .iter()
+        .filter_map(|(_, file)| files.get(file))
+        .filter_map(|b| std::str::from_utf8(b).ok())
+        .find(|s| s.contains("const sourceNames="))
+    else {
+        return Ok(());
+    };
+    let script = source
+        .split_once("<script>")
+        .ok_or("region script opening")?
+        .1
+        .split_once("</script>")
+        .ok_or("region script closing")?
+        .0
+        .to_owned();
+    let (head, rest) = script
+        .split_once("const view=")
+        .ok_or("region view opening")?;
+    let (_, tail) = rest
+        .split_once(";const sourceNames=")
+        .ok_or("region view closing")?;
+    let mut templates = BTreeMap::new();
+    let mut selections = BTreeMap::new();
+    let table = plan.route_table();
+    for row in &plan.routes {
+        let name = plan.str(row.name).to_string();
+        let sample = documents
+            .iter()
+            .find(|(url, _)| table.matches(url).is_some_and(|r| r.name == name))
+            .ok_or_else(|| format!("No cold sample for route {name}"))?;
+        let runner =
+            projection::boot(exact_plan::Plan::clone(plan), &sample.0).map_err(|d| d.message)?;
+        let selected = selection(plan, &runner)?;
+        let mut selected_plan = Plan::new(plan);
+        selected_plan.facts.route_arms = Some(selected.clone());
+        let mut local = Census::default();
+        local.mixed = true;
+        local.document = true;
+        let mut page = projection::Page::default();
+        crate::routes::script(&selected_plan, &mut page, &mut local)?;
+        if !local.refusals.is_empty() {
+            return Err(format!("Route {name} region: {:?}", local.refusals));
+        }
+        let view = page
+            .html
+            .split_once("const view=")
+            .ok_or("selected route view")?
+            .1
+            .split_once(";const sourceNames=")
+            .ok_or("selected route view end")?
+            .0;
+        let helpers = crate::expr::HELPERS
+            .iter()
+            .filter(|(n, _)| view.contains(&format!("{n}(")))
+            .map(|(_, s)| *s)
+            .collect::<String>();
+        let view = format!("(()=>{{{helpers}return ({view});}})()");
+        templates.insert(name.clone(), chunk(files, &view));
+        selections.insert(name, selected);
+    }
+    let paths = serde_json::to_string(&templates).unwrap();
+    let load = format!("const regionPaths={paths},regionViews=new Map(),regionLoads=new Map();async function regionLoad(name){{if(regionViews.has(name))return;if(!regionLoads.has(name))regionLoads.set(name,fetch(regionPaths[name]).then(x=>{{if(!x.ok)throw Error('Region HTTP '+x.status);return x.text()}}).then(code=>{{regionViews.set(name,eval(code));}}));return regionLoads.get(name);}}async function regionInput(raw,owner,signal){{await regionLoad(routeURL(raw).row.name);signal.throwIfAborted();traversing=true;try{{routeInput(raw,owner);}}finally{{traversing=false;}}}}");
+    let view = "()=>{const name=routeTop()[1];if(!regionViews.has(name))throw Error('Region not loaded: '+name);return regionViews.get(name)();}";
+    let shared = format!("{head}{load}const view={view};const sourceNames={tail}");
+    let shared = hook(
+        &shared,
+        "routeInput(destination,owner);",
+        "return regionInput(destination,owner,event.signal);",
+    )?;
+    let shared = if shared.contains("document.currentScript.remove();") {
+        hook(&shared, "document.currentScript.remove();", "")?
+    } else {
+        shared
+    };
+    let shared = hook(&shared, "adopt(r,view());turn(()=>{});", "/*region.start*/")?;
+    let body = shared
+        .strip_prefix("(()=>{")
+        .and_then(|s| s.strip_suffix("})();"))
+        .ok_or("region session wrapper")?;
+    let body = hook(body, "const r=document.currentScript.parentElement;", "")?;
+    let mut shared = format!("(function(r,regionState,destination,regionInitial){{{body}}})");
+    // Only declared root state crosses this boundary; no store or history value is added.
+    for (index, id) in resource::slots(plan).iter().enumerate() {
+        let init = resource::sources::initial(plan, *id, census);
+        shared = hook(&shared, &format!("let s{index}={init};"), &format!("let s{index}=Object.hasOwn(regionState.slots,{index})?regionState.slots[{index}]:{init};"))?;
+    }
+    let shared = hook(
+        &shared,
+        "routeURL(location.pathname+location.search+location.hash,true)",
+        "routeURL(regionState.entry||location.pathname+location.search+location.hash,true)",
+    )?;
+    let continuation = hook(&shared,"/*region.start*/", "regionViews.set(routeURL(regionState.entry).row.name,eval(regionInitial[1]));regionViews.set(routeURL(destination).row.name,eval(regionInitial[0]));prepared=view();patch(r,prepared);published=nav;stamp();const regionActivate=()=>{traversing=true;try{routeInput(destination,r.querySelector('[data-route-navigate]'));}finally{traversing=false;}};")?;
+    let continuation = format!(
+        "{}return regionActivate;}})",
+        continuation
+            .strip_suffix("})")
+            .ok_or("region continuation return")?
+    );
+    let kernel = chunk(files, &continuation);
+    census.regions = Some(serde_json::json!({"templates":&templates,"continuation":&kernel}));
+    let rows = plan
+        .routes
+        .iter()
+        .map(|r| serde_json::json!([plan.str(r.name), plan.str(r.pattern), r.notfound]))
+        .collect::<Vec<_>>();
+    let manifest = serde_json::to_string(&rows)
+        .unwrap()
+        .replace('<', "\\u003c");
+    for (url, file) in documents {
+        let original = String::from_utf8(files[file].clone()).map_err(|e| e.to_string())?;
+        let Some((before, rest)) = original.split_once("<script>") else {
+            continue;
+        };
+        let (_, after) = rest.split_once("</script>").ok_or("cold script end")?;
+        let runner = projection::boot(exact_plan::Plan::clone(plan), url).map_err(|d| d.message)?;
+        let Value::Record(fields) = top(plan, &runner)? else {
+            return Err("region entry".into());
+        };
+        let name = fields
+            .get(1)
+            .and_then(Value::as_str)
+            .ok_or("region name")?
+            .to_string();
+        let mut selected_plan = Plan::new(plan);
+        selected_plan.facts.route_arms = Some(selections[&name].clone());
+        let cold = if url.contains("__exact_") {
+            None
+        } else {
+            scalar::script(&selected_plan, &runner)?
+        };
+        let script = match cold {
+            Some(js) if js.is_empty() => String::new(),
+            Some(js) => {
+                let loader = loader_from(LOADER, &kernel, &paths, &manifest)?;
+                format!("<script>(()=>{{const r=document.currentScript.parentElement,regionState={{slots:[],entry:location.pathname+location.search}};{js}{loader}}})();</script>")
+            }
+            None => dynamic(
+                &selected_plan,
+                &runner,
+                url.contains("__exact_"),
+                &kernel,
+                &paths,
+                &manifest,
+                &census.title,
+            )?,
+        };
+        if script.is_empty()
+            && !url.contains('?')
+            && !plan.query_params.is_empty()
+            && plan.routes.iter().any(|r| plan.str(r.pattern) == url)
+        {
+            let index = plan
+                .routes
+                .iter()
+                .position(|r| plan.str(r.name) == name)
+                .unwrap();
+            let shell = format!("routes/{index}.html");
+            let code = dynamic(
+                &selected_plan,
+                &runner,
+                true,
+                &kernel,
+                &paths,
+                &manifest,
+                &census.title,
+            )?;
+            files.insert(shell.clone(), format!("{before}{code}{after}").into_bytes());
+            let mut rows: Vec<serde_json::Value> =
+                serde_json::from_slice(&files["routes.json"]).map_err(|e| e.to_string())?;
+            for row in rows
+                .iter_mut()
+                .filter(|r| r["pattern"] == *url && r["redirect"].is_null())
+            {
+                row["document"] = serde_json::json!(shell);
+                row["sample_url"] = serde_json::json!(format!(
+                    "{url}?{}=__exact_unpublished",
+                    plan.str(plan.query_params[0].name)
+                ));
+            }
+            rows.insert(
+                0,
+                serde_json::json!({"url":url,"document":file,"head_path":false}),
+            );
+            files.insert("routes.json".into(), serde_json::to_vec(&rows).unwrap());
+        }
+        files.insert(
+            file.clone(),
+            format!("{before}{script}{after}").into_bytes(),
+        );
+    }
+    Ok(())
+}
+
+fn top(plan: &Plan, runner: &Runner<()>) -> Result<Value, String> {
+    let routing = exact_runner::runner::routing(plan)
+        .map_err(|e| format!("{e:?}"))?
+        .ok_or("region router")?;
+    let value = runner
+        .slot(plan.str(plan.slots[routing.slot().0 as usize].name))
+        .ok_or("region router value")?;
+    routing
+        .call(plan, Stdlib::Top, &[value.clone()])
+        .ok_or("region top".into())
+}
+
+fn selection(plan: &Plan, runner: &Runner<()>) -> Result<BTreeMap<u32, usize>, String> {
+    let mut selected = BTreeMap::new();
+    let guards = plan.facts.name_guards.get_or_init(|| {
+        plan.regions
+            .iter()
+            .enumerate()
+            .filter_map(|(id, r)| {
+                if r.kind != RegionKind::When {
+                    return None;
+                }
+                // A name is invariant within this route. Parameters, query and visit identity are not.
+                let ops = active::walk(plan, vec![r.subject]);
+                ops.iter()
+                    .all(|i| match i.op {
+                        Opcode::LoadSlot => plan.router.is_some_and(|r| r.0 == i.args[0] as u32),
+                        Opcode::Field => i.args[0] == 1,
+                        Opcode::Call => i.args[0] == Stdlib::Top as u64,
+                        Opcode::Str
+                        | Opcode::Bool
+                        | Opcode::LoadDerive
+                        | Opcode::Eq
+                        | Opcode::Ne
+                        | Opcode::Not
+                        | Opcode::Jump
+                        | Opcode::JumpIfFalse
+                        | Opcode::Return => true,
+                        _ => false,
+                    })
+                    .then_some(id)
+            })
+            .collect()
+    });
+    for &id in guards {
+        if let Value::Bool(value) = evaluate(plan, runner, plan.regions[id].subject)? {
+            selected.insert(id as u32, usize::from(!value));
+        }
+    }
+    Ok(selected)
+}
+fn evaluate(plan: &Plan, runner: &Runner<()>, code: Code) -> Result<Value, String> {
+    let slots = plan
+        .slots
+        .iter()
+        .map(|s| {
+            runner
+                .slot(plan.str(s.name))
+                .cloned()
+                .ok_or("Region root state is absent")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let strings = vm::intern(plan);
+    let derives = plan
+        .derives
+        .iter()
+        .map(|d| runner.derive(plan.str(d.name)).cloned())
+        .collect::<Vec<_>>();
+    let routing = exact_runner::runner::routing(plan).map_err(|e| format!("{e:?}"))?;
+    let env = vm::Env {
+        demand: None,
+        plan,
+        strings: &strings,
+        router: routing.as_deref(),
+        lists: None,
+        format: None,
+        geometry: None,
+        slots: &slots,
+        derives: &derives,
+        resources: (&[][..]).into(),
+        params: &[],
+        frames: &[],
+        now_ms: 0.,
+        pending_resources: (&[][..]).into(),
+        current_resources: (&[][..]).into(),
+        failed_resources: (&[][..]).into(),
+        failed_why: (&[][..]).into(),
+        pending_mutations: &[],
+        failed_mutations: &[],
+        store_dependent_derives: &[],
+        store_dependent_resources: (&[][..]).into(),
+    };
+    vm::eval(plan.code(code), &env, &[])
+        .map(|v| v.value)
+        .map_err(|e| format!("Region evaluation: {e:?}"))
+}
+
+const LOADER: &str = include_str!("region-loader.js");
+fn loader_from(source: &str, kernel: &str, paths: &str, routes: &str) -> Result<String, String> {
+    let js = hook(source, "/*region.kernel*/", &resource::quote(kernel))?;
+    let js = hook(&js, "/*region.paths*/", paths)?;
+    hook(&js, "/*region.routes*/", routes)
+}
+
+fn dynamic(
+    plan: &Plan,
+    runner: &Runner<()>,
+    dynamic_url: bool,
+    kernel: &str,
+    paths: &str,
+    manifest: &str,
+    title: &str,
+) -> Result<String, String> {
+    let mut cold_plan = exact_plan::Plan::clone(plan);
+    cold_plan
+        .timers
+        .retain(|t| !matches!(evaluate(plan, &runner, t.gate), Ok(Value::Bool(false))));
+    let mut cold_plan = Plan::new(&cold_plan);
+    cold_plan.facts.route_arms = plan.facts.route_arms.clone();
+    let prelude = if dynamic_url {
+        format!("{}const d=routeURL(location.pathname+location.search,true);const routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];let nav;", crate::routes::prelude(plan))
+    } else {
+        let mut entry = String::new();
+        exact_runner::instance::value_json(&top(plan, runner)?, &mut entry);
+        let entry = entry.replace('<', "\\u003c");
+        format!("const routeEntry={entry};routeEntry[2]=location.pathname+location.search;const routeTop=()=>routeEntry;let nav;")
+    };
+    cold_plan.facts.cold_region = Some(prelude);
+    let reached = active::walk(&cold_plan, codes(&cold_plan))
+        .into_iter()
+        .filter(|i| matches!(i.op, Opcode::LoadSlot | Opcode::StoreSlot))
+        .map(|i| i.args[0] as u32)
+        .filter(|id| Some(exact_plan::SlotsId(*id)) != plan.router)
+        .collect::<BTreeSet<_>>();
+    cold_plan
+        .facts
+        .slots
+        .set(reached.into_iter().collect())
+        .expect("cold slots are selected before lowering");
+    let mut local = Census::default();
+    local.document = true;
+    local.title = title.to_string();
+    let mut page = projection::Page::default();
+    crate::routes::script(&cold_plan, &mut page, &mut local)?;
+    projection::nodes::runtime(&cold_plan, &mut page.html, false)?;
+    let html = crate::head::wire(&cold_plan, page.html, &local)?;
+    let html = crate::expr::helpers(html);
+    let body = html
+        .strip_prefix("<script>(()=>{")
+        .and_then(|s| s.strip_suffix("})();</script>"))
+        .ok_or("cold region wrapper")?;
+    let bridge = resource::slots(&cold_plan)
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let target = resource::slots(plan)
+                .binary_search(id)
+                .expect("cold slot belongs to the plan");
+            format!("Object.defineProperty(regionState.slots,{target},{{get:()=>s{i}}});")
+        })
+        .collect::<String>();
+    let retire = if cold_plan.timers.is_empty() {
+        "hidden=true;"
+    } else {
+        "hidden=true;c.clear(h);"
+    };
+    let loader = loader_from(LOADER, kernel, paths, manifest)?;
+    Ok(format!("<script>(()=>{{const regionState={{slots:[],entry:location.pathname+location.search}};{body}{bridge}regionState.retire=()=>{{{retire}r.removeEventListener('submit',regionState.submit);}};{loader}}})();</script>"))
+}
+
+pub(crate) fn included(
+    plan: &Plan,
+    mut parent: Option<exact_plan::NodesId>,
+    mut arm: Option<exact_plan::ArmsId>,
+) -> bool {
+    loop {
+        while let Some(id) = arm {
+            let region = plan.region(plan.arm(id).region);
+            if plan
+                .facts
+                .route_arms
+                .as_ref()
+                .and_then(|m| m.get(&plan.arm(id).region.0))
+                .is_some_and(|n| region.arms.iter().nth(*n) != Some(id))
+            {
+                return false;
+            }
+            arm = region.arm;
+        }
+        let Some(id) = parent else {
+            return true;
+        };
+        let node = plan.node(id);
+        parent = node.parent;
+        arm = node.arm;
+    }
+}
+pub(crate) fn handlers(plan: &Plan) -> Vec<exact_plan::EventKind> {
+    plan.nodes
+        .iter()
+        .filter(|n| included(plan, n.parent, n.arm))
+        .flat_map(|n| n.handlers.iter())
+        .map(|h| plan.handler(h).event)
+        .filter(|e| plan.facts.cold_region.is_none() || *e != exact_plan::EventKind::Navigate)
+        .collect()
+}
+pub(crate) fn handler_count(plan: &Plan) -> usize {
+    let count = &plan.facts.route_handlers;
+    *count.get_or_init(|| handlers(plan).len())
+}
+pub(crate) fn codes(plan: &Plan) -> Vec<Code> {
+    let mut codes = Vec::new();
+    for n in plan
+        .nodes
+        .iter()
+        .filter(|n| included(plan, n.parent, n.arm))
+    {
+        codes.extend(n.bindings.iter().map(|b| plan.binding(b).expr));
+        for h in n.handlers.iter().map(|h| plan.handler(h)).filter(|h| {
+            plan.facts.cold_region.is_none() || h.event != exact_plan::EventKind::Navigate
+        }) {
+            codes.push(plan.action(h.action).body);
+            codes.extend(h.args.iter().map(|a| plan.arg(a).expr));
+        }
+    }
+    codes.extend(
+        plan.regions
+            .iter()
+            .filter(|r| included(plan, r.parent, r.arm))
+            .flat_map(|r| [r.subject, r.key]),
+    );
+    if plan.facts.cold_region.is_some() {
+        codes.extend(
+            plan.timers
+                .iter()
+                .flat_map(|t| [t.gate, t.key, plan.action(t.action).body]),
+        );
+    }
+    codes
+}
+
+#[test]
+fn seeded_region_loader_refuses_missing_and_duplicate_hooks() {
+    let source = LOADER;
+    assert!(loader_from(source, "/kernel.js", "{}", "[]").is_ok());
+    for marker in ["/*region.kernel*/", "/*region.paths*/", "/*region.routes*/"] {
+        for value in [String::new(), marker.repeat(2)] {
+            assert!(
+                loader_from(&source.replace(marker, &value), "/kernel.js", "{}", "[]").is_err()
+            );
+        }
+    }
+}
