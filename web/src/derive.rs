@@ -29,29 +29,42 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<String, S
     let mut inputs = BTreeSet::new();
     let conditional = instructions(plan.code(code))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
-    let ops = if conditional {
-        crate::active::walk(plan, vec![code])
-    } else {
-        instructions(plan.code(code)).map(Result::unwrap).collect()
-    };
-    for i in ops {
-        let id = i.args[0] as u32;
-        let value = match i.op {
-            Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
-            Opcode::LoadSlot => format!(
-                "s{}",
-                slots(plan).binary_search(&id).map_err(|_| "derive slot")?
-            ),
-            Opcode::LoadDerive if !conditional => call(plan, id, scope)?,
-            Opcode::LoadResource => format!("resources[{id}].value"),
-            Opcode::PendingResource => format!("resources[{id}].pending"),
-            Opcode::FailedResource => format!("resources[{id}].failed"),
-            Opcode::FailureResource => format!("resources[{id}].failure"),
-            Opcode::PendingMutation => format!("mutations[{id}].pending"),
-            Opcode::FailedMutation | Opcode::FailureMutation => format!("mutations[{id}].failure"),
-            _ => continue,
-        };
-        inputs.insert(value);
+    // Keep instruction adjacency while traversing conditional derives. Pulling
+    // one here could evaluate an untaken branch and change its refusal boundary.
+    let mut pending = vec![code];
+    let mut seen = BTreeSet::new();
+    while let Some(code) = pending.pop() {
+        if !seen.insert((code.offset, code.len)) {
+            continue;
+        }
+        let ops = instructions(plan.code(code))
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+        for (at, i) in ops.iter().enumerate() {
+            let id = i.args[0] as u32;
+            let value = match i.op {
+                Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
+                Opcode::LoadSlot => format!(
+                    "s{}",
+                    slots(plan).binary_search(&id).map_err(|_| "derive slot")?
+                ),
+                Opcode::LoadDerive if !conditional => call(plan, id, scope)?,
+                Opcode::LoadDerive => {
+                    pending.push(plan.derives[id as usize].body);
+                    continue;
+                }
+                Opcode::LoadResource => format!("resources[{id}].value"),
+                Opcode::PendingResource => format!("resources[{id}].pending"),
+                Opcode::FailedResource => format!("resources[{id}].failed"),
+                Opcode::FailureResource => format!("resources[{id}].failure"),
+                Opcode::PendingMutation => format!("mutations[{id}].pending"),
+                Opcode::FailedMutation | Opcode::FailureMutation => {
+                    format!("mutations[{id}].failure")
+                }
+                _ => continue,
+            };
+            inputs.insert(projected(&ops[at + 1..], value));
+        }
     }
     // A lexical frame is an explicit input, including a row and its index.
     inputs.extend(scope.values(plan));
@@ -59,6 +72,25 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<String, S
         "[{}]",
         inputs.into_iter().collect::<Vec<_>>().join(",")
     ))
+}
+
+// A direct projection carries exactly the value read. Aliases and dynamic
+// indexing retain their whole input; unioning both branches remains sound.
+fn projected(ops: &[exact_runner::vm::Instruction], mut value: String) -> String {
+    let mut rest = ops;
+    if value == "nav"
+        && rest.first().is_some_and(|i| {
+            i.op == Opcode::Call
+                && exact_plan::Stdlib::from_wire(i.args[0] as u8) == Some(exact_plan::Stdlib::Top)
+        })
+    {
+        value = "routeTop()".into();
+        rest = &rest[1..];
+    }
+    for i in rest.iter().take_while(|i| i.op == Opcode::Field) {
+        value.push_str(&format!("?.[{}]", i.args[0]));
+    }
+    value
 }
 
 pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String> {
@@ -137,35 +169,43 @@ pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String
 // Preserve its refusal boundary for code which can trap; pure unread work stays absent.
 pub(crate) fn validation(plan: &Plan) -> Result<String, String> {
     let mut checks = String::new();
-    for (id, d) in plan
+    for (id, _) in plan
         .derives
         .iter()
         .enumerate()
         .filter(|(_, d)| d.owner.is_none())
     {
-        if plan.facts.route_arms.is_some() {
-            let writes = crate::active::walk(plan, crate::regions::codes(plan))
-                .iter()
-                .filter(|i| i.op == Opcode::StoreSlot)
-                .map(|i| i.args[0] as u32)
-                .collect::<BTreeSet<_>>();
-            if crate::active::access(plan, d.body, Opcode::LoadSlot).is_disjoint(&writes) {
-                continue;
-            }
-        }
-        let traps = crate::resource::guarded(plan, Some(d.body))
-            || crate::active::walk(plan, vec![d.body]).iter().any(|i| {
-                i.op == Opcode::Call
-                    && matches!(
-                        exact_plan::Stdlib::from_wire(i.args[0] as u8),
-                        Some(exact_plan::Stdlib::Range | exact_plan::Stdlib::ToFixed)
-                    )
-            });
-        if traps {
+        if validates(plan, id as u32) {
             checks.push_str(&format!("{};", call(plan, id as u32, &Scope::default())?));
         }
     }
     Ok(checks)
+}
+// Root refusal checks have run before view preparation, so their equal values
+// can cut off an enclosing subtree without entering its retained instances.
+pub(crate) fn validates(plan: &Plan, id: u32) -> bool {
+    let d = &plan.derives[id as usize];
+    if d.owner.is_some() {
+        return false;
+    }
+    if plan.facts.route_arms.is_some() {
+        let writes = crate::active::walk(plan, crate::regions::codes(plan))
+            .iter()
+            .filter(|i| i.op == Opcode::StoreSlot)
+            .map(|i| i.args[0] as u32)
+            .collect::<BTreeSet<_>>();
+        if crate::active::access(plan, d.body, Opcode::LoadSlot).is_disjoint(&writes) {
+            return false;
+        }
+    }
+    crate::resource::guarded(plan, Some(d.body))
+        || crate::active::walk(plan, vec![d.body]).iter().any(|i| {
+            i.op == Opcode::Call
+                && matches!(
+                    exact_plan::Stdlib::from_wire(i.args[0] as u8),
+                    Some(exact_plan::Stdlib::Range | exact_plan::Stdlib::ToFixed)
+                )
+        })
 }
 #[cfg(test)]
 #[path = "derive_tests.rs"]

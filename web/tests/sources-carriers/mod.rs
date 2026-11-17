@@ -285,7 +285,8 @@ fn requests_scalar_spent_once_cost() {
                 before
                     + row["derive_brotli"].as_u64().unwrap_or(0) as usize
                     + row["bindings_brotli"].as_u64().unwrap_or(0) as usize
-                    + row["turn_fixes_brotli"].as_u64().unwrap_or(0) as usize,
+                    + row["turn_fixes_brotli"].as_u64().unwrap_or(0) as usize
+                    + row["turn_cost_brotli"].as_u64().unwrap_or(0) as usize,
                 brotli,
             ) {
                 failures.push(format!(

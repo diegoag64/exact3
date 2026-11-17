@@ -19,6 +19,8 @@ type ChildrenIndex = BTreeMap<(Option<u32>, Option<u32>), Children>;
 pub(crate) struct Facts {
     pub(crate) development: bool,
     pub(crate) derive_cache: Cell<bool>,
+    pub(crate) row_numbers: Cell<bool>,
+    pub(crate) leaf_slots: OnceCell<BTreeSet<u32>>,
     pub(crate) binding_graph: Cell<bool>,
     pub(crate) derive_functions: RefCell<BTreeMap<u32, String>>,
     children: OnceCell<ChildrenIndex>,

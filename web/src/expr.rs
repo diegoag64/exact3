@@ -130,6 +130,7 @@ pub(crate) const HELPERS: &[(&str, &str)] = &[
     ("equal", "const equal=(a,b)=>a===b||(Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>equal(v,b[i])));"),
     ("$slice", "const $slice=(v,a,b)=>typeof v=='string'?v.slice(a,b).toWellFormed():v.slice(a,b);"),
     ("$num", "const $num=s=>{s=s.trim();if(!/^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?$/.test(s))return null;const n=+s;return isFinite(n)&&(n||!/[1-9]/.test(s.split(/e/i)[0]))?n:null};"),
+    ("$parsed", include_str!("number-rows.js")),
     ("$fixed", "const $fixed=(n,d)=>isFinite(n)?n.toFixed(d):'';"),
     ("$range", "const $range=n=>{if(!(n>=0&&n%1===0))throw Error('RangeCount');return Array.from({length:n},(_,i)=>i)};"),
     ("$time", "const $time=(t,o,s)=>{const w=Math.trunc(t)+o*6e4;if(!isFinite(w)||Math.abs(o)>1080||w<-621355968e5||w>2534023007999.99e2)return'';const m=Math.floor((w%864e5+864e5)%864e5/6e4),h=m/60|0,d=h%12||12;return(s=='2-digit'&&d<10?'0':'')+d+':'+String(m%60).padStart(2,'0')+(h<12?' AM':' PM')};"),
@@ -142,7 +143,7 @@ pub(crate) fn helpers(html: String, development: bool) -> String {
     let needed: String = HELPERS
         .iter()
         .filter(|(name, source)| {
-            html.contains(&format!("{name}("))
+            (html.contains(&format!("{name}(")) || *name == "$num" && html.contains("$parsed("))
                 && !html.contains(&source[..source.find('=').unwrap() + 1])
         })
         .map(|(name, source)| {
@@ -292,6 +293,8 @@ struct Entry {
     failure: bool,
     value: Option<Value>,
     choice: Option<Box<(String, Entry, Entry)>>,
+    binding: Option<(String, usize)>,
+    projection: Option<(String, u32)>,
 }
 
 fn entry(js: String, scalar: bool) -> Entry {
@@ -315,6 +318,8 @@ fn known(v: Value) -> Option<Entry> {
         failure: false,
         value: Some(v),
         choice: None,
+        binding: None,
+        projection: None,
     })
 }
 
@@ -417,6 +422,30 @@ pub(crate) fn finite(
     }
 }
 
+// Function arguments and lexical values are strict, kept values. A use inside
+// a callback is repeated even when it occurs only once in the bytecode.
+fn reused(ops: &[exact_runner::vm::Instruction], id: usize) -> bool {
+    let (mut depth, mut reads) = (0, 0);
+    let mut callbacks = Vec::new();
+    for i in ops {
+        callbacks.retain(|end| *end > i.pc);
+        match i.op {
+            Opcode::BindLocal => depth += 1,
+            Opcode::DropLocal if depth == 0 => break,
+            Opcode::DropLocal => depth -= 1,
+            Opcode::Map | Opcode::Filter => callbacks.push(i.args[0] as usize),
+            Opcode::LoadLocal if i.args[0] as usize == id => {
+                reads += 1;
+                if reads > 1 || !callbacks.is_empty() {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn lower_checked(
     plan: &Plan,
     code: Code,
@@ -433,8 +462,10 @@ fn lower_checked(
     let (reached, joined) = (slots(plan), crate::routes::joined(plan));
     let transactional = scope.turns || transactional(plan);
     let pop = |s: &mut Vec<Entry>| s.pop().ok_or("resource expression stack".to_string());
-    for instruction in instructions(plan.code(code)) {
-        let i = instruction.map_err(|e| format!("{e:?}"))?;
+    let ops = instructions(plan.code(code))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("{e:?}"))?;
+    for (at, i) in ops.iter().enumerate() {
         loop {
             if joins
                 .last()
@@ -498,11 +529,33 @@ fn lower_checked(
                 Opcode::Bool => known(Value::Bool(id != 0)),
                 Opcode::Unit => Some(entry("undefined".into(), true)),
                 Opcode::BindLocal => {
-                    locals.push(pop(&mut stack)?);
+                    let mut value = pop(&mut stack)?;
+                    if !scope.alternatives
+                        && value.value.is_none()
+                        && !value
+                            .js
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "_.[]".contains(c))
+                        && reused(&ops[at + 1..], locals.len())
+                    {
+                        let name = format!("l{}", locals.len());
+                        value.binding = Some((value.js, statements.len()));
+                        value.js = name;
+                    }
+                    locals.push(value);
                     None
                 }
                 Opcode::DropLocal => {
-                    locals.pop().ok_or("resource local")?;
+                    let local = locals.pop().ok_or("resource local")?;
+                    if let Some((argument, start)) = local.binding {
+                        if let Some(body) = stack.last_mut() {
+                            body.js = format!("(({})=>{})({argument})", local.js, body.js);
+                        } else {
+                            let body = statements.split_off(start);
+                            statements
+                                .push_str(&format!("{{const {}={argument};{body}}}", local.js));
+                        }
+                    }
                     None
                 }
                 Opcode::LoadLocal => Some(locals.get(id as usize).ok_or("resource local")?.clone()),
@@ -731,7 +784,10 @@ fn lower_checked(
                             .into(),
                     );
                     }
-                    Some(entry(format!("{}[{id}]", record.js), false))
+                    Some(Entry {
+                        projection: Some((record.js.clone(), id)),
+                        ..entry(format!("{}[{id}]", record.js), false)
+                    })
                 }
                 Opcode::Call => Some(call(plan, &mut stack, id)?),
                 Opcode::Refresh => {
@@ -861,6 +917,15 @@ fn call(plan: &Plan, stack: &mut Vec<Entry>, id: u32) -> Checked<Entry> {
         .and_then(|args| exact_runner::stdlib::call(f, &args, 0., plan, None, None, None).ok());
     if let Some(folded) = folded.and_then(known) {
         return Ok(folded);
+    }
+    if f == Stdlib::ParseNumber {
+        if let Some((row, index)) = &args[0].projection {
+            plan.facts.row_numbers.set(true);
+            return Ok(Entry {
+                option: true,
+                ..entry(format!("$parsed({row},{index})"), false)
+            });
+        }
     }
     if f.localized() && args.last().and_then(|a| a.value.as_ref()?.as_str()) != Some("") {
         return Err(format!(

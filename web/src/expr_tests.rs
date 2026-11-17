@@ -592,14 +592,46 @@ fn seeded_wrong_lowerings_and_an_unused_helper_are_refused() {
 
 /// The helpers a page defines and never calls outside their definitions.
 fn unused(html: &str) -> Vec<&'static str> {
-    let bare = super::expr::HELPERS
+    let helpers = super::expr::HELPERS;
+    let bare = helpers
         .iter()
-        .fold(html.to_string(), |h, (_, s)| h.replace(s, ""));
-    super::expr::HELPERS
+        .fold(html.to_owned(), |h, (_, s)| h.replace(s, ""));
+    let mut read = helpers
         .iter()
-        .filter(|(name, source)| html.contains(*source) && !bare.contains(&format!("{name}(")))
+        .filter(|(name, _)| bare.contains(&format!("{name}(")))
+        .map(|(name, _)| *name)
+        .collect::<std::collections::BTreeSet<_>>();
+    loop {
+        let before = read.len();
+        for (name, source) in helpers {
+            if read.contains(name) {
+                for (child, _) in helpers {
+                    if source.contains(&format!("{child}(")) {
+                        read.insert(child);
+                    }
+                }
+            }
+        }
+        if read.len() == before {
+            break;
+        }
+    }
+    helpers
+        .iter()
+        .filter(|(name, source)| html.contains(*source) && !read.contains(name))
         .map(|(name, _)| *name)
         .collect()
+}
+#[test]
+fn helper_uses_include_reachable_helper_dependencies_only() {
+    let helpers = super::expr::HELPERS;
+    let page = helpers
+        .iter()
+        .filter(|(name, _)| ["$num", "$parsed"].contains(name))
+        .map(|(_, s)| *s)
+        .collect::<String>();
+    assert!(unused(&format!("{page}$parsed([],0)")).is_empty());
+    assert_eq!(unused(&page), vec!["$num", "$parsed"]);
 }
 
 /// Writes the page, the ids, the engine's texts and the seeds for the browser

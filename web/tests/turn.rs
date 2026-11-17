@@ -4,20 +4,24 @@ fn turn_fixture_publications() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let out = std::env::var_os("EXACT_TURN_OUTPUT").map(std::path::PathBuf::from);
     let temp = tempfile::tempdir().unwrap();
-    for development in [false, true] {
-        let dest =
-            out.as_deref()
-                .unwrap_or(temp.path())
-                .join(if development { "dev" } else { "release" });
-        let result = exact_static_web::build(&exact_static_web::Build {
-            app: root.join("apps/web-fixture/turn"),
-            out: dest.clone(),
-            development,
-            fragment: None,
-        });
-        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-        let html = std::fs::read_to_string(dest.join("index.html")).unwrap();
-        assert_eq!(html.contains("r.turnWork=$work;"), development);
+    for app in ["turn", "turn-shop"] {
+        for development in [false, true] {
+            let dest = out.as_deref().unwrap_or(temp.path()).join(if development {
+                "dev"
+            } else {
+                "release"
+            });
+            let dest = if app == "turn" { dest } else { dest.join(app) };
+            let result = exact_static_web::build(&exact_static_web::Build {
+                app: root.join("apps/web-fixture").join(app),
+                out: dest.clone(),
+                development,
+                fragment: None,
+            });
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            let html = std::fs::read_to_string(dest.join("index.html")).unwrap();
+            assert_eq!(html.contains("r.turnWork=$work;"), development);
+        }
     }
 }
 fn compressed(bytes: &[u8]) -> usize {
@@ -72,12 +76,19 @@ fn turn_mechanisms_are_priced() {
     let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
     assert!(history_raw <= limits["turn_history"]["raw"].as_integer().unwrap() as usize);
     assert!(history_brotli <= limits["turn_history"]["brotli"].as_integer().unwrap() as isize);
+    let numbers = [
+        include_str!("../src/number-rows.js"),
+        include_str!("../src/number-retain.js"),
+    ]
+    .concat();
     for (name, helper) in [
         ("turn_derives", include_str!("../src/derive.js")),
         ("turn_bindings", include_str!("../src/bindings.js")),
         ("turn_scopes", include_str!("../src/binding-scopes.js")),
         ("turn_members", include_str!("../src/binding-members.js")),
         ("turn_equality", include_str!("../src/cache-equal.js")),
+        ("turn_numbers", numbers.as_str()),
+        ("turn_leaves", include_str!("../src/leaf-updates.js")),
     ] {
         let raw = helper.len();
         let brotli = compressed(helper.as_bytes());
@@ -111,6 +122,7 @@ fn turn_capture_publication_costs() {
     apps.extend(
         [
             "turn",
+            "turn-shop",
             "reach",
             "requests",
             "state-inputs",

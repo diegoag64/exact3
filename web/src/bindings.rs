@@ -80,29 +80,58 @@ pub(crate) fn value(
 
 pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<String, String> {
     let mut values = BTreeSet::new();
-    for i in crate::active::walk(plan, codes) {
-        let id = i.args[0] as u32;
-        let value = match i.op {
-            Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
-            Opcode::LoadSlot => {
-                let index = crate::resource::slots(plan)
-                    .binary_search(&id)
-                    .map_err(|_| "binding dependency slot")?;
-                if plan.slots[id as usize].owner.is_some() {
-                    format!("bindingVersions[{index}]")
-                } else {
-                    format!("s{index}")
+    let mut pending = codes;
+    let mut seen = BTreeSet::new();
+    while let Some(code) = pending.pop() {
+        if !seen.insert((code.offset, code.len)) {
+            continue;
+        }
+        for i in exact_runner::vm::instructions(plan.code(code)).map(Result::unwrap) {
+            let id = i.args[0] as u32;
+            if i.op == Opcode::LoadDerive && !crate::derive::validates(plan, id) {
+                pending.push(plan.derives[id as usize].body);
+            }
+            for (operand, id) in i.op.operands().iter().zip(i.args) {
+                if matches!(operand, exact_plan::Operand::Idx("resources")) {
+                    pending.extend(crate::active::resource_inputs(
+                        plan,
+                        &plan.resources[id as usize],
+                    ));
                 }
             }
-            Opcode::LoadResource => format!("resources[{id}].value"),
-            Opcode::PendingResource => format!("resources[{id}].pending"),
-            Opcode::FailedResource => format!("resources[{id}].failed"),
-            Opcode::FailureResource => format!("resources[{id}].failure"),
-            Opcode::PendingMutation => format!("mutations[{id}].pending"),
-            Opcode::FailedMutation | Opcode::FailureMutation => format!("mutations[{id}].failure"),
-            _ => continue,
-        };
-        values.insert(value);
+            let value = match i.op {
+                Opcode::LoadDerive if crate::derive::validates(plan, id) => {
+                    crate::derive::call(plan, id, scope)?
+                }
+                Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
+                Opcode::LoadSlot
+                    if crate::leaf_updates::enabled(plan)
+                        && crate::leaf_updates::slots(plan).contains(&id) =>
+                {
+                    continue
+                }
+                Opcode::LoadSlot => {
+                    let index = crate::resource::slots(plan)
+                        .binary_search(&id)
+                        .map_err(|_| "binding dependency slot")?;
+                    if plan.slots[id as usize].owner.is_some() {
+                        format!("bindingVersions[{index}]")
+                    } else {
+                        format!("s{index}")
+                    }
+                }
+                Opcode::LoadResource => format!("resources[{id}].value"),
+                Opcode::PendingResource => format!("resources[{id}].pending"),
+                Opcode::FailedResource => format!("resources[{id}].failed"),
+                Opcode::FailureResource => format!("resources[{id}].failure"),
+                Opcode::PendingMutation => format!("mutations[{id}].pending"),
+                Opcode::FailedMutation | Opcode::FailureMutation => {
+                    format!("mutations[{id}].failure")
+                }
+                _ => continue,
+            };
+            values.insert(value);
+        }
     }
     values.extend(scope.values(plan));
     if plan.facts.development {
@@ -158,7 +187,25 @@ pub(crate) fn row(plan: &Plan, id: usize, scope: &Scope, row: String) -> Result<
     let node = plan.node(NodesId(id as u32));
     let (mut all, navigation) = codes(plan, Some(NodesId(id as u32)), node.arm);
     all.extend(node.bindings.iter().map(|b| plan.binding(b).expr));
+    let fast = crate::leaf_updates::indices(
+        plan,
+        &node
+            .bindings
+            .iter()
+            .map(|b| plan.binding(b).expr)
+            .collect::<Vec<_>>(),
+    );
     let mut deps = inputs(plan, all, scope)?;
+    if !fast.is_empty() {
+        deps.pop();
+        for slot in &fast {
+            if deps.len() > 1 {
+                deps.push(',');
+            }
+            deps.push_str(&format!("s{slot}"));
+        }
+        deps.push(']');
+    }
     if plan.router.is_some()
         && (navigation
             || node.bindings.iter().any(|b| {
@@ -169,7 +216,17 @@ pub(crate) fn row(plan: &Plan, id: usize, scope: &Scope, row: String) -> Result<
     {
         deps = navigation_input(deps);
     }
-    Ok(format!("kept('n{id}',k,{deps},()=>({row}))"))
+    Ok(if fast.is_empty() {
+        format!("kept('n{id}',k,{deps},()=>({row}))")
+    } else {
+        format!(
+            "leaf('n{id}',k,()=>{deps},()=>({row}),[{}])",
+            fast.iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    })
 }
 pub(crate) fn hidden(
     plan: &Plan,

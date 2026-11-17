@@ -1,0 +1,167 @@
+//! Scalar leaves update through the same prepared rows and DOM patcher.
+use crate::{active, plan::Plan};
+use exact_plan::{BindingKind, NodesId, Opcode, TypeKind};
+use std::collections::BTreeSet;
+pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
+    plan.facts.leaf_slots.get_or_init(|| {
+        let mut eligible = active::writable(plan)
+            .iter()
+            .copied()
+            .filter(|id| {
+                let slot = &plan.slots[*id as usize];
+                slot.owner.is_none() && plan.type_(slot.ty).kind == TypeKind::String
+            })
+            .collect::<BTreeSet<_>>();
+        let mut observed = BTreeSet::new();
+        for (id, node) in plan.nodes.iter().enumerate() {
+            let leaf = plan
+                .nodes_at(Some(NodesId(id as u32)), node.arm)
+                .next()
+                .is_none()
+                && plan
+                    .regions_at(Some(NodesId(id as u32)), node.arm)
+                    .next()
+                    .is_none();
+            let mut arm = node.arm;
+            let mut repeated = false;
+            while let Some(current) = arm {
+                let region = plan.region(plan.arm(current).region);
+                repeated |= region.kind == exact_plan::RegionKind::Each;
+                arm = region.arm;
+                let mut parent = region.parent;
+                while let Some(id) = parent {
+                    let node = plan.node(id);
+                    parent = node.parent;
+                    arm = node.arm;
+                }
+            }
+            for binding in node.bindings.iter().map(|id| plan.binding(id)) {
+                let reads = active::access(plan, binding.expr, Opcode::LoadSlot);
+                if repeated {
+                    observed.extend(reads.iter().copied());
+                }
+                let ops = exact_runner::vm::instructions(plan.code(binding.expr))
+                    .map(Result::unwrap)
+                    .collect::<Vec<_>>();
+                let direct = ops.iter().filter(|i| i.op != Opcode::Return).count() == 1
+                    && ops[0].op == Opcode::LoadSlot;
+                let plain = binding.kind == BindingKind::Prop
+                    && [
+                        exact_kernel::PropId::Text as u16,
+                        exact_kernel::PropId::Value as u16,
+                    ]
+                    .contains(&binding.id);
+                if !leaf || !direct || !plain {
+                    eligible.retain(|id| !reads.contains(id));
+                }
+            }
+        }
+        for region in &plan.regions {
+            let mut reads = active::access(plan, region.subject, Opcode::LoadSlot);
+            reads.extend(active::access(plan, region.key, Opcode::LoadSlot));
+            eligible.retain(|id| !reads.contains(id));
+        }
+        eligible.retain(|id| observed.contains(id));
+        eligible
+    })
+}
+pub(crate) fn enabled(plan: &Plan) -> bool {
+    crate::bindings::scoped(plan) && !slots(plan).is_empty()
+}
+pub(crate) fn indices(plan: &Plan, codes: &[exact_plan::Code]) -> Vec<usize> {
+    if !enabled(plan) {
+        return vec![];
+    }
+    let read = codes
+        .iter()
+        .flat_map(|code| active::access(plan, *code, Opcode::LoadSlot))
+        .collect::<BTreeSet<_>>();
+    slots(plan)
+        .intersection(&read)
+        .map(|id| {
+            crate::resource::slots(plan)
+                .binary_search(id)
+                .expect("a read scalar is reached")
+        })
+        .collect()
+}
+const HOOKS: &[(&str,&str)] = &[
+    ("bindingCache.set(identity,{inputs,value,scope:captured.scope});", "bindingCache.set(identity,{inputs,value,scope:captured.scope});leafLinks('b|'+identity,value);"),
+    ("regionCache.set(identity,{inputs,value,scope:captured.scope,memberInputs:inputs,members:members?members():[]});", "regionCache.set(identity,{inputs,value,scope:captured.scope,memberInputs:inputs,members:members?members():[]});leafLinks('r|'+identity,value);"),
+    ("function commitView(){patch(r,prepared);", "function commitView(){leafCommit();patch(r,prepared);"),
+    ("node._row=row;", "node._row=row;leafAttach(node,row);"),
+    ("function cacheRefuse(){", "function cacheRefuse(){leafClear();"),
+];
+pub(crate) fn turn(plan: &Plan, source: String) -> Result<String, String> {
+    if !enabled(plan) {
+        return Ok(source);
+    }
+    crate::active::events::replace_once(
+        &source,
+        "/*turn.validate*/prepared=view();",
+        "/*turn.validate*/prepared=leafPrepare(saved.slots,view);",
+    )
+}
+const WORK: &[&str] = &[
+    "function leafLinks(owner,value){",
+    "function leafReplace(old,value){",
+    "function leaf(id,key,version,compute,slots){",
+    "function leafPrepare(before,view){",
+    "function leafAttach(node,row){",
+    "function leafCommit(){",
+    "function leafForget(owner){",
+    "for(const link of leafOwners.get(owner)||[]){",
+    "for(let at=0;at<rows.length;at++){",
+    "for(const link of parents.values()){",
+    "for(const slot of slots){",
+    "for(const slot of leafInputs){",
+    "for(const identity of leafSlots.get(slot)||[]){",
+    "for(const identity of dirty){",
+    "for(const [node,row]of rows){",
+    "for(const readers of leafSlots.values()){",
+];
+fn instrument(source: &str) -> Result<String, String> {
+    let mut source = source.to_owned();
+    for from in WORK {
+        source = crate::active::events::replace_once(
+            &source,
+            from,
+            &format!("{from}$work.leafWork++;"),
+        )?;
+    }
+    Ok(source)
+}
+pub(crate) fn wire(plan: &Plan, mut script: String) -> Result<String, String> {
+    if !enabled(plan) {
+        return Ok(script);
+    }
+    for (from, to) in HOOKS {
+        script = crate::active::events::replace_once(&script, from, to)?;
+    }
+    let inputs = slots(plan)
+        .iter()
+        .map(|id| {
+            crate::resource::slots(plan)
+                .binary_search(id)
+                .unwrap()
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let helper = if plan.facts.development {
+        instrument(include_str!("leaf-updates.js"))?
+    } else {
+        include_str!("leaf-updates.js").into()
+    };
+    crate::active::events::replace_once(
+        &script,
+        "const bindingCache=new Map(),regionCache=new Map();",
+        &format!(
+            "const bindingCache=new Map(),regionCache=new Map();const leafInputs=[{inputs}];{}",
+            helper
+        ),
+    )
+}
+#[cfg(test)]
+#[path = "leaf_updates_tests.rs"]
+mod tests;

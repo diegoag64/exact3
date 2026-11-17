@@ -136,3 +136,66 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
         &crate::bindings::EQUALITY.replace("Object.is(a,b)", "(a===b)")
     ));
 }
+
+#[test]
+fn field_paths_and_conservative_reads_keep_their_outcomes() {
+    let prefix = "shape Inner\n  value: number\nshape Box\n  inner: Inner\n  other: number\n  items: number[]\ncomponent App\n  state box = Box(inner=Inner(value=1), other=9, items=[3,4])\n  state selected = true\n  state index = 0\n";
+    for (body, expected, calls) in [
+        ("box.inner.value", vec![1, 1, 2], 2),
+        ("selected ? box.inner.value : box.other", vec![1, 1, 2], 3),
+        (
+            "match box.items.at(index) { case some(n) => n, case none => 0 }",
+            vec![3, 3, 7],
+            2,
+        ),
+        (
+            "(match box.items.at(index) { case some(n) => n, case none => 0 }) + box.inner.value",
+            vec![4, 4, 9],
+            2,
+        ),
+    ] {
+        let compiled = contract::compile(&format!(
+            "{prefix}  derive value = {body}\n  view\n    text `${{value}}`\n"
+        ))
+        .unwrap();
+        let mut plan = Plan::new(&compiled);
+        plan.facts.development = true;
+        plan.facts.derive_cache.set(true);
+        let expr = call(&plan, 0, &Scope::default()).unwrap();
+        let defs = plan
+            .facts
+            .derive_functions
+            .borrow()
+            .values()
+            .cloned()
+            .collect::<String>();
+        let initial = slots(&plan)
+            .iter()
+            .enumerate()
+            .map(|(at, id)| {
+                format!(
+                    "let s{at}={};",
+                    ["[[1],9,[3,4]]", "true", "0"][*id as usize]
+                )
+            })
+            .collect::<String>();
+        let script = format!("{}{}{}{initial}const $work={{derives:{{}}}};{RUNTIME}{defs}const values=[{expr}];s0=[[1],10,[3,4]];values.push({expr});s0=[[2],10,[7,4]];values.push({expr});if(JSON.stringify(values)!=={:?}||$work.derives[0]!=={calls})process.exit(1);", crate::bindings::EQUALITY, equality(), include_str!("finite.js"), serde_json::to_string(&expected).unwrap());
+        assert!(
+            std::process::Command::new("bun")
+                .args(["-e", &script])
+                .status()
+                .unwrap()
+                .success(),
+            "{body}: {script}"
+        );
+        if body == "box.inner.value" {
+            let seed = script.replace("[s0?.[0]?.[0]]", "[]");
+            assert_ne!(script, seed);
+            assert!(!std::process::Command::new("bun")
+                .args(["-e", &seed])
+                .status()
+                .unwrap()
+                .success());
+        }
+    }
+}

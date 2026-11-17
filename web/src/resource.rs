@@ -851,6 +851,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
             runtime = runtime.replace("r.exact={", "r.exact={get verdict(){return verdict},");
         }
     }
+    let runtime = crate::number_rows::wire(plan, runtime, false)?;
     let runtime = crate::active::events::wire(plan, &runtime, "node.onclick=row.press||null;")?;
     let runtime = runtime.as_str();
     if plan

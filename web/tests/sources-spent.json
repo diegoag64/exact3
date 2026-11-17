@@ -1,9 +1,9 @@
 {
   "apps/notes/404.html": {
-    "after_brotli": 9819,
-    "after_raw": 35253,
-    "after_script": 34142,
-    "after_script_brotli": 9557,
+    "after_brotli": 9833,
+    "after_raw": 35324,
+    "after_script": 34213,
+    "after_script_brotli": 9581,
     "before_brotli": 7339,
     "before_raw": 24928,
     "bindings_brotli": 406,
@@ -12,10 +12,10 @@
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   },
   "apps/notes/index.html": {
-    "after_brotli": 9716,
-    "after_raw": 34662,
-    "after_script": 34142,
-    "after_script_brotli": 9557,
+    "after_brotli": 9712,
+    "after_raw": 34733,
+    "after_script": 34213,
+    "after_script_brotli": 9581,
     "before_brotli": 7233,
     "before_raw": 24337,
     "bindings_brotli": 399,
@@ -24,10 +24,10 @@
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   },
   "apps/notes/routes/1.html": {
-    "after_brotli": 9800,
-    "after_raw": 35028,
-    "after_script": 34142,
-    "after_script_brotli": 9557,
+    "after_brotli": 9787,
+    "after_raw": 35099,
+    "after_script": 34213,
+    "after_script_brotli": 9581,
     "before_brotli": 7302,
     "before_raw": 24703,
     "bindings_brotli": 393,
@@ -72,10 +72,10 @@
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   },
   "apps/web-fixture/routes/about/index.html": {
-    "after_brotli": 8642,
-    "after_raw": 31980,
-    "after_script": 30154,
-    "after_script_brotli": 8311,
+    "after_brotli": 8654,
+    "after_raw": 32014,
+    "after_script": 30188,
+    "after_script_brotli": 8313,
     "before_brotli": 7362,
     "before_raw": 26856,
     "bindings_brotli": 381,
@@ -84,10 +84,10 @@
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   },
   "apps/web-fixture/routes/index.html": {
-    "after_brotli": 8634,
-    "after_raw": 31974,
-    "after_script": 30154,
-    "after_script_brotli": 8311,
+    "after_brotli": 8632,
+    "after_raw": 32008,
+    "after_script": 30188,
+    "after_script_brotli": 8313,
     "before_brotli": 7363,
     "before_raw": 26850,
     "bindings_brotli": 417,
@@ -96,10 +96,10 @@
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   },
   "apps/web-fixture/routes/routes/2.html": {
-    "after_brotli": 8702,
-    "after_raw": 32776,
-    "after_script": 30154,
-    "after_script_brotli": 8311,
+    "after_brotli": 8716,
+    "after_raw": 32810,
+    "after_script": 30188,
+    "after_script_brotli": 8313,
     "before_brotli": 7448,
     "before_raw": 27652,
     "bindings_brotli": 409,
@@ -108,10 +108,10 @@
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   },
   "apps/web-fixture/routes/routes/3.html": {
-    "after_brotli": 8622,
-    "after_raw": 32003,
-    "after_script": 30154,
-    "after_script_brotli": 8311,
+    "after_brotli": 8617,
+    "after_raw": 32037,
+    "after_script": 30188,
+    "after_script_brotli": 8313,
     "before_brotli": 7356,
     "before_raw": 26879,
     "bindings_brotli": 358,
@@ -132,10 +132,10 @@
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication."
   },
   "apps/web-fixture/tabs/404.html": {
-    "after_brotli": 10064,
-    "after_raw": 37021,
-    "after_script": 34876,
-    "after_script_brotli": 9730,
+    "after_brotli": 10069,
+    "after_raw": 37064,
+    "after_script": 34919,
+    "after_script_brotli": 9743,
     "before_brotli": 7709,
     "before_raw": 27619,
     "bindings_brotli": 869,
@@ -144,10 +144,10 @@
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   },
   "apps/web-fixture/tabs/cart/index.html": {
-    "after_brotli": 10009,
-    "after_raw": 36907,
-    "after_script": 34876,
-    "after_script_brotli": 9730,
+    "after_brotli": 10027,
+    "after_raw": 36950,
+    "after_script": 34919,
+    "after_script_brotli": 9743,
     "before_brotli": 7697,
     "before_raw": 27505,
     "bindings_brotli": 866,
@@ -156,10 +156,10 @@
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   },
   "apps/web-fixture/tabs/index.html": {
-    "after_brotli": 10050,
-    "after_raw": 36907,
-    "after_script": 34876,
-    "after_script_brotli": 9730,
+    "after_brotli": 10027,
+    "after_raw": 36950,
+    "after_script": 34919,
+    "after_script_brotli": 9743,
     "before_brotli": 7697,
     "before_raw": 27505,
     "bindings_brotli": 867,
@@ -168,10 +168,10 @@
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   },
   "apps/web-fixture/tabs/routes/1.html": {
-    "after_brotli": 10038,
-    "after_raw": 36999,
-    "after_script": 34876,
-    "after_script_brotli": 9730,
+    "after_brotli": 10028,
+    "after_raw": 37042,
+    "after_script": 34919,
+    "after_script_brotli": 9743,
     "before_brotli": 7700,
     "before_raw": 27597,
     "bindings_brotli": 871,
@@ -180,10 +180,10 @@
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   },
   "apps/web-fixture/tabs/routes/2.html": {
-    "after_brotli": 10086,
-    "after_raw": 37063,
-    "after_script": 34876,
-    "after_script_brotli": 9730,
+    "after_brotli": 10046,
+    "after_raw": 37106,
+    "after_script": 34919,
+    "after_script_brotli": 9743,
     "before_brotli": 7722,
     "before_raw": 27661,
     "bindings_brotli": 865,
@@ -192,10 +192,10 @@
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   },
   "apps/web-fixture/tabs/search/index.html": {
-    "after_brotli": 10050,
-    "after_raw": 36909,
-    "after_script": 34876,
-    "after_script_brotli": 9730,
+    "after_brotli": 10026,
+    "after_raw": 36952,
+    "after_script": 34919,
+    "after_script_brotli": 9743,
     "before_brotli": 7695,
     "before_raw": 27507,
     "bindings_brotli": 867,

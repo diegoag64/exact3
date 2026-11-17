@@ -41,7 +41,7 @@ pub(crate) fn script(
     let mut js = "<script>(()=>{const r=document.currentScript.parentElement;".to_owned();
     if development {
         js.push_str(
-            "const $work={derives:{},bindings:0,writes:0,parses:0,turns:0};r.turnWork=$work;",
+            "const $work={derives:{},bindings:0,writes:0,parses:0,turns:0,leafWork:0};r.turnWork=$work;",
         );
     }
     let routed = plan.router.is_some() && plan.facts.cold_region.is_none();
@@ -196,6 +196,7 @@ pub(crate) fn script(
             ""
         },
     );
+    let runtime = crate::leaf_updates::turn(plan, runtime)?;
     let runtime =
         crate::active::events::replace_once(&runtime, "/*turn.validate*/", &derive_validation)?;
     let runtime = if development {
@@ -237,6 +238,7 @@ pub(crate) fn script(
     } else {
         runtime
     };
+    let runtime = crate::number_rows::wire(plan, runtime, true)?;
     let runtime = crate::commands::wire(plan, runtime)?;
     let runtime = crate::admission::clock::wire(plan, runtime)?;
     let runtime = if plan.facts.cold_region.is_none() {
@@ -323,6 +325,8 @@ pub(crate) fn script(
             "node._press=row.press;"
         },
     ));
+
+    js = crate::leaf_updates::wire(plan, js)?;
 
     if development {
         js.push_str(include_str!("mutation-dev.js"));

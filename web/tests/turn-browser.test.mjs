@@ -182,3 +182,5 @@ test('a wrong search result is refused by the counted outcome check',async()=>{
 import './turn-correctness-browser.test.mjs';
 import "./modal-derive-browser.test.mjs";
 import "./mechanism-matrix-browser.test.mjs";
+
+import "./turn-shop-browser.test.mjs";
