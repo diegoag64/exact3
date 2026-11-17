@@ -5,16 +5,16 @@
     "raw": 286
   },
   {
-    "brotli": 7384,
+    "brotli": 7885,
     "file": "about/index.html",
-    "raw": 27003,
-    "reason": "Spent-once source delivery adds 147 raw bytes and 22 Brotli bytes."
+    "raw": 29558,
+    "reason": "Declared binding inputs skip unchanged subtrees; a hidden region reconciles its saved inputs on show."
   },
   {
-    "brotli": 7378,
+    "brotli": 7893,
     "file": "index.html",
-    "raw": 26997,
-    "reason": "Browser-owned visits and focus, with inactive paint suppressed where used: +33 measured Brotli bytes; raw bytes shrink. Spent-once source delivery adds 147 raw bytes and 15 Brotli bytes."
+    "raw": 29552,
+    "reason": "Declared binding inputs skip unchanged subtrees; a hidden region reconciles its saved inputs on show."
   },
   {
     "brotli": 117,
@@ -22,15 +22,15 @@
     "raw": 295
   },
   {
-    "brotli": 7459,
+    "brotli": 7980,
     "file": "routes/2.html",
-    "raw": 27799,
-    "reason": "Browser-owned visits and focus, with inactive paint suppressed where used: +30 measured Brotli bytes; raw bytes shrink. Spent-once source delivery adds 147 raw bytes and 11 Brotli bytes."
+    "raw": 30354,
+    "reason": "Declared binding inputs skip unchanged subtrees; a hidden region reconciles its saved inputs on show."
   },
   {
-    "brotli": 7386,
+    "brotli": 7883,
     "file": "routes/3.html",
-    "raw": 27026,
-    "reason": "Spent-once source delivery adds 147 raw bytes and 30 Brotli bytes."
+    "raw": 29581,
+    "reason": "Declared binding inputs skip unchanged subtrees; a hidden region reconciles its saved inputs on show."
   }
 ]

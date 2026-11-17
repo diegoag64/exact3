@@ -41,7 +41,7 @@ pub(crate) const fn opcode(op: Opcode) -> Disposition {
         O::Some => Lowered("its value; an option inside an option is refused"),
         O::Unit => Lowered("undefined"),
         O::LoadSlot => Lowered("the page's state variable"),
-        O::LoadDerive => Lowered("the derive's body, inlined"),
+        O::LoadDerive => Lowered("a kept derive slot, pulled from its declared inputs"),
         O::LoadResource => Lowered("resources[i].value"),
         O::LoadItem | O::LoadIndex | O::LoadBound => Lowered("the name its enclosing row or arm binds, by depth"),
         O::Field => Lowered("{0}[i]"),
@@ -145,7 +145,13 @@ pub(crate) fn helpers(html: String) -> String {
             html.contains(&format!("{name}("))
                 && !html.contains(&source[..source.find('=').unwrap() + 1])
         })
-        .map(|(_, source)| *source)
+        .map(|(name, source)| {
+            if *name == "$num" && html.contains("r.turnWork=$work;") {
+                crate::turn_work::number(source).expect("development number counter hook")
+            } else {
+                (*source).to_owned()
+            }
+        })
         .collect();
     if needed.is_empty() {
         return html;
@@ -182,6 +188,7 @@ fn indexed_fact(plan: &Plan) -> bool {
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     pub turns: bool,
+    pub alternatives: bool,
     frames: Vec<(Option<String>, Option<String>, bool, Option<u32>)>,
     shift: u32,
 }
@@ -237,7 +244,7 @@ impl Scope {
                 .in_region(plan.arm(arm).region.0)
         })
     }
-    fn owner(&self, plan: &Plan, owner: Option<exact_plan::ArmsId>) -> Checked<Self> {
+    pub(crate) fn owner(&self, plan: &Plan, owner: Option<exact_plan::ArmsId>) -> Checked<Self> {
         let frames = plan
             .owner_frames(&self.frames, owner, |f| f.3)
             .ok_or("derive owner is outside its lexical scope")?;
@@ -245,7 +252,29 @@ impl Scope {
             frames: frames.to_vec(),
             shift: self.shift + (self.frames.len() - frames.len()) as u32,
             turns: self.turns,
+            alternatives: self.alternatives,
         })
+    }
+    pub(crate) fn shift(&self) -> u32 {
+        self.shift
+    }
+    pub(crate) fn values(&self, plan: &Plan) -> Vec<String> {
+        self.frames
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (value, index, ..))| {
+                if crate::routes::joined(plan) {
+                    let at = self.frames.len() - 1 - i + self.shift as usize;
+                    let mut values = vec![format!("items[{at}]")];
+                    if crate::expr::indexed(plan) {
+                        values.push(format!("indices[{at}]"));
+                    }
+                    values
+                } else {
+                    value.iter().chain(index.iter()).cloned().collect()
+                }
+            })
+            .collect()
     }
     fn frame(&self, depth: u64) -> Option<&(Option<String>, Option<String>, bool, Option<u32>)> {
         self.frames.iter().rev().nth(depth as usize)
@@ -381,7 +410,11 @@ pub(crate) fn finite(
             Err("value needs finite constant alternatives; replace the unbounded result with literal arms".into())
         }
     }
-    visit(lower_checked(plan, code, scope, None)?, map)
+    {
+        let mut scope = scope.clone();
+        scope.alternatives = true;
+        visit(lower_checked(plan, code, &scope, None)?, map)
+    }
 }
 
 fn lower_checked(
@@ -540,6 +573,17 @@ fn lower_checked(
                         ..entry(format!("s{}", state()?), false)
                     })
                 }
+                Opcode::LoadDerive
+                    if plan.facts.derive_cache.get()
+                        && !(scope.alternatives
+                            && plan.type_(plan.derives[id as usize].ty).kind
+                                == TypeKind::String) =>
+                {
+                    Some(Entry {
+                        option: typed(Some(plan.derives[id as usize].ty)),
+                        ..entry(crate::derive::call(plan, id, scope)?, false)
+                    })
+                }
                 Opcode::LoadDerive => {
                     let d = &plan.derives[id as usize];
                     let mut value = lower_checked(
@@ -550,6 +594,12 @@ fn lower_checked(
                     )?;
                     if guarded(plan, None) {
                         value.js = format!("finite({},{})", value.js, quote(plan.str(d.name)));
+                    }
+                    if plan.facts.development {
+                        value.js = format!(
+                            "($work.derives[{id}]=($work.derives[{id}]||0)+1,{})",
+                            value.js
+                        );
                     }
                     value.option = typed(Some(d.ty));
                     Some(value)

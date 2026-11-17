@@ -6,7 +6,7 @@ export const seeds=[
   ['pointer short','parsed:$pointer(parsed,sourcePointers[entry.source])','parsed:$pointer(parsed,sourcePointers[entry.source].slice(0,-7))'],
   ['integer spelling',"const requestFor=(source,args)=>sources[source](args);","const requestFor=(source,args)=>{const r=sources[source](args);if(source===1)r.body=r.body.replace(':1.0,',':1,');return r};"],
   ['large integer spelling',"const requestFor=(source,args)=>sources[source](args);","const requestFor=(source,args)=>{const r=sources[source](args);if(source===1)r.body=r.body.replace('1.0000000000000001e+18','1000000000000000100');return r};"],
-  ['previous pending value','mutations[0].pending','false'],
+  ['previous pending value','return derived(0,k,[mutations[0].pending],()=>mutations[0].pending);','return false;'],
   ['record initial value','let s0=[\"nested\",','let s0=[\"wrong\",'],
 ];
 export function seed(html,from,to){if(html.split(from).length!==2)throw Error('seed hook must match exactly once: '+from);return html.replace(from,to);}

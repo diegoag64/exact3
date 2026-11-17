@@ -4,8 +4,10 @@
 mod active;
 mod admission;
 mod assets;
+mod bindings;
 mod census;
 mod commands;
+mod derive;
 mod diagnostic;
 mod expr;
 mod head;
@@ -22,6 +24,7 @@ mod resource;
 mod routes;
 mod snapshot;
 mod tokens;
+mod turn_work;
 mod url_inputs;
 
 use std::{collections::BTreeMap, path::PathBuf, time::Instant};
@@ -230,7 +233,8 @@ fn prepare_inner(
         d
     })?;
 
-    let plan = plan::Plan::new(&compiled);
+    let mut plan = plan::Plan::new(&compiled);
+    plan.facts.development = options.development;
     let graph = contract::source_graph(&entry);
     if !graph.errors.is_empty() {
         return Err(refusal(

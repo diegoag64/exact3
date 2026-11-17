@@ -382,8 +382,14 @@
     "fixture": "composition",
     "edits": [
       {
-        "to": "node.value!==node.model",
-        "from": "!node.composing&&node.value!==node.model"
+        "from": "if(!node.composing&&node.value!==node.model)node.value=node.model;",
+        "to": "if(node.value!==node.model)node.value=node.model;",
+        "count": 1
+      },
+      {
+        "from": "old=bindingCache.get(identity);if(old&&",
+        "to": "old=bindingCache.get(identity);if(false&&old&&",
+        "count": 1
       }
     ]
   },

@@ -1,0 +1,145 @@
+import {beforeAll,afterAll,test,expect} from 'bun:test';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {resolve} from 'node:path';
+import {cdpBrowser} from '../../tools/browser/launch.mjs';
+import {turnFailures} from './turn-laws.mjs';
+let browser,server,temp,html,releaseHTML;
+function once(s,a,b){if(s.split(a).length!==2)throw Error('counter or seed requires one hook: '+a);return s.replace(a,b)}
+const pause=ms=>new Promise(done=>setTimeout(done,ms));
+beforeAll(async()=>{
+  temp=mkdtempSync(resolve(tmpdir(),'exact-turn-'));
+  const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','turn'],{env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_TURN_OUTPUT:temp},stdout:'inherit',stderr:'inherit'});
+  expect(await child.exited).toBe(0);
+  html=readFileSync(resolve(temp,'dev/index.html'),'utf8');releaseHTML=readFileSync(resolve(temp,'release/index.html'),'utf8');
+  html=once(html,'function kept(id,key,inputs,compute){','function kept(id,key,inputs,compute){$work.cacheReads++;');
+  html=once(html,'const equal=(a,b)=>a===b||','const equal=(a,b)=>(($work.compares++),a===b)||');
+  html=once(html,'let cursor=parent.firstElementChild;for(const row of rows){','let cursor=parent.firstElementChild;for(const row of rows){$work.patchRows++;');
+  server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
+  browser=await cdpBrowser();
+},120000);
+afterAll(async()=>{await browser?.close();server?.stop(true);if(temp)rmSync(temp,{recursive:true,force:true})});
+async function run(n,mutate=s=>s,{echo=false,own=false,styles=false}={}){
+  const original=html;html=mutate(html);
+  const {targetId,sessionId}=await browser.page(),send=(method,params)=>browser.cdp.send(method,params,sessionId);
+  const evaluate=async expression=>{const answer=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(answer.exceptionDetails)throw Error(JSON.stringify(answer.exceptionDetails));return answer.result.value};
+  try{
+    await send('Page.enable');await send('Runtime.enable');await send('Page.navigate',{url:server.url.href});
+    for(let i=0;i<500&&!await evaluate('!!document.body?.turnWork');i++)await pause(10);
+    await evaluate(`globalThis.root=document.body;globalThis.click=id=>document.querySelector('[data-testid="'+id+'"]').click();`);
+    if(n)await evaluate(`click('load-${n}')`);
+    expect(await evaluate("document.querySelectorAll('[data-testid=rows] > *').length")).toBe(n);
+    await evaluate("click('search')");await pause(30);
+    await evaluate("globalThis.controls=Object.fromEntries(['query','increment','cart','more'].map(id=>[id,document.querySelector('[data-testid='+id+']')]));click=id=>controls[id]?controls[id].click():document.querySelector('[data-testid='+id+']').click();");
+    if(echo)await evaluate(`globalThis.historyEchoes=0;globalThis.historyBefore=navigation.entries().length;for(const name of ['pushState','replaceState']){const native=history[name].bind(history);history[name]=(...args)=>{const value=native(...args);if(historyEchoes===0){historyEchoes++;const event=new Event('navigate');Object.defineProperties(event,{canIntercept:{value:true},hashChange:{value:false},downloadRequest:{value:null},navigationType:{value:'replace'},sourceElement:{value:null},destination:{value:{url:location.href}},intercept:{value:({handler})=>handler()}});navigation.dispatchEvent(event);}return value;};}`);
+    const readings=[];
+    for(const action of ['key','counter','tab','more']){
+      const row=await evaluate(`(()=>{const w=root.turnWork;w.derives={};w.bindings=w.writes=w.parses=w.turns=w.cacheReads=w.compares=w.patchRows=0;const observer=new MutationObserver(()=>{});observer.observe(root,{subtree:true,attributes:true,attributeOldValue:true,childList:true,characterData:true,characterDataOldValue:true});const start=performance.now();${action==='key'?`const q=controls.query;q.value='a';q.dispatchEvent(new InputEvent('input',{bubbles:true,data:'a'}));`:action==='counter'?"click('increment');":action==='tab'?((echo||own)?"root.routeCheck.move('go','/cart');":"click('cart');"):"click('more');"}const ms=performance.now()-start;const mutations=observer.takeRecords();observer.disconnect();return {action:'${action}',n,ms,...w,writes:mutations.length,mutations:mutations.length,redundant:mutations.filter(m=>m.type==='attributes'&&m.oldValue===m.target.getAttribute(m.attributeName)).length};})()`.replace('n,ms',`n:${n},ms`));
+      await pause(20);
+      const final=await evaluate('root.turnWork.turns');row.turns=final;
+      if(echo)row.echoes=await evaluate('historyEchoes');
+      readings.push(row);
+    }
+    expect(await evaluate("document.querySelector('[data-testid=count]').textContent")).toBe('1');
+    expect(await evaluate("document.querySelector('[data-testid=badge]').textContent")).toBe('0');
+    expect(await evaluate("root.exact.verdict")).toBe('Accepted');
+    await evaluate("click('home')");
+    expect(await evaluate("document.querySelectorAll('[data-testid=rows] > *').length")).toBe(n+1);
+    if(echo){expect(await evaluate('historyEchoes')).toBe(1);expect(await evaluate('navigation.entries().length')).toBe(await evaluate('historyBefore'));}
+    await evaluate("click('add');click('open')");
+    expect(await evaluate("document.querySelector('[data-testid=badge]').textContent")).toBe('1');
+    expect(await evaluate('location.pathname')).toBe('/collection');
+    await evaluate("click('search')");expect(await evaluate('location.pathname')).toBe('/search');
+    await evaluate("click('home')");expect(await evaluate('location.pathname')).toBe('/collection');
+    expect(await evaluate("[...document.querySelectorAll('[data-testid=rows]')].find(n=>!n.closest('[inert]')).children.length")).toBe(n+1);
+    if(styles){
+      readings.styleChanged=await evaluate(`(()=>{const styles=Object.fromEntries([...root.querySelectorAll('[data-site]')].map(n=>[n.dataset.site,(n.getAttribute('style')||'')+'color:rgb(1, 2, 3);']));root.sessionHost.setTokens(styles,[]);return getComputedStyle(document.querySelector('[data-testid=count]')).color==='rgb(1, 2, 3)';})()`);
+    }
+    return readings;
+  }finally{html=original;await browser.cdp.send('Target.closeTarget',{targetId})}
+}
+test('one input costs its changed dependency closure across retained row counts',async()=>{
+  const readings=[];for(const n of [0,64,256,1024])readings.push(...await run(n));
+  console.info('TURN_READINGS='+JSON.stringify(readings));
+  const failures=turnFailures(readings),awaited=JSON.parse(readFileSync(new URL('./turn-awaited.json',import.meta.url)));
+  expect(failures.filter(f=>f.law==='time')).toEqual([]);
+  for(const law of ['derive','bindings','writes','turns'])expect(failures.some(f=>f.law===law),`${law}: ${JSON.stringify(failures)}`).toBe(awaited.includes(law));
+},120000);
+
+test('actual runtime mutations refuse repeated work, redundant writes and a stale shown region',async()=>{
+  for(const [name,from,to,law] of [
+    ['unrelated bindings',"old=bindingCache.get(identity);if(old&&","old=bindingCache.get(identity);if(false&&old&&",'bindings'],
+    ['redundant inert write','if(node.inert!==!!row.inert)node.inert=!!row.inert;','node.inert=!!row.inert;','writes'],
+    ['hidden region walk','if(!visible)return old?.value||[];','','bindings'],
+    ['stale on show','const inputs=version();if(old&&','const inputs=version();if(old||false&&','show'],
+  ]){
+    const mutated=once(html,from,to);let refused=false;
+    try{const rows=await run(64,()=>mutated);refused=turnFailures(rows,[64]).some(r=>r.law===law);}catch{refused=true;}
+    expect(refused,name).toBe(true);console.info('TURN_SEED_REFUSED='+name);
+  }
+},120000);
+
+test('an own-history echo stays in its input turn and preserves history entries',async()=>{
+  const native=[];for(const n of [0,64,256,1024])native.push(...await run(n,s=>s,{own:true}));
+  const rows=await run(64,s=>s,{echo:true});
+  const failures=turnFailures(rows,[64]);
+  console.info('TURN_NATIVE_HISTORY='+JSON.stringify(native));
+  const awaited=JSON.parse(readFileSync(new URL('./turn-awaited.json',import.meta.url)));
+  console.info('TURN_HISTORY_ECHO='+JSON.stringify(rows));
+  expect(failures.some(f=>f.law==='turns')).toBe(awaited.includes('history-echo'));
+  expect(turnFailures(native).some(f=>f.law==='turns')).toBe(awaited.includes('history-echo'));
+},30000);
+
+test('removing the own-history guard restores the repeated native turn',async()=>{
+  const mutated=once(html,'if(publishing||!r.isConnected||','if(!r.isConnected||');
+  const rows=await run(64,()=>mutated,{own:true});
+  expect(turnFailures(rows,[64]).some(f=>f.law==='turns')).toBe(true);
+  console.info('TURN_SEED_REFUSED=own history re-entry');
+},30000);
+
+test('cold adoption refuses a map that discards duplicate server keys',async()=>{
+  const from='const old=new Map();for(const n of parent.children)old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);';
+  const mutated=once(html,from,'const old=new Map(Array.from(parent.children,n=>[n.dataset.k,n]));');
+  const rows=await run(0,()=>mutated);
+  expect(turnFailures(rows,[0]).some(f=>f.law==='writes')).toBe(true);
+  console.info('TURN_SEED_REFUSED=orphan server rows');
+},30000);
+
+test('development style publication is an explicit input to the kept view',async()=>{
+  const rows=await run(0,s=>s,{styles:true});
+  const awaited=JSON.parse(readFileSync(new URL('./turn-awaited.json',import.meta.url)));
+  expect(rows.styleChanged).toBe(!awaited.includes('style-publication'));
+  console.info('TURN_STYLE_PUBLICATION='+rows.styleChanged);
+},30000);
+
+test('ignoring the development style input refuses the same presented color check',async()=>{
+  const from='old=bindingCache.get(identity);if(old&&inputs.length===old.inputs.length&&inputs.every((v,i)=>equal(v,old.inputs[i])))';
+  const mutated=once(html,from,'old=bindingCache.get(identity);if(old&&inputs.length===old.inputs.length&&inputs.every((v,i)=>v===hostStyles||equal(v,old.inputs[i])))');
+  const rows=await run(0,()=>mutated,{styles:true});
+  expect(rows.styleChanged).toBe(false);console.info('TURN_SEED_REFUSED=development style input');
+},30000);
+
+test('release script times exclude development recording and retain presented outcomes',async()=>{
+  const original=html,readings=[];
+  const versions=[['after',releaseHTML]];
+  if(process.env.EXACT_TURN_RELEASE_BEFORE)versions.unshift(['before',readFileSync(process.env.EXACT_TURN_RELEASE_BEFORE,'utf8')]);
+  try{for(const [version,source]of versions)for(const n of [0,64,256,1024])for(let sample=0;sample<3;sample++){
+    html=source;const {targetId,sessionId}=await browser.page();const call=(method,params)=>browser.cdp.send(method,params,sessionId);
+    const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
+    try{
+      await call('Page.enable');await call('Page.navigate',{url:server.url.href});
+      let ready=false;for(let i=0;i<500;i++){if(await evaluate("!!document.querySelector('[data-testid=increment]')?.onclick")){ready=true;break;}await pause(10);}expect(ready).toBe(true);
+      if(n)await evaluate(`document.querySelector('[data-testid=load-${n}]').click()`);
+      await evaluate("document.querySelector('[data-testid=search]').click()");await pause(20);
+      const row=await evaluate(`(()=>{const controls=Object.fromEntries(['query','increment','cart','more'].map(id=>[id,document.querySelector('[data-testid='+id+']')])),actions={key:()=>{controls.query.value='a';controls.query.dispatchEvent(new InputEvent('input',{bubbles:true,data:'a'}));},counter:()=>controls.increment.click(),tab:()=>controls.cart.click(),more:()=>controls.more.click()},times={};for(const [name,run]of Object.entries(actions)){const start=performance.now();run();times[name]=performance.now()-start;}return times;})()`);
+      await evaluate("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))");
+      expect(await evaluate("document.querySelector('[data-testid=count]').textContent")).toBe('1');
+      await evaluate("document.querySelector('[data-testid=home]').click()");await pause(20);
+      expect(await evaluate("[...document.querySelectorAll('[data-testid=rows]')].find(n=>!n.closest('[inert]')).children.length")).toBe(n+1);
+      readings.push({version,n,sample,...row});
+    }finally{await browser.cdp.send('Target.closeTarget',{targetId});}
+  }}finally{html=original;}
+  console.info('TURN_RELEASE_TIMES='+JSON.stringify(readings));
+  expect(readings.length).toBe(12*versions.length);
+  for(const r of readings.filter(r=>r.version==='after'))for(const key of ['key','counter','tab','more'])expect(r[key]).toBeLessThan(100);
+},120000);

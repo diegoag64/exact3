@@ -655,6 +655,7 @@ pub(crate) fn expression_scoped(
                 .map(|b| plan.binding(b))
                 .find(|b| b.kind == exact_plan::BindingKind::Prop && b.id == id as u16)
                 .ok_or("reference binding is absent")?;
+            let reference = crate::expr::lower(plan, binding.expr, scope)?;
             match crate::expr::finite(plan, binding.expr, scope, &mut |v| resolve(&v.text())) {
                 Ok(value) => value,
                 Err(_) => {
@@ -663,7 +664,8 @@ pub(crate) fn expression_scoped(
                             keyed_template(plan, target).is_some()
                                 && arms(plan, target) == arms(plan, site)
                                 && id_binding(plan, target).is_some_and(|b| {
-                                    crate::expr::lower(plan, b.expr, scope).as_deref() == Ok(value)
+                                    crate::expr::lower(plan, b.expr, scope).as_deref()
+                                        == Ok(reference.as_str())
                                 })
                         })
                         .count();

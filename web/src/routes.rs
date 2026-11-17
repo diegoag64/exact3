@@ -386,6 +386,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             }
         }
         let mut selected = Plan::new(&lowered);
+        selected.facts.development = census.development;
         selected.facts.route_arms = plan.facts.route_arms.clone();
         selected.facts.cold_region = plan.facts.cold_region.clone();
         crate::mutation::script(&selected, page, census, census.development)?;
@@ -395,6 +396,9 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             include_str!("route-dev.js"),
         ] {
             script = script.replace(runtime, &route_template(runtime, expanded(plan)));
+        }
+        if !input(plan) {
+            script = without_publication_guard(&script)?;
         }
         if !census.refusals.is_empty() {
             return Ok(());
@@ -629,13 +633,19 @@ pub(crate) fn instances(
         ));
     }
     let runtime = include_str!("route-instances.js");
+    let graph = plan.facts.binding_graph.get();
+    let runtime = if graph {
+        crate::bindings::scope_runtime(runtime, reached.len())?
+    } else {
+        runtime.into()
+    };
     let dynamic = plan
         .slots
         .iter()
         .any(|s| s.owner.is_some() && crate::resource::sources::delayed(plan, &s));
     let runtime = if dynamic {
         checked_route_hooks(
-            runtime.into(),
+            runtime,
             &[
                 (
                     "function routeLocal(slot,key){",
@@ -645,14 +655,17 @@ pub(crate) fn instances(
             ],
         )?
     } else {
-        runtime.into()
+        runtime
     };
     script = format!("{head}const routeDepth={};{runtime}const view=()=>{{routeSeen=new Set();return {view}}};const sourceNames={tail}",json!(depths));
-    script = script.replace("sequence};", "sequence,instances:structuredClone(routeLocals)};")
+    script = script.replace("waiting:[...m.waiting]})),sequence};", "waiting:[...m.waiting]})),sequence,instances:structuredClone(routeLocals)};")
         .replace("sequence=saved.sequence;", "sequence=saved.sequence;routeLocals=saved.instances;")
         .replace("patch(r,prepared);routeCommit();", "patch(r,prepared);routeCommit();for(const key of routeLocals.keys())if(!routeSeen.has(key))routeLocals.delete(key);");
     if plan.router.is_none() {
         script = checked_route_hooks(script, &[("patch(r,prepared);", "patch(r,prepared);for(const key of routeLocals.keys())if(!routeSeen.has(key))routeLocals.delete(key);")])?;
+    }
+    if graph {
+        script = crate::bindings::scope_wire(&script)?;
     }
     Ok(script)
 }
@@ -868,5 +881,24 @@ fn seeded_fragment_href_hook_refuses_missing_and_duplicate_names() {
     assert!(fragment_href(source).is_ok());
     for replacement in [String::new(), anchor.repeat(2)] {
         assert!(fragment_href(&source.replace(anchor, &replacement)).is_err());
+    }
+}
+
+const PUBLICATION_GUARD_HOOKS: &[(&str, &str)] = &[
+    (",publishing=false", ""),
+    ("publishing=true;try{", ""),
+    ("}finally{publishing=false;}", ""),
+];
+fn without_publication_guard(script: &str) -> Result<String, String> {
+    checked_route_hooks(script.to_owned(), PUBLICATION_GUARD_HOOKS)
+}
+#[test]
+fn seeded_publication_guard_selection_requires_one_hook() {
+    let source = include_str!("route-session.js");
+    assert!(without_publication_guard(source).is_ok());
+    for (from, _) in PUBLICATION_GUARD_HOOKS {
+        for to in [String::new(), from.repeat(2)] {
+            assert!(without_publication_guard(&source.replace(from, &to)).is_err());
+        }
     }
 }

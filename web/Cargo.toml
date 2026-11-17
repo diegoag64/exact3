@@ -24,6 +24,7 @@ sha2 = "0.10"
 brotlic = "0.8.4"
 
 [dev-dependencies]
+exact-scene = { path = "../scene" }
 brotli = "8"
 exact-engine-api = { path = "../engine/api" }
 exact-engine-interim = { path = "../engine/interim" }

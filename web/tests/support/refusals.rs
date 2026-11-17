@@ -560,6 +560,15 @@ fn frame(
         );
         deliveries.push(json!({"ticket":ticket,"verdict":verdict}));
     }
+    let mut shown = exact_scene::Snapshot::default();
+    if let Some(tables) = engine.walk().unwrap() {
+        let revision = exact_scene::Producer::new(1, 1)
+            .unwrap()
+            .walked(tables)
+            .unwrap()
+            .unwrap();
+        shown.apply(&revision).unwrap();
+    }
     let mut texts = BTreeMap::new();
     for id in ids {
         let text = match engine
@@ -568,10 +577,12 @@ fn frame(
             })
             .unwrap()
         {
-            Answered::Node(Some(node)) => match engine.sync(Question::Text { node }).unwrap() {
-                Answered::Texts(text) => Json::from(text.join("")),
-                _ => unreachable!(),
-            },
+            Answered::Node(Some(node)) if !shown.inert(node) => {
+                match engine.sync(Question::Text { node }).unwrap() {
+                    Answered::Texts(text) => Json::from(text.join("")),
+                    _ => unreachable!(),
+                }
+            }
             _ => Json::Null,
         };
         texts.insert(*id, text);

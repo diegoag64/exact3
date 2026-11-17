@@ -98,6 +98,15 @@ fn arithmetic(plan: &Plan, root: Option<Code>) -> bool {
         },
         |code| vec![code],
     );
+    let mut codes = codes;
+    if root.is_none() {
+        codes.extend(
+            plan.derives
+                .iter()
+                .filter(|d| d.owner.is_none())
+                .map(|d| d.body),
+        );
+    }
     active::walk(plan, codes).iter().any(|i| {
         matches!(
             i.op,
@@ -276,7 +285,14 @@ fn nested(
                     if serde_json::from_str::<String>(&css).is_ok() {
                         styles.push(css);
                     } else {
-                        live_styles.push(css);
+                        live_styles.push(crate::bindings::value(
+                            plan,
+                            b.expr,
+                            scope,
+                            &site,
+                            css,
+                            census.development,
+                        )?);
                     }
                 } else if b.kind == BindingKind::Prop {
                     match b.id {
@@ -498,7 +514,13 @@ fn nested(
                             property(PropId::EstimatedItemHeight)?.unwrap_or("32".into());
                         format!("{children}.map(row=>({{...row,attrs:{{...row.attrs,style:(row.attrs.style||'')+(({enabled})?'content-visibility:auto;contain-intrinsic-size:auto '+({estimate})+'px;flex-shrink:0;':'')}}}}))")
                     }
-                    None => children,
+                    None => {
+                        if shell {
+                            children
+                        } else {
+                            crate::bindings::hidden(plan, id, scope, &inert, children)?
+                        }
+                    }
                 }
             })
         };
@@ -545,6 +567,7 @@ fn nested(
         } else {
             row
         };
+        let row = crate::bindings::row(plan, id, scope, row)?;
         rows.push((node.order, row));
     }
     for (id, region) in plan.regions_at(parent, arm) {
@@ -657,6 +680,12 @@ fn reached(plan: &Plan) -> Vec<u32> {
     reached.extend(plan.mutations.iter().map(|m| m.slot.0));
     let mut codes = plan.bindings.iter().map(|b| b.expr).collect::<Vec<_>>();
     codes.extend(plan.regions.iter().flat_map(|r| [r.subject, r.key]));
+    codes.extend(
+        plan.derives
+            .iter()
+            .filter(|d| d.owner.is_none())
+            .map(|d| d.body),
+    );
     for r in &plan.resources {
         codes.extend(active::resource_inputs(plan, r));
     }

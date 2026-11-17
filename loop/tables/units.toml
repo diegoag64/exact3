@@ -1549,6 +1549,13 @@ paths = ["session/tests/style_cost.rs", "engine/style", "engine/interim", "contr
 requires = ["command -v sw_vers"]
 reason = "macOS retired-instruction counters read a single why observation and the inherited and token-edit workloads as minima of seven release samples."
 
+[[unit]]
+check = "CHROME_NO_SANDBOX=1 CARGO_INCREMENTAL=0 bun test web/tests/turn-browser.test.mjs"
+gate = false
+package = "exact-static-web"
+paths = ["web", "apps/web-fixture/turn", "engine", "runner", "plan", "tools/browser/launch.mjs"]
+reason = "Real Chrome inputs count derive evaluations, binding visits, DOM mutations, number parses and turns across 0, 64, 256 and 1024 retained rows, with timing beside counts and retained behavioral seeds."
+
 # Compiler outputs exist before browser hooks and CLI walks start.
 [[unit]]
 check = "cargo build --workspace --bins --tests"

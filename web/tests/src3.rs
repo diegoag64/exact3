@@ -493,7 +493,7 @@ fn initializer_activation_order_retention_and_retirement_match_engine() {
         ),
         (
             "retired row state is kept",
-            "for(const key of routeLocals.keys())if(!routeSeen.has(key))routeLocals.delete(key);",
+            "scopeRetire(acceptedScope,routeSeen);",
             "",
         ),
     ] {

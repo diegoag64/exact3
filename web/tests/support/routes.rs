@@ -125,20 +125,16 @@ impl Trace {
                     .push(json!({"ticket":ticket,"verdict":"Cancelled"}));
             }
         }
-        fn read(k: &Kernel, id: &str, prop: PropId, node: u32) -> Option<String> {
-            let n = k.node(node)?;
-            if n.props.str(PropId::TestId) == Some(id) {
-                return Some(n.props.str(prop).unwrap_or("").into());
-            }
-            n.children().into_iter().find_map(|c| read(k, id, prop, c))
-        }
         let read = |id: &str, prop| {
             self.runner
                 .kernel()
-                .roots()
+                .find_by_test_id(id)
                 .into_iter()
-                .find_map(|n| read(self.runner.kernel(), id, prop, n))
-                .unwrap_or_default()
+                .filter_map(|key| self.runner.kernel().node_by_key(key))
+                .find(|n| !self.runner.inactive(n.id))
+                .and_then(|n| n.props.str(prop))
+                .unwrap_or("")
+                .to_owned()
         };
         let visible = if self.url.starts_with("/items/") {
             "item"

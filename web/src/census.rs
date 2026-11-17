@@ -73,7 +73,17 @@ impl Census {
         for why in errors {
             self.refuse(site, why);
         }
-        value
+        if site.starts_with("binding:") {
+            match crate::bindings::value(plan, code, scope, site, value, self.development) {
+                Ok(value) => value,
+                Err(why) => {
+                    self.refuse(site, why);
+                    "undefined".into()
+                }
+            }
+        } else {
+            value
+        }
     }
     pub fn diagnostics(
         &self,

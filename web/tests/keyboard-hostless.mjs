@@ -59,8 +59,8 @@ async function open(c,site){
 export async function compareHostless(c,site,dimension){
   const root=await open(c,site),find=id=>root.querySelector(`[data-testid=${id}]`);
   if(dimension==='order')compareFrame(order(root),c.focus,`${c.name} order`,'order');
-  else compareFrame(c.nodes.map(n=>{const e=find(n.id);if(!e)throw Error(`${c.name}: ${n.id} is not emitted`);
-    return {id:n.id,role:role(e),focusable:order(root).includes(n.id),disabled:disabled(e),activation:activation(e)};}),wanted(c),`${c.name} element`,'element');
+  else {const nodes=c.nodes.filter(n=>!n.inert||find(n.id));compareFrame(nodes.map(n=>{const e=find(n.id);if(!e)throw Error(`${c.name}: ${n.id} is not emitted`);
+    return {id:n.id,role:role(e),focusable:order(root).includes(n.id),disabled:disabled(e),activation:activation(e)};}),wanted({...c,nodes}),`${c.name} element`,'element');}
   return 1;
 }
 export const rows=(input,kind)=>input.cases.flatMap(c=>dimensions[kind].map(d=>({name:`${c.name} ${d}`,c,d})));

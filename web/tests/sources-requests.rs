@@ -305,8 +305,10 @@ fn requests_index_inside_a_joined_visit_matches_engine() {
     let input = |document: &str| json!({"html":document,"steps":[{"reply":"rows"}],"replyBody":body,"ids":["index-1","index-2"]});
     let seen = page_input(&input(&html));
     assert_eq!(seen["frames"][1], json!(expected));
-    assert_eq!(html.matches("indices[1]").count(), 1);
-    let mutated = page_input(&input(&html.replace("indices[1]", "(indices[1]+1)")));
+    assert_eq!(html.matches("String(indices[1])").count(), 1);
+    let mutated = page_input(&input(
+        &html.replace("String(indices[1])", "String(indices[1]+1)"),
+    ));
     assert_ne!(mutated["frames"][1], json!(expected));
 }
 
@@ -452,9 +454,9 @@ fn requests_index_used_only_by_a_joined_handler_matches_engine() {
         &json!({"html":html,"steps":[{"reply":"rows"},{"press":"row-2"}],"replyBody":body,"ids":["chosen"]}),
     );
     assert_eq!(seen["frames"][2]["chosen"], expected.join(""));
-    assert_eq!(html.matches("indices[0]").count(), 1);
+    assert_eq!(html.matches("})(indices[0]);").count(), 1);
     let seeded = page_input(
-        &json!({"html":html.replace("indices[0]","(indices[0]+1)"),"steps":[{"reply":"rows"},{"press":"row-2"}],"replyBody":body,"ids":["chosen"]}),
+        &json!({"html":html.replace("})(indices[0]);","})(indices[0]+1);"),"steps":[{"reply":"rows"},{"press":"row-2"}],"replyBody":body,"ids":["chosen"]}),
     );
     assert_ne!(seeded["frames"][2]["chosen"], expected.join(""));
 }

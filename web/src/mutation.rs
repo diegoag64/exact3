@@ -33,9 +33,17 @@ pub(crate) fn script(
             );
         }
     }
+    let (derives, bindings) = crate::bindings::selection(plan);
+    plan.facts.derive_cache.set(derives);
+    plan.facts.binding_graph.set(bindings);
     let reached = slots(plan);
     let emitted_start = census.emitted_handlers;
     let mut js = "<script>(()=>{const r=document.currentScript.parentElement;".to_owned();
+    if development {
+        js.push_str(
+            "const $work={derives:{},bindings:0,writes:0,parses:0,turns:0};r.turnWork=$work;",
+        );
+    }
     let routed = plan.router.is_some() && plan.facts.cold_region.is_none();
     if let Some(prelude) = &plan.facts.cold_region {
         js.push_str(prelude);
@@ -154,7 +162,8 @@ pub(crate) fn script(
     } else {
         js.push_str("];const k='';const view=()=>");
     }
-    js.push_str(&children(plan, None, None, census)?);
+    let view = children(plan, None, None, census)?;
+    js.push_str(&view);
     js.push(';');
     js.push_str(&format!(
         "const sourceNames=[{}],origins=[{}];",
@@ -169,6 +178,11 @@ pub(crate) fn script(
             .collect::<Vec<_>>()
             .join(",")
     ));
+    let derive_validation = if plan.facts.derive_cache.get() {
+        crate::derive::validation(plan)?
+    } else {
+        String::new()
+    };
     let runtime = if plan.facts.cold_region.is_some() {
         include_str!("region-turn.js")
     } else {
@@ -182,8 +196,17 @@ pub(crate) fn script(
             ""
         },
     );
+    let runtime = if derive_validation.is_empty() {
+        runtime
+    } else {
+        crate::active::events::replace_once(
+            &runtime,
+            "prepared=view();",
+            &format!("{derive_validation}prepared=view();"),
+        )?
+    };
     let runtime = if development {
-        runtime.to_owned()
+        crate::turn_work::instrument(&runtime)?
     } else {
         runtime.replace(",capabilities=[],work=[],cancelled=[],deliveries=[]", "")
             .replace("capabilities.push(capability);", "")
@@ -228,6 +251,35 @@ pub(crate) fn script(
     } else {
         runtime
     };
+    let runtime =
+        if !plan.facts.derive_functions.borrow().is_empty() && plan.facts.cold_region.is_none() {
+            crate::active::events::replace_once(&runtime, crate::derive::equality(), "")?
+        } else {
+            runtime
+        };
+    if !plan.facts.derive_functions.borrow().is_empty() {
+        let definitions = plan
+            .facts
+            .derive_functions
+            .borrow()
+            .values()
+            .cloned()
+            .collect::<String>();
+        js = crate::active::events::replace_once(
+            &js,
+            "const r=document.currentScript.parentElement;",
+            &format!(
+                "const r=document.currentScript.parentElement;{}{}{definitions}",
+                crate::derive::equality(),
+                crate::derive::RUNTIME
+            ),
+        )?;
+    }
+    if plan.facts.binding_graph.get() {
+        js.push_str(&crate::bindings::runtime(
+            plan.slots.iter().any(|s| s.owner.is_some()),
+        )?);
+    }
     js.push_str(&runtime);
     let each = include_str!("resource.js")
         .split_once("function each(")
@@ -258,10 +310,19 @@ pub(crate) fn script(
     } else {
         crate::active::events::wire(plan, include_str!("mutation-dom.js"), &anchor)?
     };
+    let dom = if plan.facts.binding_graph.get() {
+        crate::bindings::dom(&dom)?
+    } else {
+        dom
+    };
     js.push_str(&dom.replace(
         "node._press=row.press;",
         if crate::routes::joined(plan) {
-            "node._press=row.press;node.inert=!!row.inert;"
+            if plan.facts.binding_graph.get() {
+                "node._press=row.press;if(node.inert!==!!row.inert)node.inert=!!row.inert;"
+            } else {
+                "node._press=row.press;node.inert=!!row.inert;"
+            }
         } else {
             "node._press=row.press;"
         },

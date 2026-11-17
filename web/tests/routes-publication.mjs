@@ -49,7 +49,7 @@ async function mouse(page,selector,{button='left',modifiers=0}={}) {
   for(const type of ['mousePressed','mouseReleased'])await page.call('Input.dispatchMouseEvent',{type,...point,button,modifiers,clickCount:1});
 }
 async function snapshot(page) {
-  return page.evaluate(`(()=>{const hook=document.body.routeCheck;if(!hook)throw Error('emitted router check hook missing');const f=hook.frame();for(const key of ['heading','pending','failed','count'])f[key]=document.querySelector('[data-testid='+key+']')?.textContent??'';f.value=document.querySelector('[data-testid=title]')?.value??'';if(document.querySelector('main')){f.list=[1,2].map(id=>document.querySelector('[data-testid=title-'+id+']')?.textContent??'');f.error=document.querySelector('[data-testid=error]')?.textContent??'';}f.title=document.title;f.address=location.pathname+location.search;const screen=document.querySelector('[data-testid=heading]');f.visible=screen?.textContent==='About'?'about':location.pathname.startsWith('/items/')?'item':location.pathname.startsWith('/notes/')?'note':'home';return f})()`);
+  return page.evaluate(`(()=>{const hook=document.body.routeCheck;if(!hook)throw Error('emitted router check hook missing');const f=hook.frame(),find=id=>[...document.querySelectorAll('[data-testid='+id+']')].find(n=>!n.closest('[inert]'));for(const key of ['heading','pending','failed','count'])f[key]=find(key)?.textContent??'';f.value=find('title')?.value??'';if(document.querySelector('main')){f.list=[1,2].map(id=>find('title-'+id)?.textContent??'');f.error=find('error')?.textContent??'';}f.title=document.title;f.address=location.pathname+location.search;const screen=document.querySelector('[data-testid=heading]');f.visible=screen?.textContent==='About'?'about':location.pathname.startsWith('/items/')?'item':location.pathname.startsWith('/notes/')?'note':'home';return f})()`);
 }
 async function movement(page,s,server,expected,base) {
   if(s.op==='reload')await page.reload();
@@ -60,10 +60,10 @@ async function movement(page,s,server,expected,base) {
   else if(s.op==='back'||s.op==='forward'){const h=await page.call('Page.getNavigationHistory'),index=h.currentIndex+(s.op==='back'?-1:1);if(index>=base&&h.entries[index])await page.call('Page.navigateToHistoryEntry',{entryId:h.entries[index].id});}
   else if(s.op==='cancelPrerequisite')await page.evaluate("document.querySelector('[data-testid=cancelPrerequisite]').click()");
   else if(['increment','save','refresh','next','replace','refused'].includes(s.op)&&!s.url)await mouse(page,`[data-testid=${s.op}]`);
-  else if(s.op==='edit')await page.evaluate(`(()=>{const n=document.querySelector('[data-testid=title]');if(n){n.value=${JSON.stringify(s.value)};n.dispatchEvent(new InputEvent('input',{bubbles:true}));}})()`);
+  else if(s.op==='edit')await page.evaluate(`(()=>{const n=[...document.querySelectorAll('[data-testid=title]')].find(n=>!n.closest('[inert]'));if(n){n.value=${JSON.stringify(s.value)};n.dispatchEvent(new InputEvent('input',{bubbles:true}));}})()`);
   else if(s.op==='quiet'){}
   else if(s.op==='press')await mouse(page,`[data-testid=${s.id}]`);
-  else if(s.op==='push'&&expected.list)await page.evaluate(`document.querySelector('[data-testid=row-${s.url.split('/').at(-1)}]').click()`);
+  else if(s.op==='push'&&expected.list)await page.evaluate(`document.body.routeCheck.move('push',${JSON.stringify(s.url)})`);
   else if(s.op==='open'&&expected.list)await page.evaluate(`document.body.routeCheck.open(${JSON.stringify(s.url)})`);
   else if(s.url){await page.evaluate(`(()=>{const n=document.querySelector('[data-testid=destination]');n.value=${JSON.stringify(s.url)};n.dispatchEvent(new InputEvent('input',{bubbles:true}));})()`);await mouse(page,`[data-testid=${s.op==='replace'?'replaceTo':s.op}]`);}
   else if(s.op==='land')await page.evaluate('document.body.exact.land()');

@@ -1,27 +1,33 @@
 {
   "apps/notes/404.html": {
-    "after_brotli": 7318,
-    "after_raw": 24887,
-    "after_script": 23776,
-    "after_script_brotli": 7074,
+    "after_brotli": 7869,
+    "after_raw": 27944,
+    "after_script": 26833,
+    "after_script_brotli": 7606,
     "before_brotli": 7339,
-    "before_raw": 24928
+    "before_raw": 24928,
+    "bindings_brotli": 406,
+    "derive_brotli": 124
   },
   "apps/notes/index.html": {
-    "after_brotli": 7216,
-    "after_raw": 24296,
-    "after_script": 23776,
-    "after_script_brotli": 7074,
+    "after_brotli": 7757,
+    "after_raw": 27353,
+    "after_script": 26833,
+    "after_script_brotli": 7606,
     "before_brotli": 7233,
-    "before_raw": 24337
+    "before_raw": 24337,
+    "bindings_brotli": 399,
+    "derive_brotli": 125
   },
   "apps/notes/routes/1.html": {
-    "after_brotli": 7280,
-    "after_raw": 24662,
-    "after_script": 23776,
-    "after_script_brotli": 7074,
+    "after_brotli": 7821,
+    "after_raw": 27719,
+    "after_script": 26833,
+    "after_script_brotli": 7606,
     "before_brotli": 7302,
-    "before_raw": 24703
+    "before_raw": 24703,
+    "bindings_brotli": 393,
+    "derive_brotli": 126
   },
   "apps/web-fixture/clock/404.html": {
     "after_brotli": 6712,
@@ -29,7 +35,9 @@
     "after_script": 20573,
     "after_script_brotli": 6610,
     "before_brotli": 6732,
-    "before_raw": 20962
+    "before_raw": 20962,
+    "bindings_brotli": 0,
+    "derive_brotli": 0
   },
   "apps/web-fixture/clock/away/index.html": {
     "after_brotli": 6723,
@@ -37,7 +45,9 @@
     "after_script": 20573,
     "after_script_brotli": 6610,
     "before_brotli": 6746,
-    "before_raw": 21008
+    "before_raw": 21008,
+    "bindings_brotli": 0,
+    "derive_brotli": 0
   },
   "apps/web-fixture/clock/index.html": {
     "after_brotli": 6784,
@@ -45,94 +55,118 @@
     "after_script": 20573,
     "after_script_brotli": 6610,
     "before_brotli": 6807,
-    "before_raw": 21382
+    "before_raw": 21382,
+    "bindings_brotli": 0,
+    "derive_brotli": 0
   },
   "apps/web-fixture/routes/about/index.html": {
-    "after_brotli": 7380,
-    "after_raw": 26867,
-    "after_script": 25041,
-    "after_script_brotli": 7023,
+    "after_brotli": 7885,
+    "after_raw": 29558,
+    "after_script": 27732,
+    "after_script_brotli": 7533,
     "before_brotli": 7362,
-    "before_raw": 26856
+    "before_raw": 26856,
+    "bindings_brotli": 381,
+    "derive_brotli": 142
   },
   "apps/web-fixture/routes/index.html": {
-    "after_brotli": 7340,
-    "after_raw": 26861,
-    "after_script": 25041,
-    "after_script_brotli": 7023,
+    "after_brotli": 7893,
+    "after_raw": 29552,
+    "after_script": 27732,
+    "after_script_brotli": 7533,
     "before_brotli": 7363,
-    "before_raw": 26850
+    "before_raw": 26850,
+    "bindings_brotli": 417,
+    "derive_brotli": 113
   },
   "apps/web-fixture/routes/routes/2.html": {
-    "after_brotli": 7453,
-    "after_raw": 27663,
-    "after_script": 25041,
-    "after_script_brotli": 7023,
+    "after_brotli": 7980,
+    "after_raw": 30354,
+    "after_script": 27732,
+    "after_script_brotli": 7533,
     "before_brotli": 7448,
-    "before_raw": 27652
+    "before_raw": 27652,
+    "bindings_brotli": 409,
+    "derive_brotli": 123
   },
   "apps/web-fixture/routes/routes/3.html": {
-    "after_brotli": 7348,
-    "after_raw": 26890,
-    "after_script": 25041,
-    "after_script_brotli": 7023,
+    "after_brotli": 7883,
+    "after_raw": 29581,
+    "after_script": 27732,
+    "after_script_brotli": 7533,
     "before_brotli": 7356,
-    "before_raw": 26879
+    "before_raw": 26879,
+    "bindings_brotli": 358,
+    "derive_brotli": 169
   },
   "apps/web-fixture/saves/index.html": {
-    "after_brotli": 5161,
-    "after_raw": 21169,
-    "after_script": 18068,
-    "after_script_brotli": 4707,
+    "after_brotli": 5696,
+    "after_raw": 24436,
+    "after_script": 21335,
+    "after_script_brotli": 5240,
     "before_brotli": 5110,
-    "before_raw": 20999
+    "before_raw": 20999,
+    "bindings_brotli": 535,
+    "derive_brotli": 51
   },
   "apps/web-fixture/tabs/404.html": {
-    "after_brotli": 7689,
-    "after_raw": 27578,
-    "after_script": 25433,
-    "after_script_brotli": 7383,
+    "after_brotli": 8725,
+    "after_raw": 32231,
+    "after_script": 30086,
+    "after_script_brotli": 8436,
     "before_brotli": 7709,
-    "before_raw": 27619
+    "before_raw": 27619,
+    "bindings_brotli": 869,
+    "derive_brotli": 147
   },
   "apps/web-fixture/tabs/cart/index.html": {
-    "after_brotli": 7680,
-    "after_raw": 27464,
-    "after_script": 25433,
-    "after_script_brotli": 7383,
+    "after_brotli": 8713,
+    "after_raw": 32117,
+    "after_script": 30086,
+    "after_script_brotli": 8436,
     "before_brotli": 7697,
-    "before_raw": 27505
+    "before_raw": 27505,
+    "bindings_brotli": 866,
+    "derive_brotli": 150
   },
   "apps/web-fixture/tabs/index.html": {
-    "after_brotli": 7677,
-    "after_raw": 27464,
-    "after_script": 25433,
-    "after_script_brotli": 7383,
+    "after_brotli": 8714,
+    "after_raw": 32117,
+    "after_script": 30086,
+    "after_script_brotli": 8436,
     "before_brotli": 7697,
-    "before_raw": 27505
+    "before_raw": 27505,
+    "bindings_brotli": 867,
+    "derive_brotli": 150
   },
   "apps/web-fixture/tabs/routes/1.html": {
-    "after_brotli": 7680,
-    "after_raw": 27556,
-    "after_script": 25433,
-    "after_script_brotli": 7383,
+    "after_brotli": 8717,
+    "after_raw": 32209,
+    "after_script": 30086,
+    "after_script_brotli": 8436,
     "before_brotli": 7700,
-    "before_raw": 27597
+    "before_raw": 27597,
+    "bindings_brotli": 871,
+    "derive_brotli": 146
   },
   "apps/web-fixture/tabs/routes/2.html": {
-    "after_brotli": 7702,
-    "after_raw": 27620,
-    "after_script": 25433,
-    "after_script_brotli": 7383,
+    "after_brotli": 8734,
+    "after_raw": 32273,
+    "after_script": 30086,
+    "after_script_brotli": 8436,
     "before_brotli": 7722,
-    "before_raw": 27661
+    "before_raw": 27661,
+    "bindings_brotli": 865,
+    "derive_brotli": 147
   },
   "apps/web-fixture/tabs/search/index.html": {
-    "after_brotli": 7680,
-    "after_raw": 27466,
-    "after_script": 25433,
-    "after_script_brotli": 7383,
+    "after_brotli": 8713,
+    "after_raw": 32119,
+    "after_script": 30086,
+    "after_script_brotli": 8436,
     "before_brotli": 7695,
-    "before_raw": 27507
+    "before_raw": 27507,
+    "bindings_brotli": 867,
+    "derive_brotli": 151
   }
 }

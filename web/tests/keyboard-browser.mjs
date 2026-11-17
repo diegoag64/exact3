@@ -28,7 +28,7 @@ async function record(page,c){
     await key(page,name);await settle(page);press[name][n.id]=(await page.evaluate('self.clicks')).includes(n.id);}}
   const {root}=await page.call('DOM.getDocument',{depth:-1}),accessibility={};
   for(const n of c.nodes){const {nodeId}=await page.call('DOM.querySelector',{nodeId:root.nodeId,selector:`[data-testid="${n.id}"]`});
-    if(!nodeId){accessibility[n.id]={missing:true};continue;}
+    if(!nodeId){accessibility[n.id]=n.inert?{ignored:true}:{missing:true};continue;}
     const ax=(await page.call('Accessibility.getPartialAXTree',{nodeId,fetchRelatives:false})).nodes[0];
     const disabled=ax.properties?.find(p=>p.name==='disabled')?.value.value??false;
     accessibility[n.id]=ax.ignored?{ignored:true}:{role:ax.role?.value,name:ax.name?.value??'',disabled};}
@@ -37,7 +37,7 @@ async function record(page,c){
 async function opened(page,url,c,replies){
   await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{const native=fetch,replies=${JSON.stringify(replies)};self.fetch=(url,o)=>String(url) in replies?Promise.resolve(new Response(JSON.stringify(replies[url]),{status:200})):native(url,o);${recorder}})()`});
   await page.call('DOM.enable');await page.call('Accessibility.enable');await page.navigate(url);
-  for(let n=0;n<200;n++){if(await page.evaluate(`${JSON.stringify(c.nodes.map(n=>n.id))}.every(id=>document.querySelector('[data-testid="'+id+'"]'))`))break;await Bun.sleep(10);}
+  for(let n=0;n<200;n++){if(await page.evaluate(`${JSON.stringify(c.nodes.filter(n=>!n.inert).map(n=>n.id))}.every(id=>document.querySelector('[data-testid="'+id+'"]'))`))break;await Bun.sleep(10);}
   await settle(page);
 }
 // What the plain page records for each case, once.

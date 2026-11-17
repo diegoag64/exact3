@@ -1,7 +1,7 @@
 import seeds from './saves-seeds.json';
 import awaited from './saves-awaited.json';
 import {sample,sampleSeed} from './browser-sample.mjs';
-export const mutateSeed=row=>Object.assign(s=>row.edits.reduce((s,e)=>s.replace(e.flags?new RegExp(e.from,e.flags):e.from,e.to),s),{seed:row.name});
+export const mutateSeed=row=>Object.assign(s=>row.edits.reduce((s,e)=>{if(e.count!==undefined&&s.split(e.from).length-1!==e.count)throw Error('seed hook count: '+e.from);return s.replace(e.flags?new RegExp(e.from,e.flags):e.from,e.to);},s),{seed:row.name});
 // All browser observations use the feed's comparison function.
 export function savesTests({test,expect,compare,site}) {
   async function product(){return await(await fetch(`${site()}/saves-product`)).json();}

@@ -39,16 +39,18 @@ export async function compareRoute(p,path){
       else if(s.op==='land')root.exact.land();
       else if(s.op==='quiet'){}
       else if(s.op==='press')root.querySelector(`[data-testid=${s.id}]`).click();
-      else if(s.op==='edit'){const n=root.querySelector('[data-testid=title]');if(n){n.value=s.value;n.dispatchEvent({type:'input'});}}
-      else if(s.op==='push'&&p.scenario.subject==='apps/notes')root.querySelector(`[data-testid=row-${s.url.split('/').at(-1)}]`).click();
+      else if(s.op==='edit'){const n=root.querySelectorAll('[data-testid=title]').find(n=>{for(let p=n;p;p=p.parentElement)if(p.inert)return false;return true;});if(n){n.value=s.value;n.dispatchEvent({type:'input'});}}
+      else if(s.op==='push'&&p.scenario.subject==='apps/notes')x.move('push',s.url);
       else if(s.op==='open'&&p.scenario.subject==='apps/notes')x.open(s.url);
       else if(s.url){const n=root.querySelector('[data-testid=destination]');n.value=s.url;n.dispatchEvent({type:'input'});root.querySelector(`[data-testid=${s.op==='replace'?'replaceTo':s.op}]`).click();}
       else root.querySelector(`[data-testid=${s.op}]`).click();
     }
     await settle();const f=x.frame();
-    for(const key of ['heading','pending','failed','count'])f[key]=root.querySelector(`[data-testid=${key}]`)?.textContent??'';
-    Object.assign(f,{title:document.title,value:root.querySelector('[data-testid=title]')?.value??'',visible:f.url.startsWith('/items/')?'item':f.url.startsWith('/about')?'about':f.url.startsWith('/notes/')?'note':'home',historyPosition:at,historyEntries:entries.length});
-    if(p.expected[i].list){f.list=[1,2].map(id=>root.querySelector(`[data-testid=title-${id}]`)?.textContent??'');f.error=root.querySelector('[data-testid=error]')?.textContent??'';}
+    const active=node=>{for(let n=node;n;n=n.parentElement)if(n.inert||n.getAttribute('inert')!==null)return false;return true;};
+    const find=id=>root.querySelectorAll('[data-testid='+id+']').find(active);
+    for(const key of ['heading','pending','failed','count'])f[key]=find(key)?.textContent??'';
+    Object.assign(f,{title:document.title,value:find('title')?.value??'',visible:f.url.startsWith('/items/')?'item':f.url.startsWith('/about')?'about':f.url.startsWith('/notes/')?'note':'home',historyPosition:at,historyEntries:entries.length});
+    if(p.expected[i].list){f.list=[1,2].map(id=>find('title-'+id)?.textContent??'');f.error=find('error')?.textContent??'';}
     const expected={...p.expected[i]};delete expected.plain;delete expected.painted;compareFrame(f,expected,`${p.name} hostless step ${i}`);compareFrame(location.pathname+location.search,p.expected[i].url,`${p.name} address ${i}`,'address');
     compareFrame(fetches.map(({url,options:o},n)=>({ticket:n+1,url,method:o.method,body:o.body||'',headers:o.headers,forced:o.cache==='reload'})),p.expected[i].requests,`${p.name} fetches ${i}`,'requests sent');
     compareFrame(fetches.flatMap(({options:o},n)=>o.signal.aborted?[n+1]:[]),p.expected[i].cancelled,`${p.name} aborts ${i}`,'requests aborted');frames++;

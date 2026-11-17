@@ -33,7 +33,7 @@ export function refusalsTests({test,expect,tab,site,connection}){
     async function check(verdict,ticket){
       const expected=p.expected[at],want_server=p.expected.slice(0,at+1).flatMap(f=>f.released).map(w=>({method:w.method,url:w.url,body:w.body}));
       await recorder.wait(()=>requests.filter(Boolean).length>=want_server.length, `${p.name}: server requests`).catch(error=>errors.push(error.message));
-      const seen=await page.evaluate(`(()=>{const x=document.currentScript?.parentElement?.exact??document.body.exact??null;return {texts:Object.fromEntries(${JSON.stringify(p.ids)}.map(id=>[id,document.querySelector('[data-testid="'+id+'"]')?.textContent??null])),url:location.pathname+location.search,
+      const seen=await page.evaluate(`(()=>{const x=document.currentScript?.parentElement?.exact??document.body.exact??null;return {texts:Object.fromEntries(${JSON.stringify(p.ids)}.map(id=>[id,[...document.querySelectorAll('[data-testid="'+id+'"]')].find(n=>!n.closest('[inert]'))?.textContent??null])),url:location.pathname+location.search,
         door:${door}&&x?{released:x.work.splice(0).map(({ticket,method,url,body,forced})=>({ticket,method,url,body:body??'',forced})),cancelled:x.cancelled.splice(0),deliveries:x.deliveries.splice(0).map(({ticket,verdict})=>({ticket,verdict}))}:null}})()`);
       for(const w of seen.door?.released??[])w.url=w.url.replace(origin,'https://feed.example');
       const actual={texts:seen.texts,url:seen.url,server:requests.filter(Boolean),errors:errors.splice(0)};

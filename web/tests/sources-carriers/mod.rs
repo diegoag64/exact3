@@ -281,7 +281,12 @@ fn requests_scalar_spent_once_cost() {
                 .unwrap()
                 .0;
             let (script_raw, script_brotli) = cost(script.as_bytes());
-            if spent_growth(before, brotli) {
+            if spent_growth(
+                before
+                    + row["derive_brotli"].as_u64().unwrap_or(0) as usize
+                    + row["bindings_brotli"].as_u64().unwrap_or(0) as usize,
+                brotli,
+            ) {
                 failures.push(format!(
                     "{key}: {} Brotli bytes of growth",
                     brotli as isize - before as isize

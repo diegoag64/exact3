@@ -77,7 +77,8 @@ export async function run(p,html,door){
     async function check(verdict,ticket){
       await pump();
       const expected=p.expected[at];
-      const texts=Object.fromEntries(p.ids.map(id=>[id,body.querySelector(`[data-testid="${id}"]`)?.textContent??null]));
+      const active=n=>{for(let p=n;p;p=p.parentElement)if(p.inert||p.getAttribute?.('inert')!==null)return false;return true;};
+      const texts=Object.fromEntries(p.ids.map(id=>[id,body.querySelectorAll(`[data-testid="${id}"]`).find(active)?.textContent??null]));
       const server=fetches.map(f=>({method:f.method,url:f.url,body:f.body??''}));
       const want={texts:expected.texts,url:expected.url,server:p.expected.slice(0,at+1).flatMap(f=>f.released).map(w=>({method:w.method,url:w.url,body:w.body})),errors:[]};
       const actual={texts,url:context.location.pathname+context.location.search,server,errors:errors.splice(0)};

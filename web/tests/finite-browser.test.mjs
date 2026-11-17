@@ -161,6 +161,9 @@ test('routed item resources reconcile their arguments once before requests',asyn
   await send('Page.navigate',{url:`http://localhost:${server.port}/?seed=wrong-gates`});await fixtureReady({evaluate},'seeded routed surface',`!!document.body?.sessionHost`);
   const failure=await evaluate(`(()=>{try{document.body.sessionHost.open('/');return null;}catch(error){return error.message;}})()`);
   expect(failure).toContain('undefined');
+  expect(original.split('return derived(1,k,').length).toBe(2);html=original.replace('const v=items[0];return derived(1,k,','return derived(1,k,');
+  await send('Page.navigate',{url:`http://localhost:${server.port}/?seed=derive-frame`});await fixtureReady({evaluate},'derive frame seed',`!!document.body?.sessionHost`);
+  expect(await evaluate(`(()=>{try{document.body.sessionHost.open('/');return null;}catch(error){return error.message;}})()`)).toContain('v is not defined');
   console.info('routed item sources: two initial effects and one remaining-member refresh, with real arguments');
  }finally{await browser?.close();server?.stop();rmSync(temp,{recursive:true,force:true});}
 },120000);
@@ -175,7 +178,7 @@ test('navigation-only shells pass native input to the selected visit',async()=>{
   browser=await cdpBrowser();const {sessionId}=await browser.page('about:blank');const send=(m,p={})=>browser.cdp.send(m,p,sessionId);
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
   for(const seed of ['none','covered','adoption']){
-   html=seed==='covered'?original.replace('children.every(row=>row.inert===true)','false'):seed==='adoption'?original.replace('document.currentScript.remove();',''):original;if(seed!=='none')expect(html).not.toBe(original);
+   html=seed==='covered'?original.replace('children.every(row=>row.inert===true)','false'):seed==='adoption'?original.replace('document.currentScript.remove();','').replace('const old=new Map();for(const n of parent.children)old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);','const old=new Map(Array.from(parent.children,n=>[n.dataset.k,n]));'):original;if(seed!=='none')expect(html).not.toBe(original);
    await send('Page.navigate',{url:`http://localhost:${server.port}/?seed=${seed}`});await fixtureReady({evaluate},'navigation shells',`!!document.body?.sessionHost && !!document.querySelector('[data-testid="press-first"]')`);
    const box=await evaluate(`(()=>{const b=document.querySelector('[data-testid="press-first"]').getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2};})()`);
    for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,...box,button:'left',clickCount:1});

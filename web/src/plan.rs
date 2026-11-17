@@ -2,7 +2,7 @@
 //! lowered reads them, so each is computed once per plan, not once per read.
 
 use std::{
-    cell::OnceCell,
+    cell::{Cell, OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet},
     ops::Deref,
 };
@@ -17,6 +17,10 @@ type ChildrenIndex = BTreeMap<(Option<u32>, Option<u32>), Children>;
 
 #[derive(Default)]
 pub(crate) struct Facts {
+    pub(crate) development: bool,
+    pub(crate) derive_cache: Cell<bool>,
+    pub(crate) binding_graph: Cell<bool>,
+    pub(crate) derive_functions: RefCell<BTreeMap<u32, String>>,
     children: OnceCell<ChildrenIndex>,
     route_table: OnceCell<exact_route::Table>,
     /// Guard membership is invariant across route documents.
