@@ -148,3 +148,60 @@ fn unchanged_feature_free_product(
 
 #[path = "ratchet_inputs/identity.rs"]
 mod identity;
+
+/// The list, scroll view and timer entries are linked by use (LLP 1172.006 E12): the session and
+/// transport catalogues, which an app with none of them links, export none of them, so neither
+/// they nor the engine's input part they boot are alive while that archive is optimised whole. The input catalogue exports each one,
+/// and is the seed this check must refuse by name.
+const INPUT_ENTRIES: [&str; 6] = [
+    "_exact_session_create_inputs",
+    "_exact_session_create_styled_inputs",
+    "_exact_session_scrolled",
+    "_exact_session_live_clock",
+    "_exact_session_deadline",
+    "_exact_session_wake",
+];
+fn input_entries(archive: &str) -> Vec<&'static str> {
+    let path = root().join(format!(
+        "target/skelios/rust/aarch64-apple-ios/release/libexact_apple_{archive}.a"
+    ));
+    let output = std::process::Command::new("nm")
+        .args(["-gjU"])
+        .arg(&path)
+        .output()
+        .expect("run nm on the prebuilt catalogue");
+    // The archive's bitcode members are newer than the SDK's reader, so nm reports them and
+    // exits nonzero; the optimised object it does read carries every export.
+    let symbols = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        symbols.lines().any(|line| line == "_exact_session_create"),
+        "nm read no session export from {}; run the unit's prepare command",
+        path.display()
+    );
+    INPUT_ENTRIES
+        .into_iter()
+        .filter(|entry| symbols.lines().any(|line| line == *entry))
+        .collect()
+}
+#[test]
+#[ignore = "the gate row prepares the device catalogues before running this check"]
+fn only_a_catalogue_for_lists_and_timers_exports_their_entries() {
+    assert_eq!(
+        input_entries("inputs"),
+        INPUT_ENTRIES,
+        "the seed: the input catalogue must be refused naming every entry"
+    );
+    assert_eq!(
+        input_entries("images"),
+        INPUT_ENTRIES,
+        "an image app with a list needs them"
+    );
+    for archive in ["session", "transport"] {
+        let reached = input_entries(archive);
+        assert!(
+            reached.is_empty(),
+            "the {archive} catalogue exports {reached:?}; an app with no list and no timer links \
+             it, so keep those entries in the input catalogue"
+        );
+    }
+}

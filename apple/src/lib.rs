@@ -119,7 +119,7 @@ impl Session {
         }
         self.record(result)
     }
-    fn record(&mut self, result: Result<(), String>) -> bool {
+    pub fn record(&mut self, result: Result<(), String>) -> bool {
         let (accepted, error) = match result {
             Ok(()) => (true, String::new()),
             Err(error) => (false, error),
@@ -137,7 +137,7 @@ impl Session {
             }
         }
     }
-    fn post(&mut self, event: Event) -> bool {
+    pub fn post(&mut self, event: Event) -> bool {
         let result = self.engine().and_then(|e| {
             let v = e.post(event);
             if v == Verdict::Queued {
@@ -152,7 +152,7 @@ impl Session {
 /// # Safety
 /// Bytes are readable for len; the callback remains callable until free.
 /// Links is an owned selection from exact_links_create, transferred exactly once.
-unsafe fn create<const INPUTS: bool>(
+pub unsafe fn create<const INPUTS: bool>(
     bytes: *const u8,
     len: usize,
     id: u64,
@@ -320,9 +320,8 @@ pub unsafe extern "C" fn exact_session_refuse(
     s.record(r)
 }
 
-pub mod inputs;
 mod observation;
-
+#[macro_export]
 macro_rules! input_constructors {
     ($name:ident, $inputs:literal) => {
         /// # Safety
@@ -335,15 +334,14 @@ macro_rules! input_constructors {
             width: f32,
             height: f32,
             font: f32,
-            measure: Option<Measure>,
-            links: *mut c_void,
-        ) -> *mut c_void {
-            create::<$inputs>(bytes, len, id, width, height, font, measure, links)
+            measure: Option<$crate::Measure>,
+            links: *mut ::std::ffi::c_void,
+        ) -> *mut ::std::ffi::c_void {
+            $crate::create::<$inputs>(bytes, len, id, width, height, font, measure, links)
         }
     };
 }
 input_constructors!(exact_session_create, false);
-input_constructors!(exact_session_create_inputs, true);
 
 impl Session {
     /// The image catalogue's refusal slot, read by exact_session_error.

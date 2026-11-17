@@ -10,6 +10,7 @@ crate-type = ["staticlib", "rlib"]
 exact-engine-images = { path = "../../engine/images" }
 exact-image-api = { path = "../../engine/api/images" }
 exact-apple-session = { path = ".." }
+exact-apple-inputs = { path = "../inputs" }
 exact-loader = { path = "../../loader" }
 exact-engine-api = { path = "../../engine/api" }
 exact-engine-interim = { path = "../../engine/interim" }

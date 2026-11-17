@@ -359,6 +359,16 @@ paths = ["apps/web-fixture/routes", "apps/apple-list"]
 reason = "Whole-suite median 2.106 s justifies the complete library. Current library samples: 0.714, 0.088, 0.072 s. Session and C revision lifecycles block; all targets remain hourly."
 
 [[unit]]
+check = "cargo test -p exact-apple-inputs --lib"
+gate = true
+budget_ms = 400
+measured_ms = 152
+# Processor readings_ms = [152, 134, 80, 147, 111]
+package = "exact-apple-inputs"
+paths = ["apple/transport/carrier.rs", "apps/apple-list"]
+reason = "The input catalogue's entries: a list's scroll report, the lent clock, the deadline and the wake, over the list fixture's plan. The catalogue carries the transport carrier by path."
+
+[[unit]]
 check = "cargo test -p exact-apple-session --test roles"
 gate = true
 budget_ms = 300

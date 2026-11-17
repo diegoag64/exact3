@@ -1,10 +1,14 @@
 //! Image-only session and consumer exports, selected by the app's generated registry.
-use exact_apple_session::{
-    exact_session_create, exact_session_create_inputs, exact_session_create_styled,
-    exact_session_create_styled_inputs, exact_session_run, Measure, Session, StyledMeasure,
+use exact_apple_inputs::entries::{
+    exact_session_create_inputs, exact_session_create_styled_inputs,
 };
-#[path = "../../transport/carrier.rs"]
-pub mod transport;
+/// The transport and the list and timer entries: an image app with a list, a timer or a fetch
+/// reaches them through the input catalogue this one extends.
+pub use exact_apple_inputs::{entries as inputs, transport};
+use exact_apple_session::{
+    exact_session_create, exact_session_create_styled, exact_session_run, Measure, Session,
+    StyledMeasure,
+};
 use exact_core_scene::Target;
 use exact_engine_api::*;
 use exact_engine_images::ImageScene;

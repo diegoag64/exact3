@@ -90,7 +90,10 @@ fn walk(host: &mut dyn Host, app: &Path, platform: bool) -> Result<Vec<String>, 
             break;
         }
         if asked != [page(n)] {
-            return Err(format!("scroll {n} asked {asked:?}"));
+            let state = texts(host, "state")?;
+            return Err(format!(
+                "scroll {n} asked {asked:?} at {position:?}, state {state:?}"
+            ));
         }
         answer(host, app, &page(n), &format!("page-{n}.json"))?;
     }

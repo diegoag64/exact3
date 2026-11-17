@@ -133,7 +133,7 @@ impl Session {
 }
 /// # Safety
 /// Same ownership as exact_session_create; the styled callback borrows its inputs.
-unsafe fn create_styled<const INPUTS: bool>(
+pub unsafe fn create_styled<const INPUTS: bool>(
     bytes: *const u8,
     len: usize,
     id: u64,
@@ -166,7 +166,7 @@ unsafe fn create_styled<const INPUTS: bool>(
     })))
     .cast()
 }
-
+#[macro_export]
 macro_rules! styled_input_constructors {
     ($name:ident, $inputs:literal) => {
         /// # Safety
@@ -179,12 +179,11 @@ macro_rules! styled_input_constructors {
             width: f32,
             height: f32,
             font: f32,
-            measure: StyledMeasure,
-            links: *mut c_void,
-        ) -> *mut c_void {
-            create_styled::<$inputs>(bytes, len, id, width, height, font, measure, links)
+            measure: $crate::StyledMeasure,
+            links: *mut ::std::ffi::c_void,
+        ) -> *mut ::std::ffi::c_void {
+            $crate::create_styled::<$inputs>(bytes, len, id, width, height, font, measure, links)
         }
     };
 }
 styled_input_constructors!(exact_session_create_styled, false);
-styled_input_constructors!(exact_session_create_styled_inputs, true);

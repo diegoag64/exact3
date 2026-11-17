@@ -74,6 +74,8 @@ fn prebuild_piece(simulator: bool, resident: bool) -> Result<()> {
         transport::prebuild(native_args.clone())?;
         native_args[3] = "exact-apple-images".into();
         run("cargo", &native_args)?;
+        native_args[3] = "exact-apple-inputs".into();
+        run("cargo", &native_args)?;
     }
     if resident {
         args = native_args;
@@ -88,6 +90,8 @@ fn prebuild_piece(simulator: bool, resident: bool) -> Result<()> {
     } else {
         let mut images = args.clone();
         images[3] = "exact-apple-images".into();
+        run("cargo", &images)?;
+        images[3] = "exact-apple-inputs".into();
         run("cargo", &images)?;
         transport::prebuild(args)?;
     }
@@ -178,6 +182,7 @@ fn app_product_at(
         false, false, false, false, false, false, false, false, false, false, false,
     );
     let mut typography = resident.is_some();
+    let mut input_catalogue = false;
     let mut native_hints = resident.is_some();
     let mut alerts = resident.is_some();
     let mut visual_effects = resident.is_some();
@@ -274,6 +279,7 @@ fn app_product_at(
             sources.push(root().join("apple/swift/Typography.swift"));
         }
         let inputs = Interim::required_inputs(&bytes)?;
+        input_catalogue = inputs;
         let create = match (resident.is_some(), text_styles, inputs) {
             (true, true, _) => "exact_host_styled_session",
             (true, false, _) => "exact_host_session",
@@ -662,6 +668,10 @@ fn app_product_at(
             "development"
         } else if images {
             "images"
+        } else if input_catalogue {
+            // A list, a scroll view or a timer boots the engine's input part, and a list's
+            // reports and a timer's wake call their entries: all are linked by use (LLP 1172.006 E12).
+            "inputs"
         } else if sources.iter().any(|p| p.ends_with("TransportHost.swift")) {
             "transport"
         } else {

@@ -1,14 +1,15 @@
 {
-  "qualified_main": "e2cfd990016be73ca4cdcd667fd50d94d662e36b",
+  "recorded": "Release device products built on any machine, with or without the rust-src component; the content digest excludes LC_UUID.",
   "hello": {
-    "executable_bytes": 4201008,
-    "sha256": "bcd35b3c66ce0f43a541ba22cfeeaa29e394a793f75bd5552e609bdcf433fbf8",
-    "content_sha256": "5244d63b4addb1fac1fddfd43399b203caa54de1c40b65e5d57580b672c74764"
+    "executable_bytes": 4200808,
+    "sha256": "d8daf3a241a86ec5fad4d50d3108640402b20801b8de117977b672aa73296363",
+    "content_sha256": "807aa2a768bfb5637a20ff466f3590b09c891ff53bbd25111b905a25e02c1065",
+    "why": "Changed from the previous record by three causes and nothing else. The input catalogue holds the list and timer entries and the input constructors, so they and the engine's input part are no longer alive while hello's archive is optimised: its content is 1,118 bytes smaller and the file 200. The UIKit role table presents listitem (the landing of lists and timers): one table entry, no size change. The coder initialiser's trap names no line."
   },
   "notes": {
     "executable_bytes": 4608672,
-    "sha256": "a1c275f566cc58936ae8e89390b4f6e9cd6ee9ac6711a5e06f976efa6df5b72b",
-    "content_sha256": "294a35df1245b2f35d9d067282fbf9e06a085f193bf31e4a8e5cf10c42515073"
-  },
-  "reference_merge": "e5f6d945"
+    "sha256": "4b25f43f1c111b0f0cae87af316161a5f08501d7fe3745e92e6fe4173af49875",
+    "content_sha256": "9389aeda46be4b9e08a3570ba3d269000a61cd96f3f3fd96251066ca73ed0fe6",
+    "why": "Changed by the same causes as hello: the input part no longer alive during optimisation (3,327 content bytes less, the file size equal), the listitem row and the line-free trap; and the split of the catalogue into its own crate moves five functions by 4 to 8 bytes against the same change made inside the session crate."
+  }
 }

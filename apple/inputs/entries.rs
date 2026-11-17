@@ -1,9 +1,18 @@
 //! What a list and a timer need from UIKit (LLP 1172.005 E1, E6, E11): a scroll view's offset
 //! enters as an observation through the session's queue, and the session clock's deadline is
 //! one native wake. List policy stays in the engine; time is the host's clock, read at a wake.
-//! Reached only from the scroll reports and the wake the build selects.
-use super::*;
+//! Reached only from the scroll reports and the wake the build selects; an image or input
+//! catalogue carries them, and the session and transport catalogues do not.
+use exact_apple_session::{exact_session_run, Session};
+use exact_engine_api::*;
+use exact_scene::Target;
 use exact_scene::{Observation, Observed, Phase};
+use std::ffi::c_void;
+
+// A session whose plan has a list, a scroll view or a timer boots with the engine's input
+// part; only this catalogue reaches it.
+exact_apple_session::input_constructors!(exact_session_create_inputs, true);
+exact_apple_session::styled_input_constructors!(exact_session_create_styled_inputs, true);
 
 /// The host's monotonic clock, in milliseconds.
 pub type Now = unsafe extern "C" fn() -> f64;
@@ -101,7 +110,3 @@ pub unsafe extern "C" fn exact_session_wake(raw: *mut c_void, now: f64) -> bool 
         by_ms: Some((now - from).max(0.0)),
     }) && exact_session_run(raw)
 }
-
-#[cfg(test)]
-#[path = "inputs_tests.rs"]
-mod tests;

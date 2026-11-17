@@ -115,7 +115,7 @@ final class SessionView: UIView {
         identity = 1; snapshot = holding; super.init(frame: frame)
     }
 #endif
-    required init?(coder: NSCoder) { fatalError("create a session with a viewport") }
+    required init?(coder: NSCoder) { preconditionFailure("create a session with a viewport") }
 #if IMAGES
     let imageLoader = ImageLoader()
     var pendingImageSizes: [UInt32: (ExactSceneNaturalImageSize, String)] = [:]

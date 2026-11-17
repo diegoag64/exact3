@@ -1,7 +1,10 @@
 # Source remapping applies to every prebuilt device and simulator catalogue.
 [build]
 rustc-wrapper = "tool/remap-rustc"
-rustflags = ["--remap-path-prefix=.=exact3"]
+# Cargo's fingerprint does not see the wrapper's arguments. The second entry is inert (the
+# wrapper's later mappings win) and names the standard library's virtual path, so a catalogue
+# built before the wrapper mapped rust-src there is rebuilt.
+rustflags = ["--remap-path-prefix=.=exact3", "--remap-path-prefix=/rustc/=/rustc/"]
 
 # The catalogue and host link proxy use the device's size profile.
 [profile.release]

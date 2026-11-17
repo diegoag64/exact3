@@ -536,6 +536,7 @@ dependencies = [
 name = "exact-apple-images"
 version = "0.1.0"
 dependencies = [
+ "exact-apple-inputs",
  "exact-apple-session",
  "exact-engine-api",
  "exact-engine-images",
@@ -544,6 +545,19 @@ dependencies = [
  "exact-loader",
  "exact-scene",
  "exact-scene-images",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-apple-inputs"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-apple-session",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-loader",
+ "exact-scene",
  "serde_json",
 ]
 

@@ -1,4 +1,9 @@
-use super::*;
+use crate::entries::*;
+use exact_apple_session::{exact_session_free, exact_session_run, Session};
+use exact_engine_api::*;
+use exact_engine_interim::Interim;
+use exact_scene::Metrics;
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 struct Measured;
 impl Platform for Measured {
@@ -21,7 +26,7 @@ fn set(ms: f64) {
 }
 fn list() -> *mut c_void {
     let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/apple-list/app.contract");
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/apple-list/app.contract");
     let plan = contract::compile_path(&path).unwrap().encode();
     let links = Interim::required_links(&plan).unwrap();
     let s =
