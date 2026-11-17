@@ -36,6 +36,10 @@ checkout and ignores the pin.
 
 Cache entries are published by a rename after their payload, manifest and
 completion marker have been written. A partial or changed entry is refused.
+Each attempt stages in a directory only it holds; when two installs of one pin
+race, both succeed, and the one whose rename loses checks and uses the winner's
+entry. A stage left by a crash is removed by the next fetching install once it
+is an hour old.
 Warm reuse reads the small completion marker and compares the file set, sizes,
 modes, device/inode identities and nanosecond modification/change timestamps.
 It never reads or hashes cached payloads or the archive. This refuses missing

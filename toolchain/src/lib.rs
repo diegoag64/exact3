@@ -319,8 +319,8 @@ pub fn install(f: &Fetch) -> Result<Installed> {
         bytes
     };
     let (manifest, files) = unpack(&bytes, &f.hash, &f.target)?;
-    let stage = f.cache.join(format!(".{}-{}", f.hash, std::process::id()));
-    fs::create_dir(&stage).map_err(io)?;
+    cache::sweep(&f.cache)?;
+    let stage = cache::stage(&f.cache, &f.hash)?;
     let result = (|| {
         for (name, (content, exec)) in files {
             let path = stage.join(name);
@@ -339,19 +339,19 @@ pub fn install(f: &Fetch) -> Result<Installed> {
         )
         .map_err(io)?;
         cache::complete(&stage, &f.hash, bytes.len() as u64)?;
-        let temp_archive = stage.with_extension("tar.gz");
+        let temp_archive = stage.join(".archive");
         fs::write(&temp_archive, &bytes).map_err(io)?;
         fs::rename(temp_archive, archive).map_err(io)?;
-        fs::rename(&stage, &directory).map_err(io)?;
-        Ok(Installed {
-            directory,
-            fetched_bytes: bytes.len() as u64,
-        })
+        cache::publish(&stage, &directory, &f.hash)
     })();
+    // Until its rename succeeds the stage is this attempt's; after it, the name may be another's.
     if result.is_err() {
-        let _ = fs::remove_dir_all(stage);
+        let _ = fs::remove_dir_all(&stage);
     }
-    result
+    result.map(|()| Installed {
+        directory,
+        fetched_bytes: bytes.len() as u64,
+    })
 }
 pub fn pin(app: &Path) -> Result<String> {
     let manifest: serde_json::Value =

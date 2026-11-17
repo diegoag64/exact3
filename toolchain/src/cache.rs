@@ -123,3 +123,46 @@ pub fn check_manifest(root: &Path, manifest: &crate::Manifest) -> Result<()> {
     }
     Ok(())
 }
+
+const STAGE: &str = ".stage";
+/// A stage is a fresh directory unique to the attempt: `create_dir` is exclusive, so a name
+/// another thread or process holds is skipped, never shared.
+pub fn stage(cache: &Path, hash: &str) -> Result<std::path::PathBuf> {
+    let mut n = 0;
+    loop {
+        let stage = cache.join(format!(".{hash}.{}.{n}{STAGE}", std::process::id()));
+        match fs::create_dir(&stage) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            created => return created.map(|()| stage).map_err(io),
+        }
+    }
+}
+/// The rename publishes a complete directory at once. An installer that loses the race to
+/// another installer of the same pin succeeds once the winner's directory passes its check.
+pub fn publish(stage: &Path, directory: &Path, hash: &str) -> Result<()> {
+    match fs::rename(stage, directory) {
+        Ok(()) => Ok(()),
+        Err(_) if directory.try_exists().map_err(io)? => {
+            let _ = fs::remove_dir_all(stage);
+            check(directory, hash)
+        }
+        Err(e) => Err(io(e)),
+    }
+}
+/// A crash between staging and publishing leaves a stage. A stage is written in seconds, so one
+/// untouched for an hour has no writer; the next fetching install removes it.
+pub fn sweep(cache: &Path) -> Result<()> {
+    for entry in fs::read_dir(cache).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let stale = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age.as_secs() > 3600));
+        if name.starts_with('.') && name.ends_with(STAGE) && stale {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    Ok(())
+}

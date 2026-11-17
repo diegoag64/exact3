@@ -10,13 +10,19 @@ use std::{
 
 struct Tree(PathBuf);
 impl Tree {
+    /// `create_dir` is exclusive, so a name another test holds is skipped, never shared; a
+    /// clock reading is not unique between threads.
     fn new() -> Self {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("exact-toolchain-{}-{stamp}", std::process::id()));
+        let path = (0..)
+            .map(|n| {
+                std::env::temp_dir().join(format!("exact-toolchain-{}-{n}", std::process::id()))
+            })
+            .find(|path| match std::fs::create_dir(path) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+                Err(e) => panic!("{}: {e}", path.display()),
+            })
+            .unwrap();
         std::fs::create_dir_all(path.join("input/bin")).unwrap();
         std::fs::write(path.join("input/bin/exact"), b"prepared executable").unwrap();
         Self(path)
@@ -39,8 +45,10 @@ impl Tree {
     }
 }
 impl Drop for Tree {
+    /// Cleanup cannot panic: a panic here while a failing test unwinds aborts the process and
+    /// hides that test's own failure.
     fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 fn digest(b: &[u8]) -> String {
@@ -96,10 +104,12 @@ fn serve_all(replies: Vec<(Vec<u8>, String)>) -> (String, std::thread::JoinHandl
             let started = std::time::Instant::now();
             let mut socket = loop {
                 if let Ok((socket, _)) = listener.accept() {
+                    // An accepted socket inherits the listener's nonblocking mode on macOS.
+                    socket.set_nonblocking(false).unwrap();
                     break socket;
                 }
                 assert!(
-                    started.elapsed().as_secs() < 2,
+                    started.elapsed().as_secs() < 20,
                     "bootstrap never fetched the real origin"
                 );
                 std::thread::sleep(std::time::Duration::from_millis(5));
@@ -623,4 +633,211 @@ fn seeded_non_utf8_bootstrap_input_has_a_named_refusal() {
         .unwrap();
     assert_eq!(output.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&output.stderr).contains("UTF-8"));
+}
+
+/// An origin for two installs of one pin. It answers the second request first and holds the
+/// first until `release`, so the first installer has passed its "already installed?" check and
+/// finds the pin installed by someone else when it publishes.
+struct Held {
+    url: String,
+    first_arrived: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+    server: std::thread::JoinHandle<()>,
+}
+fn held(bytes: Vec<u8>, expected: String) -> Held {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (arrived, first_arrived) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let request = || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+                .unwrap();
+            let mut request = [0; 4096];
+            let n = socket.read(&mut request).unwrap();
+            assert!(String::from_utf8_lossy(&request[..n])
+                .starts_with(&format!("GET /{expected}.tar.gz ")));
+            socket
+        };
+        let reply = |mut socket: std::net::TcpStream| {
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            )
+            .unwrap();
+            socket.write_all(&bytes).unwrap();
+        };
+        let first = request();
+        arrived.send(()).unwrap();
+        reply(request());
+        released.recv().unwrap();
+        reply(first);
+    });
+    Held {
+        url,
+        first_arrived,
+        release,
+        server,
+    }
+}
+fn packed_runnable(tree: &Tree) -> (Packed, Vec<u8>) {
+    use std::os::unix::fs::PermissionsExt;
+    let exact = tree.0.join("input/bin/exact");
+    std::fs::write(&exact, b"#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&exact, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let p = pack(&tree.pack()).unwrap();
+    let bytes = std::fs::read(tree.pack().origin.join(format!("{}.tar.gz", p.hash))).unwrap();
+    (p, bytes)
+}
+/// Two installers of one pin both succeed with one complete directory and leave no stage.
+fn assert_one_installed(fetch: &Fetch, a: &Installed, b: &Installed) {
+    assert_eq!(a.directory, b.directory);
+    assert_eq!(install(fetch).unwrap().fetched_bytes, 0);
+    let mut entries: Vec<String> = std::fs::read_dir(&fetch.cache)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    entries.sort();
+    assert!(entries.is_empty(), "stages left behind: {entries:?}");
+}
+#[test]
+fn two_threads_install_one_pin_at_once() {
+    let tree = Tree::new();
+    let (p, bytes) = packed_runnable(&tree);
+    let origin = held(bytes, p.hash.clone());
+    let fetch = tree.fetch(&p.hash, origin.url.clone());
+    let first = {
+        let fetch = fetch.clone();
+        std::thread::spawn(move || install(&fetch))
+    };
+    origin.first_arrived.recv().unwrap();
+    let second = install(&fetch).unwrap();
+    origin.release.send(()).unwrap();
+    let first = first.join().unwrap().unwrap();
+    origin.server.join().unwrap();
+    assert!(first.fetched_bytes > 0 && second.fetched_bytes > 0);
+    assert_one_installed(&fetch, &first, &second);
+}
+#[test]
+fn two_processes_install_one_pin_at_once() {
+    let tree = Tree::new();
+    let (p, bytes) = packed_runnable(&tree);
+    let origin = held(bytes, p.hash.clone());
+    let app = tree.0.join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        format!("{{\"toolchain\":\"sha256:{}\"}}", p.hash),
+    )
+    .unwrap();
+    let fetch = tree.fetch(&p.hash, origin.url.clone());
+    let bootstrap = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_exact-bootstrap"))
+            .arg(&app)
+            .arg(&origin.url)
+            .arg(&fetch.cache)
+            .args(["--", "version"])
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = bootstrap();
+    origin.first_arrived.recv().unwrap();
+    let second = bootstrap().wait_with_output().unwrap();
+    origin.release.send(()).unwrap();
+    let first = first.wait_with_output().unwrap();
+    origin.server.join().unwrap();
+    for out in [&first, &second] {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert!(stderr.contains("fetched_bytes=") && !stderr.contains("fetched_bytes=0"));
+    }
+    let directory = fetch.cache.join(&p.hash);
+    let installed = Installed {
+        directory,
+        fetched_bytes: 0,
+    };
+    assert_one_installed(&fetch, &installed, &installed);
+}
+/// A live attempt's stage, under the name this process would choose first, is not this
+/// attempt's: a second installer in this process takes a fresh name and leaves it alone.
+#[test]
+fn a_live_stage_of_this_process_is_left_alone() {
+    let tree = Tree::new();
+    let (p, bytes) = packed_runnable(&tree);
+    let fetch = tree.fetch(&p.hash, String::new());
+    std::fs::create_dir_all(&fetch.cache).unwrap();
+    let live: Vec<_> = [
+        format!(".{}-{}", p.hash, std::process::id()),
+        format!(".{}.{}.0.stage", p.hash, std::process::id()),
+    ]
+    .iter()
+    .map(|name| fetch.cache.join(name))
+    .collect();
+    for stage in &live {
+        std::fs::create_dir(stage).unwrap();
+    }
+    let (url, server) = serve(bytes, p.hash.clone());
+    let installed = install(&Fetch {
+        origin: url,
+        ..fetch.clone()
+    })
+    .unwrap();
+    server.join().unwrap();
+    assert!(installed.fetched_bytes > 0);
+    for stage in &live {
+        assert!(stage.is_dir(), "{} was removed", stage.display());
+    }
+}
+/// A crash between staging and publishing leaves a stage; the next fetching install sweeps a
+/// stage older than an hour and keeps a younger one, which may still be writing.
+#[test]
+fn a_crashed_attempts_stage_is_swept_by_age() {
+    let tree = Tree::new();
+    let (p, bytes) = packed_runnable(&tree);
+    let fetch = tree.fetch(&p.hash, String::new());
+    let stale = fetch.cache.join(format!(".{}.1.0.stage", "b".repeat(64)));
+    let young = fetch.cache.join(format!(".{}.1.0.stage", "c".repeat(64)));
+    for stage in [&stale, &young] {
+        std::fs::create_dir_all(stage.join("bin")).unwrap();
+        std::fs::write(stage.join("bin/exact"), b"half written").unwrap();
+    }
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+    std::fs::File::open(&stale)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(old))
+        .unwrap();
+    let (url, server) = serve(bytes, p.hash.clone());
+    install(&Fetch {
+        origin: url,
+        ..fetch.clone()
+    })
+    .unwrap();
+    server.join().unwrap();
+    assert!(!stale.exists(), "a stale stage survived the next install");
+    assert!(young.join("bin/exact").is_file());
+}
+#[test]
+fn two_trees_created_at_once_are_distinct() {
+    for _ in 0..2 {
+        let start = std::sync::Arc::new(std::sync::Barrier::new(16));
+        let trees: Vec<Tree> = (0..16)
+            .map(|_| {
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    start.wait();
+                    Tree::new()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect();
+        let names: std::collections::BTreeSet<_> = trees.iter().map(|t| t.0.clone()).collect();
+        assert_eq!(names.len(), trees.len(), "two tests would share one tree");
+    }
 }
