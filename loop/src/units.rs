@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const UNITS: &str = "loop/tables/units.toml";
-pub(crate) const KEYS: &str = "whole_tables check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms max_format_files";
+pub(crate) const KEYS: &str = "whole_tables check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms max_format_files exclusive quiet warm";
 
 /// The keys the gate reads; other keys of a copy table are measurements.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -25,6 +25,15 @@ pub struct Unit {
     pub budget_ms: Option<u64>,
     pub measured_ms: Option<u64>,
     pub max_format_files: Option<usize>,
+    /// Hourly names held exclusively; `checkout` excludes every other command.
+    #[serde(default)]
+    pub exclusive: Vec<String>,
+    /// Hourly admission with no other command running.
+    #[serde(default)]
+    pub quiet: bool,
+    /// A quiet, hourly Cargo build completed before checks are admitted.
+    #[serde(default)]
+    pub warm: bool,
     gate: Option<bool>,
     #[serde(default)]
     pub paths: Vec<String>,
@@ -493,7 +502,9 @@ fn unit(file: &str, at: &str, table: &toml::Value, measuring: bool) -> Result<Un
         *path = path.trim_end_matches('/').to_string();
     }
     let refusal = match (unit.gate, &unit.package) {
+        _ if unit.warm && (unit.gate() || !unit.quiet || unit.prepare.is_some() || crate::gate::build_command(&unit.check).as_deref() != Some(unit.check.as_str())) => Some("warm requires a nonblocking quiet Cargo build without prepare; declare its build command and quiet = true"),
         _ if unit.max_format_files.is_some() && (unit.gate() || unit.check != "cargo fmt --all -- --check") => Some("max_format_files requires the hourly cargo fmt --all -- --check row"),
+        _ if unit.exclusive.iter().any(|r| r.trim().is_empty()) => Some("exclusive resources need nonempty names"),
         _ if unit.check.trim().is_empty() => Some("check is empty"),
         (Some(true), _) if !measuring && unit.budget_ms.is_none_or(|b| b == 0 || b > 60000 && unit.package.as_deref() != Some("exact-loop")) => Some("a blocking row needs budget_ms within 1..60000, or exact-loop under its named exception"),
         (Some(true), _) if !measuring && unit.measured_ms.is_none() => Some("a blocking row needs measured_ms; run scripts/gate measure <row id>"),

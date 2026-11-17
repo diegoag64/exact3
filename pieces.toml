@@ -531,6 +531,7 @@ ceiling = 3610
 grow = [
   [220, "additive ceiling validation, append and fold admission, and queue merge preservation"],
   [4, "ordered growth retention across union merges and validation against both parents"],
+  [460, "resource-aware hourly workers, compiler warming, recorded schedule acceptance and source-write refusal"],
 ]
 
 [[piece]]

@@ -13,6 +13,8 @@ reason = "The loop path must run its own correctness partitions (receipts, selec
 # hourly), `paths` and `package` (what selects it), optional `prepare`,
 # `block_on_dependency_change` and `reason`. A workspace package no unit or
 # copy record names runs `cargo test -p <name>` when its directory changes.
+# Hourly `exclusive` names cannot overlap; `checkout` excludes every other job.
+# `quiet` runs alone. A quiet nonblocking Cargo build with `warm` precedes checks.
 
 [[unit]]
 check = "cargo test -p exact-loop"
@@ -137,6 +139,7 @@ reason = "A standalone trial with its own workspace and target; its simulator co
 
 [[unit]]
 check = "cargo test --locked --manifest-path trials/vectors/Cargo.toml && cd trials/vectors && bun test geometry.test.mjs"
+exclusive = ["browser", "bun-install"]
 prepare = "bun install --frozen-lockfile && cargo test --locked --manifest-path trials/vectors/Cargo.toml --no-run"
 gate = false
 paths = ["trials/vectors", "kernel/src/svg", "kernel/src/style.rs", "contract", "plan", "web", "tools/browser/launch.mjs"]
@@ -144,6 +147,7 @@ reason = "A standalone trial with its own workspace and target (LLP 1177.019): t
 
 [[unit]]
 check = "cd trials/vectors && bun simulator.mjs"
+exclusive = ["bun-install", "cache:apple-simulator", "simulator"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 paths = ["trials/vectors"]
@@ -243,6 +247,7 @@ reason = "The complete tool suite blocks in two partitions. Cold iOS workspace c
 
 [[unit]]
 check = "cargo test -p exact-static-web -- --test-threads=1"
+exclusive = ["bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 budget_ms = 72200
@@ -305,6 +310,7 @@ reason = "The complete interim suite measured 10.23 s including build (50 passed
 
 [[unit]]
 check = "bun trials/web-copy-cut/run.mjs"
+exclusive = ["browser", "bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 paths = ["trials/web-copy-cut", "web", "apps/hello", "apps/web-fixture/counter", "apps/web-fixture/products", "host/web-js", "host/web"]
@@ -312,6 +318,7 @@ reason = "Step 2a rebuilds the cut copy and compares the same browser cases over
 
 [[unit]]
 check = "EXACT_WEB_FEED_HOURLY=1 bun test web/tests/browser.test.mjs --test-name-pattern 'feed hourly'"
+exclusive = ["browser", "bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 package = "exact-static-web"
@@ -320,6 +327,7 @@ reason = "Every feed word through four events and the closed fixture product com
 
 [[unit]]
 check = "bun test web/tests/expr-browser.test.mjs"
+exclusive = ["browser"]
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/expr", "engine", "runner", "plan"]
@@ -360,6 +368,7 @@ reason = "Whole-suite median 2.106 s justifies the complete library. Current lib
 
 [[unit]]
 check = "cargo test -p exact-apple-inputs --lib"
+exclusive = []
 gate = true
 budget_ms = 400
 measured_ms = 152
@@ -386,6 +395,7 @@ reason = "A platform's scroll report asks each page once at the reach margin, an
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test list -- --ignored"
+exclusive = ["cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "engine/interim", "apps/apple-list"]
@@ -396,6 +406,7 @@ budget_ms = 576000
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test accessibility -- --ignored"
+exclusive = ["cache:apple-device", "cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "apps/product-tabs"]
@@ -419,6 +430,7 @@ reason = "Four bounded runner trace, isolation, retirement and refusal checks bl
 
 [[unit]]
 check = "cargo test -p exact-painted --test browser padding_boxes_match_chromium -- --ignored --nocapture"
+exclusive = ["browser", "bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 package = "exact-painted"
@@ -508,6 +520,7 @@ reason = "Sixteen bounded provider tests block; busy classification after the pr
 
 [[unit]]
 check = "cargo test -p exact-static-web --test browser_fixture -- --skip seeded_active_browser_steps"
+exclusive = ["browser", "bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 budget_ms = 4600
@@ -754,6 +767,7 @@ reason = "Every distinct saves history compares emitted hostless pages with the 
 
 [[unit]]
 check = "EXACT_WEB_SAVES_PRODUCT=1 bun test web/tests/browser.test.mjs --test-name-pattern 'saves hourly|saves pass6c shapes|saves slow server recorder'"
+exclusive = ["browser", "bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 package = "exact-static-web"
@@ -843,6 +857,7 @@ reason = "Executable and compile-fail documentation examples are measured separa
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test simulator -- --ignored notes --test-threads=1"
+exclusive = ["cache:apple-device", "cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "engine", "scene", "loader", "apps/notes"]
@@ -850,6 +865,7 @@ reason = "UIKit input and the engine slice agree on a simulator owned by this ch
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test simulator -- --ignored applier_fixtures"
+exclusive = ["cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "engine"]
@@ -857,6 +873,7 @@ reason = "Boundary fixture apps compare incremental UIKit application with a fre
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test simulator -- --ignored applier_schema_comparison"
+exclusive = ["cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "engine"]
@@ -873,6 +890,7 @@ reason = "Every single operation and ordered pair compares the Apple C reader wi
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test carrier -- --ignored"
+exclusive = ["cache:apple-device", "cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "engine", "scene", "loader", "apps/notes"]
@@ -889,6 +907,7 @@ budget_ms = 200
 
 [[unit]]
 check = "cargo test -p exact-session-ios --test notes -- --ignored"
+exclusive = ["cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-session-ios"
 paths = ["apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/notes"]
@@ -908,6 +927,8 @@ budget_ms = 300
 
 [[unit]]
 check = "cargo test -p exact-session-web --lib --test conformance"
+quiet = true
+exclusive = ["bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 package = "exact-session-web"
@@ -918,6 +939,7 @@ budget_ms = 17500
 
 [[unit]]
 check = "cargo test -p exact-session-web --test cli"
+exclusive = ["bun-install"]
 prepare = "bun install --frozen-lockfile && cargo build -p exact-cli --bins"
 gate = false
 package = "exact-session-web"
@@ -928,6 +950,7 @@ budget_ms = 1800
 
 [[unit]]
 check = "cargo test -p exact-session-ios --test cli -- --ignored --test-threads=1"
+exclusive = ["cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-session-ios"
 paths = ["apple", "session/ios", "cli/src/session.rs", "session/tests/support/walk.rs", "session/src", "apps/notes", "apps/apple-list"]
@@ -974,6 +997,7 @@ budget_ms = 900
 
 [[unit]]
 check = "bun test studio/tests/canvas.test.mjs"
+exclusive = ["browser", "bun-install"]
 prepare = "bun install --frozen-lockfile && cargo build -p exact-studio-server -p exact-cli"
 gate = false
 paths = ["studio", "session/host", "session/web", "web", "apps/notes", "apps/studio"]
@@ -1001,6 +1025,7 @@ budget_ms = 5200
 
 [[unit]]
 check = "bun test web/tests/nodes-browser.test.mjs"
+exclusive = ["browser"]
 gate = false
 paths = ["web", "apps/web-fixture/nodes", "kernel/tables/schema.json"]
 requires = ["command -v bun", "test -n \"$CHROME\" && test -x \"$CHROME\""]
@@ -1017,6 +1042,8 @@ budget_ms = 1100
 
 [[unit]]
 check = "bun test web/tests/clock-browser.test.mjs"
+quiet = true
+exclusive = ["browser"]
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/clock", "engine", "model", "runner", "tools/browser/launch.mjs"]
@@ -1045,6 +1072,7 @@ budget_ms = 8200
 
 [[unit]]
 check = "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --skip crash_holder_child"
+exclusive = ["cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-session-ios"
 paths = ["apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/notes", "apps/apple-list"]
@@ -1053,6 +1081,7 @@ reason = "The list fixture's walk, engine against iOS, with a live development c
 
 [[unit]]
 check = "bun test web/tests/styles-browser.test.mjs"
+exclusive = ["browser", "bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 paths = ["web", "tools/browser/launch.mjs", "contract", "kernel/tables/schema.json"]
@@ -1111,6 +1140,7 @@ reason = "All event checks include the 45-artifact main baseline and the four re
 
 [[unit]]
 check = "bun test web/tests/events-browser.test.mjs web/tests/finite-browser.test.mjs"
+exclusive = ["browser"]
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/events", "engine", "runner", "plan", "tools/browser/launch.mjs"]
@@ -1118,6 +1148,7 @@ reason = "Chrome's own listeners and frames compare eleven accepted event kinds 
 
 [[unit]]
 check = "bun test ./web/tests/sources-browser.test.mjs ./web/tests/sources-requests.test.mjs ./web/tests/src3-browser.test.mjs"
+exclusive = ["browser"]
 gate = false
 paths = ["web", "apps/web-fixture/sources", "apps/web-fixture/requests", "apps/web-fixture/src3-items", "apps/web-fixture/src3-constructors", "engine", "runner", "plan"]
 requires = ["command -v bun"]
@@ -1125,6 +1156,7 @@ reason = "Every source row form compares Chrome with the hostless engine, includ
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test images image_loader_presented_and_six_native_mutations -- --ignored --nocapture"
+exclusive = ["cache:apple-simulator", "simulator"]
 gate = false
 paths = ["apple/swift/ImageLoader.swift", "apple/swift/ImageView.swift", "apple/tool/tests/images", "apple/tool/tests/images.rs", "apps/apple-images"]
 reason = "An isolated UIKit image host uses real URLSession against delayed loopback responses; native readbacks, pixels and six product mutations are checked on its own simulator. The product comparison runs in its own hourly row."
@@ -1172,6 +1204,7 @@ reason = "Deliberately slow launch and the real web host compare handle and bloc
 
 [[unit]]
 check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test handles_ios -- --ignored --nocapture"
+exclusive = ["cache:apple-simulator", "simulator"]
 prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --test handles_ios --no-run"
 gate = false
 paths = ["session", "cli", "apple", "apps/notes", "apps/hello"]
@@ -1179,6 +1212,7 @@ reason = "Notes and hello use pooled simulators to compare handle opens with blo
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --lib --test resident_sources prebuilt -- --ignored --test-threads=1"
+exclusive = ["cache:apple-simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "engine", "session/host"]
@@ -1187,6 +1221,7 @@ reason = "The content-keyed development host rebuilds changed Swift inputs, refu
 
 [[unit]]
 check = "cargo test -p exact-session-ios --test prebuilt -- --ignored --test-threads=1"
+exclusive = ["cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-session-ios"
 paths = ["apple", "session/ios", "session/host", "session/src/handles.rs"]
@@ -1195,6 +1230,7 @@ reason = "Three warm handle opens each of hello, notes and an external app reuse
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test ratchets -- --ignored"
+exclusive = ["cache:apple-device"]
 prepare = '''cargo build -p exact-apple-tool --release --examples --config apple/tool/release.toml && cargo run -p exact-apple-tool -- prebuild device'''
 gate = false
 package = "exact-apple-tool"
@@ -1204,6 +1240,7 @@ reason = "The device size ratchet links unsigned release products from the prepa
 
 [[unit]]
 check = "target/release/examples/input-check"
+exclusive = ["cache:apple-device"]
 prepare = '''cargo build -p exact-apple-tool --release --examples --config apple/tool/release.toml'''
 gate = true
 paths = ["apple/tool", "."]
@@ -1214,6 +1251,7 @@ budget_ms = 300
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test images image_product_compares -- --ignored --nocapture"
+exclusive = ["cache:apple-simulator"]
 gate = false
 paths = ["apple", "engine/images", "engine/api/images", "engine/interim", "scene", "apps/apple-images"]
 reason = "The real image product receives twelve row URLs, compares UIKit pixels and accessibility, reuses and retires views, settles natural dimensions, reads cached-revision time and decoded memory, and refuses leaked views and stale replies on its own simulator."
@@ -1248,6 +1286,7 @@ reason = "The standalone optional package harnesses run hourly. Their source, AB
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test images feature_bytes_follow_the_image_plan -- --ignored --nocapture"
+exclusive = ["cache:apple-device"]
 gate = false
 paths = ["apple", "engine/images", "engine/api/images", "engine/interim", "scene", "apps/apple-images"]
 requires = ["xcrun --sdk iphoneos --show-sdk-path"]
@@ -1265,6 +1304,7 @@ reason = "The fast pool half refuses dirty reuse, duplicate holders, dead-holder
 
 [[unit]]
 check = "cargo test -p exact-session-ios --test pool -- --ignored --test-threads=1"
+exclusive = ["cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-session-ios"
 paths = ["session/ios", "session/host", "apple"]
@@ -1272,6 +1312,7 @@ requires = ["xcrun --find simctl"]
 reason = "The real platform half installs and launches the host, removes a seeded data container, reuses its booted device under 3000 ms and deletes the pool at its last close."
 [[unit]]
 check = "bun test web/tests/wprops-browser.test.mjs"
+exclusive = ["browser"]
 gate = false
 paths = ["web", "apps/web-fixture/wprops", "tools/browser/launch.mjs"]
 requires = ["command -v bun"]
@@ -1280,6 +1321,7 @@ reason = "Literal browser references, native lazy-loading requests, resource and
 
 [[unit]]
 check = "bun test web/tests/reach-browser.test.mjs"
+exclusive = ["browser"]
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/reach", "engine", "runner", "plan", "tools/browser/launch.mjs"]
@@ -1323,6 +1365,7 @@ reason = "The app manifest's real validator admits lowercase content pins and re
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test image_resident -- --ignored --nocapture --test-threads=1"
+exclusive = ["cache:apple-simulator", "simulator"]
 prepare = "cargo build -p exact-cli --bins"
 gate = false
 package = "exact-apple-tool"
@@ -1338,12 +1381,14 @@ reason = "Documentation compilation stays hourly while the complete optimized li
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test text_styles -- --ignored --nocapture --test-threads=1"
+exclusive = ["cache:apple-simulator", "simulator"]
 gate = false
 paths = ["apple/swift/Heading.swift", "apple/swift/Applier.swift", "apple/swift/TextStyle.swift", "apple/swift/Typography.swift", "apple/development/Listener.swift", "apple/tool/tests/text_styles.rs", "apple/tool/tests/typography", "scene/build.rs", "scene/tables/scene.json", "apps/apple-text"]
 reason = "Independent UIKit labels compare font weights, alignment and intrinsic widths in light and dark at two content sizes, including a semibold heading and five native refusal seeds. The line-height comparison reads kernel and label height, first and subsequent baselines, line count and pixels against independent UIKit labels; measured-only and drawn-only mutations are refused. Paragraph modes compare line counts and visible ink bands with independent UIKit labels; wrong clamping, whitespace and ellipsis are refused. Letter spacing compares both measured widths and browser-relative advances, including removal. Font traits, tabular features, ten equal digit advances and decorations compare attributes and pixels through updates; dropped kerning, numeric features, italic and underline are refused. The product fixture retains every pending build refusal."
 
 [[unit]]
 check = "bun test web/tests/routes/browser.test.mjs"
+exclusive = ["browser"]
 gate = false
 package = "exact-web-routes-check"
 paths = ["web", "apps/web-fixture/routes", "location", "route", "runner", "engine"]
@@ -1371,6 +1416,7 @@ reason = "Root lowering compares finite CSS, cold and live metadata, reader piec
 
 [[unit]]
 check = "bun test web/tests/root-browser.test.mjs"
+exclusive = ["browser"]
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture", "runner", "tools/browser/launch.mjs"]
@@ -1378,6 +1424,7 @@ reason = "Chrome compares finite style alternatives across state and row frames 
 
 [[unit]]
 check = "bun test ./apple/tool/tests/typography/letter-browser.test.mjs"
+exclusive = ["browser"]
 gate = false
 paths = ["apple/tool/tests/typography", "apple/swift/Typography.swift", "scene/tables/scene.json", "tools/browser/launch.mjs"]
 requires = ["command -v bun"]
@@ -1385,6 +1432,8 @@ reason = "The browser measures every spacing input, including both line edges an
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test product_paths device_products_ignore_checkout_path -- --ignored --exact --nocapture"
+quiet = true
+exclusive = ["cache:apple-device"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "engine", "scene", "kernel", "plan", "runner", "contract", "apps/hello", "apps/notes"]
@@ -1393,6 +1442,7 @@ reason = "Hello and notes device executables and every unsigned bundle file have
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test fields -- --ignored --nocapture"
+exclusive = ["cache:apple-device", "cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "apps/apple-fields"]
@@ -1408,6 +1458,7 @@ reason = "The optional native catalogue carries field hints, resolves autofill q
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test alerts -- --ignored --nocapture"
+exclusive = ["cache:apple-device", "cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "engine", "apps/apple-alerts"]
@@ -1423,6 +1474,7 @@ reason = "The optional native input door runs authored activation, close and can
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test appearance -- --ignored --nocapture"
+exclusive = ["cache:apple-device", "cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "apps/apple-appearance"]
@@ -1438,6 +1490,7 @@ reason = "The shared scene preserves inherited pointer eligibility, opacity-inde
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test navigation -- --ignored --nocapture"
+exclusive = ["cache:apple-device", "cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "engine", "apps/apple-navigation"]
@@ -1467,6 +1520,7 @@ reason = "Origin field shapes and serialized records block in exact-session's st
 
 [[unit]]
 check = "CARGO_INCREMENTAL=0 CHROME_NO_SANDBOX=1 bun test web/tests/bar.test.mjs && CARGO_INCREMENTAL=0 CHROME_NO_SANDBOX=1 bun web/tests/bar-driver.mjs --build"
+exclusive = ["browser"]
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture", "engine", "runner", "plan", "tools/browser/launch.mjs", "package.json", "bun.lock"]
@@ -1494,3 +1548,18 @@ gate = false
 paths = ["session/tests/style_cost.rs", "engine/style", "engine/interim", "contract", "apps/notes"]
 requires = ["command -v sw_vers"]
 reason = "macOS retired-instruction counters read a single why observation and the inherited and token-edit workloads as minima of seven release samples."
+
+# Compiler outputs exist before browser hooks and CLI walks start.
+[[unit]]
+check = "cargo build --workspace --bins --tests"
+gate = false
+paths = ["."]
+quiet = true
+warm = true
+
+# The workspace includes the SVG expansion wall bounds.
+[[unit]]
+check = "cargo test --workspace --no-fail-fast"
+gate = false
+paths = ["."]
+quiet = true

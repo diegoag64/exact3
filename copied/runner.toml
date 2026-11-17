@@ -93,6 +93,7 @@ warm_result = "6 passed; 182 assertions"
 [[copy.verification]]
 name = "chrome"
 check = "bun canvas/tests/cases.mjs --chrome"
+exclusive = ["browser", "bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 warm_wall_seconds = 0.011
