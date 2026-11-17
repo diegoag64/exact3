@@ -14,7 +14,7 @@ if(!visible&&old&&old.styles!==hostStyles){
  });
  regionCache.set(identity,{...old,value:refresh(old.value),styles:hostStyles});
 }
-const value=region(id,key,visible||!old||!old.value.length,version,compute,members),current=regionCache.get(identity);
+const value=region(id,key,visible||!old||!old.value.length||(typeof hostReading!=='undefined'&&hostReading),version,compute,members),current=regionCache.get(identity);
 if(current)current.styles=hostStyles;
 return value;
 }"#;

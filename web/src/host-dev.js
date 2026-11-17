@@ -1,6 +1,6 @@
 // The applied projection is also the revision boundary; unchanged turns publish nothing.
 // A held page (the helper's EXACT_SESSION_HOLD_PRESENTATION) applies and never presents.
-let hostApplied=0,hostPresented=0,hostStamp=null,hostRows=[],hostInput={};
+let hostApplied=0,hostPresented=0,hostStamp=null,hostRows=[],hostInput={},hostReading=false;
 for(const kind of ['click','input','popstate'])addEventListener(kind,event=>{hostInput[kind]={trusted:event.isTrusted,serial:(hostInput[kind]?.serial||0)+1};},true);
 const hostCommit=commitView;
 commitView=()=>{
@@ -25,9 +25,13 @@ function hostTexts(row,out=[]){
   for(const child of row.children||[])hostTexts(child,out);
   return out;
 }
+// A named text read uses current page inputs, including deferred covered bindings.
+// Reading prepares no DOM and advances no revision; normal turns keep covered rows.
+if(typeof kept==='function'){const hostKept=kept;kept=(id,key,inputs,compute)=>hostReading?compute():hostKept(id,key,inputs,compute);}
+function hostReadRows(){hostReading=true;try{return view();}finally{hostReading=false;}}
 r.sessionHost={
   node:id=>[...r.querySelectorAll('[data-testid]')].find(n=>n.dataset.testid===id),
-  texts:id=>hostTexts(hostFind(hostRows,id)),
+  texts:id=>hostTexts(hostFind(hostReadRows(),id)),
   setTokens(styles,sites){hostStyles=styles;hostSites.splice(0,hostSites.length,...sites);prepared=view();commitView();},
   style(id,property){
     const schema=hostStyleSchema[property];if(!schema)throw Error('No schema style property '+property+'; use a schema style property');
@@ -81,11 +85,19 @@ r.sessionHost={
     if(!entry)throw Error('No rendered development site for '+id+'; inspect a mounted test id');
     return {file:entry.file,site:entry.site};
   },
-  // `lookup`: each element a plan site in `sites` made, in tree order, with the keys of the rows
-  // it is in, outermost first. A row's elements share `data-k` `n<node>r<region>:<key JSON>:<ordinal>`.
+  // Lookup returns emitter row keys in lexical order, without duplicate-key ordinals.
+  // Scoped identities carry all enclosing [region, key] frames; legacy rows carry one.
   mounted:sites=>[...r.querySelectorAll('[data-site]')].filter(n=>sites.includes(+n.dataset.site)).map(n=>{
     const keys=[];let row;
-    for(let e=n;e&&e!==r;e=e.parentElement){const m=/^n\d+(r\d+:.*):\d+$/.exec(e.dataset.k||'');if(m&&m[1]!==row){row=m[1];keys.unshift(row.slice(row.indexOf(':')+1));}}
+    for(let e=n;e&&e!==r;e=e.parentElement){
+      const identity=e.dataset.k||'',scoped=/^(?:n\d+|m\d+-\d+)(\[.*)$/s.exec(identity);
+      if(scoped){
+        let frames;try{frames=JSON.parse(scoped[1]);}catch{throw Error('Invalid emitted row frames; rebuild the development publication');}
+        if(!Array.isArray(frames)||frames.some(f=>!Array.isArray(f)||f.length!==2||!Number.isInteger(f[0])||typeof f[1]!=='string'||!/:\d+$/.test(f[1])))throw Error('Invalid emitted row frame; rebuild the development publication');
+        keys.push(...frames.map(([,key])=>key.slice(0,key.lastIndexOf(':'))));break;
+      }
+      const m=/^n\d+(r\d+:.*):\d+$/.exec(identity);if(m&&m[1]!==row){row=m[1];keys.unshift(row.slice(row.indexOf(':')+1));}
+    }
     return {site:+n.dataset.site,keys,node:null,test_id:n.dataset.testid??null};
   }),
   // `wait web --state`: each root state path's committed value in the persisted text form

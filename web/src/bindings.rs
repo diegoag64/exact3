@@ -384,6 +384,70 @@ for(const size of [8,64])for(const phase of ['warm','cold','delayed']){{bindingC
         }
     }
     #[test]
+    fn covered_text_read_matches_fresh_with_one_changed_walk_and_no_repeat_work() {
+        let compiled = contract::compile(
+            "component App\n  state count = 0\n  view\n    column\n      text `${count}`\n",
+        )
+        .unwrap();
+        let mut plan = Plan::new(&compiled);
+        plan.facts.development = true;
+        plan.facts.binding_graph.set(true);
+        let view = hidden(
+            &plan,
+            0,
+            &Scope::default(),
+            ",inert:covered",
+            "sample()".into(),
+        )
+        .unwrap();
+        for seed in ["", "stale-read", "excess"] {
+            let hook = "||(typeof hostReading!=='undefined'&&hostReading)";
+            assert_eq!(view.matches(hook).count(), 1);
+            let view = if seed == "stale-read" {
+                view.replace(hook, "")
+            } else {
+                view.clone()
+            };
+            let runtime = if seed == "excess" {
+                RUNTIME.replace(
+                    "const value=compute();",
+                    "const value=(compute(),compute());",
+                )
+            } else {
+                RUNTIME.into()
+            };
+            let script = format!(
+                r#"{EQUALITY}{runtime}
+const $work={{}},hostStyles={{0:''}},k='';let covered=false,hostReading=false,s0=0,n=0,visits=0;
+function sample(){{return Array.from({{length:n}},(_,id)=>{{visits++;return {{text:String(s0),attrs:{{'data-site':0,style:''}}}};}});}}
+const view=()=>{view};
+for(n of [8,64]){{bindingCache.clear();regionCache.clear();covered=false;s0=0;view();covered=true;s0=1;
+ const start=performance.now(),before=visits;view();if(visits!==before)process.exit(3);
+ hostReading=true;const actual=view(),changed=visits-before;
+ const fresh=sample();if(JSON.stringify(actual)!==JSON.stringify(fresh))process.exit(1);
+ const after=visits;for(let i=0;i<8;i++)view();hostReading=false;
+ if(changed>n||visits!==after)process.exit(2);
+ console.log(JSON.stringify({{n,changed,repeat:visits-after,ms:performance.now()-start}}));}}
+"#
+            );
+            let output = std::process::Command::new("bun")
+                .args(["-e", &script])
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.success(),
+                seed.is_empty(),
+                "{seed}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            eprintln!(
+                "covered read law {seed:?}: {} {}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout)
+            );
+        }
+    }
+    #[test]
     fn cache_refusal_requires_one_rollback_anchor() {
         assert!(rollback("function putBack(saved){", false).is_ok());
         assert!(rollback("restore(saved);turn.error=error;", true).is_ok());

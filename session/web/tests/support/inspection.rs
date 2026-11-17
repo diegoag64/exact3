@@ -225,3 +225,110 @@ fn inspection_development_bytes_and_printed_positions() {
     }
     eprintln!("inspection development bytes: notes total: +{total} raw");
 }
+
+#[test]
+fn mounted_keys_follow_emitted_frames_and_refuse_missing_or_reversed_keys() {
+    let mut running = Running::launch("");
+    let mut reference =
+        Interim::launch(&source_app(), &running.scratch.path().join("reference")).unwrap();
+    loaded(&mut running.host);
+    loaded(&mut reference);
+    let site = running
+        .probe("+document.body.sessionHost.node('title-1').dataset.site")
+        .as_u64()
+        .unwrap();
+    let read = |host: &mut dyn Host| {
+        let Answered::Mounted(rows) = host.send(Record::Mounted(vec![site])).result.unwrap() else {
+            panic!("mounted rows")
+        };
+        rows.into_iter()
+            .map(|row| (row.test_id, row.keys.unwrap_or_default()))
+            .collect::<Vec<_>>()
+    };
+    let expected = read(&mut reference);
+    assert_eq!(expected.len(), 3);
+    assert!(expected.iter().all(|(_, keys)| keys.len() == 2));
+    assert_eq!(read(&mut running.host), expected);
+    let answer = running.host.send(Record::SetToken {
+        name: "note.ink".into(),
+        value: "#B91C1C".into(),
+    });
+    assert!(answer.result.is_ok());
+    assert_eq!(read(&mut running.host), expected);
+    running.probe("self.savedMounted=document.body.sessionHost.mounted;true");
+    for mutation in ["[]", "row.keys.slice().reverse()"] {
+        running.probe(&format!("document.body.sessionHost.mounted=sites=>savedMounted(sites).map(row=>({{...row,keys:{mutation}}}));true"));
+        assert_ne!(read(&mut running.host), expected, "seed {mutation}");
+        eprintln!("mounted keys seed refused: {mutation}");
+    }
+    running.probe("document.body.sessionHost.mounted=savedMounted;self.savedKey=document.body.sessionHost.node('title-1').dataset.k;true");
+    for key in ["n3[", "n3[[1,\"no-ordinal\"]]"] {
+        running.probe(&format!(
+            "document.body.sessionHost.node('title-1').dataset.k={};true",
+            json!(key)
+        ));
+        let refusal = running
+            .host
+            .send(Record::Mounted(vec![site]))
+            .result
+            .unwrap_err();
+        assert!(
+            refusal
+                .message
+                .contains("rebuild the development publication"),
+            "{refusal:?}"
+        );
+    }
+    running.probe("document.body.sessionHost.node('title-1').dataset.k=savedKey;true");
+    assert!(reference.send(Record::Close).result.is_ok());
+}
+
+#[test]
+fn mounted_frame_work_is_bounded_and_refuses_excess_reads() {
+    let source = include_str!("../../../../web/src/host-dev.js");
+    let start = "  mounted:sites=>";
+    let end = "  // `wait web --state`";
+    assert_eq!(source.matches(start).count(), 1);
+    assert_eq!(source.matches(end).count(), 1);
+    let method = source
+        .split_once(start)
+        .unwrap()
+        .1
+        .split_once(end)
+        .unwrap()
+        .0;
+    // For one selected site, N mounted elements and D lexical frames per element,
+    // one native query enumerates N elements; the decoder then reads at most
+    // N + M*(3 + 8D) node fields/frame entries (M selected).
+    for seed in ["", "excess", "missing"] {
+        let script = format!(
+            r#"
+let reads=0,queries=0;
+const parse=JSON.parse;
+JSON.parse=text=>{{const frames=parse(text);return new Proxy(frames,{{get(a,k){{if(/^\d+$/.test(String(k))){{reads++;return new Proxy(a[k],{{get(f,j){{if(/^\d+$/.test(String(j)))reads++;return f[j];}}}});}}return a[k];}}}});}};
+const r={{querySelectorAll:()=>{{queries++;return nodes;}}}},check={{mounted:sites=>{method}}};
+let nodes=[];
+for(const n of [8,64]){{
+ nodes=Array.from({{length:n}},(_,id)=>({{parentElement:r,dataset:new Proxy({{site:'3',testid:'row-'+id,k:'n3'+JSON.stringify([[4,'"outer:[]":0'],[5,id+':2']])}},{{get(a,k){{reads++;return a[k];}}}})}}));
+ reads=0;queries=0;const start=performance.now();if({seed:?}==='excess')check.mounted([3]);
+ const actual=check.mounted([3]);if({seed:?}==='missing')actual.forEach(row=>row.keys=[]);
+ if(actual.length!==n||actual.some((row,id)=>JSON.stringify(row.keys)!==JSON.stringify(['"outer:[]"',String(id)])))process.exit(1);
+ if(queries>1||reads>n+n*(3+8*2))process.exit(2);
+ console.log(JSON.stringify({{n,queries,reads,bound:n+n*(3+8*2),ms:performance.now()-start}}));
+}}
+"#
+        );
+        let output = Command::new("bun").args(["-e", &script]).output().unwrap();
+        assert_eq!(
+            output.status.success(),
+            seed.is_empty(),
+            "{seed}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        eprintln!(
+            "mounted frame law {seed:?}: {} {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+}

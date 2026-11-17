@@ -205,6 +205,8 @@ grow = [
   [96, "Browser entries push tab selections, restore eligible keyed focus and independent scroller offsets after layout, and retry later content within the active tree"],
   [90, "Covered development rows refresh the publication style prefix without reevaluating retained bindings; a counted acceptance check refuses stale styles and repeated work"],
   [8, "Covered development regions prepare their first nonempty publication after a cold launch; the counted check retains its empty-publication seed"],
+  [68, "Named development text reads refresh deferred covered inputs without publication; a counted fresh-projection law refuses stale reads and excess work"],
+  [8, "Development lookup decodes and validates scoped lexical row frames while retaining the legacy identity reader"],
   [3, "The pinned formatter wraps the counted cold-publication fixture"],
 ]
 

@@ -90,7 +90,7 @@ impl Running {
             for name in ["index.html", "routes/1.html", "404.html"] {
                 let path = publication.join(name);
                 let html = std::fs::read_to_string(&path).unwrap();
-                let seeded = html.replace("texts:id=>hostTexts(hostFind(hostRows,id)),", "texts:id=>{const value=hostTexts(hostFind(hostRows,id)),old=hostReads.get(id);hostReads.set(id,value);return old||value;},");
+                let seeded = html.replace("texts:id=>hostTexts(hostFind(hostReadRows(),id)),", "texts:id=>{const value=hostTexts(hostFind(hostReadRows(),id)),old=hostReads.get(id);hostReads.set(id,value);return old||value;},");
                 let seeded = seeded.replace(
                     "r.sessionHost={",
                     "const hostReads=new Map();r.sessionHost={",
@@ -426,3 +426,73 @@ fn delayed_body_refuses_the_unsafe_poll_seed() {
 
 #[path = "unrouted.rs"]
 mod unrouted;
+
+#[test]
+fn covered_text_reads_follow_current_inputs_and_refuse_a_retained_read() {
+    for seed in ["", "covered-read"] {
+        let mut running = Running::launch("");
+        let mut reference = exact_session_host_interim::Interim::launch(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes"),
+            &running.scratch.path().join("reference"),
+        )
+        .unwrap();
+        inspection::loaded(&mut running.host);
+        inspection::loaded(&mut reference);
+        for record in [
+            Record::Press("row-1".into()),
+            Record::Type {
+                test_id: "title".into(),
+                text: "Before refusal".into(),
+            },
+            Record::Open("/nowhere".into()),
+        ] {
+            assert!(running.host.send(record.clone()).result.is_ok());
+            assert!(reference.send(record).result.is_ok());
+        }
+        if seed == "covered-read" {
+            running.probe("(()=>{const h=document.body.sessionHost;h.texts=id=>{const n=h.node(id);return n?[n.value??n.textContent]:[]};return true;})()");
+        }
+        let before = running.probe("document.body.sessionHost.frame()");
+        let expected = serde_json::to_value(
+            reference
+                .send(Record::Texts("title".into()))
+                .result
+                .unwrap(),
+        )
+        .unwrap();
+        let actual = serde_json::to_value(
+            running
+                .host
+                .send(Record::Texts("title".into()))
+                .result
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            actual == expected,
+            seed.is_empty(),
+            "{seed}: {actual} != {expected}"
+        );
+        assert_eq!(running.probe("document.body.sessionHost.frame()"), before);
+        assert!(running.host.send(Record::Back).result.is_ok());
+        assert!(reference.send(Record::Back).result.is_ok());
+        let expected = serde_json::to_value(
+            reference
+                .send(Record::Texts("title".into()))
+                .result
+                .unwrap(),
+        )
+        .unwrap();
+        let actual = serde_json::to_value(
+            running
+                .host
+                .send(Record::Texts("title".into()))
+                .result
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(actual, expected, "the read preserves the returning draft");
+        assert!(reference.send(Record::Close).result.is_ok());
+        eprintln!("covered text acceptance {seed:?}: passed");
+    }
+}
