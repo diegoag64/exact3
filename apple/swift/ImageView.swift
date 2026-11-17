@@ -17,7 +17,7 @@ final class SceneImageView: UIImageView {
         return false
 #endif
     }
-    private var onNatural: ((CGSize) -> Void)?
+    private var onNatural: ((CGSize?) -> Void)?
     private var decodedOnMain = false
     private var authoredTint: UIColor?
     deinit { if let (url, ticket) = interest { loader?.cancel(url, ticket) } }
@@ -27,7 +27,7 @@ final class SceneImageView: UIImageView {
         interest = nil; image = nil; pixels = .zero; natural = .zero
     }
     func configure(source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,
-                   loader: ImageLoader, seed: String = "", onNatural: ((CGSize) -> Void)? = nil) {
+                   loader: ImageLoader, seed: String = "", onNatural: ((CGSize?) -> Void)? = nil) {
         let refit = self.fit != fit
         self.onNatural = onNatural
 #if DEVELOPMENT
@@ -44,6 +44,7 @@ final class SceneImageView: UIImageView {
             let retain = !source.isEmpty && self.kind != 2 && kind != 2
             cancelImage(); self.source = source; self.kind = kind; self.loader = loader
             if retain { image = previous; natural = previousSize }
+            if source.isEmpty && !seeded("image-clear-unreported") { onNatural?(nil) }
             if kind == 2 {
                 image = UIImage(systemName: source)
                 if image == nil { NSLog("Exact refused image: unknown system symbol %@; choose an installed system symbol", source) }

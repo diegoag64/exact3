@@ -31,6 +31,7 @@ final class AcceptanceScene: UIResponder, UIWindowSceneDelegate {
         let window = UIWindow(windowScene: scene); window.rootViewController = controller
         self.window = window; window.makeKeyAndVisible()
         loader = ImageLoader(); loader.seed = seed
+        if args.contains("--flights-only") { checkFlights(seed); return }
         for (i, fit) in [1,2,3,4,5,2,2,2,2,2,2,2].enumerated() {
             let view = SceneImageView(frame: CGRect(x: (i % 3) * 100, y: 80 + (i / 3) * 100, width: 80, height: 80))
             controller.view.addSubview(view); views.append(view)
@@ -110,4 +111,62 @@ func residentBytes() -> UInt64 {
     }
     precondition(result == KERN_SUCCESS)
     return info.resident_size
+}
+
+// Decode flights over real HTTP and real decoding, each on its own loader so counts are its own.
+final class FlightChecks {
+    var failures: [String] = []
+    var loaders: [ImageLoader] = []
+    var joinedCancelled = 0, joinedDelivered = 0, abandonedDelivered = 0
+    var scales: [CGFloat: CGFloat] = [:], cachedScale: CGFloat = 0
+    func loader(_ seed: String) -> ImageLoader { let l = ImageLoader(); l.seed = seed; loaders.append(l); return l }
+    func start(_ base: String, _ seed: String) {
+        let size = CGSize(width: 80, height: 80)
+        // A waiter cancelled when the decode starts does not end the flight another joined.
+        let joined = loader(seed), url = URL(string: base + "/decode-flight/fast")!
+        var ticket: UUID!
+        joined.beforeDecode = { [unowned self, unowned joined] _ in
+            joined.beforeDecode = nil
+            joined.cancel(url, ticket)
+            joined.load(url, pixels: size, fit: 2) { _ in self.joinedDelivered += 1 }
+        }
+        ticket = joined.load(url, pixels: size, fit: 2) { _ in self.joinedCancelled += 1 }
+        // A flight whose only waiter cancels decodes and caches nothing.
+        let abandoned = loader(seed), gone = URL(string: base + "/decode-abandoned/fast")!
+        var cancelled: UUID!
+        abandoned.beforeDecode = { [unowned abandoned] _ in abandoned.beforeDecode = nil; abandoned.cancel(gone, cancelled) }
+        cancelled = abandoned.load(gone, pixels: size, fit: 2) { _ in self.abandonedDelivered += 1 }
+        // Two display scales on one flight are two decodes; each waiter and the cache get their own.
+        let scaled = loader(seed), shared = URL(string: base + "/decode-scale/fast")!
+        for scale in [CGFloat(2), 3] {
+            scaled.load(shared, pixels: size, fit: 4, scale: scale) { [unowned self, unowned scaled] result in
+                self.scales[scale] = (try? result.get())?.image.scale ?? 0
+                guard self.scales.count == 2 else { return }
+                scaled.load(shared, pixels: size, fit: 4, scale: 3) { self.cachedScale = (try? $0.get())?.image.scale ?? 0 }
+            }
+        }
+    }
+    var done: Bool { joinedDelivered > 0 && scales.count == 2 }
+    func report() -> [String: Any] {
+        let (joined, abandoned, scaled) = (loaders[0], loaders[1], loaders[2])
+        if joinedCancelled != 0 || joinedDelivered != 1 || joined.requests != 1 || joined.decodes != 1 { failures.append("decode-flight-lifetime") }
+        if abandonedDelivered != 0 || abandoned.decodedBytes != 0 || abandoned.decodes != 0 { failures.append("decode-abandoned-work") }
+        if scales != [2: 2, 3: 3] || cachedScale != 3 || scaled.requests != 1 || scaled.decodes != 2 { failures.append("decode-scale-key") }
+        return ["failures": failures, "imageRequests": joined.requests, "decodes": loaders.map { $0.decodes }, "requests": loaders.map { $0.requests },
+                "joined": [joinedCancelled, joinedDelivered], "scales": scales.map { "\($0.key)=\($0.value)" }.sorted(), "cachedScale": cachedScale]
+    }
+}
+extension ImageAcceptance {
+    func checkFlights(_ seed: String) {
+        let checks = FlightChecks(); checks.start(base, seed)
+        func finish() {
+            if !checks.done && CACurrentMediaTime()-started < 10 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: finish); return }
+            // Late deliveries to cancelled or abandoned waiters arrive within this settle.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                try! JSONSerialization.data(withJSONObject: checks.report(), options: [.sortedKeys]).write(to: documents.appendingPathComponent("images.json"))
+            }
+        }
+        finish()
+    }
 }

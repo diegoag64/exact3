@@ -7,7 +7,8 @@ pub struct ImageSize {
     pub revision: u64,
     pub node: Node,
     pub generation: u32,
-    /// The resolved source shown when this decode was requested.
+    /// The resolved source shown when this decode was requested. Empty, with zero dimensions,
+    /// when the source was cleared: the image's natural size is removed.
     pub source: String,
     pub width: f32,
     pub height: f32,
@@ -15,6 +16,7 @@ pub struct ImageSize {
 pub trait ImageObservations {
     /// One turn for the changed dimensions in this batch. Equal dimensions return `Idle`
     /// before making a turn; retired identities and changed sources are dropped.
-    /// Every record is checked before any dimension changes; an entirely stale batch is `Dropped`.
+    /// Every record is checked before any dimension changes, and two different dimensions for
+    /// one image are `AppRefused`; an entirely stale batch is `Dropped`.
     fn image_sizes(&mut self, sizes: &[ImageSize]) -> Verdict;
 }

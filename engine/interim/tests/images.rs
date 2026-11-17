@@ -196,3 +196,151 @@ fn image_companion_keeps_each_visits_route_and_refuses_a_missing_route_seed() {
     seed.entries[0].route = 0;
     assert!(!accepts(&seed));
 }
+
+fn source_changes() -> Imaged {
+    let source = "component App\n  state src = \"first.png\"\n  action clear\n    src = \"\"\n  action replace\n    src = \"second.png\"\n  view\n    column align-items=\"flex-start\"\n      image src aria-label=\"Photo\"\n      button \"Clear\" press=clear testId=\"clear\"\n      button \"Replace\" press=replace testId=\"replace\"\n";
+    let plan = contract::compile(source).unwrap();
+    let mut e = Interim::from_plan(
+        &plan.encode(),
+        83,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::ALL,
+    )
+    .unwrap();
+    e.open("/").unwrap();
+    Imaged::new(e, 83).unwrap()
+}
+fn press(e: &mut Imaged, name: &str) {
+    let Answered::Node(Some(node)) = e
+        .sync(Question::Find {
+            test_id: name.into(),
+        })
+        .unwrap()
+    else {
+        panic!("fixture control {name} missing")
+    };
+    // The image session posts a press it has resolved against its own scene.
+    assert_eq!(e.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(e.run(), Verdict::Accepted);
+}
+fn intrinsic(e: &Imaged, node: Node) -> Option<(f32, f32)> {
+    e.image_read(|k, _, _| k.arena().intrinsic(k.node(node).unwrap().key.index))
+        .unwrap()
+}
+/// A shown 400 by 200 image, then its source cleared and the absence reported.
+fn clearing_source_acceptance(
+    report: impl Fn(&mut Imaged, &[ImageSize]) -> Verdict,
+) -> Result<(), String> {
+    let mut e = source_changes();
+    let mut s = Snapshot::default();
+    take(&mut e, &mut s).unwrap();
+    let mut size = observations(&s).remove(0);
+    (size.width, size.height) = (400., 200.);
+    assert_eq!(e.image_sizes(&[size.clone()]), Verdict::Accepted);
+    take(&mut e, &mut s).unwrap();
+    press(&mut e, "clear");
+    take(&mut e, &mut s).unwrap();
+    size.source.clear();
+    (size.width, size.height) = (0., 0.);
+    size.revision = s.header.revision;
+    let before = e.turns(0).len();
+    let verdict = report(&mut e, &[size.clone()]);
+    if verdict != Verdict::Accepted {
+        return Err(format!("the clear was not reported: {verdict:?}"));
+    }
+    if e.turns(0).len() != before + 1 {
+        return Err("the clear did not make one observation turn".into());
+    }
+    if intrinsic(&e, size.node).is_some() {
+        return Err("the cleared source kept its natural size".into());
+    }
+    let cleared = take(&mut e, &mut s).ok_or("the clear published no layout")?;
+    if cleared
+        .nodes
+        .iter()
+        .any(|n| n.node == size.node && (n.width, n.height) == (400., 200.))
+    {
+        return Err("the cleared image kept its natural geometry".into());
+    }
+    if e.image_sizes(&[size]) != Verdict::Idle {
+        return Err("a repeated clear made another turn".into());
+    }
+    Ok(())
+}
+#[test]
+fn clearing_a_source_removes_its_natural_dimensions_in_one_observation_turn() {
+    clearing_source_acceptance(|e, sizes| e.image_sizes(sizes)).unwrap();
+}
+#[test]
+fn seeded_retained_clear_dimensions_fail_the_same_observation_comparison() {
+    assert_eq!(
+        clearing_source_acceptance(|e, sizes| e.seed_kept_clear(sizes)).unwrap_err(),
+        "the cleared source kept its natural size"
+    );
+}
+#[test]
+fn a_cleared_report_with_dimensions_or_for_a_shown_source_changes_nothing() {
+    let mut e = source_changes();
+    let mut s = Snapshot::default();
+    take(&mut e, &mut s).unwrap();
+    let mut size = observations(&s).remove(0);
+    assert_eq!(e.image_sizes(&[size.clone()]), Verdict::Accepted);
+    take(&mut e, &mut s).unwrap();
+    let before = e.turns(0).len();
+    size.source.clear();
+    assert_eq!(e.image_sizes(&[size.clone()]), Verdict::AppRefused);
+    (size.width, size.height) = (0., 0.);
+    assert_eq!(e.image_sizes(&[size.clone()]), Verdict::Dropped);
+    assert_eq!(e.turns(0).len(), before);
+    assert_eq!(intrinsic(&e, size.node), Some((40., 20.)));
+}
+#[test]
+fn a_nonempty_replacement_keeps_the_previous_natural_size_until_accepted() {
+    let mut e = source_changes();
+    let mut s = Snapshot::default();
+    take(&mut e, &mut s).unwrap();
+    let mut size = observations(&s).remove(0);
+    (size.width, size.height) = (400., 200.);
+    assert_eq!(e.image_sizes(&[size.clone()]), Verdict::Accepted);
+    take(&mut e, &mut s).unwrap();
+    press(&mut e, "replace");
+    take(&mut e, &mut s).unwrap();
+    assert_eq!(intrinsic(&e, size.node), Some((400., 200.)));
+    size.source = "second.png".into();
+    size.revision = s.header.revision;
+    (size.width, size.height) = (40., 20.);
+    assert_eq!(e.image_sizes(&[size.clone()]), Verdict::Accepted);
+    assert_eq!(intrinsic(&e, size.node), Some((40., 20.)));
+}
+
+#[test]
+fn conflicting_batch_sizes_are_refused_before_a_turn_in_either_order() {
+    for reverse in [false, true] {
+        let mut e = engine();
+        let mut s = Snapshot::default();
+        take(&mut e, &mut s).unwrap();
+        assert_eq!(
+            e.image_sizes(&[observations(&s).remove(0)]),
+            Verdict::Accepted
+        );
+        take(&mut e, &mut s).unwrap();
+        let (before, revision) = (e.turns(0).len(), s.header.revision);
+        let unchanged = observations(&s).remove(0);
+        let mut changed = unchanged.clone();
+        changed.width += 1.;
+        let batch = if reverse {
+            [changed, unchanged]
+        } else {
+            [unchanged, changed]
+        };
+        assert_eq!(
+            e.image_sizes(&batch),
+            Verdict::AppRefused,
+            "reverse {reverse}"
+        );
+        assert_eq!(e.turns(0).len(), before, "reverse {reverse}");
+        assert!(take(&mut e, &mut s).is_none(), "reverse {reverse}");
+        assert_eq!(s.header.revision, revision);
+    }
+}

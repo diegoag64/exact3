@@ -16,8 +16,21 @@ use std::{
 #[test]
 #[ignore = "uses a private simulator and real URLSession against a delaying loopback server"]
 fn image_loader_presented_and_six_native_mutations() -> Result<()> {
+    loader_checks(false)
+}
+#[test]
+#[ignore = "joins, cancels and rescales decode flights with real URLSession and real decoding"]
+fn image_decode_flights_keep_live_interests_and_key_by_scale() -> Result<()> {
+    loader_checks(true)
+}
+fn loader_checks(flights_only: bool) -> Result<()> {
     let server = network::Server::start();
-    let out = root().join("target/aimg1-loader");
+    let name = format!(
+        "image-loader-{}-{}",
+        if flights_only { "flights" } else { "all" },
+        std::process::id()
+    );
+    let out = root().join("target").join(&name);
     let bundle = out.join("Images.app");
     fs::create_dir_all(&bundle).unwrap();
     let sdk = sdk_tool(
@@ -74,7 +87,7 @@ fn image_loader_presented_and_six_native_mutations() -> Result<()> {
         bundle_bytes: 0,
         ledger: BTreeMap::new(),
     };
-    let mut device = Simulator::named("aimg1-loader")?;
+    let mut device = Simulator::named(&name)?;
     let result = (|| -> Result<()> {
         device.install(&product)?;
         let data = sdk_tool(
@@ -89,7 +102,12 @@ fn image_loader_presented_and_six_native_mutations() -> Result<()> {
         )?;
         let report = std::path::Path::new(&data).join("Documents/images.json");
         let mut observations = vec![];
-        for (seed, expected) in [
+        let flight_cases = [
+            ("control", ""),
+            ("image-forgot-decode-flight", "decode-flight-lifetime"),
+            ("image-key-without-scale", "decode-scale-key"),
+        ];
+        let loader_cases = [
             ("control", ""),
             ("image-fit-swapped", "object_fit"),
             ("image-full-colour-tint", "full-colour-tint"),
@@ -102,11 +120,21 @@ fn image_loader_presented_and_six_native_mutations() -> Result<()> {
                 "failed-replacement-cleared",
             ),
             ("image-status-refused", "image-status-body"),
-        ] {
+        ];
+        let cases: &[(&str, &str)] = if flights_only {
+            &flight_cases
+        } else {
+            &loader_cases
+        };
+        for &(seed, expected) in cases {
             let _ = fs::remove_file(&report);
             let prefix = format!("run-{}/{seed}", std::process::id());
             let base = format!("{}/{prefix}", server.base);
-            let pid = device.start(&product, &["--base", &base, "--seed", seed])?;
+            let mut args = vec!["--base", base.as_str(), "--seed", seed];
+            if flights_only {
+                args.push("--flights-only");
+            }
+            let pid = device.start(&product, &args)?;
             let until = Instant::now() + Duration::from_secs(30);
             while !report.exists() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(20));
@@ -119,7 +147,14 @@ fn image_loader_presented_and_six_native_mutations() -> Result<()> {
                 .counts
                 .lock()
                 .unwrap()
-                .get(&format!("/{prefix}/image"))
+                .get(&format!(
+                    "/{prefix}/{}",
+                    if flights_only {
+                        "decode-flight/fast"
+                    } else {
+                        "image"
+                    }
+                ))
                 .unwrap_or(&0);
             assert!(
                 count >= 1,

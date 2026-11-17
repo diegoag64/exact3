@@ -13,7 +13,7 @@ extension SessionView {
         let revision = snapshot.header.revision
         view.configure(source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint, label: snapshot.name(id), loader: imageLoader, seed: imageSeed) { [weak self, weak view] size in
             guard let self = self, let view = view, self.views[id] === view else {return}
-            let r = ExactSceneNaturalImageSize(session: snapshot.header.session, revision: revision, node: id, generation: n.generation, width: Float(size.width), height: Float(size.height), source_offset: 0, source_count: 0)
+            let r = ExactSceneNaturalImageSize(session: snapshot.header.session, revision: revision, node: id, generation: n.generation, width: Float(size?.width ?? 0), height: Float(size?.height ?? 0), source_offset: 0, source_count: 0)
             self.pendingImageSizes[id] = (r, source)
             if self.imageSizePosted {return}; self.imageSizePosted = true
             DispatchQueue.main.async { [weak self] in self?.reportImageSizes() }

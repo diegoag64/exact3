@@ -187,12 +187,17 @@ pub unsafe extern "C" fn exact_images_sizes(
     if n == 0 {
         return true;
     }
-    if records.is_null() || arena.is_null() {
+    // A batch of cleared sources has an empty arena, which may be null.
+    if records.is_null() || (arena.is_null() && len != 0) {
         return s.record(Err(
             "image size records and source arena must be present; report the shown source".into(),
         ));
     }
-    let bytes = slice::from_raw_parts(arena, len);
+    let bytes: &[u8] = if len == 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(arena, len)
+    };
     let mut sizes = Vec::with_capacity(n);
     for r in slice::from_raw_parts(records, n) {
         let text = bytes
@@ -215,12 +220,12 @@ pub unsafe extern "C" fn exact_images_sizes(
         });
     }
     let v = s.base.engine().ok().map_or(Verdict::Ended, |e| {
-        s.images.sizes::<_, false>(&mut e.engine, &sizes)
+        s.images.sizes::<_, 0>(&mut e.engine, &sizes)
     });
     s.record(match v {
         Verdict::Accepted | Verdict::Idle | Verdict::Dropped => Ok(()),
         v => Err(format!(
-            "image size {v:?}; report positive finite dimensions for the shown identity"
+            "image size {v:?}; report positive finite dimensions for the shown source, or zero for a cleared one"
         )),
     })
 }

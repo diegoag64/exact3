@@ -5,6 +5,10 @@ use exact_image_api::*;
 use exact_scene_images as scene;
 use std::collections::BTreeMap;
 
+#[doc(hidden)]
+pub const SEED_DUPLICATE: u8 = 1;
+#[doc(hidden)]
+pub const SEED_KEEP_CLEARED: u8 = 2;
 pub struct ImageScene {
     pub producer: scene::Producer,
     session: u64,
@@ -99,13 +103,16 @@ impl ImageScene {
             })
             .unwrap_or(false)
     }
-    pub fn sizes<S: Answering, const DUPLICATE: bool>(
+    /// `SEED` is 0 in a product; [`SEED_DUPLICATE`] and [`SEED_KEEP_CLEARED`] are the refused
+    /// implementations the acceptance tests run through this same path.
+    pub fn sizes<S: Answering, const SEED: u8>(
         &self,
         engine: &mut Interim<S>,
         sizes: &[ImageSize],
     ) -> Verdict {
         let held = self.producer.snapshot();
         let mut changes = BTreeMap::new();
+        let mut seen = BTreeMap::new();
         let mut stale = false;
         let validation = engine
             .image_read(|kernel, _, _| {
@@ -113,10 +120,16 @@ impl ImageScene {
                     if size.session != self.session {
                         return Verdict::WrongSession;
                     }
-                    if ![size.width, size.height]
-                        .iter()
-                        .all(|n| n.is_finite() && *n > 0.)
-                    {
+                    // An empty source reports absence, with zero dimensions.
+                    let present = !size.source.is_empty();
+                    let measured = if present {
+                        [size.width, size.height]
+                            .iter()
+                            .all(|n| n.is_finite() && *n > 0.)
+                    } else {
+                        (size.width, size.height) == (0., 0.)
+                    };
+                    if !measured {
                         return Verdict::AppRefused;
                     }
                     let Some(node) = kernel.node(size.node) else {
@@ -129,6 +142,12 @@ impl ImageScene {
                         s.strip_prefix("symbol:")
                             .map_or(s, exact_kernel::apple_symbol_name)
                     });
+                    let shown = if present {
+                        row.is_some_and(|(_, s)| *s == size.source)
+                            && current == Some(size.source.as_str())
+                    } else {
+                        row.is_none_or(|(_, s)| s.is_empty()) && current.is_none_or(str::is_empty)
+                    };
                     if node.node_type != exact_kernel::NodeType::Image
                         || node.key.generation != size.generation
                         || size.revision == 0
@@ -136,20 +155,23 @@ impl ImageScene {
                         || held
                             .item(size.node)
                             .is_none_or(|n| n.node.generation != size.generation)
-                        || row.is_none_or(|(_, s)| *s != size.source)
-                        || current != Some(size.source.as_str())
+                        || !shown
                     {
                         stale = true;
                         continue;
                     }
-                    let dimensions = (size.width, size.height);
-                    if DUPLICATE || kernel.arena().intrinsic(node.key.index) != Some(dimensions) {
-                        if changes
-                            .insert(size.node, dimensions)
-                            .is_some_and(|old| old != dimensions)
-                        {
-                            return Verdict::AppRefused;
-                        }
+                    let dimensions = present.then_some((size.width, size.height));
+                    // A conflict is refused before unchanged dimensions are filtered out.
+                    if seen
+                        .insert(size.node, dimensions)
+                        .is_some_and(|old| old != dimensions)
+                    {
+                        return Verdict::AppRefused;
+                    }
+                    if SEED == SEED_DUPLICATE
+                        || kernel.arena().intrinsic(node.key.index) != dimensions
+                    {
+                        changes.insert(size.node, dimensions);
                     }
                 }
                 Verdict::Accepted
@@ -183,7 +205,10 @@ impl ImageScene {
         };
         engine.image_turn(Cause::Event(Event::Observed { record, value }), |kernel| {
             for (node, dimensions) in changes {
-                if kernel.set_intrinsic_size(node, Some(dimensions)).is_err() {
+                if SEED == SEED_KEEP_CLEARED && dimensions.is_none() {
+                    continue;
+                }
+                if kernel.set_intrinsic_size(node, dimensions).is_err() {
                     return Verdict::AppRefused;
                 }
             }
@@ -211,12 +236,18 @@ impl<S: Answering> Imaged<S> {
     }
     #[doc(hidden)]
     pub fn seed_duplicate_size(&mut self, sizes: &[ImageSize]) -> Verdict {
-        self.scene.sizes::<S, true>(&mut self.engine, sizes)
+        self.scene
+            .sizes::<S, SEED_DUPLICATE>(&mut self.engine, sizes)
+    }
+    #[doc(hidden)]
+    pub fn seed_kept_clear(&mut self, sizes: &[ImageSize]) -> Verdict {
+        self.scene
+            .sizes::<S, SEED_KEEP_CLEARED>(&mut self.engine, sizes)
     }
 }
 impl<S: Answering> ImageObservations for Imaged<S> {
     fn image_sizes(&mut self, sizes: &[ImageSize]) -> Verdict {
-        self.scene.sizes::<S, false>(&mut self.engine, sizes)
+        self.scene.sizes::<S, 0>(&mut self.engine, sizes)
     }
 }
 impl<S: Answering> std::ops::Deref for Imaged<S> {

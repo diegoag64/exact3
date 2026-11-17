@@ -5,7 +5,21 @@ final class MixedChecks {
     var step = 0, attempts = 0
     var revision: UInt64 = 0
     var records: [[String: Any]] = [], failures: [String] = []
-    init(_ host: SessionView) { self.host = host; poll() }
+    init(_ host: SessionView) { self.host = host; sourceClear(); poll() }
+    // A cleared source reports absence once; the seed that keeps it silent is refused.
+    func sourceClear() {
+        func accepted(_ seed: String) -> Bool {
+            let view = SceneImageView(frame: .zero), loader = ImageLoader()
+            var sizes: [CGSize?] = []
+            view.configure(source: "star.fill", kind: 2, fit: 0, tint: nil, label: "Star", loader: loader, seed: seed, onNatural: { sizes.append($0) })
+            view.configure(source: "", kind: 0, fit: 0, tint: nil, label: "", loader: loader, seed: seed, onNatural: { sizes.append($0) })
+            return sizes.count == 2 && (sizes[0]?.width ?? 0) > 0 && sizes[1] == nil && view.image == nil
+        }
+        if !accepted("") { failures.append("source-clear-observation") }
+#if DEVELOPMENT
+        if accepted("image-clear-unreported") { failures.append("source-clear-seed") }
+#endif
+    }
     func poll() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.tick() } }
     func tick() {
         guard let host = host else { return }

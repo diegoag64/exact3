@@ -18,9 +18,11 @@ final class ImageLoader {
         let scale: CGFloat
         let done: (Result<LoadedImage, Error>) -> Void
     }
+    // A flight stays registered, through its decodes, until no waiter is left; a waiter that joins is served by it.
     final class Flight {
         var task: URLSessionDataTask?
         var demands: [UUID: Demand] = [:]
+        var data: Data?, statusError: Error?, decoding = false
     }
     let session: URLSession
     private let worker = DispatchQueue(label: "exact.image.decode", qos: .userInitiated)
@@ -44,10 +46,17 @@ final class ImageLoader {
         }
         decoded[key] = image; decodedOrder.append(key); decodedBytes += image.bytes
     }
-    private func key(_ url: URL, _ pixels: CGSize, _ fit: UInt32) -> NSString {
-        "\(url.absoluteString):\(pixels.width)x\(pixels.height):\(fit)" as NSString
-    }
+    // The cache and a flight's coalesced decode share this key; a backing at one display scale is not another's.
+    private func key(_ url: URL, _ pixels: CGSize, _ fit: UInt32, _ scale: CGFloat) -> NSString {
 #if DEVELOPMENT
+        if seed == "image-key-without-scale" { return "\(url.absoluteString):\(pixels.width)x\(pixels.height):\(fit)" as NSString }
+#endif
+        return "\(url.absoluteString):\(pixels.width)x\(pixels.height):\(fit):\(scale)" as NSString
+    }
+    private func key(_ url: URL, _ demand: Demand) -> NSString { key(url, demand.pixels, demand.fit, demand.scale) }
+#if DEVELOPMENT
+    var beforeDecode: ((URL) -> Void)?
+    private(set) var decodes = 0
     var seed = ""
     private(set) var requests = 0
     private(set) var requestCounts: [String: Int] = [:]
@@ -65,7 +74,7 @@ final class ImageLoader {
                                 done: @escaping (Result<LoadedImage, Error>) -> Void) -> UUID {
         dispatchPrecondition(condition: .onQueue(.main))
         let ticket = UUID(), demand = Demand(pixels: pixels, fit: fit, scale: scale, done: done)
-        if let cached = decoded[key(url, pixels, fit)] { done(.success(cached)); return ticket }
+        if let cached = decoded[key(url, demand)] { done(.success(cached)); return ticket }
         if let flight = flights[url] {
 #if DEVELOPMENT
             if seed == "image-duplicate-request" { requests += 1; requestCounts[url.absoluteString, default: 0] += 1; session.dataTask(with: url).resume() }
@@ -79,49 +88,60 @@ final class ImageLoader {
         flight.task = session.dataTask(with: url) { [weak self, weak flight] data, response, error in
             DispatchQueue.main.async {
                 guard let self = self, let flight = flight, self.flights[url] === flight else { return }
-                self.flights.removeValue(forKey: url)
-                let demands = Array(flight.demands.values)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 200
-                let statusError = (200..<300).contains(status) ? nil : NSError(domain: "image HTTP \(status)", code: status)
+                flight.statusError = (200..<300).contains(status) ? nil : NSError(domain: "image HTTP \(status)", code: status)
                 guard error == nil, let data = data else {
-                    demands.forEach { $0.done(.failure(error ?? statusError ?? NSError(domain: "image has no bytes", code: 1))) }; return
+                    self.flights.removeValue(forKey: url)
+                    flight.demands.values.forEach { $0.done(.failure(error ?? flight.statusError ?? NSError(domain: "image has no bytes", code: 1))) }; return
                 }
-                let work = {
-                    // A source shared at the same displayed size is decoded once in this completion.
-                    var results: [String: Result<LoadedImage, Error>] = [:]
-                    for demand in demands {
-                        let key = "\(demand.pixels.width)x\(demand.pixels.height):\(demand.fit)"
-                        let result = results[key] ?? Result { try Self.decode(data, pixels: demand.pixels, fit: demand.fit, scale: demand.scale) }.mapError { statusError ?? $0 }
-#if DEVELOPMENT
-                        let accepted = self.seed == "image-status-refused" && statusError != nil ? Result<LoadedImage, Error>.failure(statusError!) : result
-#else
-                        let accepted = result
-#endif
-                        results[key] = accepted
-                        DispatchQueue.main.async {
-#if DEVELOPMENT
-                            if case .success(let image) = accepted { self.decodeMain = self.decodeMain || image.decodedOnMain }
-#endif
-                            if case .success(let loaded) = accepted { self.remember(loaded, self.key(url, demand.pixels, demand.fit)) }
-                            demand.done(accepted)
-                        }
-                    }
-                }
-#if DEVELOPMENT
-                if self.seed == "image-decode-main" { work() } else { self.worker.async(execute: work) }
-#else
-                self.worker.async(execute: work)
-#endif
+                flight.data = data
+                self.decodeNext(url, flight)
             }
         }
         flight.task?.resume()
         return ticket
     }
+    // One decode per key at a time: every demand that shares the key when it finishes receives it.
+    private func decodeNext(_ url: URL, _ flight: Flight) {
+        guard flights[url] === flight, !flight.decoding, let data = flight.data else { return }
+        flight.decoding = true
+#if DEVELOPMENT
+        if seed == "image-forgot-decode-flight" { flights.removeValue(forKey: url) }
+        beforeDecode?(url)
+#endif
+        guard let first = flight.demands.values.first else { flight.decoding = false; if flights[url] === flight { flights.removeValue(forKey: url) }; return }
+        let key = self.key(url, first), statusError = flight.statusError
+        let work = {
+            let result = Result { try Self.decode(data, pixels: first.pixels, fit: first.fit, scale: first.scale) }.mapError { statusError ?? $0 }
+            DispatchQueue.main.async {
+                flight.decoding = false
+                let tickets = flight.demands.filter { self.key(url, $0.value) == key }.map { $0.key }
+                // Waiters that all cancelled during the decode leave nothing in the cache.
+                if !tickets.isEmpty {
+#if DEVELOPMENT
+                    let accepted = self.seed == "image-status-refused" && statusError != nil ? Result<LoadedImage, Error>.failure(statusError!) : result
+                    if case .success(let image) = accepted { self.decodeMain = self.decodeMain || image.decodedOnMain }
+#else
+                    let accepted = result
+#endif
+                    if case .success(let loaded) = accepted { self.remember(loaded, key) }
+                    for ticket in tickets { flight.demands.removeValue(forKey: ticket)?.done(accepted) }
+                }
+                self.decodeNext(url, flight)
+            }
+        }
+#if DEVELOPMENT
+        decodes += 1
+        if seed == "image-decode-main" { work() } else { worker.async(execute: work) }
+#else
+        worker.async(execute: work)
+#endif
+    }
     func cancel(_ url: URL, _ ticket: UUID) {
         dispatchPrecondition(condition: .onQueue(.main))
         guard let flight = flights[url] else { return }
         flight.demands.removeValue(forKey: ticket)
-        if flight.demands.isEmpty { flight.task?.cancel(); flights.removeValue(forKey: url) }
+        if flight.demands.isEmpty && !flight.decoding { flight.task?.cancel(); flights.removeValue(forKey: url) }
     }
     func loadAsset(_ name: String, pixels: CGSize, done: @escaping (Result<LoadedImage, Error>) -> Void) {
         worker.async {
