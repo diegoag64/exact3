@@ -47,6 +47,9 @@ impl Listener {
         self.cancelled.extend(cancelled);
         let record = self.record.take().ok_or("no record; begin one first")?;
         Ok(match record {
+            Record::Build => {
+                return Err("the development host has no build record; ask its carrier".into())
+            }
             Record::Open(url) => Answered::Opened(s.engine()?.open(&url).map_err(Into::into)),
             Record::Press(_) | Record::Type { .. } | Record::Back => {
                 let verdict = s

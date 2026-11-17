@@ -20,7 +20,9 @@ pub use exact_engine_api::{CapabilityInfo, Reply as Completion, Site, Ticket, Ve
 pub use exact_engine_api::{ScrollMotion, ScrollPosition};
 use exact_location::Reason;
 use serde::{Deserialize, Serialize};
+mod build;
 mod launch;
+pub use build::{BuildInput, BuildRecord, BuildStatus, BuildStep};
 pub use launch::{edit_token, revision, revision_of, Copy, Hosts, Launch};
 
 /// The session's own engine as a host: the one with no platform, named when none is.
@@ -30,6 +32,8 @@ pub const ENGINE: &str = "engine";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Record {
+    /// The build record already kept by this host; reading performs no build.
+    Build,
     /// The committed values of these root state paths, in the persisted text form.
     State(Vec<String>),
     /// Boot the app at a URL, or navigate it there.
@@ -104,6 +108,7 @@ impl Record {
     /// every host answers.
     pub fn verb(&self) -> Option<&'static str> {
         Some(match self {
+            Record::Build => "why",
             Record::StyleTrace { .. } => "style",
             Record::Open(_) => "open",
             Record::Press(_) => "press",
@@ -129,6 +134,7 @@ impl Record {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answered {
+    Build(BuildRecord),
     /// Each asked state path's committed value, or why the host cannot read one.
     State(Result<Vec<String>, String>),
     /// The canonical URL, or the router's refusal.

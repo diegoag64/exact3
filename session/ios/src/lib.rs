@@ -284,6 +284,17 @@ impl Host for Ios {
             Err(Box::new(self.about.refusal(verb)))
         } else {
             match record {
+                Record::Build => Err(Box::new(
+                    Diagnostic::new(
+                        ids::SESSION_WHY_UNANSWERED,
+                        "the iOS carrier has no build-target record; read its build output",
+                    )
+                    .fix(Fix::command(
+                        "Read why",
+                        Applicability::None,
+                        ["exact", "help", "why"],
+                    )),
+                )),
                 Record::Relaunch => checked(self.product.reset())
                     .and_then(|_| self.restart(None))
                     .map_err(refused),

@@ -4,8 +4,12 @@ use exact_session_host::{About, Answer, Answered, Diagnostic, Host, Record, Revi
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+mod build;
 
 pub struct Web {
+    build: exact_session_host::BuildRecord,
+    launch_key: String,
+    opened: bool,
     about: About,
     child: Child,
     input: ChildStdin,
@@ -88,6 +92,10 @@ impl Web {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(format!("Development publication: {:?}", built.findings));
         }
+        let build = build::launched(
+            format!("{session_id}/publication"),
+            build::key(&built.receipt.input["inputs_sha256"])?,
+        );
         exact_session_host::stage::advance(&dir, "launch")?;
         drop(listener);
         let spawned = Command::new("bun")
@@ -117,6 +125,9 @@ impl Web {
             refuses: vec!["clock".into()],
         };
         let mut host = Self {
+            launch_key: build.key.clone(),
+            opened: false,
+            build,
             about,
             child,
             input,
@@ -147,8 +158,13 @@ impl Web {
     fn exchange(&mut self, record: &Record) -> Result<Answer, String> {
         let mut wire = serde_json::to_value(record).map_err(|e| e.to_string())?;
         let (mut design, mut source) = (None, None);
+        let mut publication = None;
         if let Record::SetToken { name, value } = record {
             let (text, table) = self.design.prepare(name, value)?;
+            publication = Some((
+                build::key(&table["inputs_sha256"])?,
+                build::changed("app.forma", &self.current_design, &text),
+            ));
             wire["set_token"]["publication"] = table;
             design = Some(text);
         }
@@ -160,7 +176,12 @@ impl Web {
         {
             let edit = exact_session::edit::apply(self.design.source(), test_id, property, value);
             let (text, _) = edit.map_err(|r| r.message().to_string())?;
-            wire["set_style"]["publication"] = self.design.prepare_source(&text)?;
+            let table = self.design.prepare_source(&text)?;
+            publication = Some((
+                build::key(&table["inputs_sha256"])?,
+                build::changed("app.contract", self.design.source(), &text),
+            ));
+            wire["set_style"]["publication"] = table;
             source = Some(text);
         }
         let mut line = serde_json::to_vec(&wire).map_err(|e| e.to_string())?;
@@ -175,6 +196,19 @@ impl Web {
         }
         let answer: Answer =
             serde_json::from_value(reply).map_err(|e| format!("Web answer: {e}"))?;
+        if matches!(
+            answer.result,
+            Ok(Answered::StyleSet(_) | Answered::TokenSet(_))
+        ) {
+            let (key, input) =
+                publication.ok_or("accepted edit has no publication receipt; reopen the page")?;
+            build::edited(&mut self.build, key, input);
+        } else if matches!(record, Record::Open(_)) && answer.result.is_ok() {
+            if self.opened {
+                build::reused(&mut self.build);
+            }
+            self.opened = true;
+        }
         if matches!(answer.result, Ok(Answered::TokenSet(_))) {
             self.current_design = design
                 .clone()
@@ -185,6 +219,16 @@ impl Web {
             self.design.accept_source(source)?;
         }
         if matches!(answer.result, Ok(Answered::Relaunched)) {
+            self.build.previous_key = Some(std::mem::replace(
+                &mut self.build.key,
+                self.launch_key.clone(),
+            ));
+            self.build.steps = vec![exact_session_host::BuildStep {
+                name: "publication".into(),
+                status: exact_session_host::BuildStatus::Reused,
+                inputs: vec![],
+            }];
+            self.opened = false;
             self.design.reset();
             self.current_design = self.launched_design.clone();
         }
@@ -221,6 +265,12 @@ impl Host for Web {
                 exact_diag::ids::CLI_INTERNAL,
                 "The web host is closed; launch a new host".into(),
             );
+        }
+        if record == Record::Build {
+            return Answer {
+                at: self.at,
+                result: Ok(Answered::Build(self.build.clone())),
+            };
         }
         if let Some(verb) = record
             .verb()

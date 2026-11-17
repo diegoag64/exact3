@@ -1304,12 +1304,12 @@ output = '''
 
 [[operation]]
 verb = "why"
-summary = "Say why a request, a state path or a node is as it is, from the record."
-description = """Explain a request, state, node or absent test id from the record. With a property, explain the node's style origin chain. Reading moves no checkpoint."""
+summary = "Explain a request, state, node, style or build target from its record."
+description = """Explain requests, state, nodes and absent test ids from the record. A property reads the node's style origin chain. `<host>/publication` reads a web build's existing key, changed source range and step reuse. An unchanged open reports its reused key. Other builds have no session record yet. Reading neither builds nor moves a checkpoint."""
 handler = "exact_session::cli::why"
 hosts = ["web", "ios"]
 engine = true
-target = { name = "subject", required = true, help = "A ticket (`<n>` or `<session>/<n>`), a state path, a test id or `node <n>`." }
+target = { name = "subject", required = true, help = "A ticket, state path, test id, `node <n>` or `<host>/publication`." }
 args = [{name="property",type="string",required=false,positional=true,help="A style property to explain on this node."}]
 side_effects = []
 progress = "none"
@@ -1326,7 +1326,7 @@ output = '''
     "session": { "type": "string" },
     "subject": { "type": "string" },
     "text": { "type": "string", "description": "The answer as lines, as printed." },
-    "why": { "type": "object", "description": "`request`, `state`, `node` or `absent`, with the turns it cites." }
+    "why": { "type": "object", "description": "`request`, `state`, `node`, `absent`, `style` or `build`, with its causal record." }
   }
 }
 '''

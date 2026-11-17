@@ -110,6 +110,12 @@ impl Interim {
 
     fn act(&mut self, record: Record) -> Done<Answered> {
         Ok(match record {
+            Record::Build => {
+                return Err(explained(
+                    ids::SESSION_WHY_UNANSWERED,
+                    "the engine host has no publication build record; ask the web carrier",
+                ))
+            }
             Record::Press(id) => self.input(Event::Press {
                 node: self.target(&id)?,
             })?,

@@ -256,6 +256,7 @@ interface = "engine/api/src/lib.rs"
 # +4 (wait3): the listener answers the state read and the screen root's texts, and names the observation record.
 grow = [
   [14, "The development host forwards the style reader and reads bundled development ranges without source files"],
+  [3, "The development listener refuses the build-record request by name"],
   [15, "Stopping an exited launched app is done, with its seeded test; a resident host opens a routed plan at its navigation content and any other at its bounds"],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
@@ -345,6 +346,7 @@ interface = "session/api/src/lib.rs"
 # resources and mutations, and the expression over a host's values in the VM.
 grow = [
   [138, "`style` and `why <node> <property>` print each resolved value's chain of origins with source-backed token names, and select the reader"],
+  [22, "A build target reads its existing host record without launching or moving the checkpoint"],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -411,6 +413,7 @@ interim = "session/host/interim"
 ceiling = 795 # +228 measured: machine leases, ownership tokens, explicit liveness errors and named stages.
 grow = [
   [17, "Hosts answer style observations and refuse a source map from a different running plan"],
+  [68, "The publication record carries its existing key, step dispositions and changed input ranges"],
 ]
 # +113: shared launch registry, Send and host-owned design revisions.
 
@@ -457,6 +460,7 @@ interface = "engine/api/src/lib.rs"
 # it. The evaluator moved to the session (wait3), down from wait2's +94.
 grow = [
   [273, "Style origins for every style property: the origin types in their own interface crate and the selected reader, development only; the old core style module and owning query are removed"],
+  [28, "The development style interface names a selected candidate and its condition, state or mode inputs; acceptance retains the unimplemented decisions"],
     [6, "Test-only entry points inspect each engine capability without a forgeable public constructor"],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
@@ -796,7 +800,9 @@ interface = "session/host/src/lib.rs"
 # +2 buys cache-miss-only compilation and an explicit simulator boot boundary.
 # +4 counted lines refuse an unavailable iOS screen-root observation with its fix.
 ceiling = 804 # +10 keeps a named endpoint hook so partial-launch cleanup is seeded after a real device lease.
-grow = []
+grow = [
+  [9, "The carrier refuses build-target records with the why diagnostic and its help command; two existing spare lines cover the rest of the 11-line arm"],
+]
 # +10: shared launch entry and launched design revision.
 
 [[piece]]
@@ -811,7 +817,9 @@ interface = "session/host/src/lib.rs"
 # +1 routes the lookup row's record to the page.
 # Lowered to the merged 482 lines: no-target text uses the shared development surface.
 ceiling = 491 # +36 measured lines resolve installed helpers by the browser part pin and refuse missing helpers.
-grow = []
+grow = [
+  [122, "The carrier retains its publication receipt and accepted edit ranges, and reports page reuse; six existing spare lines cover the rest of the 128-line change"],
+]
 # +29: shared launch entry and revisions of the page's held source and design.
 
 [[piece]]

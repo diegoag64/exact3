@@ -134,6 +134,7 @@ fn read_trace<S: Answering>(
     }
     if let Some(from) = source.filter(|n| *n != node) {
         let mut trace = vec![StyleValue {
+            selection: None,
             node,
             property: property.into(),
             value,
@@ -147,6 +148,7 @@ fn read_trace<S: Answering>(
     }
     if source.is_none() {
         return Ok(vec![StyleValue {
+            selection: None,
             node,
             property: property.into(),
             value,
@@ -201,6 +203,7 @@ fn read_trace<S: Answering>(
         }
     }
     Ok(vec![StyleValue {
+        selection: None,
         node,
         property: property.into(),
         value,

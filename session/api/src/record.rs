@@ -358,6 +358,7 @@ pub struct Excluded {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
+    Build(exact_session_host::BuildRecord),
     Request(Requested),
     State(Stated),
     Node(Noded),
@@ -367,6 +368,7 @@ pub enum Why {
 impl Display for Why {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         match self {
+            Why::Build(b) => Display::fmt(b, f),
             Why::Request(r) => {
                 writeln!(f, "request {}\n  issued by {}", r.ticket, r.issued)?;
                 writeln!(f, "  handler {}; asked from {}", r.handler, absent(&r.from))?;

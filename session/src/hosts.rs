@@ -229,6 +229,23 @@ pub(crate) struct Running {
 }
 
 impl Running {
+    /// A target names an existing host's publication; a read never launches a host.
+    pub fn why_build(&mut self, subject: &str) -> Result<api::Why, String> {
+        let name = subject
+            .strip_suffix("/publication")
+            .ok_or("name a target as <host>/publication")?;
+        let held = self.held.get_mut(name).ok_or_else(|| {
+            format!("no recorded target `{subject}`; open `{name}` before asking why")
+        })?;
+        match held.send(Record::Build).result {
+            Ok(Answered::Build(record)) if record.target == subject => Ok(api::Why::Build(record)),
+            Ok(Answered::Build(_)) => {
+                Err("the host answered for another target; reopen this host".into())
+            }
+            Ok(_) => Err("the host did not return its build record; reopen this host".into()),
+            Err(d) => Err(d.message),
+        }
+    }
     pub fn new(hosts: Hosts, dir: &Path, app: Option<&Path>) -> Running {
         let (dir, held, sent) = (dir.to_path_buf(), BTreeMap::new(), 0);
         let app = app.map(|app| app.join("app.contract"));

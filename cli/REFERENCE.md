@@ -33,7 +33,7 @@ Verbs:
   style            Print the value a style property has on a node.
   close            End the session, or close one of its hosts.
   record           Print what turns did, from the session's record.
-  why              Say why a request, a state path or a node is as it is, from the record.
+  why              Explain a request, state, node, style or build target from its record.
   scroll           Scroll a container to an edge or by pixels.
   clock            Advance the session clock.
   studio declare   Declare scenarios from a JSON file without launching them.
@@ -2356,14 +2356,14 @@ Its result, when it passes:
 ## `why`
 
 ```text
-exact why: Say why a request, a state path or a node is as it is, from the record.
+exact why: Explain a request, state, node, style or build target from its record.
 
 Usage: exact why [host] <subject> [<property>]
 
-Explain a request, state, node or absent test id from the record. With a property, explain the node's style origin chain. Reading moves no checkpoint.
+Explain requests, state, nodes and absent test ids from the record. A property reads the node's style origin chain. `<host>/publication` reads a web build's existing key, changed source range and step reuse. An unchanged open reports its reused key. Other builds have no session record yet. Reading neither builds nor moves a checkpoint.
 
 Hosts: web, ios; or none, for the session's engine.
-Target: <subject>, required. A ticket (`<n>` or `<session>/<n>`), a state path, a test id or `node <n>`.
+Target: <subject>, required. A ticket, state path, test id, `node <n>` or `<host>/publication`.
 Arguments:
   <property>  optional. A style property to explain on this node.
 Global flags: --json, --strict, --help.
@@ -2394,7 +2394,7 @@ Its result, when it passes:
       "type": "string"
     },
     "why": {
-      "description": "`request`, `state`, `node` or `absent`, with the turns it cites.",
+      "description": "`request`, `state`, `node`, `absent`, `style` or `build`, with its causal record.",
       "type": "object"
     }
   },

@@ -745,6 +745,10 @@ fn serve<E: Carries + Resolved + Provenance>(
             }
             Ok(Msg::Call(seq, op, tell)) => {
                 let (result, host) = match op {
+                    Ok(Op::Why(subject)) if subject.ends_with("/publication") => (
+                        Ok(api::Answer::Why(hosts.why_build(&subject).map(Box::new))),
+                        None,
+                    ),
                     Ok(Op::Host { host, record }) => (hosts.record(&host, record), Some(host)),
                     Ok(Op::ReopenHost { host, checkpoint }) => {
                         (hosts.reopen(&host, &checkpoint), Some(host))

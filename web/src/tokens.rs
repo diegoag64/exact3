@@ -110,7 +110,7 @@ fn rebuilt(app: &Path, design: &str, source: &str) -> Result<(serde_json::Value,
         }
         shape.push_str(&format!("{name}\n{page}\n"));
     }
-    let table = serde_json::json!({"styles": census.styles, "sites": census.sites});
+    let table = serde_json::json!({"styles": census.styles, "sites": census.sites, "inputs_sha256": prepared.inputs_sha256});
     Ok((table, shape))
 }
 
@@ -155,7 +155,7 @@ fn edit_tokens(
         development: true,
         fragment: None,
     };
-    contract::with_contract_texts(texts(), || {
+    let prepared = contract::with_contract_texts(texts(), || {
         contract::with_design_text(&path, edit.text.clone(), || {
             crate::prepare_recorded(&build, &mut census)
         })
@@ -171,6 +171,6 @@ fn edit_tokens(
     })?;
     Ok((
         edit.text,
-        serde_json::json!({"styles":census.styles,"sites":census.sites}),
+        serde_json::json!({"styles":census.styles,"sites":census.sites,"inputs_sha256":prepared.inputs_sha256}),
     ))
 }

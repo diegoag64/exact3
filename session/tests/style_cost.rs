@@ -17,6 +17,24 @@ fn instructions() -> u64 {
 }
 #[test]
 #[ignore = "release instruction reading runs alone on macOS"]
+fn one_why_read_cost() {
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes/app.contract");
+    let compiled = exact_engine_interim::Compiled::new(&app).unwrap();
+    let mut samples = vec![];
+    for _ in 0..7 {
+        let mut engine = Interim::compiled(&compiled, 1).unwrap();
+        engine.open("/").unwrap();
+        let node = engine.scene()[0].node.unwrap();
+        let before = instructions();
+        let trace = engine.style_trace(node, "row_gap").unwrap();
+        let read = instructions() - before;
+        assert!(!trace.is_empty());
+        samples.push(read);
+    }
+    println!("WHY_READ notes row_gap instructions={}; minimum of seven single reads, including source compilation", samples.into_iter().min().unwrap());
+}
+#[test]
+#[ignore = "release instruction reading runs alone on macOS"]
 fn notes_origins_cost() {
     let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes/app.contract");
     let compiled = exact_engine_interim::Compiled::new(&app).unwrap();

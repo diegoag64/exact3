@@ -53,6 +53,34 @@ pub struct StyleValue {
     pub property: String,
     pub value: String,
     pub origin: StyleOrigin,
+    /// The live declaration decision, absent until the selected reader can qualify it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<SelectedDeclaration>,
+}
+/// A decision is separate from its origin: two declarations may resolve to one value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectedDeclaration {
+    pub candidates: Vec<StyleRange>,
+    /// None when no authored candidate applies; the value's origin names the fallback.
+    pub winner: Option<usize>,
+    pub inputs: Vec<SelectionInput>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SelectionInput {
+    Condition {
+        value: bool,
+        reads: Vec<String>,
+    },
+    State {
+        name: String,
+        value: bool,
+        reads: Vec<String>,
+    },
+    Mode {
+        axis: String,
+        value: String,
+    },
 }
 /// The subject first, followed by referenced ancestors, each stored once.
 pub type StyleTrace = Vec<StyleValue>;
