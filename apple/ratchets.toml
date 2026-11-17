@@ -1,8 +1,8 @@
 # Device byte totals are ceilings: growth fails; shrinkage passes, with advice past 1%.
 # apple/ledger.toml attributes these bytes by group.
 # Includes the image paths and the settled navigation, clipping and border projections.
-applier_lines = 1792 # Main's 1,770 plus 22 vector hooks for views, paint and acceptance.
-swift_lines = 2630 # Main's 2,602 plus 28 lines attaching vectors and their acceptance.
+applier_lines = 1796 # 1,792 plus 4 lines restricting native presentation and activation to commanded dialogs.
+swift_lines = 2640 # 2,630 plus those 4 dialog lines, 1 modal announcement seed and 5 resident scroll dispatch lines.
 
 # While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.

@@ -39,7 +39,12 @@ extension SessionView: UIScrollViewDelegate {
             if seeded("reports-reset-offset") { reports.posted += 1; _ = exact_session_scrolled(session, snapshot.header.session, &target, 0) }
 #endif
             reports.posted += 1
-            if !exact_session_scrolled(session, snapshot.header.session, &target, offset) { refuse(sessionError()) }
+#if RESIDENT
+            let accepted = argument("--host-seed") == "uses-core-scroll-target" ? exact_session_scrolled(session, snapshot.header.session, &target, offset) : exact_host_scrolled(session, snapshot.header.session, &target, offset)
+#else
+            let accepted = exact_session_scrolled(session, snapshot.header.session, &target, offset)
+#endif
+            if !accepted { refuse(sessionError()) }
         }
         take()
     }

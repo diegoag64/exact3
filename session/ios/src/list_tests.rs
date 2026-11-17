@@ -154,6 +154,14 @@ fn the_list_walk_agrees_on_the_engine_and_ios_and_a_live_development_clock_is_re
     eprintln!("engine: {on_engine:#?}\nios: {on_ios:#?}");
     assert_eq!(on_engine, on_ios, "engine and iOS agree at every step");
     assert_eq!(on_ios.as_ref().map(Vec::len), Ok(7));
+    let mut lossy = ios(
+        &format!("list-lossy-{}", std::process::id()),
+        &root,
+        "uses-core-scroll-target",
+    );
+    let refused = walk(&mut lossy, &app, true);
+    let _ = lossy.send(Record::Close);
+    assert!(refused.unwrap_err().starts_with("scroll 2 asked [] at "));
     let mut seeded = ios(
         &format!("list-live-{}", std::process::id()),
         &root,

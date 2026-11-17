@@ -4,6 +4,7 @@
 void *exact_host_create(void);
 void exact_host_free(void *);
 bool exact_host_routes(const uint8_t *, size_t);
+bool exact_host_scrolled(void *, uint64_t, const ExactSceneTarget *, double);
 const uint8_t *exact_host_begin(void *, void *, const uint8_t *, size_t, size_t *);
 const uint8_t *exact_host_end(void *, void *, const uint8_t *, size_t, bool, size_t *);
 void *exact_host_session(const uint8_t *, size_t, uint64_t, float, float, float, ExactMeasure, void *);

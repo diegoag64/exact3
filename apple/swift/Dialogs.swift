@@ -13,7 +13,10 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     var request: UInt64 = 0
     var moving: Bool {controllers.values.contains {$0.isBeingPresented || $0.isBeingDismissed}}
     init(_ host: SessionView) { self.host = host }
-    func row(_ id: UInt32) -> ExactSceneDialog? { host?.snapshot?.row(id,.dialog) }
+    func row(_ id: UInt32) -> ExactSceneDialog? {
+        guard let r: ExactSceneDialog = host?.snapshot?.row(id,.dialog), r.commanded != 0 || host?.seeded("steals-inline-dialog") == true else {return nil}
+        return r
+    }
     func text(_ id: UInt32) -> String { guard let s=host?.snapshot else {return ""}; return stringBytes { exact_snapshot_side_text(s.raw,SceneTable.dialog.rawValue,UInt64(id),$0) } }
     func parts(_ id: UInt32) -> [ExactSceneDialogPart] {
         guard let s=host?.snapshot else {return []}
@@ -113,6 +116,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     @discardableResult func activate(_ id: UInt32) -> Bool {
         guard let host=host,let s=host.snapshot else {return false}
         let part: ExactSceneDialogPart?=s.row(id,.dialogpart),invocation: ExactSceneInvocation?=s.row(id,.invocation)
+        if let part=part,row(part.owner) == nil,invocation == nil {return false}
         guard part?.part == 4 || invocation != nil else {return false}
         if !host.seeded("alert-loses-action") {host.nativeInput(id,.activate)}
         if let part=part,part.part == 4 {close(part.owner,action:true);return true}

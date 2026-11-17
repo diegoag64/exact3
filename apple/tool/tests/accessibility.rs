@@ -32,6 +32,8 @@ fn the_product_screen_reads_as_a_hand_built_uikit_screen_through_each_state_chan
             // Each seed mutates one behaviour the presenter claims; the check must name it.
             for (seed, refusal) in [
                 ("control", ""),
+                ("steals-inline-dialog", "tree after Delete item"),
+                ("modal-without-name", "announcements:"),
                 ("tab-without-selected", "tree first revision"),
                 ("recreates-on-state", "identity after Reviews"),
                 ("hidden-reachable", "tree after Hide promo"),
@@ -41,7 +43,7 @@ fn the_product_screen_reads_as_a_hand_built_uikit_screen_through_each_state_chan
             ] {
                 let report = device.documents(&product)?.join("accessibility.json");
                 let _ = fs::remove_file(&report);
-                let socket = socket_path();
+                let socket = socket_path("product");
                 let witness = root().join("target/accessibility-witness");
                 let _ = fs::remove_file(&socket);
                 let pid = device.start(
@@ -57,7 +59,7 @@ fn the_product_screen_reads_as_a_hand_built_uikit_screen_through_each_state_chan
                     ],
                 )?;
                 let _stream = if kind == "resident" {
-                    Some(open_resident(pid)?)
+                    Some(open_resident(pid, "product")?)
                 } else {
                     None
                 };
@@ -151,10 +153,10 @@ fn the_product_screen_links_the_reader_of_state_and_hello_does_not() -> Result<(
     Ok(())
 }
 
-fn socket_path() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("aimg-access-{}.sock", std::process::id()))
+fn socket_path(fixture: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("aimg-access-{fixture}-{}.sock", std::process::id()))
 }
-fn open_resident(_pid: i32) -> Result<std::os::unix::net::UnixStream> {
+fn open_resident(_pid: i32, fixture: &str) -> Result<std::os::unix::net::UnixStream> {
     use std::{
         io::{BufRead, BufReader, Write},
         os::unix::net::UnixStream,
@@ -162,7 +164,7 @@ fn open_resident(_pid: i32) -> Result<std::os::unix::net::UnixStream> {
     };
     let until = Instant::now() + Duration::from_secs(30);
     let mut stream = loop {
-        match UnixStream::connect(socket_path()) {
+        match UnixStream::connect(socket_path(fixture)) {
             Ok(s) => break s,
             Err(e) if Instant::now() >= until => return Err(e.to_string().into()),
             Err(_) => std::thread::sleep(Duration::from_millis(20)),
@@ -213,7 +215,7 @@ fn images_and_accessibility_share_the_published_state() -> Result<()> {
             } {
                 let report = device.documents(product)?.join("image-accessibility.json");
                 let _ = fs::remove_file(&report);
-                let socket = socket_path();
+                let socket = socket_path("images");
                 let _ = fs::remove_file(&socket);
                 let witness = root().join("target/mixed-witness");
                 let pid = device.start(
@@ -229,7 +231,7 @@ fn images_and_accessibility_share_the_published_state() -> Result<()> {
                     ],
                 )?;
                 let _stream = if kind == "resident" {
-                    Some(open_resident(pid)?)
+                    Some(open_resident(pid, "images")?)
                 } else {
                     None
                 };

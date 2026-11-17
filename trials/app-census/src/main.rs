@@ -12,12 +12,16 @@ mod active;
 mod admission;
 #[path = "../../../web/src/assets.rs"]
 mod assets;
+#[path = "../../../web/src/bindings.rs"]
+mod bindings;
 #[path = "../../../web/src/census.rs"]
 mod census;
 #[path = "../../../web/src/clock.rs"]
 mod clock;
 #[path = "../../../web/src/commands.rs"]
 mod commands;
+#[path = "../../../web/src/derive.rs"]
+mod derive;
 #[path = "../../../web/src/diagnostic.rs"]
 mod diagnostic;
 #[path = "../../../web/src/expr.rs"]
@@ -42,6 +46,8 @@ mod provenance;
 mod regions;
 #[path = "../../../web/src/resource.rs"]
 mod resource;
+#[path = "../../../web/src/turn_work.rs"]
+mod turn_work;
 #[path = "../../../web/src/routes.rs"]
 mod routes;
 #[path = "../../../web/src/snapshot.rs"]

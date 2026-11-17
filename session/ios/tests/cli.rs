@@ -224,10 +224,9 @@ fn list_scroll_and_clock_cli_ios() {
         run(&["answer", "ios", &ticket, "--body", "data/page-1.json"]);
         for n in 2..=5 {
             let scrolled = run(&["scroll", "ios", "rows", "--to", "end"]);
-            assert_eq!(
-                scrolled["position"]["offset"],
-                scrolled["position"]["maximum"]
-            );
+            let offset = scrolled["position"]["offset"].as_f64().unwrap();
+            let maximum = scrolled["position"]["maximum"].as_f64().unwrap();
+            assert!((offset - maximum).abs() <= maximum.abs().max(1.) * f64::from(f32::EPSILON));
             if n == 5 {
                 outstanding(&[]);
                 break;

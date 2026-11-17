@@ -2,8 +2,8 @@
 # The incoming settled presenter adds 472 measured bytes to the image product.
 # Input-free construction excludes the scroll and clock roots.
 [images]
-executable_bytes = 4628816
-bundle_bytes = 4633919
+executable_bytes = 4629152 # +336 bytes for the decode-flight loop that retains live waiters.
+bundle_bytes = 4634255 # The same +336 executable bytes; resources do not grow.
 [images-control]
 executable_bytes = 4421288
 bundle_bytes = 4424996

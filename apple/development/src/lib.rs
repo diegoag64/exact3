@@ -6,6 +6,7 @@ use exact_session_host::{Answered, Applied, Record, Through, Ticket, Verdict, Wo
 use exact_style::StyleRead;
 use serde_json::{json, Value};
 use std::{ffi::c_void, slice};
+mod selections;
 #[derive(Default)]
 struct Listener {
     record: Option<Record>,
@@ -14,6 +15,7 @@ struct Listener {
     ended: Vec<Ticket>,
     output: String,
     kept: bool,
+    selections: Option<Vec<u8>>,
 }
 /// # Safety
 /// Return is owned until freed exactly once.
@@ -28,12 +30,45 @@ pub unsafe extern "C" fn exact_host_routes(bytes: *const u8, len: usize) -> bool
     exact_plan::Plan::decode(slice::from_raw_parts(bytes, len)).is_ok_and(|p| p.router.is_some())
 }
 /// # Safety
+/// The image session and target are live and exclusive, with earlier commands settled.
+#[no_mangle]
+pub unsafe extern "C" fn exact_host_scrolled(
+    raw: *mut c_void,
+    session: u64,
+    target: *const exact_apple_images::Target,
+    offset: f64,
+) -> bool {
+    exact_apple_images::development_scroll::<true>(raw, session, target, offset)
+}
+/// # Safety
 /// Pointer is an unfreed return from create.
 #[no_mangle]
 pub unsafe extern "C" fn exact_host_free(raw: *mut c_void) {
     drop(Box::from_raw(raw.cast::<Listener>()));
 }
 impl Listener {
+    fn bound_selections(
+        &self,
+        old: &[u8],
+        new: &[u8],
+        excess: bool,
+    ) -> Result<(Vec<u8>, selections::Work), String> {
+        let input = self.selections()?;
+        let (table, mut work) = selections::bind(&input, old, new, excess)?;
+        // Include the metadata load/copy and the old publication's encoding.
+        work.bytes += input.len() + old.len();
+        Ok((table, work))
+    }
+    fn selections(&self) -> Result<Vec<u8>, String> {
+        if let Some(table) = &self.selections {
+            return Ok(table.clone());
+        }
+        let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+        let bundle = executable
+            .parent()
+            .ok_or("no app bundle; rebuild the development host")?;
+        std::fs::read(bundle.join("hello.selections")).map_err(|e| e.to_string())
+    }
     fn node(s: &mut Session, id: String) -> Result<Option<u32>, String> {
         match s.engine()?.sync(Question::Find { test_id: id }) {
             Ok(Asked::Node(n)) => Ok(n),
@@ -111,12 +146,7 @@ impl Listener {
             }
             Record::StyleTrace { test_id, property } => {
                 let node = Self::node(s, test_id)?.ok_or("no target; inspect a mounted test id")?;
-                let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-                let bundle = executable
-                    .parent()
-                    .ok_or("no app bundle; rebuild the development host")?;
-                let table =
-                    std::fs::read(bundle.join("hello.selections")).map_err(|e| e.to_string())?;
+                let table = self.selections()?;
                 Answered::StyleTrace(
                     s.engine()?
                         .engine
@@ -191,7 +221,13 @@ pub unsafe extern "C" fn exact_host_begin(
         {
             let bytes: Vec<u8> = serde_json::from_value(wire["set_token"]["publication"].clone())
                 .map_err(|e| e.to_string())?;
+            let old = s
+                .engine()?
+                .engine
+                .read_development(|_, plan, _| Ok(plan.encode()))?;
+            let (table, _) = l.bound_selections(&old, &bytes, false)?;
             s.engine()?.engine.replace_design_plan(&bytes)?;
+            l.selections = Some(table);
             l.kept = true;
         }
         let action = match &record {

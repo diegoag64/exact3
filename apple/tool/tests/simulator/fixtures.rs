@@ -336,6 +336,16 @@ fn applier_fixtures() -> Result<()> {
     for (seed, fixture, message) in [
         ("", "", ""),
         (
+            "accepts-covered-press",
+            "noninput-box-true-0-false",
+            "covered-press",
+        ),
+        (
+            "delivers-refused-press",
+            "noninput-box-true-0-false",
+            "refused input delivered a receipt",
+        ),
+        (
             "drops-disabled-trait",
             "disabled-platform-trait",
             "disabled-trait",

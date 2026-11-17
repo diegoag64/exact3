@@ -355,7 +355,16 @@ fn host_tokens(
     let (opened, line) = (design(), |v| format!("  note.ink = {v}  scheme=fixed"));
     let (old, new) = (line("#1d4ed8"), line("#b91c1c"));
     let set = |name, value| at(name, &["set-token", "note.ink", "--value", value]);
-    let shown = at("the list before the edit", &["show", "list"])?["result"]["texts"].clone();
+    let list = at("the list before the edit", &["show", "list"])?;
+    if host == "ios" {
+        refused(
+            "the covered list before the edit",
+            &list,
+            "session.refused",
+            12,
+        )?;
+    }
+    let shown = list["result"]["texts"].clone();
     let draft = at("the draft before the edit", &["show", "title"])?["result"]["texts"].clone();
     let outstanding = at("the requests before the edit", &["requests"])?;
     let requests = outstanding["result"]["outstanding"].clone();
@@ -382,7 +391,11 @@ fn host_tokens(
     let edited = design();
     file("the host's edit is in the file", edited != opened)?;
     let e = at("the list as it was", &["show", "list"])?;
-    passes("the list as it was", &e, 13, |r| r["texts"] == shown)?;
+    if host == "ios" {
+        refused("the covered list after the edit", &e, "session.refused", 13)?;
+    } else {
+        passes("the list as it was", &e, 13, |r| r["texts"] == shown)?;
+    }
     let name = "the token edit keeps the typed draft";
     passes(name, &at(name, &["show", "title"])?, 13, |r| {
         r["texts"] == draft

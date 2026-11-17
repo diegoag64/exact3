@@ -456,6 +456,9 @@ fn overlapping_boxes() -> Vec<Value> {
                 }
                 let mut c = app(&format!("noninput-box-{painted}-{x}-{children}"), vec![t]);
                 c["press"] = json!(1);
+                if painted {
+                    c["pressRefusal"] = json!("press node 1 has no visible centre");
+                }
                 cases.push(c);
             }
         }

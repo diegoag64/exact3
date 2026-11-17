@@ -530,6 +530,7 @@ dependencies = [
  "exact-style",
  "exact-style-api",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

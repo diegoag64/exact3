@@ -9,7 +9,7 @@ use exact_apple_session::{
     exact_session_create, exact_session_create_styled, exact_session_run, Measure, Session,
     StyledMeasure,
 };
-use exact_core_scene::Target;
+pub use exact_core_scene::Target;
 use exact_engine_api::*;
 use exact_engine_images::ImageScene;
 use exact_image_api::*;
@@ -306,3 +306,50 @@ unsafe fn read<'a>(bytes: *const u8, len: usize) -> Result<&'a str, String> {
 #[cfg(test)]
 #[path = "../export.rs"]
 mod export;
+
+/// The development catalogue admits a scroll against the image publication, whose
+/// revision is independent of the core publication. The generic is instantiated only
+/// by that catalogue, so released image products gain no optional input entry.
+/// # Safety
+/// The session is live and exclusive, with earlier commands settled; target is readable.
+pub unsafe fn development_scroll<const DEVELOPMENT: bool>(
+    raw: *mut c_void,
+    session: u64,
+    target: *const Target,
+    offset: f64,
+) -> bool {
+    let s = &mut *raw.cast::<ImageSession>();
+    let t = *target;
+    let held = s.images.producer.snapshot();
+    let shown = held
+        .item(t.node)
+        .is_some_and(|n| n.node.generation == t.generation);
+    let current = s
+        .base
+        .engine()
+        .ok()
+        .and_then(|e| {
+            e.engine.image_read(|k, _, _| {
+                k.node(t.node)
+                    .is_some_and(|n| n.key.generation == t.generation)
+            })
+        })
+        .unwrap_or(false);
+    if !DEVELOPMENT
+        || session != held.header.session
+        || t.revision != held.header.revision
+        || !shown
+        || !current
+        || !offset.is_finite()
+    {
+        return s.record(Err(
+            "scroll target is stale; inspect the current image publication before scrolling".into(),
+        ));
+    }
+    let event = Event::Scroll {
+        node: t.node,
+        motion: ScrollMotion::Offset(offset),
+        position: None,
+    };
+    s.base.post(event) && exact_session_run(raw)
+}

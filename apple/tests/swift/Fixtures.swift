@@ -83,10 +83,18 @@ func fixtureRuns(_ host: SessionView, completion: @escaping ([[String: Any]]) ->
                 if let texts = fixture["texts"] as? [String], readingTexts(view, node: 100) != texts { failures.append("reading order differs from the fixture's tree order") }
                 if let text = fixture["absent"] as? String, descendants(view).contains(where: { ($0 as? UILabel)?.text == text }) { failures.append("removed visible row remains presented") }
                 if let node = (fixture["press"] as? NSNumber)?.uint32Value, let control = view.views[node] as? UIControl {
+                    let refusal = fixture["pressRefusal"] as? String, count = presses.count
                     do {
-                        let count=presses.count;try pointPress(control,in:view.window!)
+                        if view.seed == "delivers-refused-press" { control.sendActions(for: .touchUpInside) }
+                        if view.seed == "accepts-covered-press" { control.sendActions(for: .touchUpInside) }
+                        else { try pointPress(control,in:view.window!) }
+                        if refusal != nil { failures.append("covered-press: expected the visibility refusal") }
                         if presses.count != count+1 || presses.last?["revision"] as? UInt64 != expected.header.revision {failures.append("point press must deliver one receipt against the presented revision")}
-                    } catch {failures.append(String(describing:error))}
+                    } catch {
+                        if let refusal = refusal, String(describing: error).contains(refusal) {
+                            if presses.count != count { failures.append("covered-press: refused input delivered a receipt") }
+                        } else { failures.append(String(describing: error)) }
+                    }
                 }
                 if let id = (fixture["nativeButton"] as? NSNumber)?.uint32Value {
                     if let button = view.views[id] as? UIButton, button.buttonType == .system {

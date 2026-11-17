@@ -278,6 +278,9 @@ paint dimensions. Four outlet shapes check both point presses and composite pixe
 curved-border shapes carry Chrome probes from `tests/paint-web.html`. Eight noninput-box
 shapes preserve child traversal. Eight fill shapes compare first-revision and delayed paint
 at moved frames, with plain and rounded backgrounds; no first-revision defect reproduces.
+The opaque noninput boxes cover the underlying control's centre: their point presses must
+refuse without a receipt; transparent boxes still allow the press. A seeded accepted press
+must fail the same fixture check.
 `applier_fix_seeds` restores each of the four fixed defects and sets first-revision paint
 frames to zero. Every mutation must fail its corresponding comparison.
 

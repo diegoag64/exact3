@@ -114,10 +114,11 @@ extension SessionView {
         let open = snapshot.order.last { snapshot.role($0).access?.modal == true && !snapshot.inert($0) && accessState($0) & SceneState.hidden == 0 }
         guard open != openModal else { return }
         openModal = open
-        let argument = open.flatMap { id in accessibleTree(nil).first { ($0 as? UIAccessibilityElement)?.accessibilityIdentifier == String(id) } }
-        UIAccessibility.post(notification: .screenChanged, argument: argument)
+        let argument = open.flatMap { id in accessibleTree(nil).first { ($0 as? UIView).map { $0 === views[id] } == true || ($0 as? UIAccessibilityElement)?.accessibilityIdentifier == String(id) } }
+        let announced = seeded("modal-without-name") ? nil : argument
+        UIAccessibility.post(notification: .screenChanged, argument: announced)
 #if DEVELOPMENT
-        announcements.append(["notification": "screenChanged", "label": (argument as? NSObject)?.accessibilityLabel ?? ""])
+        announcements.append(["notification": "screenChanged", "label": (announced as? NSObject)?.accessibilityLabel ?? ""])
 #endif
     }
 }

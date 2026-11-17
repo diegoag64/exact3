@@ -40,6 +40,7 @@ dependencies = [
  "exact-scene",
  "exact-scene-images",
  "exact-static-web",
+ "exact-style",
  "serde",
  "serde_json",
  "sha2",
@@ -572,10 +573,26 @@ dependencies = [
  "exact-plan",
  "exact-route",
  "exact-runner",
+ "exact-style",
  "serde",
  "serde_json",
  "sha2",
  "url",
+]
+
+[[package]]
+name = "exact-style"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-kernel",
+ "exact-plan",
+ "exact-runner",
+ "exact-style-api",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
