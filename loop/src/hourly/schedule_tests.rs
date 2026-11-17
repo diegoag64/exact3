@@ -36,39 +36,6 @@ mod tests {
         })
     }
     #[test]
-    fn recorded_tier_meets_its_ceiling_and_refuses_serial_overlap_and_omission() {
-        let jobs: Vec<Job> = serde_json::from_str(include_str!("recorded.json")).unwrap();
-        assert_eq!(jobs.len(), 220);
-        let runs = simulate(&jobs, 18);
-        let ceiling = 4500.0;
-        println!(
-            "recorded makespan: {} s",
-            runs.iter().map(|r| r.2).max_by(f64::total_cmp).unwrap()
-        );
-        assert!(accepts(&jobs, &runs, ceiling));
-        assert!(!accepts(&jobs, &simulate(&jobs, 1), ceiling), "serial seed");
-        assert!(!accepts(&jobs, &runs[1..], ceiling), "omitted seed");
-        let mut duplicate = runs.clone();
-        duplicate.push(runs[0]);
-        assert!(!accepts(&jobs, &duplicate, ceiling), "duplicate seed");
-        let mut quiet_jobs = jobs.clone();
-        let i = runs
-            .iter()
-            .find(|&&(i, start, end)| {
-                !jobs[i].quiet && runs.iter().any(|&(j, a, b)| i != j && start < b && a < end)
-            })
-            .unwrap()
-            .0;
-        quiet_jobs[i].quiet = true;
-        assert!(!accepts(&quiet_jobs, &runs, ceiling), "quiet overlap seed");
-        let mut overlap = runs.clone();
-        for r in &mut overlap {
-            r.1 = 0.0;
-            r.2 = jobs[r.0].seconds;
-        }
-        assert!(!accepts(&jobs, &overlap, ceiling), "resource overlap seed");
-    }
-    #[test]
     fn quiet_rows_exclude_every_other_job() {
         let jobs = vec![
             Job { seconds: 3.0, quiet: true, ..Job::default() },
@@ -231,4 +198,98 @@ paths = ["leaf"]
         assert!(record.not_started.is_empty());
         assert!(repo.directory.path().join("target/continued").exists());
     }
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::super::*;
+    use crate::{hourly, tests::Repo};
+
+    #[test]
+    fn simulator_capacity_and_shared_readers_use_named_resources() {
+        let jobs = vec![
+            Job { exclusive: vec!["simulator".into()], ..Default::default() },
+            Job { exclusive: vec!["simulator".into()], ..Default::default() },
+            Job { exclusive: vec!["simulator".into()], ..Default::default() },
+            Job { reads: vec!["build-directory".into()], ..Default::default() },
+            Job { exclusive: vec!["build-directory".into()], ..Default::default() },
+        ];
+        assert_eq!(next(&jobs, &[1], &[0]), Some(1));
+        assert_eq!(next(&jobs, &[2], &[0, 1]), None);
+        assert_eq!(next(&jobs, &[4], &[3]), None);
+        assert_eq!(next(&jobs, &[3], &[4]), None);
+        let mut seed = jobs.clone();
+        seed[1].simulator_limit = 1;
+        assert_eq!(next(&seed, &[1], &[0]), None, "single-device seed changes admission");
+    }
+
+    #[test]
+    fn an_independent_resource_starts_beside_real_compilation() {
+        let repo = Repo::new();
+        repo.write("leaf/build.rs", r#"
+fn main() {
+    let signal = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/early-ready");
+    for _ in 0..100 { if signal.exists() { return; } std::thread::sleep(std::time::Duration::from_millis(10)); }
+    panic!("independent resource did not start while compiling");
+}
+"#);
+        repo.write(
+            "spare/src/main.rs",
+            "fn main() { std::fs::write(\"target/early-ready\", \"ready\").unwrap(); }\n",
+        );
+        let table = r#"
+[[unit]]
+check = "cargo run --offline -p spare --bin spare"
+gate = false
+paths = ["leaf"]
+builds = "This resource releases a compiler input wait."
+exclusive = ["independent-product"]
+"#;
+        repo.write("loop/tables/units.toml", table);
+        repo.command(&["cargo", "fmt", "--all"]);
+        repo.commit();
+        let run = || {
+            hourly::hourly_run(
+                repo.directory.path(),
+                repo.cache.path(),
+                2,
+                1,
+                |root, units, commands, start| hourly::parallel(root, units, commands, start, 2, 1),
+            )
+            .unwrap()
+            .0
+        };
+        let clean = run();
+        assert!(clean.passed, "{clean:?}");
+        let early = clean
+            .commands
+            .iter()
+            .find(|c| c.command == "cargo run --offline -p spare --bin spare")
+            .unwrap();
+        let compilation = clean
+            .commands
+            .iter()
+            .find(|c| c.command == "cargo test --workspace --no-fail-fast")
+            .unwrap();
+        assert!(early.start_offset_seconds < compilation.build_seconds);
+        std::fs::remove_file(repo.directory.path().join("target/early-ready")).unwrap();
+        repo.write(
+            "leaf/build.rs",
+            &(std::fs::read_to_string(repo.directory.path().join("leaf/build.rs")).unwrap()
+                + "\n// rerun the compiler wait\n"),
+        );
+        repo.write(
+            "loop/tables/units.toml",
+            &table.replace("independent-product", "build-directory"),
+        );
+        let seed = run();
+        assert!(!seed.passed, "serialized-preparation seed must fail the same compiler wait");
+    }
+}
+
+#[path = "replay_tests.rs"]
+mod replay;
+
+pub(crate) fn resource_replay_acceptance() {
+    replay::acceptance();
 }

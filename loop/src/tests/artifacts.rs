@@ -8,10 +8,11 @@ fn fixture() -> Repo {
 }
 
 #[test]
-fn undeclared_builds_and_shared_relinks_are_refused() {
-    for command in [
-        "cargo build --offline -p leaf",
-        "cargo build --offline -p leaf && cargo build --offline -p leaf",
+fn undeclared_builds_run_with_private_ownership_and_keep_their_verdict() {
+    for (command, passed) in [
+        ("cargo build --offline -p leaf", true),
+        ("cargo build --offline -p leaf && cargo build --offline -p leaf", true),
+        ("cargo build --offline -p absent", false),
     ] {
         let repo = fixture();
         repo.write(
@@ -22,8 +23,13 @@ fn undeclared_builds_and_shared_relinks_are_refused() {
         repo.commit();
         let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
         let row = record.commands.iter().find(|c| c.command == command).unwrap();
-        assert_eq!(row.status, "failed", "undeclared build seed passed: {row:?}");
-        assert!(row.log_tail.as_deref().unwrap().contains("build"));
+        assert_eq!(
+            row.status,
+            if passed { "passed" } else { "failed" },
+            "fallback must retain the command's verdict: {row:?}"
+        );
+        assert_eq!(row.execution, "undeclared");
+        assert!(row.dispatch_work.undeclared_builds > 0);
     }
 }
 
@@ -42,7 +48,7 @@ fn environment() {
     assert!(own.parent().unwrap().parent().unwrap().join("leaf").exists(), "Cargo profile ancestry is preserved");
     let bin = std::process::Command::new(env!("CARGO_BIN_EXE_leaf")).output().unwrap();
     assert_eq!(bin.stdout, b"artifact-bin\n");
-    assert!(!std::process::Command::new("cargo").args(["build", "--offline", "-p", "leaf"]).status().unwrap().success());
+    assert!(std::process::Command::new("cargo").args(["build", "--offline", "-p", "leaf"]).status().unwrap().success());
 }
 #[test]
 fn omitted_by_filter() { panic!("filter lost"); }
@@ -58,13 +64,14 @@ paths = ["leaf"]
     let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
     let row = record.commands.iter().find(|c| c.command.starts_with("SLICE_VALUE")).unwrap();
     assert_eq!(row.status, "passed", "{row:?}");
-    assert_eq!(row.execution, "artifacts");
-    assert_eq!(row.dispatch_work.denied_builds, 1);
+
+    assert_eq!(row.execution, "undeclared");
+    assert_eq!(row.dispatch_work.undeclared_builds, 1);
     assert_eq!(row.dispatch_work.shared_builds, 0);
 }
 
 #[test]
-fn declared_relinker_is_alone_and_missing_ownership_is_refused() {
+fn declared_relinker_excludes_its_readers_and_missing_ownership_falls_back() {
     let repo = fixture();
     repo.write("leaf/src/main.rs", "fn main() { let _open = std::fs::File::open(std::env::current_exe().unwrap()).unwrap(); std::fs::write(\"target/reading\", \"open\").unwrap(); std::thread::sleep(std::time::Duration::from_millis(50)); std::fs::remove_file(\"target/reading\").unwrap(); }\n");
     repo.write(
@@ -79,7 +86,6 @@ check = "test ! -f target/reading && cargo build --offline -p leaf --bin leaf"
 gate = false
 paths = ["leaf"]
 builds = "This fixture relinks a shared artifact."
-quiet = true
 exclusive = ["build-directory"]
 "#,
     );
@@ -88,7 +94,10 @@ exclusive = ["build-directory"]
     let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
     assert!(record.passed, "{record:?}");
     let writer = record.commands.iter().find(|c| c.execution == "declared-build").unwrap();
-    for reader in record.commands.iter().filter(|c| c.command != writer.command) {
+    for reader in
+        record.commands.iter().filter(|c| c.command == "cargo run --offline -p leaf --bin leaf")
+    {
+        assert!(reader.shared_resources.iter().any(|r| r == "build-directory"));
         assert!(
             reader.start_offset_seconds + reader.seconds <= writer.start_offset_seconds
                 || writer.start_offset_seconds + writer.seconds <= reader.start_offset_seconds
@@ -96,14 +105,18 @@ exclusive = ["build-directory"]
     }
     let path = repo.directory.path().join("loop/tables/units.toml");
     let table = std::fs::read_to_string(path).unwrap();
-    for seed in [
-        table.replace("quiet = true", "quiet = false"),
-        table.replace("exclusive = [\"build-directory\"]", "exclusive = []"),
-    ] {
+    {
+        let seed = table.replace("exclusive = [\"build-directory\"]", "exclusive = []");
         repo.write("loop/tables/units.toml", &seed);
-        assert!(hourly::hourly(repo.directory.path(), repo.cache.path())
-            .unwrap_err()
-            .contains("builds requires"));
+        let units = crate::units::Units::load(repo.directory.path(), None).unwrap();
+        assert!(
+            units.units.iter().any(crate::hourly::artifacts::undeclared),
+            "the static policy refuses missing ownership"
+        );
+        let (fallback, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+        let writer = fallback.commands.iter().find(|c| c.command.starts_with("test !")).unwrap();
+        assert_eq!(writer.status, "passed", "{writer:?}");
+        assert_eq!(writer.execution, "undeclared");
     }
 }
 
@@ -113,10 +126,11 @@ fn bounded(record: &hourly::Record) -> bool {
         && record.dispatch_work.source_inventories <= 4 * n
         && record.dispatch_work.scheduler_visits <= 2 * n * n * (record.workers as u64 + 1)
         && record.dispatch_work.artifact_write_overlaps == 0
-        && record
-            .commands
-            .iter()
-            .all(|c| c.execution == "declared-build" || c.dispatch_work.shared_builds == 0)
+        && record.commands.iter().all(|c| {
+            c.execution == "declared-build"
+                || c.execution == "undeclared"
+                || c.dispatch_work.shared_builds == 0
+        })
 }
 
 #[test]
@@ -241,6 +255,7 @@ fn worker_and_test_thread_settings_reach_the_real_record() {
         repo.command(&["cargo", "fmt", "--all"]);
         let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
         assert_eq!((record.workers, record.test_threads), (2, 1));
+        assert_eq!(record.simulator_limit, 2);
         return;
     }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -325,8 +340,8 @@ fn main() {
     );
     let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
     for row in record.commands.iter().filter(|c| c.command.starts_with("prepare:")) {
-        assert_eq!(row.status, "failed", "undeclared generated build seed: {row:?}");
-        assert!(row.log_tail.as_deref().unwrap().contains("undeclared-build"));
+        assert_eq!(row.status, "passed", "undeclared preparation must run: {row:?}");
+        assert_eq!(row.execution, "undeclared");
     }
 }
 
@@ -366,5 +381,116 @@ fn artifacts_restore_toolchain_selection_without_parent_rustup() {
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn binary_and_integration_only_packages_keep_their_test_verdict() {
+    let repo = fixture();
+    std::fs::remove_file(repo.directory.path().join("leaf/src/lib.rs")).unwrap();
+    repo.write("leaf/src/main.rs", "fn main() {}\n");
+    repo.write("helper/Cargo.toml", "[package]\nname='helper'\nversion='0.1.0'\nedition='2021'\n");
+    repo.write("helper/src/lib.rs", "pub fn helper() {}\n");
+    repo.write("leaf/Cargo.toml", "[package]\nname='leaf'\nversion='0.1.0'\nedition='2021'\n[dependencies]\nhelper={path='../helper'}\n");
+    repo.command(&["cargo", "generate-lockfile", "--offline"]);
+    repo.write("leaf/tests/only.rs", "#[test] fn integration() { assert_eq!(2 + 2, 4); }\n");
+    repo.write(
+        "loop/tables/units.toml",
+        "[[unit]]\ncheck = 'cargo test --offline -p leaf'\ngate = false\npaths = ['leaf']\n",
+    );
+    repo.command(&["cargo", "fmt", "--all"]);
+    repo.commit();
+    let run = || {
+        let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+        record.commands.into_iter().find(|c| c.command == "cargo test --offline -p leaf").unwrap()
+    };
+    let row = run();
+    assert_eq!(row.status, "passed", "no synthetic library request: {row:?}");
+    assert_eq!(row.test_cases, 1);
+    repo.write("leaf/tests/only.rs", "#[test] fn integration() { assert_eq!(2 + 2, 5); }\n");
+    let seeded = run();
+    assert_eq!(seeded.status, "failed");
+    assert_eq!(seeded.test_cases, 1);
+    assert!(seeded.log_tail.unwrap().contains("integration"));
+}
+
+#[test]
+fn build_preparation_precedes_artifact_execution_and_keeps_failures() {
+    let repo = fixture();
+    repo.write("leaf/src/lib.rs", "#[test] fn prepared() { assert!(std::path::Path::new(\"../target/build-prepared\").exists()); }\n");
+    let table = "[[unit]]\ncheck = 'cargo test --offline -p leaf --lib prepared -- --exact'\nbuild_prepare = 'cargo build --offline -p leaf && touch target/build-prepared'\nbuilds = 'The warmup compiles the input before the test runs.'\nexclusive = ['build-directory']\ngate = false\npaths = ['leaf']\n";
+    repo.write("loop/tables/units.toml", table);
+    repo.command(&["cargo", "fmt", "--all"]);
+    repo.commit();
+    let run = || hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap().0;
+    let clean = run();
+    let row = clean.commands.iter().find(|c| c.command.contains("--lib prepared")).unwrap();
+    assert_eq!(row.status, "passed", "{row:?}");
+    assert_eq!(row.execution, "artifacts");
+    assert_eq!(row.test_cases, 1);
+    std::fs::remove_file(repo.directory.path().join("target/build-prepared")).unwrap();
+    repo.write("loop/tables/units.toml", &table.replace("build-directory", "fixture-catalogue"));
+    let independent = run();
+    let early = independent.commands.iter().find(|c| c.command.contains("--lib prepared")).unwrap();
+    assert_eq!(early.status, "passed", "{early:?}");
+    assert_eq!(early.execution, "artifacts");
+    assert!(early.build_start_offset_seconds < early.start_offset_seconds);
+    assert!(early.build_seconds > 0.0);
+    assert_eq!(early.test_cases, 1);
+    assert!(independent.dispatch_work.source_inventories <= 4 * independent.commands.len() as u64);
+    assert!(independent.dispatch_work.build_requests <= 2 * independent.commands.len() as u64);
+    std::fs::remove_file(repo.directory.path().join("target/build-prepared")).unwrap();
+    repo.write(
+        "loop/tables/units.toml",
+        &table.lines().filter(|l| !l.starts_with("build_prepare")).collect::<Vec<_>>().join("\n"),
+    );
+    let seed = run();
+    assert_eq!(
+        seed.commands.iter().find(|c| c.command.contains("--lib prepared")).unwrap().status,
+        "failed",
+        "missing prebuild seed"
+    );
+    repo.write(
+        "loop/tables/units.toml",
+        &table.replace("cargo build --offline -p leaf && touch target/build-prepared", "false"),
+    );
+    let seed = run();
+    let row = seed.commands.iter().find(|c| c.command.contains("--lib prepared")).unwrap();
+    assert_eq!(row.status, "failed");
+    assert!(row.log_tail.as_deref().unwrap().starts_with("build-prepare:"));
+}
+
+#[test]
+fn dynamic_library_products_keep_shared_directory_ownership() {
+    let repo = fixture();
+    let manifest = "[package]\nname='leaf'\nversion='0.1.0'\nedition='2021'\n[lib]\ncrate-type=['rlib','dylib']\n";
+    repo.write("leaf/Cargo.toml", manifest);
+    repo.write("leaf/tests/library.rs", "#[test] fn library() { assert_eq!(leaf::value(), 1); }\n");
+    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'cargo test --offline -p leaf --test library'\ngate = false\npaths = ['leaf']\n");
+    repo.command(&["cargo", "fmt", "--all"]);
+    repo.commit();
+    let run = || {
+        hourly::hourly(repo.directory.path(), repo.cache.path())
+            .unwrap()
+            .0
+            .commands
+            .into_iter()
+            .find(|c| c.command.ends_with("--test library"))
+            .unwrap()
+    };
+    let row = run();
+    assert_eq!(row.status, "passed", "{row:?}");
+    assert_eq!(row.test_cases, 1);
+    assert!(
+        row.shared_resources.iter().any(|r| r == "build-directory"),
+        "dynamic library path was not reserved: {row:?}"
+    );
+    repo.write("leaf/Cargo.toml", &manifest.replace("'rlib','dylib'", "'rlib'"));
+    let row = run();
+    assert_eq!(row.status, "passed", "{row:?}");
+    assert_eq!(row.test_cases, 1);
+    assert!(
+        row.shared_resources.iter().any(|r| r == "build-directory"),
+        "retained executable snapshots still reside in the shared directory"
     );
 }

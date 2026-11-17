@@ -1,10 +1,32 @@
 //! Admission is longest first; exclusive resources and quiet rows bound overlap.
-#[derive(Clone, Default, serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 pub(super) struct Job {
     pub command: String,
     pub seconds: f64,
+    #[serde(default)]
     pub exclusive: Vec<String>,
+    #[serde(default)]
     pub quiet: bool,
+    #[serde(default)]
+    pub reads: Vec<String>,
+    #[serde(default = "default_simulators")]
+    pub simulator_limit: usize,
+}
+
+impl Default for Job {
+    fn default() -> Self {
+        Self {
+            command: String::new(),
+            seconds: 0.0,
+            exclusive: vec![],
+            reads: vec![],
+            quiet: false,
+            simulator_limit: default_simulators(),
+        }
+    }
+}
+pub(crate) fn default_simulators() -> usize {
+    2
 }
 
 #[cfg(test)]
@@ -37,13 +59,18 @@ pub(super) fn next_counted(
                 }
             }
             (!alone(i) || active.is_empty())
-                && active
-                    .iter()
-                    .all(|&j| !jobs[i].exclusive.iter().any(|r| jobs[j].exclusive.contains(r)))
+                && active.iter().all(|&j| {
+                    !jobs[i].exclusive.iter().any(|r| jobs[j].reads.contains(r))
+                        && !jobs[j].exclusive.iter().any(|r| jobs[i].reads.contains(r))
+                })
+                && jobs[i].exclusive.iter().all(|r| {
+                    active.iter().filter(|&&j| jobs[j].exclusive.contains(r)).count()
+                        < if r == "simulator" { jobs[i].simulator_limit.max(1) } else { 1 }
+                })
         })
         .max_by(|&a, &b| jobs[a].seconds.total_cmp(&jobs[b].seconds).then_with(|| b.cmp(&a)))
 }
 
 #[cfg(test)]
 #[path = "schedule_tests.rs"]
-mod checks;
+pub(crate) mod checks;

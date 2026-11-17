@@ -1,5 +1,6 @@
 [settings]
 selection_margin_ms = 27000
+simulator_limit = 2
 
 [settings.loop_exception]
 name = "loop-correctness"
@@ -8,13 +9,67 @@ headroom_percent = 15
 reason = "The loop path must run its own correctness partitions (receipts, selection, queue, leases, ownership, operation formatting and the table checks), the rows it selects that not every path selects; they summed to 169110 ms of five-reading processor maxima when stated, and the rows every path runs keep the ordinary 30000 ms bound. Headroom is 15%: one tree's five readings of these rows spread by up to 14% on the shared machine (receipts 28843 to 32507 ms, day two 16186 to 18395 ms), so a true remeasurement of unchanged rows can rise that far. A sum past the bound fails: a person moves a partition hourly or restates measured_ms with a reason."
 
 
+[settings.hourly_builds]
+"cargo test --locked --config profile.dev.package.exact-forma.opt-level=3 -p contract --no-fail-fast" = "Cargo configuration retains shared-directory ownership."
+"bun host/web-js/conform.mjs --strict && cargo run -p contract-difftest --bin difftest -- corpus apps/hello/app.contract --js-only" = "The shell and its fixture hooks retain Cargo build ownership."
+"bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs ./tools/browser/test.test.mjs --timeout 15000" = "The shell and its fixture hooks retain Cargo build ownership."
+"bun test ./host/web-js/drag-bindings.test.mjs --timeout 15000" = "The shell and its fixture hooks retain Cargo build ownership."
+"bun test ./host/web-js/fonts-boot.test.mjs --timeout 15000" = "The shell and its fixture hooks retain Cargo build ownership."
+"bun install --frozen-lockfile" = "The shell and its fixture hooks retain Cargo build ownership."
+"bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs --timeout 15000" = "The shell and its fixture hooks retain Cargo build ownership."
+"bun test canvas/tests/recorder.test.mjs" = "The shell and its fixture hooks retain Cargo build ownership."
+"sh semantics/vm-extract/check.sh" = "The shell command and its preparation retain Cargo build ownership."
+"cargo test --manifest-path vendor/ibex/crates/ibex2/Cargo.toml --no-fail-fast" = "The standalone workspace compiles its declared targets."
+"cargo test --manifest-path vendor/ibex/crates/hermes-lean-sys/Cargo.toml --no-fail-fast" = "The standalone workspace compiles its declared targets."
+"cargo test --manifest-path vendor/ibex/crates/ibex2-sqlite/Cargo.toml --no-fail-fast" = "The standalone workspace compiles its declared targets."
+"cargo test --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml --no-fail-fast" = "The standalone workspace compiles its declared targets."
+"(cd semantics && lake build) && sh semantics/vm-extract/check.sh && cargo test -p contract-difftest && cargo run -p contract-difftest -- quick && cargo run -p contract-difftest -- corpus && cargo run -p contract-difftest -- corpus --js" = "The shell command and its preparation retain Cargo build ownership."
+"cd semantics && lake build" = "The shell command and its preparation retain Cargo build ownership."
+"cargo test -p exact-svg-filter && cargo test -p exact-kernel --test it svg" = "The shell command and its preparation retain Cargo build ownership."
+"cargo test --manifest-path vendor/taffy/Cargo.toml --target-dir target/taffy --features parse && cargo test -p exact-kernel" = "The standalone workspace compiles its declared targets."
+"cargo test --manifest-path vendor/taffy/Cargo.toml --target-dir target/taffy --features parse" = "The standalone workspace compiles its declared targets."
+
+[settings.hourly_resources]
+"cargo test -p exact-kernel" = []
+"bun host/web-js/conform.mjs --strict && cargo run -p contract-difftest --bin difftest -- corpus apps/hello/app.contract --js-only" = ["build-directory"]
+"bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs ./tools/browser/test.test.mjs --timeout 15000" = ["build-directory"]
+"bun test ./host/web-js/drag-bindings.test.mjs --timeout 15000" = ["build-directory"]
+"bun test ./host/web-js/fonts-boot.test.mjs --timeout 15000" = ["build-directory"]
+"bun install --frozen-lockfile" = ["bun-install"]
+"bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs --timeout 15000" = ["build-directory"]
+"bun test canvas/tests/recorder.test.mjs" = ["build-directory"]
+"sh semantics/vm-extract/check.sh" = ["build-directory"]
+"cargo test --manifest-path vendor/ibex/crates/ibex2/Cargo.toml --no-fail-fast" = ["build:vendor:ibex"]
+"cargo test --manifest-path vendor/ibex/crates/hermes-lean-sys/Cargo.toml --no-fail-fast" = ["build:vendor:ibex"]
+"cargo test --manifest-path vendor/ibex/crates/ibex2-sqlite/Cargo.toml --no-fail-fast" = ["build:vendor:ibex"]
+"cargo test --manifest-path vendor/ibex/crates/hermes-lean-sys-installer/Cargo.toml --no-fail-fast" = ["build:vendor:ibex"]
+"(cd semantics && lake build) && sh semantics/vm-extract/check.sh && cargo test -p contract-difftest && cargo run -p contract-difftest -- quick && cargo run -p contract-difftest -- corpus && cargo run -p contract-difftest -- corpus --js" = ["build-directory"]
+"cd semantics && lake build" = ["build-directory"]
+"cargo test -p exact-svg-filter && cargo test -p exact-kernel --test it svg" = ["build-directory"]
+"cargo test --manifest-path vendor/taffy/Cargo.toml --target-dir target/taffy --features parse && cargo test -p exact-kernel" = ["build:taffy"]
+"cargo test --manifest-path vendor/taffy/Cargo.toml --target-dir target/taffy --features parse" = ["build:taffy"]
+"cargo test -p exact-web-js --no-fail-fast" = ["build-directory","bun-install"]
+"bun host/web/build.mjs caltrain --out target/caltrain-web-pass2" = ["build-directory","bun-install"]
+"bun test ./host/web-js/conform.test.mjs --timeout 15000" = ["build-directory","browser","bun-install"]
+"bun test ./host/web-js/picture-in-picture.test.mjs --timeout 15000" = ["build-directory","bun-install"]
+"bun test ./host/web-js/answer-timers.test.mjs ./host/web-js/mapper-refusals.test.mjs ./host/web-js/canvas-capture.test.mjs --timeout 15000" = ["build-directory","bun-install"]
+"bun test ./host/web-js/module-seam.test.mjs --timeout 15000" = ["build-directory","bun-install"]
+"bun test ./host/web-js/build.test.mjs --timeout 15000" = ["build-directory","bun-install"]
+"bun canvas/tests/cases.mjs --chrome" = ["build-directory","browser","bun-install"]
+"cargo run -p contract-difftest -- corpus" = ["build-directory"]
+"cargo test -p contract-difftest --no-fail-fast" = ["build-directory"]
+"cargo run -p contract-difftest -- corpus --js" = ["build-directory"]
+"cargo run -p contract-difftest -- gate" = ["build-directory"]
+
 # Units for fresh code. A `[[unit]]` row is a shell command the gate runs as
 # written, from the repository root: `check`, `gate` (true blocks, false is
 # hourly), `paths` and `package` (what selects it), optional `prepare`,
 # `block_on_dependency_change` and `reason`. A workspace package no unit or
 # copy record names runs `cargo test -p <name>` when its directory changes.
 # Hourly `exclusive` names cannot overlap; `checkout` excludes every other job.
-# `quiet` runs alone. A quiet nonblocking Cargo build with `warm` precedes checks.
+# `quiet` reserves the machine for judged budgets; builders name their output resources.
+# `settings.simulator_limit` bounds concurrent rows on individually owned devices.
+# Copy-row build reasons and resources are keyed by their exact declared command.
 
 [[unit]]
 check = "cargo test -p exact-loop"
@@ -25,7 +80,6 @@ reason = "Whole suite: 8.086, 8.940 and 8.606 s warm beside an unrelated build; 
 
 [[unit]]
 builds = "The CLI integration tests compile the host products they open."
-quiet = true
 exclusive = ["build-directory"]
 check = "cargo test -p exact-cli"
 gate = false
@@ -38,9 +92,9 @@ reason = "The full CLI suite is hourly under the shared-input processor bound; t
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-quiet = true
 exclusive = ["build-directory"]
 check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --lib --tests -- --skip notes_cli --skip record_cli"
+quiet = true
 prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --no-run"
 gate = true
 budget_ms = 11200
@@ -52,9 +106,9 @@ reason = "All retained session seeds and the positive named-host notes walk bloc
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-quiet = true
 exclusive = ["build-directory"]
 check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session-verify --tests -- --skip hourly_"
+quiet = true
 prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session-verify --no-run"
 gate = true
 package = "exact-session-verify"
@@ -66,7 +120,6 @@ budget_ms = 4100
 
 [[unit]]
 builds = "The verifier opens real CLI products and may compile their host tools."
-quiet = true
 exclusive = ["build-directory"]
 check = "cargo test -p exact-session-verify -- --ignored hourly_"
 gate = false
@@ -138,8 +191,7 @@ reason = "Its complete library and integration checks read every tracked path, t
 
 [[unit]]
 builds = "The standalone trial compiles in its own workspace and target directory."
-quiet = true
-exclusive = ["build-directory"]
+exclusive = ["build:trial:single-source"]
 check = "cd trials/single-source && bun test compiler.test.mjs boundaries.test.mjs"
 prepare = "cd trials/single-source && bun install --frozen-lockfile && bun compiler.mjs && cargo build -p single-source-trial"
 gate = false
@@ -148,8 +200,7 @@ reason = "A standalone trial outside the workspace; generate its targets and bui
 
 [[unit]]
 builds = "The standalone trial compiles in its own workspace and target directory."
-quiet = true
-exclusive = ["build-directory"]
+exclusive = ["build:trial:scene-comparison"]
 check = "cd trials/scene-comparison && cargo test --locked --no-fail-fast"
 gate = false
 paths = ["trials/scene-comparison", "engine", "apps/notes"]
@@ -157,9 +208,8 @@ reason = "A standalone trial with its own workspace and target; its simulator co
 
 [[unit]]
 builds = "The standalone trial compiles in its own workspace and target directory."
-quiet = true
 check = "cargo test --locked --manifest-path trials/vectors/Cargo.toml && cd trials/vectors && bun test geometry.test.mjs"
-exclusive = ["build-directory", "browser", "bun-install"]
+exclusive = ["browser","bun-install","build:trial:vectors"]
 prepare = "bun install --frozen-lockfile && cargo test --locked --manifest-path trials/vectors/Cargo.toml --no-run"
 gate = false
 paths = ["trials/vectors", "kernel/src/svg", "kernel/src/style.rs", "contract", "plan", "web", "tools/browser/launch.mjs"]
@@ -167,9 +217,8 @@ reason = "A standalone trial with its own workspace and target (LLP 1177.019): t
 
 [[unit]]
 builds = "The standalone trial compiles in its own workspace and target directory."
-quiet = true
 check = "cd trials/vectors && bun simulator.mjs"
-exclusive = ["build-directory", "bun-install", "cache:apple-simulator", "simulator"]
+exclusive = ["bun-install","cache:apple-simulator","simulator","build:trial:vectors"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 paths = ["trials/vectors"]
@@ -178,8 +227,7 @@ reason = "The vector view against Chrome's raster and a hand-built view on two s
 
 [[unit]]
 builds = "The standalone trial compiles in its own workspace and target directory."
-quiet = true
-exclusive = ["build-directory"]
+exclusive = ["build:trial:layout-contract"]
 check = "cargo test --release --locked --manifest-path trials/layout-contract/Cargo.toml"
 prepare = "trials/layout-contract/prepare"
 gate = false
@@ -260,6 +308,7 @@ budget_ms = 2200
 # Processor readings_ms = [1071, 1075, 1055, 1045, 1037]
 
 [[unit]]
+exclusive = ["build-directory"]
 check = "cargo test -p exact-apple-tool -- --skip schema_operations_cover_records_and_every_ordered_pair"
 gate = true
 budget_ms = 900
@@ -272,9 +321,8 @@ reason = "The complete tool suite blocks in two partitions. Cold iOS workspace c
 
 [[unit]]
 builds = "The browser fixture hooks invoke Cargo to build generated comparison inputs."
-quiet = true
 check = "cargo test -p exact-static-web -- --test-threads=1"
-exclusive = ["build-directory", "bun-install"]
+exclusive = ["build-directory","bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 budget_ms = 72200
@@ -286,7 +334,6 @@ reason = "The complete serial web suite uses 36097 measured processor ms and exc
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-quiet = true
 exclusive = ["build-directory"]
 check = "cargo run -p contract-difftest -- shell check"
 prepare = "cd semantics && bun install --frozen-lockfile"
@@ -295,6 +342,7 @@ paths = ["engine/shell", "semantics/difftest", "semantics/corpus", "runner"]
 reason = "Complete corpus plus random seed 7/count 500 with Lean takes 34.11 s with warm build artifacts; this full census is declared hourly, leaving the bounded semantic tests in the gate."
 
 [[unit]]
+exclusive = ["build-directory"]
 check = "cargo test -p exact-engine-shell"
 gate = false
 package = "exact-engine-shell"
@@ -312,6 +360,7 @@ paths = ["engine/worker", "engine/api", "engine/slice", "engine/interim", "scene
 reason = "The worker compares applied scene tables and whole/delta flags over all 45 notes steps; 1,000 distinct schedules check ordering, alongside wake races, overload, nonblocking reads, shutdown and revision handover regressions."
 
 [[unit]]
+exclusive = ["build-directory"]
 check = "cargo test -p exact-engine-interim --test host --test regressions --test measurement"
 gate = true
 budget_ms = 900
@@ -332,6 +381,7 @@ budget_ms = 2400
 # Processor readings_ms = [1187, 1041, 1043, 1021, 1032]
 
 [[unit]]
+exclusive = ["build-directory"]
 check = "cargo test -p exact-engine-interim --no-fail-fast"
 gate = false
 package = "exact-engine-interim"
@@ -340,9 +390,8 @@ reason = "The complete interim suite measured 10.23 s including build (50 passed
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 check = "bun trials/web-copy-cut/run.mjs"
-exclusive = ["build-directory", "browser", "bun-install"]
+exclusive = ["browser","bun-install","build:trial:web-copy-cut"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 paths = ["trials/web-copy-cut", "web", "apps/hello", "apps/web-fixture/counter", "apps/web-fixture/products", "host/web-js", "host/web"]
@@ -350,9 +399,8 @@ reason = "Step 2a rebuilds the cut copy and compares the same browser cases over
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-quiet = true
 check = "EXACT_WEB_FEED_HOURLY=1 bun test web/tests/browser.test.mjs --test-name-pattern 'feed hourly'"
-exclusive = ["build-directory", "browser", "bun-install"]
+exclusive = ["build-directory","browser","bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 package = "exact-static-web"
@@ -361,9 +409,8 @@ reason = "Every feed word through four events and the closed fixture product com
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 check = "bun test web/tests/expr-browser.test.mjs"
-exclusive = ["build-directory", "browser"]
+exclusive = ["build-directory","browser"]
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/expr", "engine", "runner", "plan"]
@@ -423,6 +470,7 @@ paths = ["apps/product-tabs"]
 reason = "The product screen's roles and states reach the Apple consumer and change in place, through the walk and receipt publishers; without the selection no state is read."
 
 [[unit]]
+exclusive = ["build-directory"]
 check = "cargo test -p exact-engine-interim --test list_and_time"
 gate = false
 package = "exact-engine-interim"
@@ -431,9 +479,8 @@ reason = "A platform's scroll report asks each page once at the reach margin, an
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test list -- --ignored"
-exclusive = ["build-directory", "cache:apple-simulator", "simulator"]
+exclusive = ["build-directory", "cache:apple-simulator","simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "engine/interim", "apps/apple-list"]
@@ -444,9 +491,8 @@ budget_ms = 576000
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test accessibility -- --ignored"
-exclusive = ["build-directory", "cache:apple-device", "cache:apple-simulator", "simulator"]
+exclusive = ["build-directory", "cache:apple-device","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "apps/product-tabs"]
@@ -470,9 +516,8 @@ reason = "Four bounded runner trace, isolation, retirement and refusal checks bl
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-quiet = true
 check = "cargo test -p exact-painted --test browser padding_boxes_match_chromium -- --ignored --nocapture"
-exclusive = ["build-directory", "browser", "bun-install"]
+exclusive = ["build-directory","browser","bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 package = "exact-painted"
@@ -491,7 +536,6 @@ reason = "kernel selects more than 30000 measured ms with the full host suite; t
 
 [[unit]]
 builds = "The linking oracle invokes Cargo with its product build settings."
-quiet = true
 exclusive = ["build-directory"]
 check = "cargo test -p exact-engine-shell --test linking -- --ignored --nocapture"
 gate = false
@@ -510,6 +554,7 @@ paths = ["contract/cli/src/map.rs", "engine/interim/src/build.rs", "apps/hello",
 reason = "The optimized portable table comparison keeps every mapped node, write, corruption refusal and seeded change blocking."
 
 [[unit]]
+exclusive = ["build-directory"]
 check = "cargo test -p exact-engine-interim --test requirements --test presenter"
 gate = true
 budget_ms = 2500
@@ -521,7 +566,6 @@ reason = "Link selection reads every compiling app and corpus plan; delivered de
 
 [[unit]]
 builds = "The linking oracle invokes Cargo with its product build settings."
-quiet = true
 exclusive = ["build-directory"]
 check = "cargo test -p exact-engine-interim --test linking -- --ignored --nocapture"
 gate = false
@@ -540,6 +584,7 @@ paths = ["web","apps","contract/corpus","engine","model","runner"]
 reason = "All hostless web assertions block in target partitions; only the browser page-against-engine comparison runs hourly."
 
 [[unit]]
+exclusive = ["build-directory"]
 check = "cargo test -p exact-engine-shell -- --skip generated_ --skip commands_clock_boundary_and_early_then_mutations_fail_the_same_comparison --skip an_unrelated_snapshot_mutation_on_a_law_exempted_schedule_fails --skip ordinary_tree_update_at_ten_a_thousand_and_ten_thousand_rows --skip whole_tree_and_candidate_clone_work_at_ten_a_thousand_and_ten_thousand_rows"
 gate = false
 budget_ms = 5700
@@ -559,6 +604,8 @@ reason = "The named unknown-vocabulary refusal blocks beside the compiler behavi
 
 [[unit]]
 check = "cargo test --manifest-path vendor/ibex/crates/ibex2-sqlite/Cargo.toml --target-dir target/ibex2-sqlite --no-fail-fast -- --skip only_sqlite_s_own_result_marks_a_failure_busy"
+exclusive = ["build-directory"]
+builds = "The standalone workspace compiles its declared targets."
 gate = true
 budget_ms = 900
 measured_ms = 429
@@ -568,9 +615,8 @@ reason = "Sixteen bounded provider tests block; busy classification after the pr
 
 [[unit]]
 builds = "The browser fixture hooks invoke Cargo to build generated comparison inputs."
-quiet = true
 check = "cargo test -p exact-static-web --test browser_fixture -- --skip seeded_active_browser_steps"
-exclusive = ["build-directory", "browser", "bun-install"]
+exclusive = ["build-directory","browser","bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 budget_ms = 4600
@@ -720,9 +766,9 @@ reason = "The complete package suite blocks changes to its declared inputs."
 
 [[unit]]
 builds = "This compile-only package declares no reusable Cargo test harness."
-quiet = true
 exclusive = ["build-directory"]
 check = "cargo test -p caltrain-logic"
+quiet = true
 gate = true
 budget_ms = 200
 measured_ms = 61
@@ -787,9 +833,9 @@ reason = "The complete package suite blocks changes to its declared inputs."
 
 [[unit]]
 builds = "This compile-only package declares no reusable Cargo test harness."
-quiet = true
 exclusive = ["build-directory"]
 check = "cargo test -p hello-data"
+quiet = true
 gate = true
 budget_ms = 400
 measured_ms = 168
@@ -823,9 +869,8 @@ reason = "Every distinct saves history compares emitted hostless pages with the 
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-quiet = true
 check = "EXACT_WEB_SAVES_PRODUCT=1 bun test web/tests/browser.test.mjs --test-name-pattern 'saves hourly|saves pass6c shapes|saves slow server recorder'"
-exclusive = ["build-directory", "browser", "bun-install"]
+exclusive = ["build-directory","browser","bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 package = "exact-static-web"
@@ -915,9 +960,10 @@ reason = "Executable and compile-fail documentation examples are measured separa
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test simulator -- --ignored notes --test-threads=1"
-exclusive = ["build-directory", "cache:apple-device", "cache:apple-simulator", "simulator"]
+hourly_seconds = 2244.011
+build_prepare = "cargo run -p exact-apple-tool -- prebuild device && cargo run -p exact-apple-tool -- prebuild simulator"
+exclusive = ["build-directory", "cache:apple-device","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "engine", "scene", "loader", "apps/notes"]
@@ -925,9 +971,8 @@ reason = "UIKit input and the engine slice agree on a simulator owned by this ch
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test simulator -- --ignored applier_fixtures"
-exclusive = ["build-directory", "cache:apple-simulator", "simulator"]
+exclusive = ["build-directory", "cache:apple-simulator","simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "engine"]
@@ -935,9 +980,10 @@ reason = "Boundary fixture apps compare incremental UIKit application with a fre
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test simulator -- --ignored applier_schema_comparison"
-exclusive = ["build-directory", "cache:apple-simulator", "simulator"]
+hourly_seconds = 506.313
+build_prepare = "cargo run -p exact-apple-tool -- prebuild simulator"
+exclusive = ["build-directory", "cache:apple-simulator","simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "engine"]
@@ -954,9 +1000,8 @@ reason = "Every single operation and ordered pair compares the Apple C reader wi
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test carrier -- --ignored"
-exclusive = ["build-directory", "cache:apple-device", "cache:apple-simulator", "simulator"]
+exclusive = ["build-directory", "cache:apple-device","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "engine", "scene", "loader", "apps/notes"]
@@ -973,7 +1018,8 @@ budget_ms = 200
 
 [[unit]]
 check = "cargo test -p exact-session-ios --test notes -- --ignored"
-exclusive = ["cache:apple-simulator", "simulator"]
+builds = "The integration test builds native host or carrier products."
+exclusive = ["build-directory","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-session-ios"
 paths = ["apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/notes"]
@@ -993,9 +1039,8 @@ budget_ms = 300
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-quiet = true
 check = "cargo test -p exact-session-web --lib --test conformance"
-exclusive = ["build-directory", "bun-install"]
+exclusive = ["build-directory","bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 package = "exact-session-web"
@@ -1007,8 +1052,7 @@ budget_ms = 17500
 [[unit]]
 check = "cargo test -p exact-session-web --test cli"
 builds = "The CLI integration calls its compiled Cargo path to rebuild shared host binaries."
-quiet = true
-exclusive = ["build-directory", "bun-install"]
+exclusive = ["build-directory","bun-install"]
 prepare = "bun install --frozen-lockfile && cargo build -p exact-cli --bins"
 gate = false
 package = "exact-session-web"
@@ -1019,9 +1063,8 @@ budget_ms = 1800
 
 [[unit]]
 builds = "The platform oracle builds native products through Cargo."
-quiet = true
 check = "cargo test -p exact-session-ios --test cli -- --ignored --test-threads=1"
-exclusive = ["build-directory", "cache:apple-simulator", "simulator"]
+exclusive = ["build-directory","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-session-ios"
 paths = ["apple", "session/ios", "cli/src/session.rs", "session/tests/support/walk.rs", "session/src", "apps/notes", "apps/apple-list"]
@@ -1068,9 +1111,8 @@ budget_ms = 900
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 check = "bun test studio/tests/canvas.test.mjs"
-exclusive = ["build-directory", "browser", "bun-install"]
+exclusive = ["build-directory","browser","bun-install"]
 prepare = "bun install --frozen-lockfile && cargo build -p exact-studio-server -p exact-cli"
 gate = false
 paths = ["studio", "session/host", "session/web", "web", "apps/notes", "apps/studio"]
@@ -1098,9 +1140,8 @@ budget_ms = 5200
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 check = "bun test web/tests/nodes-browser.test.mjs"
-exclusive = ["build-directory", "browser"]
+exclusive = ["build-directory","browser"]
 gate = false
 paths = ["web", "apps/web-fixture/nodes", "kernel/tables/schema.json"]
 requires = ["command -v bun", "test -n \"$CHROME\" && test -x \"$CHROME\""]
@@ -1117,9 +1158,8 @@ budget_ms = 1100
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 check = "bun test web/tests/clock-browser.test.mjs"
-exclusive = ["build-directory", "browser"]
+exclusive = ["build-directory","browser"]
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/clock", "engine", "model", "runner", "tools/browser/launch.mjs"]
@@ -1138,6 +1178,8 @@ budget_ms = 20100
 
 [[unit]]
 check = "cargo fmt --all -- --check"
+exclusive = ["build-directory"]
+builds = "The shell command and its preparation retain Cargo build ownership."
 gate = false
 paths = ["."]
 max_format_files = 79
@@ -1148,7 +1190,8 @@ budget_ms = 8200
 
 [[unit]]
 check = "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --skip crash_holder_child"
-exclusive = ["cache:apple-simulator", "simulator"]
+builds = "The integration test builds native host or carrier products."
+exclusive = ["build-directory","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-session-ios"
 paths = ["apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/notes", "apps/apple-list"]
@@ -1157,9 +1200,8 @@ reason = "The list fixture's walk, engine against iOS, with a live development c
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 check = "bun test web/tests/styles-browser.test.mjs"
-exclusive = ["build-directory", "browser", "bun-install"]
+exclusive = ["build-directory","browser","bun-install"]
 prepare = "bun install --frozen-lockfile"
 gate = false
 paths = ["web", "tools/browser/launch.mjs", "contract", "kernel/tables/schema.json"]
@@ -1180,7 +1222,6 @@ budget_ms = 3800
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-quiet = true
 exclusive = ["build-directory"]
 check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session"
 prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --no-run"
@@ -1193,9 +1234,9 @@ budget_ms = 14600
 
 [[unit]]
 builds = "The CLI integration tests compile the host products they open."
-quiet = true
 exclusive = ["build-directory"]
 check = "cargo test -p exact-cli --test studio -- --test-threads=1"
+quiet = true
 prepare = "cargo build -p exact-cli"
 gate = true
 paths = ["cli/tests/studio.rs", "cli/src", "cli/tables/operations.toml", "session/src", "session/api", "session/host", "studio/src", "studio/api"]
@@ -1216,7 +1257,6 @@ budget_ms = 1100
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-quiet = true
 exclusive = ["build-directory"]
 check = "cargo test -p exact-static-web --test events"
 prepare = "cargo test --locked --manifest-path trials/app-census/Cargo.toml --no-run"
@@ -1227,9 +1267,8 @@ reason = "All event checks include the 45-artifact main baseline and the four re
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 check = "bun test web/tests/events-browser.test.mjs web/tests/finite-browser.test.mjs"
-exclusive = ["build-directory", "browser"]
+exclusive = ["build-directory","browser"]
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/events", "engine", "runner", "plan", "tools/browser/launch.mjs"]
@@ -1237,9 +1276,8 @@ reason = "Chrome's own listeners and frames compare eleven accepted event kinds 
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 check = "bun test ./web/tests/sources-browser.test.mjs ./web/tests/sources-requests.test.mjs ./web/tests/src3-browser.test.mjs"
-exclusive = ["build-directory", "browser"]
+exclusive = ["build-directory","browser"]
 gate = false
 paths = ["web", "apps/web-fixture/sources", "apps/web-fixture/requests", "apps/web-fixture/src3-items", "apps/web-fixture/src3-constructors", "engine", "runner", "plan"]
 requires = ["command -v bun"]
@@ -1247,18 +1285,17 @@ reason = "Every source row form compares Chrome with the hostless engine, includ
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test images -- --ignored --nocapture image_loader_presented_and_six_native_mutations image_decode_flights_keep_live_interests_and_key_by_scale"
-exclusive = ["build-directory", "cache:apple-simulator", "simulator"]
+exclusive = ["cache:apple-simulator","simulator"]
 gate = false
 paths = ["apple/swift/ImageLoader.swift", "apple/swift/ImageView.swift", "apple/tool/tests/images", "apple/tool/tests/images.rs", "apps/apple-images"]
 reason = "An isolated UIKit image host uses real URLSession against delayed loopback responses; native readbacks, pixels and six product mutations are checked on its own simulator, and decode flights are joined, cancelled and rescaled on another. The product comparison runs in its own hourly row."
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-quiet = true
 exclusive = ["build-directory"]
 check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --lib --test calls_cli -- --ignored caltrain_"
+quiet = true
 prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --no-run"
 gate = true
 paths = ["session", "cli", "engine/api", "engine/calls", "engine/carrier", "engine/interim", "apps/caltrain"]
@@ -1277,6 +1314,8 @@ budget_ms = 300
 
 [[unit]]
 check = "cargo test -p exact-engine-carrier --test built -- --ignored --nocapture"
+exclusive = ["build-directory"]
+builds = "The integration test builds native host or carrier products."
 gate = false
 package = "exact-engine-carrier"
 paths = ["engine/carrier", "apps/caltrain/data", "runner"]
@@ -1284,7 +1323,6 @@ reason = "Caltrain's carrier built from its data crate, cold and then from its c
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-quiet = true
 exclusive = ["build-directory"]
 check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test calls_cli hourly_the_built_carrier_reaches_home -- --ignored --nocapture"
 prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --no-run"
@@ -1295,7 +1333,6 @@ reason = "Caltrain to Home through the built exact and the exact-session it star
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-quiet = true
 exclusive = ["build-directory"]
 check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test handles_web --test leases -- --ignored"
 prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --test handles_web --test leases --no-run"
@@ -1306,9 +1343,8 @@ reason = "Deliberately slow launch and the real web host compare handle and bloc
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-quiet = true
 check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test handles_ios -- --ignored --nocapture"
-exclusive = ["build-directory", "cache:apple-simulator", "simulator"]
+exclusive = ["build-directory","cache:apple-simulator","simulator"]
 prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session --test handles_ios --no-run"
 gate = false
 paths = ["session", "cli", "apple", "apps/notes", "apps/hello"]
@@ -1316,7 +1352,6 @@ reason = "Notes and hello use pooled simulators to compare handle opens with blo
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --lib --test resident_sources prebuilt -- --ignored --test-threads=1"
 exclusive = ["build-directory", "cache:apple-simulator"]
 gate = false
@@ -1327,7 +1362,8 @@ reason = "The content-keyed development host rebuilds changed Swift inputs, refu
 
 [[unit]]
 check = "cargo test -p exact-session-ios --test prebuilt -- --ignored --test-threads=1"
-exclusive = ["cache:apple-simulator", "simulator"]
+builds = "The integration test builds native host or carrier products."
+exclusive = ["build-directory","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-session-ios"
 paths = ["apple", "session/ios", "session/host", "session/src/handles.rs"]
@@ -1336,7 +1372,6 @@ reason = "Three warm handle opens each of hello, notes and an external app reuse
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test ratchets -- --ignored"
 exclusive = ["build-directory", "cache:apple-device"]
 prepare = '''cargo build -p exact-apple-tool --release --examples --config apple/tool/release.toml && cargo rustc -p exact-apple-session --release --lib --crate-type staticlib --config apple/tool/release.toml && cargo rustc -p exact-apple-development --release --lib --crate-type staticlib --config apple/tool/release.toml && cargo run -p exact-apple-tool -- prebuild device'''
@@ -1348,9 +1383,9 @@ reason = "The device size ratchet links unsigned release products from the prepa
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-quiet = true
 check = "target/release/examples/input-check"
-exclusive = ["build-directory", "cache:apple-device"]
+quiet = true
+exclusive = ["build-directory","cache:apple-device"]
 prepare = '''cargo build -p exact-apple-tool --release --examples --config apple/tool/release.toml && cargo rustc -p exact-apple-session --release --lib --crate-type staticlib --config apple/tool/release.toml && cargo rustc -p exact-apple-development --release --lib --crate-type staticlib --config apple/tool/release.toml'''
 gate = true
 paths = ["apple/tool", "."]
@@ -1361,9 +1396,8 @@ budget_ms = 400
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test images image_product_compares -- --ignored --nocapture"
-exclusive = ["build-directory", "cache:apple-simulator"]
+exclusive = ["build-directory","cache:apple-simulator"]
 gate = false
 paths = ["apple", "engine/images", "engine/api/images", "engine/interim", "scene", "apps/apple-images"]
 reason = "The real image product receives twelve row URLs, compares UIKit pixels and accessibility, reuses and retires views, settles natural dimensions, reads cached-revision time and decoded memory, and refuses leaked views and stale replies on its own simulator."
@@ -1398,9 +1432,8 @@ reason = "The standalone optional package harnesses run hourly. Their source, AB
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test images feature_bytes_follow_the_image_plan -- --ignored --nocapture"
-exclusive = ["build-directory", "cache:apple-device"]
+exclusive = ["build-directory","cache:apple-device"]
 gate = false
 paths = ["apple", "engine/images", "engine/api/images", "engine/interim", "scene", "apps/apple-images"]
 requires = ["xcrun --sdk iphoneos --show-sdk-path"]
@@ -1418,7 +1451,8 @@ reason = "The fast pool half refuses dirty reuse, duplicate holders, dead-holder
 
 [[unit]]
 check = "cargo test -p exact-session-ios --test pool -- --ignored --test-threads=1"
-exclusive = ["cache:apple-simulator", "simulator"]
+builds = "The integration test builds native host or carrier products."
+exclusive = ["build-directory","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-session-ios"
 paths = ["session/ios", "session/host", "apple"]
@@ -1426,9 +1460,8 @@ requires = ["xcrun --find simctl"]
 reason = "The real platform half installs and launches the host, removes a seeded data container, reuses its booted device under 3000 ms and deletes the pool at its last close."
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 check = "bun test web/tests/wprops-browser.test.mjs"
-exclusive = ["build-directory", "browser"]
+exclusive = ["build-directory","browser"]
 gate = false
 paths = ["web", "apps/web-fixture/wprops", "tools/browser/launch.mjs"]
 requires = ["command -v bun"]
@@ -1437,9 +1470,8 @@ reason = "Literal browser references, native lazy-loading requests, resource and
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 check = "bun test web/tests/reach-browser.test.mjs"
-exclusive = ["build-directory", "browser"]
+exclusive = ["build-directory","browser"]
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/reach", "engine", "runner", "plan", "tools/browser/launch.mjs"]
@@ -1467,7 +1499,6 @@ reason = "The interface is exercised by the blocking toolchain acceptance suite.
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 exclusive = ["build-directory"]
 check = "python3 toolchain/pack.py --hourly"
 gate = false
@@ -1477,9 +1508,9 @@ reason = "Only the clean integrated main HEAD is packed into EXACT_TOOLCHAIN_PAC
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 exclusive = ["build-directory"]
 check = "bun test ./toolchain/tests/pin.test.mjs"
+quiet = true
 gate = true
 measured_ms = 63
 budget_ms = 200
@@ -1489,9 +1520,8 @@ reason = "The app manifest's real validator admits lowercase content pins and re
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test image_resident -- --ignored --nocapture --test-threads=1"
-exclusive = ["build-directory", "cache:apple-simulator", "simulator"]
+exclusive = ["build-directory", "cache:apple-simulator","simulator"]
 prepare = "cargo build -p exact-cli --bins"
 gate = false
 package = "exact-apple-tool"
@@ -1507,18 +1537,16 @@ reason = "Documentation compilation stays hourly while the complete optimized li
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test text_styles -- --ignored --nocapture --test-threads=1"
-exclusive = ["build-directory", "cache:apple-simulator", "simulator"]
+exclusive = ["build-directory","cache:apple-simulator","simulator"]
 gate = false
 paths = ["apple/swift/Heading.swift", "apple/swift/Applier.swift", "apple/swift/TextStyle.swift", "apple/swift/Typography.swift", "apple/development/Listener.swift", "apple/tool/tests/text_styles.rs", "apple/tool/tests/typography", "scene/build.rs", "scene/tables/scene.json", "apps/apple-text"]
 reason = "Independent UIKit labels compare font weights, alignment and intrinsic widths in light and dark at two content sizes, including a semibold heading and five native refusal seeds. The line-height comparison reads kernel and label height, first and subsequent baselines, line count and pixels against independent UIKit labels; measured-only and drawn-only mutations are refused. Paragraph modes compare line counts and visible ink bands with independent UIKit labels; wrong clamping, whitespace and ellipsis are refused. Letter spacing compares both measured widths and browser-relative advances, including removal. Font traits, tabular features, ten equal digit advances and decorations compare attributes and pixels through updates; dropped kerning, numeric features, italic and underline are refused. The product fixture retains every pending build refusal."
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 check = "bun test web/tests/routes/browser.test.mjs"
-exclusive = ["build-directory", "browser"]
+exclusive = ["build-directory","browser"]
 gate = false
 package = "exact-web-routes-check"
 paths = ["web", "apps/web-fixture/routes", "location", "route", "runner", "engine"]
@@ -1526,7 +1554,6 @@ reason = "Native routed anchors, scalar and row arguments, cold addresses, brows
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 exclusive = ["build-directory"]
 check = "python3 toolchain/reading.py \"$EXACT_TOOLCHAIN_PACK_ORIGIN\" packed"
 gate = false
@@ -1536,7 +1563,6 @@ reason = "Fifteen cold and warm hostless and browser hello readings deny checkou
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 exclusive = ["build-directory"]
 check = "python3 toolchain/reading.py \"$EXACT_TOOLCHAIN_PACK_ORIGIN\" packed notes-control"
 gate = false
@@ -1552,7 +1578,6 @@ reason = "Root lowering compares finite CSS, cold and live metadata, reader piec
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 check = "bun test web/tests/root-browser.test.mjs web/tests/root-height-browser.test.mjs"
 exclusive = ["build-directory", "browser"]
 gate = false
@@ -1562,9 +1587,8 @@ reason = "Chrome compares finite alternatives and root sizing across three viewp
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
-quiet = true
 check = "bun test ./apple/tool/tests/typography/letter-browser.test.mjs"
-exclusive = ["build-directory", "browser"]
+exclusive = ["build-directory","browser"]
 gate = false
 paths = ["apple/tool/tests/typography", "apple/swift/Typography.swift", "scene/tables/scene.json", "tools/browser/launch.mjs"]
 requires = ["command -v bun"]
@@ -1572,8 +1596,9 @@ reason = "The browser measures every spacing input, including both line edges an
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test product_paths device_products_ignore_checkout_path -- --ignored --exact --nocapture"
+hourly_seconds = 1004.107
+build_prepare = "cargo run -p exact-apple-tool -- prebuild device"
 exclusive = ["build-directory", "cache:apple-device"]
 gate = false
 package = "exact-apple-tool"
@@ -1583,9 +1608,8 @@ reason = "Hello and notes device executables and every unsigned bundle file have
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test fields -- --ignored --nocapture"
-exclusive = ["build-directory", "cache:apple-device", "cache:apple-simulator", "simulator"]
+exclusive = ["build-directory", "cache:apple-device","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "apps/apple-fields"]
@@ -1601,9 +1625,8 @@ reason = "The optional native catalogue carries field hints, resolves autofill q
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test alerts -- --ignored --nocapture"
-exclusive = ["build-directory", "cache:apple-device", "cache:apple-simulator", "simulator"]
+exclusive = ["build-directory", "cache:apple-device","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "engine", "apps/apple-alerts"]
@@ -1619,9 +1642,8 @@ reason = "The optional native input door runs authored activation, close and can
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test appearance -- --ignored --nocapture"
-exclusive = ["build-directory", "cache:apple-device", "cache:apple-simulator", "simulator"]
+exclusive = ["build-directory", "cache:apple-device","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "apps/apple-appearance"]
@@ -1637,9 +1659,8 @@ reason = "The shared scene preserves inherited pointer eligibility, opacity-inde
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-quiet = true
 check = "cargo test -p exact-apple-tool --test navigation -- --ignored --nocapture"
-exclusive = ["build-directory", "cache:apple-device", "cache:apple-simulator", "simulator"]
+exclusive = ["build-directory", "cache:apple-device","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "engine", "apps/apple-navigation", "apps/apple-tabs"]
@@ -1669,6 +1690,7 @@ reason = "Origin field shapes and serialized records block in exact-session's st
 
 [[unit]]
 check = "CARGO_INCREMENTAL=0 CHROME_NO_SANDBOX=1 bun test web/tests/bar.test.mjs && CARGO_INCREMENTAL=0 CHROME_NO_SANDBOX=1 bun web/tests/bar-driver.mjs --build"
+builds = "The shell and its fixture hooks retain Cargo build ownership."
 exclusive = ["browser"]
 gate = false
 package = "exact-static-web"
@@ -1686,7 +1708,6 @@ reason = "Private capability mutations check the inventory against both engines 
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
-quiet = true
 exclusive = ["build-directory"]
 check = "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test build_why --test style_selection -- --include-ignored"
 prepare = "bun install --frozen-lockfile && cargo build -p exact-cli --bins"
@@ -1713,24 +1734,28 @@ reason = "Build-time bounded records, complete refusals, binary form and retaine
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test vectors -- --ignored --nocapture"
+builds = "The shell command and its preparation retain Cargo build ownership."
 prepare = "cargo run -p exact-apple-tool -- prebuild simulator && cargo run -p exact-apple-tool -- prebuild device && cargo build -p exact-cli --bins"
 gate = false
 package = "exact-apple-vectors"
 paths = ["apple", "scene", "engine/interim/src/vector_access.rs", "engine/interim/src/images.rs", "vector", "apps/apple-vectors"]
 requires = ["command -v xcrun"]
-exclusive = ["cache:apple-device", "cache:apple-simulator", "simulator", "browser"]
+exclusive = ["cache:apple-device","cache:apple-simulator","simulator","browser"]
 reason = "The selected vector archive is held by the presented fixture, native accessibility, scene input and counted work at eight and sixty-four repeated rows; owned simulators are deleted."
 
 [[unit]]
 check = "VECTORS_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-5 bun apple/tool/tests/vectors/pixels.mjs"
+builds = "The shell and its fixture hooks retain Cargo build ownership."
 prepare = "bun install --frozen-lockfile && cargo run -p exact-apple-tool -- prebuild simulator && cargo test -p exact-apple-tool --test vectors vector_fixture_builds_without_apple_findings -- --ignored"
 gate = false
 paths = ["apple/vectors", "apple/tool/tests/vectors", "apps/apple-vectors", "vector", "trials/vectors", "tools/browser"]
 requires = ["command -v xcrun", "command -v bun"]
-exclusive = ["bun-install", "cache:apple-simulator", "simulator", "browser"]
+exclusive = ["bun-install","cache:apple-simulator","simulator","browser"]
 reason = "The presented product's twelve icon cells compare with Chrome at 2x and 3x in light and dark. Every record and cell is accepted; the trial retains the geometry and drawing mutations."
 [[unit]]
 check = "CHROME_NO_SANDBOX=1 CARGO_INCREMENTAL=0 bun test web/tests/turn-browser.test.mjs"
+exclusive = ["build-directory"]
+builds = "The shell and its fixture hooks retain Cargo build ownership."
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture/turn", "engine", "runner", "plan", "tools/browser/launch.mjs"]
@@ -1741,13 +1766,11 @@ reason = "Real Chrome inputs count derive evaluations, binding visits, DOM mutat
 check = "cargo build --workspace --bins --tests"
 gate = false
 paths = ["."]
-quiet = true
 warm = true
 
 # The workspace includes the SVG expansion wall bounds.
 [[unit]]
 builds = "The complete workspace includes integration tests that compile helper products."
-quiet = true
 exclusive = ["build-directory"]
 check = "cargo test --workspace --no-fail-fast"
 gate = false
@@ -1764,12 +1787,16 @@ reason = "Direct artifacts, build ownership and guards, counted dispatch work, q
 
 [[unit]]
 check = "cd trials/layout-protocol && cargo test --locked --no-fail-fast"
+exclusive = ["build:trial:layout-protocol"]
+builds = "The standalone workspace compiles its declared targets."
 gate = false
 paths = ["trials/layout-protocol", "contract", "kernel", "runner", "plan", "apps", "web", "engine", "scene", "model", "markdown", "diag", "cli/op", "color", "num", "textflow", "vendor/taffy", "forma", "route", "location", "tools/browser/launch.mjs"]
 reason = "LLP 1177.020 track A's isolated lowering and platform-start fixtures, including a reset on a projected control that the same comparison refuses; the custom cfg is confined to this workspace."
 
 [[unit]]
 check = "cd trials/layout-protocol && bun test prepare.test.mjs && CHROME_NO_SANDBOX=1 bun browser.mjs"
+exclusive = ["build:trial:layout-protocol"]
+builds = "The shell and its fixture hooks retain Cargo build ownership."
 prepare = "bun install --frozen-lockfile && cd trials/layout-protocol && cargo build --locked"
 gate = false
 paths = ["trials/layout-protocol", "contract", "kernel", "runner", "plan", "apps", "web", "engine", "scene", "model", "markdown", "diag", "cli/op", "color", "num", "textflow", "vendor/taffy", "forma", "route", "location", "tools/browser/launch.mjs"]
@@ -1777,6 +1804,8 @@ reason = "Finished layout tasks: both references and both content sets under all
 
 [[unit]]
 check = "cd trials/layout-protocol && EXACT_LAYOUT_AUTHOR_C=../../target/lay1/author-c/exact EXACT_LAYOUT_AUTHOR_D=../../target/lay1/author-d/exact cargo test --locked --test isolation -- --ignored --nocapture"
+exclusive = ["build:trial:layout-protocol"]
+builds = "The standalone workspace compiles its declared targets."
 prepare = "cd trials/layout-protocol && cargo rustc --release --locked --bin layout-author-build -- -C target-feature=+crt-static && mkdir -p ../../target/lay1/author-c && cp ../../target/layout-protocol/release/layout-author-build ../../target/lay1/author-c/exact && cargo rustc --release --locked --bin layout-author-build -- --cfg layout_author_d -C target-feature=+crt-static && mkdir -p ../../target/lay1/author-d && cp ../../target/layout-protocol/release/layout-author-build ../../target/lay1/author-d/exact"
 gate = false
 paths = ["trials/layout-protocol", "contract", "kernel", "runner", "plan", "apps", "web", "engine", "scene", "model", "markdown", "diag", "cli/op", "color", "num", "textflow", "vendor/taffy", "forma", "route", "location", "tools/browser/launch.mjs"]
@@ -1792,9 +1821,8 @@ reason = "An unvisited tab covers no native outlet; the seeded pending entry exp
 
 [[unit]]
 builds = "The platform oracle builds native products through Cargo."
-quiet = true
 check = "cargo test -p exact-apple-tool --test tab_observation -- --ignored --nocapture"
-exclusive = ["build-directory", "cache:apple-device", "cache:apple-simulator", "simulator"]
+exclusive = ["build-directory", "cache:apple-device","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "apps/apple-tabs"]
@@ -1803,9 +1831,8 @@ reason = "The resident socket reads visible resource content through tab switche
 
 [[unit]]
 builds = "The platform oracle builds native products through Cargo."
-quiet = true
 check = "cargo test -p exact-session-ios --test cli routed_tabs_show_and_wait_follow_visible_content -- --ignored --nocapture"
-exclusive = ["build-directory", "cache:apple-device", "cache:apple-simulator", "simulator"]
+exclusive = ["build-directory","cache:apple-device","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-session-ios"
 paths = ["apple", "session/ios", "apps/apple-tabs"]
@@ -1814,12 +1841,12 @@ reason = "The real CLI observes tab content and structural roots, refuses covere
 
 [[unit]]
 check = "target/debug/exact-loop locks"
+quiet = true
 prepare = "trials/layout-contract/prepare"
 gate = true
 cargo_inputs = true
 paths = ["loop", "trials/layout-contract/prepare", "trials/layout-contract/taffy-hook.patch"]
 builds = "Cargo checks every standalone resolution offline without compiling; exclusive ownership prevents concurrent Cargo writers."
-quiet = true
 exclusive = ["build-directory"]
 measured_ms = 1511
 budget_ms = 3100

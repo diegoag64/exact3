@@ -47,10 +47,15 @@ fn parse(text: &str) -> Option<Cargo> {
     let args = words.get(at + 1..).unwrap_or_default().to_vec();
     words.truncate(at);
     if words.iter().any(|w| {
-        matches!(w.as_str(), "--target-dir" | "--help" | "-h" | "--list" | "--manifest-path")
+        matches!(
+            w.as_str(),
+            "--config" | "--target-dir" | "--help" | "-h" | "--list" | "--manifest-path"
+        ) || w.starts_with("--config=")
             || w.starts_with("--target-dir=")
             || w.starts_with("--manifest-path=")
-    }) || env.contains_key("CARGO_TARGET_DIR")
+    }) || ["CARGO_TARGET_DIR", "CARGO", "PATH", "EXACT_HOURLY_PRIVATE_TARGET"]
+        .iter()
+        .any(|key| env.contains_key(*key))
     {
         return None;
     }
@@ -93,6 +98,52 @@ fn parse(text: &str) -> Option<Cargo> {
     let run = words[1] == "run";
     Some(Cargo { words, env, args, build_only, run })
 }
+/// Shell hooks and alternate workspaces require an explicit build declaration.
+pub(crate) fn undeclared(unit: &crate::units::Unit) -> bool {
+    if unit.warm {
+        return false;
+    }
+    match &unit.builds {
+        Some(reason) => reason.trim().is_empty() || unit.exclusive.is_empty(),
+        None => {
+            unit.prepare.is_some()
+                || Plan::key(&unit.check).is_none()
+                || parse(&unit.check).is_some_and(|c| c.words[1] == "build")
+        }
+    }
+}
+
+/// Only parsed Cargo commands accept the runner's target without an override.
+/// Opaque shells and their scripts retain shared ownership, including nested Cargo.
+pub(crate) fn shared_writer(unit: &crate::units::Unit) -> bool {
+    unit.builds.is_some()
+        && !unit.exclusive.is_empty()
+        && (Plan::key(&unit.check).is_none()
+            || unit.prepare.is_some()
+            || unit.build_prepare.as_ref().is_some_and(|p| Plan::key(p).is_none()))
+}
+
+/// Cargo package options share their spelling between receipt and doctest selection.
+pub(crate) fn option_values<'a>(words: &[&'a str], flag: &str, short: &str) -> Vec<&'a str> {
+    words
+        .iter()
+        .enumerate()
+        .filter_map(|(i, w)| {
+            if *w == flag || *w == short {
+                words.get(i + 1).copied()
+            } else {
+                w.strip_prefix(&format!("{flag}=")).or_else(|| {
+                    (!short.starts_with("--"))
+                        .then(|| w.strip_prefix(short))
+                        .flatten()
+                        .map(|v| v.strip_prefix('=').unwrap_or(v))
+                        .filter(|v| !v.is_empty())
+                })
+            }
+        })
+        .collect()
+}
+
 impl Plan {
     pub fn key(text: &str) -> Option<String> {
         let cargo = parse(text)?;
@@ -129,10 +180,14 @@ impl Plan {
         text: &str,
         directory: &Path,
         deadline: Instant,
+        target: Option<&Path>,
     ) -> Result<Self, String> {
         let cargo =
             parse(text).ok_or("artifact-command: declare builds with a reason for this command")?;
         let mut command = Command::new("cargo");
+        if let Some(target) = target {
+            command.env("CARGO_TARGET_DIR", target);
+        }
         command
             .current_dir(root)
             .arg(if cargo.run { "build" } else { &cargo.words[1] })
@@ -173,8 +228,59 @@ impl Plan {
             ]
             .contains(&w.split('=').next().unwrap())
         });
-        if !cargo.run && !cargo.build_only && !has_selector {
+        let metadata: serde_json::Value = serde_json::from_str(&capture(
+            root,
+            &["cargo", "metadata", "--format-version", "1", "--no-deps"],
+            &[],
+            Some(deadline),
+        )?)
+        .map_err(|e| e.to_string())?;
+        let words: Vec<_> = cargo.words.iter().map(String::as_str).collect();
+        let named = option_values(&words, "--package", "-p");
+        let excluded = option_values(&words, "--exclude", "--exclude");
+        let defaults = if cargo.words.iter().any(|w| w == "--workspace" || w == "--all") {
+            "workspace_members"
+        } else {
+            "workspace_default_members"
+        };
+        let selected = |p: &serde_json::Value| {
+            let name = p["name"].as_str().unwrap_or("");
+            !excluded.contains(&name)
+                && if named.is_empty() {
+                    metadata[defaults].as_array().is_some_and(|ids| ids.contains(&p["id"]))
+                } else {
+                    named.iter().any(|spec| {
+                        let pattern = spec.split('@').next().unwrap();
+                        regex::Regex::new(&format!(
+                            "^{}$",
+                            regex::escape(pattern).replace("\\*", ".*").replace("\\?", ".")
+                        ))
+                        .unwrap()
+                        .is_match(name)
+                            || p["id"] == *spec
+                    })
+                }
+        };
+        let packages: Vec<_> =
+            metadata["packages"].as_array().unwrap().iter().filter(|p| selected(p)).collect();
+        if packages.is_empty() {
+            return Err(format!("artifact-package-selection: no package resolves from {named:?} excluding {excluded:?}; use an existing workspace package name with -p"));
+        }
+        let has_doctests = packages.iter().any(|p| {
+            p["targets"].as_array().unwrap().iter().any(|t| {
+                t["doctest"] == true
+                    && t["kind"].as_array().is_some_and(|k| {
+                        k.iter().any(|kind| {
+                            matches!(kind.as_str(), Some("lib" | "rlib" | "proc-macro"))
+                        })
+                    })
+            })
+        });
+        if !cargo.run && !cargo.build_only && !has_selector && has_doctests {
             let mut docs = Command::new("cargo");
+            if let Some(target) = target {
+                docs.env("CARGO_TARGET_DIR", target);
+            }
             docs.current_dir(root).envs(&cargo.env).args(&cargo.words[1..]).arg("--doc");
             if !cargo.args.is_empty() {
                 docs.arg("--").args(&cargo.args);
@@ -183,13 +289,6 @@ impl Plan {
             result.build_cpu += docs.cpu_ms;
             result.documentation = Some(docs);
         }
-        let metadata: serde_json::Value = serde_json::from_str(&capture(
-            root,
-            &["cargo", "metadata", "--format-version", "1", "--no-deps"],
-            &[],
-            Some(deadline),
-        )?)
-        .map_err(|e| e.to_string())?;
         let toolchain = match cargo
             .env
             .get("RUSTUP_TOOLCHAIN")
@@ -310,7 +409,7 @@ impl Plan {
         for (_, _, env) in &mut result.runs {
             env.extend(binaries.clone());
         }
-        if result.runs.is_empty() && !cargo.build_only {
+        if result.runs.is_empty() && cargo.run && !cargo.build_only {
             return Err("artifact-build: Cargo emitted no test executables; declare builds for this command".into());
         }
         Ok(result)
@@ -365,6 +464,7 @@ pub(super) struct Guard {
     declared: bool,
     test_threads: usize,
     root: PathBuf,
+    target: Option<PathBuf>,
     #[cfg(debug_assertions)]
     audit: PathBuf,
 }
@@ -385,7 +485,17 @@ impl Guard {
         } else {
             ":".into()
         };
-        let script = format!("#!/bin/sh\ncase \"$PWD/\" in {}/*) shared=1;; *) shared=0;; esac\nfor arg in \"$@\" \"${{CARGO_TARGET_DIR-}}\"; do case \"$arg\" in {}/*|--target-dir={}/*|--manifest-path={}/*) shared=1;; esac; done\ncase \"$1\" in --version|-V|metadata|fmt|locate-project) shared=0;; esac\nif [ \"$shared\" = 1 ]; then\n event=build\n if [ {} != 1 ]; then event=denied; fi\n {}\n if [ \"$event\" = denied ]; then\n echo 'undeclared-build: run-phase Cargo needs builds with a reason and quiet build-directory ownership' >&2\n exit 97\n fi\nfi\nexec {} \"$@\"\n", quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), u8::from(declared), log, quote(real.trim()));
+        let private = r#"if [ -n "${EXACT_HOURLY_PRIVATE_TARGET-}" ]; then
+ if [ "${CARGO_TARGET_DIR-}" != "$EXACT_HOURLY_PRIVATE_TARGET" ]; then
+  echo 'private-target-override: retain the runner target or declare shared-directory ownership' >&2; exit 125
+ fi
+ for arg in "$@"; do
+  case "$arg" in --target-dir|--target-dir=*|--config|--config=*)
+   echo 'private-target-override: remove the Cargo output override or declare shared-directory ownership' >&2; exit 125;; esac
+ done
+fi
+"#;
+        let script = format!("#!/bin/sh\n{private}case \"$PWD/\" in {}/*) shared=1;; *) shared=0;; esac\nfor arg in \"$@\" \"${{CARGO_TARGET_DIR-}}\"; do case \"$arg\" in {}/*|--target-dir={}/*|--manifest-path={}/*) shared=1;; esac; done\ncase \"$1\" in --version|-V|metadata|fmt|locate-project) shared=0;; esac\nif [ \"$shared\" = 1 ]; then\n event=build\n if [ {} != 1 ]; then event=denied; fi\n {}\n if [ \"$event\" = denied ] && [ -z \"${{EXACT_HOURLY_PRIVATE_TARGET-}}\" ]; then\n export CARGO_TARGET_DIR={}\n fi\nfi\nexec {} \"$@\"\n", quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), u8::from(declared), log, quote(&directory.path().join("target").to_string_lossy()), quote(real.trim()));
         let cargo = directory.path().join("cargo");
         std::fs::write(&cargo, script).map_err(|e| e.to_string())?;
         #[cfg(unix)]
@@ -403,11 +513,18 @@ impl Guard {
             declared,
             test_threads,
             root: root.into(),
+            target: None,
             #[cfg(debug_assertions)]
             audit,
         })
     }
+    pub fn own_target(&mut self, target: &Path) {
+        self.target = Some(target.into());
+    }
     fn environment(&self, command: &mut Command) {
+        if let Some(target) = &self.target {
+            command.env("CARGO_TARGET_DIR", target).env("EXACT_HOURLY_PRIVATE_TARGET", target);
+        }
         command
             .env("RUST_TEST_THREADS", self.test_threads.to_string())
             .env("PATH", &self.path)

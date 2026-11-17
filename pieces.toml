@@ -576,6 +576,14 @@ grow = [
   [7, "preserve the initial lockfile identity across Cargo discovery before snapshotting"],
   [512, "derive and retain Cargo artifacts and test environments, pair generated preparations with checks, guard run-phase builds, count dispatch work, and refuse submission messages before discovery"],
   [111, "check every Cargo lock offline before landing and key its receipt on all manifests and locks"],
+  [32, "declare hourly build ownership, check omissions statically and run undeclared rows in private build directories"],
+  [13, "preserve binary-only and integration-only test verdicts without requesting an absent doctest target"],
+  [177, "admit independent build resources beside shared compilation, bound simulator capacity, protect artifact readers and retain selected-package doctests"],
+  [91, "prepare native catalogues beside shared compilation, retain phase costs, failures and held resources, prioritize measured long rows, and preserve fallback ownership"],
+  [12, "keep hourly-only settings out of blocking receipt and selection projections while the whole-table policy still observes them"],
+  [15, "derive shared Cargo ownership for opaque commands and preserve explicit quiet admission"],
+  [52, "share command and resource projections with a measured replay, reserve compilation resources, and protect nested private Cargo outputs"],
+  [5, "retain equals-separated package doctests and refuse unresolved artifact selections"],
 ]
 
 [[piece]]

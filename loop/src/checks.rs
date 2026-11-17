@@ -114,6 +114,7 @@ impl CheckReport {
 }
 
 /// The gate's revision checks: the report, and each finding as a failure.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn for_gate(
     root: &Path,
     range: &str,

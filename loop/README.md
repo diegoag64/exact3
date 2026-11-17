@@ -492,12 +492,42 @@ Cargo does not emit reusable doctest executables. Compilation failures do not st
 unrelated rows. The record separates `build_seconds` from each row's run seconds.
 
 A shell command that builds, or a command using another manifest or target directory,
-declares `builds = "<reason>"`, `quiet = true`, and the `build-directory` exclusive
-resource. It runs unchanged, alone, so it cannot relink a running reader's binary.
-The workspace suite includes such integration tests. Scripts that generate products
-through Cargo declare the same resource. A run-phase Cargo guard refuses undeclared
-shared compilation and names the declaration needed; private fixture workspaces retain
-ordinary Cargo behavior. Run records name `artifacts`, `shell`, or `declared-build`.
+declares `builds = "<reason>"` and names its output directories and platform services
+in `exclusive`. A copied row's declarations live in `settings.hourly_builds` and
+`settings.hourly_resources`, keyed by its exact check command. The blocking table
+check refuses hourly shell rows without a build declaration. An omission discovered
+at execution still runs under exclusive shared-directory ownership: Cargo gets a private
+build directory when its arguments allow it, `execution` becomes `undeclared`, and the
+row keeps its actual exit status. Both explicit `--target-dir` forms retain shared ownership. Hourly-only settings leave
+ordinary blocking selection and receipts unchanged; the whole-table policy still
+reads them, and blocking budget settings retain their global effect. The development count
+`undeclared_builds` records these calls; `denied_builds` remains zero.
+
+Named resources exclude only overlapping users. Artifact snapshots, package binaries and
+dynamic-library paths remain under the shared build directory, so their readers exclude
+its writers through execution. Private output directories remain independently owned.
+Only parsed Cargo commands with private outputs start beside the shared compiler phase.
+The runner sets their target directory; nested output overrides and command configurations
+that can replace that directory are refused. Opaque shells, compound commands and every
+script they name retain shared-directory ownership, regardless of resource settings.
+An explicit `quiet` survives later settings. Shared compilation reserves the union of its
+preparations' exclusive resources, so an early row cannot overlap a conflicting preparation. `simulator` has the table's
+`settings.simulator_limit` capacity (default two); each row owns its devices. Product
+and catalogue output resources still exclude conflicting Apple writers, independently
+of the device capacity. `quiet` reserves the whole machine for a judged budget.
+A build declaration does not imply quiet admission. Each command records its requested
+`resources` and shared binary-path `shared_resources`; the record also retains the
+configured simulator limit.
+
+An hourly row may declare `build_prepare` for compilation that produces no source
+inputs for its check. Preparation and the check hold the row's resources through one
+admission. Artifact derivation runs only for supported Cargo commands; shell checks run
+as declared after preparation. A row declaring both `prepare` and `build_prepare` is
+refused at table load; put their ordered steps in one preparation command.
+The record names the command in `build_preparation`, its starting offset in
+`build_start_offset_seconds`, and its cost in `build_seconds`; run time starts afterward.
+`hourly_seconds` overrides the recorded scheduling estimate without setting a processor
+budget. Existing `prepare` stays attached to its check when it selects generated inputs.
 
 Blocking rows run three times and judge their process-tree CPU budget only with one
 worker or declared quiet admission. Other parallel rows run once, retain their own CPU
@@ -512,13 +542,30 @@ sets each test executable's default libtest thread count (including declared bui
 and default to available processors; the test thread default also honors `RUST_TEST_THREADS`. Explicit declared `--test-threads` arguments win.
 Both settings appear in the record. No hourly receipt is reused.
 
-For N distinct commands, A emitted test executables, W workers and at most R resources
+For N distinct commands, A selected executable/filter pairs, W workers and at most R resources
 per command, the dispatcher admits each command once, launches at most 3A executables,
-and inspects at most 2N²(W+1)(R+1)² scheduling candidates. Source verification takes at most four inventories per command. Retained artifact bytes do
-not add run-phase Cargo calls: undeclared shared builds and overlapping shared writers
-are both zero. Development records carry these counts. The acceptance check runs 8
+and inspects at most 2N²(W+1)(R+1)² scheduling candidates. Source verification takes at most four inventories per command. Compilation requests
+are at most twice the number of commands, including distinct build preparations. Retained artifact bytes do
+not add run-phase Cargo calls. Artifact-phase undeclared calls use private directories
+and refuse output overrides; opaque fallback rows retain exclusive shared ownership.
+Overlapping shared writers are zero. Development records carry these counts. The acceptance check runs 8
 and 64 generated cases, checks that every filter accepts a test, and refuses excess
 admission scans, undeclared builds and a writer overlapping readers.
+
+The replay reads current command grouping, resources, readers, quiet admission and
+simulator capacity from the same projection as execution. `recorded.json` contains
+255 recorded command names and phase durations only. Timing identity includes the
+command and its `build_prepare` text. Missing identities refuse the replay by command
+until fresh phase durations are recorded. `recorded-additions.json` records six
+subsequently measured identities; two original root-suite commands and three native
+rows without preparation identity are retired, leaving 256 current commands.
+The warm and cold replays are 7019.888 s and 8512.135 s, with 1492.247 s of shared
+preparation in the cold replay. These are replay readings, not a prediction that every
+row passed. The acceptance refuses a third simulator holder, a reader overlapping a
+writer and omitted rows. It also refuses global builder serialization by asserting that
+the real table's independent early rows can be admitted beside shared compilation;
+the serialization seed is refused even when its makespan is unchanged. Its time bounds
+retain the measured readings with less than one second of rounding allowance.
 
 ### Lock freshness
 

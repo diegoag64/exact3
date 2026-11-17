@@ -140,7 +140,9 @@ fn a_loop_exception_is_named_on_reuse_and_never_bounds_another_path() {
     repo.write("data/value", "input");
     repo.write("loop/tables/units.toml", &table.replace("['loop']", "['data']"));
     let errors = repo.units().budget_report().1;
-    assert!(errors.iter().any(|e| e.starts_with("data: blocking measurements sum to 31000 ms; ceiling 30000 ms")));
+    assert!(errors
+        .iter()
+        .any(|e| e.starts_with("data: blocking measurements sum to 31000 ms; ceiling 30000 ms")));
     for frozen in ["headroom_percent = 0", "headroom_percent = 26"] {
         repo.write("loop/tables/units.toml", &table.replace("headroom_percent = 15", frozen));
         assert!(Units::load(repo.directory.path(), None).is_err(), "{frozen}");
@@ -150,25 +152,46 @@ fn a_loop_exception_is_named_on_reuse_and_never_bounds_another_path() {
 #[test]
 fn a_measurement_rising_within_the_loop_bound_lands() {
     let repo = Repo::new();
-    let remeasured = |ms: u64| LOOP_ROWS.replace("30000\nmeasured_ms = 15000", &format!("{}\nmeasured_ms = {ms}", (ms * 2).div_ceil(100) * 100));
+    let remeasured = |ms: u64| {
+        LOOP_ROWS.replace(
+            "30000\nmeasured_ms = 15000",
+            &format!("{}\nmeasured_ms = {ms}", (ms * 2).div_ceil(100) * 100),
+        )
+    };
     repo.write("loop/tables/units.toml", &format!("{LOOP_EXCEPTION}{}", remeasured(15500)));
-    assert_eq!(repo.units().budget_report().1, Vec::<String>::new(), "a true reading within the bound");
+    assert_eq!(
+        repo.units().budget_report().1,
+        Vec::<String>::new(),
+        "a true reading within the bound"
+    );
     repo.write("loop/tables/units.toml", &format!("{LOOP_EXCEPTION}{}", remeasured(25000)));
-    assert!(repo.units().budget_report().1.iter().any(|e| e.starts_with("loop: ")), "a rise past the bound");
+    assert!(
+        repo.units().budget_report().1.iter().any(|e| e.starts_with("loop: ")),
+        "a rise past the bound"
+    );
 }
 
 #[test]
 fn a_row_every_path_runs_takes_at_most_a_tenth_of_the_path_bound() {
     let repo = Repo::new();
-    let row = |ms: u64| format!("[[unit]]\ncheck = 'true # everywhere'\ngate = true\nbudget_ms = {}\nmeasured_ms = {ms}\npaths = ['.']\n", ms * 2);
+    let row = |ms: u64| {
+        format!("[[unit]]\ncheck = 'true # everywhere'\ngate = true\nbudget_ms = {}\nmeasured_ms = {ms}\npaths = ['.']\n", ms * 2)
+    };
     repo.write("loop/tables/units.toml", &row(3000));
     assert_eq!(repo.units().budget_report().1, Vec::<String>::new());
     repo.write("loop/tables/units.toml", &row(24000));
     let errors = repo.units().budget_report().1;
-    assert!(errors.iter().any(|e| e.contains("true # everywhere") && e.contains("3000 ms")), "{errors:?}");
+    assert!(
+        errors.iter().any(|e| e.contains("true # everywhere") && e.contains("3000 ms")),
+        "{errors:?}"
+    );
     let split = "[[unit]]\ncheck = 'true # whole'\ngate = false\npaths = ['.']\n";
     repo.write("loop/tables/units.toml", &format!("{split}{}", row(1000)));
-    assert_eq!(repo.units().budget_report().1, Vec::<String>::new(), "an hourly whole with a blocking subset");
+    assert_eq!(
+        repo.units().budget_report().1,
+        Vec::<String>::new(),
+        "an hourly whole with a blocking subset"
+    );
 }
 
 #[test]
@@ -198,4 +221,34 @@ fn a_deleted_base_only_input_does_not_change_identical_tree_receipts() {
     assert!(first.passed, "{first:?}");
     let current = super::receipts::all(&repo);
     assert!(current.passed_units.iter().all(|p| p.reused), "{current:?}");
+}
+
+#[test]
+fn hourly_settings_select_the_policy_without_invalidating_blocking_checks() {
+    for settings in [
+        "[settings]\nsimulator_limit = 1\n",
+        "[settings.hourly_builds]\n\"true # leaf\" = 'The hourly hook may compile.'\n",
+        "[settings.hourly_resources]\n\"true # leaf\" = ['build-directory']\n",
+    ] {
+        let repo = fixture();
+        let table =
+            fs::read_to_string(repo.directory.path().join("loop/tables/units.toml")).unwrap();
+        repo.write("loop/tables/units.toml", &(settings.to_string() + &table));
+        let result = repo.gate();
+        assert!(result.passed, "{result:?}");
+        let commands: Vec<_> = result.passed_units.iter().map(|u| u.command.as_str()).collect();
+        assert_eq!(commands, ["true # tables"], "hourly metadata widened the blocking selection");
+    }
+    let repo = fixture();
+    let table = fs::read_to_string(repo.directory.path().join("loop/tables/units.toml")).unwrap();
+    repo.write(
+        "loop/tables/units.toml",
+        &("[settings]\nselection_margin_ms = 20000\n".to_string() + &table),
+    );
+    let result = repo.gate();
+    assert!(result.passed, "{result:?}");
+    assert!(
+        result.passed_units.iter().any(|u| u.command == "true # leaf"),
+        "blocking-setting seed must still widen"
+    );
 }

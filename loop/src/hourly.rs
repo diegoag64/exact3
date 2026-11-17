@@ -1,6 +1,6 @@
 //! Workspace and unit checks run in place, after warming, under declared resources.
-mod artifacts;
-mod schedule;
+pub(crate) mod artifacts;
+pub(crate) mod schedule;
 use crate::gate::tree_id;
 use crate::process::{capture, shell, tail, Output};
 use crate::units::Units;
@@ -17,6 +17,8 @@ pub struct DispatchWork {
     pub source_inventories: u64,
     pub shared_builds: u64,
     pub denied_builds: u64,
+    #[serde(default)]
+    pub undeclared_builds: u64,
     pub artifact_write_overlaps: u64,
     pub scheduler_visits: u64,
 }
@@ -57,6 +59,8 @@ pub struct Record {
     pub workers: usize,
     #[serde(default)]
     pub test_threads: usize,
+    #[serde(default = "schedule::default_simulators")]
+    pub simulator_limit: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -90,7 +94,15 @@ pub struct Command {
     #[serde(default)]
     pub execution: String,
     #[serde(default)]
+    pub resources: Vec<String>,
+    #[serde(default)]
+    pub shared_resources: Vec<String>,
+    #[serde(default)]
     pub build_seconds: f64,
+    #[serde(default)]
+    pub build_start_offset_seconds: f64,
+    #[serde(default)]
+    pub build_preparation: Option<String>,
     #[cfg(debug_assertions)]
     #[serde(default)]
     pub test_cases: u64,
@@ -154,32 +166,7 @@ fn hourly_run(
     let (tree, _) = tree_id(&root, None)?;
     let units = Units::load(&root, None)?;
     crate::gate::deps_files(&units.build, crate::BUILD_FILES)?;
-    let mut commands: Vec<Command> = WORKSPACE
-        .iter()
-        .map(|c| Command { units: Vec::new(), command: c.to_string(), ..Command::default() })
-        .collect();
-    for unit in &units.units {
-        let command = crate::gate::text(unit);
-        let same = |c: &&mut Command| {
-            let prior = units.units.iter().find(|u| c.units.contains(&u.id));
-            c.command == command
-                && prior.map_or(
-                    unit.requires.is_empty()
-                        && unit.unavailable_exit.is_none()
-                        && unit.awaited.is_none(),
-                    |p| {
-                        p.requires == unit.requires
-                            && p.unavailable_exit == unit.unavailable_exit
-                            && p.awaited == unit.awaited
-                    },
-                )
-        };
-        if let Some(existing) = commands.iter_mut().find(same) {
-            existing.units.push(unit.id.clone());
-        } else {
-            commands.push(Command { units: vec![unit.id.clone()], command, ..Command::default() });
-        }
-    }
+    let mut commands = commands_for(&units);
     let start = Instant::now();
     let load_before = capture(&root, &["uptime"], &[], None)?.trim().to_string();
     for command in &mut commands {
@@ -204,12 +191,14 @@ fn hourly_run(
             total.artifact_runs += c.dispatch_work.artifact_runs;
             total.shared_builds += c.dispatch_work.shared_builds;
             total.denied_builds += c.dispatch_work.denied_builds;
+            total.undeclared_builds += c.dispatch_work.undeclared_builds;
             total.artifact_write_overlaps += c.dispatch_work.artifact_write_overlaps;
             total.scheduler_visits += c.dispatch_work.scheduler_visits;
             total
         }),
         workers,
         test_threads,
+        simulator_limit: units.simulator_limit,
         makespan_seconds,
         processor_seconds: commands.iter().map(|c| c.processor_seconds).sum(),
         quiet_seconds: commands
@@ -248,6 +237,37 @@ fn hourly_run(
 #[cfg(test)]
 #[path = "tests/receipt_audit.rs"]
 mod receipt_audit;
+
+fn commands_for(units: &Units) -> Vec<Command> {
+    let mut commands: Vec<Command> = WORKSPACE
+        .iter()
+        .map(|c| Command { units: Vec::new(), command: c.to_string(), ..Command::default() })
+        .collect();
+    for unit in &units.units {
+        let command = crate::gate::text(unit);
+        let same = |c: &&mut Command| {
+            let prior = units.units.iter().find(|u| c.units.contains(&u.id));
+            c.command == command
+                && prior.map_or(
+                    unit.requires.is_empty()
+                        && unit.unavailable_exit.is_none()
+                        && unit.awaited.is_none(),
+                    |p| {
+                        p.requires == unit.requires
+                            && p.build_prepare == unit.build_prepare
+                            && p.unavailable_exit == unit.unavailable_exit
+                            && p.awaited == unit.awaited
+                    },
+                )
+        };
+        if let Some(existing) = commands.iter_mut().find(same) {
+            existing.units.push(unit.id.clone());
+        } else {
+            commands.push(Command { units: vec![unit.id.clone()], command, ..Command::default() });
+        }
+    }
+    commands
+}
 
 fn run_one(
     root: &std::path::Path,
@@ -383,40 +403,29 @@ fn unit_for<'a>(units: &'a Units, command: &Command) -> Option<&'a crate::units:
     units.units.iter().filter(|u| command.units.contains(&u.id)).max_by_key(|u| u.gate())
 }
 
-fn parallel(
+fn prepare_shared(
     root: &std::path::Path,
     units: &Units,
     commands: &mut [Command],
+    storage: &std::path::Path,
     start: Instant,
-    workers: usize,
-    test_threads: usize,
-) -> bool {
+    early: &[bool],
+) -> (Vec<Option<artifacts::Plan>>, bool) {
     let deadline = start + Duration::from_secs(365 * 24 * 3600);
-    if let Err(e) = std::fs::create_dir_all(root.join("target")) {
-        for c in commands {
-            c.status = "failed".into();
-            c.log_tail = Some(e.to_string());
-        }
-        return false;
-    }
-    let storage = match tempfile::tempdir_in(root.join("target")) {
-        Ok(storage) => storage,
-        Err(e) => {
-            for c in commands {
-                c.status = "failed".into();
-                c.log_tail = Some(e.to_string());
-            }
-            return false;
-        }
-    };
     let mut plans = Vec::new();
     let mut compiled = std::collections::BTreeMap::<String, artifacts::Plan>::new();
     for (i, command) in commands.iter_mut().enumerate() {
         let unit = unit_for(units, command);
+        // Preparation belongs to the row's admitted execution, not compilation.
+        if early[i] || unit.is_some_and(|u| u.build_prepare.is_some()) {
+            plans.push(None);
+            continue;
+        }
         let check = unit.map_or(command.command.as_str(), |u| u.check.as_str());
-        let declared = unit.is_some_and(|u| u.builds.is_some());
+        let declared = unit.is_some_and(|u| u.builds.is_some() && !artifacts::undeclared(u));
         let begun = Instant::now();
         let build_offset = begun.duration_since(start).as_secs_f64();
+        command.build_start_offset_seconds = build_offset;
         #[cfg(debug_assertions)]
         {
             command.dispatch_work.source_inventories += 2;
@@ -429,33 +438,36 @@ fn parallel(
                     return Err(format!("missing requirements: {}", missing.join(", ")));
                 }
             }
-            if !declared && (check.starts_with("cargo build ") && !unit.is_some_and(|u| u.warm)) {
-                return Err("undeclared-build: declare builds with a reason and quiet build-directory ownership".into());
-            }
-            if let Some(key) = artifacts::Plan::key(check)
-                .filter(|_| !declared && unit.is_none_or(|u| u.prepare.is_none()))
-            {
+            if let Some(key) = artifact_key(unit, check) {
                 command.execution = "artifacts".into();
                 if let Some(plan) = compiled.get(&key) {
                     return Ok(Some(plan.for_command(check)));
                 }
-                let plan = artifacts::Plan::build(
-                    root,
-                    check,
-                    &storage.path().join(i.to_string()),
-                    deadline,
-                )?;
                 #[cfg(debug_assertions)]
                 {
                     command.dispatch_work.build_requests += 1;
                 }
+                let plan = artifacts::Plan::build(
+                    root,
+                    check,
+                    &storage.join(i.to_string()),
+                    deadline,
+                    None,
+                )?;
                 command.processor_seconds += plan.build_cpu as f64 / 1000.0;
                 if plan.cacheable() {
                     compiled.insert(key, plan.clone());
                 }
                 Ok(Some(plan))
             } else {
-                command.execution = if declared { "declared-build" } else { "shell" }.into();
+                command.execution = if declared {
+                    "declared-build"
+                } else if unit.is_some_and(artifacts::undeclared) {
+                    "undeclared"
+                } else {
+                    "shell"
+                }
+                .into();
                 Ok(None)
             }
         })();
@@ -484,7 +496,7 @@ fn parallel(
                 if reason.starts_with("interrupted") {
                     command.status = "interrupted".into();
                     command.log_tail = Some(reason);
-                    return true;
+                    return (plans, true);
                 }
                 command.status =
                     if reason.starts_with("missing requirements:") { "skipped" } else { "failed" }
@@ -497,28 +509,126 @@ fn parallel(
             }
         }
     }
-    let recorded: Vec<schedule::Job> = serde_json::from_str(include_str!("hourly/recorded.json"))
-        .expect("recorded scheduling fixture");
+    (plans, false)
+}
+
+fn jobs_for(units: &Units, commands: &[Command]) -> Vec<schedule::Job> {
+    let mut recorded: Vec<schedule::Job> =
+        serde_json::from_str(include_str!("hourly/recorded.json"))
+            .expect("recorded scheduling fixture");
+    recorded.extend(
+        serde_json::from_str::<Vec<schedule::Job>>(include_str!("hourly/recorded-additions.json"))
+            .expect("supplemental scheduling fixture"),
+    );
     let jobs: Vec<_> = commands
         .iter()
         .map(|c| {
             let unit = unit_for(units, c);
             schedule::Job {
                 command: c.command.clone(),
-                seconds: recorded.iter().find(|j| j.command == c.command).map_or_else(
-                    || unit.and_then(|u| u.measured_ms).unwrap_or(0) as f64 / 1000.0,
-                    |j| j.seconds,
-                ),
+                simulator_limit: units.simulator_limit,
+                reads: vec![],
+                seconds: unit.and_then(|u| u.hourly_seconds).unwrap_or_else(|| {
+                    recorded.iter().find(|j| j.command == c.command).map_or_else(
+                        || unit.and_then(|u| u.measured_ms).unwrap_or(0) as f64 / 1000.0,
+                        |j| j.seconds,
+                    )
+                }),
                 exclusive: units
                     .units
                     .iter()
                     .filter(|u| c.units.contains(&u.id))
                     .flat_map(|u| u.exclusive.clone())
+                    .chain(
+                        unit.filter(|u| artifacts::undeclared(u)).map(|_| "build-directory".into()),
+                    )
                     .collect(),
-                quiet: units.units.iter().any(|u| c.units.contains(&u.id) && u.quiet),
+                quiet: unit_for(units, c).is_some_and(artifacts::undeclared)
+                    || units.units.iter().any(|u| c.units.contains(&u.id) && u.quiet),
             }
         })
         .collect();
+    jobs
+}
+
+fn early_row(units: &Units, c: &Command, j: &schedule::Job) -> bool {
+    !j.quiet
+        && !j.exclusive.iter().any(|r| r == "build-directory")
+        && unit_for(units, c).is_some_and(|u| u.builds.is_some())
+}
+
+fn artifact_key(unit: Option<&crate::units::Unit>, check: &str) -> Option<String> {
+    artifacts::Plan::key(check).filter(|_| {
+        unit.is_none_or(|u| {
+            u.prepare.is_none()
+                && !artifacts::undeclared(u)
+                && (u.builds.is_none() || u.build_prepare.is_some())
+        })
+    })
+}
+
+fn compilation_job(
+    units: &Units,
+    commands: &[Command],
+    jobs: &[schedule::Job],
+    early: &[bool],
+) -> schedule::Job {
+    schedule::Job {
+        exclusive: std::iter::once("build-directory".into())
+            .chain(
+                jobs.iter()
+                    .enumerate()
+                    .filter(|(i, _)| {
+                        let unit = unit_for(units, &commands[*i]);
+                        !early[*i]
+                            && unit.is_none_or(|u| u.build_prepare.is_none())
+                            && artifact_key(
+                                unit,
+                                unit.map_or(commands[*i].command.as_str(), |u| &u.check),
+                            )
+                            .is_some()
+                    })
+                    .flat_map(|(_, j)| j.exclusive.clone()),
+            )
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn parallel(
+    root: &std::path::Path,
+    units: &Units,
+    commands: &mut [Command],
+    start: Instant,
+    workers: usize,
+    test_threads: usize,
+) -> bool {
+    let deadline = start + Duration::from_secs(365 * 24 * 3600);
+    if let Err(e) = std::fs::create_dir_all(root.join("target")) {
+        for c in commands {
+            c.status = "failed".into();
+            c.log_tail = Some(e.to_string());
+        }
+        return false;
+    }
+    let storage = match tempfile::tempdir_in(root.join("target")) {
+        Ok(storage) => storage,
+        Err(e) => {
+            for c in commands {
+                c.status = "failed".into();
+                c.log_tail = Some(e.to_string());
+            }
+            return false;
+        }
+    };
+    let mut jobs = jobs_for(units, commands);
+    let early: Vec<_> =
+        jobs.iter().zip(commands.iter()).map(|(j, c)| early_row(units, c, j)).collect();
+    for (command, job) in commands.iter_mut().zip(&jobs) {
+        command.resources = job.exclusive.clone();
+    }
+    let compilation = jobs.len();
+    jobs.push(compilation_job(units, commands, &jobs, &early));
     let mut pending: Vec<_> = commands
         .iter()
         .enumerate()
@@ -528,12 +638,30 @@ fn parallel(
     let mut interrupted = false;
     #[cfg(debug_assertions)]
     let mut visits = 0;
+    enum Done {
+        Built(Vec<Command>, Vec<Option<artifacts::Plan>>, bool),
+        Ran(usize, Box<Command>, bool),
+    }
     std::thread::scope(|scope| {
         let (send, receive) = std::sync::mpsc::channel();
+        let build_send = send.clone();
+        let mut building = commands.to_vec();
+        let storage_path = storage.path();
+        let early_ref = &early;
+        scope.spawn(move || {
+            let (plans, stopped) =
+                prepare_shared(root, units, &mut building, storage_path, start, early_ref);
+            let _ = build_send.send(Done::Built(building, plans, stopped));
+        });
+        let mut plans: Vec<Option<artifacts::Plan>> = vec![None; commands.len()];
+        let mut built = false;
         loop {
-            while !interrupted && active.len() < workers {
-                let indices: Vec<_> = active.iter().map(|r| r.0).collect();
-                let Some(i) = schedule::next_counted(&jobs, &pending, &indices, false, || {
+            while !interrupted && active.len() + usize::from(!built) < workers {
+                let indices: Vec<_> =
+                    active.iter().map(|r| r.0).chain((!built).then_some(compilation)).collect();
+                let eligible: Vec<_> =
+                    pending.iter().copied().filter(|&i| early[i] || built).collect();
+                let Some(i) = schedule::next_counted(&jobs, &eligible, &indices, false, || {
                     #[cfg(debug_assertions)]
                     {
                         visits += 1;
@@ -542,19 +670,31 @@ fn parallel(
                     break;
                 };
                 pending.retain(|&p| p != i);
-                let worker = (0..workers).find(|w| active.iter().all(|r| r.1 != *w)).unwrap();
+                let worker = (0..workers)
+                    .find(|w| (built || *w != 0) && active.iter().all(|r| r.1 != *w))
+                    .unwrap();
                 let mut command = commands[i].clone();
                 #[cfg(debug_assertions)]
                 if !active.is_empty()
-                    && (command.execution == "declared-build"
-                        || active.iter().any(|(j, _)| commands[*j].execution == "declared-build"))
+                    && jobs[i].exclusive.iter().any(|r| r == "build-directory")
+                    && active
+                        .iter()
+                        .any(|(j, _)| jobs[*j].exclusive.iter().any(|r| r == "build-directory"))
                 {
                     command.dispatch_work.artifact_write_overlaps += 1;
                 }
                 active.push((i, worker));
                 command.worker = worker;
                 let send = send.clone();
-                let plan = &plans[i];
+                let mut plan = plans[i].clone();
+                let is_early = early[i];
+                let resource = jobs[i]
+                    .exclusive
+                    .iter()
+                    .find(|r| r.starts_with("cache:"))
+                    .or_else(|| jobs[i].exclusive.first())
+                    .cloned()
+                    .unwrap_or_else(|| "private".into());
                 let storage_path = storage.path();
                 let alone = jobs[i].quiet
                     || jobs[i].exclusive.iter().any(|r| r == "checkout")
@@ -562,18 +702,62 @@ fn parallel(
                 let comparable = plan.as_ref().is_none_or(|p| p.cacheable());
                 scope.spawn(move || {
                     let unit = unit_for(units, &command);
-                    let prepared = plan.is_some()
+                    let mut prepared = plan.is_some()
                         || unit.is_none_or(|u| u.prepare.is_none() && u.builds.is_none());
                     let begun = Instant::now();
                     command.start_offset_seconds = begun.duration_since(start).as_secs_f64();
+                    if is_early {
+                        command.execution = "declared-build".into();
+                    }
                     let result = artifacts::Guard::new(
                         root,
                         storage_path,
-                        unit.is_some_and(|u| u.builds.is_some()),
+                        unit.is_some_and(|u| u.builds.is_some() && !artifacts::undeclared(u)),
                         test_threads,
                     );
                     let interrupted = match result {
-                        Ok(guard) => {
+                        Ok(mut guard) => {
+                            if is_early && unit.is_some_and(|u| artifacts::Plan::key(&u.check).is_some())
+                                || plan.is_some() && !unit.is_some_and(|u| u.builds.is_some() && !artifacts::undeclared(u))
+                            {
+                                guard.own_target(
+                                    &root
+                                        .join("target/hourly")
+                                        .join(crate::tree::digest([format!("{resource}:{i}").as_bytes()])),
+                                );
+                            }
+                            let mut preparation_error = None;
+                            if unit.is_some_and(|u| u.build_prepare.is_some()) {
+                                let unit = unit.unwrap();
+                                let prefix = unit.build_prepare.as_ref().unwrap();
+                                command.build_preparation = Some(prefix.clone());
+                                command.build_start_offset_seconds = begun.duration_since(start).as_secs_f64();
+                                #[cfg(debug_assertions)] { command.dispatch_work.source_inventories += 2; command.dispatch_work.build_requests += 1; }
+                                let before = source_key(root);
+                                let result = (|| {
+                                    let missing = unit.missing(root, deadline)?;
+                                    if !missing.is_empty() { return Err(format!("missing requirements: {}", missing.join(", "))); }
+                                    let output = guard.shell(prefix, deadline)?;
+                                    command.processor_seconds += output.cpu_ms as f64 / 1000.0;
+                                    if !output.success { command.exit_code = output.code; return Err(format!("build-prepare: {}", tail(&output.log, 8000))); }
+                                    let target = root.join("target/hourly").join(crate::tree::digest([format!("{resource}:{i}").as_bytes()]));
+                                    if artifacts::Plan::key(&unit.check).is_some() {
+                                        #[cfg(debug_assertions)] { command.dispatch_work.build_requests += 1; }
+                                        let built = artifacts::Plan::build(root, &unit.check, &storage_path.join(format!("early-{i}")), deadline, is_early.then_some(target.as_path()))?;
+                                        command.processor_seconds += built.build_cpu as f64 / 1000.0;
+                                        Ok(Some(built))
+                                    } else {
+                                        Ok(None)
+                                    }
+                                })();
+                                if !matches!(before.and_then(|key| source_key(root).map(|after| key == after)), Ok(true)) {
+                                    preparation_error = Some("working-tree-changed: build preparation changed source inputs".to_string());
+                                } else { match result { Ok(built) => { command.execution = if built.is_some() { "artifacts" } else { "declared-build" }.into(); plan = built; }, Err(reason) => preparation_error = Some(reason) } }
+                                command.build_seconds = begun.elapsed().as_secs_f64();
+                                prepared = true;
+                            }
+                            let run_begun = Instant::now();
+                            command.start_offset_seconds = run_begun.duration_since(start).as_secs_f64();
                             #[cfg(debug_assertions)]
                             let mut artifact_runs = 0;
                             let interrupted = run_one(
@@ -583,7 +767,7 @@ fn parallel(
                                 deadline,
                                 alone && comparable,
                                 prepared,
-                                |_, step, deadline| match plan {
+                                |_, step, deadline| { if let Some(reason) = &preparation_error { return Err(reason.clone()); } match &plan {
                                     Some(plan) => {
                                         #[cfg(debug_assertions)]
                                         {
@@ -599,14 +783,17 @@ fn parallel(
                                         },
                                         deadline,
                                     ),
-                                },
+                                } },
                             );
                             #[cfg(debug_assertions)]
                             {
                                 command.dispatch_work.artifact_runs += artifact_runs;
                                 let (builds, denied) = guard.counts();
                                 command.dispatch_work.shared_builds += builds;
-                                command.dispatch_work.denied_builds += denied;
+                                command.dispatch_work.undeclared_builds += denied;
+                                if denied > 0 {
+                                    command.execution = "undeclared".into();
+                                }
                             }
                             interrupted
                         }
@@ -616,17 +803,36 @@ fn parallel(
                             false
                         }
                     };
-                    command.seconds = begun.elapsed().as_secs_f64();
-                    let _ = send.send((i, command, interrupted));
+                    command.seconds = start.elapsed().as_secs_f64() - command.start_offset_seconds;
+                    let _ = send.send(Done::Ran(i, Box::new(command), interrupted));
                 });
             }
-            if active.is_empty() {
+            if active.is_empty() && built {
                 break;
             }
-            let (i, command, stopped) = receive.recv().expect("hourly worker completion");
-            commands[i] = command;
-            interrupted |= stopped;
-            active.retain(|r| r.0 != i);
+            match receive.recv().expect("hourly worker completion") {
+                Done::Built(prepared, ready, stopped) => {
+                    for (i, command) in prepared.into_iter().enumerate().filter(|(i, _)| !early[*i])
+                    {
+                        commands[i] = command;
+                    }
+                    plans = ready;
+                    for (i, plan) in plans.iter().enumerate().filter(|(i, _)| !early[*i]) {
+                        if plan.is_some() {
+                            jobs[i].reads.push("build-directory".into());
+                            commands[i].shared_resources = jobs[i].reads.clone();
+                        }
+                    }
+                    built = true;
+                    interrupted |= stopped;
+                    pending.retain(|&i| commands[i].status == "not_started");
+                }
+                Done::Ran(i, command, stopped) => {
+                    commands[i] = *command;
+                    interrupted |= stopped;
+                    active.retain(|r| r.0 != i);
+                }
+            }
         }
     });
     #[cfg(debug_assertions)]
@@ -671,3 +877,6 @@ fn setting(name: &str, default: impl FnOnce() -> Result<usize, String>) -> Resul
 #[cfg(test)]
 #[path = "tests/hourly_measure.rs"]
 mod measurements;
+
+#[cfg(test)]
+mod regressions_tests;

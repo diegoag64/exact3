@@ -237,8 +237,7 @@ impl Units {
     pub(crate) fn command_packages<'a>(&'a self, unit: &'a Unit) -> BTreeSet<&'a str> {
         let mut packages: BTreeSet<_> = unit.package.as_deref().into_iter().collect();
         let words: Vec<_> = unit.check.split_whitespace().collect();
-        packages
-            .extend(words.windows(2).filter(|w| matches!(w[0], "-p" | "--package")).map(|w| w[1]));
+        packages.extend(crate::hourly::artifacts::option_values(&words, "--package", "-p"));
         packages.extend(unit.paths.iter().filter_map(|p| self.owner(p)));
         packages
     }
@@ -328,6 +327,18 @@ impl Units {
             let global = if path == "loop/tables/units.toml" {
                 let mut global = value.as_table().cloned().unwrap_or_default();
                 global.remove("unit");
+                if unit.gate() {
+                    if let Some(settings) =
+                        global.get_mut("settings").and_then(toml::Value::as_table_mut)
+                    {
+                        for key in ["hourly_builds", "hourly_resources", "simulator_limit"] {
+                            settings.remove(key);
+                        }
+                        if settings.is_empty() {
+                            global.remove("settings");
+                        }
+                    }
+                }
                 (!global.is_empty()).then(|| toml::Value::Table(global).to_string())
             } else {
                 None

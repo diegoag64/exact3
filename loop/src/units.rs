@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const UNITS: &str = "loop/tables/units.toml";
-pub(crate) const KEYS: &str = "whole_tables cargo_inputs check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms max_format_files exclusive quiet warm builds";
+pub(crate) const KEYS: &str = "whole_tables cargo_inputs check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms max_format_files exclusive quiet warm builds build_prepare hourly_seconds";
 
 /// The keys the gate reads; other keys of a copy table are measurements.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -25,6 +25,9 @@ pub struct Unit {
     pub(crate) cargo_inputs: bool,
     pub check: String,
     pub prepare: Option<String>,
+    /// Compilation completed before admission; never generates check inputs.
+    pub build_prepare: Option<String>,
+    pub hourly_seconds: Option<f64>,
     pub budget_ms: Option<u64>,
     pub measured_ms: Option<u64>,
     pub max_format_files: Option<usize>,
@@ -34,10 +37,10 @@ pub struct Unit {
     /// Hourly admission with no other command running.
     #[serde(default)]
     pub quiet: bool,
-    /// A quiet, hourly Cargo build completed before checks are admitted.
+    /// An hourly Cargo build completed in the shared compiler phase.
     #[serde(default)]
     pub warm: bool,
-    /// Reason this row needs run-phase Cargo; it runs alone under the build resource.
+    /// Reason this row builds; its named resources govern overlap.
     pub builds: Option<String>,
     gate: Option<bool>,
     #[serde(default)]
@@ -111,6 +114,7 @@ pub(crate) struct Units {
     pub(crate) units: Vec<Unit>,
     pub(crate) exception: Option<BudgetException>,
     pub(crate) selection_margin_ms: u64,
+    pub(crate) simulator_limit: usize,
     pub(crate) packages: BTreeMap<String, Package>,
     pub(crate) metadata_seconds: f64,
     /// Cargo's build directory; every compiler a check starts lists its `<profile>/deps`.
@@ -144,6 +148,11 @@ const EVERY_PATH_MS: u64 = 3000;
 struct Settings {
     selection_margin_ms: Option<u64>,
     loop_exception: Option<BudgetException>,
+    #[serde(default)]
+    hourly_builds: BTreeMap<String, String>,
+    #[serde(default)]
+    hourly_resources: BTreeMap<String, Vec<String>>,
+    simulator_limit: Option<usize>,
 }
 
 #[derive(Default, Deserialize)]
@@ -217,6 +226,11 @@ impl Units {
             .map_err(|e| format!("{UNITS}: {e}").replace("unknown field", "unknown key"))?;
         let settings = rows.settings;
         let selection_margin_ms = settings.selection_margin_ms.unwrap_or(30000);
+        let simulator_limit =
+            settings.simulator_limit.unwrap_or_else(crate::hourly::schedule::default_simulators);
+        if simulator_limit == 0 {
+            return Err("settings.simulator_limit must be positive".into());
+        }
         if !(1..=30000).contains(&selection_margin_ms) {
             return Err("selection_margin_ms must be within 1..30000".into());
         }
@@ -259,6 +273,39 @@ impl Units {
                 units.push(unit(&file, at, row, measuring)?);
             }
             copy_rows.insert(file, rows);
+        }
+        for (command, reason) in &settings.hourly_builds {
+            if reason.trim().is_empty() || !units.iter().any(|u| &u.check == command) {
+                return Err(
+                    "settings.hourly_builds: each command needs a row and a nonempty reason".into(),
+                );
+            }
+            for u in units.iter_mut().filter(|u| &u.check == command) {
+                u.builds = Some(reason.clone());
+                u.quiet |= u.gate();
+                u.exclusive.push("build-directory".into());
+            }
+        }
+        for (command, resources) in &settings.hourly_resources {
+            if resources.iter().any(|r| r.trim().is_empty())
+                || !units.iter().any(|u| &u.check == command)
+            {
+                return Err(
+                    "settings.hourly_resources: name an existing command and nonempty resource names"
+                        .into(),
+                );
+            }
+            for u in units.iter_mut().filter(|u| &u.check == command) {
+                u.exclusive = resources.clone();
+                u.quiet |= u.gate() && u.builds.is_some();
+            }
+        }
+        for u in &mut units {
+            if crate::hourly::artifacts::shared_writer(u)
+                && !u.exclusive.iter().any(|r| r == "build-directory")
+            {
+                u.exclusive.push("build-directory".into());
+            }
         }
         let named: BTreeSet<_> = units.iter().filter_map(|u| u.package.clone()).collect();
         for (name, _) in packages.iter().filter(|(n, p)| p.member && !named.contains(*n)) {
@@ -325,6 +372,7 @@ impl Units {
             copy_rows,
             exception: settings.loop_exception,
             selection_margin_ms,
+            simulator_limit,
         })
     }
 
@@ -557,9 +605,10 @@ fn unit(file: &str, at: &str, table: &toml::Value, measuring: bool) -> Result<Un
         *path = path.trim_end_matches('/').to_string();
     }
     let refusal = match (unit.gate, &unit.package) {
-        _ if unit.builds.as_ref().is_some_and(|r| r.trim().is_empty()) => Some("builds needs a nonempty reason"),
-        _ if unit.builds.is_some() && (!unit.quiet || !unit.exclusive.iter().any(|r| r == "build-directory")) => Some("builds requires quiet = true and exclusive = [build-directory] so no running reader can be relinked"),
-        _ if unit.warm && (unit.gate() || !unit.quiet || unit.prepare.is_some() || crate::gate::build_command(&unit.check).as_deref() != Some(unit.check.as_str())) => Some("warm requires a nonblocking quiet Cargo build without prepare; declare its build command and quiet = true"),
+        _ if unit.prepare.is_some() && unit.build_prepare.is_some() => Some("prepare and build_prepare cannot be combined; move the ordered preparation into one command"),
+        _ if unit.hourly_seconds.is_some_and(|s| !s.is_finite() || s <= 0.0) => Some("hourly_seconds needs a positive finite scheduling estimate"),
+        _ if unit.build_prepare.as_ref().is_some_and(|p| p.trim().is_empty() || unit.builds.is_none() || unit.gate()) => Some("hourly build_prepare needs a command and a builds reason"),
+        _ if unit.warm && (unit.gate() || unit.prepare.is_some() || crate::gate::build_command(&unit.check).as_deref() != Some(unit.check.as_str())) => Some("warm requires a nonblocking Cargo build without prepare; declare its build command"),
         _ if unit.max_format_files.is_some() && (unit.gate() || unit.check != "cargo fmt --all -- --check") => Some("max_format_files requires the hourly cargo fmt --all -- --check row"),
         _ if unit.exclusive.iter().any(|r| r.trim().is_empty()) => Some("exclusive resources need nonempty names"),
         _ if unit.check.trim().is_empty() => Some("check is empty"),

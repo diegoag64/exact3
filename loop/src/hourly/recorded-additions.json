@@ -1,0 +1,8 @@
+[
+{"command":"cargo test -p exact-static-web --test root --test root_height --test root-markup --test root-repeat --test root-route --test root-multi --test root-submit --test root-assets --test root-full --test root-static","seconds":9.386084916999998,"build_seconds":18.344643458},
+{"command":"bun test web/tests/root-browser.test.mjs web/tests/root-height-browser.test.mjs","seconds":45.591641541,"build_seconds":0.0},
+{"command":"prepare: trials/layout-contract/prepare\ncheck: target/debug/exact-loop locks","seconds":1.4844278750000086,"build_seconds":0.06508108299999549},
+{"command":"cargo test -p exact-apple-tool --test simulator -- --ignored notes --test-threads=1","build_prepare":"cargo run -p exact-apple-tool -- prebuild device && cargo run -p exact-apple-tool -- prebuild simulator","build_seconds":4.844636458,"seconds":313.14290975},
+{"command":"cargo test -p exact-apple-tool --test simulator -- --ignored applier_schema_comparison","build_prepare":"cargo run -p exact-apple-tool -- prebuild simulator","build_seconds":2.5592662500000074,"seconds":429.40017825},
+{"command":"cargo test -p exact-apple-tool --test product_paths device_products_ignore_checkout_path -- --ignored --exact --nocapture","build_prepare":"cargo run -p exact-apple-tool -- prebuild device","build_seconds":2.232489041,"seconds":993.161922333}
+]
