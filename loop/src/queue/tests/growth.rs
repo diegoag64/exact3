@@ -31,14 +31,23 @@ fn piece(growths: &str) -> String {
 
 #[test]
 fn union_growths_land_through_the_queue() {
-    let (repo, options) =
-        branches("pieces.toml", &piece(""), &piece("[2, 'first'],\n"), &piece("[3, 'second'],\n"));
-    // The queue must read main's attributes even if the caller has removed its copy.
-    fs::remove_file(repo.directory.path().join(".gitattributes")).unwrap();
-    let result = submit(&options);
-    assert!(result.passed, "{result:?}");
-    let merged = git(repo.directory.path(), &["show", "main:pieces.toml"]).unwrap();
-    assert_eq!(crate::pieces::ceilings(&merged).unwrap()["leaf"], 15);
+    for attributes in [None, Some("pieces.toml -merge\n")] {
+        let (repo, options) = branches(
+            "pieces.toml",
+            &piece(""),
+            &piece("[2, 'first'],\n"),
+            &piece("[3, 'second'],\n"),
+        );
+        // The queue must read main's attributes even if the caller has removed its copy.
+        match attributes {
+            None => fs::remove_file(repo.directory.path().join(".gitattributes")).unwrap(),
+            Some(text) => repo.write(".gitattributes", text),
+        }
+        let result = submit(&options);
+        assert!(result.passed, "{result:?}");
+        let merged = git(repo.directory.path(), &["show", "main:pieces.toml"]).unwrap();
+        assert_eq!(crate::pieces::ceilings(&merged).unwrap()["leaf"], 15);
+    }
 }
 
 #[test]

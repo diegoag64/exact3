@@ -15,9 +15,9 @@ struct Entry {
     #[serde(default)]
     dependencies: Vec<String>,
 }
-type Graph = BTreeMap<String, BTreeSet<String>>;
+pub(crate) type Graph = BTreeMap<String, BTreeSet<String>>;
 
-fn graph(text: &str) -> Option<Graph> {
+pub(crate) fn graph(text: &str) -> Option<Graph> {
     let lock: Lock = toml::from_str(text).ok()?;
     if !matches!(lock.version, 3 | 4) {
         return None;
@@ -48,7 +48,10 @@ fn graph(text: &str) -> Option<Graph> {
 }
 
 pub(crate) fn projection(text: &str, names: &BTreeSet<&str>) -> Option<String> {
-    let graph = graph(text)?;
+    project(&graph(text)?, names)
+}
+
+pub(crate) fn project(graph: &Graph, names: &BTreeSet<&str>) -> Option<String> {
     let mut seen: BTreeSet<_> = graph
         .keys()
         .filter(|k| names.contains(k.split_whitespace().next().unwrap()))

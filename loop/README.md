@@ -255,9 +255,14 @@ lists the remaining units with that reason. Gate and hourly share executor-resul
 handling: only `budget-exceeded` errors become timed-out command outputs. The
 recorded process group is stopped and reaped before the executor returns.
 
-The tree's identity is the Git tree of the working tree, written through a
-temporary empty index, including untracked unignored files and force-adding
-tracked names even when ignored. No stat information is copied. Before any
+The tree's identity is the Git tree of the working tree, built through a
+private copy of its index, including untracked unignored files, tracked ignored
+files and explicitly declared ignored files. Every stat field, including ctime
+and mtime nanoseconds, is compared before trusting a recorded object id. A stat
+mismatch removes that entry from the private index before adding its working
+bytes; restored mtimes and weak Git stat settings cannot hide edits. The private
+index persists through this gate's verification reads, so unchanged dirty inputs
+are not hashed again. The snapshot never changes the ordinary index's staged entries. Before any
 unit runs, sparse checkouts and assume-unchanged or skip-worktree flags are
 refused with the commands that clear them; an unmerged index is refused.
 The working tree and ordinary index tree are checked after every unit. A
@@ -290,6 +295,32 @@ reported. The verdict carries `passed_units` (run or reused), `failures`,
 failures. `cost` totals build seconds, test seconds (charged preparation and checks only),
 commands run and unit rows reused; reused receipts cost no command time.
 `wall_ms` includes commands and overhead; a pass's legacy `wall_ms` is its original duration.
+
+### Receipt lookup work
+
+With receipts and revision results present, let T be tracked files, C working
+files whose full stat identity changed, U selected units, and I their declared
+inputs. One listing per distinct Git tree supplies object ids; those ids are
+shared by receipt and revision readers. Content hashing covers C, not T, and an
+input is hashed once per invocation. Keys retain version 6 and its exact values:
+existing passing receipts remain valid. Lockfile graphs are parsed once, unchanged
+control identities skip projection, and each unit visits its own input prefixes.
+Revision scans reuse unchanged file conclusions by path, object id and checker
+configuration. Rust include checks have the same cache rule. Initial cache
+population and a changed checker or declaration graph require fresh scans.
+
+`receipt_lookup_work_is_bounded_by_change` fixes C=1, eight changed bytes and U=2
+at 32 and 512 retained files (44 and 524 files in the whole fixture). Its predeclared bounds are C+8 source content reads,
+eight content bytes hashed, three object-id listings, forty Git subprocesses and
+two revision-file visits. All five counts must also be equal at both sizes. The
+retained seed materializes and visits every input and is refused by the same
+bounds. `work_counts` accompanies phase times in development verdicts and queue
+records; release builds omit counters. Counts cover the gate's snapshot, input
+inventory, receipt helpers and revision scans, excluding unit commands and tool
+or Cargo internals. Metadata traversal of T remains in Git listings and stat
+validation; the bound concerns source content and revision work, not those
+necessary metadata listings. Discovery must leave Cargo.lock unchanged; a rewrite
+is refused with a command to regenerate and commit it before qualification.
 
 ## Revision checks
 
@@ -365,8 +396,8 @@ submission with `git merge-tree --write-tree`, and commits the merged tree
 once, with main as its only parent and with the
 operator's Git identity. A conflict bounces with its paths; the queue resolves
 nothing. The integration worktree persists under the cache,
-one per repository, so its build state stays warm; each submission resets it
-to main. It then always runs the gate on the merged tree, whose revision
+one per repository, so its build state stays warm; each submission checks out
+the merged candidate once. It then always runs the gate on the merged tree, whose revision
 checks cover the squash message, and lands by compare-and-swap only when the
 gate passes and no privacy category is unchecked. A refusal leaves branch refs,
 the caller's files and main unchanged. Qualification records live under the
@@ -378,6 +409,8 @@ with their kind: `budget-exceeded`, `unit-failed`, `check-failed`, `ownership` o
 `merge-conflict`; cancellation retains `interrupted`.
 Their `cost`, also on queue stdout,
 records build seconds, test seconds, commands run and unit rows reused.
+Queue `phase_seconds` separates authorization, merge, integration and gate;
+stdout also includes the final ref update. This queue performs no fetch or push.
 The qualification record is written once, before main moves, with `wall_ms`
 measured up to that write. A landing prints wall time through the ref update
 and units run and reused to stderr. Nothing pushes.

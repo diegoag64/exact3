@@ -82,4 +82,10 @@ fn the_queue_cli_reports_landing_cost_and_reuses_the_worktree_pass() {
             .unwrap();
     assert!(record["wall_ms"].as_u64().unwrap() <= landed["wall_ms"].as_u64().unwrap());
     assert_eq!(record["cost"]["units_run"], 0);
+    for phase in ["authorization", "merge", "integration", "gate"] {
+        assert!(record["phase_seconds"][phase].as_f64().unwrap() > 0.0);
+    }
+    #[cfg(debug_assertions)]
+    assert!(record["gate"]["work_counts"]["git_subprocesses"].as_u64().unwrap() > 0);
+    assert!(landed["phase_seconds"]["ref_update"].as_f64().unwrap() > 0.0);
 }

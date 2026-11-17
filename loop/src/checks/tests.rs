@@ -125,11 +125,19 @@ fn cached_revision_checks_invalidate_when_external_rules_change() {
     let mut opts = options(&repo);
     opts.deny = Some(path.clone());
     let inputs = inputs::inventory(&repo.directory.path().canonicalize().unwrap(), None).unwrap();
-    let first = check_inputs(&opts, &inputs, Some(repo.cache.path()), None).unwrap();
+    let first =
+        check_inputs(&opts, &inputs, Some(repo.cache.path()), None, &crate::work::Work::default())
+            .unwrap();
     assert!(first.passed && !first.reused);
-    assert!(check_inputs(&opts, &inputs, Some(repo.cache.path()), None).unwrap().reused);
+    assert!(
+        check_inputs(&opts, &inputs, Some(repo.cache.path()), None, &crate::work::Work::default())
+            .unwrap()
+            .reused
+    );
     fs::write(path, "fixture-category\tfixture_word\n").unwrap();
-    let changed = check_inputs(&opts, &inputs, Some(repo.cache.path()), None).unwrap();
+    let changed =
+        check_inputs(&opts, &inputs, Some(repo.cache.path()), None, &crate::work::Work::default())
+            .unwrap();
     assert!(!changed.passed && !changed.reused);
     assert_eq!(changed.by_category["fixture-category"], 1);
 }
@@ -192,10 +200,24 @@ fn one_file_edit_reuses_other_file_checks() {
     let opts = options(&repo);
     let inventory =
         || inputs::inventory(&repo.directory.path().canonicalize().unwrap(), None).unwrap();
-    let first = check_inputs(&opts, &inventory(), Some(repo.cache.path()), None).unwrap();
+    let first = check_inputs(
+        &opts,
+        &inventory(),
+        Some(repo.cache.path()),
+        None,
+        &crate::work::Work::default(),
+    )
+    .unwrap();
     assert_eq!(first.files_reused, 0);
     repo.write("leaf/src/lib.rs", "// changed\n");
-    let second = check_inputs(&opts, &inventory(), Some(repo.cache.path()), None).unwrap();
+    let second = check_inputs(
+        &opts,
+        &inventory(),
+        Some(repo.cache.path()),
+        None,
+        &crate::work::Work::default(),
+    )
+    .unwrap();
     assert_eq!(second.files_reused + 1, second.files_checked);
 }
 

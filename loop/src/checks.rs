@@ -80,8 +80,13 @@ pub fn default_deny() -> Option<PathBuf> {
 
 impl CheckReport {
     /// Adds undeclared Rust and build-script inputs found by unit discovery.
-    pub(crate) fn declare(&mut self, units: &Units, inputs: &Inputs) {
-        for (file, line, fix) in declared::undeclared(units, inputs) {
+    pub(crate) fn declare(
+        &mut self,
+        units: &Units,
+        inputs: &Inputs,
+        cache: Option<&Path>,
+    ) -> Result<(), String> {
+        for (file, line, fix) in declared::undeclared(units, inputs, cache)? {
             self.finding(&file, line, "undeclared-input", "scripts/gate check");
             self.findings.last_mut().unwrap().fix = Some(fix);
         }
@@ -92,6 +97,7 @@ impl CheckReport {
             self.findings.last_mut().unwrap().fix = Some(fix);
         }
         self.passed = self.findings.is_empty();
+        Ok(())
     }
 
     fn finding(&mut self, file: &str, line: usize, category: &str, command: &str) {
@@ -116,42 +122,66 @@ pub(crate) fn for_gate(
     cache: &Path,
     units: Option<&Units>,
     deadline: Option<Instant>,
+    work: std::rc::Rc<crate::work::Work>,
 ) -> (Option<CheckReport>, Vec<Finding>) {
     let options = CheckOptions { root: root.into(), range: Some(range.into()), deny: deny.clone() };
-    let report = inputs::inventory(root, deadline).and_then(|inputs| {
-        let mut report = check_inputs(&options, &inputs, Some(cache), deadline)?;
-        if let Some(input) = inputs.get("pieces.toml") {
-            let current = String::from_utf8_lossy(&input.bytes);
-            let old =
-                capture(root, &["git", "ls-tree", change.0, "--", "pieces.toml"], &[], deadline)?;
-            let before = if old.is_empty() {
-                String::new()
-            } else {
-                capture(
+    let report =
+        inputs::inventory_with(root, change.1, deadline, work.clone()).and_then(|inputs| {
+            #[cfg(test)]
+            if work.seed_exhaustive_reads {
+                inputs::prefetch(inputs.values())?;
+                for input in inputs.values() {
+                    input.visit();
+                }
+            }
+            inputs::prefetch(
+                [
+                    "pieces.toml",
+                    "owners.toml",
+                    "rust-toolchain.toml",
+                    "loop/tables/revision.toml",
+                    "loop/tables/privacy-exemptions.toml",
+                ]
+                .iter()
+                .filter_map(|p| inputs.get(*p)),
+            )?;
+            let mut report = check_inputs(&options, &inputs, Some(cache), deadline, &work)?;
+            if let Some(input) = inputs.get("pieces.toml") {
+                let current = String::from_utf8_lossy(input.bytes()?);
+                let old = work.capture(
                     root,
-                    &["git", "show", &format!("{}:pieces.toml", change.0)],
+                    &["git", "ls-tree", change.0, "--", "pieces.toml"],
                     &[],
                     deadline,
-                )?
-            };
-            if let Err(fix) = crate::pieces::transition(&before, &current) {
-                report.finding("pieces.toml", 1, "piece-growth", "scripts/gate");
-                report.findings.last_mut().unwrap().fix = Some(fix);
+                )?;
+                let before = if old.is_empty() {
+                    String::new()
+                } else {
+                    work.capture(
+                        root,
+                        &["git", "show", &format!("{}:pieces.toml", change.0)],
+                        &[],
+                        deadline,
+                    )?
+                };
+                if let Err(fix) = crate::pieces::transition(&before, &current) {
+                    report.finding("pieces.toml", 1, "piece-growth", "scripts/gate");
+                    report.findings.last_mut().unwrap().fix = Some(fix);
+                }
             }
-        }
-        if let Some(units) = units {
-            report.declare(units, &inputs);
-            let command = format!("scripts/gate --base {}", change.0);
-            for (file, line, category, fix) in
-                format::refusals(root, change, units, &inputs, deadline)?
-            {
-                report.finding(&file, line, category, &command);
-                report.findings.last_mut().unwrap().fix = Some(fix);
+            if let Some(units) = units {
+                report.declare(units, &inputs, Some(cache))?;
+                let command = format!("scripts/gate --base {}", change.0);
+                for (file, line, category, fix) in
+                    format::refusals(root, change, units, &inputs, deadline, &work)?
+                {
+                    report.finding(&file, line, category, &command);
+                    report.findings.last_mut().unwrap().fix = Some(fix);
+                }
+                report.passed = report.findings.is_empty();
             }
-            report.passed = report.findings.is_empty();
-        }
-        Ok(report)
-    });
+            Ok(report)
+        });
     match report {
         Ok(report) => {
             let failures = report.findings.iter().map(|f| {
@@ -177,8 +207,8 @@ pub fn check(options: &CheckOptions) -> Result<CheckReport, String> {
     let start = Instant::now();
     let root = options.root.canonicalize().map_err(|e| e.to_string())?;
     let inputs = inputs::inventory(&root, None)?;
-    let mut report = check_inputs(options, &inputs, None, None)?;
-    report.declare(&Units::load(&root, None)?, &inputs);
+    let mut report = check_inputs(options, &inputs, None, None, &crate::work::Work::default())?;
+    report.declare(&Units::load(&root, None)?, &inputs, None)?;
     report.wall_ms = start.elapsed().as_millis() as u64;
     Ok(report)
 }
@@ -188,6 +218,7 @@ pub(crate) fn check_inputs(
     inputs: &Inputs,
     cache: Option<&Path>,
     deadline: Option<Instant>,
+    work: &crate::work::Work,
 ) -> Result<CheckReport, String> {
     let start = Instant::now();
     let root = &options.root;
@@ -214,11 +245,11 @@ pub(crate) fn check_inputs(
         report
     };
     if let Some(range) = &options.range {
-        let commits = capture(root, &["git", "rev-list", range, "--"], &[], deadline)?;
+        let commits = work.capture(root, &["git", "rev-list", range, "--"], &[], deadline)?;
         let patterns = Patterns::load(options.deny.as_deref())?;
         for commit in commits.lines() {
             let message =
-                capture(root, &["git", "show", "-s", "--format=%B", commit], &[], deadline)?;
+                work.capture(root, &["git", "show", "-s", "--format=%B", commit], &[], deadline)?;
             patterns.scan(&format!("commits/{commit}"), &message, true, false, &mut report);
         }
     }
@@ -246,7 +277,7 @@ fn table(inputs: &Inputs) -> Result<Table, String> {
     let parsed: Table = inputs
         .get("loop/tables/revision.toml")
         .map(|i| {
-            toml::from_str(std::str::from_utf8(&i.bytes).map_err(|e| e.to_string())?)
+            toml::from_str(std::str::from_utf8(i.bytes()?).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("revision table: {e}"))
         })
         .transpose()?
@@ -268,7 +299,7 @@ pub(crate) fn inspect(
     let mut report =
         CheckReport { schema: 1, unchecked: patterns.unchecked.clone(), ..Default::default() };
     if let Some(input) = inputs.get("pieces.toml") {
-        if let Err(fix) = crate::pieces::validate(&String::from_utf8_lossy(&input.bytes)) {
+        if let Err(fix) = crate::pieces::validate(&String::from_utf8_lossy(input.bytes()?)) {
             report.finding("pieces.toml", 1, "piece-growth", "scripts/gate check");
             report.findings.last_mut().unwrap().fix = Some(fix);
         }
@@ -280,6 +311,12 @@ pub(crate) fn inspect(
     if let Some(path) = &directory {
         fs::create_dir_all(path).map_err(|e| e.to_string())?;
     }
+    inputs::prefetch(inputs.values().filter(|i| {
+        i.link.is_none()
+            && directory
+                .as_ref()
+                .is_none_or(|d| !d.join(format!("{}.json", i.fingerprint)).is_file())
+    }))?;
     for (name, input) in inputs {
         if input.link.is_some() {
             continue;
@@ -291,7 +328,7 @@ pub(crate) fn inspect(
             report.files_reused += 1;
             file
         } else {
-            let file = inspect_file(name, input, &patterns, &table);
+            let file = inspect_file(name, input, &patterns, &table)?;
             if let Some(path) = &saved {
                 crate::write_json(path, &file)?;
             }
@@ -310,10 +347,11 @@ pub(crate) fn inspect(
         }
         report.findings.extend(file.findings);
     }
+    inputs::prefetch(report.findings.iter().filter_map(|f| inputs.get(&f.file)))?;
     exemptions::apply(inputs, &mut report)?;
     if let Some(input) = inputs.get("owners.toml") {
         let owners = crate::owners::Owners::parse(
-            std::str::from_utf8(&input.bytes).map_err(|e| e.to_string())?,
+            std::str::from_utf8(input.bytes()?).map_err(|e| e.to_string())?,
         )?;
         for name in inputs.keys() {
             if owners.row(name).is_err() {
@@ -338,12 +376,13 @@ fn inspect_file(
     input: &inputs::Input,
     patterns: &Patterns,
     table: &Table,
-) -> CheckReport {
+) -> Result<CheckReport, String> {
+    input.visit();
     let mut report = CheckReport::default();
     report.files_checked += 1;
     // Invalid UTF-8 cannot hide source text; binary assets are not source files.
-    let source = is_source(name, &input.bytes);
-    let content = String::from_utf8_lossy(&input.bytes);
+    let source = is_source(name, input.bytes()?);
+    let content = String::from_utf8_lossy(input.bytes()?);
     if source {
         report.source_files += 1;
         if content.lines().count() > 1500 {
@@ -352,9 +391,9 @@ fn inspect_file(
     }
     if is_binary(name) && !source {
         *report.binary_unchecked.entry(name.split('/').next().unwrap().into()).or_default() += 1;
-        return report;
+        return Ok(report);
     }
-    if input.bytes.contains(&0) && !source && !is_text(name) {
+    if input.bytes()?.contains(&0) && !source && !is_text(name) {
         report.finding(name, 1, "unrecognized-nul", "scripts/gate check");
     }
     let basename = Path::new(name).file_name().unwrap().to_string_lossy();
@@ -365,7 +404,7 @@ fn inspect_file(
             || !name.starts_with("vendor/")
             || table.vendor.iter().any(|v| under(name, &v.path)));
     patterns.scan(name, &content, false, vendor, &mut report);
-    report
+    Ok(report)
 }
 
 fn is_binary(name: &str) -> bool {

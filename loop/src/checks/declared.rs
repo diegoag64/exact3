@@ -8,7 +8,11 @@ use std::path::{Component, Path, PathBuf};
 
 /// Rust inputs outside a package that no unit of the package declares:
 /// static includes, `#[path]` modules and build scripts.
-pub(crate) fn undeclared(units: &Units, inputs: &Inputs) -> Vec<(String, usize, String)> {
+pub(crate) fn undeclared(
+    units: &Units,
+    inputs: &Inputs,
+    cache: Option<&Path>,
+) -> Result<Vec<(String, usize, String)>, String> {
     let include = Regex::new(
         r##"(?:include(?:_str|_bytes)?!\s*\(\s*(?:r#*)?"([^"]+)"|#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]|include(?:_str|_bytes)?!\s*\(\s*concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"([^"]*)"\s*\))"##,
     )
@@ -32,47 +36,85 @@ pub(crate) fn undeclared(units: &Units, inputs: &Inputs) -> Vec<(String, usize, 
             )));
         }
     }
+    // These are exactly the configuration values the per-file include check reads.
+    let owners: Vec<_> =
+        units.packages.iter().map(|(name, p)| (name, &p.directory, p.member)).collect();
+    let context = format!("{:?}{owners:?}", units.inputs);
+    let scope =
+        crate::tree::digest([context.as_bytes(), env!("EXACT_LOOP_IMPLEMENTATION").as_bytes()]);
+    let path = cache.map(|c| c.join("declarations").join(format!("{scope}.json")));
+    let mut saved: std::collections::BTreeMap<String, Vec<(String, usize, String)>> =
+        path.as_ref().map(|p| crate::read_json(p)).transpose()?.flatten().unwrap_or_default();
+    crate::tree::prefetch(
+        inputs
+            .iter()
+            .filter(|(f, i)| f.ends_with(".rs") && !saved.contains_key(&i.fingerprint))
+            .map(|(_, i)| i),
+    )?;
+    let mut changed = false;
     for (file, input) in inputs.iter().filter(|(f, _)| f.ends_with(".rs")) {
-        let Some(package) = units.owner(file) else {
-            continue;
-        };
-        if !units.packages[package].member || input.link.is_some() {
-            continue;
+        if !saved.contains_key(&input.fingerprint) {
+            saved.insert(input.fingerprint.clone(), inspect(units, file, input, &include)?);
+            changed = true;
         }
-        let text = String::from_utf8_lossy(&input.bytes);
-        if !text.contains("include") && !text.contains("path") {
-            continue;
-        }
-        for capture in include.captures_iter(&text) {
-            let number =
-                text[..capture.get(0).unwrap().start()].bytes().filter(|b| *b == b'\n').count();
-            let target = match (capture.get(1).or(capture.get(2)), capture.get(3)) {
-                (Some(relative), _) => Path::new(file).parent().unwrap().join(relative.as_str()),
-                (None, Some(suffix)) => Path::new(&units.packages[package].directory)
-                    .join(suffix.as_str().trim_start_matches('/')),
-                _ => continue,
-            };
-            let Some(target) = normalize(&target) else {
-                findings.push((
-                    file.clone(),
-                    number + 1,
-                    "a Rust input escapes the repository; move it into the tree".into(),
-                ));
-                continue;
-            };
-            let inside = units.owner(&target) == Some(package);
-            let declared = units
-                .inputs
-                .get(package)
-                .is_some_and(|d| d.iter().any(|p| p == "." || under(&target, p)));
-            if !inside && !declared {
-                findings.push((file.clone(), number + 1, format!(
-                        "{target} is outside package {package}; add it to the paths of a unit with package = {package:?}"
-                    )));
-            }
+        findings.extend(saved[&input.fingerprint].clone());
+    }
+    if changed {
+        if let Some(path) = path {
+            std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+            crate::write_json(&path, &saved)?;
         }
     }
-    findings
+    Ok(findings)
+}
+
+fn inspect(
+    units: &Units,
+    file: &str,
+    input: &crate::tree::Input,
+    include: &Regex,
+) -> Result<Vec<(String, usize, String)>, String> {
+    let mut findings = Vec::new();
+    let Some(package) = units.owner(file) else {
+        return Ok(findings);
+    };
+    if !units.packages[package].member || input.link.is_some() {
+        return Ok(findings);
+    }
+    input.visit();
+    let text = String::from_utf8_lossy(input.bytes()?);
+    if !text.contains("include") && !text.contains("path") {
+        return Ok(findings);
+    }
+    for capture in include.captures_iter(&text) {
+        let number =
+            text[..capture.get(0).unwrap().start()].bytes().filter(|b| *b == b'\n').count();
+        let target = match (capture.get(1).or(capture.get(2)), capture.get(3)) {
+            (Some(relative), _) => Path::new(file).parent().unwrap().join(relative.as_str()),
+            (None, Some(suffix)) => Path::new(&units.packages[package].directory)
+                .join(suffix.as_str().trim_start_matches('/')),
+            _ => continue,
+        };
+        let Some(target) = normalize(&target) else {
+            findings.push((
+                file.to_string(),
+                number + 1,
+                "a Rust input escapes the repository; move it into the tree".into(),
+            ));
+            continue;
+        };
+        let inside = units.owner(&target) == Some(package);
+        let declared = units
+            .inputs
+            .get(package)
+            .is_some_and(|d| d.iter().any(|p| p == "." || under(&target, p)));
+        if !inside && !declared {
+            findings.push((file.to_string(), number + 1, format!(
+                        "{target} is outside package {package}; add it to the paths of a unit with package = {package:?}"
+                    )));
+        }
+    }
+    Ok(findings)
 }
 
 fn normalize(path: &Path) -> Option<String> {

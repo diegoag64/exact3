@@ -26,6 +26,8 @@ pub struct QueueVerdict {
     pub passed: bool,
     #[serde(default)]
     pub wall_ms: u64,
+    #[serde(default)]
+    pub phase_seconds: std::collections::BTreeMap<String, f64>,
     pub landed: Option<String>,
     pub qualification: Option<String>,
     pub failures: Vec<Finding>,
@@ -149,16 +151,28 @@ fn integrate(
     let (base_pieces, main_pieces, branch_pieces) =
         (piece_text(&base)?, piece_text(&main)?, piece_text(&submitted)?);
     crate::pieces::concurrent(&base_pieces, &main_pieces, &branch_pieces)?;
-    let view = integration(&root, &common, &options.cache, &main)?;
-    let tree = git(&view, &["merge-tree", "--write-tree", &main, &submitted]).map_err(|e| {
+    verdict.phase_seconds.insert("authorization".into(), start.elapsed().as_secs_f64());
+    let phase = Instant::now();
+    // Read main's attributes even if the caller edits or removes its copy.
+    let tree = capture(
+        &root,
+        &["git", "merge-tree", "--write-tree", &main, &submitted],
+        &[("GIT_ATTR_SOURCE", Path::new(&main))],
+        None,
+    )
+    .map(|s| s.trim_end().to_string())
+    .map_err(|e| {
         format!("merge-conflict: resolve the named paths on the submission and resubmit: {e}")
     })?;
     crate::pieces::merged(&base_pieces, &main_pieces, &branch_pieces, &piece_text(&tree)?)?;
     let candidate = git(
-        &view,
+        &root,
         &["-c", "commit.gpgsign=false", "commit-tree", &tree, "-p", &main, "-m", &options.message],
     )?;
-    git(&view, &["-c", "core.hooksPath=/dev/null", "reset", "--hard", &candidate])?;
+    verdict.phase_seconds.insert("merge".into(), phase.elapsed().as_secs_f64());
+    let phase = Instant::now();
+    let view = integration(&root, &common, &options.cache, &candidate)?;
+    verdict.phase_seconds.insert("integration".into(), phase.elapsed().as_secs_f64());
     // The revision checks run inside the gate and cover the squash message.
     let gate_options = GateOptions {
         root: view.clone(),
@@ -171,7 +185,9 @@ fn integrate(
         remeasure: None,
         build_files: crate::gate::BUILD_FILES,
     };
+    let phase = Instant::now();
     let result = run_gate(&gate_options);
+    verdict.phase_seconds.insert("gate".into(), phase.elapsed().as_secs_f64());
     verdict.budget_misses = result.budget_misses.clone();
     let unchecked = result.checks.as_ref().map_or(Vec::new(), |c| c.unchecked.clone());
     let passed = result.passed && unchecked.is_empty();
@@ -196,14 +212,16 @@ fn integrate(
         "authorized_rows": verdict.authorized_rows, "budget_misses": verdict.budget_misses,
         "host_os": std::env::consts::OS,
         "host_arch": std::env::consts::ARCH, "scope": "default-features/current-host",
-        "gate": verdict.gate, "cost": verdict.cost, "wall_ms": start.elapsed().as_millis() as u64,
+        "gate": verdict.gate, "cost": verdict.cost, "phase_seconds": verdict.phase_seconds, "wall_ms": start.elapsed().as_millis() as u64,
     });
     write_json(&record_path, &record)?;
     // Updating main is the last fallible action; a concurrent move bounces.
+    let phase = Instant::now();
     if let Err(error) = git(&root, &["update-ref", "refs/heads/main", &candidate, &main]) {
         let _ = fs::remove_file(&record_path);
         return Err(error);
     }
+    verdict.phase_seconds.insert("ref_update".into(), phase.elapsed().as_secs_f64());
     verdict.qualification = Some(record_path.to_string_lossy().into());
     verdict.landed = Some(candidate);
     verdict.wall_ms = start.elapsed().as_millis() as u64;
@@ -234,7 +252,7 @@ fn revision_packages(
 }
 
 /// The integration worktree persists in the cache, one per repository, so
-/// its build state stays warm; each submission resets it to main.
+/// its build state stays warm; each submission checks out the candidate once.
 fn integration(root: &Path, common: &Path, cache: &Path, main: &str) -> Result<PathBuf, String> {
     let path = cache
         .join("queue")

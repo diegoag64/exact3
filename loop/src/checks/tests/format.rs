@@ -35,8 +35,16 @@ pub(super) fn revision_refusals(repo: &Repo, change: impl FnOnce(&Repo)) -> Vec<
     let root = repo.directory.path().canonicalize().unwrap();
     let units = Units::load(&root, None).unwrap();
     let change = (base.as_str(), tree.as_str());
-    let (_, failures) =
-        for_gate(&root, "main..HEAD", change, &None, repo.cache.path(), Some(&units), None);
+    let (_, failures) = for_gate(
+        &root,
+        "main..HEAD",
+        change,
+        &None,
+        repo.cache.path(),
+        Some(&units),
+        None,
+        std::rc::Rc::default(),
+    );
     failures
 }
 

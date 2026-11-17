@@ -93,7 +93,11 @@ fn every_cargo_unit_has_a_seed_or_a_reason() {
 fn semantic_set_blocks_dependency_changes() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load(root, None).unwrap();
-    let oracle = units.units.iter().position(|u| u.check == "cargo run -p contract-difftest -- gate").unwrap();
+    let oracle = units
+        .units
+        .iter()
+        .position(|u| u.check == "cargo run -p contract-difftest -- gate")
+        .unwrap();
     assert!(units.units[oracle].block_on_dependency_change, "semantic dependencies must block");
     for path in ["kernel", "runner", "contract", "plan"] {
         let selected = units.select(&[path.into()].into(), |_| false, false, None);
@@ -112,9 +116,12 @@ fn owner_coverage_uses_a_declared_compile_time_input() {
     units.inputs.get_mut("exact-loop").unwrap().remove("owners.toml");
     let inputs = crate::tree::inventory(root, None).unwrap();
     let mut report = crate::checks::CheckReport::default();
-    report.declare(&units, &inputs);
-    assert!(report.findings.iter().any(|f| f.category == "undeclared-input"
-        && f.file == "loop/src/queue/owner_coverage_tests.rs"));
+    report.declare(&units, &inputs, None).unwrap();
+    assert!(report
+        .findings
+        .iter()
+        .any(|f| f.category == "undeclared-input"
+            && f.file == "loop/src/queue/owner_coverage_tests.rs"));
 }
 
 #[test]

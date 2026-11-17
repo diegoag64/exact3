@@ -32,7 +32,8 @@ pub(super) fn apply(inputs: &Inputs, report: &mut CheckReport) -> Result<(), Str
     let path = "loop/tables/privacy-exemptions.toml";
     let text = inputs
         .get(path)
-        .map(|input| String::from_utf8_lossy(&input.bytes).into_owned())
+        .map(|input| input.bytes().map(|b| String::from_utf8_lossy(b).into_owned()))
+        .transpose()?
         .unwrap_or_default();
     let table: Table = toml::from_str(&text).map_err(|e| format!("privacy exemptions: {e}"))?;
     let mut removed = BTreeSet::new();
@@ -50,7 +51,8 @@ pub(super) fn apply(inputs: &Inputs, report: &mut CheckReport) -> Result<(), Str
             }
             let line = inputs
                 .get(&finding.file)
-                .map(|input| String::from_utf8_lossy(&input.bytes))
+                .map(|input| input.bytes().map(String::from_utf8_lossy))
+                .transpose()?
                 .and_then(|text| {
                     text.lines().nth(finding.line.saturating_sub(1)).map(str::to_string)
                 });

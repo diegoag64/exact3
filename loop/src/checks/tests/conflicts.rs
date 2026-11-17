@@ -127,7 +127,15 @@ fn added_marker_processor_cost() {
         let units = Units::load(&root, None).unwrap();
         let inputs = inputs::inventory(&root, None).unwrap();
         let run = || {
-            crate::checks::format::refusals(&root, (&base, &tree), &units, &inputs, None).unwrap()
+            crate::checks::format::refusals(
+                &root,
+                (&base, &tree),
+                &units,
+                &inputs,
+                None,
+                &crate::work::Work::default(),
+            )
+            .unwrap()
         };
         assert!(run().is_empty());
         let mut readings = Vec::new();

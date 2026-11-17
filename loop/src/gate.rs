@@ -46,6 +46,9 @@ pub struct Verdict {
     pub not_started: Vec<Finding>,
     pub hourly: Vec<Finding>,
     pub skipped: Vec<Finding>,
+    #[cfg(debug_assertions)]
+    #[serde(default)]
+    pub work_counts: crate::work::Counts,
     pub overhead_seconds: BTreeMap<String, f64>,
     pub checks: Option<CheckReport>,
     pub cost: Cost,
@@ -113,7 +116,14 @@ pub fn gate(options: &GateOptions) -> Verdict {
 
 pub(crate) fn gate_with(
     options: &GateOptions,
+    execute: impl FnMut(&Path, &str, Duration) -> Result<Output, String>,
+) -> Verdict {
+    gate_with_work(options, execute, std::rc::Rc::default())
+}
+pub(crate) fn gate_with_work(
+    options: &GateOptions,
     mut execute: impl FnMut(&Path, &str, Duration) -> Result<Output, String>,
+    work: std::rc::Rc<crate::work::Work>,
 ) -> Verdict {
     let start = Instant::now();
     let mut verdict = Verdict {
@@ -123,9 +133,13 @@ pub(crate) fn gate_with(
         base: options.base.clone(),
         ..Verdict::default()
     };
-    if let Err(reason) = run(options, &mut execute, &mut verdict) {
+    if let Err(reason) = run(options, &mut execute, &mut verdict, work.clone()) {
         let command = format!("scripts/gate --base {}", options.base);
         verdict.failures.push(Finding { unit: "discovery".into(), command, reason });
+    }
+    #[cfg(debug_assertions)]
+    {
+        verdict.work_counts = work.counts();
     }
     verdict.wall_ms = start.elapsed().as_millis() as u64;
     for f in &mut verdict.failures {
@@ -143,17 +157,34 @@ fn run(
     options: &GateOptions,
     execute: &mut impl FnMut(&Path, &str, Duration) -> Result<Output, String>,
     verdict: &mut Verdict,
+    work: std::rc::Rc<crate::work::Work>,
 ) -> Result<(), String> {
     if options.budget.is_zero() {
         return Err("budget-exceeded: set a positive run allowance".into());
     }
     let deadline = Instant::now() + Duration::from_secs(30);
-    let start = Instant::now();
     let root = options.root.canonicalize().map_err(|e| e.to_string())?;
-    let before = tree_id(&root, Some(deadline))?;
+    let discovery = Instant::now();
+    let lock = crate::units::read(&root, "Cargo.lock")?;
+    let units = Units::load(&root, Some(deadline));
+    let after_lock = crate::units::read(&root, "Cargo.lock")?;
+    work.add(|c| {
+        c.file_content_reads += u64::from(lock.is_some()) + u64::from(after_lock.is_some())
+    });
+    if lock != after_lock {
+        return Err("Cargo metadata changed Cargo.lock; regenerate and commit the lockfile before running the gate".into());
+    }
+    let discovered = discovery.elapsed().as_secs_f64();
+    let start = Instant::now();
+    let mut snapshot = Snapshot::new(&root, Some(deadline), work.clone())?;
+    if let Ok(units) = &units {
+        snapshot.extra = units.units.iter().flat_map(|u| u.paths.iter().cloned()).collect();
+    }
+    let before = snapshot.read(&root, Some(deadline))?;
     verdict.overhead_seconds.insert("tree_id".into(), start.elapsed().as_secs_f64());
     let start = Instant::now();
     verdict.tree = Some(before.0.clone());
+    work.add(|c| c.git_subprocesses += 2);
     let base = format!("{}^{{commit}}", options.base);
     let base = git(&root, &["rev-parse", "--verify", &base], Some(deadline))
         .map_err(|e| format!("{e}; pass an existing --base revision"))?;
@@ -163,8 +194,7 @@ fn run(
         Some(deadline),
     )?;
     verdict.changed = diff.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
-    let units = Units::load(&root, Some(deadline));
-    verdict.overhead_seconds.insert("discovery".into(), start.elapsed().as_secs_f64());
+    verdict.overhead_seconds.insert("discovery".into(), discovered + start.elapsed().as_secs_f64());
     if let Ok(units) = &units {
         verdict.overhead_seconds.insert("cargo_metadata".into(), units.metadata_seconds);
     }
@@ -178,6 +208,7 @@ fn run(
         &options.cache,
         units.as_ref().ok(),
         Some(deadline),
+        work.clone(),
     );
     verdict.overhead_seconds.insert("revision_checks".into(), start.elapsed().as_secs_f64());
     verdict.checks = report;
@@ -193,7 +224,7 @@ fn run(
         path.ends_with(".md") || row.is_some_and(|r| r.is_ok_and(|r| r.prose))
     };
     let start = Instant::now();
-    let inputs = crate::receipt::Inputs::load(&root, &before, deadline, &base)?;
+    let inputs = crate::receipt::Inputs::load_with(&root, &before, deadline, &base, &work)?;
     let controls = inputs.changed_readers(&units);
     verdict.overhead_seconds.insert("receipt_inputs".into(), start.elapsed().as_secs_f64());
     let selection = units.select(
@@ -350,7 +381,7 @@ fn run(
             stopped = failure.clone();
         }
         // Verification must finish even after a timeout, to retain earlier true passes.
-        changed = !unchanged(&root, &before, &unit.check, verdict)?;
+        changed = !unchanged(&snapshot, &root, &before, &unit.check, verdict)?;
         if changed {
             continue;
         }
@@ -361,12 +392,13 @@ fn run(
         }
     }
     if !changed {
-        unchanged(&root, &before, "scripts/gate", verdict)?;
+        unchanged(&snapshot, &root, &before, "scripts/gate", verdict)?;
     }
     Ok(())
 }
 
 fn unchanged(
+    snapshot: &Snapshot,
     root: &Path,
     before: &(String, String),
     command: &str,
@@ -374,7 +406,7 @@ fn unchanged(
 ) -> Result<bool, String> {
     let start = Instant::now();
     let deadline = Some(start + Duration::from_secs(30));
-    let after = tree_id(root, deadline)?;
+    let after = snapshot.read(root, deadline)?;
     *verdict.overhead_seconds.entry("verification".into()).or_default() +=
         start.elapsed().as_secs_f64();
     if after == *before {
@@ -462,55 +494,171 @@ fn git(root: &Path, args: &[&str], deadline: Option<Instant>) -> Result<String, 
     Ok(capture(root, &args, &[], deadline)?.trim().to_string())
 }
 
-/// The Git tree of the working tree as it is, untracked unignored files
-/// included, written through an empty temporary index.
+/// A private index keeps Git's full stat validation between verification reads.
+/// Trust ctime and every stat field even if repository configuration weakens them.
+/// Untracked unignored files and tracked ignored files retain their input meaning.
+pub(crate) struct Snapshot {
+    temporary: tempfile::TempDir,
+    extra: Vec<String>,
+    pub(crate) work: std::rc::Rc<crate::work::Work>,
+}
+impl Snapshot {
+    pub(crate) fn new(
+        root: &Path,
+        deadline: Option<Instant>,
+        work: std::rc::Rc<crate::work::Work>,
+    ) -> Result<Self, String> {
+        let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let index = work
+            .capture(root, &["git", "rev-parse", "--git-path", "index"], &[], deadline)?
+            .trim()
+            .to_string();
+        let destination = temporary.path().join("index");
+        match std::fs::copy(root.join(index), &destination) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                work.capture(
+                    root,
+                    &["git", "read-tree", "--empty"],
+                    &[("GIT_INDEX_FILE", &destination)],
+                    deadline,
+                )?;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        Ok(Self { temporary, work, extra: Vec::new() })
+    }
+    pub(crate) fn read(
+        &self,
+        root: &Path,
+        deadline: Option<Instant>,
+    ) -> Result<(String, String), String> {
+        let sparse = ["config", "--bool", "--default=false", "--get", "core.sparseCheckout"];
+        if self
+            .work
+            .capture(root, &["git"].into_iter().chain(sparse).collect::<Vec<_>>(), &[], deadline)?
+            .trim()
+            == "true"
+        {
+            return Err("sparse checkout hides inputs; run git sparse-checkout disable".into());
+        }
+        let flags = self.work.capture(root, &["git", "ls-files", "-v", "-z"], &[], deadline)?;
+        let hidden: Vec<_> = flags
+            .split('\0')
+            .filter(|p| p.as_bytes().first().is_some_and(|b| b.is_ascii_lowercase() || *b == b'S'))
+            .map(|p| {
+                let path = &p[2..];
+                format!(
+                    "{path}: git update-index --no-assume-unchanged --no-skip-worktree -- {path:?}"
+                )
+            })
+            .collect();
+        if !hidden.is_empty() {
+            return Err(format!("index flags hide inputs; clear them: {}", hidden.join("; ")));
+        }
+        let indexed = self
+            .work
+            .capture(root, &["git", "write-tree"], &[], deadline)
+            .map(|s| s.trim().to_string())
+            .map_err(|e| {
+                format!("{e}; resolve the unmerged index and git add the resolved paths")
+            })?;
+        let index = self.temporary.path().join("index");
+        let env = [("GIT_INDEX_FILE", index.as_path())];
+        // Git builds may ignore subsecond stat fields. Compare them ourselves before
+        // trusting any cached object id, including when mtime was restored by a writer.
+        let listing =
+            self.work.capture(root, &["git", "ls-files", "--debug", "-z"], &env, deadline)?;
+        let (known, mut dirty) = crate::tree::stat_changes(root, &listing)?;
+        dirty.extend(
+            self.extra
+                .iter()
+                .filter(|p| {
+                    !known.contains(*p)
+                        && root
+                            .join(p)
+                            .symlink_metadata()
+                            .is_ok_and(|m| m.is_file() || m.is_symlink())
+                })
+                .cloned(),
+        );
+        if !dirty.is_empty() {
+            let mut args = vec!["git", "update-index", "--force-remove", "--"];
+            args.extend(dirty.iter().map(String::as_str));
+            self.work.capture(root, &args, &env, deadline)?;
+            let names: String = dirty
+                .iter()
+                .filter(|p| root.join(p).symlink_metadata().is_ok())
+                .map(|p| format!("{p}\0"))
+                .collect();
+            if !names.is_empty() {
+                let list = self.temporary.path().join("dirty");
+                std::fs::write(&list, names).map_err(|e| e.to_string())?;
+                self.work.capture(
+                    root,
+                    &[
+                        "git",
+                        "-c",
+                        "core.filemode=true",
+                        "--literal-pathspecs",
+                        "add",
+                        "-f",
+                        "--pathspec-from-file",
+                        list.to_str().ok_or("non UTF-8 temporary path")?,
+                        "--pathspec-file-nul",
+                    ],
+                    &env,
+                    deadline,
+                )?;
+            }
+            self.work.add(|c| {
+                for name in &dirty {
+                    if let Ok(m) = root.join(name).symlink_metadata() {
+                        c.file_content_reads += 1;
+                        c.bytes_hashed += m.len();
+                    }
+                }
+            });
+        }
+        let others = self.work.capture(
+            root,
+            &["git", "ls-files", "--others", "--exclude-standard", "-z"],
+            &env,
+            deadline,
+        )?;
+        self.work.add(|c| {
+            for name in others.split('\0').filter(|p| !p.is_empty()) {
+                if let Ok(m) = root.join(name).symlink_metadata() {
+                    c.file_content_reads += 1;
+                    c.bytes_hashed += m.len();
+                }
+            }
+        });
+        self.work.capture(
+            root,
+            &[
+                "git",
+                "-c",
+                "core.filemode=true",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.ignorestat=false",
+                "add",
+                "-A",
+                "--",
+                ".",
+            ],
+            &env,
+            deadline,
+        )?;
+        let tree =
+            self.work.capture(root, &["git", "write-tree"], &env, deadline)?.trim().to_string();
+        Ok((tree, indexed))
+    }
+}
 pub(crate) fn tree_id(root: &Path, deadline: Option<Instant>) -> Result<(String, String), String> {
-    let sparse = ["config", "--bool", "--default=false", "--get", "core.sparseCheckout"];
-    if git(root, &sparse, deadline)? == "true" {
-        return Err("sparse checkout hides inputs; run git sparse-checkout disable".into());
-    }
-    let flags = git(root, &["ls-files", "-v", "-z"], deadline)?;
-    let hidden: Vec<_> = flags
-        .split('\0')
-        .filter(|p| p.as_bytes().first().is_some_and(|b| b.is_ascii_lowercase() || *b == b'S'))
-        .map(|p| {
-            let path = &p[2..];
-            format!("{path}: git update-index --no-assume-unchanged --no-skip-worktree -- {path:?}")
-        })
-        .collect();
-    if !hidden.is_empty() {
-        return Err(format!("index flags hide inputs; clear them: {}", hidden.join("; ")));
-    }
-    let indexed = git(root, &["write-tree"], deadline)
-        .map_err(|e| format!("{e}; resolve the unmerged index and git add the resolved paths"))?;
-    let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let index = temporary.path().join("index");
-    let env = [("GIT_INDEX_FILE", index.as_path())];
-    capture(root, &["git", "read-tree", "--empty"], &env, deadline)?;
-    // Seed only tracked names, never stat data; ignored tracked inputs still belong.
-    let names = capture(root, &["git", "ls-files", "-z", "--cached"], &[], deadline)?;
-    let names: String = names
-        .split('\0')
-        .filter(|n| !n.is_empty() && root.join(n).symlink_metadata().is_ok())
-        .map(|n| format!("{n}\0"))
-        .collect();
-    if !names.is_empty() {
-        let list = temporary.path().join("paths");
-        std::fs::write(&list, names).map_err(|e| e.to_string())?;
-        let list = list.to_str().ok_or("non UTF-8 temporary path")?;
-        let args = [
-            "git",
-            "--literal-pathspecs",
-            "add",
-            "-f",
-            "--pathspec-from-file",
-            list,
-            "--pathspec-file-nul",
-        ];
-        capture(root, &args, &env, deadline)?;
-    }
-    capture(root, &["git", "add", "-A", "--", "."], &env, deadline)?;
-    Ok((capture(root, &["git", "write-tree"], &env, deadline)?.trim().to_string(), indexed))
+    Snapshot::new(root, deadline, std::rc::Rc::default())?.read(root, deadline)
 }
 
 fn tools(root: &Path, deadline: Option<Instant>) -> Result<String, String> {

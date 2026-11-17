@@ -706,3 +706,6 @@ pub(crate) mod receipts;
 mod controls;
 
 mod build_directory;
+
+#[cfg(debug_assertions)]
+mod work_law;

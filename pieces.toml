@@ -538,6 +538,8 @@ grow = [
   [220, "additive ceiling validation, append and fold admission, and queue merge preservation"],
   [4, "ordered growth retention across union merges and validation against both parents"],
   [460, "resource-aware hourly workers, compiler warming, recorded schedule acceptance and source-write refusal"],
+  [519, "object-id input reuse, batched immutable revision reads, full-stat dirty verification, development work counters and queue phase records"],
+  [7, "preserve the initial lockfile identity across Cargo discovery before snapshotting"],
 ]
 
 [[piece]]

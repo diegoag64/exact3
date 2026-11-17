@@ -12,6 +12,7 @@ pub mod queue;
 mod receipt;
 mod tree;
 pub mod units;
+mod work;
 
 pub use gate::{gate, Finding, GateOptions, Pass, Verdict, BUILD_FILES};
 use serde::{Deserialize, Serialize};

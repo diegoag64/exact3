@@ -1,5 +1,4 @@
 //! Input-keyed receipts (LLP 1172.025 B1).
-use crate::process::capture;
 use crate::tree::digest;
 use crate::under;
 use crate::units::{control, Unit, Units};
@@ -10,21 +9,54 @@ use std::time::Instant;
 pub(crate) struct Inputs {
     entries: BTreeMap<String, [String; 6]>,
     tables: BTreeMap<String, toml::Value>,
+    common: std::sync::OnceLock<BTreeSet<String>>,
+    locks: BTreeMap<String, crate::lock::Graph>,
 }
 
 impl Inputs {
     /// List each snapshot once; absent entries still distinguish tracked inputs.
+    #[cfg(test)]
     pub(crate) fn load(
         root: &Path,
         trees: &(String, String),
         deadline: Instant,
         base: &str,
     ) -> Result<Self, String> {
+        Self::load_with(root, trees, deadline, base, &crate::work::Work::default())
+    }
+    pub(crate) fn load_with(
+        root: &Path,
+        trees: &(String, String),
+        deadline: Instant,
+        base: &str,
+        work: &crate::work::Work,
+    ) -> Result<Self, String> {
         let mut entries = BTreeMap::new();
         let mut tables = BTreeMap::new();
+        let mut locks = BTreeMap::new();
         for (side, tree) in [trees.0.as_str(), trees.1.as_str(), base].into_iter().enumerate() {
-            let listing =
-                capture(root, &["git", "ls-tree", "-r", "-z", tree], &[], Some(deadline))?;
+            let listing = if side == 2 {
+                work.add(|c| c.object_id_lookups += 1);
+                work.capture(
+                    root,
+                    &[
+                        "git",
+                        "ls-tree",
+                        "-r",
+                        "-z",
+                        tree,
+                        "--",
+                        "Cargo.toml",
+                        "Cargo.lock",
+                        "loop/tables/units.toml",
+                        "copied",
+                    ],
+                    &[],
+                    Some(deadline),
+                )?
+            } else {
+                work.listing(root, tree, Some(deadline))?
+            };
             for entry in listing.split('\0').filter(|e| !e.is_empty()) {
                 let (header, path) = entry.split_once('\t').ok_or("invalid git ls-tree entry")?;
                 if side == 2 && !partial(path) {
@@ -38,12 +70,17 @@ impl Inputs {
                     .entry(path.to_string())
                     .or_insert_with(|| std::array::from_fn(|_| "absent".to_string()));
                 if partial(path) && !tables.contains_key(header[2]) {
-                    let text = capture(
+                    let text = work.capture(
                         root,
                         &["git", "cat-file", "blob", header[2]],
                         &[],
                         Some(deadline),
                     )?;
+                    if path == "Cargo.lock" {
+                        if let Some(graph) = crate::lock::graph(&text) {
+                            locks.insert(header[2].to_string(), graph);
+                        }
+                    }
                     let table = toml::from_str(&text).unwrap_or(toml::Value::String(text));
                     tables.insert(header[2].to_string(), table);
                 }
@@ -51,7 +88,7 @@ impl Inputs {
                 entry[side * 2 + 1] = header[0].to_string();
             }
         }
-        Ok(Self { entries, tables })
+        Ok(Self { entries, tables, locks, common: std::sync::OnceLock::new() })
     }
 
     pub(crate) fn key(
@@ -68,9 +105,75 @@ impl Inputs {
             tools.into(),
             unit.budget_ms.unwrap().to_string(),
         ];
-        for (path, entries) in &self.entries {
-            let values: Vec<_> =
-                entries[..4].chunks(2).map(|e| self.reading(units, unit, path, e, prose)).collect();
+        let common = self.common.get_or_init(|| {
+            self.entries
+                .keys()
+                .filter(|p| control(p) || partial(p) || units.undeclared(p, prose))
+                .cloned()
+                .collect()
+        });
+        let mut packages: BTreeSet<&str> = unit.package.as_deref().into_iter().collect();
+        if unit.block_on_dependency_change {
+            if let Some(package) = &unit.package {
+                packages.extend(units.closure(package));
+            }
+        }
+        let declared: Vec<_> = unit
+            .paths
+            .iter()
+            .chain(packages.iter().flat_map(|p| units.inputs.get(*p).into_iter().flatten()))
+            .collect();
+        let mut names = common.clone();
+        let prefixes = declared
+            .iter()
+            .map(|p| p.as_str())
+            .chain(
+                packages
+                    .iter()
+                    .filter_map(|p| units.packages.get(*p))
+                    .map(|p| p.directory.as_str()),
+            )
+            .chain(unit.source.as_deref());
+        for prefix in prefixes {
+            if prefix == "." {
+                names.extend(self.entries.keys().cloned());
+                continue;
+            }
+            if self.entries.contains_key(prefix) {
+                names.insert(prefix.to_string());
+            }
+            let directory = format!("{prefix}/");
+            for (path, _) in self.entries.range(directory.clone()..) {
+                if !path.starts_with(&directory) {
+                    break;
+                }
+                names.insert(path.clone());
+            }
+        }
+        for path in names {
+            let entries = &self.entries[&path];
+            let values: Vec<_> = if partial(&path) {
+                let value = self.reading(units, unit, &path, &entries[..2], prose);
+                let index = if entries[..2] == entries[2..4] {
+                    value.clone()
+                } else {
+                    self.reading(units, unit, &path, &entries[2..4], prose)
+                };
+                vec![value, index]
+            } else {
+                let reads = common.contains(&path)
+                    || unit.source.as_deref() == Some(&path)
+                    || declared.iter().any(|p| {
+                        (p.as_str() != "."
+                            || !["pieces.toml", "owners.toml"].contains(&path.as_str()))
+                            && (p.as_str() == "." || under(&path, p))
+                    })
+                    || units.owner(&path).is_some_and(|o| packages.contains(o));
+                if !reads {
+                    continue;
+                }
+                entries[..4].chunks(2).map(|e| Some(format!("{e:?}"))).collect()
+            };
             if values.iter().any(Option::is_some) {
                 parts.push(format!("{path}{values:?}"));
             }
@@ -86,6 +189,12 @@ impl Inputs {
         entry: &[String],
         prose: &impl Fn(&str) -> bool,
     ) -> Option<String> {
+        if path == "Cargo.lock" && !unit.whole_tables {
+            if let Some(graph) = self.locks.get(&entry[0]) {
+                return crate::lock::project(graph, &units.command_packages(unit))
+                    .map(|v| format!("{}{v}", entry[1]));
+            }
+        }
         if partial(path) {
             return self
                 .tables
@@ -108,8 +217,9 @@ impl Inputs {
                         .units
                         .iter()
                         .map(|u| {
-                            self.reading(units, u, path, &e[..2], &|_| false)
-                                != self.reading(units, u, path, &e[4..], &|_| false)
+                            e[..2] != e[4..]
+                                && self.reading(units, u, path, &e[..2], &|_| false)
+                                    != self.reading(units, u, path, &e[4..], &|_| false)
                         })
                         .collect(),
                 )
@@ -132,9 +242,14 @@ impl Units {
         packages.extend(unit.paths.iter().filter_map(|p| self.owner(p)));
         packages
     }
-    pub(crate) fn declaration_rows<'a>(unit: &'a Unit, rows: &'a [(String, toml::Value)]) -> impl Iterator<Item = &'a (String, toml::Value)> {
-        rows.iter().filter(move |(_, r)| ["check", "package", "prepare"].map(|k| r.get(k).and_then(|v| v.as_str()))
-            == [Some(unit.check.as_str()), unit.package.as_deref(), unit.prepare.as_deref()])
+    pub(crate) fn declaration_rows<'a>(
+        unit: &'a Unit,
+        rows: &'a [(String, toml::Value)],
+    ) -> impl Iterator<Item = &'a (String, toml::Value)> {
+        rows.iter().filter(move |(_, r)| {
+            ["check", "package", "prepare"].map(|k| r.get(k).and_then(|v| v.as_str()))
+                == [Some(unit.check.as_str()), unit.package.as_deref(), unit.prepare.as_deref()]
+        })
     }
     // Selection and receipt keys read this projection. Hourly runs every unit
     // without receipts, catching a read wrongly excluded by this narrowing.
@@ -207,7 +322,8 @@ impl Units {
             }
             let mut declarations = Vec::new();
             crate::units::visit("", value, &mut declarations);
-            let mut rows: Vec<_> = Self::declaration_rows(unit, &declarations).map(|(_, r)| r.to_string()).collect();
+            let mut rows: Vec<_> =
+                Self::declaration_rows(unit, &declarations).map(|(_, r)| r.to_string()).collect();
             rows.sort();
             let global = if path == "loop/tables/units.toml" {
                 let mut global = value.as_table().cloned().unwrap_or_default();
@@ -236,3 +352,7 @@ impl Units {
         .then(String::new)
     }
 }
+
+#[cfg(test)]
+#[path = "tests/key_compatibility.rs"]
+mod tests;

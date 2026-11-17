@@ -14,10 +14,11 @@ pub(crate) fn refusals(
     units: &Units,
     inputs: &Inputs,
     deadline: Option<Instant>,
+    work: &crate::work::Work,
 ) -> Result<Vec<(String, usize, &'static str, String)>, String> {
     let diff =
         ["git", "diff-tree", "-r", "-p", "-U0", "--no-renames", "--no-color", base, tree, "--"];
-    let diff = capture(root, &diff, &[], deadline)?;
+    let diff = work.capture(root, &diff, &[], deadline)?;
     let added = additions(&diff)?;
     let mut refusals = Vec::new();
     for (&file, lines) in &added {
@@ -33,7 +34,7 @@ pub(crate) fn refusals(
         }
     }
     let Some(pin) = inputs.get("rust-toolchain.toml") else { return Ok(refusals) };
-    let pin: toml::Value = toml::from_str(&String::from_utf8_lossy(&pin.bytes))
+    let pin: toml::Value = toml::from_str(&String::from_utf8_lossy(pin.bytes()?))
         .map_err(|e| format!("rust-toolchain.toml: {e}"))?;
     let channel = pin.get("toolchain").and_then(|t| t.get("channel")).and_then(|c| c.as_str());
     let channel = channel.ok_or("rust-toolchain.toml: pin [toolchain] channel")?;
