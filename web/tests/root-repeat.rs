@@ -100,7 +100,7 @@ fn repeating_deadlines_follow_runner_turns() {
     for (key, n) in [("raw", helper.len()), ("brotli", compressed.len())] {
         let ceiling = limits["root_repeat"][key].as_integer().unwrap() as usize;
         assert!(n <= ceiling, "repeat {key}={n}/{ceiling}");
-        assert!(!(ceiling + 1 <= ceiling));
+        assert!(!(ceiling < ceiling));
     }
     println!(
         "REPEAT_HELPER={}/{} raw/Brotli",

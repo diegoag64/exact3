@@ -47,7 +47,7 @@ impl Ios {
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or("the session needs a name")?;
-        Self::launch(&id, app, dir)
+        Self::launch(id, app, dir)
     }
     /// Launch the app. Output and the lease live under `root/session`.
     pub fn launch(session: &str, app: &Path, root: &Path) -> Result<Self, String> {

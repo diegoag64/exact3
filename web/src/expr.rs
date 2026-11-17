@@ -340,7 +340,8 @@ fn lower_checked(
     let (mut stack, mut locals, mut choices) = (Vec::<Entry>::new(), Vec::<Entry>::new(), vec![]);
     let mut statements = String::new();
     // Conditionals awaiting their join, innermost last, with the callbacks open at each.
-    let mut joins: Vec<(usize, usize, String, Option<Entry>, String, usize, usize)> = vec![];
+    type Join = (usize, usize, String, Option<Entry>, String, usize, usize);
+    let mut joins: Vec<Join> = vec![];
     // Open callbacks: where each ends, its caller's stack, its list and whether it filters.
     let mut callbacks: Vec<(usize, Vec<Entry>, String, bool)> = vec![];
     let (reached, joined) = (slots(plan), crate::routes::joined(plan));

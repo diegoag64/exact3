@@ -17,7 +17,7 @@ component App
       text "  Preserved   spacing  " white-space="pre-wrap" testId="pre-wrap"
       text "Faded detail" opacity=0.5 testId="opacity"
       text "Decorative detail" pointer-events="none" testId="pointer"
-      button disabled=true opacity=0.6 color="red" testId="disabled"
+      button appearance="none" disabled=true opacity=0.6 color="red" testId="disabled"
         text "Unavailable"
       scroll width=280 height=80 overflow="scroll" scroll-snap-type="x mandatory" testId="strip"
         row gap=8

@@ -21,6 +21,7 @@ impl Platform for Font {
         }
     }
 }
+#[cfg(target_os = "macos")]
 fn instructions() -> u64 {
     let mut r = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
     // The SDK's v4 record is provided by libc; the kernel writes the entire record.
@@ -36,6 +37,10 @@ fn instructions() -> u64 {
         "instruction counter unavailable; use a host exposing ri_instructions"
     );
     n
+}
+#[cfg(not(target_os = "macos"))]
+fn instructions() -> u64 {
+    panic!("instruction measurements need macOS ri_instructions; run on a counter-capable host");
 }
 #[derive(Clone, Default)]
 pub struct Cost {
@@ -377,8 +382,6 @@ fn obligation(ratio: f64, bound: f64, awaited: Option<f64>) -> Result<(), String
         _ => Ok(()),
     }
 }
-#[cfg(test)]
-mod tests;
 
 pub fn calibration(empty: u64, a: u64, b: u64) -> Result<(), String> {
     let low = a.min(b);
@@ -411,3 +414,6 @@ fn run_refused<E: Engine>(mut e: E, n: usize) -> Sample {
 
     sample
 }
+
+#[cfg(test)]
+mod tests;

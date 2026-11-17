@@ -237,7 +237,7 @@ fn seeded_src3_items_comparison_refuses_identity_and_lifetime_defects() {
     ] {
         assert_eq!(html.matches(from).count(), 1, "{name}");
         let seen = hostless(&json!({"html":html.replace(from,to),"steps":steps,"ids":ITEM_IDS}));
-        assert!(seen.as_ref().map_or(true, |v| v != &want), "seed {name}");
+        assert!(seen.as_ref() != Ok(&want), "seed {name}");
         println!("SRC3_SEED_REFUSED={name}");
     }
 }

@@ -415,7 +415,7 @@ fn seeded_src3_initializers_refuse_state_and_source_reads_by_name() {
         .iter()
         .find(|s| plan.str(s.name) == "draft")
         .unwrap();
-    let refusal = state(&plan, &slot).unwrap_err();
+    let refusal = state(&plan, slot).unwrap_err();
     assert!(
         refusal.contains("initializer `draft`") && refusal.contains("reads state `other`"),
         "{refusal}"

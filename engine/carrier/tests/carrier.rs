@@ -51,7 +51,7 @@ fn glued() {
         })
         .unwrap();
         let mut out = std::io::stdout().lock();
-        write!(out, "{MARK}{answered}\n")
+        writeln!(out, "{MARK}{answered}")
             .and_then(|()| out.flush())
             .unwrap();
     }

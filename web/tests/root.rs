@@ -224,7 +224,7 @@ fn root_document_head_cases() {
     for (key, size) in [("raw", helper.len()), ("brotli", compressed.len())] {
         let limit = limits["root_head"][key].as_integer().unwrap() as usize;
         assert!(size <= limit, "head {key} {size} exceeds {limit}");
-        assert!(!(limit + 1 <= limit));
+        assert!(!(limit < limit));
     }
     println!(
         "HEAD_HELPER={}/{} raw/Brotli",

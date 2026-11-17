@@ -198,6 +198,10 @@ fn development_publications_open_in_a_real_browser() {
         assert_eq!(run.probe("!!document.body.sessionHost"), true, "{name}");
         accepted += 1;
     }
-    assert_eq!(accepted, 16);
+    assert_eq!(accepted, baseline.as_object().unwrap().len());
+    assert!(
+        accepted >= 16,
+        "the publication corpus fell below its acceptance floor"
+    );
     eprintln!("DEVELOPMENT_BROWSER_ACCEPTED={accepted}");
 }

@@ -133,7 +133,7 @@ pub fn check_gates(
         let n = k.node(a.node).unwrap();
         let kind = exact_scene::kind_of(
             n.node_type,
-            exact_kernel::ControlKind::of(n.node_type, &n.props),
+            exact_kernel::ControlKind::of(n.node_type, n.props),
         )
         .unwrap();
         let input = reachable

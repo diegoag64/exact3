@@ -676,7 +676,8 @@ test('default conformance selects repository apps even without references, exclu
   const out = mkdtempSync(resolve(tmpdir(), 'exact-conform-apps-'));
   try {
     const wasm = resolve(out, 'wasm');
-    const apps = ['caltrain', 'duo-lab', 'forma-starter', 'hello', 'notes', 'web-fixture'];
+    const apps = readdirSync(resolve(import.meta.dir, '../../apps'))
+      .filter(app => existsSync(resolve(import.meta.dir, '../../apps', app, 'app.contract'))).sort();
     for (const app of apps) {
       mkdirSync(resolve(wasm, app), { recursive: true });
       writeFileSync(resolve(wasm, app, '.exact-build.json'), JSON.stringify({ inputs: {} }));

@@ -260,13 +260,15 @@ fn clip_record_is_appended_without_changing_existing_records() {
 
 #[test]
 fn smallest_forma_dial_input_keeps_the_diagnostic() {
-    // A dial default is literal (forma/src/check.rs). The starter app's inherit
-    // defaults are the app's error; the checker correctly refuses them.
+    // Inheritance is admitted; a dial still has to move a token.
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/forma-dial/app.contract");
     let error = contract::compile_path(&path).unwrap_err();
-    assert_eq!(error.id, "forma-dial");
-    assert_eq!(error.message, "`inherit`: a dial's value is a literal");
+    assert_eq!(error.id, "forma-dial-inert");
+    assert_eq!(
+        error.message,
+        "`a` moves no token; every dial moves at least one (D4)"
+    );
     contract::compile(&std::fs::read_to_string(&path).unwrap()).unwrap();
     contract::compile_path(&path.parent().unwrap().join("literal/app.contract")).unwrap();
 }
@@ -330,7 +332,10 @@ fn long_notes_list_keeps_offscreen_rows_with_their_clip() {
                 .unwrap();
         }
         let tables = walk(runner.kernel(), &Facts::default()).unwrap();
-        let change = producer.publish(runner.kernel(), &Facts::default()).unwrap().unwrap();
+        let change = producer
+            .publish(runner.kernel(), &Facts::default())
+            .unwrap()
+            .unwrap();
         applied.apply(&change).unwrap();
         same(&applied, &fresh(tables)).unwrap();
         check_clips(runner.kernel(), &exact_painted::read(&applied).unwrap()).unwrap();

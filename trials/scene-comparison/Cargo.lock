@@ -209,6 +209,7 @@ dependencies = [
  "exact-location",
  "exact-model",
  "exact-plan",
+ "exact-route",
  "exact-runner",
  "exact-scene",
  "serde_json",

@@ -82,6 +82,7 @@ fn acceptance(repeat: bool) -> Result<(), String> {
     }
 }
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "requires macOS ri_instructions")]
 fn compile_cost() {
     acceptance(false).unwrap();
     let refused = acceptance(true).expect_err("repeated compilation survived the cost check");
@@ -92,6 +93,7 @@ fn compile_cost() {
     );
 }
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "requires macOS ri_instructions")]
 fn the_same_acceptance_refuses_extra_work_and_accepts_shrinkage() {
     assert!(
         include_str!("compile_cost.rs").lines().count() <= 180,

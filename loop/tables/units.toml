@@ -130,7 +130,7 @@ paths = ["trials"]
 reason = "A standalone trial outside the workspace; generate its targets and build its native transport before the tests."
 
 [[unit]]
-check = "cd trials/scene-comparison && cargo test --no-fail-fast"
+check = "cd trials/scene-comparison && cargo test --locked --no-fail-fast"
 gate = false
 paths = ["trials/scene-comparison", "engine", "apps/notes"]
 reason = "A standalone trial with its own workspace and target; its simulator comparison is run by hand (its README)."
@@ -728,6 +728,7 @@ reason = "Release retired instructions: calibrated counter, 52 original action/p
 
 [[unit]]
 check = "cargo test --release -p exact-engine-cost hourly -- --ignored --exact tests::hourly --test-threads=1 --nocapture"
+requires = ["test $(uname -s) = Darwin"]
 gate = false
 package = "exact-engine-cost"
 paths = ["engine/cost", "contract", "engine/api", "engine/shell", "engine/interim", "engine/host", "runner", "kernel", "scene", "apps/notes"]
@@ -978,6 +979,7 @@ budget_ms = 300
 
 [[unit]]
 check = "cargo test --locked -p contract --test compile_cost -- --test-threads=1"
+requires = ["test $(uname -s) = Darwin"]
 gate = false
 package = "contract"
 paths = ["contract/cli/tests/compile-cost.toml", "apps/web-fixture/article.contract", "apps/notes", "apps/caltrain", "apps/duo-lab"]

@@ -93,6 +93,8 @@ fn binary_conflict_bytes_are_skipped() {
 #[test]
 #[ignore = "processor comparison; run alone with --test-threads=1"]
 fn added_marker_processor_cost() {
+    // timeval uses a 32-bit microsecond field on macOS and a 64-bit field on Linux.
+    #[allow(clippy::useless_conversion)]
     fn cpu_us() -> i64 {
         [libc::RUSAGE_SELF, libc::RUSAGE_CHILDREN]
             .into_iter()

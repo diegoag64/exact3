@@ -180,6 +180,7 @@ paths = ["semantics", "runner", "contract", "host/web-js"]
 [[check]]
 name = "difftest-gate"
 check = "cargo run -p contract-difftest -- gate"
+prepare = "cargo build -p contract-difftest --bin difftest"
 oracle = "Exactly twelve selected programs and all sixteen scripted variants against committed Lean observations and authored expectations, with a digest covering every byte of the recording."
 input_sets = ["lean", "rust", "corpus", "gate"]
 tools = ["cargo", "rustc"]

@@ -158,7 +158,7 @@ fn check_covered(k: &Kernel, output: &Read, covered: &[u32]) -> Result<(), Strin
         }
         let kind = kind_of(
             n.node_type,
-            exact_kernel::ControlKind::of(n.node_type, &n.props),
+            exact_kernel::ControlKind::of(n.node_type, n.props),
         )
         .unwrap();
         let textual = matches!(kind, Kind::Text | Kind::Field);
@@ -250,7 +250,7 @@ fn names(k: &Kernel, nodes: &[Accessible]) -> Result<(), String> {
         let n = k.node(a.node).unwrap();
         let kind = kind_of(
             n.node_type,
-            exact_kernel::ControlKind::of(n.node_type, &n.props),
+            exact_kernel::ControlKind::of(n.node_type, n.props),
         )
         .unwrap();
         let role = n
@@ -456,13 +456,11 @@ fn seeded_missing_ancestor_offsets_is_refused() {
     assert!(check(r.kernel(), &output).unwrap_err().contains("frame"));
 }
 #[test]
-fn forma_starter_reports_its_compile_blocker() {
+fn forma_starter_compiles_after_its_dials_inherit() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/forma-starter/app.contract");
-    let refusal = contract::compile_path(&path).unwrap_err();
-    println!("Forma starter: {}", refusal.message);
-    assert_eq!(refusal.id, "forma-dial");
-    assert_eq!(refusal.message, "`inherit`: a dial's value is a literal");
+    let plan = contract::compile_path(&path).unwrap();
+    assert!(!plan.nodes.is_empty());
 }
 
 #[test]

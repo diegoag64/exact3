@@ -34,7 +34,7 @@ fn facts(kernel: &Kernel) -> Missing {
         let mut add = |category: &str, fact: String| {
             missing.insert((category.into(), fact));
         };
-        if kind_of(n.node_type, ControlKind::of(n.node_type, &n.props)).is_none() {
+        if kind_of(n.node_type, ControlKind::of(n.node_type, n.props)).is_none() {
             add(
                 "kind",
                 format!("{} {}", n.node_type.name(), n.props.str(PropId::Type).unwrap_or_default())
@@ -213,11 +213,9 @@ impl exact_runner::DataSource for Shapes {
 fn requires(missing: &Missing) -> Result<(), String> {
     // Every role and kind has a scene row (scene/tests/vocabulary.rs): a link's destination is
     // the fact this inventory still finds.
-    for (category, name) in [("side record", "link destination / navigation binding")] {
-        let fact = (category.into(), name.into());
-        if !missing.contains(&fact) {
-            return Err(format!("fallback census omitted {fact:?}"));
-        }
+    let fact = ("side record".into(), "link destination / navigation binding".into());
+    if !missing.contains(&fact) {
+        return Err(format!("fallback census omitted {fact:?}"));
     }
     Ok(())
 }
@@ -304,13 +302,12 @@ fn routed_apps_and_generated_fallback_census() {
         missing.iter().map(|(c, f)| format!("{c}: {f}")).collect::<Vec<_>>().join("; ")
     );
     let runner = start(&generated, "/__scene_census_missing__").unwrap();
-    let refusal = exact_scene::walk(runner.kernel(), &exact_scene::Facts::default()).unwrap_err();
+    let refusal = exact_scene_images::walk(runner.kernel(), &exact_scene_images::Facts::default())
+        .unwrap_err();
     assert!(refusal.contains("colour space or platform role"), "{refusal}");
     requires(&missing).unwrap();
     // Each seeded category omission must fail the same acceptance path.
-    for category in ["role", "side record"] {
-        let seeded = missing.iter().filter(|(c, _)| c != category).cloned().collect();
-        assert!(requires(&seeded).unwrap_err().contains(category));
-    }
+    let seeded = missing.iter().filter(|(c, _)| c != "side record").cloned().collect();
+    assert!(requires(&seeded).unwrap_err().contains("side record"));
     assert!(failures.is_empty(), "census could not inspect:\n{}", failures.join("\n"));
 }

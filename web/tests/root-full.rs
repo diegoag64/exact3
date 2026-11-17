@@ -158,7 +158,7 @@ fn fixture_root_publishes_against_its_bar() {
     ] {
         let cap = limits["fixture_root"][key].as_integer().unwrap() as u64;
         assert!(n <= cap, "root {key}={n}/{cap}");
-        assert!(!(cap + 1 <= cap), "a byte of growth must refuse");
+        assert!(!(cap < cap), "a byte of growth must refuse");
         assert!(n.saturating_sub(1) <= cap, "shrinkage passes");
     }
     println!(

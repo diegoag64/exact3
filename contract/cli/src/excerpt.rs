@@ -66,6 +66,15 @@ fn quoted(source: &str, line: u32, col: u32, end: u32) -> String {
     )
 }
 
+/// Keep the ordinary diagnostic cap without hiding read-after-write sites.
+pub fn cap_diagnostics(all: Vec<CompileError>) -> Vec<CompileError> {
+    all.into_iter()
+        .enumerate()
+        .filter(|(i, e)| *i < crate::MAX_DIAGNOSTICS || e.id == "analyze-read-after-assign")
+        .map(|(_, e)| e)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::quoted;
@@ -99,13 +108,4 @@ mod tests {
         let above: String = lines[1].chars().skip(caret).take(4).collect();
         assert_eq!(above, "nope", "{out}");
     }
-}
-
-/// Keep the ordinary diagnostic cap without hiding read-after-write sites.
-pub fn cap_diagnostics(all: Vec<CompileError>) -> Vec<CompileError> {
-    all.into_iter()
-        .enumerate()
-        .filter(|(i, e)| *i < crate::MAX_DIAGNOSTICS || e.id == "analyze-read-after-assign")
-        .map(|(_, e)| e)
-        .collect()
 }

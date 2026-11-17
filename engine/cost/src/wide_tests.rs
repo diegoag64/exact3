@@ -31,6 +31,10 @@ fn seeded_middle_and_acknowledgement_are_measured() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "requires macOS instruction counters"
+)]
 fn complete_frames_agree() {
     for (family, plan, turns) in [("notes", notes(), 7), ("rows", rows_plan(), 4)] {
         for turn in 1..=turns {
@@ -610,6 +614,10 @@ fn compare(a: &Observation, b: &Observation) {
     );
 }
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "requires macOS instruction counters"
+)]
 fn widened_shapes() {
     let rows = wide_plan(false);
     let refusal = row_refusal_plan();
@@ -918,6 +926,10 @@ pub(super) fn replay() -> Reading {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "requires macOS instruction counters"
+)]
 fn seeded_observation_corruptions_are_refused() {
     let plan = notes();
     let reference = notes_case(interim(&plan), 10, 0, "open", 1);
@@ -1079,6 +1091,10 @@ impl<E: Schedule> Schedule for Leaking<E> {
     }
 }
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "requires macOS instruction counters"
+)]
 fn seeded_hidden_row_write_is_refused_by_following_action() {
     let plan = row_refusal_plan();
     rows_case(interim(&plan), 10, 9, "refused");
@@ -1100,6 +1116,10 @@ fn seeded_hidden_row_write_is_refused_by_following_action() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "requires macOS instruction counters"
+)]
 fn seeded_doubled_empty_publication_fails_its_flat_law() {
     // Engine work that doubles in a flat phase at the larger size fails through the replay's
     // own measurement and law, with the measured process on its resident allocator.
@@ -1144,6 +1164,10 @@ fn seeded_doubled_empty_publication_fails_its_flat_law() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "requires macOS instruction counters"
+)]
 fn seeded_unchanged_field_is_refused_by_the_text_witness() {
     let plan = notes();
     let seed = Leaking {
@@ -1164,6 +1188,10 @@ fn seeded_unchanged_field_is_refused_by_the_text_witness() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "requires macOS instruction counters"
+)]
 fn seeded_deferred_publication_is_observed() {
     let plan = wide_plan(false);
     let mut e = Leaking {

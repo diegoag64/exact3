@@ -3,6 +3,7 @@ use crate::Host;
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 pub type Copy = Box<dyn Host>;
+pub type BoundLaunch = Box<dyn Fn(&Path) -> Result<Copy, String> + Send>;
 /// Launch on the app's current files, holding resources under the given directory.
 pub type Launch = Arc<dyn Fn(&Path, &Path) -> Result<Copy, String> + Send + Sync>;
 
@@ -14,11 +15,7 @@ impl Hosts {
         self
     }
     /// A carrier already bound to its app, for callers holding one session's files.
-    pub fn with(
-        self,
-        name: &str,
-        launch: Box<dyn Fn(&Path) -> Result<Copy, String> + Send>,
-    ) -> Self {
+    pub fn with(self, name: &str, launch: BoundLaunch) -> Self {
         let launch = std::sync::Mutex::new(launch);
         self.carrier(
             name,

@@ -149,8 +149,8 @@ test.each([false, true])('named focus, blur, scheme, clipboard and haptic comman
     haptic("success")
   view
     column
-      input id="field" testId="field"
-      input id="other"
+      input id="field" aria-label="Field" testId="field"
+      input id="other" aria-label="Other field"
       button "Apply" press=apply testId="apply"
       button "Clear" press=clear testId="clear"
       button "Window" press=windowFocus testId="window"
@@ -246,7 +246,7 @@ component App
   resource time = exactTime() as shape Time
   view
     column
-      input type="file"
+      input type="file" aria-label="Files"
       text time.epochAtZero.toString() testId="epoch"
       text time.locale testId="locale"
 `);

@@ -66,33 +66,6 @@ pub(crate) fn wire(
         &format!("<script>(()=>{{{helper}"),
     )
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn seeded_head_hooks_refuse_missing_and_duplicate_anchors() {
-        let plan = contract::compile_path(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/root-head.contract")
-                .as_path(),
-        )
-        .unwrap();
-        let plan = crate::plan::Plan::new(&plan);
-        let mut census = crate::census::Census::default();
-        census.document = true;
-        let source = "<script>(()=>{for(const node of old.values())node.remove();}";
-        assert!(wire(&plan, source.into(), &census).is_ok());
-        for anchor in [
-            "<script>(()=>{",
-            "for(const node of old.values())node.remove();}",
-        ] {
-            for replacement in [String::new(), anchor.repeat(2)] {
-                assert!(wire(&plan, source.replace(anchor, &replacement), &census).is_err());
-            }
-        }
-    }
-}
-
 fn query_independent(plan: &Plan) -> bool {
     if !plan.resources.is_empty() || !plan.mutations.is_empty() {
         return false;
@@ -189,4 +162,31 @@ pub(crate) fn cold_documents(
     *table = serde_json::to_vec(&rows)
         .map_err(|e| format!("Write the cold document route table: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn seeded_head_hooks_refuse_missing_and_duplicate_anchors() {
+        let plan = contract::compile_path(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/root-head.contract")
+                .as_path(),
+        )
+        .unwrap();
+        let plan = crate::plan::Plan::new(&plan);
+        let mut census = crate::census::Census::default();
+        census.document = true;
+        let source = "<script>(()=>{for(const node of old.values())node.remove();}";
+        assert!(wire(&plan, source.into(), &census).is_ok());
+        for anchor in [
+            "<script>(()=>{",
+            "for(const node of old.values())node.remove();}",
+        ] {
+            for replacement in [String::new(), anchor.repeat(2)] {
+                assert!(wire(&plan, source.replace(anchor, &replacement), &census).is_err());
+            }
+        }
+    }
 }

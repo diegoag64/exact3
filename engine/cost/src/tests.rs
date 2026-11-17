@@ -610,8 +610,8 @@ fn seeded_quadratic_acceptance_fails() {
 
 #[test]
 #[cfg_attr(
-    debug_assertions,
-    ignore = "measures optimized instructions; run with --release"
+    any(debug_assertions, not(target_os = "macos")),
+    ignore = "requires optimized macOS instruction counters"
 )]
 fn seeded_blocking_acceptance() {
     seeded_ceiling_and_ratio_growth_are_refused();
@@ -994,8 +994,8 @@ fn seeded_quadratic_decoder_is_refused() {
 
 #[test]
 #[cfg_attr(
-    debug_assertions,
-    ignore = "measures optimized instructions; run with --release"
+    any(debug_assertions, not(target_os = "macos")),
+    ignore = "requires optimized macOS instruction counters"
 )]
 fn seeded_measured_quadratic_decoder_is_refused() {
     let plan = exact_plan::Plan::decode(&rows_plan()).unwrap();
@@ -1047,6 +1047,10 @@ fn seeded_measured_quadratic_decoder_is_refused() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "requires macOS instruction counters"
+)]
 fn seeded_acknowledgement_work_is_refused_in_its_phase() {
     let cells: Vec<_> = [10, 100, 1000, 10000]
         .into_iter()

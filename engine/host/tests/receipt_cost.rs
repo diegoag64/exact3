@@ -1,3 +1,4 @@
+#![cfg(target_os = "macos")]
 #[path = "support/receipt_subjects.rs"]
 mod subjects;
 use exact_kernel::{Kernel, Offer};

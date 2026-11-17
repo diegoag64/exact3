@@ -46,7 +46,8 @@ export async function openCorpus() {
   const server = Bun.serve({ port: 0, fetch: () => new Response(html, { headers: { 'Content-Type': 'text/html' } }) });
   const browser = await cdpBrowser();
   const { sessionId } = await browser.page('about:blank');
-  const send = (method, params = {}) => browser.cdp.send(method, params, sessionId);
+  // The dense geometry read shares the acceptance hook's five-minute deadline.
+  const send = (method, params = {}) => browser.cdp.send(method, params, sessionId, 300000);
   const evaluate = async expression => {
     const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
     if (r.exceptionDetails) throw Error(JSON.stringify(r.exceptionDetails));

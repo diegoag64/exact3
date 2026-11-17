@@ -250,7 +250,6 @@ impl About {
 ///     fn send(&mut self, _: Record) -> Answer { unreachable!() }
 /// }
 /// ```
-
 pub trait Host: Send {
     fn about(&self) -> &About;
     /// Act on one record and answer it.

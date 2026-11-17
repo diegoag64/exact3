@@ -456,7 +456,7 @@ fn generate(table: &Value, suffix: &str) {
     w!(rust, "/// Node flags, one bit each.\npub mod flag {{\n{bits}}}\n");
     let bits = lines(&flags, |(i, f)| format!("static let {f}: UInt32 = 1 << {i}"));
     w!(swift, "enum SceneFlag {{\n{bits}}}\n");
-    kinds(&table, &mut rust, &mut swift);
+    kinds(table, &mut rust, &mut swift);
     let roles = list(&table["roles"]);
     let role = |r: &Value| camel(s(r));
     let name_from = |r: &Value| s(&r["name_from"]).to_string();
@@ -521,8 +521,8 @@ fn generate(table: &Value, suffix: &str) {
         record(&mut rust, &mut c, s(r), list(&r["fields"]));
     }
     let access = access(table, &mut rust);
-    revision(&table, &mut rust, &mut swift);
-    raises(&table, &mut rust, &mut swift);
+    revision(table, &mut rust, &mut swift);
+    raises(table, &mut rust, &mut swift);
     swift.push_str(
         r#"func sceneString(_ arena: UnsafeBufferPointer<UInt8>, _ offset: UInt32, _ count: UInt32) -> String {
     String(decoding: UnsafeBufferPointer(rebasing: arena[Int(offset)..<Int(offset + count)]), as: UTF8.self)

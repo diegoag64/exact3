@@ -87,7 +87,7 @@ impl Content {
         )
     }
 }
-fn append<'a>(nodes: &'a mut Vec<Node>, paragraph: Option<usize>) -> &'a mut Vec<Node> {
+fn append(nodes: &mut Vec<Node>, paragraph: Option<usize>) -> &mut Vec<Node> {
     match paragraph {
         Some(i) => &mut nodes[i].children,
         None => nodes,

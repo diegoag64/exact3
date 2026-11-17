@@ -266,6 +266,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-location"
+version = "0.1.0"
+dependencies = [
+ "exact-route",
+ "serde",
+]
+
+[[package]]
+name = "exact-markdown"
+version = "0.1.0"
+
+[[package]]
 name = "exact-motion"
 version = "0.1.0"
 dependencies = [
@@ -332,6 +344,8 @@ dependencies = [
  "exact-diag",
  "exact-forma",
  "exact-kernel",
+ "exact-location",
+ "exact-markdown",
  "exact-op",
  "exact-plan",
  "exact-route",
@@ -339,6 +353,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "url",
 ]
 
 [[package]]

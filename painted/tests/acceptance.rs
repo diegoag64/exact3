@@ -52,6 +52,21 @@ fn reads_the_paint_order_fixtures() {
         exact_painted::read(&s).unwrap();
     }
 }
+// ac97ba7 adds two 16-byte TextStyle rows. 1267fda adds a route to Entry,
+// growing it from 32 to 40 bytes: one in the list, two in detail (431/721 before).
+fn notes_bytes(r: &exact_scene::Revision, detail: bool) -> Result<(), String> {
+    let (ceiling, before) = if detail { (769, 721) } else { (471, 431) };
+    let added = r.typography.len() * std::mem::size_of::<exact_scene::TextStyle>()
+        + r.entries.len() * (std::mem::size_of::<exact_scene::Entry>() - 32);
+    if r.size() > ceiling || r.size() - added > before {
+        Err(format!(
+            "notes snapshot: {} bytes, ceiling {ceiling}; reduce scene growth",
+            r.size()
+        ))
+    } else {
+        Ok(())
+    }
+}
 #[test]
 fn snapshot_bytes() {
     let runner = boot("apps/hello/app.contract");
@@ -77,10 +92,13 @@ fn snapshot_bytes() {
         },
     );
     let r = e.take_revision().unwrap().unwrap();
-    assert!(
-        r.size() <= 431,
-        "notes snapshot exceeds its measured ceiling"
-    );
+    notes_bytes(&r, false).unwrap();
+    let mut seeded = r.clone();
+    seeded.utf8.push(0);
+    assert!(notes_bytes(&seeded, false).is_err());
+    seeded.utf8.pop();
+    seeded.utf8.pop();
+    assert!(notes_bytes(&seeded, false).is_ok());
     println!(
         "notes Paint={} PaintOrder={} TextColour={}",
         r.paints.len() * std::mem::size_of::<exact_scene::Paint>(),
@@ -94,7 +112,7 @@ fn snapshot_bytes() {
         r.texts.len() * 12,
         r.fonts.len() * 8,
         r.labels.len() * 12,
-        r.entries.len() * 32,
+        r.entries.len() * std::mem::size_of::<exact_scene::Entry>(),
         r.utf8.len(),
         r.children.len() * 4
     );
@@ -123,12 +141,12 @@ fn notes_tables_measurement() {
             )
             .unwrap()
             .unwrap();
-        assert!(r.size() <= if detail { 721 } else { 431 });
+        notes_bytes(&r, detail).unwrap();
         assert!(r.clips.is_empty());
         println!("{} total={} header={} nodes={} text={} fonts={} labels={} entries={} paint={} order={} colours={} clips={} utf8={} children={}",
             if detail { "detail" } else { "list" }, r.size(), std::mem::size_of::<exact_scene::Header>(),
             r.nodes.len()*40, r.texts.len()*12, r.fonts.len()*8, r.labels.len()*12,
-            r.entries.len()*32, r.paints.len()*92, r.stacking.len()*24, r.colours.len()*12, r.clips.len()*20,
+            r.entries.len()*std::mem::size_of::<exact_scene::Entry>(), r.paints.len()*92, r.stacking.len()*24, r.colours.len()*12, r.clips.len()*20,
             r.utf8.len(), r.children.len()*4);
     }
 }

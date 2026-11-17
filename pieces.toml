@@ -185,6 +185,7 @@ grow = [
   [919, "The fixture root publishes: the lowerings listed above, counted on the merged tree."],
   [54, "Plan-wide facts (slots read, slots written, reachable arithmetic) are computed once per plan, not once per lowered expression: the plan wrapper is 25 lines, its imports and test bindings the rest."],
   [9, "Published local asset literals keep their address at every route depth"],
+  [1, "Name the conditional join tuple for expression lowering; 8555 to 8556 counted lines."],
 ]
 
 [[piece]]

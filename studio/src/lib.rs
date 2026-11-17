@@ -183,7 +183,7 @@ impl Board {
         let at = self.find(name)?;
         let dir = self.dir();
         let scenario = &self.entries[at].scenario;
-        let mut copy = start(&*self.launcher, scenario, &self.app, &dir)?;
+        let mut copy = start(&self.launcher, scenario, &self.app, &dir)?;
         let made = preview(&mut *copy, scenario);
         let entry = &mut self.entries[at];
         entry.made = Some(made.inspect_err(|_| close(copy.as_mut()))?);
@@ -282,7 +282,7 @@ impl Board {
             let scenario = self.entries[at].scenario.clone();
             let stays = self.faulty(Fault::RefreshStaysLive);
             std::thread::spawn(move || {
-                let made = refresh(&*launcher, &scenario, &app, &dir, stays);
+                let made = refresh(&launcher, &scenario, &app, &dir, stays);
                 let _ = done.send((scenario.name, made.0, made.1));
             });
             self.entries[at].refreshing = true;

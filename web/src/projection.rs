@@ -254,9 +254,10 @@ fn emit(
             PropId::AccessibilityRole | PropId::AccessibilityHeadingLevel if heading.is_some() => {}
             PropId::FontShorthand if heading.is_some() => {}
             _ => attrs.push_str(
-                &props::attribute_at(plan, runner, node, id, value, tag, namespace, ids).map_err(
-                    |e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()),
-                )?,
+                &props::attribute_at(plan, runner, node, id, value, (tag, namespace), ids)
+                    .map_err(|e| {
+                        unsupported(format!("Node {} needs {e}", site.0)).range(range.clone())
+                    })?,
             ),
         }
         // Document identity and native anchor roles are supplied by the HTML element.

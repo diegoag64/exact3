@@ -92,7 +92,7 @@ fn submit_uses_a_native_form_and_keeps_input_delivery() {
     for (key, n) in [("raw", helper.len()), ("brotli", compressed.len())] {
         let cap = limits["root_submit"][key].as_integer().unwrap() as usize;
         assert!(n <= cap, "submit {key}={n}/{cap}");
-        assert!(!(cap + 1 <= cap));
+        assert!(!(cap < cap));
     }
     println!(
         "SUBMIT_HELPER={}/{} raw/Brotli",

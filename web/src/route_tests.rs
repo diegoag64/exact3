@@ -4,7 +4,8 @@ use std::process::Command;
 #[ignore = "Chrome process startup is qualified hourly"]
 fn route_shell_builds_one_document_per_pattern() {
     let source="routes nav\n  home \"/\" render=build\n    item \"/items/:id\"\n  notfound render=build\ncomponent App\n  view\n    column\n      text top(nav).url role=\"heading\" aria-level=3 testId=\"url\"\n      text searchParam(top(nav), \"q\") testId=\"query\"\n      text fragment(top(nav)) testId=\"fragment\"\n      if fragment(top(nav)) == \"heading\"\n        text \"Fragment heading\" role=\"heading\" aria-level=4 testId=\"conditional-heading\"\n      if top(nav).name == \"notfound\"\n        text \"Missing\" testId=\"missing\"\n";
-    let (_temp, request) = super::regressions_tests::fixture(source);
+    let (_temp, mut request) = super::regressions_tests::fixture(source);
+    request.development = false;
     let manifest=request.app.join("app.json");let original=std::fs::read(&manifest).unwrap();
     let mut exact_host:serde_json::Value=serde_json::from_slice(&original).unwrap();
     exact_host["web_host"]=json!("exact-path");std::fs::write(&manifest,serde_json::to_vec(&exact_host).unwrap()).unwrap();
@@ -23,7 +24,6 @@ fn route_shell_builds_one_document_per_pattern() {
     let control=compare(&request.out);
     let diagnostic=|result:&std::process::Output|format!("{}{}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));
     assert!(control.status.success(),"{}",diagnostic(&control));println!("{}",diagnostic(&control));
-    // Seed hooks are confined to this test module and change files before publish.
     for (seed,from,to) in [
         ("form-query","urlDecode(pair.slice(equal+1))","urlDecode(pair.slice(equal+1).replaceAll('+','%20'))"),
         ("stale-fragment","nav[5]=location.hash.slice(1);patch(r,view());","patch(r,view());"),

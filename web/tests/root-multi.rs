@@ -90,7 +90,7 @@ fn multiple_events_keep_separate_current_handlers() {
     for (key, n) in [("raw", helper.len()), ("brotli", compressed.len())] {
         let cap = limits["root_multi"][key].as_integer().unwrap() as usize;
         assert!(n <= cap, "multiple {key}={n}/{cap}");
-        assert!(!(cap + 1 <= cap));
+        assert!(!(cap < cap));
     }
     println!(
         "MULTI_HELPER={}/{} raw/Brotli",

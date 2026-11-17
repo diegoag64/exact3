@@ -695,8 +695,7 @@ pub(crate) fn attribute_at(
     node: exact_kernel::NodeRef<'_>,
     id: PropId,
     value: &PropValue,
-    tag: &str,
-    ns: &str,
+    (tag, ns): (&str, &str),
     ids: &[String],
 ) -> Result<String, String> {
     let (site, path) = runner.site_of(node.id).ok_or("property has no plan site")?;

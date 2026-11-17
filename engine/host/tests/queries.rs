@@ -119,9 +119,8 @@ component Home
 }
 
 #[test]
-fn authored_refused_url_rolls_back_shell_and_names_interim_failure() {
-    let plan = contract::compile(
-        r#"routes nav
+fn authored_refused_url_rolls_back_both_engines_and_names_the_cause() {
+    let source = r#"routes nav
   home "/"
 component Home
   state value = "before"
@@ -132,10 +131,14 @@ component Home
     column
       button "go" press=bad() testId="go"
       text value testId="value"
-"#,
-    )
-    .unwrap();
-    let (mut interim, mut shell) = engines(&plan);
+"#;
+    let plan = contract::compile(source).unwrap();
+    let (_, mut shell) = engines(&plan);
+    let app = std::env::temp_dir().join(format!("exact-refused-url-{}", std::process::id()));
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("app.contract"), source).unwrap();
+    let mut interim = Interim::new(&app.join("app.contract"), 1).unwrap();
+    std::fs::remove_dir_all(app).unwrap();
     fn press<E: Engine>(engine: &mut E) -> Verdict {
         let Answered::Node(Some(node)) = engine
             .sync(Question::Find {
@@ -156,14 +159,19 @@ component Home
     let turn = shell.turns(0).pop().unwrap();
     assert!(turn.writes.is_empty());
     assert!(turn.released.is_empty());
-    let error =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| press(&mut interim))).unwrap_err();
-    let message = error
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| error.downcast_ref::<&str>().copied())
+    let before = interim.walk().unwrap();
+    assert_eq!(press(&mut interim), Verdict::CommitRefused);
+    assert_eq!(interim.url(), shell.url());
+    assert_eq!(interim.walk().unwrap(), before);
+    let turn = interim.turns(0).pop().unwrap();
+    assert!(turn.writes.is_empty());
+    assert!(turn.released.is_empty());
+    let message = interim
+        .detail(turn.index)
+        .unwrap()
+        .refusal
+        .as_deref()
         .unwrap();
-    assert!(message.contains("/?colour=red"), "{message}");
     assert!(
         message.contains("UnknownParameter") && message.contains("colour"),
         "{message}"
