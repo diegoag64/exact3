@@ -56,7 +56,7 @@ async function run(n,mutate=s=>s,{echo=false,own=false,styles=false}={}){
     expect(await evaluate("document.querySelectorAll('[data-testid=rows] > *').length")).toBe(n+1);
     await outcomes(evaluate,n+1,'Beta',1);
     expect(await evaluate("retained.every((node,i)=>node===document.querySelector('[data-testid=rows]').children[i])")).toBe(true);
-    if(echo){expect(await evaluate('historyEchoes')).toBe(1);expect(await evaluate('navigation.entries().length')).toBe(await evaluate('historyBefore'));}
+    if(echo){expect(await evaluate('historyEchoes')).toBe(1);expect(await evaluate('navigation.entries().length')).toBe(await evaluate('historyBefore')+2);}
     await evaluate("click('add');click('open')");
     expect(await evaluate("document.querySelector('[data-testid=badge]').textContent")).toBe('1');
     expect(await evaluate('location.pathname')).toBe('/collection');
@@ -105,7 +105,7 @@ test('actual runtime mutations refuse repeated work, redundant writes and a stal
   }
 },120000);
 
-test('an own-history echo stays in its input turn and preserves history entries',async()=>{
+test('an own-history echo stays in its input turn with one entry per tab selection',async()=>{
   const native=[];for(const n of [0,64,256,1024])native.push(...await run(n,s=>s,{own:true}));
   const rows=await run(64,s=>s,{echo:true});
   const failures=turnFailures(rows,[64]);

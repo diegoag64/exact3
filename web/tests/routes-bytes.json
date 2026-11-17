@@ -5,16 +5,16 @@
     "raw": 286
   },
   {
-    "brotli": 7988,
+    "brotli": 8642,
     "file": "about/index.html",
-    "raw": 29976,
-    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication."
+    "raw": 31980,
+    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only node-key focus restoration and visible-heading fallback. Recreated browser visits retain keyed presentation identity."
   },
   {
-    "brotli": 7978,
+    "brotli": 8634,
     "file": "index.html",
-    "raw": 29970,
-    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication."
+    "raw": 31974,
+    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only node-key focus restoration and visible-heading fallback. Recreated browser visits retain keyed presentation identity."
   },
   {
     "brotli": 117,
@@ -22,15 +22,15 @@
     "raw": 295
   },
   {
-    "brotli": 8080,
+    "brotli": 8702,
     "file": "routes/2.html",
-    "raw": 30772,
-    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication."
+    "raw": 32776,
+    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only node-key focus restoration and visible-heading fallback. Recreated browser visits retain keyed presentation identity."
   },
   {
-    "brotli": 7951,
+    "brotli": 8622,
     "file": "routes/3.html",
-    "raw": 29999,
-    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication."
+    "raw": 32003,
+    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Browser history policy. Route-only node-key focus restoration and visible-heading fallback. Recreated browser visits retain keyed presentation identity."
   }
 ]

@@ -7,7 +7,7 @@ export const painted=`[...new Set([...document.body.querySelectorAll('*')].filte
 const escape=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
 const plain=f=>'<!doctype html><title>reference</title><body>'+f.plain.map(n=>n.press?`<button data-testid="${escape(n.id)}">${escape(n.text)}</button>`:n.input?`<input data-testid="${escape(n.id)}">`:`<div data-testid="${escape(n.id)}">${escape(n.text)}</div>`).join('');
 const focus=page=>page.evaluate(`document.activeElement?.dataset.testid||document.activeElement?.tagName`);
-export async function reference(tab,run){let frame;const page=await tab();try{return await siteFor((_,res)=>{res.setHeader('Content-Type','text/html');res.end(plain(frame));},origin=>run({page,origin,set:f=>frame=f}));}finally{await page.close();}}
+export async function reference(tab,run){let frame;const page=await tab({cache:true});try{return await siteFor((_,res)=>{res.setHeader('Content-Type','text/html');res.end(plain(frame));},origin=>run({page,origin,set:f=>frame=f}));}finally{await page.close();}}
 // Record every dimension at every checkpoint, including when another dimension already differs.
 export async function observe(page,ref,p,i,errors){
   const want=p.expected[i],previous=p.expected[i-1],step=p.steps[i-1];ref.set(want);
@@ -21,11 +21,9 @@ export async function observe(page,ref,p,i,errors){
       // Native departure retains the pressed control in the bfcache. Arrival uses body focus.
       const id=step.id??(p.expected[0].list&&step.op==='push'?'row-'+step.url.split('/').at(-1):step.url?(step.op==='replace'?'replaceTo':step.op):step.op);
       await ref.page.evaluate(`document.querySelector('[data-testid="'+${JSON.stringify(id)}+'"]')?.focus()`);
-      const target=await ref.page.evaluate(`navigation.entries().findLast(e=>e.index!==navigation.currentEntry.index&&e.getState()?.visit===${want.visit}&&e.url===${JSON.stringify(ref.origin+want.url)})?.key`);
-      if(target)await ref.page.evaluate(`navigation.traverseTo(${JSON.stringify(target)})&&undefined`);
-      else if(delta>0&&h.entries[h.currentIndex+1]?.url===ref.origin+want.url)await ref.page.call('Page.navigateToHistoryEntry',{entryId:h.entries[h.currentIndex+1].id});
-      else if(delta<=0)await ref.page.evaluate(`location.replace(${JSON.stringify(ref.origin+want.url)})`);
-      else await ref.page.navigate(ref.origin+want.url);
+      if(delta<0&&h.entries[h.currentIndex+delta])await ref.page.call('Page.navigateToHistoryEntry',{entryId:h.entries[h.currentIndex+delta].id});
+      else if(delta===0)await ref.page.evaluate(`location.replace(${JSON.stringify(ref.origin+want.url)})`);
+      else await ref.page.navigate(ref.origin+want.url,true);
     } else {
       // Resource replies change the reference's controls without navigating or changing focus.
       if(step.op==='press'||['save','increment','refresh','push','replace','go','open'].includes(step.op))await ref.page.evaluate(`document.querySelector('[data-testid="'+${JSON.stringify(step.id??(step.op==='replace'?'replaceTo':step.op))}+'"]')?.focus()`);

@@ -201,6 +201,7 @@ grow = [
   [3, "Cache-specific leaf equality uses Object.is for signed zero and NaN while Contract equality keeps its semantics"],
   [1, "Cold scalar activation omits scope calls whose ownership runtime is absent"],
   [-7, "Direct visit handler lowering removes the redundant action hook when the mechanism matrix composes with cache scopes"],
+  [96, "Browser entries push tab selections, restore eligible keyed focus and independent scroller offsets after layout, and retry later content within the active tree"],
   [90, "Covered development rows refresh the publication style prefix without reevaluating retained bindings; a counted acceptance check refuses stale styles and repeated work"],
   [8, "Covered development regions prepare their first nonempty publication after a cold launch; the counted check retains its empty-publication seed"],
   [3, "The pinned formatter wraps the counted cold-publication fixture"],

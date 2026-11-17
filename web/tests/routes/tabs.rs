@@ -91,8 +91,8 @@ fn comparison(browser: bool) {
         (
             "drops-stack",
             vec![(
-                "if(out.tab===raw)tab[1]=tab[1].slice(0,1);",
-                "tab[1]=tab[1].slice(0,1);",
+                "out.tab=raw;return out;",
+                "tab[1]=tab[1].slice(0,1);out.tab=raw;return out;",
             )],
         ),
         (

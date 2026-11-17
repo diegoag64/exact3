@@ -401,18 +401,6 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         ] {
             script = script.replace(runtime, &route_template(runtime, expanded(plan)));
         }
-        if !input(plan)
-            && !plan.handlers.iter().any(|h| {
-                matches!(
-                    h.event,
-                    exact_plan::EventKind::Blur
-                        | exact_plan::EventKind::Focusout
-                        | exact_plan::EventKind::Change
-                )
-            })
-        {
-            script = without_publication_guard(&script)?;
-        }
         if !census.refusals.is_empty() {
             return Ok(());
         }
@@ -429,6 +417,9 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
                 end,
                 &format!("{}{}", navigation_helpers(plan)?, end),
             )?;
+        }
+        if plan.facts.cold_region.is_none() {
+            script = scroll_script(plan, script)?;
         }
         page.html.push_str(&script);
         return Ok(());
@@ -639,6 +630,20 @@ pub(crate) fn instances(
             "{head}const view=()=>{view};const sourceNames={tail}"
         ));
     }
+    if plan.router.is_some() {
+        for (id, node) in plan.nodes.iter().enumerate() {
+            let entry_key = node.bindings.iter().map(|b| plan.binding(b)).any(|b| {
+                b.kind == exact_plan::BindingKind::Prop
+                    && b.id == exact_kernel::PropId::NavigationKey as u16
+                    && exact_runner::vm::instructions(plan.code(b.expr)).any(|i| {
+                        i.is_ok_and(|i| i.op == exact_plan::Opcode::LoadItem && i.args[0] == 0)
+                    })
+            });
+            if entry_key {
+                view = route_frame(view, id)?;
+            }
+        }
+    }
     let runtime = include_str!("route-instances.js");
     let graph = plan.facts.binding_graph.get();
     let runtime = if graph {
@@ -758,7 +763,6 @@ pub(crate) fn visit_state(plan: &Plan) -> bool {
 }
 const VISIT_HOOKS: &[(&str, &str)] = &[
         ("router:nav}", "router:nav,visitState:read()}"),
-        ("||(prefix&&now.length>old.length&&entries[at+1]?.getState()?.scope===routeScope&&entries[at+1]?.url===location.origin+top[2]?entries[at+1]:null)", ""),
         ("const sources=[", "const routeInitial=read();restore(current().visitState||routeInitial);function routeState(){if(!published||traversing||routeTop()[0]===published.stack.at(-1)[0])return;const entry=navigation.entries().findLast(e=>e.getState()?.scope===routeScope&&e.getState()?.router?.stack.at(-1)[0]===routeTop()[0]);restore(entry?.getState()?.visitState||routeInitial);}const sources=["),
         ("sync();routeGates();", "routeState();sync();routeGates();"),
         ("traversing=true;turn(()=>{", "traversing=true;turn(()=>{restore(state.visitState||routeInitial);"),
@@ -884,21 +888,108 @@ fn seeded_fragment_href_hook_refuses_missing_and_duplicate_names() {
     }
 }
 
-const PUBLICATION_GUARD_HOOKS: &[(&str, &str)] = &[
-    (",publishing=0", ""),
-    ("publishing++;try{if(publishing>1)return;", ""),
-    ("}finally{publishing--;}", ""),
-];
-fn without_publication_guard(script: &str) -> Result<String, String> {
-    checked_route_hooks(script.to_owned(), PUBLICATION_GUARD_HOOKS)
+// Only the active tree is walked; retained rows behind an inert tab are never visited.
+const SCROLL_RUNTIME: &str = r#"
+history.scrollRestoration='manual';let routeScrollEpoch=0,routeScrollWaiting=null;const routeScrollObserver=new MutationObserver(()=>{if(routeScrollWaiting===navigation.currentEntry.key)routeScrollRestore(true);});
+function routeScrollers(){const rows=[];function visit(node){if(node.inert||node.hidden)return;if(routeScrollKinds.includes(parseInt(node.dataset.k?.slice(1))))rows.push(node);for(const child of node.children)visit(child);}visit(r);return rows;}
+function routeSaveScroll(){if(routeScrollWaiting===navigation.currentEntry.key)return;navigation.updateCurrentEntry({state:{...current(),scroll:{visit:routeTop()[0],window:[scrollX,scrollY],nodes:routeScrollers().map(n=>[routePath(n),n.scrollLeft,n.scrollTop,routeOwner(n)])}}});}
+function routeScrollRestore(restore){routeScrollObserver.disconnect();if(!restore)routeScrollWaiting=null;const epoch=++routeScrollEpoch,key=navigation.currentEntry.key,saved=restore?current().scroll:null;requestAnimationFrame(()=>{if(epoch!==routeScrollEpoch||key!==navigation.currentEntry.key||!r.isConnected)return;let waiting=false;for(const node of routeScrollers()){node.scrollLeft=0;node.scrollTop=0;}for(const [path,x,y,frame]of saved?.nodes||[]){const node=routeNode(path,saved.visit,frame);if(routeVisible(node)){node.scrollLeft=x;node.scrollTop=y;if(node.scrollLeft!==x||node.scrollTop!==y)waiting=true;}else waiting=true;}scrollTo({left:saved?.window[0]||0,top:saved?.window[1]||0,behavior:'instant'});if(saved&&(scrollX!==saved.window[0]||scrollY!==saved.window[1]))waiting=true;routeScrollWaiting=waiting?key:null;if(waiting)routeScrollObserver.observe(r,{subtree:true,childList:true,attributes:true,characterData:true});});}
+function routeScrollCancel(){routeScrollWaiting=null;routeScrollEpoch++;routeScrollObserver.disconnect();}
+addEventListener('wheel',routeScrollCancel,{passive:true});addEventListener('touchmove',routeScrollCancel,{passive:true});
+r.addEventListener('load',()=>{if(routeScrollWaiting)routeScrollRestore(true);},true);
+addEventListener('pageshow',event=>{if(event.persisted)routeScrollRestore(true);});
+"#;
+fn scroll_script(plan: &Plan, script: String) -> Result<String, String> {
+    use exact_kernel::{NodeType, StyleId};
+    let kinds: Vec<_> = plan
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| {
+            [NodeType::ScrollView as u8, NodeType::List as u8].contains(&n.node_type)
+                || n.bindings.iter().any(|b| {
+                    let b = plan.binding(b);
+                    b.kind == exact_plan::BindingKind::Style
+                        && [StyleId::OverflowX as u16, StyleId::OverflowY as u16].contains(&b.id)
+                })
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if kinds.is_empty() {
+        return Ok(script);
+    }
+    let runtime = format!("const routeScrollKinds={};{SCROLL_RUNTIME}navigation.addEventListener('navigate',()=>routeCapture());",json!(kinds));
+    let script = checked_route_hooks(script, &[(SCROLL_ATTACH, &runtime)])?;
+    let script = checked_route_hooks(script, SCROLL_HOOKS)?;
+    if input(plan) {
+        checked_route_hooks(script, SCROLL_LINK_HOOKS)
+    } else {
+        Ok(script)
+    }
 }
+const SCROLL_ATTACH: &str = "navigation.addEventListener('navigate',()=>routeCapture());";
+const SCROLL_HOOKS: &[(&str, &str)] = &[
+    (
+        "if(!published||traversing||publishing)return;const focus=",
+        "if(!published||traversing||publishing)return;routeSaveScroll();const focus=",
+    ),
+    (
+        "node?.focus({preventScroll:true});}",
+        "node?.focus({preventScroll:true});routeScrollRestore(true);}",
+    ),
+    (
+        "published=nav;",
+        "if(changed&&!traversing&&!target)routeScrollRestore(!published);published=nav;",
+    ),
+];
+const SCROLL_LINK_HOOKS: &[(&str, &str)] = &[
+    (
+        "event.intercept({handler()",
+        "event.intercept({scroll:'manual',handler()",
+    ),
+    (
+        "finally{traversing=false;}}",
+        "finally{traversing=false;routeScrollRestore(false);}}",
+    ),
+];
 #[test]
-fn seeded_publication_guard_selection_requires_one_hook() {
-    let source = include_str!("route-session.js");
-    assert!(without_publication_guard(source).is_ok());
-    for (from, _) in PUBLICATION_GUARD_HOOKS {
-        for to in [String::new(), from.repeat(2)] {
-            assert!(without_publication_guard(&source.replace(from, &to)).is_err());
+fn seeded_scroll_hooks_require_one_anchor() {
+    let fixture = include_str!("../tests/routes/history.contract").replace(
+        "      row height=56",
+        "      link href=\"/search\"\n        text \"Search\"\n      row height=56",
+    );
+    let bytes = contract::compile(&fixture).unwrap();
+    let plan = Plan::new(&bytes);
+    let anchors = std::iter::once(SCROLL_ATTACH)
+        .chain(
+            SCROLL_HOOKS
+                .iter()
+                .chain(SCROLL_LINK_HOOKS)
+                .map(|(a, _)| *a),
+        )
+        .collect::<Vec<_>>();
+    let source = anchors.join("; ");
+    assert!(scroll_script(&plan, source.clone()).is_ok());
+    for anchor in anchors {
+        for replacement in [String::new(), anchor.repeat(2)] {
+            assert!(
+                scroll_script(&plan, source.replacen(anchor, &replacement, 1)).is_err(),
+                "{anchor}"
+            );
         }
     }
+}
+
+// A declared visit frame distinguishes route keys from equal-valued global row keys.
+fn route_frame(view: String, id: usize) -> Result<String, String> {
+    let anchor = format!("key:'n{id}'+k,attrs:{{");
+    let replacement = format!("{anchor}'data-route-frame':k,");
+    checked_route_hooks(view, &[(&anchor, &replacement)])
+}
+#[test]
+fn seeded_route_frame_requires_one_node() {
+    let source = "key:'n7'+k,attrs:{";
+    assert!(route_frame(source.into(), 7).is_ok());
+    assert!(route_frame(String::new(), 7).is_err());
+    assert!(route_frame(source.repeat(2), 7).is_err());
 }

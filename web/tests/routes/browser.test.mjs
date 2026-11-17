@@ -1,9 +1,10 @@
+import {historyTests} from './history.mjs';
 import {linksTests} from './links.mjs';
 import {test, beforeAll, afterAll} from 'bun:test';
 import {cdpBrowser} from '../../../tools/browser/launch.mjs';
 import {fixtureDeadlineMs} from '../support/browser.mjs';
 import {emittedTests} from '../routes-publication.mjs';import {keyboardTests} from '../keyboard-browser.mjs';
-let browser, receive;
+let browser, cacheBrowser, receive;
 const listeners=new Set(),errors=new Map(),network=new Map();
 function call(method,params={},sessionId) {
   return browser.cdp.send(method,params,sessionId,fixtureDeadlineMs);
@@ -28,21 +29,23 @@ beforeAll(async()=>{
   browser.cdp.listeners.push(receive);
 },fixtureDeadlineMs);
 afterAll(async()=>{
-  if(browser){browser.cdp.listeners.splice(browser.cdp.listeners.indexOf(receive),1);await browser.close();}
+  for(const carrier of [browser,cacheBrowser])if(carrier){carrier.cdp.listeners.splice(carrier.cdp.listeners.indexOf(receive),1);await carrier.close();}
 },fixtureDeadlineMs);
 
-async function tab() {
-  const {targetId,sessionId}=await browser.page();
-  const send=(method,params)=>call(method,params,sessionId);
+async function tab({cache=false}={}) {
+  if(cache&&!cacheBrowser){cacheBrowser=await cdpBrowser({needs:['bfcache']});cacheBrowser.cdp.listeners.push(receive);}
+  const carrier=cache?cacheBrowser:browser;
+  const {targetId,sessionId}=await carrier.page();
+  const send=(method,params)=>carrier.cdp.send(method,params,sessionId,fixtureDeadlineMs);
   network.set(sessionId,{requests:new Map(),cancelled:[],loader:null});await send('Network.enable');await send('Page.enable');await send('Runtime.enable');
   return {sessionId,call:send,aborts:()=>{const n=network.get(sessionId);return n.cancelled.filter(r=>r.loader===n.loader).map(r=>r.ticket);},errors:()=>errors.get(sessionId)||[],
     async reload(){const loaded=event('Page.loadEventFired',sessionId);await send('Page.reload');await loaded;},
-    async navigate(url){const loaded=event('Page.loadEventFired',sessionId);await send('Page.navigate',{url});await loaded;},
+    async navigate(url,push=false){const loaded=event('Page.loadEventFired',sessionId);if(push)await send('Runtime.evaluate',{expression:`navigation.navigate(${JSON.stringify(url)},{history:'push'});void 0`});else await send('Page.navigate',{url});await loaded;},
     async evaluate(expression){const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;},
-    close:()=>call('Target.closeTarget',{targetId}),
+    close:()=>carrier.cdp.send('Target.closeTarget',{targetId}),
   };
 }
-linksTests({test,tab});emittedTests({test,tab});keyboardTests({test,tab});
+historyTests({test,tab});linksTests({test,tab});emittedTests({test,tab});keyboardTests({test,tab});
 if(process.env.EXACT_ROUTES_SHELL)test('routes shell binds the requested URL before activation',async()=>{
   const {publication}=await import('../routes-publication.mjs'),{siteFor}=await import('../routes-browser.mjs');
   const server=publication(process.env.EXACT_ROUTES_SHELL);

@@ -1,0 +1,68 @@
+routes nav
+  tab home "/"
+    collection "/collections/:id"
+    product "/products/:id"
+  tab search "/search"
+  tab cart "/cart"
+  notfound
+component Shop
+  state rows = 0
+  state opener = true
+  state compact = false
+  action pick(name: string)
+    nav = select(nav, name)
+  action productPage
+    nav = push(nav, "/products/a")
+  action collectionPage
+    nav = push(nav, "/collections/a")
+  action localBack
+    nav = back(nav)
+  action load(n: number)
+    rows = n
+  action shrink
+    compact = true
+  action expand
+    compact = false
+  action remove
+    opener = false
+  view
+    main navigationKey=`${top(nav).id}`
+      row height=56
+        button press=pick("home") aria-selected=(nav.tab == "home") testId="tab-home"
+          text "Home"
+        button press=pick("search") aria-selected=(nav.tab == "search") testId="tab-search"
+          text "Search"
+        button press=pick("cart") aria-selected=(nav.tab == "cart") testId="tab-cart"
+          text "Cart"
+      text "Shop" role="heading" aria-level=1 testId="global-heading"
+      button press=load(1024) testId="load"
+        text "Retain rows"
+      button press=remove testId="remove"
+        text "Remove opener"
+      button press=localBack testId="local-back"
+        text "Back"
+      button press=shrink testId="shrink"
+        text "Shrink content"
+      button press=expand testId="expand"
+        text "Expand content"
+      for i in [3,4] key=i
+        button press=load(0) testId=`global-${i}`
+          text `${i}`
+      for t in nav.tabs key=t.name
+        for e in t.stack key=e.id
+          column navigationKey=`${e.id}`
+            text e.name role="heading" aria-level=1 testId="heading"
+            if opener
+              button press=productPage testId="push-product"
+                text "Product"
+            button press=collectionPage testId="push-collection"
+              text "Collection"
+            scroll height=180 overflow="auto" testId="scroller"
+              text "Scroll content" height=(compact ? 100 : 1600) width=1800
+            scroll height=120 overflow="auto" testId="list-scroller"
+              for i in range(32) key=i
+                text `${i}` height=32
+            if e.name == "cart"
+              for i in range(rows) key=i
+                text `${i}` testId="retained"
+            text "Document content" height=1800 width=1800

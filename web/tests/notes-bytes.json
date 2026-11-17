@@ -1,15 +1,15 @@
 [
   {
-    "brotli": 9187,
+    "brotli": 9819,
     "file": "404.html",
-    "raw": 33249,
-    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication."
+    "raw": 35253,
+    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Browser tab history policy. Route-only node-key focus restoration and visible-heading fallback. Recreated browser visits retain keyed presentation identity."
   },
   {
-    "brotli": 9074,
+    "brotli": 9716,
     "file": "index.html",
-    "raw": 32658,
-    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication."
+    "raw": 34662,
+    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Browser tab history policy. Route-only node-key focus restoration and visible-heading fallback. Recreated browser visits retain keyed presentation identity."
   },
   {
     "brotli": 71,
@@ -17,9 +17,9 @@
     "raw": 93
   },
   {
-    "brotli": 9143,
+    "brotli": 9800,
     "file": "routes/1.html",
-    "raw": 33024,
-    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication."
+    "raw": 35028,
+    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Browser tab history policy. Route-only node-key focus restoration and visible-heading fallback. Recreated browser visits retain keyed presentation identity."
   }
 ]

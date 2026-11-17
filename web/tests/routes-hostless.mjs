@@ -5,6 +5,12 @@ import {join} from 'node:path';
 import {Node} from './saves-hostless.mjs';
 import {compareFrame,comparisons,at as checkpoint} from './comparison.mjs';
 import {documentFor,seeds,replyFor,history as historyKey,listed,served} from './routes-publication.mjs';
+// Layout eligibility is exercised in Chrome; this carrier supplies only the DOM surface.
+class RouteNode extends Node {
+  closest(){for(let n=this;n;n=n.parentElement)if(n.inert||n.getAttribute('inert')!==null||n.getAttribute('hidden')!==null||n.getAttribute('aria-hidden')==='true')return n;return null;}
+  getClientRects(){return this.closest()?[]:[{}];}
+  querySelectorAll(selector){if(!selector.startsWith('h1,'))return super.querySelectorAll(selector);const rows=[];const visit=n=>{if(/^h[1-6]$/.test(n.tagName)||n.getAttribute('role')==='heading')rows.push(n);n.children.forEach(visit)};this.children.forEach(visit);return rows;}
+}
 const sites=new Map();
 function site(path){if(!sites.has(path)){const table=JSON.parse(readFileSync(join(path,'routes.json'))),scripts=new Map();sites.set(path,{table,html:f=>readFileSync(join(path,f),'utf8'),script(f,html){if(!scripts.has(f))scripts.set(f,new vm.Script(html.split('<script>')[1].split('</script>')[0]));return scripts.get(f);}});}return sites.get(path);}
 export async function compareRoute(p,path){
@@ -17,10 +23,10 @@ export async function compareRoute(p,path){
   const history={get state(){return entries[at]?.state},replaceState(state,_,url){move(url);entries[at<0?at=0:at]={...entries[at],state,url:location.pathname+location.search};},pushState(state,_,url){move(url);entries.length=++at;entries.push({state,url:location.pathname+location.search});},go(delta){const index=at+delta;if(!entries[index])return;at=index;move(entries[at].url);queueMicrotask(()=>{for(const f of events.get('navigation:currententrychange')||[])f({navigationType:'traverse'});});}};
   entries.push({url:location.pathname+location.search});at=0;
   function boot(){events.clear();const row=documentFor(s.table,location.pathname+location.search),html=s.html(row.document);
-  document={head:{insertAdjacentHTML(){}},title:html.match(/<title>(.*?)<\/title>/)?.[1],createElement(tag){return new Node(tag,this)},activeElement:null};
-  root=document.body=new Node('body',document);document.currentScript={parentElement:root};
+  document={head:{insertAdjacentHTML(){}},title:html.match(/<title>(.*?)<\/title>/)?.[1],createElement(tag){return new RouteNode(tag,this)},activeElement:null};
+  root=document.body=new RouteNode('body',document);document.currentScript={parentElement:root};
   // A browser rejects an aborted fetch with AbortError; the reply itself is scheduled by the history.
-  context=vm.createContext({document,location,history,navigation,console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,
+  context=vm.createContext({document,location,history,navigation,scrollTo(){},getComputedStyle:()=>({visibility:'visible'}),console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,
     addEventListener(name,f){if(!events.has(name))events.set(name,[]);events.get(name).push(f)},
     fetch(url,options){fetches.push({url,options});return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError'))));},
   });

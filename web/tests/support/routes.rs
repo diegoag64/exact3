@@ -29,6 +29,8 @@ struct Trace {
     history_entries: usize,
     browser_urls: Vec<String>,
     browser_visits: Vec<u64>,
+    browser_tabs: Vec<String>,
+    selected_tab: String,
     traversal: bool,
 }
 impl Trace {
@@ -37,6 +39,11 @@ impl Trace {
         if let Some(c) = self.runner.take_router_change() {
             self.url = c.location();
             self.top = c.top;
+            let tab = match self.runner.slot("nav").unwrap() {
+                Vm::Record(r) => r[0].as_str().unwrap().to_owned(),
+                _ => panic!(),
+            };
+            let tab_changed = tab != self.selected_tab;
             let old = &self.selected;
             let selected = match self.runner.slot("nav").unwrap() {
                 Vm::Record(r) => match &r[1] {
@@ -76,19 +83,28 @@ impl Trace {
             let top = c.visits.iter().find(|(id, _)| *id == c.top).unwrap();
             if !self.traversal {
                 let prefix = same(old, &new[..old.len().min(new.len())]);
-                if let Some(index) = self
-                    .browser_visits
-                    .iter()
-                    .zip(&self.browser_urls)
-                    .position(|(id, url)| *id == top.0 && url == &top.1)
-                {
+                let target = (!tab_changed && new.len() < old.len())
+                    .then(|| {
+                        self.browser_visits
+                            .iter()
+                            .zip(&self.browser_urls)
+                            .enumerate()
+                            .rev()
+                            .find(|(i, (id, url))| {
+                                *i < self.history_position as usize
+                                    && **id == top.0
+                                    && *url == &top.1
+                            })
+                            .map(|(i, _)| i)
+                    })
+                    .flatten();
+                if let Some(index) = target {
                     self.history_position = index as i64;
-                } else if !old.is_empty() && prefix && new.len() > old.len() {
+                } else if !old.is_empty() && (tab_changed || prefix && new.len() > old.len()) {
                     self.history_position += 1;
-                    if self.browser_urls.get(self.history_position as usize) != Some(&top.1) {
-                        self.browser_urls.truncate(self.history_position as usize);
-                        self.browser_visits.truncate(self.history_position as usize);
-                    }
+                    self.browser_urls.truncate(self.history_position as usize);
+                    self.browser_visits.truncate(self.history_position as usize);
+                    self.browser_tabs.truncate(self.history_position as usize);
                 }
             }
             let index = self.history_position as usize;
@@ -97,6 +113,10 @@ impl Trace {
             self.browser_visits.resize(self.browser_urls.len(), 0);
             self.browser_urls[index] = top.1.clone();
             self.browser_visits[index] = top.0;
+            self.browser_tabs
+                .resize(self.browser_urls.len(), String::new());
+            self.browser_tabs[index] = tab.clone();
+            self.selected_tab = tab;
             self.history_entries = self.browser_urls.len();
             self.selected = selected;
             self.visits = json!(c.visits);
@@ -297,8 +317,23 @@ impl Trace {
                 let index = self.history_position as usize;
                 let target = self.browser_visits[index];
                 let url = &self.browser_urls[index];
-                let visits = &self.selected;
-                if visits.iter().any(|(id, u)| *id == target && u == url) {
+                if self.browser_tabs[index] != self.selected_tab {
+                    let key = self
+                        .runner
+                        .kernel()
+                        .find_first_by_test_id(&format!("tab-{}", self.browser_tabs[index]))
+                        .ok_or("missing tab control")?;
+                    let node = self.runner.kernel().node_by_key(key).unwrap().id;
+                    self.runner
+                        .dispatch(node, exact_runner::Event::Press)
+                        .map_err(|e| format!("{e:?}"))?;
+                }
+                if self
+                    .selected
+                    .iter()
+                    .any(|(id, u)| *id == target && u == url)
+                    && self.browser_tabs[index] == self.selected_tab
+                {
                     self.runner
                         .host_back_to(self.top, target)
                         .map_err(|e| format!("{e:?}"))?;
@@ -419,6 +454,8 @@ pub fn trace_plan(c: &Case, plan: exact_plan::Plan, title: String) -> Value {
         history_entries: 0,
         browser_urls: vec![],
         browser_visits: vec![],
+        browser_tabs: vec![],
+        selected_tab: String::new(),
         traversal: false,
     };
     t.frame();
