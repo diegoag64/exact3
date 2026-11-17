@@ -3,6 +3,7 @@ use exact_apple_session::Session;
 use exact_engine_api::{Answered as Asked, Cause, Engine, Event, Question};
 use exact_loader::Exchange;
 use exact_session_host::{Answered, Applied, Record, Through, Ticket, Verdict, Work};
+use exact_style::StyleRead;
 use serde_json::{json, Value};
 use std::{ffi::c_void, slice};
 #[derive(Default)]
@@ -98,6 +99,19 @@ impl Listener {
                     .ok_or("source file is missing")?
                     .clone();
                 Answered::Inspected { file, site }
+            }
+            Record::StyleTrace { test_id, property } => {
+                let node = Self::node(s, test_id)?.ok_or("no target; inspect a mounted test id")?;
+                let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+                let bundle = executable
+                    .parent()
+                    .ok_or("no app bundle; rebuild the development host")?;
+                let table = std::fs::read(bundle.join("hello.sites")).map_err(|e| e.to_string())?;
+                Answered::StyleTrace(
+                    s.engine()?
+                        .engine
+                        .style_trace_from(node, &property, &table)?,
+                )
             }
             Record::State(paths) => Answered::State(s.engine()?.engine.state(&paths)),
             Record::Mounted(sites) => Answered::Mounted(s.engine()?.engine.mounted(&sites)),

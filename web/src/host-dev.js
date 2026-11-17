@@ -30,13 +30,43 @@ r.sessionHost={
   texts:id=>hostTexts(hostFind(hostRows,id)),
   setTokens(styles,sites){hostStyles=styles;hostSites.splice(0,hostSites.length,...sites);prepared=view();commitView();},
   style(id,property){
-    const css=hostProperties[property];if(!css)throw Error('No development property '+property+'; use a published style property');
+    const schema=hostStyleSchema[property];if(!schema)throw Error('No schema style property '+property+'; use a schema style property');
+    const css=hostProperties[property];
     const node=this.node(id);if(!node)return null;
+    if(!css)return String(schema.value);
     const value=getComputedStyle(node).getPropertyValue(css);
     if(css!=='color')return value;
     if(!/^rgba?\(/.test(value))throw Error('Cannot normalise '+value+'; use an sRGB colour');
     const [red,green,blue,alpha=1]=value.match(/[\d.]+/g).map(Number);
     return '#'+[red,green,blue,Math.round(alpha*255)].map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');
+  },
+  styleTrace(id,property){
+    const schema=hostStyleSchema[property];if(!schema)throw Error('No schema style property '+property+'; use a schema style property');
+    const nodes=[...r.querySelectorAll('[data-site]')],number=n=>nodes.indexOf(n),numeric=/^(?:node )?([0-9]+)$/.exec(id);
+    const first=numeric&&Number(numeric[1])<=0xffffffff?nodes[Number(numeric[1])]:this.node(id);if(!first)throw Error('No mounted node '+id+'; use a mounted test id or node number');
+    const read=n=>{
+      const entry=hostSites[n.dataset.site],binding=entry?.origins.bindings[property],css=hostProperties[property];
+      let value=css?getComputedStyle(n).getPropertyValue(css):String(schema.value);
+      if(property==='text_color'&&/^rgba?\(/.test(value)){
+        const [red,green,blue,alpha=1]=value.match(/[\d.]+/g).map(Number);
+        value='#'+[red,green,blue,Math.round(alpha*255)].map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');
+      }
+      let own=binding&&n.style.getPropertyValue(css)!=='inherit',origin=own?binding:{kind:'default',owner:'css'};
+      if(!own&&schema.inherited){
+        for(let parent=n.parentElement;parent&&parent!==r;parent=parent.parentElement){
+          if(hostSites[parent.dataset.site]?.origins.bindings[property]){
+            origin={kind:'inherited',node:number(parent),property};
+            return [{node:number(n),property,value,origin},...read(parent)];
+          }
+        }
+      }
+      if(own){
+        const token=entry.site.tokens.find(([p])=>p===property)?.[1],links=entry.origins.tokens[token];
+        if(token&&links?.length)origin={kind:'token',name:token,binding,links};
+      }
+      return [{node:number(n),property,value,origin}];
+    };
+    return read(first);
   },
   inspect(id){
     const node=this.node(id),entry=node&&hostSites[node.dataset.site];

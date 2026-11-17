@@ -2195,16 +2195,14 @@ Its result, when it passes:
 ```text
 exact style: Print the value a style property has on a node.
 
-Usage: exact style [host] <test-id> --property <string>
+Usage: exact style [host] <test-id> <property>
 
-The property on the first node with the test id, as the host presents it or
-the engine resolves it: `#rrggbbaa` for text_color, `<n>px` for row_gap. A
-host that refuses `set-token` refuses this, naming that verb.
+The resolved value and source chain for any schema style property. Reading moves no checkpoint.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <test-id>, required. The node's test id.
 Arguments:
-  --property <string>  required. text_color or row_gap.
+  <property>  required. A schema style property.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.
@@ -2218,9 +2216,15 @@ Its result, when it passes:
 {
   "additionalProperties": false,
   "properties": {
+    "chain": {
+      "type": "array"
+    },
     "checkpoint": {
       "description": "`<turns>.<digest>`: what `exact reopen` takes.",
       "type": "string"
+    },
+    "origin": {
+      "type": "object"
     },
     "property": {
       "type": "string"
@@ -2354,16 +2358,14 @@ Its result, when it passes:
 ```text
 exact why: Say why a request, a state path or a node is as it is, from the record.
 
-Usage: exact why <subject>
+Usage: exact why [host] <subject> [<property>]
 
-A request: the turn that issued it and how it settled. A state path: the turn
-and assignment that last wrote it, before and after, and earlier writes by
-checkpoint. A node: its declaration and the turn that mounted it; an absent
-test id, the condition or list that keeps it out and why the state it reads is
-as it is. Moves no checkpoint.
+Explain a request, state, node or absent test id from the record. With a property, explain the node's style origin chain. Reading moves no checkpoint.
 
-Hosts: the session's engine.
+Hosts: web, ios; or none, for the session's engine.
 Target: <subject>, required. A ticket (`<n>` or `<session>/<n>`), a state path, a test id or `node <n>`.
+Arguments:
+  <property>  optional. A style property to explain on this node.
 Global flags: --json, --strict, --help.
 Side effects: none.
 Progress: none. Cancellation: instant.

@@ -14,7 +14,7 @@ pub const FEED: App = App {
     target: "entry",
     token_target: "row-1",
     token: "feed.ink",
-    declaration: "column gap=8 testId=\"entry\"",
+    declaration: "column gap=8 opacity=0.9 background-color=\"feed.wash\" testId=\"entry\"",
     inner: "              \"Feed entry\"",
 };
 pub const NOTES: App = App {
@@ -75,6 +75,7 @@ pub fn walk(
     let source = std::fs::read_to_string(&source_path).unwrap();
     if spec.token == "feed.ink" {
         lookups(&source, &mut at)?;
+        style_whys(app, &source, &mut at)?;
     }
     let design = std::fs::read(app.join("app.forma")).unwrap();
     let e = at("inspect origins", &["inspect", spec.token_target])?;
@@ -295,7 +296,9 @@ fn lookups(
         e["verdict"] != "pass" && e["findings"][0]["id"] == "session.no-target",
         &e,
     )?;
-    let error = source.find("text f.code testId=\"error\"").unwrap();
+    let error = source
+        .find("text f.code opacity=0.9 background-color=\"feed.wash\" testId=\"error\"")
+        .unwrap();
     let line = source[..error].matches('\n').count() + 1;
     let e = at(
         "lookup not mounted",
@@ -310,4 +313,106 @@ fn lookups(
 
 pub fn run_walk(app: &Path, host: Option<&str>, spec: &App) -> Result<usize, Wrong> {
     walk(app, host, spec, |name, words| run(app, name, words))
+}
+
+fn style_whys(
+    app: &Path,
+    source: &str,
+    at: &mut impl FnMut(&str, &[&str]) -> Result<Value, Wrong>,
+) -> Result<(), Wrong> {
+    let mut ids: Vec<_> = source
+        .split("testId=\"")
+        .skip(1)
+        .filter_map(|s| s.split_once('"').map(|(id, _)| id))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.extend(["row-1", "row-2", "id-1", "id-2"]);
+    for id in ids {
+        for property in ["opacity", "background_color", "direction"] {
+            let name = format!("why {id} {property}");
+            let e = at(&name, &["why", id, property])?;
+            check_style_trace(app, id, property, &e).map_err(|why| (name, why))?;
+            if id == "row-1" {
+                let style = at(&format!("style {id} {property}"), &["style", id, property])?;
+                require(
+                    "style and why share a record",
+                    style["result"]["chain"] == e["result"]["why"]["style"],
+                    &style,
+                )?;
+                let node = e["result"]["why"]["style"][0]["node"].to_string();
+                for target in [format!("node {node}"), node] {
+                    let numeric = at("why numeric node", &["why", &target, property])?;
+                    require(
+                        "numeric node and test id share a record",
+                        numeric["result"]["why"]["style"] == e["result"]["why"]["style"],
+                        &numeric,
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn check_style_trace(app: &Path, id: &str, property: &str, e: &Value) -> Result<(), String> {
+    let trace = e["result"]["why"]["style"]
+        .as_array()
+        .ok_or("no style trace")?;
+    let first = trace.first().ok_or("empty style trace")?;
+    let o = &first["origin"];
+    let expected = match property {
+        "opacity" => "authored",
+        "background_color" => "token",
+        _ => "inherited",
+    };
+    if o["kind"] != expected {
+        return Err(format!("{id} {property}: expected {expected}: {e}"));
+    }
+    let mut ranges = vec![];
+    match property {
+        "opacity" => {
+            ranges.push((&o["range"], "opacity"));
+        }
+        "background_color" => {
+            let links = o["links"].as_array().ok_or("no token links")?;
+            if o["name"] != "feed.wash" || links.len() != 2 {
+                return Err(format!("incomplete token chain: {e}"));
+            }
+            let printed = e["result"]["text"].as_str().ok_or("no printed trace")?;
+            for name in ["feed.wash", "feed.base"] {
+                if !printed.contains(&format!("token {name} at ")) {
+                    return Err(format!("missing printed token {name}: {e}"));
+                }
+            }
+            ranges.push((&o["binding"]["range"], "feed.wash"));
+            ranges.push((&links[0], "feed.wash"));
+            ranges.push((&links[1], "feed.base"));
+        }
+        _ => {
+            let ancestor = trace.get(1).ok_or("no ancestor record")?;
+            if o["node"] != ancestor["node"]
+                || o["property"] != property
+                || ancestor["origin"]["kind"] != "authored"
+            {
+                return Err(format!("bad ancestor reference: {e}"));
+            }
+            ranges.push((&ancestor["origin"]["range"], property));
+        }
+    }
+    for (range, needle) in ranges {
+        let file = range["file"].as_str().ok_or("no file")?;
+        let text = std::fs::read_to_string(app.join(file)).map_err(|e| e.to_string())?;
+        let start = range["start"].as_u64().ok_or("no start")? as usize;
+        let end = range["end"].as_u64().ok_or("no end")? as usize;
+        if !text.get(start..end).is_some_and(|s| s.contains(needle)) {
+            return Err(format!(
+                "{id} {property}: {file}:{start}..{end} does not set {needle}"
+            ));
+        }
+        if range["line"].as_u64().unwrap_or(0) == 0 || range["col"].as_u64().unwrap_or(0) == 0 {
+            return Err("no printed location".into());
+        }
+    }
+    Ok(())
 }

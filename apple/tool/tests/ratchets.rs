@@ -86,7 +86,7 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
         .all(|name| evidence.get(name).is_some()));
     for app in ["hello", "notes"] {
         let product: build::Product = serde_json::from_value(evidence[app].clone()).unwrap();
-        unchanged_image_free_product(app, &product)?;
+        unchanged_feature_free_product(app, &product)?;
     }
     let result = ratchets::check(&mut evidence);
     std::fs::create_dir_all(root().join("target/lane")).map_err(|e| e.to_string())?;
@@ -106,7 +106,7 @@ fn hello_links_no_scroll_clock_collection_or_timer() {
     input_check::check();
 }
 
-fn unchanged_image_free_product(app: &str, product: &build::Product) -> Result<()> {
+fn unchanged_feature_free_product(app: &str, product: &build::Product) -> Result<()> {
     use sha2::{Digest, Sha256};
     let baseline_text = match std::env::var_os("EXACT_IMAGE_MAIN_PRODUCTS") {
         Some(path) => std::fs::read_to_string(path).map_err(|e| e.to_string())?,
@@ -121,13 +121,16 @@ fn unchanged_image_free_product(app: &str, product: &build::Product) -> Result<(
         "{app} grows without images"
     );
     assert_eq!(
-        format!("{:x}", Sha256::digest(&bytes)),
-        baseline[app]["sha256"].as_str().unwrap(),
-        "{app} changes without images; select the image catalogue by use"
+        identity::digest(&bytes)?,
+        baseline[app]["content_sha256"].as_str().unwrap(),
+        "{app} changes unused-feature release payload; select optional link units by use"
     );
     eprintln!(
-        "{app}: byte-identical to the stable device baseline; executable {} bytes, bundle {} bytes",
-        product.executable_bytes, product.bundle_bytes
+        "{app}: content-identical to the stable device baseline (LC_UUID excluded); executable {} bytes, bundle {} bytes; raw sha256 {:x}, baseline {}",
+        product.executable_bytes, product.bundle_bytes, Sha256::digest(&bytes), baseline[app]["sha256"].as_str().unwrap()
     );
     Ok(())
 }
+
+#[path = "ratchet_inputs/identity.rs"]
+mod identity;

@@ -2,11 +2,13 @@
   "qualified_main": "e2cfd990016be73ca4cdcd667fd50d94d662e36b",
   "hello": {
     "executable_bytes": 4201008,
-    "sha256": "bcd35b3c66ce0f43a541ba22cfeeaa29e394a793f75bd5552e609bdcf433fbf8"
+    "sha256": "bcd35b3c66ce0f43a541ba22cfeeaa29e394a793f75bd5552e609bdcf433fbf8",
+    "content_sha256": "5244d63b4addb1fac1fddfd43399b203caa54de1c40b65e5d57580b672c74764"
   },
   "notes": {
     "executable_bytes": 4608672,
-    "sha256": "a1c275f566cc58936ae8e89390b4f6e9cd6ee9ac6711a5e06f976efa6df5b72b"
+    "sha256": "a1c275f566cc58936ae8e89390b4f6e9cd6ee9ac6711a5e06f976efa6df5b72b",
+    "content_sha256": "294a35df1245b2f35d9d067282fbf9e06a085f193bf31e4a8e5cf10c42515073"
   },
   "reference_merge": "e5f6d945"
 }

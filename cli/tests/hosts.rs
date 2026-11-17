@@ -82,14 +82,13 @@ fn a_host_the_session_cannot_hold_is_refused_by_name() {
 
 /// The driving session rows list `web` and `ios`, whose host the parser hands
 /// to the session (`exact open web /` and `exact set-token web …` outside an app are the
-/// session's refusal, not the parser's); the record's readers, `record` and `why`, list
-/// none, and refuse a host by name.
+/// session's refusal, not the parser's). `record` is engine-only; `why` also reads host style records.
 #[test]
 fn session_rows_take_the_hosts_they_list() {
     let session_rows = exact_cli::table::OPERATIONS.iter().filter(|o| o.engine);
     let listed: Vec<(&str, usize)> = session_rows.map(|o| (o.verb, o.hosts.len())).collect();
     assert_eq!(listed.len(), 20, "{listed:?}");
-    let engine_only = |v: &str| ["record", "why"].contains(&v);
+    let engine_only = |v: &str| v == "record";
     let expected = |&(v, n): &(&str, usize)| n == if engine_only(v) { 0 } else { 2 };
     assert!(listed.iter().all(expected), "{listed:?}");
 
@@ -97,9 +96,9 @@ fn session_rows_take_the_hosts_they_list() {
         let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
         exact_cli::run(&words, Path::new("."))
     };
-    let envelope = run(&["why", "web", "2"]);
+    let envelope = run(&["record", "web", "2"]);
     assert_eq!(envelope.findings[0].id, "cli.host-unsupported");
-    let message = "`why` acts on the session's engine, and the session holds no `web`";
+    let message = "`record` acts on the session's engine, and the session holds no `web`";
     assert_eq!(envelope.findings[0].message, message);
     let envelope = run(&["open", "web", "/"]);
     assert_eq!(envelope.findings[0].id, "session.no-app");

@@ -287,6 +287,24 @@ pub(crate) fn script(
                 .map(|(id, css, _)| (id.name(), *css))
                 .collect::<std::collections::BTreeMap<_, _>>())
         ));
+        let defaults = exact_kernel::StyleProps::default();
+        let schema = exact_kernel::StyleId::ALL
+            .into_iter()
+            .map(|id| {
+                let mut value = String::new();
+                exact_runner::agent::row_json(id, defaults.get(id), &mut value);
+                let value: serde_json::Value =
+                    serde_json::from_str(&value).expect("the schema default prints JSON");
+                (
+                    id.name(),
+                    serde_json::json!({"inherited":id.inherited(),"value":value}),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        js.push_str(&format!(
+            "const hostStyleSchema={};",
+            serde_json::json!(schema)
+        ));
         js.push_str(if routed {
             "const hostURL=()=>routeTop()[2];function hostOpen(raw){let url;try{url=routeURL(raw,true).url;}catch(error){return {Err:error};}const result=turn(()=>{nav=routeMove(hostApplied?'go':'open',nav,url);});if(result==='CommitRefused')throw turn.error;return {Ok:url};}"
         } else {

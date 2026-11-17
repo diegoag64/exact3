@@ -36,6 +36,26 @@ pub fn feed(app: &Path, original: &Path) {
     );
     let surface = surface.replace(anchor,
         "            column gap=8 testId=\"entry\" aria-label=[\n              \"Feed entry\"\n            ].join(\"\")\n              text entry.title color=\"feed.ink\" testId=`row-${entry.id}`\n              text entry.id testId=`id-${entry.id}`");
+    let surface = surface
+        .lines()
+        .map(|line| {
+            if line.contains(" testId=") {
+                assert_eq!(line.matches(" testId=").count(), 1);
+                line.replacen(
+                    " testId=",
+                    " opacity=0.9 background-color=\"feed.wash\" testId=",
+                    1,
+                )
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let anchor = "    column\n";
+    assert_eq!(surface.matches(anchor).count(), 1);
+    let surface = surface.replacen(anchor, "    column direction=\"ltr\"\n", 1);
     std::fs::write(path, surface).unwrap();
     std::fs::write(
         app.join("walk.json"),
@@ -44,7 +64,7 @@ pub fn feed(app: &Path, original: &Path) {
     .unwrap();
     std::fs::write(
         app.join("app.forma"),
-        "forma feed\n\ntheme\n  feed.ink = #1d4ed8  scheme=fixed\n",
+        "forma feed\n\ntheme\n  feed.ink = #1d4ed8  scheme=fixed\n  feed.base = #ffffff  scheme=fixed\n  feed.wash = feed.base  scheme=fixed\n",
     )
     .unwrap();
 }

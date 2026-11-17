@@ -1,0 +1,108 @@
+//! Both style and why read the same development resolution record.
+use super::*;
+use exact_style_api::{StyleOrigin, StyleRange, StyleTrace};
+
+fn range(r: &StyleRange) -> String {
+    format!("{}:{}:{}", r.file, r.line, r.col)
+}
+fn origin(o: &StyleOrigin, app: &Path, out: &mut String) -> Result<(), String> {
+    match o {
+        StyleOrigin::Authored { range: r } => {
+            out.push_str(&format!("  authored at {}\n", range(r)))
+        }
+        StyleOrigin::Shared {
+            declaration,
+            applying,
+        } => out.push_str(&format!(
+            "  shared style at {} applied at {}\n",
+            range(declaration),
+            range(applying)
+        )),
+        StyleOrigin::ComponentDefault { range: r } => {
+            out.push_str(&format!("  component default at {}\n", range(r)))
+        }
+        StyleOrigin::Token {
+            name: _,
+            binding,
+            links,
+        } => {
+            origin(binding, app, out)?;
+            for link in links {
+                let source =
+                    std::fs::read_to_string(app.join(&link.file)).map_err(|e| e.to_string())?;
+                let declaration = source
+                    .get(link.start as usize..link.end as usize)
+                    .ok_or("token source range is invalid; rebuild development sites")?;
+                let name = declaration
+                    .split(|c: char| c.is_whitespace() || c == ':' || c == '=')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("token source has no name; rebuild development sites")?;
+                out.push_str(&format!("  token {name} at {}\n", range(link)));
+            }
+        }
+        StyleOrigin::Inherited { node, property } => {
+            out.push_str(&format!("  inherited from node {node} {property}\n"))
+        }
+        StyleOrigin::Default { owner } => out.push_str(&format!(
+            "  {} default\n",
+            match owner {
+                exact_style_api::DefaultOwner::Css => "CSS",
+                exact_style_api::DefaultOwner::Platform => "platform",
+            }
+        )),
+    }
+    Ok(())
+}
+fn text(trace: &StyleTrace, app: &Path) -> Result<String, String> {
+    let mut out = String::new();
+    for row in trace {
+        out.push_str(&format!(
+            "node {} {} = {}\n",
+            row.node, row.property, row.value
+        ));
+        origin(&row.origin, app, &mut out)?;
+    }
+    Ok(out)
+}
+pub fn read(request: &Request, why: bool) -> Outcome {
+    run(request, |r, client| {
+        let property = request.string("property").unwrap_or_default().to_string();
+        exact_style::style_property(&property).map_err(|e| explained(ids::SESSION_NO_TARGET, e))?;
+        let subject = target(r).to_string();
+        let trace = match r.host {
+            None => ask(
+                client,
+                Op::StyleTrace {
+                    target: subject.clone(),
+                    property: property.clone(),
+                },
+                pick!(Answer::StyleTrace, t=>t),
+            )?
+            .map_err(|e| explained(ids::SESSION_NO_TARGET, e))?,
+            Some(host) => match on(
+                client,
+                host,
+                Record::StyleTrace {
+                    test_id: subject.clone(),
+                    property: property.clone(),
+                },
+            )? {
+                Hosted::StyleTrace(trace) => trace,
+                answer => return Err(other(answer)),
+            },
+        };
+        let value = trace
+            .first()
+            .ok_or_else(|| internal("the style reader returned no record"))?
+            .value
+            .clone();
+        let text = text(&trace, &r.cwd).map_err(|e| explained(ids::SESSION_NO_TARGET, e))?;
+        let result = if why {
+            json!({"checkpoint":client.checkpoint(),"session":session_name(r),"subject":subject,"text":text,"why":{"style":trace}})
+        } else {
+            json!({"checkpoint":client.checkpoint(),"target":subject,"property":property,"value":value,"origin":trace[0].origin,"chain":trace})
+        };
+        Ok(Outcome::new(result, text))
+    })
+}

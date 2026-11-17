@@ -216,6 +216,17 @@ impl Interim {
                     _ => return Err(other()),
                 }
             }
+            Record::StyleTrace { test_id, property } => Answered::StyleTrace(
+                said!(
+                    self,
+                    Op::StyleTrace {
+                        target: test_id,
+                        property
+                    },
+                    Said::StyleTrace
+                )
+                .map_err(|e| explained(ids::SESSION_NO_TARGET, e))?,
+            ),
             Record::Style { test_id, property } => {
                 let node = self.node(&test_id)?;
                 let read = |n| exact_session::resolved(&self.scene.tables(), n, &property);

@@ -47,6 +47,7 @@ use exact_engine_api::{Call, Calls, Engine};
 use exact_engine_calls::AppSources;
 use exact_engine_interim::{Calling, Interim};
 use exact_scene::{Side, Tables, TextColour};
+use exact_style::StyleRead;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::fs::MetadataExt;
@@ -109,6 +110,11 @@ pub trait Resolved {
     fn screen(&self) -> Result<Vec<String>, String>;
     /// The scene as a whole snapshot would carry it; none before the app has a root.
     fn resolved(&self) -> Result<Option<Tables>, String>;
+    fn style_trace(
+        &mut self,
+        node: u32,
+        property: &str,
+    ) -> Result<exact_style_api::StyleTrace, String>;
 }
 
 /// An engine's app calls (LLP 1172.005 E20), which the session asks its carrier.
@@ -131,6 +137,13 @@ impl Carries for Calling<AppSources> {
 }
 
 impl Resolved for Interim {
+    fn style_trace(
+        &mut self,
+        node: u32,
+        property: &str,
+    ) -> Result<exact_style_api::StyleTrace, String> {
+        StyleRead::style_trace(self, node, property)
+    }
     fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
         self.state(paths)
     }
@@ -144,6 +157,13 @@ impl Resolved for Interim {
 }
 
 impl Resolved for Calling<AppSources> {
+    fn style_trace(
+        &mut self,
+        node: u32,
+        property: &str,
+    ) -> Result<exact_style_api::StyleTrace, String> {
+        StyleRead::style_trace(&mut **self, node, property)
+    }
     fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
         (**self).state(paths)
     }

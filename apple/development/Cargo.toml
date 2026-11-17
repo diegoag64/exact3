@@ -7,6 +7,8 @@ publish = false
 [lib]
 crate-type = ["staticlib", "rlib"]
 [dependencies]
+exact-style = { path = "../../engine/style" }
+exact-style-api = { path = "../../engine/style/api" }
 exact-apple-session = { path = ".." }
 exact-apple-images = { path = "../images" }
 exact-engine-api = { path = "../../engine/api" }

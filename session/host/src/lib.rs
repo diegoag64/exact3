@@ -33,6 +33,10 @@ pub enum Record {
     /// The committed values of these root state paths, in the persisted text form.
     State(Vec<String>),
     /// Boot the app at a URL, or navigate it there.
+    StyleTrace {
+        test_id: String,
+        property: String,
+    },
     Open(String),
     /// Press the first node with this test id.
     Press(String),
@@ -100,6 +104,7 @@ impl Record {
     /// every host answers.
     pub fn verb(&self) -> Option<&'static str> {
         Some(match self {
+            Record::StyleTrace { .. } => "style",
             Record::Open(_) => "open",
             Record::Press(_) => "press",
             Record::Type { .. } => "type",
@@ -127,6 +132,7 @@ pub enum Answered {
     /// Each asked state path's committed value, or why the host cannot read one.
     State(Result<Vec<String>, String>),
     /// The canonical URL, or the router's refusal.
+    StyleTrace(exact_style_api::StyleTrace),
     Opened(Result<String, Unrouted>),
     /// A press, a typing or a Back: the engine's verdict on its turn, and how it got there.
     Input {

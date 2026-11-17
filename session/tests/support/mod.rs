@@ -431,6 +431,13 @@ fn relay(
             }
             Seed::AnswersLastEdit if memory.edited.is_some() => {
                 let read = match () {
+                    _ if op.get("style_trace").is_some() => {
+                        Some(&mut reply["result"]["Ok"]["style_trace"]["Ok"][0]["value"])
+                    }
+                    _ if record.get("style_trace").is_some() => Some(
+                        &mut reply["result"]["Ok"]["host"]["result"]["Ok"]["style_trace"][0]
+                            ["value"],
+                    ),
                     _ if op.get("style").is_some() => {
                         Some(&mut reply["result"]["Ok"]["style"]["Ok"])
                     }
@@ -670,6 +677,13 @@ impl exact_session::Carries for Stub {
 }
 
 impl exact_session::Resolved for Stub {
+    fn style_trace(
+        &mut self,
+        node: u32,
+        property: &str,
+    ) -> Result<exact_style_api::StyleTrace, String> {
+        exact_session::Resolved::style_trace(&mut self.0, node, property)
+    }
     fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
         self.0.state(paths)
     }

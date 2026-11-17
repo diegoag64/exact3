@@ -827,6 +827,7 @@ impl Parser {
                     span: aspan,
                 });
             }
+            self.record_extent(aspan);
             attrs.push(Attr {
                 name: aname,
                 value,
@@ -1244,6 +1245,7 @@ impl Parser {
                 self.unquoted_percent(&name)?;
                 let value = self.attr_value()?;
                 self.unquoted_unit(&name, &value)?;
+                self.record_extent(aspan);
                 if attrs.iter().any(|a: &Attr| a.name == name) {
                     return Err(SyntaxError {
                         id: "syntax-duplicate-attr",

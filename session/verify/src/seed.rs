@@ -67,6 +67,13 @@ impl exact_session::Carries for Panics {
 }
 
 impl exact_session::Resolved for Panics {
+    fn style_trace(
+        &mut self,
+        node: u32,
+        property: &str,
+    ) -> Result<exact_style_api::StyleTrace, String> {
+        exact_session::Resolved::style_trace(&mut self.0, node, property)
+    }
     fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
         self.0.state(paths)
     }

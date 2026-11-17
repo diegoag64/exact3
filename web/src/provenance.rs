@@ -73,6 +73,7 @@ pub(crate) fn sites(
                 .get(0, id as u64)
                 .ok_or("A node has no development site; rebuild the mapped plan")?;
             Ok(serde_json::json!({"file":at.path,"position":at.position,
+            "origins":style_origins(&table,plan,id as u64),
             "site":{"source":{"file":0,"start":at.range[0],"end":at.range[1]},"tokens":[]}}))
         })
         .collect()
@@ -81,3 +82,35 @@ pub(crate) fn sites(
 #[cfg(test)]
 #[path = "provenance_tests.rs"]
 mod tests;
+
+fn style_origins(
+    table: &contract::DevelopmentTable,
+    plan: &exact_plan::Plan,
+    site: u64,
+) -> serde_json::Value {
+    use serde_json::json;
+    let range = |s: &contract::DevelopmentLocation| json!({"file":s.path,"start":s.range[0],"end":s.range[1],"line":s.position[0],"col":s.position[1],"end_line":s.position[2],"end_col":s.position[3]});
+    let mut origins = serde_json::Map::new();
+    for row in exact_kernel::StyleId::ALL {
+        let key = (site << 32) | row as u64;
+        let origin = if let Some(s) = table.get(3, key) {
+            json!({"kind":"authored","range":range(s)})
+        } else if let Some(s) = table.get(4, key) {
+            json!({"kind":"shared","declaration":range(s),"applying":range(table.get(7,key).expect("a shared binding has an applying site"))})
+        } else if let Some(s) = table.get(5, key) {
+            json!({"kind":"component_default","range":range(s)})
+        } else {
+            continue;
+        };
+        origins.insert(row.name().into(), origin);
+    }
+    let mut tokens = serde_json::Map::new();
+    for (i, t) in plan.theme.iter().enumerate() {
+        let mut links = vec![];
+        while let Some(s) = table.get(6, ((i as u64) << 32) | links.len() as u64) {
+            links.push(range(s));
+        }
+        tokens.insert(plan.str(t.name).into(), json!(links));
+    }
+    json!({"bindings":origins,"tokens":tokens})
+}

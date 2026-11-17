@@ -31,6 +31,8 @@ members = [
     "engine/cost",
     "engine/host",
     "engine/interim",
+    "engine/style",
+    "engine/style/api",
     "engine/slice",
     "engine/shell",
     "engine/worker",

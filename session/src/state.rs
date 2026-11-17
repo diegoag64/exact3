@@ -264,6 +264,27 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             }
             Op::Open(url) => Answer::Opened(self.engine.open(&url).map_err(Into::into)),
             Op::Url => Answer::Url(self.engine.url()),
+            Op::StyleTrace { target, property } => {
+                let result = (|| {
+                    exact_style::style_property(&property)?;
+                    let node = match target
+                        .strip_prefix("node ")
+                        .unwrap_or(&target)
+                        .parse::<u32>()
+                        .ok()
+                    {
+                        Some(node) => node,
+                        None => match self.engine.sync(Question::Find {
+                            test_id: target.clone(),
+                        }) {
+                            Ok(Answered::Node(Some(node))) => node,
+                            _ => return Err(format!("no node has test id `{target}`")),
+                        },
+                    };
+                    self.engine.style_trace(node, &property)
+                })();
+                Answer::StyleTrace(result)
+            }
             Op::Design => {
                 let app = self
                     .app

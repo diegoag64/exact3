@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+exact-style-api = { path = "../../engine/style/api" }
 exact-engine-api = { path = "../../engine/api" }
 exact-session-host = { path = "../host" }
 exact-studio-api = { path = "../../studio/api" }

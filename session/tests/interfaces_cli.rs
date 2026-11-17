@@ -15,7 +15,7 @@ fn feed_four_rows_engine() {
     let result = interfaces::run_walk(&app, None, &FEED);
     let _ = exact(&app, &["close"]);
     eprintln!("feed engine four rows: {result:?}");
-    assert_eq!(result, Ok(56));
+    assert_eq!(result, Ok(116));
 }
 
 #[test]
@@ -37,6 +37,11 @@ enum Seed {
     NoSource,
     LiteralToken,
     Keyless,
+    WrongStyleRange,
+    InheritedAuthored,
+    MissingLink,
+    WrongLinkName,
+    WrongNumericNode,
 }
 
 fn seeded(seed: Seed) -> String {
@@ -52,7 +57,7 @@ fn seeded(seed: Seed) -> String {
         match (seed, name) {
             (Seed::Enclosing, "lookup inner line") => {
                 // The source's root encloses the inner declaration, but did not make it.
-                let parent = source.find("column\n").unwrap();
+                let parent = source.find("column direction=\"ltr\"\n").unwrap();
                 let line = source[..parent].bytes().filter(|b| *b == b'\n').count() + 1;
                 let position = format!("app.contract:{line}:5");
                 let enclosing =
@@ -83,6 +88,28 @@ fn seeded(seed: Seed) -> String {
                 for node in e["result"]["nodes"].as_array_mut().unwrap() {
                     node["keys"] = json!(null);
                 }
+            }
+            (Seed::WrongStyleRange, "why row-1 opacity") => {
+                e["result"]["why"]["style"][0]["origin"]["range"] =
+                    json!({"file":"app.contract","start":0,"end":11,"line":1,"col":1});
+            }
+            (Seed::InheritedAuthored, "why row-1 direction") => {
+                e["result"]["why"]["style"][0]["origin"]["kind"] = json!("authored");
+            }
+            (Seed::WrongNumericNode, "why numeric node") => {
+                e["result"]["why"]["style"][0]["node"] = json!(999999);
+            }
+            (Seed::WrongLinkName, "why row-1 background_color") => {
+                let text = e["result"]["text"].as_str().unwrap();
+                assert_eq!(text.matches("token feed.base at ").count(), 1);
+                e["result"]["text"] =
+                    json!(text.replace("token feed.base at ", "token feed.wash at "));
+            }
+            (Seed::MissingLink, "why row-1 background_color") => {
+                e["result"]["why"]["style"][0]["origin"]["links"]
+                    .as_array_mut()
+                    .unwrap()
+                    .pop();
             }
             _ => {}
         }
@@ -154,4 +181,30 @@ fn seeded_inspection_surfaces_refuse_missing_and_repeated_text_anchors() {
         .unwrap();
         assert!(std::panic::catch_unwind(|| interfaces::notes(&original)).is_err());
     }
+}
+
+#[test]
+fn seeded_style_origin_at_another_declaration_is_refused() {
+    assert_eq!(seeded(Seed::WrongStyleRange), "why row-1 opacity");
+}
+#[test]
+fn seeded_inheritance_reported_as_authored_is_refused() {
+    assert_eq!(seeded(Seed::InheritedAuthored), "why row-1 direction");
+}
+#[test]
+fn seeded_token_chain_without_a_link_is_refused() {
+    assert_eq!(seeded(Seed::MissingLink), "why row-1 background_color");
+}
+
+#[test]
+fn seeded_token_chain_with_the_outer_name_twice_is_refused() {
+    assert_eq!(seeded(Seed::WrongLinkName), "why row-1 background_color");
+}
+
+#[test]
+fn seeded_numeric_node_at_another_node_is_refused() {
+    assert_eq!(
+        seeded(Seed::WrongNumericNode),
+        "numeric node and test id share a record"
+    );
 }

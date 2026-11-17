@@ -130,6 +130,8 @@ pub(super) fn designs(
             });
             sources.digests.push(digest(&design.text));
             sources.texts.push(design.text.as_str().into());
+            sources.homes.resize(sources.paths.len(), None);
+            *sources.homes.last_mut().expect("the design is a source") = Some(design.home.clone());
             design.source_id = (sources.paths.len() - 1) as u32;
             design
         })

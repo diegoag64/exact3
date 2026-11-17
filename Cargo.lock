@@ -526,6 +526,8 @@ dependencies = [
  "exact-engine-interim",
  "exact-loader",
  "exact-session-host",
+ "exact-style",
+ "exact-style-api",
  "serde_json",
 ]
 
@@ -1116,6 +1118,7 @@ dependencies = [
  "exact-engine-carrier",
  "exact-engine-interim",
  "exact-engine-slice",
+ "exact-kernel",
  "exact-location",
  "exact-op",
  "exact-plan",
@@ -1126,6 +1129,9 @@ dependencies = [
  "exact-session-host-interim",
  "exact-session-web",
  "exact-studio",
+ "exact-style",
+ "exact-style-api",
+ "libc",
  "serde_json",
 ]
 
@@ -1137,6 +1143,7 @@ dependencies = [
  "exact-scene",
  "exact-session-host",
  "exact-studio-api",
+ "exact-style-api",
  "serde",
  "serde_json",
 ]
@@ -1149,6 +1156,7 @@ dependencies = [
  "exact-diag",
  "exact-engine-api",
  "exact-location",
+ "exact-style-api",
  "serde",
  "serde_json",
 ]
@@ -1211,6 +1219,7 @@ dependencies = [
  "exact-scene",
  "exact-session",
  "exact-session-verify-api",
+ "exact-style-api",
  "serde_json",
 ]
 
@@ -1292,6 +1301,27 @@ dependencies = [
  "exact-studio",
  "serde_json",
  "toml 1.2.1+spec-1.1.0",
+]
+
+[[package]]
+name = "exact-style"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-kernel",
+ "exact-plan",
+ "exact-runner",
+ "exact-style-api",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-style-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

@@ -768,26 +768,7 @@ pub fn reopen(request: &Request) -> Outcome {
 /// the engine's resolved scene. It serves `set-token`, so a host that refuses that verb
 /// refuses this read by naming it.
 pub fn style(request: &Request) -> Outcome {
-    let property = request.string("property").unwrap_or_default().to_string();
-    run(request, |r, client| {
-        let (test_id, property) = (target(r).to_string(), property.clone());
-        let (no, read) = (
-            |e| explained(ids::SESSION_NO_TARGET, e),
-            pick!(Answer::Style, v => v),
-        );
-        let value = match r.host {
-            None => ask(client, Op::Style { test_id, property }, read)?,
-            Some(host) => match on(client, host, Record::Style { test_id, property })? {
-                Hosted::Style(value) => Ok(value),
-                answered => return Err(other(answered)),
-            },
-        };
-        let (target, property) = (target(r), request.string("property").unwrap_or_default());
-        let none = format!("`{target}` presents no `{property}`: no node has it, or it sets none");
-        let value = value.map_err(no)?.ok_or_else(|| no(none))?;
-        let result = json!({ "checkpoint": client.checkpoint(), "target": target, "property": property, "value": value });
-        Ok(Outcome::new(result, format!("{value}\n")))
-    })
+    style_reader::read(request, false)
 }
 
 /// End the session, or with a host close that host alone. Each host's refusal to close is
@@ -852,6 +833,9 @@ pub fn turns_recorded(request: &Request) -> Outcome {
 
 /// Why a request or a state path is as it is, answered from the record.
 pub fn why(request: &Request) -> Outcome {
+    if request.string("property").is_some() {
+        return style_reader::read(request, true);
+    }
     run(request, |r, client| {
         let subject = target(r).to_string();
         let answered = ask(client, Op::Why(subject.clone()), pick!(Answer::Why, w => w))?;
@@ -1060,3 +1044,6 @@ pub(crate) fn open_host(
         findings: done.findings,
     }
 }
+
+#[path = "style.rs"]
+mod style_reader;

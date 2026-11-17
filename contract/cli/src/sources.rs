@@ -424,6 +424,8 @@ fn design(
             },
             |p| p.to_string_lossy().replace('\\', "/"),
         );
+    sources.homes.resize(sources.paths.len(), None);
+    *sources.homes.last_mut().expect("the design is a source") = Some(home.clone());
     Ok(Some(contract_syntax::DesignSource {
         path: path.display().to_string(),
         home,

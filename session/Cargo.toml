@@ -7,6 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+exact-style = { path = "../engine/style" }
+exact-style-api = { path = "../engine/style/api" }
 contract = { path = "../contract/cli" }
 contract-lower = { path = "../contract/lower" }
 contract-syntax = { path = "../contract/syntax" }
@@ -26,7 +28,11 @@ exact-studio = { path = "../studio" }
 serde_json = "1"
 
 [dev-dependencies]
+exact-kernel = { path = "../kernel" }
 caltrain-data = { path = "../apps/caltrain/data" }
 exact-engine-slice = { path = "../engine/slice" }
 exact-session-host-interim = { path = "host/interim" }
 exact-session-web = { path = "web" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libc = "0.2"

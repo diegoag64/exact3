@@ -1362,3 +1362,17 @@ package = "exact-apple-tool"
 paths = ["apple", "engine", "scene", "kernel", "plan", "runner", "contract", "apps/hello", "apps/notes"]
 requires = ["xcrun --sdk iphoneos --show-sdk-path"]
 reason = "Hello and notes device executables and every unsigned bundle file have identical SHA-256 hashes in two checkouts with different path lengths; the temporary checkout and its target are removed."
+
+[[unit]]
+check = "cargo test -p exact-style"
+gate = false
+package = "exact-style"
+paths = ["engine/style/src", "engine/style/Cargo.toml"]
+reason = "The origin acceptance and its seeds block in exact-session's style_origins tests. This package-only compile check declares the selected reader's package explicitly."
+
+[[unit]]
+check = "cargo test -p exact-style-api"
+gate = false
+package = "exact-style-api"
+paths = ["engine/style/api"]
+reason = "Origin field shapes and serialized records block in exact-session's style_origins tests. This package-only compile check declares the development interface package explicitly."

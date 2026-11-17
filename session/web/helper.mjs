@@ -82,6 +82,7 @@ async function act(record){
       await settle();
       return {scrolled:{position,through:'platform'}};
     }
+    case 'style_trace': return {style_trace:await evaluate(`${surface}.styleTrace(${JSON.stringify(value.test_id)},${JSON.stringify(value.property)})`)};
     case 'style': return {style:await evaluate(`${surface}.style(${JSON.stringify(value.test_id)},${JSON.stringify(value.property)})`)};
     case 'press': await inputBox(value);break;
     case 'type': {

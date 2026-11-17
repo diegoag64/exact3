@@ -24,6 +24,10 @@ pub struct Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
+    StyleTrace {
+        target: String,
+        property: String,
+    },
     Design,
     Studio {
         op: exact_studio_api::Op,
@@ -154,6 +158,7 @@ pub struct Reply {
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
     Studio(Result<exact_studio_api::Said, exact_studio_api::Refused>),
+    StyleTrace(Result<exact_style_api::StyleTrace, String>),
     Design(String),
     State(Result<Vec<String>, String>),
     Screen(Result<Vec<String>, String>),

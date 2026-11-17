@@ -9,6 +9,8 @@ use std::io::Write;
 
 #[path = "component_costs.rs"]
 mod component_costs;
+#[path = "style_sites.rs"]
+mod style_sites;
 
 /// Compiler-owned locations for plan nodes and named declarations.
 /// Source files resolve through each span's identity, including slot fills and
@@ -579,13 +581,25 @@ impl SourceMap {
         let nodes = (0..self.sites.nodes.len()).map(|id| (0, id as u64));
         let writes = self.sites.writes.iter().map(|(pc, _)| (1, *pc));
         let regions = (0..self.sites.region_spans.len()).map(|id| (2, id as u64));
-        for (kind, id) in nodes.chain(writes).chain(regions) {
-            let (_, (span, end)) = match kind {
-                0 => self.node(id as usize),
-                1 => self.write(id),
-                _ => self.region(id as usize),
-            }
-            .ok_or("development sites: missing source range; rebuild the mapped plan")?;
+        let styles = self.style_sites(plan)?;
+        let ordinary = nodes
+            .chain(writes)
+            .chain(regions)
+            .map(|(kind, id)| (kind, id, None));
+        for (kind, id, style) in
+            ordinary.chain(styles.into_iter().map(|(k, i, s, e)| (k, i, Some((s, e)))))
+        {
+            let (span, end) = if let Some(style) = style {
+                style
+            } else {
+                match kind {
+                    0 => self.node(id as usize),
+                    1 => self.write(id),
+                    _ => self.region(id as usize),
+                }
+                .ok_or("development sites: missing source range; rebuild the mapped plan")?
+                .1
+            };
             let path = self
                 .sources
                 .home(span.source_id as usize)
@@ -666,7 +680,7 @@ impl SourceMap {
             for value in &mut n {
                 *value = u32::from_le_bytes(take(input, 4)?.try_into().ok()?);
             }
-            if kind > 2
+            if kind > 7
                 || !public_path(&path)
                 || n[0] > n[1]
                 || n[2..].contains(&0)
@@ -751,7 +765,7 @@ mod portable_tests {
             inputs(&root.join(dir), &mut files);
         }
         files.sort();
-        let (mut compiled, mut constructed) = (0, 0);
+        let (mut compiled, mut constructed, mut style_writes) = (0, 0, 0);
         let mut failures = vec![];
         for path in &files {
             let Ok((plan, map)) = crate::compile_path_mapped(path) else {
@@ -763,6 +777,14 @@ mod portable_tests {
                 Ok(table) => {
                     constructed += 1;
                     let table = SourceMap::read_development_table(&table, &bytes).unwrap();
+                    let (writes, missing) = style_writers(&plan, &table);
+                    style_writes += writes;
+                    failures.extend(
+                        missing
+                            .into_iter()
+                            .map(|e| format!("{}: {e}", path.display())),
+                    );
+
                     if let Err(e) = compare(&map, &table, path.parent().unwrap()) {
                         failures.push(format!("{}: {e}", path.display()));
                     }
@@ -774,7 +796,63 @@ mod portable_tests {
             "portable inputs {}, compiled {compiled}, constructed {constructed}",
             files.len()
         );
+        println!(
+            "compiler style writers {style_writes}; accepted {compiled}/{} inputs",
+            files.len()
+        );
+        assert!(
+            compiled >= 119,
+            "the census must accept at least 119 corpus inputs"
+        );
+        assert!(
+            style_writes > 0,
+            "the census must observe emitted style writers"
+        );
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    fn style_writers(plan: &exact_plan::Plan, table: &DevelopmentTable) -> (usize, Vec<String>) {
+        let (mut writes, mut failures) = (0, vec![]);
+        for (node, row) in plan.nodes.iter().enumerate() {
+            for binding in row.bindings.iter().map(|b| plan.binding(b)) {
+                if binding.kind != exact_plan::BindingKind::Style {
+                    continue;
+                }
+                let id = ((node as u64) << 32) | binding.id as u64;
+                let count = [3, 4, 5]
+                    .into_iter()
+                    .filter(|kind| table.get(*kind, id).is_some())
+                    .count();
+                if count != 1 {
+                    failures.push(format!(
+                        "node {node} row {} has {count} origins",
+                        binding.id
+                    ));
+                }
+                writes += 1;
+            }
+        }
+        (writes, failures)
+    }
+    #[test]
+    fn seeded_style_writer_without_an_origin_is_refused() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes");
+        let (plan, map) = crate::compile_path_mapped(&root.join("app.contract")).unwrap();
+        let bytes = map.development_table(&plan.encode(), &root).unwrap();
+        let mut table = SourceMap::read_development_table(&bytes, &plan.encode()).unwrap();
+        let (writers, failures) = style_writers(&plan, &table);
+        assert!(writers > 0 && failures.is_empty());
+        let key = *table
+            .0
+            .keys()
+            .find(|(kind, _)| (3..=5).contains(kind))
+            .unwrap();
+        table.0.remove(&key).unwrap();
+        let (seeded_writers, failures) = style_writers(&plan, &table);
+        assert_eq!(seeded_writers, writers);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].ends_with("has 0 origins"));
+        eprintln!("writer census refuses a missing origin: {}", failures[0]);
     }
 
     fn resign(bytes: &mut [u8]) {
