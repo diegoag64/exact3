@@ -166,19 +166,38 @@ pub(crate) fn record<S: Sink>(
     }
     let weight = props.heading().is_none() && authored.has(StyleId::FontWeight);
     let aligns = authored.has(StyleId::TextAlign);
-    if weight || aligns {
+    let geometry = false;
+    #[cfg(exact_typography)]
+    // The optional catalogue retains natural metrics too, including after class removal.
+    let geometry = text_kind;
+    if weight || aligns || geometry {
         let alignment =
             if alignment == TextAlign::End { n.paragraph().text_align } else { alignment };
-        row(
-            sink,
-            TextStyle::new(
-                node,
-                if weight { n.text_style().font_weight.into() } else { 0 },
-                if aligns { alignment as u32 + 1 } else { 0 },
-                n.style.mask.has(StyleId::FontWeight).into(),
-            ),
-            String::new,
-        )?;
+        #[cfg(not(exact_typography))]
+        let typography = TextStyle::new(
+            node,
+            if weight { n.text_style().font_weight.into() } else { 0 },
+            if aligns { alignment as u32 + 1 } else { 0 },
+            n.style.mask.has(StyleId::FontWeight).into(),
+        );
+        #[cfg(exact_typography)]
+        let typography = TextStyle::new(
+            node,
+            if weight { n.text_style().font_weight.into() } else { 0 },
+            if aligns { alignment as u32 + 1 } else { 0 },
+            n.style.mask.has(StyleId::FontWeight).into(),
+            n.text_style().line_height.is_some().into(),
+            n.text_style().line_height.unwrap_or(0.),
+            kernel.text_measurement(node).and_then(|m| m.first_baseline).unwrap_or(0.),
+            n.paragraph().line_clamp,
+            n.paragraph().text_overflow as u32,
+            n.paragraph().white_space as u32,
+            n.text_style().letter_spacing,
+            n.text_style().font_style as u32,
+            n.text_style().font_variant_numeric.into(),
+            text_decoration(kernel, node),
+        );
+        row(sink, typography, String::new)?;
     }
     if !text.is_empty() {
         row(sink, Text::new(node), || text)?;
@@ -260,4 +279,17 @@ pub(crate) fn walk_into<S: Sink>(kernel: &Kernel, facts: &Facts, sink: &mut S) -
         row(sink, entry, || url.clone())?;
     }
     Ok(())
+}
+
+#[cfg(exact_typography)]
+fn text_decoration(kernel: &Kernel, node: u32) -> u32 {
+    // Decoration propagates through ancestors even when the child specifies none.
+    let mut at = Some(node);
+    let mut lines = 0;
+    while let Some(id) = at {
+        lines |=
+            kernel.node(id).expect("decoration node is live").style.text_decoration_line as u32;
+        at = kernel.node(id).expect("decoration node is live").parent;
+    }
+    lines
 }

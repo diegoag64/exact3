@@ -108,8 +108,12 @@ fn hello_links_no_scroll_clock_collection_or_timer() {
 
 fn unchanged_image_free_product(app: &str, product: &build::Product) -> Result<()> {
     use sha2::{Digest, Sha256};
+    let baseline_text = match std::env::var_os("EXACT_IMAGE_MAIN_PRODUCTS") {
+        Some(path) => std::fs::read_to_string(path).map_err(|e| e.to_string())?,
+        None => include_str!("images/main-products.json").to_string(),
+    };
     let baseline: serde_json::Value =
-        serde_json::from_str(include_str!("images/main-products.json")).unwrap();
+        serde_json::from_str(&baseline_text).map_err(|e| e.to_string())?;
     let bytes = std::fs::read(&product.executable).map_err(|e| e.to_string())?;
     assert_eq!(
         product.executable_bytes,

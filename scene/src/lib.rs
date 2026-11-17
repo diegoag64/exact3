@@ -3,7 +3,13 @@
 #![forbid(unsafe_code)]
 use std::collections::BTreeMap;
 
+#[cfg(not(exact_typography))]
 include!(concat!(env!("OUT_DIR"), "/scene.rs"));
+#[cfg(exact_typography)]
+include!(concat!(env!("OUT_DIR"), "/scene-typography.rs"));
+pub const TYPOGRAPHY_C_HEADER: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene-typography.h"));
+pub const TYPOGRAPHY_SWIFT: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/Scene-typography.swift"));
 pub const C_HEADER: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene.h"));
 pub const SWIFT: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene.swift"));
 /// The UIKit presentation of the accessibility roles and states, compiled into an app that

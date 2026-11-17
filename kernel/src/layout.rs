@@ -844,6 +844,19 @@ impl LayoutTree {
         }
     }
 
+    /// The scalar answer retained for the leaf's final width, not a second measurement.
+    pub fn text_measurement(&self, node: NodeId) -> Option<TextMetrics> {
+        let context = self.taffy.get_node_context(node)?;
+        let width = self.taffy.layout(node).ok()?.size.width;
+        context
+            .measurements
+            .iter()
+            .rev()
+            .find(|m| matches!(m.width, AxisOffer::Definite(w) if (w-width).abs() < 1. / 64.))
+            .or_else(|| context.measurements.last())
+            .map(|m| m.metrics)
+    }
+
     /// Whether a node needs layout.
     pub fn is_dirty(&self, node: NodeId) -> bool {
         self.taffy.dirty(node).unwrap_or(true)

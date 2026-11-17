@@ -53,6 +53,23 @@ fn prebuild_piece(simulator: bool, resident: bool) -> Result<()> {
         "--config",
         "apple/tool/release.toml",
     ]);
+    let mut typography_args = args.clone();
+    let directory = typography_args
+        .iter_mut()
+        .find(|arg| arg.as_str() == "target/skelios/rust")
+        .unwrap();
+    *directory = "target/skelios/rust-typography".into();
+    typography_args.extend(strings(&[
+        "--config",
+        "build.rustflags=['--cfg','exact_typography']",
+    ]));
+    if resident {
+        args = typography_args;
+    } else {
+        run("cargo", &typography_args)?;
+        typography_args[3] = "exact-apple-images".into();
+        run("cargo", &typography_args)?;
+    }
     if resident {
         args[3] = "exact-apple-development".into();
         run("cargo", &args)?;
@@ -144,6 +161,7 @@ fn app_product_at(
     ) = (
         false, false, false, false, false, false, false, false, false, false, false,
     );
+    let mut typography = resident.is_some();
     let mut sources = vec![root().join("apple/swift/App.swift")];
     if reference {
         sources.push(root().join("apple/swift/Reference.swift"));
@@ -165,6 +183,7 @@ fn app_product_at(
         images = resident.is_some() || crate::selection::native(&plan, "Image");
         accessibility = resident.is_some() || crate::selection::accessibility(&plan);
 
+        typography |= crate::selection::typography(&plan);
         let refusals = crate::selection::style_refusals(&plan);
         if !refusals.is_empty() {
             return Err(format!(
@@ -184,6 +203,9 @@ fn app_product_at(
         text_styles = resident.is_some() || crate::selection::text_styles(&plan);
         if text_styles {
             sources.push(root().join("apple/swift/TextStyle.swift"));
+        }
+        if typography {
+            sources.push(root().join("apple/swift/Typography.swift"));
         }
         let inputs = Interim::required_inputs(&bytes)?;
         let create = match (resident.is_some(), text_styles, inputs) {
@@ -264,7 +286,7 @@ fn app_product_at(
             if appearance { "SceneControl" } else { "UIControl" },
             if appearance { "SceneScroll" } else { "UIScrollView" },
             if appearance { "SceneBox" } else { "UIView" },
-            if button || field { "ControlLabel" } else { "UILabel" }
+            if typography { "TypographyLabel" } else if button || field { "ControlLabel" } else { "UILabel" }
         );
         registry += &format!(
             "extension SessionView {{ func controlFace(_ id: UInt32) {{ {} {} }} }}\n",
@@ -335,7 +357,11 @@ fn app_product_at(
         }
         fs::write(
             out.join("Scene.h"),
-            if images {
+            if typography && images {
+                exact_scene_images::TYPOGRAPHY_C_HEADER
+            } else if typography {
+                exact_scene::TYPOGRAPHY_C_HEADER
+            } else if images {
                 exact_scene_images::C_HEADER
             } else {
                 exact_scene::C_HEADER
@@ -344,7 +370,11 @@ fn app_product_at(
         .map_err(|e| e.to_string())?;
         fs::write(
             out.join("Scene.swift"),
-            if images {
+            if typography && images {
+                exact_scene_images::TYPOGRAPHY_SWIFT
+            } else if typography {
+                exact_scene::TYPOGRAPHY_SWIFT
+            } else if images {
                 exact_scene_images::SWIFT
             } else {
                 exact_scene::SWIFT
@@ -423,6 +453,7 @@ fn app_product_at(
         (field, "FIELD"),
         (appearance, "APPEARANCE"),
         (text_styles, "TEXT_STYLES"),
+        (typography, "TYPOGRAPHY"),
         (images, "IMAGES"),
         (accessibility, "ACCESSIBILITY"),
         (
@@ -490,8 +521,13 @@ fn app_product_at(
         } else {
             "session"
         };
+        let catalogue = if typography {
+            "rust-typography"
+        } else {
+            "rust"
+        };
         let archive = root().join(format!(
-            "target/skelios/rust/{target}/release/libexact_apple_{piece}.a"
+            "target/skelios/{catalogue}/{target}/release/libexact_apple_{piece}.a"
         ));
         if !archive.is_file() {
             return Err(Failure::environment(format!(

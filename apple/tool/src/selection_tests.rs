@@ -101,13 +101,13 @@ fn text_styles_link_for_authored_text_styles_and_headings() {
 #[test]
 fn unsupported_styles_are_all_refused_by_name() {
     let plan = contract::compile(
-        "component App\n  view\n    text \"Label\" font-family=\"monospace\" overflow-wrap=\"anywhere\" letter-spacing=2\n",
+        "component App\n  view\n    text \"Label\" font-family=\"monospace\" overflow-wrap=\"anywhere\" opacity=0.5\n",
     )
     .unwrap();
     let refused = style_refusals(&plan);
     assert!(refused.iter().any(|r| r.1 == "font_family"));
     assert!(refused.iter().any(|r| r.1 == "overflow_wrap"));
-    assert!(refused.iter().any(|r| r.1 == "letter_spacing"));
+    assert!(refused.iter().any(|r| r.1 == "opacity"));
 }
 
 #[test]
@@ -151,5 +151,22 @@ fn an_accessibility_role_or_state_selects_its_presenter_and_hello_and_notes_sele
         "      progress aria-label=\"Busy\"\n",
     ] {
         assert!(accessibility(&view(body)), "{body}");
+    }
+}
+
+#[test]
+fn line_height_selects_optional_typography_without_changing_notes_or_hello() {
+    for app in ["hello", "notes"] {
+        let plan = contract::compile_path(&crate::root().join(format!("apps/{app}/app.contract")))
+            .unwrap();
+        assert!(!typography(&plan), "{app}");
+    }
+    for height in ["1.5", "\"40px\"", "\"normal\""] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    text \"Ag\" line-height={height}\n"
+        ))
+        .unwrap();
+        assert!(typography(&plan));
+        assert!(style_refusals(&plan).is_empty());
     }
 }

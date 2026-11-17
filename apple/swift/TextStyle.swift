@@ -8,6 +8,10 @@ func measureStyledText(_ runs: UnsafePointer<ExactSceneMeasureRun>?, _ count: In
                        _ paragraph: UnsafePointer<ExactSceneMeasureParagraph>?, _ bytes: UnsafePointer<UInt8>?,
                        _ byteCount: Int, _ width: Float, _ output: UnsafeMutablePointer<ExactSceneMetrics>?) {
     guard let runs = runs, let paragraph = paragraph, let bytes = bytes, let output = output else { return }
+#if TYPOGRAPHY
+    measureTypography(runs, count, paragraph, bytes, byteCount, width, output)
+    return
+#else
     let content = NSMutableAttributedString(string: ""), p = NSMutableParagraphStyle()
     p.alignment = textAlignment(paragraph.pointee.alignment)
     p.baseWritingDirection = paragraph.pointee.direction == SceneKernelDirection.rtl.rawValue ? .rightToLeft : .leftToRight
@@ -26,16 +30,29 @@ func measureStyledText(_ runs: UnsafePointer<ExactSceneMeasureRun>?, _ count: In
     let label = UILabel(); label.numberOfLines = Int(paragraph.pointee.clamp); label.attributedText = content
     let measured = label.sizeThatFits(CGSize(width: CGFloat(width), height: .greatestFiniteMagnitude))
     output.pointee = ExactSceneMetrics(width: Float(ceil(measured.width)), height: Float(ceil(measured.height)), baseline: Float(baseline))
+#endif
 }
 extension SessionView {
     func textStyle(_ id: UInt32) -> ExactSceneTextStyle? { snapshot?.row(id, .textstyle) }
     func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont {
+#if TYPOGRAPHY
+        let row = textStyle(id)
+        let traits = font.fontDescriptor.object(forKey: .traits) as? [UIFontDescriptor.TraitKey: Any]
+        var weight = UIFont.Weight(rawValue: CGFloat((traits?[.weight] as? NSNumber)?.doubleValue ?? 0))
+        if let row = row, row.weight != 0, !seeded("dropped-weight"), !(seeded("inherited-weight-lost") && row.own_weight == 0) { weight = textWeight(row.weight) }
+        let base = UIFont.systemFont(ofSize: font.pointSize, weight: weight)
+        return typographyFont(base, seeded("italic-dropped") ? 0 : row?.slant ?? 0, seeded("tabular-figures-dropped") ? 0 : row?.numeric ?? 0)
+#else
         guard let row = textStyle(id), row.weight != 0, !seeded("dropped-weight") else { return font }
         if seeded("inherited-weight-lost") && row.own_weight == 0 { return font }
         return .systemFont(ofSize: font.pointSize, weight: textWeight(row.weight))
+#endif
     }
     func styleText(_ label: UILabel, _ id: UInt32) {
         let alignment = textStyle(id)?.alignment ?? 0
         label.textAlignment = alignment == 0 || seeded("dropped-alignment") ? .natural : textAlignment(alignment - 1)
+#if TYPOGRAPHY
+        applyTypography(label, id)
+#endif
     }
 }

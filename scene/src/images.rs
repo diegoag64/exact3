@@ -1,5 +1,12 @@
 //! Image-capable tables, selected only by image hosts; the algorithms are shared with core.
+#[cfg(not(exact_typography))]
 include!(concat!(env!("OUT_DIR"), "/scene-images.rs"));
+#[cfg(exact_typography)]
+include!(concat!(env!("OUT_DIR"), "/scene-images-typography.rs"));
+pub const TYPOGRAPHY_C_HEADER: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-typography.h"));
+pub const TYPOGRAPHY_SWIFT: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-typography.swift"));
 pub const C_HEADER: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene-images.h"));
 pub const SWIFT: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene-images.swift"));
 pub const ACCESSIBILITY_SWIFT: &str =

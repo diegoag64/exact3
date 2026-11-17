@@ -197,7 +197,7 @@ interface = "scene/src/lib.rs"
 # (walk.rs); the entry's route; spellings read by position and a host's refusal (lib.rs).
 # +110 (aacc1; 2,071 -> 2,181 counted, formatted) buys accessibility state in the Authored row: the generated state bits,
 # prop readers and UIKit role mapping (build.rs), the reader a publisher hands the walk (access.rs, walk.rs).
-ceiling = 2181 # +107 buys image-only records and checked sharing under the scene formatter.
+ceiling = 2265 # Main plus 84 typography lines, including matching core and image catalogues.
 
 [[piece]]
 path = "apple"
@@ -226,7 +226,8 @@ interface = "engine/api/src/lib.rs"
 # coalesced a frame, and the one native wake (Reports.swift, Wake.swift and their Applier hooks);
 # the C entries that post a report, lend the clock, read the deadline and wake; the development
 # host's `scroll` and `clock` answers; the build's selection of both and the list fixture's check.
-ceiling = 6461 # Counted on the merged tree.
+# +323 (typography) buys the optional typography catalogue's records, reader and Swift, selected by authored bindings.
+ceiling = 6784 # Counted on the merged tree.
 
 
 [[piece]]

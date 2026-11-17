@@ -153,7 +153,11 @@ final class SessionView: UIView {
     }
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
-        for (id, view) in views { if let label = view as? UILabel { label.font = platformFont(id) } }
+        for (id, view) in views { if let label = view as? UILabel { label.font = platformFont(id)
+#if TYPOGRAPHY
+            styleText(label, id)
+#endif
+        } }
         for id in views.keys { controlFace(id) }
         refreshAppearance(); setNeedsLayout()
 #if IMAGES

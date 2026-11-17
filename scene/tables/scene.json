@@ -1636,6 +1636,72 @@
           ],
           "authored weight presence; text_styles_presented exercises inheritance on UIKit"
         ]
+      ],
+      "typography_fields": [
+        [
+          "line_height_set",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "line_height",
+          "f32"
+        ],
+        [
+          "baseline",
+          "f32"
+        ],
+        [
+          "clamp",
+          "u32"
+        ],
+        [
+          "overflow",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "whitespace",
+          "u32",
+          [
+            0,
+            4
+          ]
+        ],
+        [
+          "spacing",
+          "f32"
+        ],
+        [
+          "slant",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "numeric",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "decoration",
+          "u32",
+          [
+            0,
+            3
+          ]
+        ]
       ]
     },
     {
@@ -1720,7 +1786,15 @@
       "isolation",
       "overflow_x",
       "overflow_y",
-      "appearance"
+      "appearance",
+      "line_height",
+      "line_clamp",
+      "text_overflow",
+      "white_space",
+      "letter_spacing",
+      "font_style",
+      "font_variant_numeric",
+      "text_decoration_line"
     ],
     "heading": [
       "line_height",
@@ -1730,11 +1804,29 @@
     "styled": [
       "font_size",
       "font_weight",
-      "text_align"
+      "text_align",
+      "line_height",
+      "line_clamp",
+      "text_overflow",
+      "white_space",
+      "letter_spacing",
+      "font_style",
+      "font_variant_numeric",
+      "text_decoration_line"
     ],
     "images": [
       "object_fit",
       "tint_color"
+    ],
+    "typography": [
+      "line_height",
+      "line_clamp",
+      "text_overflow",
+      "white_space",
+      "letter_spacing",
+      "font_style",
+      "font_variant_numeric",
+      "text_decoration_line"
     ]
   },
   "uikit_alignment": {
@@ -2073,5 +2165,19 @@
       ]
     }
   ],
-  "core_version": 8
+  "core_version": 8,
+  "typography_version": 12,
+  "uikit_decoration": {
+    "none": [],
+    "underline": [
+      "underlineStyle"
+    ],
+    "line-through": [
+      "strikethroughStyle"
+    ],
+    "underline line-through": [
+      "underlineStyle",
+      "strikethroughStyle"
+    ]
+  }
 }

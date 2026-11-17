@@ -234,3 +234,23 @@ fn names_role(plan: &exact_plan::Plan, code: exact_plan::Code, roles: &[String])
     }
     false
 }
+
+/// Optional typography fields select a separate catalogue; unused styles change no core records.
+pub fn typography(plan: &exact_plan::Plan) -> bool {
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("../../../scene/tables/scene.json"))
+            .expect("scene schema");
+    plan.nodes.iter().any(|n| {
+        n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && exact_scene::uikit_style(b.id.into()).is_some_and(|r| {
+                    !(r.2 && !b.written && has_heading(plan, &n))
+                        && table["uikit_styles"]["typography"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|name| name == r.0)
+                })
+        })
+    })
+}

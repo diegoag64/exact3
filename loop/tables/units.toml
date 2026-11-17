@@ -1322,10 +1322,10 @@ package = "exact-governs"
 reason = "Documentation compilation stays hourly while the complete optimized library and integration checks block every tree change."
 
 [[unit]]
-check = "cargo test -p exact-apple-tool --test text_styles -- --ignored --nocapture"
+check = "cargo test -p exact-apple-tool --test text_styles -- --ignored --nocapture --test-threads=1"
 gate = false
-paths = ["apple/swift/Heading.swift", "apple/swift/Applier.swift", "apple/swift/TextStyle.swift", "apple/tool/tests/text_styles.rs", "scene/tables/scene.json", "apps/apple-text"]
-reason = "Independent UIKit labels compare font weights, alignment and intrinsic widths in light and dark at two content sizes, including a semibold heading and five native refusal seeds. The product fixture retains every pending build refusal."
+paths = ["apple/swift/Heading.swift", "apple/swift/Applier.swift", "apple/swift/TextStyle.swift", "apple/swift/Typography.swift", "apple/development/Listener.swift", "apple/tool/tests/text_styles.rs", "apple/tool/tests/typography", "scene/build.rs", "scene/tables/scene.json", "apps/apple-text"]
+reason = "Independent UIKit labels compare font weights, alignment and intrinsic widths in light and dark at two content sizes, including a semibold heading and five native refusal seeds. The line-height comparison reads kernel and label height, first and subsequent baselines, line count and pixels against independent UIKit labels; measured-only and drawn-only mutations are refused. Paragraph modes compare line counts and visible ink bands with independent UIKit labels; wrong clamping, whitespace and ellipsis are refused. Letter spacing compares both measured widths and browser-relative advances, including removal. Font traits, tabular features, ten equal digit advances and decorations compare attributes and pixels through updates; dropped kerning, numeric features, italic and underline are refused. The product fixture retains every pending build refusal."
 
 [[unit]]
 check = "bun test web/tests/routes/browser.test.mjs"
@@ -1347,6 +1347,13 @@ gate = false
 paths = ["toolchain", "cli", "session", "web", "tools/browser", "apps/hello", "apps/notes", "Cargo.lock"]
 requires = ["test $(uname -sm | tr ' ' '-') = Linux-x86_64", "test -f \"$EXACT_TOOLCHAIN_PACK_ORIGIN/pack.json\"", "command -v strace", "test -x \"$CHROME\""]
 reason = "The unchanged routed notes page opens at /missing, shows its not-found title and closes in fifteen cold and warm real-browser runs, beside fifteen hostless hello pairs. This positive control must pass and does not qualify the browser hello bar."
+
+[[unit]]
+check = "bun test ./apple/tool/tests/typography/letter-browser.test.mjs"
+gate = false
+paths = ["apple/tool/tests/typography", "apple/swift/Typography.swift", "scene/tables/scene.json", "tools/browser/launch.mjs"]
+requires = ["command -v bun"]
+reason = "The browser measures every spacing input, including both line edges and a Unicode cluster, and refuses dropped spacing. CSS Text 3 (2023) leaves trailing spacing undefined; the newer draft differs from the measured browser rule."
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test product_paths device_products_ignore_checkout_path -- --ignored --exact --nocapture"

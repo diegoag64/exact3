@@ -616,6 +616,15 @@ impl Kernel {
         Ok(result)
     }
 
+    /// The settled leaf's retained scalar answer, including its first baseline.
+    pub fn text_measurement(&self, node: ViewId) -> Option<crate::TextMetrics> {
+        let slot = self.arena.slot_of(node)?;
+        self.layout
+            .as_ref()?
+            .tree_ref()?
+            .text_measurement(self.arena.taffy(slot)?)
+    }
+
     /// Bounded kernel-owned source/offer retention, separately from native heap.
     pub fn region_retention(&self) -> crate::region::RegionRetention {
         self.region

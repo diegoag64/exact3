@@ -200,6 +200,7 @@ pub fn check(evidence: &mut Value) -> Result<()> {
         "Control.swift",
         "Field.swift",
         "TextStyle.swift",
+        "Typography.swift",
         "ImageHost.swift",
     ];
     let swift_files: Vec<_> = applier_files

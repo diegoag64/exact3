@@ -179,24 +179,146 @@ func platformTextStyle(_ host: SessionView, _ node: UInt32, _ reference: [String
           let align = NSTextAlignment(rawValue: alignment.intValue) else {
         throw NSError(domain: "text reference needs a mounted label, text, size and alignment", code: 1)
     }
+    let pointSize = reference["dynamic"] as? Bool == true ? UIFont.preferredFont(forTextStyle: .body).pointSize : CGFloat(size.doubleValue)
     let expected = UILabel(); expected.text = text; expected.numberOfLines = 0
-    expected.font = UIFont.preferredFont(forTextStyle: .body).withSize(CGFloat(size.doubleValue))
+    expected.font = UIFont.preferredFont(forTextStyle: .body).withSize(pointSize)
     if let weight = reference["weight"] as? NSNumber {
         let weights: [Int: UIFont.Weight] = [400: .regular, 500: .medium, 600: .semibold, 700: .bold]
         guard let named = weights[weight.intValue] else { throw NSError(domain: "reference weight needs 400, 500, 600 or 700", code: 1) }
-        expected.font = .systemFont(ofSize: CGFloat(size.doubleValue), weight: named)
+        expected.font = .systemFont(ofSize: pointSize, weight: named)
     }
     expected.textAlignment = align
     func weight(_ font: UIFont) -> Double {
         let traits = font.fontDescriptor.object(forKey: .traits) as? [UIFontDescriptor.TraitKey: Any]
         return (traits?[.weight] as? NSNumber)?.doubleValue ?? Double(UIFont.Weight.regular.rawValue)
     }
-    let limit = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-    return ["text": label.text ?? "", "expectedText": text,
+    let limit = CGSize(width: (reference["width"] as? NSNumber).map { CGFloat($0.doubleValue) } ?? CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    var answer: [String: Any] = ["text": label.text ?? "", "expectedText": text,
             "weight": weight(label.font), "expectedWeight": weight(expected.font),
             "alignment": label.textAlignment.rawValue, "expectedAlignment": expected.textAlignment.rawValue,
             "kernelWidth": record.width, "labelWidth": ceil(label.sizeThatFits(limit).width),
             "expectedWidth": ceil(expected.sizeThatFits(limit).width)]
+    if reference["geometry"] as? Bool == true {
+        if reference["weight"] as? NSNumber == nil { expected.font = .systemFont(ofSize: pointSize) }
+        if reference["italic"] as? Bool == true {
+            expected.font = UIFont(descriptor: expected.font.fontDescriptor.withSymbolicTraits(expected.font.fontDescriptor.symbolicTraits.union(.traitItalic))!, size: pointSize)
+        }
+        if reference["numeric"] as? Bool == true {
+            expected.font = UIFont(descriptor: expected.font.fontDescriptor.addingAttributes([.featureSettings: [[UIFontDescriptor.FeatureKey.type: 6, UIFontDescriptor.FeatureKey.selector: 0]]]), size: pointSize)
+        }
+        let h = (reference["lineHeight"] as? NSNumber).map { CGFloat($0.doubleValue) }
+        expected.numberOfLines = (reference["clamp"] as? NSNumber)?.intValue ?? 0
+        expected.lineBreakMode = NSLineBreakMode(rawValue: (reference["mode"] as? NSNumber)?.intValue ?? 0)!
+        let p = NSMutableParagraphStyle(); p.alignment = align
+        p.lineBreakMode = expected.lineBreakMode
+        p.tabStops = []; p.defaultTabInterval = 8 * (" " as NSString).size(withAttributes: [.font: expected.font!]).width
+        var attributes: [NSAttributedString.Key: Any] = [.font: expected.font!, .paragraphStyle: p, .baselineOffset: 0]
+        if let h = h {
+            p.minimumLineHeight = h; p.maximumLineHeight = h
+            attributes[.baselineOffset] = (h - expected.font.ascender + expected.font.descender) / 2
+        }
+        if let kern = reference["kern"] as? NSNumber, kern.doubleValue != 0 { attributes[.kern] = kern }
+        attributes[.underlineStyle] = reference["underline"] as? Bool == true ? NSUnderlineStyle.single.rawValue : 0
+        attributes[.strikethroughStyle] = reference["strike"] as? Bool == true ? NSUnderlineStyle.single.rawValue : 0
+        expected.attributedText = NSAttributedString(string: text, attributes: attributes)
+        expected.frame = CGRect(x: 0, y: 0, width: (reference["width"] as? NSNumber).map { CGFloat($0.doubleValue) } ?? CGFloat(record.width), height: 1)
+        let count = (textGeometry(expected)["lineCount"] as! Int)
+        let line = h ?? expected.font.lineHeight
+        let height = h.map { $0 * CGFloat(count) } ?? expected.sizeThatFits(limit).height
+        expected.frame.size.height = height
+        expected.textColor = label.textColor
+        let baseline = expected.font.ascender + (h.map { ($0 - expected.font.ascender + expected.font.descender) / 2 } ?? 0)
+        let actual = textGeometry(label)
+        answer.merge(actual) { _, new in new }
+        answer["kernelHeight"] = record.height
+        answer["kernelBaseline"] = -1
+#if TYPOGRAPHY
+        answer["kernelBaseline"] = host.textStyle(node)?.baseline ?? -1
+#endif
+        answer["kern"] = label.attributedText.flatMap { $0.length > 0 ? $0.attribute(.kern, at: 0, effectiveRange: nil) : nil } as? NSNumber ?? 0
+        answer["expectedKern"] = reference["kern"] as? NSNumber ?? 0
+        if let delta = reference["trackingDelta"] as? NSNumber {
+            let unspaced = UILabel(); unspaced.font = expected.font; unspaced.numberOfLines = expected.numberOfLines
+            let plain = NSMutableAttributedString(attributedString: expected.attributedText!)
+            plain.removeAttribute(.kern, range: NSRange(location: 0, length: plain.length)); unspaced.attributedText = plain
+            let width = unspaced.sizeThatFits(limit).width
+            answer["labelTrackingDelta"] = label.sizeThatFits(limit).width - width
+            answer["kernelTrackingDelta"] = CGFloat(record.width) - ceil(width)
+            answer["expectedTrackingDelta"] = delta
+        }
+        answer["numberOfLines"] = label.numberOfLines; answer["expectedNumberOfLines"] = expected.numberOfLines
+        answer["lineBreakMode"] = label.lineBreakMode.rawValue; answer["expectedLineBreakMode"] = expected.lineBreakMode.rawValue
+        if reference["width"] != nil { answer["expectedFrameWidth"] = expected.bounds.width }
+        answer["expectedGeometry"] = textGeometry(expected).filter { $0.key != "pixels" }
+        func attribute(_ key: NSAttributedString.Key) -> Int {
+            guard let content = label.attributedText, content.length > 0 else { return 0 }
+            return (content.attribute(key, at: 0, effectiveRange: nil) as? NSNumber)?.intValue ?? 0
+        }
+        let features = label.font.fontDescriptor.object(forKey: .featureSettings) as? [[UIFontDescriptor.FeatureKey: Any]] ?? []
+        answer["italic"] = label.font.fontDescriptor.symbolicTraits.contains(.traitItalic)
+        answer["numeric"] = features.contains { ($0[.type] as? NSNumber)?.intValue == 6 && ($0[.selector] as? NSNumber)?.intValue == 0 }
+        answer["underline"] = attribute(.underlineStyle) == NSUnderlineStyle.single.rawValue
+        answer["strike"] = attribute(.strikethroughStyle) == NSUnderlineStyle.single.rawValue
+        for (actual, authored) in [("expectedItalic", "italic"), ("expectedNumeric", "numeric"), ("expectedUnderline", "underline"), ("expectedStrike", "strike")] { answer[actual] = reference[authored] as? Bool ?? false }
+        answer["digitAdvances"] = (0...9).map { (String($0) as NSString).size(withAttributes: [.font: label.font!]).width }
+        answer["fontSize"] = label.font.pointSize; answer["expectedFontSize"] = expected.font.pointSize
+        answer["dynamic"] = reference["dynamic"] as? Bool ?? false
+        answer["fontMetrics"] = [label.font.ascender,label.font.descender,label.font.leading,label.font.lineHeight]
+        answer["offset"] = (label.attributedText?.attribute(.baselineOffset, at: 0, effectiveRange: nil) as? NSNumber) ?? 0
+        answer["expectedHeight"] = height
+        answer["expectedBaseline"] = baseline
+        answer["expectedLineCount"] = count
+        answer["expectedBaselines"] = (0..<count).map { Double((baseline + CGFloat($0)*line)*64).rounded()/64 }
+        answer["expectedPixels"] = textPixels(expected).0
+        answer["expectedWidth"] = ceil(expected.sizeThatFits(limit).width)
+    }
+    return answer
+}
+
+// TextKit supplies independent glyph locations; the bitmap comes from UILabel itself.
+func textGeometry(_ label: UILabel) -> [String: Any] {
+    let content = NSMutableAttributedString(attributedString: label.attributedText ?? NSAttributedString(string: label.text ?? "", attributes: [.font: label.font!]))
+    // UILabel wraps before truncating its last allowed line; TextKit's paragraph mode
+    // would truncate the first line. The container keeps the real truncation mode.
+    if label.numberOfLines > 1 && label.lineBreakMode == .byTruncatingTail {
+        content.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: content.length)) { value, range, _ in
+            let p = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+            p.lineBreakMode = .byWordWrapping; content.addAttribute(.paragraphStyle, value: p, range: range)
+        }
+    }
+    let storage = NSTextStorage(attributedString: content), manager = NSLayoutManager()
+    let container = NSTextContainer(size: CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude))
+    container.lineFragmentPadding = 0; container.maximumNumberOfLines = label.numberOfLines; container.lineBreakMode = label.lineBreakMode
+    storage.addLayoutManager(manager); manager.addTextContainer(container); manager.ensureLayout(for: container)
+    var baselines: [Double] = []
+    manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: container)) { rect, used, _, range, _ in
+        let offset = (content.attribute(.baselineOffset, at: manager.characterIndexForGlyph(at: range.location), effectiveRange: nil) as? NSNumber)?.doubleValue ?? 0
+        let baseline = rect.minY + manager.location(forGlyphAt: range.location).y + max(0, -offset)
+        baselines.append(Double((baseline*64).rounded()/64))
+    }
+    let drawing = textPixels(label)
+    return ["labelHeight": label.sizeThatFits(CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude)).height,
+            "frameHeight": label.bounds.height, "labelBaseline": baselines.first ?? -1,
+            "lineCount": baselines.count, "baselines": baselines, "pixels": drawing.0, "inkLineCount": drawing.1]
+}
+func textPixels(_ label: UILabel) -> (String, Int) {
+    guard label.bounds.width > 0, label.bounds.height > 0 else { return ("empty", 0) }
+    let format = UIGraphicsImageRendererFormat(); format.scale = 2; format.opaque = false
+    let image = UIGraphicsImageRenderer(size: label.bounds.size, format: format).image { context in label.layer.render(in: context.cgContext) }
+    let cg = image.cgImage!, w = image.cgImage!.width, h = image.cgImage!.height
+    var rgba = [UInt8](repeating: 0, count: w*h*4)
+    rgba.withUnsafeMutableBytes { bytes in
+        let context = CGContext(data: bytes.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w*4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+    }
+    var lines = 0, previous = false
+    for y in 0..<h {
+        let ink = stride(from: y*w*4+3, to: (y+1)*w*4, by: 4).contains { rgba[$0] > 0 }
+        if ink && !previous { lines += 1 }; previous = ink
+    }
+    return (image.pngData()!.base64EncodedString(), lines)
+
 }
 func platformTexts(_ root: UIView, _ host: SessionView) -> [String] {
     if let field = root as? UITextField { return [field.text ?? ""] }

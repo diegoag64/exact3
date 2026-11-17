@@ -331,6 +331,7 @@ fn input(path: &str) {
     println!("cargo:rerun-if-changed={prefix}{path}");
 }
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(exact_typography)");
     if std::path::Path::new("../tables/scene.json").is_file() {
         env::set_current_dir("..").unwrap();
     }
@@ -346,6 +347,19 @@ fn main() {
         .expect("image colour projection");
     fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("paint-images.rs"), paint)
         .unwrap();
+    // Typography is an optional catalogue: the core records stay byte-for-byte unchanged.
+    let mut typography = table.clone();
+    typography["version"] = table["typography_version"].clone();
+    for row in typography["tables"].as_array_mut().unwrap() {
+        if let Some(fields) = row["typography_fields"].as_array().cloned() {
+            row["fields"].as_array_mut().unwrap().extend(fields);
+        }
+    }
+    generate(&typography, "-images-typography");
+    for key in ["roles", "kinds", "tables", "records", "observations"] {
+        typography[key].as_array_mut().unwrap().retain(|r| r["feature"] != "images");
+    }
+    generate(&typography, "-typography");
     generate(&table, "-images");
     let mut core = table.clone();
     core["version"] = core["core_version"].clone();
@@ -369,7 +383,14 @@ fn generate(table: &Value, suffix: &str) {
     input("../kernel/tables/schema.json");
     let kernel: Value =
         serde_json::from_str(&fs::read_to_string("../kernel/tables/schema.json").unwrap()).unwrap();
-    for name in ["TextAlign", "FontStyle", "Direction"] {
+    let paragraph_enums: &[&str] = if suffix.ends_with("typography") {
+        &["WhiteSpace", "TextOverflow", "FontVariantNumeric"]
+    } else {
+        &[]
+    };
+    for name in
+        ["TextAlign", "FontStyle", "Direction"].into_iter().chain(paragraph_enums.iter().copied())
+    {
         enumeration(
             &mut rust,
             &mut swift,
@@ -377,6 +398,28 @@ fn generate(table: &Value, suffix: &str) {
             list(&kernel["enums"][name]["values"]),
         );
     }
+    if suffix.ends_with("typography") {
+        let values = list(&kernel["enums"]["TextDecorationLine"]["values"]);
+        let bit =
+            |name: &str| values.iter().position(|v| v == name).expect("decoration enum") as u32;
+        assert_eq!(bit("underline line-through"), bit("underline") | bit("line-through"));
+        let mut cases = String::new();
+        for (index, value) in values.iter().enumerate() {
+            let attributes = ["underlineStyle", "strikethroughStyle"]
+                .map(|key| {
+                    let on = list(&table["uikit_decoration"][s(value)]).iter().any(|v| v == key);
+                    format!(".{key}: {}", if on { "NSUnderlineStyle.single.rawValue" } else { "0" })
+                })
+                .join(", ");
+            w!(cases, "case {index}: return [{attributes}]\n");
+        }
+        w!(swift, "#if canImport(UIKit)\nfunc textDecoration(_ raw: UInt32) -> [NSAttributedString.Key: Any] {{ switch raw {{ {cases}default: preconditionFailure(\"unknown text decoration; extend the scene table\") }} }}\n#endif\n");
+    }
+    let styles = list(&kernel["styles"])
+        .iter()
+        .map(|s| format!("static let {}: UInt32 = {}\n", s["field"].as_str().unwrap(), s["bit"]))
+        .collect::<String>();
+    w!(swift, "enum SceneStyle {{\n{styles}}}\n");
     let align = table["uikit_alignment"]
         .as_object()
         .unwrap()
@@ -396,7 +439,7 @@ fn generate(table: &Value, suffix: &str) {
         let rules = &table["uikit_styles"];
         let has = |key| list(&rules[key]).iter().any(|v| s(v) == name);
         let carried = has("carried")
-            || (suffix == "-images" && has("images"))
+            || (suffix.starts_with("-images") && has("images"))
             || name.starts_with("border_")
             || (style["layout"] == true && style["text"] != true);
         w!(

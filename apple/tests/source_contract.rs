@@ -70,7 +70,8 @@ fn applier_and_swift_stay_within_their_ceilings() {
             "Button.swift",
             "Control.swift",
             "Field.swift",
-            "TextStyle.swift"
+            "TextStyle.swift",
+            "Typography.swift"
         ]) <= applier
     );
     let files: Vec<_> = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("swift"))

@@ -22,7 +22,11 @@ fn compare(row: &Value) -> Vec<&'static str> {
         ("alignment", "expectedAlignment", 0., "alignment"),
         (
             "kernelWidth",
-            "expectedWidth",
+            if row.get("expectedFrameWidth").is_some() {
+                "expectedFrameWidth"
+            } else {
+                "expectedWidth"
+            },
             WIDTH_TOLERANCE,
             "measurement",
         ),
@@ -330,18 +334,10 @@ fn product_text_fixture_tracks_pending_styles() {
     names.sort();
     names.dedup();
     let pending = [
-        "font_style",
-        "font_variant_numeric",
-        "letter_spacing",
-        "line_clamp",
-        "line_height",
         "opacity",
         "pointer_events",
         "scroll_snap_align",
         "scroll_snap_type",
-        "text_decoration_line",
-        "text_overflow",
-        "white_space",
     ];
     assert_eq!(
         names, pending,
@@ -355,7 +351,7 @@ fn product_text_build_refuses_each_pending_style() {
     let source = root().join("apps/apple-text/app.contract");
     let plan = contract::compile_path(&source).unwrap();
     let refused = exact_apple_tool::selection::style_refusals(&plan);
-    assert_eq!(refused.len(), 17);
+    assert_eq!(refused.len(), 6);
     let error = build::build_app_from(
         build::Options {
             simulator: true,
@@ -375,3 +371,17 @@ fn product_text_build_refuses_each_pending_style() {
         );
     }
 }
+
+#[path = "typography/line_height.rs"]
+mod typography;
+
+#[path = "typography/paragraph.rs"]
+mod paragraph;
+
+#[path = "typography/spacing.rs"]
+mod spacing;
+#[path = "typography/support.rs"]
+mod type_support;
+
+#[path = "typography/ink.rs"]
+mod ink;
