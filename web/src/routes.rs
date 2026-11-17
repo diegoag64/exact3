@@ -78,22 +78,26 @@ pub(crate) fn href(plan: &Plan, raw: &str) -> Result<String, String> {
     Ok(base + &fragment.map_or(String::new(), |f| format!("#{f}")))
 }
 fn fragment_links(plan: &Plan) -> bool {
-    crate::active::walk(
-        plan,
-        plan.bindings
-            .iter()
-            .filter(|b| {
-                b.kind == exact_plan::BindingKind::Prop && b.id == exact_kernel::PropId::Href as u16
-            })
-            .map(|b| b.expr)
-            .collect(),
-    )
-    .iter()
-    .any(|i| {
+    let mut codes: Vec<_> = plan
+        .bindings
+        .iter()
+        .filter(|b| {
+            b.kind == exact_plan::BindingKind::Prop && b.id == exact_kernel::PropId::Href as u16
+        })
+        .map(|b| b.expr)
+        .collect();
+    let initializers = codes
+        .iter()
+        .flat_map(|c| crate::active::access(plan, *c, exact_plan::Opcode::LoadSlot))
+        .map(|id| plan.slots[id as usize].init)
+        .collect::<Vec<_>>();
+    codes.extend(initializers);
+    crate::active::walk(plan, codes).iter().any(|i| {
         i.op == exact_plan::Opcode::Str
             && plan.str(exact_plan::StrId(i.args[0] as u32)).contains('#')
     })
 }
+
 fn fragment_href(source: &str) -> Result<String, String> {
     let base = crate::active::events::replace_once(
         source,
@@ -317,7 +321,7 @@ pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
     {
         return Err(refusal(
             STATIC,
-            "Scalar routed refresh needs transactional action lowering",
+            "Unsupported pair: resource refresh + scalar routes. Scalar routed refresh needs transactional action lowering",
             "Use a mutation refresh or add transactional scalar route actions",
         )
         .into());
@@ -407,12 +411,6 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             script = instances(&selected, plan, script, census)?;
         }
         if visit_state(plan) {
-            if !census.development
-                && !crate::resource::guarded(plan, None)
-                && !crate::resource::transactional(plan)
-            {
-                script = checked_route_hooks(script, VISIT_ACTION_HOOKS)?;
-            }
             script = visit_script(script)?;
         }
         if input(plan) && plan.facts.cold_region.is_none() {
@@ -741,7 +739,7 @@ fn client(plan: &Plan) -> bool {
 }
 
 // Scalar state without a mutation or instance frame is owned by the browser visit.
-fn visit_state(plan: &Plan) -> bool {
+pub(crate) fn visit_state(plan: &Plan) -> bool {
     plan.router.is_some()
         && !expanded(plan)
         && !plan.handlers.is_empty()
@@ -756,13 +754,6 @@ const VISIT_HOOKS: &[(&str, &str)] = &[
         ("sync();routeGates();", "routeState();sync();routeGates();"),
         ("traversing=true;turn(()=>{", "traversing=true;turn(()=>{restore(state.visitState||routeInitial);"),
     ];
-const VISIT_ACTION_HOOKS: &[(&str, &str)] = &[
-    (
-        "e=>{e.stopPropagation();",
-        "e=>{e.stopPropagation();turn(()=>{",
-    ),
-    ("gates();render()}", "})}"),
-];
 fn visit_script(script: String) -> Result<String, String> {
     checked_route_hooks(script, VISIT_HOOKS)
 }
@@ -774,7 +765,7 @@ fn checked_route_hooks(mut script: String, hooks: &[(&str, &str)]) -> Result<Str
 }
 #[test]
 fn seeded_visit_hooks_refuse_absent_and_duplicate_anchors() {
-    for hooks in [VISIT_HOOKS, VISIT_ACTION_HOOKS] {
+    for hooks in [VISIT_HOOKS] {
         let source = hooks
             .iter()
             .map(|(anchor, _)| *anchor)

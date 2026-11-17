@@ -504,7 +504,7 @@ fn boolean_gate_uses_a_transaction() {
     assert_eq!(result.exit_code, 1);
     assert_eq!(
         result.findings[0].message,
-        "Scalar routed refresh needs transactional action lowering"
+        "Unsupported pair: resource refresh + scalar routes. Scalar routed refresh needs transactional action lowering"
     );
     assert!(!out.exists());
 }

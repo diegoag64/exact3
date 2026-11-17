@@ -7,7 +7,7 @@ import {fixtureReady, fixtureDeadlineMs} from './support/browser.mjs';
 
 setDefaultTimeout(fixtureDeadlineMs * 3);
 const root = resolve(import.meta.dir, '../..');
-let server, browser, cdp, site, fixtureTemp, fixtureExecutable, serverResult;
+let server, serverExit, browser, cdp, site, fixtureTemp, fixtureExecutable;
 
 // The browser comparison cannot begin until this public build path admits pages.
 // Run explicitly while the location and publication prerequisites are unresolved.
@@ -84,8 +84,8 @@ beforeAll(async () => {
   const ready=resolve(fixtureTemp,'address');
   fixtureExecutable=await fixtureBinary();
   server = Bun.spawn([fixtureExecutable, 'std_site', '--ignored', '--nocapture'],
-    { cwd: root, env:{...process.env,EXACT_WEB_READY:ready}, stdout:'inherit', stderr:'inherit',
-      onExit(_child,code,signal,error){serverResult={code,signal,error};} });
+    { cwd: root, env:{...process.env,EXACT_WEB_READY:ready}, stdout:'inherit', stderr:'inherit' });
+  serverExit = server.exited;
   site = await fixtureAddress(ready,server);
   browser = await cdpBrowser();
   cdp = new DevTools(browser);
@@ -100,15 +100,13 @@ afterAll(async () => {
   } finally {
     if (site) await fetch(`${site}/__stop`,{signal:AbortSignal.timeout(5000)}).then(response=>response.body?.cancel()).catch(()=>{});
     if (server) {
+      let timer;
       try {
-        const deadline=performance.now()+5000;
-        while(!serverResult){
-          if(performance.now()>=deadline){server.kill('SIGKILL');throw Error('browser_fixture did not exit after its stop request');}
-          await new Promise(resolve=>setTimeout(resolve,10));
-        }
-        if(serverResult.error)throw serverResult.error;
-        expect(serverResult.code).toBe(0);
-      }finally{if(fixtureTemp)rmSync(fixtureTemp,{recursive:true,force:true});}
+        const code=await Promise.race([serverExit,new Promise((_,reject)=>{
+          timer=setTimeout(()=>{server.kill('SIGKILL');reject(Error('browser_fixture did not exit after its stop request'));},5000);
+        })]);
+        expect(code).toBe(0);
+      }finally{clearTimeout(timer);if(fixtureTemp)rmSync(fixtureTemp,{recursive:true,force:true});}
     }
   }
 });

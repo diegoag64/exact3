@@ -143,3 +143,6 @@ test('release script times exclude development recording and retain presented ou
   expect(readings.length).toBe(12*versions.length);
   for(const r of readings.filter(r=>r.version==='after'))for(const key of ['key','counter','tab','more'])expect(r[key]).toBeLessThan(100);
 },120000);
+
+import "./modal-derive-browser.test.mjs";
+import "./mechanism-matrix-browser.test.mjs";

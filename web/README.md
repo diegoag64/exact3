@@ -642,6 +642,32 @@ source hash copies are redundant and removed. `notes-bytes.json`,
 `routes-bytes.json` and `sources-spent.json` remain independent size ceilings;
 blessing hashes never raises them.
 
+The mechanism matrix in `tests/mechanism_matrix.rs` declares each selected web
+mechanism, its selection site and its smallest app. It generates every single
+and unordered pair, requires zero findings for publication, and admits a
+refused pair only through its named unsupported rule. The Chrome reader compares
+each published half with its standalone value and refuses page errors. Seeds
+remove a half, change a value, break startup, remove fragment selection, omit an
+edge callback and corrupt indexed instance keys. Coverage seeds remove or repeat
+a publication at 8 and 64 mechanisms. The publish check is hourly: 60 mechanisms
+make 1,770 pairs and 1,830 publication attempts, exceeding the blocking budget.
+The existing hourly turn browser unit imports the matrix and modal checks.
+
+```sh
+cargo test -p exact-static-web --test mechanism_matrix -- --nocapture
+CHROME_NO_SANDBOX=1 bun test web/tests/turn-browser.test.mjs
+```
+
+`tests/text-seams.md` inventories text hooks, their other writers and remaining
+risks. Turn publication has separate named validation, command preparation and
+command release points. Its order is derive validation, view preparation,
+command preparation, commit, then effect release. Scalar visit handlers receive
+their turn directly as they are emitted, so additional handlers cannot break a
+page-wide text match. Indexed instance keys also emit their parent identity
+directly. Fragment selection follows the initializers of slots read by a link;
+only a page selecting multi-event attachment and list edges adds its edge
+callback field.
+
 Declared request bodies use JavaScript finite-number text on web and native
 hosts: `24`, `24.5`, `0` for negative zero, fixed decimal below `1e21` down to
 `1e-6`, and exponents outside that range. Large numbers carry the rounded IEEE

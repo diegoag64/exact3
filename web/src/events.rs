@@ -224,7 +224,11 @@ fn runtime_for(kinds: &[EventKind], multi: bool, input: bool, owned: bool) -> St
     }
     if rows.iter().any(|row| row.attachment == Attachment::Edge) {
         out = reach::RUNTIME.to_string() + &out;
-        out.push_str("if(row.event[1]==='Edge'){listEdge(n,row);return;}");
+        out.push_str(if multi {
+            "if(row.event[1]==='Edge'){n._eventRun=row.press;listEdge(n,row);return;}"
+        } else {
+            "if(row.event[1]==='Edge'){listEdge(n,row);return;}"
+        });
     }
     out.push_str(if multi {
         "if((n._eventAttached??=new Set()).has(id))return;n._eventAttached.add(id);const run=e=>{if(r.isConnected&&r.contains(n)&&n._events[id])n._events[id](e)};"

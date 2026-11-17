@@ -446,7 +446,7 @@ fn nested(
                 );
             }
             press = if !(census.development || transactional(plan)) {
-                if guarded(plan, None) {
+                if guarded(plan, None) || crate::routes::visit_state(plan) {
                     format!("e=>{{e.stopPropagation();turn(()=>{{{body}}})}}")
                 } else {
                     format!("e=>{{e.stopPropagation();{}gates();render()}}", body)
@@ -623,7 +623,7 @@ fn nested(
             (RegionKind::When, [a,b]) if indexed => format!("...({subject}?((items,indices)=>{a})([undefined,...items],[undefined,...indices]):((items,indices)=>{b})([undefined,...items],[undefined,...indices]))"),
             (RegionKind::When, [a,b]) if joined => format!("...({subject}?((items)=>{a})([undefined,...items]):((items)=>{b})([undefined,...items]))"),
             (RegionKind::When, [a,b]) => format!("...({subject}?{a}:{b})"),
-            (RegionKind::Each, [a]) if indexed && plan.slots.iter().any(|s| s.owner.is_some() && sources::delayed(plan, &s)) => format!(
+            (RegionKind::Each, [a]) if indexed && plan.slots.iter().any(|s| s.owner.is_some()) => format!(
                 "...each({subject},([v,x])=>((items,indices)=>{})([v,...items],[x,...indices]),([v,x],key)=>((items,indices,parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})([v,...items],[x,...indices],k))",key()?),
             (RegionKind::Each, [a]) if indexed => format!(
                 "...each({subject},([v,x])=>((items,indices)=>{})([v,...items],[x,...indices]),([v,x],key)=>((items,indices)=>{{const k='r{id}:'+key;return {a}}})([v,...items],[x,...indices]))",key()?),
