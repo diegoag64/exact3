@@ -124,7 +124,7 @@ fn seeded_losing_declaration_is_refused_through_the_real_reader() {
     engine.open("/").unwrap();
     let n = node(&mut engine, "conditional");
     let (plan, map) = contract::compile_path_mapped(&path).unwrap();
-    let table = map.development_table(&plan.encode(), &scratch.0).unwrap();
+    let table = map.selection_table(&plan.encode(), &scratch.0).unwrap();
     let trace =
         serde_json::to_value(engine.style_trace_from(n, "opacity", &table).unwrap()).unwrap();
     accepts(&trace, 5, "condition", 0).unwrap();
@@ -141,7 +141,7 @@ fn seeded_losing_declaration_is_refused_through_the_real_reader() {
         seeded.encode(),
         "equal values hide the wrong branch from the release plan"
     );
-    let seeded = map.development_table(&seeded.encode(), &scratch.0).unwrap();
+    let seeded = map.selection_table(&seeded.encode(), &scratch.0).unwrap();
     let trace =
         serde_json::to_value(engine.style_trace_from(n, "opacity", &seeded).unwrap()).unwrap();
     assert_eq!(
@@ -155,7 +155,7 @@ fn development_table_bytes_for_the_three_workloads() {
     for app in ["apps/notes", "apps/web-fixture/feed", "apps/duo-lab"] {
         let app = root.join(app);
         let (plan, map) = contract::compile_path_mapped(&app.join("app.contract")).unwrap();
-        let bytes = map.development_table(&plan.encode(), &app).unwrap();
+        let bytes = map.selection_table(&plan.encode(), &app).unwrap();
         println!(
             "DEVELOPMENT_TABLE {} {} bytes",
             app.file_name().unwrap().to_string_lossy(),
@@ -318,8 +318,18 @@ fn development_choices_keep_condition_and_mode_setting_ranges_out_of_the_plan() 
         plan.encode(),
         contract::compile_path(&path).unwrap().encode()
     );
-    let bytes = map.development_table(&plan.encode(), &scratch.0).unwrap();
-    let table = contract::SourceMap::read_development_table(&bytes, &plan.encode()).unwrap();
+    let bytes = map.selection_table(&plan.encode(), &scratch.0).unwrap();
+    let table = exact_style::SelectionTable::read(&bytes, &plan.encode()).unwrap();
+    let locations = map.development_table(&plan.encode(), &scratch.0).unwrap();
+    let legacy = contract::SourceMap::read_development_table(&locations, &plan.encode()).unwrap();
+    assert_eq!(legacy.get(0, 0), table.get(0, 0));
+    assert!(contract::SourceMap::read_development_table(&bytes, &plan.encode()).is_err());
+    for at in [4, 36, bytes.len() - 33, bytes.len() - 1] {
+        let mut corrupt = bytes.clone();
+        corrupt[at] ^= 1;
+        assert!(exact_style::SelectionTable::read(&corrupt, &plan.encode()).is_err());
+    }
+    assert!(exact_style::SelectionTable::read(&bytes, b"another plan").is_err());
     let source = include_str!("style_origins/selection.contract");
     let mut conditions = 0;
     let mut pins = 0;
@@ -372,7 +382,7 @@ fn every_mounted_style_writer_in_the_selection_trace_has_a_record() {
     let scratch = support::Scratch::new("selection-writers");
     fixture(&scratch.0);
     let (plan, map) = contract::compile_path_mapped(&scratch.0.join("app.contract")).unwrap();
-    let bytes = map.development_table(&plan.encode(), &scratch.0).unwrap();
+    let bytes = map.selection_table(&plan.encode(), &scratch.0).unwrap();
     let mut engine = Interim::new(&scratch.0.join("app.contract"), 1).unwrap();
     engine.open("/").unwrap();
     let (mut writes, mut selections) = (0, 0);
@@ -454,7 +464,7 @@ fn hourly_runtime_style_writers_on_notes_and_feed() {
     for name in ["apps/notes", "apps/web-fixture/feed"] {
         let app = root.join(name);
         let (plan, map) = contract::compile_path_mapped(&app.join("app.contract")).unwrap();
-        let bytes = map.development_table(&plan.encode(), &app).unwrap();
+        let bytes = map.selection_table(&plan.encode(), &app).unwrap();
         let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
         engine.open("/").unwrap();
         let writers = engine
@@ -510,7 +520,7 @@ fn seeded_losing_declaration_is_refused_by_the_real_reader() {
     fixture(&scratch.0);
     let path = scratch.0.join("app.contract");
     let (plan, map) = contract::compile_path_mapped(&path).unwrap();
-    let bytes = map.development_table(&plan.encode(), &scratch.0).unwrap();
+    let bytes = map.selection_table(&plan.encode(), &scratch.0).unwrap();
     let mut engine = Interim::new(&path, 1).unwrap();
     engine.open("/").unwrap();
     let start = 40 + u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;

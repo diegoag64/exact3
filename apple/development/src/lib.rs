@@ -115,7 +115,8 @@ impl Listener {
                 let bundle = executable
                     .parent()
                     .ok_or("no app bundle; rebuild the development host")?;
-                let table = std::fs::read(bundle.join("hello.sites")).map_err(|e| e.to_string())?;
+                let table =
+                    std::fs::read(bundle.join("hello.selections")).map_err(|e| e.to_string())?;
                 Answered::StyleTrace(
                     s.engine()?
                         .engine

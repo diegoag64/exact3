@@ -1310,6 +1310,7 @@ dependencies = [
  "exact-route",
  "exact-runner",
  "exact-scene",
+ "exact-style",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1363,6 +1364,7 @@ dependencies = [
  "exact-runner",
  "exact-style-api",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

@@ -65,8 +65,8 @@ pub(crate) fn sites(
     app: &Path,
 ) -> Result<Vec<serde_json::Value>, String> {
     let encoded = plan.encode();
-    let bytes = map.development_table(&encoded, app)?;
-    let table = contract::SourceMap::read_development_table(&bytes, &encoded)?;
+    let bytes = map.selection_table(&encoded, app)?;
+    let table = exact_style::SelectionTable::read(&bytes, &encoded)?;
     (0..plan.nodes.len())
         .map(|id| {
             let at = table
@@ -98,7 +98,7 @@ pub(crate) fn sites(
 mod tests;
 
 fn style_origins(
-    table: &contract::DevelopmentTable,
+    table: &exact_style::SelectionTable,
     plan: &exact_plan::Plan,
     site: u64,
 ) -> serde_json::Value {
@@ -166,7 +166,7 @@ pub(crate) fn selection_expression(
             let value = lower(&i["code"])?;
             let pair: [u32; 2] =
                 serde_json::from_value(i["code"].clone()).map_err(|e| e.to_string())?;
-            let reads = contract::DevelopmentTable::selection_reads(
+            let reads = exact_style::SelectionTable::selection_reads(
                 &plan,
                 exact_plan::Code {
                     offset: pair[0],

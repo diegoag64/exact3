@@ -15,7 +15,7 @@ pub(super) fn resolve<S: Answering>(
     runner: &Runner<S>,
     node: Node,
     key: u64,
-    table: &contract::DevelopmentTable,
+    table: &crate::SelectionTable,
 ) -> Result<Option<SelectedDeclaration>, String> {
     let Some(record) = table.selection(key) else {
         return Ok(None);
@@ -76,7 +76,7 @@ pub(super) fn resolve<S: Answering>(
         let value = eval(c)?
             .as_bool()
             .ok_or("selection condition is not boolean")?;
-        let reads = contract::DevelopmentTable::selection_reads(&program, c)?;
+        let reads = crate::SelectionTable::selection_reads(&program, c)?;
         inputs.push(match i["name"].as_str() {
             Some(name) => SelectionInput::State {
                 name: name.into(),

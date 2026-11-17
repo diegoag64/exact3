@@ -106,6 +106,7 @@ mod input_check;
 #[test]
 #[ignore = "the gate row prepares optimized host products before running this check"]
 fn hello_links_no_scroll_clock_collection_or_timer() {
+    catalogue::check();
     input_check::check();
 }
 
@@ -205,3 +206,6 @@ fn only_a_catalogue_for_lists_and_timers_exports_their_entries() {
         );
     }
 }
+
+#[path = "ratchet_inputs/catalogue.rs"]
+mod catalogue;

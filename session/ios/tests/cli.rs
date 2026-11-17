@@ -142,7 +142,8 @@ fn notes_cli_token_colour() {
         vec!["open", "ios", "/"],
         vec!["answer", "ios", "1", "--body", "data/notes.json"],
     ] {
-        assert_eq!(exact(&app, &words).unwrap()["verdict"], "pass");
+        let answer = exact(&app, &words).unwrap();
+        assert_eq!(answer["verdict"], "pass", "{words:?}: {answer}");
     }
     let style = || {
         let answer = exact(

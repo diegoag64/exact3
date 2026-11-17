@@ -40,7 +40,8 @@ impl SourceMap {
         }
         let mut out = json!({"rows":rows,"tokens":tokens});
         if let Some(program) = &self.sites.selection_program {
-            out["program"] = json!(program.encode());
+            // Keep byte-vector codecs out of shared compiler instantiations (LLP 1172.020 E10).
+            out["program"] = Value::Array(program.encode().into_iter().map(Value::from).collect());
         }
         Ok(out)
     }
@@ -150,43 +151,21 @@ impl SourceMap {
     }
 }
 
-impl super::DevelopmentTable {
-    /// State and resource paths read by a compiler selection, through derives.
-    pub fn selection_reads(
-        plan: &exact_plan::Plan,
-        code: exact_plan::Code,
-    ) -> Result<Vec<String>, String> {
-        use exact_plan::Opcode;
-        let mut todo = vec![code];
-        let mut seen = std::collections::BTreeSet::new();
-        let mut out = vec![];
-        while let Some(code) = todo.pop() {
-            for i in exact_runner::vm::instructions(plan.read_code(plan.code(code)).0) {
-                let i = i.map_err(|e| format!("{e:?}"))?;
-                let n = i.args[0] as usize;
-                match i.op {
-                    Opcode::LoadSlot => {
-                        out.extend(plan.slots.get(n).map(|s| plan.str(s.name).to_string()))
-                    }
-                    Opcode::LoadDerive if seen.insert(n) => {
-                        todo.extend(plan.derives.get(n).map(|d| d.body))
-                    }
-                    Opcode::LoadResource
-                    | Opcode::PendingResource
-                    | Opcode::FailedResource
-                    | Opcode::CurrentResource
-                    | Opcode::FailureResource => {
-                        out.extend(plan.resources.get(n).map(|r| plan.str(r.name).to_string()))
-                    }
-                    Opcode::PendingMutation | Opcode::FailedMutation | Opcode::FailureMutation => {
-                        out.extend(plan.mutations.get(n).map(|m| plan.str(m.name).to_string()))
-                    }
-                    _ => {}
-                }
-            }
+impl SourceMap {
+    /// Extended development records are selected only by readers of declaration choices.
+    pub fn selection_table(&self, plan: &[u8], app: &std::path::Path) -> Result<Vec<u8>, String> {
+        use sha2::{Digest, Sha256};
+        let mut out = self.development_table(plan, app)?;
+        let selections = self.selection_sites(plan)?;
+        if selections != Value::Null {
+            out.truncate(out.len() - 32);
+            let locations = out.split_off(36);
+            out[3] = 2;
+            out.extend_from_slice(&(locations.len() as u32).to_le_bytes());
+            out.extend_from_slice(&locations);
+            out.extend_from_slice(&serde_json::to_vec(&selections).map_err(|e| e.to_string())?);
+            out.extend_from_slice(&Sha256::digest(&out));
         }
-        out.sort();
-        out.dedup();
         Ok(out)
     }
 }

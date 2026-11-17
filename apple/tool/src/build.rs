@@ -441,6 +441,13 @@ fn app_product_at(
                 map.development_table(&bytes, resident.map(|_| app_dir).unwrap_or(&root()))?,
             )
             .map_err(|e| e.to_string())?;
+            if resident.is_some() {
+                fs::write(
+                    bundle.join("hello.selections"),
+                    map.selection_table(&bytes, app_dir)?,
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
         let assets = bundle.join("assets");
         if assets.is_dir() {

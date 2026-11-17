@@ -196,7 +196,7 @@ pub fn prepare(mut stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
         Some(("host", &work)),
         &root().join("apple/development/app.contract"),
     )?;
-    for file in ["hello.plan", "hello.sites"] {
+    for file in ["hello.plan", "hello.sites", "hello.selections"] {
         fs::remove_file(product.bundle.join(file)).map_err(|e| e.to_string())?;
     }
     resident::copy(&product.bundle, &pending.join("Hello.app"))?;
@@ -253,6 +253,11 @@ pub(super) fn stamp_with(
     fs::write(
         bundle.join("hello.sites"),
         map.development_table(&bytes, app)?,
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        bundle.join("hello.selections"),
+        map.selection_table(&bytes, app)?,
     )
     .map_err(|e| e.to_string())?;
     if app.join("assets").is_dir() {

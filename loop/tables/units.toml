@@ -1231,7 +1231,7 @@ reason = "Three warm handle opens each of hello, notes and an external app reuse
 [[unit]]
 check = "cargo test -p exact-apple-tool --test ratchets -- --ignored"
 exclusive = ["cache:apple-device"]
-prepare = '''cargo build -p exact-apple-tool --release --examples --config apple/tool/release.toml && cargo run -p exact-apple-tool -- prebuild device'''
+prepare = '''cargo build -p exact-apple-tool --release --examples --config apple/tool/release.toml && cargo rustc -p exact-apple-session --release --lib --crate-type staticlib --config apple/tool/release.toml && cargo rustc -p exact-apple-development --release --lib --crate-type staticlib --config apple/tool/release.toml && cargo run -p exact-apple-tool -- prebuild device'''
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "engine", "runner", "scene", "apps/hello"]
@@ -1241,13 +1241,13 @@ reason = "The device size ratchet links unsigned release products from the prepa
 [[unit]]
 check = "target/release/examples/input-check"
 exclusive = ["cache:apple-device"]
-prepare = '''cargo build -p exact-apple-tool --release --examples --config apple/tool/release.toml'''
+prepare = '''cargo build -p exact-apple-tool --release --examples --config apple/tool/release.toml && cargo rustc -p exact-apple-session --release --lib --crate-type staticlib --config apple/tool/release.toml && cargo rustc -p exact-apple-development --release --lib --crate-type staticlib --config apple/tool/release.toml'''
 gate = true
 paths = ["apple/tool", "."]
-reason = "A compiled acceptance binary avoids Cargo invocation overhead. Whole-tree inputs keep every fixture, link dependency and profile in its receipt; the enabled entry seeds the same root refusal."
-measured_ms = 144
-budget_ms = 300
-# Processor readings_ms = [100, 144, 116, 100, 122]; one symbol-tool invocation reads every host.
+reason = "A compiled acceptance binary reads optimized host catalogues without a device SDK. Optional selection tables and compiler-owned JSON decoders are absent from the core; the real development catalogue seeds the refusal. Input and image roots retain their enabled-constructor seeds. Whole-tree inputs key every link dependency and profile."
+measured_ms = 155
+budget_ms = 400
+# Processor readings_ms = [123, 155, 145, 132, 131]; unsorted host catalogue scans include the real development refusal seed.
 
 [[unit]]
 check = "cargo test -p exact-apple-tool --test images image_product_compares -- --ignored --nocapture"

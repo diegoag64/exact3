@@ -676,7 +676,7 @@ fn seeded_text_geometry() {
             )
             .args([
                 "test",
-                "web/tests/browser.test.mjs",
+                "./web/tests/browser.test.mjs",
                 "--test-name-pattern",
                 "matches the copied kernel",
             ])
@@ -772,7 +772,7 @@ fn seeded_active_browser_steps() {
         )
         .args([
             "test",
-            "web/tests/browser.test.mjs",
+            "./web/tests/browser.test.mjs",
             "--test-name-pattern",
             "counter|products|draft|feed blocking|feed widened|feed seeded|feed foreign|repeated",
         ])

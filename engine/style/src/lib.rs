@@ -7,6 +7,8 @@ use exact_runner::{agent, Runner};
 use exact_style_api::*;
 use serde_json::Value as Json;
 mod selection;
+mod table;
+pub use table::SelectionTable;
 
 /// Validate from the schema, before looking for a target.
 pub fn style_property(property: &str) -> Result<StyleId, String> {
@@ -67,8 +69,8 @@ impl<S: Answering> StyleRead for Interim<S> {
         self.read_development(|runner, plan, app| {
             let (source_plan, map) = contract::compile_path_mapped(&app.join("app.contract"))
                 .map_err(|e| e.to_string())?;
-            let bytes = map.development_table(&source_plan.encode(), app)?;
-            let table = contract::SourceMap::read_development_table(&bytes, &plan.encode())
+            let bytes = map.selection_table(&source_plan.encode(), app)?;
+            let table = SelectionTable::read(&bytes, &plan.encode())
                 .map_err(|e| format!("{e}; reopen before reading origins"))?;
             read_trace(runner, plan, node, property, &table)
         })
@@ -80,12 +82,12 @@ impl<S: Answering> StyleRead for Interim<S> {
         bytes: &[u8],
     ) -> Result<StyleTrace, String> {
         self.read_development(|runner, plan, _| {
-            let table = contract::SourceMap::read_development_table(bytes, &plan.encode())?;
+            let table = SelectionTable::read(bytes, &plan.encode())?;
             read_trace(runner, plan, node, property, &table)
         })
     }
 }
-fn style_range(table: &contract::DevelopmentTable, kind: u8, id: u64) -> Option<StyleRange> {
+fn style_range(table: &SelectionTable, kind: u8, id: u64) -> Option<StyleRange> {
     let site = table.get(kind, id)?;
     let [line, col, end_line, end_col] = site.position;
     Some(StyleRange {
@@ -103,7 +105,7 @@ fn read_trace<S: Answering>(
     plan: &Plan,
     node: Node,
     property: &str,
-    table: &contract::DevelopmentTable,
+    table: &SelectionTable,
 ) -> Result<StyleTrace, String> {
     let row = style_property(property)?;
     let n = runner
