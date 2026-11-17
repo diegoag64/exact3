@@ -525,6 +525,7 @@ dependencies = [
  "exact-engine-api",
  "exact-engine-interim",
  "exact-loader",
+ "exact-plan",
  "exact-session-host",
  "exact-style",
  "exact-style-api",

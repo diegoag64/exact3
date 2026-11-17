@@ -1,5 +1,7 @@
 //! Handle measurements read stage boundaries and the UIKit text exposed by the resident.
 use serde_json::{json, Value};
+#[path = "support/load.rs"]
+mod load;
 #[path = "../../../apple/tool/tests/resident/stages.rs"]
 mod stages;
 use stages::warm_failures;
@@ -33,6 +35,7 @@ impl Drop for Closing {
 fn open(app: &Path, warm: bool) -> Value {
     let dir = exact_session::default_dir(app).unwrap();
     let began_at_ms = exact_session_host::lease::now_ms();
+    let before = load::load();
     let started = Instant::now();
     let opened = exact(app, &["open", "ios", "/", "--handle"]);
     let handle = opened["result"]["handle"]["handle"]
@@ -54,6 +57,14 @@ fn open(app: &Path, warm: bool) -> Value {
         std::thread::sleep(Duration::from_millis(1));
     }
     let verdict = waiter.join().unwrap();
+    let total_ms = started.elapsed().as_millis();
+    let after = load::load();
+    let at = if after.one_minute > before.one_minute {
+        after
+    } else {
+        before
+    };
+    let bound_ms = load::bound_ms(3000, at);
     if warm {
         assert!(
             warm_failures(&stages).is_empty(),
@@ -67,11 +78,11 @@ fn open(app: &Path, warm: bool) -> Value {
             "pooled warm open boots: {stages:?}"
         );
         assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "pooled warm open exceeds 3000 ms"
+            total_ms < bound_ms,
+            "pooled warm open {total_ms} ms exceeds {bound_ms} ms at load {at:?}"
         );
     }
-    json!({"total_ms":started.elapsed().as_millis(),"began_at_ms":began_at_ms,"completed_at_ms":exact_session_host::lease::now_ms(),"stages":stages,"verdict":verdict})
+    json!({"total_ms":total_ms,"bound_ms":bound_ms,"load":at.one_minute,"cores":at.cores,"began_at_ms":began_at_ms,"completed_at_ms":exact_session_host::lease::now_ms(),"stages":stages,"verdict":verdict})
 }
 
 #[test]

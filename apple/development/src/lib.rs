@@ -22,6 +22,12 @@ pub unsafe extern "C" fn exact_host_create() -> *mut c_void {
     Box::into_raw(Box::new(Listener::default())).cast()
 }
 /// # Safety
+/// Bytes are readable for len. Whether the plan routes, so its first scene mounts navigation.
+#[no_mangle]
+pub unsafe extern "C" fn exact_host_routes(bytes: *const u8, len: usize) -> bool {
+    exact_plan::Plan::decode(slice::from_raw_parts(bytes, len)).is_ok_and(|p| p.router.is_some())
+}
+/// # Safety
 /// Pointer is an unfreed return from create.
 #[no_mangle]
 pub unsafe extern "C" fn exact_host_free(raw: *mut c_void) {

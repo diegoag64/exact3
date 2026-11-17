@@ -1,5 +1,11 @@
 import UIKit
 
+final class AcceptanceScene: UIResponder, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        (UIApplication.shared.delegate as! ImageAcceptance).begin(scene)
+    }
+}
 @main final class ImageAcceptance: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
     var loader: ImageLoader!
@@ -10,12 +16,19 @@ import UIKit
     var started = CACurrentMediaTime()
     var replacingFailure = false
     var retained: UIImage?
-    func application(_ app: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+    // The simulator traps an app that does not adopt the scene lifecycle; the window is the scene's.
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: "Images", sessionRole: session.role)
+        configuration.delegateClass = AcceptanceScene.self
+        return configuration
+    }
+    func begin(_ scene: UIWindowScene) {
         let args = CommandLine.arguments
         let base = args[args.firstIndex(of: "--base")! + 1]; self.base = base
         let seed = args[args.firstIndex(of: "--seed")! + 1]
         let controller = UIViewController(); controller.view.backgroundColor = .white
-        let window = UIWindow(frame: UIScreen.main.bounds); window.rootViewController = controller
+        let window = UIWindow(windowScene: scene); window.rootViewController = controller
         self.window = window; window.makeKeyAndVisible()
         loader = ImageLoader(); loader.seed = seed
         for (i, fit) in [1,2,3,4,5,2,2,2,2,2,2,2].enumerated() {
@@ -32,7 +45,6 @@ import UIKit
             self.views[11].configure(source: base + "/fast", kind: 0, fit: 2, tint: .red, label: "replacement", loader: self.loader, seed: seed)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self.settle(seed) }
-        return true
     }
     func settle(_ seed: String) {
         if CACurrentMediaTime()-started < 10, views.contains(where: { $0.image == nil }) || extra[1].image == nil || (seed != "image-status-refused" && extra[4].image == nil) {

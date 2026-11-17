@@ -57,6 +57,15 @@ pub fn sdk_tool(program: &str, args: &[String]) -> Result<String> {
     })
 }
 
+/// Ends a process this operation launched. One that has already exited is stopped; any other
+/// refusal (a PID this user may not signal) is an error.
+pub fn terminate(pid: i32) -> Result<()> {
+    match run("/bin/kill", &strings(&["-TERM", &pid.to_string()])) {
+        Err(Failure::Internal(message)) if message.contains("No such process") => Ok(()),
+        other => other.map(drop),
+    }
+}
+
 pub fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| s.to_string()).collect()
 }

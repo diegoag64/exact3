@@ -60,6 +60,9 @@ impl Server {
                 let (seen, large, small, origin) =
                     (seen.clone(), large.clone(), small.clone(), origin.clone());
                 clients.push(thread::spawn(move || {
+                    // On macOS an accepted socket inherits the listener's non-blocking mode, and a
+                    // read before the request arrives would end the connection.
+                    socket.set_nonblocking(false).unwrap();
                     socket.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
                     let mut request = Vec::new();
                     while !request.windows(4).any(|part| part == b"\r\n\r\n") {
@@ -127,4 +130,25 @@ fn http_body_is_consumed_before_the_connection_closes() {
     body_response(true).expect("a complete request must not reset its response");
     let refused = body_response(false).unwrap_err();
     eprintln!("unread-body seed refused: {refused}");
+}
+#[test]
+fn a_request_that_arrives_after_its_connection_is_answered() {
+    use std::net::TcpStream;
+    let server = Server::start();
+    let mut socket = TcpStream::connect(server.base.strip_prefix("http://").unwrap()).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    // The server accepts and reads before any request byte is sent.
+    thread::sleep(Duration::from_millis(200));
+    socket
+        .write_all(b"GET /fast HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut response = vec![];
+    let _ = socket.read_to_end(&mut response);
+    assert!(
+        response.starts_with(b"HTTP/1.1 200 OK\r\n"),
+        "{:?}",
+        String::from_utf8_lossy(&response)
+    );
 }

@@ -367,11 +367,7 @@ impl Device {
             .iter()
             .position(|p| *p == pid)
             .ok_or("refusing to stop an unrecorded PID")?;
-        exact_apple_tool::run(
-            "/bin/kill",
-            &exact_apple_tool::strings(&["-TERM", &pid.to_string()]),
-        )
-        .map_err(|e| e.to_string())?;
+        exact_apple_tool::terminate(pid).map_err(|e| e.to_string())?;
         self.pids.remove(index);
         Ok(())
     }

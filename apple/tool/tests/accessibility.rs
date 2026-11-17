@@ -246,6 +246,8 @@ fn images_and_accessibility_share_the_published_state() -> Result<()> {
                         .iter()
                         .any(|s| s.as_str().unwrap().contains("tab selected")));
                 }
+                // Created here: no other test may be assumed to have run first.
+                fs::create_dir_all(root().join("target/lane")).map_err(|e| e.to_string())?;
                 fs::write(
                     root().join(format!("target/lane/mixed-{kind}-{seed}.json")),
                     serde_json::to_vec_pretty(&row).unwrap(),

@@ -112,7 +112,7 @@ impl Simulator {
 
     fn stop_all(&mut self) {
         for pid in std::mem::take(&mut self.pids) {
-            let _ = run("/bin/kill", &strings(&["-TERM", &pid.to_string()]));
+            let _ = crate::terminate(pid);
         }
     }
     pub fn delete(&mut self) -> Result<()> {
@@ -284,7 +284,7 @@ impl Simulator {
             .iter()
             .position(|p| *p == pid)
             .ok_or("refusing to stop a PID this operation did not launch")?;
-        run("/bin/kill", &strings(&["-TERM", &pid.to_string()]))?;
+        crate::terminate(pid)?;
         self.pids.remove(index);
         Ok(())
     }

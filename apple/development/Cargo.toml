@@ -16,3 +16,4 @@ exact-session-host = { path = "../../session/host" }
 exact-loader = { path = "../../loader" }
 serde_json = "1"
 exact-engine-interim = { path = "../../engine/interim" }
+exact-plan = { path = "../../plan" }

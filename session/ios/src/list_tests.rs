@@ -73,7 +73,10 @@ fn walk(host: &mut dyn Host, app: &Path, platform: bool) -> Result<Vec<String>, 
         let Ok(Answered::Scrolled { position, through }) = scrolled.result else {
             return Err(format!("scroll {n}: {:?}", scrolled.result));
         };
-        if platform && (through != Through::Platform || position.offset != position.maximum) {
+        // The maximum is the engine's f32 layout; UIKit aligns the offset to the pixel grid.
+        let end = (position.offset - position.maximum).abs()
+            <= position.maximum.abs() * f64::from(f32::EPSILON);
+        if platform && (through != Through::Platform || !end) {
             return Err(format!(
                 "scroll {n} on the platform: {position:?} {through:?}"
             ));

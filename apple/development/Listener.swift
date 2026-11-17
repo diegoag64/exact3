@@ -9,13 +9,17 @@ final class HostListener {
     var seed: String { argument("--host-seed") ?? "" }
     init(_ host: SessionView, _ path: String) throws {
         self.host = host
-        // Measure the navigation content before the engine has a route to publish.
-        let probe = UINavigationController(rootViewController: UIViewController())
-        if let owner = host.window?.rootViewController { owner.addChild(probe); host.addSubview(probe.view); probe.view.frame = host.bounds; probe.didMove(toParent: owner); probe.view.layoutIfNeeded() }
-        let size = probe.topViewController!.view.safeAreaLayoutGuide.layoutFrame.size
+        // Open at the first scene's content: a routed plan's navigation, measured before it has a route, else the bounds.
+        guard let url = Bundle.main.url(forResource: "hello", withExtension: "plan") else { throw NSError(domain: "embed a compiled plan; rebuild the bundle", code: 1) }
+        var size = host.bounds.size
+        if try Data(contentsOf: url).withUnsafeBytes({ exact_host_routes($0.bindMemory(to: UInt8.self).baseAddress, $0.count) }) {
+            let probe = UINavigationController(rootViewController: UIViewController())
+            if let owner = host.window?.rootViewController { owner.addChild(probe); host.addSubview(probe.view); probe.view.frame = host.bounds; probe.didMove(toParent: owner); probe.view.layoutIfNeeded() }
+            size = probe.topViewController!.view.safeAreaLayoutGuide.layoutFrame.size
+            probe.willMove(toParent: nil); probe.view.removeFromSuperview(); probe.removeFromParent()
+        }
         host.viewport = size
         guard exact_session_resize(host.session!, Float(size.width), Float(size.height), host.font) else { throw NSError(domain: host.sessionError(), code: 1) }
-        probe.willMove(toParent: nil); probe.view.removeFromSuperview(); probe.removeFromParent()
         server = socket(AF_UNIX, SOCK_STREAM, 0)
         guard server >= 0 else { throw NSError(domain: "create listener socket", code: Int(errno)) }
         var address = sockaddr_un(); address.sun_family = sa_family_t(AF_UNIX)

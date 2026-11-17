@@ -256,6 +256,7 @@ interface = "engine/api/src/lib.rs"
 # +4 (wait3): the listener answers the state read and the screen root's texts, and names the observation record.
 grow = [
   [14, "The development host forwards the style reader and reads bundled development ranges without source files"],
+  [15, "Stopping an exited launched app is done, with its seeded test; a resident host opens a routed plan at its navigation content and any other at its bounds"],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its

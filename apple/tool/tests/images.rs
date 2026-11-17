@@ -55,7 +55,7 @@ fn image_loader_presented_and_six_native_mutations() -> Result<()> {
     }
     args.extend(["-o".into(), executable.display().to_string()]);
     run("xcrun", &args)?;
-    fs::write(bundle.join("Info.plist"), r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.exact.images.acceptance</string><key>CFBundleExecutable</key><string>Images</string><key>CFBundleName</key><string>Images</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>1</string><key>MinimumOSVersion</key><string>16.0</string><key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict></dict></plist>"#).unwrap();
+    fs::write(bundle.join("Info.plist"), r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.exact.images.acceptance</string><key>CFBundleExecutable</key><string>Images</string><key>CFBundleName</key><string>Images</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>1</string><key>MinimumOSVersion</key><string>16.0</string><key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict><key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict></dict></plist>"#).unwrap();
     fs::write(bundle.join("sample.png"), network::png(40, 20)).unwrap();
     run(
         "/usr/bin/codesign",

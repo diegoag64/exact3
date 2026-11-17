@@ -174,7 +174,7 @@ final class SessionView: UIView {
         layoutEntries()
 #endif
 #if RESIDENT
-        guard hostStarted else { return changed }
+        guard hostStarted && (snapshot?.header.revision ?? 0) > 0 else { return changed } // The listener sized the first scene.
 #endif
         let font = Float(UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection).pointSize), size = contentRect.size
         guard size.width > 0 && size.height > 0, size != viewport || font != self.font, let session = session else { return changed }

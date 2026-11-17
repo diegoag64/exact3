@@ -28,3 +28,12 @@ fn a_tool_that_will_not_start_is_the_environment() {
         exact_diag::Class::Internal
     );
 }
+
+#[test]
+fn terminating_an_exited_process_is_done_and_a_refused_signal_is_not() {
+    // No process has this PID: the kernel's limit is far below it.
+    assert!(terminate(i32::MAX - 1).is_ok());
+    // The init process exists and refuses this user's signal.
+    let refused = terminate(1).unwrap_err().to_string();
+    assert!(refused.contains("Operation not permitted"), "{refused}");
+}
