@@ -23,6 +23,7 @@ pub(super) struct Sharing {
     pub instance: u32,
     pub regions: BTreeMap<u32, u32>,
     parents: Vec<Option<u32>>,
+    svg_arm_owners: BTreeSet<u32>,
 }
 
 impl Sharing {
@@ -52,6 +53,15 @@ impl Sharing {
             instance: 0,
             regions: ex.region_instances.clone(),
             parents: ex.instances.iter().map(|i| i.parent).collect(),
+            svg_arm_owners: ex
+                .owners
+                .iter()
+                .chain(thunks.iter().map(|t| &t.owner))
+                .filter_map(|owner| match owner {
+                    Owner::Arm { tag, .. } => Some(*tag),
+                    Owner::Root | Owner::Instance => None,
+                })
+                .collect(),
         }
     }
 }
@@ -73,7 +83,7 @@ impl Lowerer<'_> {
         // SVG conditions the compiler can decide, before assigning sibling order.
         let selected = if self.svg_depth > 0 {
             let fns: Vec<_> = self.fns.values().map(|(f, _)| (*f).clone()).collect();
-            crate::svg::constant_children(nodes, &fns)
+            crate::svg::constant_children(nodes, &fns, &self.sharing.svg_arm_owners)
         } else {
             nodes.iter().collect()
         };

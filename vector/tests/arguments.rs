@@ -88,3 +88,22 @@ fn records_grow_with_four_selections_and_refuse_one_record_per_instance() {
         );
     }
 }
+
+#[test]
+fn state_owning_constant_conditions_lower_but_refuse_vector_baking() {
+    for condition in ["true", "false", "name == \"cart\"", "name == \"search\""] {
+        let source = format!(
+            "component App\n  view\n    Icon(name=\"cart\")\n\ncomponent Icon\n  props\n    name: string\n  view\n    svg width=24 height=24 viewBox=\"0 0 24 24\"\n      if {condition}\n        Dot()\n\ncomponent Dot\n  state ink = \"red\"\n  view\n    circle cx=12 cy=12 r=8 fill=ink\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(plan.regions.len(), 1);
+        assert!(plan.slots[0].owner.is_some());
+        let (records, refused) = exact_vector::lower::lower_plan(&plan, None);
+        assert!(records.is_empty());
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].site, 0);
+        assert!(refused[0].what.contains("When condition"), "{refused:?}");
+        let refusal = exact_vector::bake(&plan).unwrap_err();
+        assert!(refusal.contains("svg plan node 0"), "{refusal}");
+    }
+}

@@ -1382,21 +1382,58 @@ pub(crate) fn animation_reason(e: &exact_kernel::StyleValueError, value: &Expr) 
 pub(crate) fn constant_children<'a>(
     nodes: &'a [contract_syntax::Node],
     fns: &[contract_syntax::FnDecl],
+    arm_owners: &std::collections::BTreeSet<u32>,
 ) -> Vec<&'a contract_syntax::Node> {
     use contract_syntax::Node;
     nodes
         .iter()
         .flat_map(|node| match node {
             Node::When {
+                tag,
                 cond,
                 then,
                 otherwise,
                 ..
-            } => match crate::keyframes::condition(cond, fns) {
-                Some(selected) => constant_children(if selected { then } else { otherwise }, fns),
-                None => vec![node],
-            },
+            } if !arm_owners.contains(tag)
+                && plain_svg(then, arm_owners)
+                && plain_svg(otherwise, arm_owners) =>
+            {
+                match crate::keyframes::condition(cond, fns) {
+                    Some(selected) => {
+                        constant_children(if selected { then } else { otherwise }, fns, arm_owners)
+                    }
+                    None => vec![node],
+                }
+            }
             _ => vec![node],
         })
         .collect()
+}
+
+// Only shapes and groups may lose their surrounding arm. Inspect both arms
+// at every depth: even discarded state needs its owner during initialization.
+fn plain_svg(
+    nodes: &[contract_syntax::Node],
+    arm_owners: &std::collections::BTreeSet<u32>,
+) -> bool {
+    use contract_syntax::Node;
+    nodes.iter().all(|node| match node {
+        Node::Element { tag, children, .. } => {
+            matches!(
+                tag.as_str(),
+                "g" | "path" | "polyline" | "polygon" | "circle" | "ellipse" | "line" | "rect"
+            ) && plain_svg(children, arm_owners)
+        }
+        Node::When {
+            tag,
+            then,
+            otherwise,
+            ..
+        } => {
+            !arm_owners.contains(tag)
+                && plain_svg(then, arm_owners)
+                && plain_svg(otherwise, arm_owners)
+        }
+        Node::Each { .. } | Node::Match { .. } | Node::Use { .. } | Node::Children { .. } => false,
+    })
 }
