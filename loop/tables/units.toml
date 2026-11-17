@@ -1550,6 +1550,34 @@ requires = ["command -v sw_vers"]
 reason = "macOS retired-instruction counters read a single why observation and the inherited and token-edit workloads as minima of seven release samples."
 
 [[unit]]
+check = "cargo test -p exact-vector"
+gate = true
+measured_ms = 252
+budget_ms = 600
+# Processor readings_ms = [196, 252, 250, 199, 216] from five all-unit remeasure runs.
+package = "exact-vector"
+paths = ["vector", "trials/vectors/corpus", "trials/vectors/src/seed.rs", "apps/apple-vectors"]
+reason = "Build-time bounded records, complete refusals, binary form and retained path mutations run without a device. Chrome and presented pixels run hourly."
+
+[[unit]]
+check = "cargo test -p exact-apple-tool --test vectors -- --ignored --nocapture"
+prepare = "cargo run -p exact-apple-tool -- prebuild simulator && cargo run -p exact-apple-tool -- prebuild device && cargo build -p exact-cli --bins"
+gate = false
+package = "exact-apple-vectors"
+paths = ["apple", "scene", "engine/interim/src/vector_access.rs", "engine/interim/src/images.rs", "vector", "apps/apple-vectors"]
+requires = ["command -v xcrun"]
+exclusive = ["cache:apple-device", "cache:apple-simulator", "simulator", "browser"]
+reason = "The selected vector archive is held by the presented fixture, native accessibility, scene input and counted work at eight and sixty-four repeated rows; owned simulators are deleted."
+
+[[unit]]
+check = "VECTORS_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-5 bun apple/tool/tests/vectors/pixels.mjs"
+prepare = "bun install --frozen-lockfile && cargo run -p exact-apple-tool -- prebuild simulator && cargo test -p exact-apple-tool --test vectors vector_fixture_builds_without_apple_findings -- --ignored"
+gate = false
+paths = ["apple/vectors", "apple/tool/tests/vectors", "apps/apple-vectors", "vector", "trials/vectors", "tools/browser"]
+requires = ["command -v xcrun", "command -v bun"]
+exclusive = ["bun-install", "cache:apple-simulator", "simulator", "browser"]
+reason = "The presented product's twelve icon cells compare with Chrome at 2x and 3x in light and dark. Every record and cell is accepted; the trial retains the geometry and drawing mutations."
+[[unit]]
 check = "CHROME_NO_SANDBOX=1 CARGO_INCREMENTAL=0 bun test web/tests/turn-browser.test.mjs"
 gate = false
 package = "exact-static-web"

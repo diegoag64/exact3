@@ -82,6 +82,9 @@ final class ScreenController: UIViewController {
 #if RESIDENT
     var listener: HostListener?
 #endif
+#if VECTOR_ACCEPTANCE
+    var vectorChecks: VectorProductChecks?
+#endif
     private var count = 1
 #if OBSERVATION
     var observer: FrameObserver?
@@ -120,6 +123,9 @@ final class ScreenController: UIViewController {
         if let first = sessions.first, let path = argument("--host-socket") {
             do { listener = try HostListener(first, path) } catch { first.refuse(String(describing: error)) }
         }
+#endif
+#if VECTOR_ACCEPTANCE
+        if CommandLine.arguments.contains("--vectors-suite"), let first = sessions.first { vectorChecks = VectorProductChecks(first) }
 #endif
         handled(location)
 #if NOTES && DEVELOPMENT && !RESIDENT

@@ -1,8 +1,8 @@
 # Device byte totals are ceilings: growth fails; shrinkage passes, with advice past 1%.
 # apple/ledger.toml attributes these bytes by group.
 # Includes the image paths and the settled navigation, clipping and border projections.
-applier_lines = 1770 # +31 measured lines isolate native outlet grouping, platform viewport insets and simulator acceptance hooks. +41 measured lines share alert action handlers, validate their generations and read presented controller metadata.
-swift_lines = 2602 # +33 measured lines isolate native outlet grouping, platform viewport insets and tab acceptance from release products. +21 keeps an image decode flight through its decodes, keys decodes by display scale and reports a cleared source. +41 measured lines qualify shared alert handlers and presented metadata.
+applier_lines = 1792 # Main's 1,770 plus 22 vector hooks for views, paint and acceptance.
+swift_lines = 2630 # Main's 2,602 plus 28 lines attaching vectors and their acceptance.
 
 # While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.

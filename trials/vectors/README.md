@@ -1,14 +1,14 @@
 # Vectors on UIKit
 
-A trial (LLP 1177.019). No production piece depends on it. It builds the two
+A trial (LLP 1177.019). The product owns the lowering and the view; this trial holds their browser and hand-built oracles. It builds the two
 parts of vector drawing that do not depend on how a catalogue attaches to
 the scene and the session:
 
-- **The record** (`src/record.rs`): what a host needs to draw one `svg`
-  subtree, lowered from a compiled plan at build (`src/lower.rs`) with the
+- **The record** (`../../vector/src/record.rs`): what a host needs to draw one `svg`
+  subtree, lowered from a compiled plan at build (`../../vector/src/lower.rs`) with the
   kernel's own path, colour and transform readers, so the device links no SVG
   parser. What is not built is refused by name.
-- **The drawing** (`swift/VectorView.swift`, `swift/VectorRecord.swift`): a
+- **The drawing** (`../../apple/vectors/swift/VectorView.swift`, `../../apple/vectors/swift/VectorRecord.swift`): a
   UIKit view that draws a record with Core Animation shape layers.
   `swift/Harness.swift` is the trial's app: it lays out the corpus with the
   view or with a hand-built view, and measures first draw, footprint and a

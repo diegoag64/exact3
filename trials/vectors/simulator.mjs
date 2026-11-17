@@ -27,7 +27,7 @@ export function build() {
   mkdirSync(app, { recursive: true });
   trial('bundle', 'corpus', resolve(app, 'corpus.bin'));
   run('xcrun', ['-sdk', 'iphonesimulator', 'swiftc', '-O', '-D', 'VECTOR_SEEDS', '-target', 'arm64-apple-ios17.0-simulator',
-    '-module-name', 'Harness', '-parse-as-library', 'swift/VectorRecord.swift', 'swift/VectorView.swift', 'swift/Harness.swift',
+    '-module-name', 'Harness', '-parse-as-library', '../../apple/vectors/swift/VectorRecord.swift', '../../apple/vectors/swift/VectorView.swift', 'swift/Harness.swift',
     '-o', resolve(app, 'Vectors')], { cwd: here });
   writeFileSync(resolve(app, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -45,13 +45,15 @@ export function build() {
 
 // The newest available iOS runtime that supports the device type.
 const runtime = type => JSON.parse(run('xcrun', ['simctl', 'list', 'runtimes', '-j'])).runtimes
-  .filter(r => r.isAvailable && r.platform === 'iOS' && (r.supportedDeviceTypes ?? []).some(d => d.identifier === type)).at(-1).identifier;
+  .filter(r => (!process.env.VECTORS_RUNTIME || r.identifier === process.env.VECTORS_RUNTIME) && r.isAvailable && r.platform === 'iOS' && (r.supportedDeviceTypes ?? []).some(d => d.identifier === type)).at(-1).identifier;
 
 export async function simulator(type, name, body) {
   const udid = run('xcrun', ['simctl', 'create', name, type, runtime(type)]).trim();
   try {
     run('xcrun', ['simctl', 'boot', udid]);
     run('xcrun', ['simctl', 'bootstatus', udid, '-b']);
+    // A new simulator posts its setup notification over the first app's pixels.
+    await Bun.sleep(10000);
     run('xcrun', ['simctl', 'install', udid, app]);
     return await body(udid);
   } finally {
@@ -83,11 +85,11 @@ async function cells(udid, { dark, hand, seed }) {
     const shot = resolve(here, `target/shots/${udid.slice(0, 8)}-${dark ? 'dark' : 'light'}-${hand ? 'hand' : 'view'}-${seed || 'none'}-${from}.png`);
     // The screen is still once two screenshots in a row are identical (a
     // launch animation moves every cell).
-    let image, last;
+    let image, last, stableSince = 0;
     for (let k = 0; k < 20; k++) {
       run('xcrun', ['simctl', 'io', udid, 'screenshot', '--type=png', shot], { stdio: ['ignore', 'pipe', 'pipe'] });
       const bytes = readFileSync(shot);
-      if (last && bytes.equals(last)) { image = decodePng(bytes); break; }
+      if (last && bytes.equals(last)) { if (stableSince && Date.now() - stableSince >= 1000) { image = decodePng(bytes); break; } } else { stableSince = Date.now(); }
       last = bytes;
       await Bun.sleep(250);
     }
@@ -145,6 +147,9 @@ async function compareAll(seeds) {
   try {
     for (const [type, scale] of devices) {
       await simulator(type, `vectors-trial-${scale}x`, async udid => {
+        // First activation can display the simulator's setup notification over the app.
+        await launch(udid, ['cells']);
+        await Bun.sleep(12000);
         for (const dark of [false, true]) {
           await page.scale(scale, dark);
           const view = await cells(udid, { dark });
@@ -224,7 +229,7 @@ function bytes() {
     return { file: readFileSync(exe).length, stripped: readFileSync(`${exe}.stripped`).length, segments, objects };
   };
   const base = link('base', ['swift/Product.swift'], []);
-  const vectors = link('vectors', ['swift/Product.swift', 'swift/VectorRecord.swift', 'swift/VectorView.swift'], ['-D', 'VECTORS']);
+  const vectors = link('vectors', ['swift/Product.swift', '../../apple/vectors/swift/VectorRecord.swift', '../../apple/vectors/swift/VectorView.swift'], ['-D', 'VECTORS']);
   const corpus = records();
   const icons = corpus.records.filter(r => r.testId.startsWith('icon-'));
   const tree = corpus.records.filter(r => r.testId.startsWith('tree-'));

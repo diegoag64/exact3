@@ -1,0 +1,12 @@
+[package]
+name = "exact-vector"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+[dependencies]
+exact-kernel = { path = "../kernel" }
+exact-plan = { path = "../plan" }
+serde = { version = "1", features = ["derive"] }
+[dev-dependencies]
+contract = { path = "../contract/cli" }

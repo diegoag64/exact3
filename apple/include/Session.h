@@ -57,7 +57,7 @@ const void *exact_snapshot_row(const void *, uint32_t, uint64_t);
 typedef void (*ExactStyledMeasure)(const ExactSceneMeasureRun *, size_t, const ExactSceneMeasureParagraph *, const uint8_t *, size_t, float, ExactSceneMetrics *);
 void *exact_session_create_styled(const uint8_t *, size_t, uint64_t, float, float, float, ExactStyledMeasure, void *);
 
-#ifdef IMAGES
+#if defined(IMAGES) || defined(VECTORS)
 void *exact_images_create(const uint8_t *, size_t, uint64_t, float, float, float, ExactMeasure, void *);
 void *exact_images_create_styled(const uint8_t *, size_t, uint64_t, float, float, float, ExactStyledMeasure, void *);
 void *exact_images_create_inputs(const uint8_t *, size_t, uint64_t, float, float, float, ExactMeasure, void *);

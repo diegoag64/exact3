@@ -6,6 +6,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+exact-vector = { path = "../../vector" }
 contract = { path = "../../contract/cli" }
 exact-kernel = { path = "../../kernel" }
 exact-plan = { path = "../../plan" }

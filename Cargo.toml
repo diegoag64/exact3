@@ -2,6 +2,7 @@
 members = [
     "apple",
     "apple/images",
+    "apple/vectors",
     "apple/inputs",
     "apple/development",
     "apple/tool",
@@ -81,6 +82,7 @@ members = [
     "textflow",
     "toolchain",
     "toolchain/api",
+    "vector",
     "web",
     "web/tests/routes",
 ]

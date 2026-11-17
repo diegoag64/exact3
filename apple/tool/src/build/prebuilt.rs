@@ -249,6 +249,7 @@ pub(super) fn stamp_with(
     .map_err(|e| e.to_string())?;
     let bytes = plan.encode();
     fs::write(bundle.join("hello.plan"), &bytes).map_err(|e| e.to_string())?;
+    vectors::bake(&plan, &bundle)?;
     fs::write(
         bundle.join("hello.sites"),
         map.development_table(&bytes, app)?,

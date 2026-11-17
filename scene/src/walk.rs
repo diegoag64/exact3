@@ -14,6 +14,9 @@ mod native_fields;
 #[cfg(exact_native)]
 #[path = "native_navigation.rs"]
 mod native_navigation;
+#[cfg(exact_vectors)]
+#[path = "vector.rs"]
+mod vector;
 use exact_kernel::generated::StyleId;
 use exact_kernel::{ControlKind, Kernel, NodeRef, PropId, StyleMask, TextAlign};
 
@@ -31,6 +34,8 @@ pub struct Facts<'a> {
     pub routes: &'a [(u64, u32)],
     /// Development builds: the plan site a node came from.
     pub site: Option<&'a dyn Fn(u32) -> Option<u32>>,
+    #[cfg(exact_vectors)]
+    pub vector_site: Option<&'a dyn Fn(u32) -> Option<u32>>,
     /// The reader of accessibility state, for an app that presents it; without it no node's
     /// state is read, and its `Authored` row carries only an authored role.
     pub access: Option<Access>,
@@ -133,6 +138,8 @@ pub(crate) fn record<S: Sink>(
     native_effects::record(kernel, n, sink)?;
     #[cfg(exact_native)]
     native_navigation::record(kernel, n, facts, sink)?;
+    #[cfg(exact_vectors)]
+    vector::record(n, facts, sink)?;
     let mut flags = kind.flags();
     #[cfg(exact_native)]
     if props.link().is_some() {

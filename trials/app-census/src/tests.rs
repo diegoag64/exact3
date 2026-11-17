@@ -344,3 +344,21 @@ fn native_fixture_styles_use_product_admission_and_refuse_an_unsupported_style()
         }
     }
 }
+
+#[test]
+fn vector_fixture_has_no_apple_findings() {
+    let app = root().join("apps/apple-vectors");
+    let (plan, map) = contract::compile_path_mapped(&app.join("app.contract")).unwrap();
+    let reading = audit(&plan, &map, &app);
+    let count: u64 = reading["apple"]
+        .as_object()
+        .into_iter()
+        .flat_map(|v| v.values())
+        .map(|v| v["count"].as_u64().unwrap())
+        .sum();
+    eprintln!(
+        "vector fixture: {count} Apple findings: {}",
+        reading["apple"]
+    );
+    assert_eq!(count, 0);
+}

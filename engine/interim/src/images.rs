@@ -39,6 +39,20 @@ impl ImageScene {
         }
         #[cfg(exact_native)]
         let pressed = engine.native_pressed();
+        #[cfg(exact_vectors)]
+        let revision = engine.vector_layout(|kernel, visits, routes, site| {
+            let facts = scene::Facts {
+                visits,
+                routes,
+                access,
+                vector_site: Some(site),
+                #[cfg(exact_native)]
+                pressed: Some(&|id| pressed.contains(&id)),
+                ..scene::Facts::default()
+            };
+            self.producer.publish(kernel, &facts)
+        })??;
+        #[cfg(not(exact_vectors))]
         let revision = engine.image_layout(|kernel, visits, routes| {
             let facts = scene::Facts {
                 visits,
@@ -86,9 +100,13 @@ impl ImageScene {
         }
         engine
             .image_read(|kernel, visits, routes| {
+                #[cfg(exact_vectors)]
+                let vector_site = |id| engine.vector_site(id);
                 let facts = scene::Facts {
                     visits,
                     routes,
+                    #[cfg(exact_vectors)]
+                    vector_site: Some(&vector_site),
                     ..scene::Facts::default()
                 };
                 let current = scene::walk(kernel, &facts)

@@ -32,6 +32,9 @@ pub fn prebuild_resident() -> Result<()> {
     prebuilt::prepare(|_| Ok(())).map(|_| ())
 }
 fn prebuild_piece(simulator: bool, resident: bool) -> Result<()> {
+    if !resident {
+        vectors::prebuild(simulator)?;
+    }
     let target = if simulator {
         "aarch64-apple-ios-sim"
     } else {
@@ -79,6 +82,11 @@ fn prebuild_piece(simulator: bool, resident: bool) -> Result<()> {
     }
     if resident {
         args = native_args;
+        *args
+            .iter_mut()
+            .find(|a| a.as_str() == "target/skelios/rust-native")
+            .unwrap() = "target/skelios/rust-vectors-native".into();
+        *args.last_mut().unwrap() = "build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_vectors','--cfg','exact_vector_images']".into();
     } else {
         run("cargo", &typography_args)?;
         typography_args[3] = "exact-apple-images".into();
@@ -111,6 +119,7 @@ mod paths;
 use paths::source_paths;
 pub mod prebuilt;
 pub mod resident;
+mod vectors;
 pub fn build_resident(session: &str, out: &Path) -> Result<Product> {
     build_resident_from(session, out, &root().join("apps/notes/app.contract"))
 }
@@ -181,6 +190,7 @@ fn app_product_at(
     ) = (
         false, false, false, false, false, false, false, false, false, false, false,
     );
+    let mut vectors = false;
     let mut typography = resident.is_some();
     let mut input_catalogue = false;
     let mut native_hints = resident.is_some();
@@ -208,6 +218,14 @@ fn app_product_at(
                 ],
             )
         })?;
+        vectors = resident.is_some() || crate::selection::native(&plan, "Svg");
+        if vectors {
+            vectors::bake(&plan, &bundle)?;
+            sources.push(root().join("apple/vectors/Host.swift"));
+            if development && app.starts_with("apple-vectors") {
+                sources.push(root().join("apple/tool/tests/vectors/Checks.swift"));
+            }
+        }
         images = resident.is_some() || crate::selection::native(&plan, "Image");
         accessibility = resident.is_some() || crate::selection::accessibility(&plan);
 
@@ -291,7 +309,7 @@ fn app_product_at(
             (false, false, false) => "exact_session_create",
             (false, false, true) => "exact_session_create_inputs",
         };
-        let create = if images && resident.is_none() {
+        let create = if (images || vectors) && resident.is_none() {
             match (text_styles, inputs) {
                 (true, false) => "exact_images_create_styled",
                 (true, true) => "exact_images_create_styled_inputs",
@@ -309,10 +327,12 @@ fn app_product_at(
         if images && development && app == "apple-images" {
             sources.push(root().join("apple/tool/tests/images/ProductChecks.swift"));
         }
-        if images {
+        if images || vectors {
             let (image_header, image_swift) = images::image_api(accessibility)?;
             header += &image_header;
             registry += &image_swift;
+        }
+        if images {
             sources.extend(
                 ["ImageLoader", "ImageView", "ImageHost"]
                     .map(|n| root().join(format!("apple/swift/{n}.swift"))),
@@ -435,7 +455,13 @@ fn app_product_at(
         }
         fs::write(
             out.join("Scene.h"),
-            if native_hints && images {
+            if vectors && native_hints {
+                exact_scene_images::VECTORS_NATIVE_C_HEADER
+            } else if vectors && typography {
+                exact_scene_images::VECTORS_TYPOGRAPHY_C_HEADER
+            } else if vectors {
+                exact_scene_images::VECTORS_C_HEADER
+            } else if native_hints && images {
                 exact_scene::NATIVE_IMAGES_C_HEADER
             } else if native_hints {
                 exact_scene::NATIVE_C_HEADER
@@ -452,7 +478,13 @@ fn app_product_at(
         .map_err(|e| e.to_string())?;
         fs::write(
             out.join("Scene.swift"),
-            if native_hints && images {
+            if vectors && native_hints {
+                exact_scene_images::VECTORS_NATIVE_SWIFT
+            } else if vectors && typography {
+                exact_scene_images::VECTORS_TYPOGRAPHY_SWIFT
+            } else if vectors {
+                exact_scene_images::VECTORS_SWIFT
+            } else if native_hints && images {
                 exact_scene::NATIVE_IMAGES_SWIFT
             } else if native_hints {
                 exact_scene::NATIVE_SWIFT
@@ -556,6 +588,15 @@ fn app_product_at(
     if images {
         args.extend(strings(&["-Xcc", "-DIMAGES"]));
     }
+    if vectors {
+        args.extend(strings(&["-Xcc", "-DVECTORS"]));
+        args.push(
+            vectors::swift(&out, &sdk, triple, development)?
+                .display()
+                .to_string(),
+        );
+        args.extend(["-I".into(), out.display().to_string()]);
+    }
     if native_hints {
         args.extend(strings(&["-Xcc", "-DNATIVE_HINTS"]));
     }
@@ -601,6 +642,11 @@ fn app_product_at(
         (development && app == "apple-alerts", "ALERTS_ACCEPTANCE"),
         (development && app == "apple-fields", "FIELDS_ACCEPTANCE"),
         (images, "IMAGES"),
+        (vectors, "VECTORS"),
+        (
+            vectors && development && app.starts_with("apple-vectors"),
+            "VECTOR_ACCEPTANCE",
+        ),
         (accessibility, "ACCESSIBILITY"),
         (
             simulator && images && accessibility,
@@ -629,6 +675,7 @@ fn app_product_at(
                     | "TRANSPORT"
                     | "IMAGES"
                     | "IMAGE_ACCEPTANCE"
+                    | "VECTOR_ACCEPTANCE"
                     | "ACCESSIBILITY_ACCEPTANCE"
                     | "LIST_ACCEPTANCE"
                     | "FIELDS_ACCEPTANCE"
@@ -677,6 +724,8 @@ fn app_product_at(
         };
         let piece = if resident.is_some() {
             "development"
+        } else if vectors {
+            "vectors"
         } else if images {
             "images"
         } else if input_catalogue {
@@ -688,12 +737,23 @@ fn app_product_at(
         } else {
             "session"
         };
-        let catalogue = if native_hints {
+        let catalogue = if vectors && native_hints {
+            "rust-vectors-native"
+        } else if vectors && typography {
+            "rust-vectors-typography"
+        } else if vectors {
+            "rust-vectors"
+        } else if native_hints {
             "rust-native"
         } else if typography {
             "rust-typography"
         } else {
             "rust"
+        };
+        let catalogue = if vectors && images && resident.is_none() {
+            format!("{catalogue}-images")
+        } else {
+            catalogue.into()
         };
         let archive = root().join(format!(
             "target/skelios/{catalogue}/{target}/release/libexact_apple_{piece}.a"
@@ -750,7 +810,7 @@ fn app_product_at(
     fs::write(out.join("symbols.txt"), &symbols).map_err(|e| e.to_string())?;
     let binary = fs::read(&executable).map_err(|e| e.to_string())?;
     let image_roots = crate::selection::image_roots(&symbols);
-    if !images && !image_roots.is_empty() {
+    if !images && !vectors && !image_roots.is_empty() {
         return Err(format!("an app without images reaches {image_roots:?}; select the image catalogue and Swift sources by use").into());
     }
     let holds = |text: &str| binary.windows(text.len()).any(|w| w == text.as_bytes());

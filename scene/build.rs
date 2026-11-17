@@ -323,6 +323,7 @@ fn camel_lower(name: &str) -> String {
 #[path = "image_body.rs"]
 mod image_body;
 mod native_build;
+mod vector_build;
 fn input(path: &str) {
     let prefix = if std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ends_with("images") {
         "../"
@@ -350,6 +351,15 @@ fn main() {
             .map(Value::String)
             .collect(),
     );
+    input("vector_build.rs");
+    println!("cargo:rustc-check-cfg=cfg(exact_vectors)");
+    println!("cargo:rustc-check-cfg=cfg(exact_vector_images)");
+    for (flavor, suffix) in
+        [(0, "-images-vectors"), (1, "-images-vectors-typography"), (2, "-images-vectors-native")]
+    {
+        generate(&vector_build::headers(&table, flavor), suffix);
+    }
+    table = vector_build::select(&table, env::var_os("CARGO_CFG_EXACT_VECTORS").is_some());
     input("src/lib.rs");
     let source = fs::read_to_string("src/lib.rs").unwrap();
     let body = image_body::body(&source).expect("image scene algorithm selection");

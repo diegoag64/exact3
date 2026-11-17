@@ -143,6 +143,8 @@ fn group(name: &str, object: &str) -> String {
         && name.ends_with(".rs")
     {
         BUILD_PATHS.into()
+    } else if object.contains("libExactVectors.a(") {
+        "swift:ExactVectors".into()
     } else if object.contains(".a(") {
         // Constants and literals in the one optimized Rust object; the map names no crate.
         "rust-unnamed-data".into()

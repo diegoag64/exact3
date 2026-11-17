@@ -379,6 +379,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-vector"
+version = "0.1.0"
+dependencies = [
+ "exact-kernel",
+ "exact-plan",
+ "serde",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -873,6 +882,7 @@ dependencies = [
  "exact-kernel",
  "exact-plan",
  "exact-static-web",
+ "exact-vector",
  "serde",
  "serde_json",
 ]

@@ -2229,6 +2229,61 @@
         "appkit": "View",
         "painted": "Nothing"
       }
+    },
+    {
+      "name": "VectorPaint",
+      "rows": "vectors",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "site",
+          "u32"
+        ],
+        [
+          "current",
+          "u32"
+        ],
+        [
+          "light",
+          "u32"
+        ],
+        [
+          "dark",
+          "u32"
+        ],
+        [
+          "fill",
+          "u32"
+        ],
+        [
+          "fill_light",
+          "u32"
+        ],
+        [
+          "fill_dark",
+          "u32"
+        ],
+        [
+          "stroke",
+          "u32"
+        ],
+        [
+          "stroke_light",
+          "u32"
+        ],
+        [
+          "stroke_dark",
+          "u32"
+        ]
+      ],
+      "feature": "vectors"
     }
   ],
   "uikit_styles": {
@@ -2990,5 +3045,61 @@
     "scroll": "https://developer.apple.com/documentation/uikit/uiviewcontroller/setcontentscrollview(_:for:)",
     "safe-area": "https://developer.apple.com/documentation/uikit/uiview/safearealayoutguide",
     "external": "https://developer.apple.com/documentation/uikit/uiapplication/open(_:options:completionhandler:)"
-  }
+  },
+  "vector_version": 100,
+  "vector_kinds": [
+    {
+      "name": "Svg",
+      "from": [
+        "Svg"
+      ],
+      "role": "image",
+      "flags": [],
+      "tier": {
+        "uikit": "View",
+        "painted": "Layer"
+      },
+      "presented": [
+        "uikit"
+      ]
+    },
+    {
+      "name": "SvgPart",
+      "from": [
+        "SvgGroup",
+        "SvgPath",
+        "SvgPolyline",
+        "SvgPolygon",
+        "SvgCircle",
+        "SvgLine",
+        "SvgRect",
+        "SvgEllipse",
+        "SvgViewport",
+        "SvgDefs",
+        "SvgLinearGradient",
+        "SvgRadialGradient",
+        "SvgStop",
+        "SvgUse",
+        "SvgSymbol",
+        "SvgClipPath",
+        "SvgText",
+        "SvgTSpan",
+        "SvgMarker",
+        "SvgMask",
+        "SvgPattern",
+        "SvgForeignObject",
+        "SvgFilter",
+        "SvgFe"
+      ],
+      "role": "none",
+      "flags": [],
+      "tier": {
+        "uikit": "Nothing",
+        "painted": "Nothing"
+      },
+      "presented": [
+        "uikit"
+      ]
+    }
+  ]
 }

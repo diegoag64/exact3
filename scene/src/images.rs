@@ -14,6 +14,7 @@ pub const ACCESSIBILITY_SWIFT: &str =
 use std::collections::BTreeMap;
 #[path = "access.rs"]
 pub mod access;
+#[cfg(any(not(exact_vectors), exact_vector_images))]
 #[path = "image.rs"]
 mod image;
 mod native_paint {
@@ -37,7 +38,7 @@ pub use walk::{walk, Access, Facts};
 use walk::{walk_into, Sink};
 include!(concat!(env!("OUT_DIR"), "/body-images.rs"));
 mod paint {
-    pub(crate) use super::native_paint::{order, pair};
+    pub(crate) use super::native_paint::order;
     pub(crate) fn record<S: super::Sink>(
         kernel: &exact_kernel::Kernel,
         node: &exact_kernel::NodeRef<'_>,
@@ -45,6 +46,31 @@ mod paint {
         colour: bool,
     ) -> super::Refusal {
         super::native_paint::record(kernel, node, sink, colour)?;
-        super::image::record(node, sink)
+        #[cfg(any(not(exact_vectors), exact_vector_images))]
+        {
+            super::image::record(node, sink)
+        }
+        #[cfg(all(exact_vectors, not(exact_vector_images)))]
+        {
+            if node.node_type == exact_kernel::NodeType::Image {
+                Err("image needs the combined image and vector catalogue; rebuild the app".into())
+            } else {
+                Ok(())
+            }
+        }
     }
 }
+
+pub const VECTORS_C_HEADER: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors.h"));
+pub const VECTORS_SWIFT: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors.swift"));
+
+pub const VECTORS_TYPOGRAPHY_C_HEADER: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-typography.h"));
+pub const VECTORS_TYPOGRAPHY_SWIFT: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-typography.swift"));
+pub const VECTORS_NATIVE_C_HEADER: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-native.h"));
+pub const VECTORS_NATIVE_SWIFT: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-vectors-native.swift"));

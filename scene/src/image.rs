@@ -29,7 +29,7 @@ pub(crate) fn record<S: Sink>(n: &NodeRef<'_>, sink: &mut S) -> Refusal {
     let tint = if symbol { n.symbol_color_said() } else { s.mask.has(StyleId::TintColor) };
     if fit != 0 || tint {
         let (light, dark) = if tint {
-            crate::paint::pair(if symbol {
+            crate::native_paint::pair(if symbol {
                 n.text_color()
             } else {
                 s.tint_color.unwrap_or_else(|| n.text_color())

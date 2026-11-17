@@ -289,3 +289,7 @@ owner = "tool1"
 [[owner]]
 path = ".gitattributes"
 owner = "loop"
+
+[[owner]]
+path = "vector"
+owner = "apple"

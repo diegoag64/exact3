@@ -832,3 +832,6 @@ mod native;
 // The copied runner reads eagerly without tracking dependencies. The checked router supplies
 // the canonical URL its commit was admitted with. Committed results retain the refusal cause.
 // Both engines share the dispatch body; observations resolve to their input before dispatch.
+
+#[cfg(exact_vectors)]
+mod vector_access;

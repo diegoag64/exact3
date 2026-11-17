@@ -3,7 +3,7 @@
 import CoreGraphics
 import Foundation
 
-enum VectorPaint: Equatable {
+public enum VectorPaint {
     case none
     /// The host's inherited text colour.
     case current
@@ -13,39 +13,43 @@ enum VectorPaint: Equatable {
     case row(Int)
 }
 
-struct VectorShape {
-    var path: CGPath
-    var fill: VectorPaint
-    var fillOpacity: CGFloat = 1
-    var evenOdd = false
-    var stroke: VectorPaint = .none
-    var strokeOpacity: CGFloat = 1
-    var width: CGFloat = 1
-    var cap: CGLineCap = .butt
-    var join: CGLineJoin = .miter
-    var miter: CGFloat = 4
-    var dashes: [CGFloat] = []
-    var dashOffset: CGFloat = 0
+#if VECTOR_SEEDS
+extension VectorPaint: Equatable {}
+#endif
+
+public struct VectorShape {
+    public var path: CGPath
+    public var fill: VectorPaint
+    public var fillOpacity: CGFloat = 1
+    public var evenOdd = false
+    public var stroke: VectorPaint = .none
+    public var strokeOpacity: CGFloat = 1
+    public var width: CGFloat = 1
+    public var cap: CGLineCap = .butt
+    public var join: CGLineJoin = .miter
+    public var miter: CGFloat = 4
+    public var dashes: [CGFloat] = []
+    public var dashOffset: CGFloat = 0
 }
 
-struct VectorNode {
-    var parent: Int?
-    var transform: CGAffineTransform?
-    var opacity: Float
-    var shape: VectorShape?
+public struct VectorNode {
+    public var parent: Int?
+    public var transform: CGAffineTransform?
+    public var opacity: Float
+    public var shape: VectorShape?
 }
 
-struct VectorRecord {
-    var viewBox: CGRect?
+public struct VectorRecord {
+    public var viewBox: CGRect?
     /// nil is `none`; otherwise x and y, each 0 (min), 1 (mid) or 2 (max).
-    var align: (Int, Int)?
-    var slice: Bool
-    var label: String?
-    var nodes: [VectorNode]
-    var rows: [(site: UInt32, what: UInt8)]
+    public var align: (Int, Int)?
+    public var slice: Bool
+    public var label: String?
+    public var nodes: [VectorNode]
+    public var rows: [(site: UInt32, what: UInt8)]
 
     /// The transform from user units into a box of `size` (SVG 2 §8.2).
-    func viewBoxTransform(_ size: CGSize) -> CGAffineTransform {
+    public func viewBoxTransform(_ size: CGSize) -> CGAffineTransform {
         guard let vb = viewBox, vb.width > 0, vb.height > 0 else { return .identity }
         var sx = size.width / vb.width, sy = size.height / vb.height
         var ax: CGFloat = 0, ay: CGFloat = 0
@@ -60,13 +64,13 @@ struct VectorRecord {
     }
 }
 
-enum VectorRecordError: Error { case truncated, kind(UInt8), paint(UInt8), verb(UInt8) }
+public enum VectorRecordError: Error { case truncated, kind(UInt8), paint(UInt8), verb(UInt8) }
 
 private let kappa: CGFloat = 0.5522848
 
 private struct Reader {
     let data: UnsafeRawBufferPointer
-    var at: Int
+    public var at: Int
     mutating func u8() throws -> UInt8 {
         guard at < data.count else { throw VectorRecordError.truncated }
         defer { at += 1 }
@@ -89,8 +93,21 @@ private struct Reader {
 
 extension VectorRecord {
     /// Decode one record from `data` at `offset`; returns the record and the offset after it.
-    static func decode(_ data: Data, at offset: Int = 0) throws -> (VectorRecord, Int) {
-        try data.withUnsafeBytes { try decode(Reader(data: $0, at: offset)) }
+    public static func decode(_ data: Data, at offset: Int = 0) throws -> (VectorRecord, Int) {
+        try decode(data, range: offset..<max(offset, data.count))
+    }
+
+    /// Decode in place within one catalogue entry; no read may reach the next record.
+    public static func decode(_ data: Data, range: Range<Int>) throws -> (VectorRecord, Int) {
+        guard range.lowerBound >= 0, range.upperBound <= data.count else { throw VectorRecordError.truncated }
+        var limit = range
+        #if VECTOR_SEEDS
+        if VectorView.seed == "vector-record-range" { limit = range.lowerBound..<data.count }
+        #endif
+        let (record, end) = try data.withUnsafeBytes {
+            try decode(Reader(data: UnsafeRawBufferPointer(rebasing: $0[limit]), at: 0))
+        }
+        return (record, range.lowerBound + end)
     }
 
     private static func decode(_ reader: Reader) throws -> (VectorRecord, Int) {

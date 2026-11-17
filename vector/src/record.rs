@@ -97,7 +97,10 @@ pub enum Paint {
     /// inherited text colour, which follows light and dark.
     Current,
     /// RGBA under a light and a dark scheme (equal when fixed).
-    Color { light: u32, dark: u32 },
+    Color {
+        light: u32,
+        dark: u32,
+    },
     /// A value the engine supplies: the index of a [`Row`].
     Row(u16),
 }

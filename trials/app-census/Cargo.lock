@@ -305,6 +305,7 @@ dependencies = [
  "exact-scene",
  "exact-scene-images",
  "exact-session-host",
+ "exact-vector",
  "libc",
  "serde",
  "serde_json",
@@ -604,6 +605,15 @@ version = "0.1.0"
 dependencies = [
  "exact-num",
  "unicode-linebreak",
+]
+
+[[package]]
+name = "exact-vector"
+version = "0.1.0"
+dependencies = [
+ "exact-kernel",
+ "exact-plan",
+ "serde",
 ]
 
 [[package]]

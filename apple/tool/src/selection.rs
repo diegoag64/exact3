@@ -147,9 +147,11 @@ pub fn text_styles(plan: &exact_plan::Plan) -> bool {
 }
 /// Every unsupported authored style is refused before a platform revision is applied.
 pub fn style_refusals(plan: &exact_plan::Plan) -> Vec<(u32, &'static str)> {
+    let vectors = vector_sites(plan);
     plan.nodes
         .iter()
         .enumerate()
+        .filter(|(i, _)| !vectors.contains(&(*i as u32)))
         .flat_map(|(i, n)| {
             n.bindings
                 .iter()
@@ -387,4 +389,21 @@ pub fn hrefs(plan: &exact_plan::Plan) -> bool {
 }
 pub fn viewport(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &["viewportFit"])
+}
+/// SVG admission belongs to the build-time lowering, including every descendant's bindings.
+pub fn vector_sites(plan: &exact_plan::Plan) -> std::collections::BTreeSet<u32> {
+    let (records, _) = exact_vector::lower::lower_plan(plan, None);
+    let roots: std::collections::BTreeSet<_> = records.iter().map(|r| r.site).collect();
+    (0..plan.nodes.len() as u32)
+        .filter(|id| {
+            let mut at = Some(exact_plan::NodesId(*id));
+            while let Some(id) = at {
+                if roots.contains(&id.0) {
+                    return true;
+                };
+                at = plan.node(id).parent;
+            }
+            false
+        })
+        .collect()
 }

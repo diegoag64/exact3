@@ -135,3 +135,11 @@ fn stable_generated_source_names_reach_the_path_group() {
         BUILD_PATHS
     );
 }
+
+#[test]
+fn vector_archive_bytes_have_their_own_group() {
+    let map = b"# Object files:\n[ 1] libExactVectors.a(VectorRecord.o)\n# Symbols:\n0x0\t0x10\t[ 1] _vector_decode\n";
+    let actual = super::of_link_map(map, 16).unwrap();
+    assert_eq!(actual.get("swift:ExactVectors"), Some(&16));
+    assert!(!actual.contains_key("rust-unnamed-data"));
+}

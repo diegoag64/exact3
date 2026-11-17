@@ -59,6 +59,9 @@ func visibleCentre(_ view: UIView, work: VisibilityWork? = nil) -> CGPoint? {
 }
 func platformTexts(_ root: UIView, _ host: SessionView, work: VisibilityWork? = nil) -> [String] {
     work?.steps += 1
+#if VECTORS
+    if root is SceneVectorView { return root.isAccessibilityElement && visibleCentre(root, work: work) != nil ? [root.accessibilityLabel ?? ""].filter { !$0.isEmpty } : [] }
+#endif
     if root is UILabel {
         var at = root.superview
         while let parent = at, parent !== host {

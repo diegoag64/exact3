@@ -8,23 +8,34 @@
 // inherited text colour or a row, sets layer colours and redraws nothing.
 import UIKit
 
-final class VectorView: UIView {
+public final class VectorView: UIView {
     private let record: VectorRecord
     private let root = CALayer()
     private var layers: [CALayer] = []
     private var rowColors: [UIColor?]
+    private var laidOutSize: CGSize?
+    #if VECTOR_SEEDS
+    public private(set) var geometryWrites = 0
+    public private(set) var paintPasses = 0
+    public private(set) var layerWrites = 0
+    public var layerCount: Int { layers.count }
+    #endif
 
     /// The inherited text colour, which `currentColor` reads.
-    var textColor: UIColor = .label {
-        didSet { repaint() }
+    public var textColor: UIColor = .label {
+        didSet { if !oldValue.isEqual(textColor) { repaint() } }
     }
 
     #if VECTOR_SEEDS
     /// A seeded mutation, set only by the trial's checks.
-    static let seed = ProcessInfo.processInfo.environment["VECTOR_SEED"] ?? ""
+    static let seed: String = {
+        if let value = ProcessInfo.processInfo.environment["VECTOR_SEED"] { return value }
+        let args = CommandLine.arguments
+        return args.firstIndex(of: "--vector-seed").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? ""
+    }()
     #endif
 
-    init(record: VectorRecord) {
+    public init(record: VectorRecord) {
         self.record = record
         rowColors = Array(repeating: nil, count: record.rows.count)
         super.init(frame: .zero)
@@ -73,26 +84,40 @@ final class VectorView: UIView {
             isAccessibilityElement = false
             accessibilityElementsHidden = true
         }
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: VectorView, _) in
-            view.repaint()
-        }
         repaint()
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("VectorView is built from a record") }
+    public required init?(coder: NSCoder) { fatalError("VectorView is built from a record") }
 
     /// Set a row's colour (a fill, stroke or `color` bound to state).
-    func setRow(_ index: Int, color: UIColor?) {
+    public func setRow(_ index: Int, color: UIColor?) {
+        guard rowColors[index] != color else { return }
         rowColors[index] = color
         repaint()
     }
 
-    override func layoutSubviews() {
+    public override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        #if VECTOR_SEEDS
+        if Self.seed == "stale-theme" { return }
+        #endif
+        if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle { repaint() }
+    }
+
+    public override func layoutSubviews() {
         super.layoutSubviews()
+        guard laidOutSize != bounds.size else { return }
+        laidOutSize = bounds.size
+        #if VECTOR_SEEDS
+        geometryWrites += 1
+        #endif
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let t = record.viewBoxTransform(bounds.size)
+        var t = record.viewBoxTransform(bounds.size)
+        #if VECTOR_SEEDS
+        if Self.seed == "alignment" { t.tx += 3 }
+        #endif
         root.setAffineTransform(t)
         #if VECTOR_SEEDS
         if Self.seed == "stroke-twice" {
@@ -123,12 +148,21 @@ final class VectorView: UIView {
     }
 
     private func repaint() {
+        #if VECTOR_SEEDS
+        paintPasses += 1
+        #endif
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (node, l) in zip(record.nodes, layers) {
             guard let s = node.shape, let shape = l as? CAShapeLayer else { continue }
+        #if VECTOR_SEEDS
+            layerWrites += 1
+        #endif
             shape.fillColor = color(s.fill, s.fillOpacity)
             shape.strokeColor = color(s.stroke, s.strokeOpacity)
+            #if VECTOR_SEEDS
+            if Self.seed == "fill" && s.fill == .none { shape.fillColor = textColor.cgColor }
+            #endif
         }
         CATransaction.commit()
     }

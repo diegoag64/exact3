@@ -38,6 +38,8 @@ mod plan;
 mod projection;
 #[path = "../../../web/src/provenance.rs"]
 mod provenance;
+#[path = "../../../web/src/regions.rs"]
+mod regions;
 #[path = "../../../web/src/resource.rs"]
 mod resource;
 #[path = "../../../web/src/routes.rs"]
@@ -446,6 +448,7 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
     use exact_kernel::{NodeType as N, PropId as P};
     use exact_plan::BindingKind as B;
     let mut f = Findings::default();
+    let vectors = exact_apple_tool::selection::vector_sites(p);
     let schema: Value =
         serde_json::from_slice(&std::fs::read(root().join("kernel/tables/schema.json")).unwrap())
             .unwrap();
@@ -502,7 +505,7 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
             exact_kernel::ControlKind::of(node_type, &kind_props),
         )
         .is_some_and(|kind| kind.presented(exact_scene_images::Host::Uikit));
-        if !has_kind {
+        if !has_kind && !vectors.contains(&(i as u32)) {
             add(
                 &mut f,
                 "apple",

@@ -1,7 +1,16 @@
 //! Seeded mutations of the lowering's path reading, for the checks only:
 //! each rewrites `d` so the kernel's parser reads it as a wrong parser would.
 
-use crate::lower::Seed;
+/// A mutation of the lowering, used only by the checks to show they refuse it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seed {
+    /// Every arc's sweep flag inverted.
+    SweepInverted,
+    /// Every relative command read as absolute.
+    RelativeAsAbsolute,
+    /// Every closepath dropped.
+    MissingClose,
+}
 
 /// `d` rewritten under `seed`.
 pub fn rewrite(d: &str, seed: Seed) -> String {

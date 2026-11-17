@@ -3,9 +3,16 @@
 
 pub mod census;
 pub mod geometry;
-pub mod lower;
-pub mod record;
+pub use exact_vector::record;
 pub mod seed;
+pub mod lower {
+    pub use crate::seed::Seed;
+    pub use exact_vector::lower::{Lowered, Refusal};
+    pub fn lower_plan(plan: &exact_plan::Plan, seed: Option<Seed>) -> (Vec<Lowered>, Vec<Refusal>) {
+        let rewrite = |d: &str| crate::seed::rewrite(d, seed.unwrap());
+        exact_vector::lower::lower_plan(plan, seed.map(|_| &rewrite as &dyn Fn(&str) -> String))
+    }
+}
 
 use std::path::Path;
 

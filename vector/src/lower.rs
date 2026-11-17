@@ -34,17 +34,6 @@ pub struct Refusal {
     pub fix: String,
 }
 
-/// A mutation of the lowering, used only by the checks to show they refuse it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Seed {
-    /// Every arc's sweep flag inverted.
-    SweepInverted,
-    /// Every relative command read as absolute.
-    RelativeAsAbsolute,
-    /// Every closepath dropped.
-    MissingClose,
-}
-
 /// A binding's value when its code is one constant.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Value<'a> {
@@ -129,7 +118,7 @@ struct Lowering<'a> {
     plan: &'a Plan,
     children: &'a BTreeMap<u32, Vec<u32>>,
     regions: &'a BTreeMap<u32, usize>,
-    seed: Option<Seed>,
+    seed: Option<&'a dyn Fn(&str) -> String>,
     refusals: Vec<Refusal>,
     record: Record,
     node_ids: Vec<Option<String>>,
@@ -138,7 +127,7 @@ struct Lowering<'a> {
 }
 
 /// Lower every `svg` in the plan. A refused `svg` yields no record.
-pub fn lower_plan(plan: &Plan, seed: Option<Seed>) -> (Vec<Lowered>, Vec<Refusal>) {
+pub fn lower_plan<'a>(plan: &'a Plan, seed: Option<&'a dyn Fn(&str) -> String>) -> (Vec<Lowered>, Vec<Refusal>) {
     let mut children: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
     for i in 0..plan.nodes.len() as u32 {
         if let Some(p) = plan.node(NodesId(i)).parent {
@@ -227,33 +216,48 @@ impl Lowering<'_> {
         for (&id, &v) in &b.props {
             match PropId::from_wire(id) {
                 Some(PropId::ViewBox) => match v {
-                    Value::Str(s) => match svg::view_box_transform(view_box(s), None, 1.0, 1.0)
-                        .and(view_box(s))
-                    {
+                    Value::Str(s) => match svg::view_box_transform(view_box(s), None, 1.0, 1.0).and(view_box(s)) {
                         Some(vb) => self.record.view_box = Some([vb.x, vb.y, vb.width, vb.height]),
-                        None => self.refuse(site, format!("viewBox {s:?} has no area or does not parse"), "Write four numbers with a positive width and height"),
+                        None => self.refuse(
+                            site,
+                            format!("viewBox {s:?} has no area or does not parse"),
+                            "Write four numbers with a positive width and height",
+                        ),
                     },
                     _ => self.refuse(site, "a viewBox bound to state", "Write the viewBox as a literal"),
                 },
                 Some(PropId::PreserveAspectRatio) => match v {
                     Value::Str(s) => match aspect(s) {
                         Some((align, slice)) => (self.record.align, self.record.slice) = (align, slice),
-                        None => self.refuse(site, format!("preserveAspectRatio {s:?}"), "Write none, or xMin|xMid|xMax with YMin|YMid|YMax, then meet or slice"),
+                        None => self.refuse(
+                            site,
+                            format!("preserveAspectRatio {s:?}"),
+                            "Write none, or xMin|xMid|xMax with YMin|YMid|YMax, then meet or slice",
+                        ),
                     },
                     _ => self.refuse(site, "a preserveAspectRatio bound to state", "Write it as a literal"),
                 },
                 Some(PropId::AccessibilityLabel) => match v {
                     Value::Str(s) if !s.trim().is_empty() => self.record.label = Some(s.into()),
                     Value::Str(_) => {}
-                    _ => self.refuse(site, "an accessible name bound to state on an svg", "Write the label as a literal"),
+                    _ => {
+                        self.refuse(site, "an accessible name bound to state on an svg", "Write the label as a literal")
+                    }
                 },
                 Some(PropId::AccessibilityElementsHidden) => {}
                 Some(PropId::TestId) => test_id = str_of(v),
-                Some(p) => self.refuse(site, format!("the {p:?} property on an svg"), "Remove it; vector drawing on UIKit reads viewBox, preserveAspectRatio, aria-label and aria-hidden"),
+                Some(p) => self.refuse(
+                    site,
+                    format!("the {p:?} property on an svg"),
+                    "Remove it; vector drawing on UIKit reads viewBox, preserveAspectRatio, aria-label and aria-hidden",
+                ),
                 None => self.refuse(site, format!("property id {id}"), "Rebuild with this toolchain"),
             }
         }
-        if matches!(b.props.get(&(PropId::AccessibilityElementsHidden as u16)), Some(Value::Bool(true)) | Some(Value::Str("true"))) {
+        if matches!(
+            b.props.get(&(PropId::AccessibilityElementsHidden as u16)),
+            Some(Value::Bool(true)) | Some(Value::Str("true"))
+        ) {
             self.record.label = None;
         }
         let mut size = (None, None);
@@ -263,7 +267,11 @@ impl Lowering<'_> {
                 Some(StyleId::Height) => size.1 = num(v),
                 Some(StyleId::OverflowX | StyleId::OverflowY) => {
                     if !matches!(v, Value::Str("hidden") | Value::Str("clip")) {
-                        self.refuse(site, "an svg whose overflow is not hidden", "Remove overflow: the record clips to its box");
+                        self.refuse(
+                            site,
+                            "an svg whose overflow is not hidden",
+                            "Remove overflow: the record clips to its box",
+                        );
                     }
                 }
                 Some(s) if PAINT.contains(&s) || s == StyleId::Opacity || s == StyleId::Transform => {}
@@ -277,7 +285,11 @@ impl Lowering<'_> {
             // record draws inside it.
         }
         if self.regions.contains_key(&site) {
-            self.refuse(site, "an svg child chosen by state (if, for or match inside an svg)", "Write the shapes statically and bind only fill, stroke or color");
+            self.refuse(
+                site,
+                "an svg child chosen by state (if, for or match inside an svg)",
+                "Write the shapes statically and bind only fill, stroke or color",
+            );
         }
         let inherited = self.paint(site, &b, &Inherited::default());
         for child in self.children.get(&site).cloned().unwrap_or_default() {
@@ -294,7 +306,11 @@ impl Lowering<'_> {
         let plan = self.plan;
         let ty = NodeType::from_wire(plan.node(NodesId(site)).node_type);
         let Some(ty) = ty.filter(|t| t.is_svg_element()) else {
-            return self.refuse(site, format!("{ty:?} inside an svg"), "Only g, path, circle, ellipse, rect, line, polyline and polygon draw inside an svg");
+            return self.refuse(
+                site,
+                format!("{ty:?} inside an svg"),
+                "Only g, path, circle, ellipse, rect, line, polyline and polygon draw inside an svg",
+            );
         };
         let supported = matches!(
             ty,
@@ -309,10 +325,18 @@ impl Lowering<'_> {
         );
         if !supported {
             let tag = ty.svg_tag().unwrap_or("?");
-            return self.refuse(site, format!("<{tag}> is not drawn by vectors on UIKit"), format!("Remove <{tag}>, or draw the icon as an image (refused: {})", REFUSED.join(", ")));
+            return self.refuse(
+                site,
+                format!("<{tag}> is not drawn by vectors on UIKit"),
+                format!("Remove <{tag}>, or draw the icon as an image (refused: {})", REFUSED.join(", ")),
+            );
         }
         if self.regions.contains_key(&site) {
-            self.refuse(site, "an svg child chosen by state (if, for or match inside an svg)", "Write the shapes statically and bind only fill, stroke or color");
+            self.refuse(
+                site,
+                "an svg child chosen by state (if, for or match inside an svg)",
+                "Write the shapes statically and bind only fill, stroke or color",
+            );
         }
         let b = bindings(plan, site);
         let mut test_id = None;
@@ -321,7 +345,11 @@ impl Lowering<'_> {
             match PropId::from_wire(id) {
                 Some(PropId::TestId) => test_id = str_of(v),
                 Some(p @ (PropId::D | PropId::Points | PropId::X1 | PropId::Y1 | PropId::X2 | PropId::Y2)) => match v {
-                    Value::Bound => self.refuse(site, format!("a dynamic {}", prop_name(p)), format!("Write {} as a literal; choose between whole shapes instead", prop_name(p))),
+                    Value::Bound => self.refuse(
+                        site,
+                        format!("a dynamic {}", prop_name(p)),
+                        format!("Write {} as a literal; choose between whole shapes instead", prop_name(p)),
+                    ),
                     Value::Num(n) => {
                         text.insert(p, n.to_string());
                     }
@@ -330,7 +358,9 @@ impl Lowering<'_> {
                     }
                     Value::Bool(_) => self.refuse(site, format!("a boolean {}", prop_name(p)), "Write a number"),
                 },
-                Some(p) => self.refuse(site, format!("the {p:?} property on <{}>", ty.svg_tag().unwrap_or("?")), "Remove it"),
+                Some(p) => {
+                    self.refuse(site, format!("the {p:?} property on <{}>", ty.svg_tag().unwrap_or("?")), "Remove it")
+                }
                 None => self.refuse(site, format!("property id {id}"), "Rebuild with this toolchain"),
             }
         }
@@ -351,19 +381,37 @@ impl Lowering<'_> {
                         let m = list.matrix();
                         transform = (m != svg::transform::IDENTITY).then_some(m);
                     }
-                    _ => self.refuse(site, format!("transform {t:?}"), "Write translate, scale, rotate, skewX, skewY or matrix"),
+                    _ => self.refuse(
+                        site,
+                        format!("transform {t:?}"),
+                        "Write translate, scale, rotate, skewX, skewY or matrix",
+                    ),
                 },
                 (g, v) if GEOMETRY.contains(&g) => match v {
-                    Value::Bound => self.refuse(site, format!("a dynamic {}", style_name(g)), "Write the shape's geometry as a literal"),
+                    Value::Bound => self.refuse(
+                        site,
+                        format!("a dynamic {}", style_name(g)),
+                        "Write the shape's geometry as a literal",
+                    ),
                     v => match length(v) {
                         Some(n) => {
                             lengths.insert(g, n);
                         }
-                        None => self.refuse(site, format!("{} {v:?}", style_name(g)), "Write a number of user units (px); percentages are not built"),
+                        None => self.refuse(
+                            site,
+                            format!("{} {v:?}", style_name(g)),
+                            "Write a number of user units (px); percentages are not built",
+                        ),
                     },
                 },
-                (StyleId::Opacity | StyleId::Transform, Value::Bound) => self.refuse(site, format!("a dynamic {}", style_name(s)), "Write it as a literal"),
-                (s, v) => self.refuse(site, format!("{} {v:?} on <{}>", style_name(s), ty.svg_tag().unwrap_or("?")), format!("Remove it: vector drawing on UIKit does not build it (refused: {})", REFUSED.join(", "))),
+                (StyleId::Opacity | StyleId::Transform, Value::Bound) => {
+                    self.refuse(site, format!("a dynamic {}", style_name(s)), "Write it as a literal")
+                }
+                (s, v) => self.refuse(
+                    site,
+                    format!("{} {v:?} on <{}>", style_name(s), ty.svg_tag().unwrap_or("?")),
+                    format!("Remove it: vector drawing on UIKit does not build it (refused: {})", REFUSED.join(", ")),
+                ),
             }
         }
         let paint = self.paint(site, &b, inherited);
@@ -430,11 +478,19 @@ impl Lowering<'_> {
             Some(KPaint::Color(ColorValue::Fixed(c))) => Some(Paint::Color { light: c.0, dark: c.0 }),
             Some(KPaint::Color(ColorValue::LightDark(a, b))) => Some(Paint::Color { light: a.0, dark: b.0 }),
             Some(KPaint::Url(..)) => {
-                self.refuse(site, format!("the paint {s:?}: gradients and patterns"), "Use a colour, currentColor or none");
+                self.refuse(
+                    site,
+                    format!("the paint {s:?}: gradients and patterns"),
+                    "Use a colour, currentColor or none",
+                );
                 None
             }
             Some(KPaint::Color(c)) => {
-                self.refuse(site, format!("the colour {s:?} ({c:?}): roles, platform colours and wide-gamut colours"), "Use a hex, rgb(), named or light-dark() colour, or a theme token");
+                self.refuse(
+                    site,
+                    format!("the colour {s:?} ({c:?}): roles, platform colours and wide-gamut colours"),
+                    "Use a hex, rgb(), named or light-dark() colour, or a theme token",
+                );
                 None
             }
             None => {
@@ -475,7 +531,11 @@ impl Lowering<'_> {
             None => {}
             Some(v) => match length(v) {
                 Some(n) if n >= min => *slot = n,
-                _ => this.refuse(site, format!("{} {v:?}", style_name(s)), format!("Write a literal number at least {min}")),
+                _ => this.refuse(
+                    site,
+                    format!("{} {v:?}", style_name(s)),
+                    format!("Write a literal number at least {min}"),
+                ),
             },
         };
         number(StyleId::StrokeWidth, &mut p.width, 0.0, self);
@@ -506,7 +566,11 @@ impl Lowering<'_> {
             Some(Value::Str("miter")) => p.join = Join::Miter,
             Some(Value::Str("round")) => p.join = Join::Round,
             Some(Value::Str("bevel")) => p.join = Join::Bevel,
-            Some(v) => self.refuse(site, format!("stroke-linejoin {v:?} (miter-clip and arcs are not built)"), "Write miter, round or bevel"),
+            Some(v) => self.refuse(
+                site,
+                format!("stroke-linejoin {v:?} (miter-clip and arcs are not built)"),
+                "Write miter, round or bevel",
+            ),
         }
         match get(StyleId::StrokeDasharray) {
             None => {}
@@ -520,14 +584,20 @@ impl Lowering<'_> {
         p
     }
 
-    fn geometry(&mut self, site: u32, ty: NodeType, text: &BTreeMap<PropId, String>, lengths: &BTreeMap<StyleId, f32>) -> Option<Geometry> {
+    fn geometry(
+        &mut self,
+        site: u32,
+        ty: NodeType,
+        text: &BTreeMap<PropId, String>,
+        lengths: &BTreeMap<StyleId, f32>,
+    ) -> Option<Geometry> {
         let len = |s: StyleId| lengths.get(&s).copied();
         let at = |p: PropId| text.get(&p).and_then(|t| length(Value::Str(t))).unwrap_or(0.0);
         match ty {
             NodeType::SvgPath => {
                 let d = text.get(&PropId::D)?;
                 let d = match self.seed {
-                    Some(seed) => crate::seed::rewrite(d, seed),
+                    Some(seed) => seed(d),
                     None => d.clone(),
                 };
                 match svg::parse_d_whole(&d) {
@@ -535,7 +605,11 @@ impl Lowering<'_> {
                     None if d.trim().is_empty() || d.trim() == "none" => None,
                     None => {
                         let good = svg::parse_d(&d).0.len();
-                        self.refuse(site, format!("path data {d:?} has an error after its first {good} segments"), "Correct the path data (SVG 2 §9.3 grammar)");
+                        self.refuse(
+                            site,
+                            format!("path data {d:?} has an error after its first {good} segments"),
+                            "Correct the path data (SVG 2 §9.3 grammar)",
+                        );
                         None
                     }
                 }
@@ -551,7 +625,12 @@ impl Lowering<'_> {
             ])),
             NodeType::SvgCircle => {
                 let r = len(StyleId::R).unwrap_or(0.0);
-                (r > 0.0).then(|| Geometry::Ellipse { cx: len(StyleId::Cx).unwrap_or(0.0), cy: len(StyleId::Cy).unwrap_or(0.0), rx: r, ry: r })
+                (r > 0.0).then(|| Geometry::Ellipse {
+                    cx: len(StyleId::Cx).unwrap_or(0.0),
+                    cy: len(StyleId::Cy).unwrap_or(0.0),
+                    rx: r,
+                    ry: r,
+                })
             }
             NodeType::SvgEllipse => {
                 let (rx, ry) = match (len(StyleId::Rx), len(StyleId::Ry)) {
@@ -559,7 +638,12 @@ impl Lowering<'_> {
                     (Some(a), None) | (None, Some(a)) => (a, a),
                     (None, None) => return None,
                 };
-                (rx > 0.0 && ry > 0.0).then(|| Geometry::Ellipse { cx: len(StyleId::Cx).unwrap_or(0.0), cy: len(StyleId::Cy).unwrap_or(0.0), rx, ry })
+                (rx > 0.0 && ry > 0.0).then(|| Geometry::Ellipse {
+                    cx: len(StyleId::Cx).unwrap_or(0.0),
+                    cy: len(StyleId::Cy).unwrap_or(0.0),
+                    rx,
+                    ry,
+                })
             }
             NodeType::SvgRect => {
                 let (w, h) = (len(StyleId::Width).unwrap_or(0.0), len(StyleId::Height).unwrap_or(0.0));
@@ -573,7 +657,14 @@ impl Lowering<'_> {
                 };
                 let (rx, ry) = (rx.min(w / 2.0), ry.min(h / 2.0));
                 let (rx, ry) = if rx > 0.0 && ry > 0.0 { (rx, ry) } else { (0.0, 0.0) };
-                Some(Geometry::Rect { x: len(StyleId::X).unwrap_or(0.0), y: len(StyleId::Y).unwrap_or(0.0), w, h, rx, ry })
+                Some(Geometry::Rect {
+                    x: len(StyleId::X).unwrap_or(0.0),
+                    y: len(StyleId::Y).unwrap_or(0.0),
+                    w,
+                    h,
+                    rx,
+                    ry,
+                })
             }
             _ => None,
         }
@@ -582,10 +673,28 @@ impl Lowering<'_> {
 
 /// What of SVG this build refuses by name rather than draw wrong.
 pub const REFUSED: &[&str] = &[
-    "gradients", "patterns", "use", "symbol", "defs", "text", "filters", "masks", "clip paths",
-    "markers", "nested svg", "foreignObject", "animations and transitions", "pathLength",
-    "percentage lengths", "paint-order", "vector-effect", "transform-origin", "miter-clip and arcs joins",
-    "mix-blend-mode", "visibility", "a dynamic d, points, geometry, transform or opacity",
+    "gradients",
+    "patterns",
+    "use",
+    "symbol",
+    "defs",
+    "text",
+    "filters",
+    "masks",
+    "clip paths",
+    "markers",
+    "nested svg",
+    "foreignObject",
+    "animations and transitions",
+    "pathLength",
+    "percentage lengths",
+    "paint-order",
+    "vector-effect",
+    "transform-origin",
+    "miter-clip and arcs joins",
+    "mix-blend-mode",
+    "visibility",
+    "a dynamic d, points, geometry, transform or opacity",
 ];
 
 fn seg(s: &KSeg) -> Seg {

@@ -235,6 +235,8 @@ interface = "scene/src/lib.rs"
 grow = [[561, "Typed optional field, dialog, appearance, link, chrome and viewport facts; required formatting and isolated host-only catalogue headers"],
   [9, "Refuse native popover commands by name before publishing their scene records"],
   [2, "Case-normalized command tokens share the explicit native popover refusal"],
+  [141,"Pinned formatting and optional vector rows and checked table selection carry plan identities and live paint without changing core records."],
+  [12,"The vector-only scene refuses images before reaching their symbol catalogue; the combined selection retains it."],
 ]
 ceiling = 2265 # Main plus 84 typography lines, including matching core and image catalogues.
 
@@ -273,6 +275,8 @@ grow = [
   [86, "Development reads and ordinary presses share native clipping and painted-cover visibility; structural targets resolve their mounted descendants"],
   [3, "Count native visibility work and traverse structural projections once"],
   [14, "The image catalogue accepts a batch of cleared sizes with an empty arena; the image loader keys decodes by display scale and keeps a flight through its decodes until no waiter is left"],
+  [135,"Pinned formatting, build-time vector baking, selected native archives and retained accessibility mutations attach the vector view; SVG-free registry output is unchanged."],
+  [70,"The merged attachment accounts for 27 previously qualified lines; 43 lines select vector-only and combined catalogues and assert their link dependency."],
   [11, "The base had 11 lines of room under its ceiling, which the image fixes and the native tab work each used; counted on the merged tree"],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
@@ -483,6 +487,7 @@ grow = [
     [6, "Test-only entry points inspect each engine capability without a forgeable public constructor"],
   [27, "Image natural sizes: a cleared source removes its size in one turn, conflicting sizes for one image are refused before unchanged ones are filtered, and the refused seeds run through the same path"],
   [3, "The optional native completion audit compiles the shell with an explicit refusal arm"],
+  [39,"Pinned formatting and the selected vector publisher reads plan identities for its live instances and validates icon-button input."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.
@@ -877,4 +882,19 @@ seeded = "cargo test -p exact-toolchain seeded_"
 interface = "toolchain/api/src/lib.rs"
 # Packing, manifest admission, verified cache and the native bootstrap, optional build tools.
 ceiling = 826 # Lowered to the measured manifest, parts, cache and bootstrap source.
+grow = []
+[[piece]]
+path = "vector"
+check = "cargo test -p exact-vector"
+seeded = "cargo test -p exact-vector seeds_change_what_they_name"
+interface = "vector/src/record.rs"
+ceiling = 1000
+grow = []
+
+[[piece]]
+path = "apple/vectors"
+check = "cargo test -p exact-apple-tool --test vectors"
+seeded = "cargo test -p exact-apple-tool --test vectors"
+interface = "apple/vectors/swift/VectorRecord.swift"
+ceiling = 700
 grow = []

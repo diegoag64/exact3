@@ -116,6 +116,9 @@ final class SessionView: UIView {
     }
 #endif
     required init?(coder: NSCoder) { preconditionFailure("create a session with a viewport") }
+#if VECTORS
+    var vectorCatalogue: VectorCatalogue?
+#endif
 #if IMAGES
     let imageLoader = ImageLoader()
     var pendingImageSizes: [UInt32: (ExactSceneNaturalImageSize, String)] = [:]
@@ -266,7 +269,11 @@ final class SessionView: UIView {
             revision = Revision(exact_revision_wrong_base(revision.raw)!)
         }
 #endif
-        do { try apply(revision) } catch {
+        do {
+#if VECTORS
+            if vectorCatalogue == nil { try loadVectors() }
+#endif
+            try apply(revision) } catch {
             var ack = ExactSceneAcknowledgement(session: revision.header.session, revision: revision.header.revision, generation: revision.header.generation)
             refuse(String(describing: error))
 #if DEVELOPMENT
@@ -382,6 +389,12 @@ final class SessionView: UIView {
 #endif
         var touched = Set(revision.nodes.map { $0.node })
         touched.formUnion(revision.presented)
+#if VECTORS
+        touched.formUnion(vectorRoots(revision.vectors.map { $0.node }))
+#if VECTOR_ACCEPTANCE
+        if seeded("vector-extra-work") { touched.formUnion(vectorRoots(snapshot.all)) }
+#endif
+#endif
 #if APPEARANCE
         reordered += revision.stacking.map { $0.node } + revision.removals.filter { $0.table == SceneTable.paintorder.rawValue }.map { UInt32(truncatingIfNeeded: $0.key) }
 #endif
@@ -451,6 +464,9 @@ final class SessionView: UIView {
             view.accessibilityTraits = snapshot.role(id).traits.union(n.flags & SceneFlag.disabled != 0 && !seeded("drops-disabled-trait") ? .notEnabled : [])
 #if ACCESSIBILITY
             presentAccess(view, id)
+#endif
+#if VECTOR_ACCEPTANCE
+            vectorAccessibilitySeed(view)
 #endif
         }
 #if NAV_CHROME
@@ -561,6 +577,9 @@ final class SessionView: UIView {
 #if IMAGES
             if n.kind == SceneKind.image.rawValue { type = SceneImageView.self }
 #endif
+#if VECTORS
+            if n.kind == SceneKind.svg.rawValue { type = SceneVectorView.self }
+#endif
 #if FIELD
             if n.kind == SceneKind.field.rawValue { type = UITextField.self }
 #endif
@@ -615,6 +634,9 @@ final class SessionView: UIView {
         }
         style(id)
         controlFace(id)
+#if VECTORS
+        vectorFace(id)
+#endif
 #if HREFS
         hrefFace(id)
 #endif
