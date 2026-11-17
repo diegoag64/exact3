@@ -466,3 +466,21 @@ brotli = 273
 # Only retained pages with direct writable root-string text or value leaves select these links.
 raw = 2587
 brotli = 854
+
+# Width branches use one document and the platform carrier until CSS lowering
+# preserves browser-owned state. These rows include the complete cold document.
+[viewport_presence]
+raw = 18299
+brotli = 5234
+[viewport_style]
+raw = 17786
+brotli = 5137
+[viewport_data]
+# Integer layout size and a conditional mount guard select only the size slice.
+raw = 18996
+brotli = 5467
+
+[viewport_helper]
+# Width-only publication: resize sampling, transactional observation and retirement.
+raw = 3611
+brotli = 1034

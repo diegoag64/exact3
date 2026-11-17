@@ -14,7 +14,11 @@ pub(crate) fn script(
     census: &mut Census,
     development: bool,
 ) -> Checked<()> {
-    if !development && plan.router.is_some() && !crate::routes::stateful(plan) {
+    if !development
+        && plan.router.is_some()
+        && !crate::routes::stateful(plan)
+        && !crate::resource::sources::platforms(plan)
+    {
         return Err("mutation routes".into());
     }
     for action in &plan.actions {
@@ -35,16 +39,22 @@ pub(crate) fn script(
     }
     let (derives, bindings) = crate::bindings::selection(plan);
     plan.facts.derive_cache.set(derives);
-    plan.facts.binding_graph.set(bindings);
+    plan.facts
+        .binding_graph
+        .set(bindings || crate::resource::sources::platforms(plan));
     let reached = slots(plan);
     let emitted_start = census.emitted_handlers;
     let mut js = "<script>(()=>{const r=document.currentScript.parentElement;".to_owned();
     if development {
-        js.push_str(
-            "const $work={derives:{},bindings:0,writes:0,parses:0,turns:0,leafWork:0};r.turnWork=$work;",
-        );
+        js.push_str(if crate::resource::sources::platforms(plan) {
+            "const $work={derives:{},bindings:0,writes:0,parses:0,turns:0,leafWork:0,rowVisits:0,patchRows:0,domScans:0};r.turnWork=$work;"
+        } else {
+            "const $work={derives:{},bindings:0,writes:0,parses:0,turns:0,leafWork:0};r.turnWork=$work;"
+        });
     }
-    let routed = plan.router.is_some() && plan.facts.cold_region.is_none();
+    let routed = plan.router.is_some()
+        && (development || crate::routes::enabled(plan))
+        && plan.facts.cold_region.is_none();
     if let Some(prelude) = &plan.facts.cold_region {
         js.push_str(prelude);
     }
@@ -120,6 +130,12 @@ pub(crate) fn script(
     }
     js.push_str("],resources=[");
     for (i, row) in plan.resources.iter().enumerate() {
+        if crate::resource::sources::platform(plan, row) {
+            js.push_str(&crate::resource::sources::platform_row(plan, row)?);
+            js.push(',');
+            census.record(format!("resource {i}"), "script");
+            continue;
+        }
         if crate::resource::sources::keyed(plan) {
             js.push_str(&crate::resource::sources::keyed_row(plan, row)?);
             js.push(',');
@@ -313,6 +329,8 @@ pub(crate) fn script(
     } else {
         dom
     };
+    let dom = crate::viewport_list::dom(plan, dom)?;
+    let dom = crate::viewport_list::preserve(plan, dom)?;
     js.push_str(&dom.replace(
         "node._press=row.press;",
         if crate::routes::joined(plan) {
@@ -326,6 +344,17 @@ pub(crate) fn script(
         },
     ));
 
+    if development && crate::resource::sources::platforms(plan) {
+        js = crate::active::events::replace_once(
+            &js,
+            "for(const row of rows){",
+            "for(const row of rows){$work.patchRows++;",
+        )?;
+        if plan.facts.binding_graph.get() && !crate::viewport_list::enabled(plan) {
+            js = crate::active::events::replace_once(&js, "for(const n of parent.children)old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);", "for(const n of parent.children){$work.domScans++;old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);}")?;
+        }
+    }
+    js = crate::viewport_list::adopt(plan, js)?;
     js = crate::leaf_updates::wire(plan, js)?;
 
     if development {
@@ -334,7 +363,7 @@ pub(crate) fn script(
     if routed && development {
         js.push_str(include_str!("route-dev.js"));
     }
-    if crate::routes::joined(plan) && development {
+    if routed && crate::routes::joined(plan) && development {
         if let Some(detail) = plan
             .resources
             .iter()
@@ -418,6 +447,7 @@ pub(crate) fn script(
         js.push_str("adopt(r,view());turn(()=>{});})();</script>");
     }
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
+    let js = crate::resource::sources::before_paint(plan, js)?;
     page.html.push_str(&js);
     Ok(())
 }

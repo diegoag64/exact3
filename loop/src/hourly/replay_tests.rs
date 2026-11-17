@@ -207,8 +207,8 @@ pub(super) fn acceptance() {
             .collect();
         durations.push(compile);
         let runs = replay(&jobs, &durations, &early, compile);
-        // Rounded-up readings of the current declarations and recorded phase durations.
-        let ceiling = if cold { 8513.0 } else { 7020.0 };
+        // The viewport row adds its measured 27.391 s to the declared replay.
+        let ceiling = if cold { 8540.0 } else { 7048.0 };
         assert!(accepts(&jobs, &durations, &runs, &early, ceiling));
         let makespan = finish(&runs);
         println!("REAL_REPLAY {} rows={} readers={} shared-writers={} early={} compile={compile:.3}s makespan={makespan:.3}s",

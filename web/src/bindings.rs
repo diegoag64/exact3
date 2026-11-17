@@ -172,6 +172,9 @@ fn codes(plan: &Plan, parent: Option<NodesId>, arm: Option<ArmsId>) -> (Vec<Code
     }
     (all, navigation)
 }
+pub(crate) fn region_codes(plan: &Plan, arm: ArmsId) -> Vec<Code> {
+    codes(plan, None, Some(arm)).0
+}
 fn navigation_input(mut deps: String) -> String {
     deps.pop();
     if deps.len() > 1 {
@@ -256,7 +259,7 @@ pub(crate) fn hidden(
         String::new()
     };
     let region = if plan.facts.development {
-        format!("({})", crate::tokens::RETAINED)
+        format!("({})", crate::viewport_list::retained(plan)?)
     } else {
         "region".into()
     };

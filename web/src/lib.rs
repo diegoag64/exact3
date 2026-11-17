@@ -28,6 +28,7 @@ mod snapshot;
 mod tokens;
 mod turn_work;
 mod url_inputs;
+mod viewport_list;
 
 use std::{collections::BTreeMap, path::PathBuf, time::Instant};
 
@@ -212,7 +213,7 @@ fn prepare_inner(
     };
     census.title = title.into();
     let entry = app.join("app.contract");
-    let (compiled, map) = contract::compile_path_mapped(&entry).map_err(|e| {
+    let (mut compiled, map) = contract::compile_path_mapped(&entry).map_err(|e| {
         let mut d = refusal(
             INPUT,
             e.message.clone(),
@@ -235,6 +236,7 @@ fn prepare_inner(
         d
     })?;
 
+    resource::sources::omit_unread_viewport(&mut compiled);
     let mut plan = plan::Plan::new(&compiled);
     plan.facts.development = options.development;
     let graph = contract::source_graph(&entry);
@@ -384,7 +386,9 @@ fn prepare_inner(
                     options.development
                         || !census.native
                             && resource::live(&plan, snapshot.is_some())
-                            && (!routed || routes::varies(&plan, url)),
+                            && (!routed
+                                || routes::varies(&plan, url)
+                                || resource::sources::platforms(&plan)),
                 )
             })
             .map_err(|mut d| {
@@ -428,13 +432,20 @@ fn prepare_inner(
                 page.html
             ),
         };
+        let html = expr::helpers(html, options.development);
+        let html = resource::sources::paint_guard(&plan, html, options.fragment.is_none())
+            .map_err(|why| {
+                refusal(
+                    diagnostic::STATIC,
+                    why,
+                    "Preserve the platform activation guard",
+                )
+            })?;
+
         for (path, range) in page.elements {
             elements.insert(format!("{url}#{path}"), range);
         }
-        files.insert(
-            file.clone(),
-            expr::helpers(html, options.development).into_bytes(),
-        );
+        files.insert(file.clone(), html.into_bytes());
     }
     if !statuses.is_empty() {
         if let Some(bytes) = files.get_mut("routes.json") {

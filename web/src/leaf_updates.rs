@@ -148,10 +148,15 @@ pub(crate) fn wire(plan: &Plan, mut script: String) -> Result<String, String> {
         })
         .collect::<Vec<_>>()
         .join(",");
-    let helper = if plan.facts.development {
-        instrument(include_str!("leaf-updates.js"))?
+    let helper = if crate::viewport_list::enabled(plan) {
+        range_parent(include_str!("leaf-updates.js"))?
     } else {
         include_str!("leaf-updates.js").into()
+    };
+    let helper = if plan.facts.development {
+        instrument(&helper)?
+    } else {
+        helper
     };
     crate::active::events::replace_once(
         &script,
@@ -161,6 +166,9 @@ pub(crate) fn wire(plan: &Plan, mut script: String) -> Result<String, String> {
             helper
         ),
     )
+}
+fn range_parent(source: &str) -> Result<String, String> {
+    crate::active::events::replace_once(source, "firstElementChild:node", "firstElementChild:node,firstChild:node,physical:node.parentNode,insertBefore(child,before){node.parentNode.insertBefore(child,before)}")
 }
 #[cfg(test)]
 #[path = "leaf_updates_tests.rs"]

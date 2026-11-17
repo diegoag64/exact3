@@ -1852,3 +1852,12 @@ measured_ms = 1511
 budget_ms = 3100
 # Processor readings_ms = [1491, 1508, 1505, 1502, 1511]
 reason = "Every tracked or unignored Cargo.lock beside a manifest must satisfy Cargo offline before landing. All manifests and locks are inputs; source-only changes reuse the receipt. The layout trial's existing preparation supplies its generated patch manifest. Cargo permits extra unused packages; pruning those is outside this freshness check."
+
+[[unit]]
+check = "bun test web/tests/viewport-browser.test.mjs"
+builds = "The viewport browser check builds its release and development fixture publications through Cargo."
+exclusive = ["build-directory", "browser"]
+gate = false
+package = "exact-static-web"
+paths = ["web", "runner/src/viewport.rs", "runner/src/viewport_reads.rs", "tools/browser/launch.mjs"]
+reason = "Document width and height, baked adoption, conditional first paint, atomic observations, retained ranges and coalesced subscriptions compare with real Chrome; malformed publication and excess-work seeds use the same acceptance checks."

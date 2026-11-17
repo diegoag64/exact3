@@ -25,3 +25,20 @@ fn seeded_number_counter_requires_one_hook() {
         .unwrap()
         .contains("$work.parses++"));
 }
+
+pub(crate) fn rows(source: &str) -> Result<String, String> {
+    crate::active::events::replace_once(
+        source,
+        "rows.flatMap(v=>{",
+        "rows.flatMap(v=>{$work.rowVisits++;",
+    )
+}
+#[test]
+fn seeded_row_counter_requires_one_hook() {
+    for source in ["absent", "rows.flatMap(v=>{rows.flatMap(v=>{"] {
+        assert!(rows(source).is_err());
+    }
+    assert!(rows("rows.flatMap(v=>{")
+        .unwrap()
+        .contains("$work.rowVisits++"));
+}

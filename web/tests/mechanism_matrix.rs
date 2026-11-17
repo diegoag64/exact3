@@ -209,6 +209,14 @@ fn mechanisms() -> Vec<Mechanism> {
     ));
     rows.push(row("mutation-refresh", "mutation.rs:script(refreshes)", "source read@() as shape string[]\n  url \"https://matrix.example/rows\"\nsource write@() as shape string\n  url \"https://matrix.example/save\"\n", "  resource rows@ = read@() when false as shape string[] else empty()\n  mutation @ as shape string refreshes rows@\n  action save@\n    send @ = write@()\n", "      text (match @ { case some(v) => v, case none => \"None\" }) testId=\"@\"\n      button press=save@\n        text \"Save\"\n", "None"));
     rows.push(row(
+        "viewport",
+        "sources.rs:platform; sources.rs:platform_row",
+        "shape Window@\n  width: number\n",
+        "  resource @ = exactViewport() as shape Window@\n",
+        "      text (@.width >= 1 ? \"Viewport\" : \"Empty\") testId=\"@\"\n",
+        "Viewport",
+    ));
+    rows.push(row(
         "field-derive",
         "derive.rs:dependencies; bindings.rs:inputs",
         "shape Box@\n  value: number\n  other: number\n",
@@ -347,7 +355,7 @@ fn qualifies(name: &str, exit: i32, findings: &[exact_diag::Diagnostic]) -> bool
 fn every_mechanism_and_pair_publishes() {
     let start = Instant::now();
     let rows = mechanisms();
-    assert_eq!(rows.len(), 64);
+    assert_eq!(rows.len(), 65);
     let inputs = cases(rows.len());
     let temp = tempfile::tempdir().unwrap();
     let mut results = vec![];

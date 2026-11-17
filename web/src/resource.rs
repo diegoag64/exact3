@@ -39,7 +39,8 @@ pub(crate) fn transactional(plan: &Plan) -> bool {
         .get_or_init(|| transactional_fact(plan))
 }
 fn transactional_fact(plan: &Plan) -> bool {
-    !plan.mutations.is_empty()
+    sources::platforms(plan)
+        || !plan.mutations.is_empty()
         || plan
             .slots
             .iter()
@@ -512,7 +513,11 @@ fn nested(
                     Some(enabled) => {
                         let estimate =
                             property(PropId::EstimatedItemHeight)?.unwrap_or("32".into());
-                        format!("{children}.map(row=>({{...row,attrs:{{...row.attrs,style:(row.attrs.style||'')+(({enabled})?'content-visibility:auto;contain-intrinsic-size:auto '+({estimate})+'px;flex-shrink:0;':'')}}}}))")
+                        if crate::viewport_list::enabled(plan) {
+                            format!("viewportStyleRows({children},({enabled})?'content-visibility:auto;contain-intrinsic-size:auto '+({estimate})+'px;flex-shrink:0;':'')")
+                        } else {
+                            format!("{children}.map(row=>({{...row,attrs:{{...row.attrs,style:(row.attrs.style||'')+(({enabled})?'content-visibility:auto;contain-intrinsic-size:auto '+({estimate})+'px;flex-shrink:0;':'')}}}}))")
+                        }
                     }
                     None => {
                         if shell {
@@ -635,7 +640,10 @@ fn nested(
             (RegionKind::Match, [a, b]) => format!("...(({v})=>{v}===null?{b}:{a})({subject})"),
             _ => return Err("resource region beyond keyed each and option match".into()),
         };
-        rows.push((region.order, value));
+        rows.push((
+            region.order,
+            crate::viewport_list::region(plan, id, scope, value)?,
+        ));
     }
     rows.sort_by_key(|r| r.0);
     let rows = rows.into_iter().map(|r| r.1).collect::<Vec<_>>().join(",");
@@ -723,7 +731,9 @@ fn reached(plan: &Plan) -> Vec<u32> {
 }
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Checked<()> {
     if crate::routes::enabled(plan) || census.development && plan.router.is_some() {
-        return crate::routes::script(plan, page, census);
+        crate::routes::script(plan, page, census)?;
+        page.html = sources::routed_platforms(plan, std::mem::take(&mut page.html))?;
+        return Ok(());
     }
     if census.development || transactional(plan) {
         crate::mutation::script(plan, page, census, census.development)?;

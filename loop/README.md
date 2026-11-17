@@ -556,10 +556,10 @@ The replay reads current command grouping, resources, readers, quiet admission a
 simulator capacity from the same projection as execution. `recorded.json` contains
 255 recorded command names and phase durations only. Timing identity includes the
 command and its `build_prepare` text. Missing identities refuse the replay by command
-until fresh phase durations are recorded. `recorded-additions.json` records six
+until fresh phase durations are recorded. `recorded-additions.json` records seven
 subsequently measured identities; two original root-suite commands and three native
-rows without preparation identity are retired, leaving 256 current commands.
-The warm and cold replays are 7019.888 s and 8512.135 s, with 1492.247 s of shared
+rows without preparation identity are retired, leaving 257 current commands.
+The warm and cold replays are 7047.279 s and 8539.526 s, with 1492.247 s of shared
 preparation in the cold replay. These are replay readings, not a prediction that every
 row passed. The acceptance refuses a third simulator holder, a reader overlapping a
 writer and omitted rows. It also refuses global builder serialization by asserting that

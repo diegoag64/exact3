@@ -199,6 +199,7 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Checked<String> {
         }
         runtime.replace_range(start..end, include_str!("sources-keyed.js"));
     }
+    runtime = platform_wire(plan, runtime)?;
     if !extended(plan) {
         return spent(plan, runtime, true);
     }
@@ -767,4 +768,389 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
         quote(plan.str(row.source)),
         quote(plan.str(plan.fetches[source].origin))
     ))
+}
+
+/// The document size is the only platform resource this web slice provides.
+pub(crate) fn platform(plan: &Plan, row: &exact_plan::ResourcesRow) -> bool {
+    plan.str(row.source) == exact_runner::viewport::SOURCE
+}
+pub(crate) fn platforms(plan: &Plan) -> bool {
+    plan.resources.iter().any(|r| platform(plan, r))
+}
+/// Native and browser names share the runner's field inventory. An unavailable
+/// browser fact is refused before publication rather than guessed.
+pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
+    if plan.resources.is_empty()
+        || !plan.mutation_refreshes.is_empty()
+        || !plan
+            .resources
+            .iter()
+            .all(|row| plan.str(row.source) == exact_runner::viewport::SOURCE)
+    {
+        return;
+    }
+    let mut read = false;
+    plan.each_code(&mut |code| {
+        for instruction in exact_runner::vm::instructions(plan.code(code)) {
+            read |= instruction.map_or(true, |i| {
+                i.op.operands()
+                    .contains(&exact_plan::Operand::Idx("resources"))
+            });
+        }
+    });
+    if !read {
+        plan.resources.clear();
+    }
+}
+pub(crate) fn viewport_admit(
+    plan: &Plan,
+    embedded: bool,
+) -> Result<(), (exact_plan::StrId, String)> {
+    for row in plan.resources.iter().filter(|r| platform(plan, r)) {
+        if embedded {
+            return Err((row.name, "an embedded mount does not measure itself yet; publish a standalone document to read viewport width and height".into()));
+        }
+        for field in plan.type_(row.ty).fields.iter() {
+            let name = plan.str(plan.field(field).name);
+            if !matches!(name, "width" | "height") {
+                return Err((row.name, format!("viewport.{name} is not provided on the web yet; use width and height or remove this field until its web slice is provided")));
+            }
+        }
+    }
+    Ok(())
+}
+pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String> {
+    if !row.args.is_empty()
+        || !row.each.is_empty()
+        || row.keep
+        || row.reader
+        || row.initial.len != 0
+        || row.placeholder.is_some()
+    {
+        return Err("exactViewport carrier takes no arguments, each, keep, reader, initial or placeholder; declare one ordinary viewport resource".into());
+    }
+    if plan.type_(row.ty).kind != TypeKind::Record {
+        return Err("exactViewport answers a record; declare a shape with the fields read".into());
+    }
+    let mut values = Vec::new();
+    let mut names = Vec::new();
+    for f in plan.type_(row.ty).fields.iter() {
+        let name = plan.str(plan.field(f).name);
+        values.push(match name {
+            "width" => "innerWidth",
+            "height" => "innerHeight",
+            _ => {
+                return Err(format!(
+                    "viewport.{name} is not provided on the web yet; use width and height"
+                ))
+            }
+        });
+        names.push(name);
+    }
+    let reads = exact_runner::viewport_reads::Reads::of(plan);
+    let mut keys = Vec::new();
+    for (index, name) in names.iter().enumerate().filter(|(_, n)| reads.reads(n)) {
+        // Ask the runner about one fact at a time: a whole height does not
+        // turn a width comparison into a whole-width dependency.
+        let mut one = (**plan).clone();
+        let hidden = exact_plan::StrId(one.strings.len() as u32);
+        one.strings.push("unreadViewportFact");
+        let mask = one
+            .fields
+            .iter()
+            .map(|f| one.str(f.name) != *name)
+            .collect::<Vec<_>>();
+        for (field, mask) in one.fields.iter_mut().zip(mask) {
+            if mask {
+                field.name = hidden;
+            }
+        }
+        let fact = exact_runner::viewport_reads::Reads::of(&one);
+        if let Some(media) = fact.media() {
+            for m in media {
+                keys.push(viewport_comparison(&m, &format!("v[{index}]"))?);
+            }
+        } else {
+            keys.push(format!("v[{index}]"));
+        }
+    }
+    let gate = row
+        .gate
+        .iter()
+        .map(|a| crate::resource::expr(plan, plan.arg(a).expr))
+        .collect::<Checked<Vec<_>>>()?;
+    let gate = gate.first().map(String::as_str).unwrap_or("true");
+    let body = values.join(",");
+    let key = keys.join(",");
+    let key = if plan.facts.development {
+        format!("($work.viewportKeys=($work.viewportKeys||0)+1,JSON.stringify([{key}]))")
+    } else {
+        format!("JSON.stringify([{key}])")
+    };
+    let (initial, enabled) =
+        if let Some((baked, enabled)) = plan.facts.viewport_bake.get(&row.name.0) {
+            (value(baked)?, *enabled)
+        } else {
+            let baked = exact_runner::viewport::Viewport::default();
+            let values = names
+                .iter()
+                .map(|name| value(&baked.field(name).expect("admitted size")))
+                .collect::<Checked<Vec<_>>>()?;
+            (format!("[{}]", values.join(",")), true)
+        };
+    let validation = format!(
+        "Array.isArray(v)&&v.length==={}&&v.every(n=>Number.isInteger(n)&&n>=0)",
+        names.len()
+    );
+    Ok(format!("{{platform:{{read:()=>[{body}],key:v=>{key},valid:v=>{validation}}},value:{initial},enabled:{enabled},pending:false,failed:false,failure:null,active:null,gate:()=>{gate}}}"))
+}
+/// Hide the mount only while the measured answers differ from the snapshot.
+const PAINT_READY: &str = "r._viewportReveal?.();})();</script>";
+pub(crate) fn before_paint(plan: &Plan, script: String) -> Checked<String> {
+    if !platforms(plan) {
+        return Ok(script);
+    }
+    crate::active::events::replace_once(
+        &script,
+        "turn(()=>{});})();</script>",
+        &format!("platformFirst();{PAINT_READY}"),
+    )
+}
+pub(crate) fn paint_guard(plan: &Plan, html: String, document: bool) -> Checked<String> {
+    match html.matches(PAINT_READY).count() {
+        0 => return Ok(html),
+        1 => (),
+        _ => return Err("platform first-paint guard needs exactly one activation; mount each session separately".into()),
+    }
+    if !document {
+        return Err(
+            "an embedded mount does not measure itself yet; publish a standalone document".into(),
+        );
+    }
+    let reads = exact_runner::viewport_reads::Reads::of(plan);
+    let baked = exact_runner::viewport::Viewport::default();
+    let differences = if let Some(media) = reads.media() {
+        media
+            .iter()
+            .map(|m| {
+                Ok(format!(
+                    "({})!=={}",
+                    viewport_comparison(
+                        m,
+                        if m.fact == "width" {
+                            "innerWidth"
+                        } else {
+                            "innerHeight"
+                        }
+                    )?,
+                    m.holds(&baked)
+                ))
+            })
+            .collect::<Checked<Vec<_>>>()?
+    } else {
+        [
+            ("width", "innerWidth", baked.width),
+            ("height", "innerHeight", baked.height),
+        ]
+        .into_iter()
+        .filter(|(field, _, _)| reads.reads(field))
+        .map(|(_, input, size)| format!("{input}!=={size}"))
+        .collect()
+    };
+    let condition = if differences.is_empty() {
+        "false".into()
+    } else {
+        differences.join("||")
+    };
+    let guard = format!("<script>(()=>{{if(!({condition}))return;const root=document.currentScript.parentElement,guard=document.createElement('style');guard.dataset.exactViewportPending='';guard.textContent='@media screen{{body,body *{{visibility:hidden!important}}}}';document.head.append(guard);const reveal=()=>{{guard.remove();clearTimeout(timer);removeEventListener('error',reveal);delete root._viewportReveal;}},timer=setTimeout(reveal,1000);root._viewportReveal=reveal;addEventListener('error',reveal);}})();</script>");
+    crate::active::events::replace_once(&html, "<body>", &format!("<body>{guard}"))
+}
+fn viewport_comparison(
+    media: &exact_runner::viewport_reads::Media,
+    input: &str,
+) -> Checked<String> {
+    use exact_plan::Opcode::*;
+    let op = match media.op {
+        Lt => "<",
+        Le => "<=",
+        Gt => ">",
+        Ge => ">=",
+        Eq => "===",
+        Ne => "!==",
+        _ => return Err("viewport comparison has no web operator; use a size comparison".into()),
+    };
+    let constant = match &media.constant {
+        exact_runner::viewport_reads::Constant::Number(v) => v.to_string(),
+        exact_runner::viewport_reads::Constant::Str(v) => quote(v),
+        exact_runner::viewport_reads::Constant::Bool(v) => v.to_string(),
+    };
+    Ok(format!("{input}{op}{constant}"))
+}
+
+pub(crate) fn routed_platforms(plan: &Plan, script: String) -> Checked<String> {
+    if !platforms(plan) {
+        return Ok(script);
+    }
+    crate::active::events::replace_once(&script,"function routeGates(){for(const [index,row]of resources.entries()){","function routeGates(){platformReplay();for(const [index,row]of resources.entries()){if(row.platform){platformGate(row,forced.has(index));continue;}")
+}
+fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String> {
+    if !platforms(plan) {
+        return Ok(runtime);
+    }
+    let replace = crate::active::events::replace_once;
+    runtime = replace(
+        &runtime,
+        "resources:resources.map(r=>({...r}))",
+        "resources:resources.map(r=>({...r,...(r.platform?{platform:{...r.platform}}:{})}))",
+    )?;
+    runtime = replace(&runtime, "if(hidden)return 'OwnerGone';if(entry.status!==", "if(entry.platform)return platformDeliver(entry,reply);if(hidden)return 'OwnerGone';if(entry.status!==")?;
+    runtime = replace(
+        &runtime,
+        "function gates(){",
+        "function gates(){platformReplay();",
+    )?;
+    if keyed(plan) {
+        runtime = replace(&runtime, "do{changed=false;", "do{changed=false;for(const i of platformRows){const row=resources[i],before=row.enabled;platformGate(row,forced.has(i));if(row.enabled!==before)changed=true;}")?;
+    } else {
+        runtime = replace(
+            &runtime,
+            "r.enabled=enabled;r.pending=enabled;",
+            "if(r.platform){platformGate(r,false);changed=true;continue;}r.enabled=enabled;r.pending=enabled;",
+        )?;
+        runtime = replace(&runtime, "resources.forEach((r,index)=>{if(!r.enabled)", "resources.forEach((r,index)=>{if(r.platform){platformGate(r,forced.has(index));return;}if(!r.enabled)")?;
+    }
+    runtime.push_str(&platform_helpers(PLATFORM_RUNTIME, plan.facts.development)?);
+    runtime = replace(
+        &runtime,
+        "putBack(saved);forced.clear();",
+        "putBack(saved);prepared=view();commitView();forced.clear();",
+    )?;
+    Ok(runtime)
+}
+fn platform_helpers(source: &str, development: bool) -> Checked<String> {
+    let mut source = source.to_owned();
+    for (anchor, hook) in [
+        (
+            "/*platform.sample*/",
+            "$work.viewportSamples=($work.viewportSamples||0)+1;",
+        ),
+        (
+            "/*platform.capability*/",
+            "capabilities.push(platformCapability);",
+        ),
+    ] {
+        source = crate::active::events::replace_once(
+            &source,
+            anchor,
+            if development { hook } else { "" },
+        )?;
+    }
+    Ok(source)
+}
+// The latest validated platform observation survives a refused publication.
+// Ordinary turns settle it; repeated resize pixels retry only a changed class.
+// W10: E event frames sample R platform rows, at most E*R reads; only K
+// changed classes deliver, at most K turns, one view preparation per delivery.
+// Binding and region inputs exclude every unrelated binding from evaluation.
+const PLATFORM_RUNTIME: &str = r#"
+
+let platformFrame=null,platformSequence=0;
+
+function platformRead(row){/*platform.sample*/return row.platform.read();}
+function platformReplay(){for(const i of platformRows){const row=resources[i];row.platform.observed=platformLatest.get(i);row.platform.sequence=platformSequence;if(row.enabled)row.value=row.platform.observed;}}
+function platformGate(row,force){const enabled=row.gate();if(enabled&&(!row.enabled||force)){const value=platformRead(row);if(row.platform.valid(value)){platformLatest.set(resources.indexOf(row),value);row.platform.observed=value;}}if(enabled)row.value=row.platform.observed;row.enabled=enabled;row.pending=false;row.active=null;}
+
+const platformRows=resources.map((row,index)=>({row,index})).filter(({row})=>row.platform).map(({index})=>index),platformIndices=new Set(platformRows),platformLatest=new Map(),platformAttempted=new Map();
+for(const i of platformRows){const row=resources[i];row.platform.observed=row.value;row.platform.sequence=0;platformLatest.set(i,row.value);platformAttempted.set(i,row.platform.key(row.value));}
+const platformCapability=Object.freeze({session,generation,owner,ticket:++ticket,kind:'Subscription'}),platformEntry={platform:true,capability:platformCapability,status:'Subscribed',get sequence(){return resources[platformRows[0]].platform.sequence;}};book.set(platformCapability,platformEntry);/*platform.capability*/
+function platformDeliver(entry,reply){if(!r.isConnected)platformRetire();if(hidden||entry.status!=='Subscribed')return 'OwnerGone';if(!Number.isSafeInteger(reply.sequence)||reply.sequence<=entry.sequence)return 'StaleSequence';if(!Array.isArray(reply.values)||reply.values.some(v=>!Array.isArray(v)||v.length!==2||!platformIndices.has(v[0])))return 'WrongResource';if(reply.values.some(([i,v])=>!resources[i].platform.valid(v)))return 'Shape';if(!reply.values.length&&!reply.first)return 'Accepted';platformSequence=Math.max(platformSequence,reply.sequence);for(const [i,value]of reply.values){platformLatest.set(i,value.slice());platformAttempted.set(i,resources[i].platform.key(value));}return turn(()=>{});}
+function platformFirst(){platformSample(true);}
+function platformSample(first=false){platformFrame=null;if(!r.isConnected)platformRetire();if(hidden)return;const values=[];for(const index of platformRows){const row=resources[index];if(!row.enabled&&!first)continue;const value=platformRead(row);platformLatest.set(index,value);if(first||row.platform.key(value)!==platformAttempted.get(index))values.push([index,value]);}if(first||values.length)complete(platformCapability,{first,kind:'Platform',sequence:++platformSequence,values});}
+function platformChanged(){if(!r.isConnected)platformRetire();if(!hidden&&platformFrame===null)platformFrame=requestAnimationFrame(()=>platformSample());}
+addEventListener('resize',platformChanged);
+function platformRetire(){if(platformEntry.status==='OwnerGone')return;hidden=true;platformEntry.status='OwnerGone';if(platformFrame!==null)cancelAnimationFrame(platformFrame);platformFrame=null;removeEventListener('resize',platformChanged);removeEventListener('pagehide',platformPageHide);removeEventListener('pageshow',platformPageShow);r.removeEventListener('exact-retire',platformRetire);if(wake!==null)clearTimeout(wake);wake=null;for(const entry of book.values())if(entry.status==='Pending'){entry.status='OwnerGone';entry.controller.abort();}}
+const platformPageHide=event=>{if(!event.persisted)platformRetire();},platformPageShow=event=>{if(event.persisted)platformChanged();};
+addEventListener('pagehide',platformPageHide);addEventListener('pageshow',platformPageShow);r.addEventListener('exact-retire',platformRetire);
+"#;
+
+#[cfg(test)]
+mod viewport_tests {
+    use super::*;
+    #[test]
+    fn seeded_viewport_runtime_hooks_refuse_missing_or_duplicate_anchors() {
+        let compiled =
+            contract::compile(include_str!("../tests/fixtures/viewport/data.contract")).unwrap();
+        let plan = Plan::new(&compiled);
+        let runtime = include_str!("mutation.js");
+        assert!(platform_wire(&plan, runtime.into()).is_ok());
+        for anchor in [
+            "if(hidden)return 'OwnerGone';if(entry.status!==",
+            "resources.forEach((r,index)=>{if(!r.enabled)",
+            "resources:resources.map(r=>({...r}))",
+        ] {
+            for replacement in [String::new(), format!("{anchor}{anchor}")] {
+                assert!(
+                    platform_wire(&plan, runtime.replace(anchor, &replacement)).is_err(),
+                    "{anchor}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn seeded_platform_counter_hooks_require_one_anchor() {
+        assert!(platform_helpers(PLATFORM_RUNTIME, true).is_ok());
+        for anchor in ["/*platform.sample*/", "/*platform.capability*/"] {
+            for replacement in [String::new(), anchor.repeat(2)] {
+                assert!(
+                    platform_helpers(&PLATFORM_RUNTIME.replace(anchor, &replacement), true)
+                        .is_err()
+                );
+            }
+        }
+    }
+    #[test]
+    fn seeded_viewport_paint_hooks_require_one_activation_and_one_document_body() {
+        let compiled =
+            contract::compile(include_str!("../tests/fixtures/viewport/data.contract")).unwrap();
+        let plan = Plan::new(&compiled);
+        for script in [
+            "absent",
+            "turn(()=>{});})();</script>turn(()=>{});})();</script>",
+        ] {
+            assert!(before_paint(&plan, script.into()).is_err());
+        }
+        let script = before_paint(&plan, "turn(()=>{});})();</script>".into()).unwrap();
+        assert!(paint_guard(&plan, format!("<body>{script}"), true)
+            .unwrap()
+            .contains("root._viewportReveal=reveal"));
+        assert!(paint_guard(&plan, format!("<body><body>{script}"), true).is_err());
+        assert!(paint_guard(&plan, script.clone(), true).is_err());
+        assert!(paint_guard(&plan, format!("{script}{script}"), false).is_err());
+        assert_eq!(
+            paint_guard(&plan, "<body>CSS only".into(), true).unwrap(),
+            "<body>CSS only"
+        );
+    }
+    #[test]
+    fn seeded_viewport_routed_gate_requires_its_anchor() {
+        let compiled =
+            contract::compile(include_str!("../tests/fixtures/viewport/data.contract")).unwrap();
+        let plan = Plan::new(&compiled);
+        let runtime = include_str!("route-session.js");
+        let anchor = "function routeGates(){for(const [index,row]of resources.entries()){";
+        assert!(routed_platforms(&plan, runtime.into()).is_ok());
+        for replacement in [String::new(), format!("{anchor}{anchor}")] {
+            assert!(routed_platforms(&plan, runtime.replace(anchor, &replacement)).is_err());
+        }
+    }
+    #[test]
+    fn viewport_mixed_reads_retain_comparisons_and_exclude_unread_fields() {
+        let compiled=contract::compile("shape Window\n  width: number\n  height: number\ncomponent App\n  resource viewport = exactViewport() as shape Window\n  view\n    column\n      text (viewport.width >= 640 ? \"Wide\" : \"Narrow\")\n      text `${viewport.height}`\n").unwrap();
+        let plan = Plan::new(&compiled);
+        let row = platform_row(&plan, &plan.resources[0]).unwrap();
+        assert!(
+            row.contains("key:v=>JSON.stringify([v[0]>=640,v[1]])"),
+            "{row}"
+        );
+    }
 }

@@ -22,6 +22,11 @@ pub(crate) fn admit(
     snapshot: bool,
     census: &mut crate::census::Census,
 ) -> Result<(), Box<Diagnostic>> {
+    if let Err((name, why)) = crate::resource::sources::viewport_admit(plan, !census.document) {
+        let mut diagnostic = reject(&why, Some(Source::Declaration(plan.str(name))), map, app);
+        diagnostic.message = why;
+        return Err(diagnostic.into());
+    }
     let live = crate::resource::live(plan, snapshot);
     for (site, node) in plan.nodes.iter().enumerate() {
         let active = !node.handlers.is_empty()
@@ -72,10 +77,10 @@ pub(crate) fn admit(
     let requirements = [
         (
             live && plan.resources.iter().any(|r| {
-                !plan
-                    .fetches
-                    .iter()
-                    .any(|f| plan.str(plan.sources[f.source.0 as usize].name) == plan.str(r.source))
+                !crate::resource::sources::platform(plan, r)
+                    && !plan.fetches.iter().any(|f| {
+                        plan.str(plan.sources[f.source.0 as usize].name) == plan.str(r.source)
+                    })
             }),
             "a resource answer or refresh",
             plan.resources

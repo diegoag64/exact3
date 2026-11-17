@@ -687,3 +687,41 @@ the real transport's three-leaf request. The native writer visits every JSON
 node once: N array elements beside one scalar cost N+3 visits (11 and 67).
 Repeated traversal is refused even when its extra output is discarded. Native
 counters compile only in tests; browser counters exist only in test documents.
+
+Viewport resources provide only the standalone document's width and height.
+The baked size is 390 × 844 CSS pixels, from the runner's default viewport.
+Activation carries the runner's settled resource values, including dormant
+placeholders, so adoption reproduces the snapshot before the first measured
+observation enters through the subscription door.
+
+Before the mount, a small script compares the page's size comparisons with their
+baked answers. If every read is a constant comparison, only changed answers hide
+the mount; arithmetic and displayed sizes compare the sizes themselves. The
+screen-only rule uses visibility:hidden and preserves the snapshot's box. Its
+style lives in the head, outside the patcher's children. The first turn's return,
+an activation error, or a 1,000 ms timer removes the rule. Without script and in
+print the snapshot remains visible. Equal answers show the snapshot immediately.
+
+The cost law counts turns, generated binding evaluations, row construction and
+real DOM mutation primitives in release and development test publications.
+At 8 and 64 retained rows, each of two size crossings costs one turn, two
+viewport binding evaluations, one text write and zero row visits. Each of the
+six resizes crossing nothing costs one sample and zero turns, bindings or
+writes; idle frames cost zero. Comparison-only pages deliver crossings, not
+every pixel. Development patch visits and DOM scans are at most twelve per
+crossing. A refused class attempts once, preserves every published observation,
+and visits zero retained rows before repair. Timings accompany the counts;
+per-frame sampling, a row walk, duplicate turns and extra writes are refused.
+Release output contains none of these counters.
+
+Later slices restore insets, keyboard and segments separately, each with its own
+subscription. An embedded mount needs measurement with no layout feedback.
+Pure display branches on static arms can lower to @media on one DOM.
+
+A host's foreign siblings keep their position before retained list ranges.
+The patch cursor skips those siblings without enumerating retained rows. At
+8 and 64 rows, crossing both comparisons beside one foreign sibling costs one
+turn, two binding evaluations, two text writes and zero row visits.
+The DOM scan bound is 2S + F per turn: S owned sibling slots in changed parents
+and F foreign siblings, with an unchanged list counted as one slot. S is five
+in the resize fixture and seven beside the scalar editor; F is zero or one.

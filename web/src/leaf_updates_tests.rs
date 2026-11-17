@@ -70,3 +70,12 @@ fn nonrepeated_scalar_readers_select_no_leaf_runtime() {
     assert!(!enabled(&plan));
     assert_eq!(wire(&plan, "unselected".into()).unwrap(), "unselected");
 }
+
+#[test]
+fn seeded_leaf_range_parent_requires_one_anchor() {
+    let source = include_str!("leaf-updates.js");
+    assert!(range_parent(source).is_ok());
+    for replacement in [String::new(), "firstElementChild:node".repeat(2)] {
+        assert!(range_parent(&source.replace("firstElementChild:node", &replacement)).is_err());
+    }
+}

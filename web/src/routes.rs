@@ -302,7 +302,7 @@ pub(crate) fn varies(plan: &Plan, sample: &str) -> bool {
         || crate::url_inputs::needed(plan)
 }
 pub(crate) fn stateful(plan: &Plan) -> bool {
-    (input(plan) && enabled(plan))
+    (input(plan) && enabled(plan) || crate::resource::sources::platforms(plan))
         || visit_state(plan)
         || (expanded(plan) && client(plan) && retained(plan) && !plan.handlers.is_empty())
         || crate::admission::clock::enabled(plan)
@@ -391,6 +391,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         }
         let mut selected = Plan::new(&lowered);
         selected.facts.development = census.development;
+        selected.facts.viewport_bake = plan.facts.viewport_bake.clone();
         selected.facts.route_arms = plan.facts.route_arms.clone();
         selected.facts.cold_region = plan.facts.cold_region.clone();
         crate::mutation::script(&selected, page, census, census.development)?;
@@ -645,17 +646,16 @@ pub(crate) fn instances(
         }
     }
     let runtime = include_str!("route-instances.js");
-    let graph = plan.facts.binding_graph.get();
-    let runtime = if graph {
+    let runtime = if plan.facts.binding_graph.get() {
         crate::bindings::scope_runtime(runtime, reached.len(), plan.router.is_some())?
     } else {
         runtime.into()
     };
-    let dynamic = plan
+    let runtime = if plan
         .slots
         .iter()
-        .any(|s| s.owner.is_some() && crate::resource::sources::delayed(plan, &s));
-    let runtime = if dynamic {
+        .any(|s| s.owner.is_some() && crate::resource::sources::delayed(plan, &s))
+    {
         checked_route_hooks(
             runtime,
             &[
@@ -670,18 +670,18 @@ pub(crate) fn instances(
         runtime
     };
     script = format!("{head}const routeDepth={};{runtime}const view=()=>{{routeSeen=new Set();return {view}}};const sourceNames={tail}",json!(depths));
-    script = script.replace("waiting:[...m.waiting]})),sequence};", "waiting:[...m.waiting]})),sequence,instances:structuredClone(routeLocals)};")
-        .replace("sequence=saved.sequence;", "sequence=saved.sequence;routeLocals=saved.instances;")
-        .replace("patch(r,prepared);routeCommit();", "patch(r,prepared);routeCommit();for(const key of routeLocals.keys())if(!routeSeen.has(key))routeLocals.delete(key);");
-    if plan.router.is_none() {
-        script = checked_route_hooks(script, &[("patch(r,prepared);", "patch(r,prepared);for(const key of routeLocals.keys())if(!routeSeen.has(key))routeLocals.delete(key);")])?;
-    }
-    if graph {
+    let routed = plan.router.is_some() && (census.development || enabled(plan));
+    let commit = String::from("patch(r,prepared);") + ["", "routeCommit();"][routed as usize];
+    script = checked_route_hooks(script, &[
+        ("waiting:[...m.waiting]})),sequence};", "waiting:[...m.waiting]})),sequence,instances:structuredClone(routeLocals)};"),
+        ("sequence=saved.sequence;", "sequence=saved.sequence;routeLocals=saved.instances;"),
+        (&commit, &format!("{commit}for(const key of routeLocals.keys())if(!routeSeen.has(key))routeLocals.delete(key);")),
+    ])?;
+    if plan.facts.binding_graph.get() {
         script = crate::bindings::scope_wire(&script)?;
     }
     Ok(script)
 }
-
 // Specialisation sees JavaScript tokens, never the contents of authored strings.
 fn code_replace(source: &str, from: &str, to: &str) -> String {
     let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';

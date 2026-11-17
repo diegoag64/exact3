@@ -55,6 +55,22 @@ pub(crate) fn project(
 ) -> Result<Page, Box<Diagnostic>> {
     let mut plan = crate::plan::Plan::new(runner.plan());
     plan.facts.development = census.development;
+    plan.facts.viewport_bake = plan
+        .resources
+        .iter()
+        .filter(|row| crate::resource::sources::platform(&plan, row))
+        .filter_map(|row| {
+            runner.resource(plan.str(row.name)).map(|value| {
+                (
+                    row.name.0,
+                    (
+                        value.clone(),
+                        !runner.resource_is_placeholder(plan.str(row.name)),
+                    ),
+                )
+            })
+        })
+        .collect();
     let plan = &plan;
     if census.development {
         census.sites = provenance::sites(plan, map, app).map_err(unsupported)?;
@@ -101,8 +117,13 @@ pub(crate) fn project(
             context.census.take("plan:script", result, ());
         }
         if context.census.refusals.is_empty() {
+            page.html = crate::viewport_list::finish(plan, std::mem::take(&mut page.html))
+                .map_err(unsupported)?;
             nodes::runtime(plan, &mut page.html, context.census.development)
                 .map_err(unsupported)?;
+            if plan.facts.development && crate::resource::sources::platforms(plan) {
+                page.html = crate::turn_work::rows(&page.html).map_err(unsupported)?;
+            }
         }
     } else {
         page.html
