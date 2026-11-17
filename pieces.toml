@@ -1,4 +1,5 @@
 # A ceiling is its base plus grow pairs of signed lines and nonempty reasons; append one pair per change.
+# New growth entries may sit anywhere; existing entries keep their values and relative order.
 # Fold to the sum and grow = [] only in an otherwise unchanged row with no concurrent edit.
 # One row per piece; the longest matching directory prefix owns each file.
 # Source lines: tracked .rs, .swift, .c, .h, .js, .mjs and .ts files,
@@ -510,6 +511,7 @@ interface = "loop/src/lib.rs"
 ceiling = 3610
 grow = [
   [220, "additive ceiling validation, append and fold admission, and queue merge preservation"],
+  [4, "ordered growth retention across union merges and validation against both parents"],
 ]
 
 [[piece]]

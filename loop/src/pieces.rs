@@ -99,7 +99,12 @@ pub fn ceilings(text: &str) -> Result<BTreeMap<String, usize>, String> {
         .collect()
 }
 
-/// Append growths, or fold an otherwise unchanged row to its exact sum and empty list.
+fn retained(old: &[(i64, String)], new: &[(i64, String)]) -> bool {
+    let mut remaining = new.iter();
+    old.iter().all(|entry| remaining.any(|candidate| candidate == entry))
+}
+
+/// Retain old growths in order, or fold an otherwise unchanged row to its exact sum.
 pub fn transition(before: &str, after: &str) -> Result<(), String> {
     let (old, new) = (rows(before)?, rows(after)?);
     for (path, a) in &old {
@@ -108,7 +113,7 @@ pub fn transition(before: &str, after: &str) -> Result<(), String> {
             continue;
         }
         let (ag, bg) = (growths(a)?, growths(b)?);
-        if a.get("ceiling") == b.get("ceiling") && bg.starts_with(&ag) {
+        if a.get("ceiling") == b.get("ceiling") && retained(&ag, &bg) {
             continue;
         }
         let mut folded = a.clone();
@@ -120,13 +125,13 @@ pub fn transition(before: &str, after: &str) -> Result<(), String> {
         );
         folded.as_table_mut().unwrap().insert("grow".into(), toml::Value::Array(Vec::new()));
         if &folded != b {
-            return Err(error(path, "append growths without deleting or editing existing entries; fold only an otherwise unchanged row to its sum with grow = []"));
+            return Err(error(path, "retain existing growths in order without editing them; insert new entries anywhere; fold only an otherwise unchanged row to its sum with grow = []"));
         }
     }
     Ok(())
 }
 
-/// Concurrent edits may append only; a fold must meet no other edit of its row.
+/// Concurrent edits retain old growths in order; a fold must meet no other edit.
 pub(crate) fn concurrent(base: &str, main: &str, branch: &str) -> Result<(), String> {
     transition(base, main)?;
     transition(base, branch)?;
@@ -137,16 +142,15 @@ pub(crate) fn concurrent(base: &str, main: &str, branch: &str) -> Result<(), Str
             let (ag, mg, bg) = (growths(&a)?, growths(m)?, growths(b)?);
             if a.get("ceiling") != m.get("ceiling")
                 || a.get("ceiling") != b.get("ceiling")
-                || !mg.starts_with(&ag)
-                || !bg.starts_with(&ag)
+                || !retained(&ag, &mg)
+                || !retained(&ag, &bg)
             {
                 return Err(error(
                     &path,
                     "concurrent base change or fold; land a fold alone before appending growths",
                 ));
             }
-            let original = ag.len();
-            if mg[original..].iter().any(|g| bg[original..].contains(g)) {
+            if mg.iter().filter(|g| !ag.contains(g)).any(|g| bg.contains(g)) {
                 return Err(error(
                     &path,
                     "concurrent growths share an entry; give each change a distinct reason",
@@ -157,9 +161,10 @@ pub(crate) fn concurrent(base: &str, main: &str, branch: &str) -> Result<(), Str
     Ok(())
 }
 
-/// A merged row must retain both parents' append-only growths and their exact sum.
+/// A merged row must retain both parents' growths in order and their exact sum.
 pub(crate) fn merged(base: &str, main: &str, branch: &str, output: &str) -> Result<(), String> {
     transition(main, output)?;
+    transition(branch, output)?;
     let (base, main, branch, output) = (rows(base)?, rows(main)?, rows(branch)?, rows(output)?);
     for (path, a) in base {
         let (Some(m), Some(b)) = (main.get(&path), branch.get(&path)) else { continue };
@@ -177,8 +182,8 @@ pub(crate) fn merged(base: &str, main: &str, branch: &str, output: &str) -> Resu
             let (ag, mg, bg) = (growths(&a)?, growths(m)?, growths(b)?);
             if a.get("ceiling") == m.get("ceiling")
                 && a.get("ceiling") == b.get("ceiling")
-                && mg.starts_with(&ag)
-                && bg.starts_with(&ag)
+                && retained(&ag, &mg)
+                && retained(&ag, &bg)
             {
                 let expected: BTreeSet<_> = mg.into_iter().chain(bg).collect();
                 let actual: BTreeSet<_> = growths(o)?.into_iter().collect();

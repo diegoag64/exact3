@@ -1,4 +1,85 @@
 use super::*;
+use crate::tests::Repo;
+
+fn piece(growths: &str) -> String {
+    format!("[[piece]]\npath='leaf'\nceiling=10\ngrow=[\n{growths}]\n")
+}
+
+#[test]
+fn real_union_merges_keep_growths_in_both_directions() {
+    for lane_merges_main in [true, false] {
+        let repo = Repo::new();
+        let attributes =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../.gitattributes"))
+                .unwrap();
+        repo.write(".gitattributes", &attributes);
+        let base = piece("");
+        let main = piece("[80, 'style observations'],\n");
+        let lane = piece("[919, 'route state'],\n[54, 'history'],\n");
+        repo.write("pieces.toml", &base);
+        repo.commit();
+        repo.command(&["git", "branch", "lane"]);
+        repo.write("pieces.toml", &main);
+        repo.commit();
+        repo.command(&["git", "checkout", "-q", "lane"]);
+        repo.write("pieces.toml", &lane);
+        repo.commit();
+        if !lane_merges_main {
+            repo.command(&["git", "checkout", "-q", "main"]);
+        }
+        repo.command(&[
+            "git",
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "--no-edit",
+            if lane_merges_main { "main" } else { "lane" },
+        ]);
+        let output = std::fs::read_to_string(repo.directory.path().join("pieces.toml")).unwrap();
+        let expected = if lane_merges_main {
+            piece("[919, 'route state'],\n[54, 'history'],\n[80, 'style observations'],\n")
+        } else {
+            piece("[80, 'style observations'],\n[919, 'route state'],\n[54, 'history'],\n")
+        };
+        assert_eq!(output, expected);
+        concurrent(&base, &main, &lane).unwrap();
+        for parent in [&main, &lane] {
+            transition(parent, &output).unwrap();
+        }
+        merged(&base, &main, &lane, &output).unwrap();
+    }
+}
+
+#[test]
+fn insertions_preserve_old_order_and_refuse_each_seed() {
+    let before = piece("[2, 'first'],\n[3, 'second'],\n");
+    let inserted =
+        piece("[4, 'before'],\n[2, 'first'],\n[5, 'between'],\n[3, 'second'],\n[6, 'after'],\n");
+    let other = piece("[2, 'first'],\n[7, 'other'],\n[3, 'second'],\n");
+    transition(&before, &inserted).unwrap();
+    concurrent(&before, &inserted, &other).unwrap();
+    concurrent(&before, &other, &inserted).unwrap();
+    let output = inserted.replace("[3, 'second']", "[7, 'other'],\n[3, 'second']");
+    merged(&before, &inserted, &other, &output).unwrap();
+    let shared = other.replace("7, 'other'", "5, 'between'");
+    assert!(concurrent(&before, &inserted, &shared).unwrap_err().contains("share an entry"));
+    for seed in [
+        before.replace("2, 'first'", "4, 'first'"),
+        before.replace("'first'", "'edited'"),
+        piece("[3, 'second'],\n"),
+        piece("[3, 'second'],\n[2, 'first'],\n"),
+        piece("[2, 'first'],\n[2, 'first'],\n[3, 'second'],\n"),
+        before.replace("ceiling=10", "ceiling=11"),
+    ] {
+        assert!(transition(&before, &seed).unwrap_err().contains("piece[leaf]"));
+        assert!(concurrent(&before, &seed, &other).unwrap_err().contains("piece[leaf]"));
+        assert!(concurrent(&before, &other, &seed).unwrap_err().contains("piece[leaf]"));
+        assert!(merged(&before, &before, &before, &seed).unwrap_err().contains("piece[leaf]"));
+    }
+    // Equal sums must not hide extra entries once insertions are admitted.
+    let seed = output.replace("[7, 'other']", "[7, 'other'],\n[8, 'extra'],\n[-8, 'offset']");
+    assert!(merged(&before, &inserted, &other, &seed).unwrap_err().contains("growth entries"));
+}
 
 #[test]
 fn seeded_growth_shapes_and_sums_are_refused_by_row() {

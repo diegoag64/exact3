@@ -4,7 +4,9 @@ fn branches(file: &str, before: &str, first: &str, second: &str) -> (Repo, Submi
     let (repo, mut options, _) = setup();
     let owners = fs::read_to_string(repo.directory.path().join("owners.toml")).unwrap();
     repo.write("owners.toml", &format!("{owners}\n[[owner]]\npath='.gitattributes'\nowner='fixture'\n[[owner]]\npath='pieces.toml'\nowner='fixture'\n"));
-    repo.write(".gitattributes", &format!("{file} merge=union\n"));
+    let attributes =
+        fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../.gitattributes")).unwrap();
+    repo.write(".gitattributes", &format!("{attributes}{file} merge=union\n"));
     repo.write(file, before);
     repo.commit();
     let base = git(repo.directory.path(), &["rev-parse", "HEAD"]).unwrap();
@@ -40,20 +42,62 @@ fn union_growths_land_through_the_queue() {
 }
 
 #[test]
+fn lane_merges_main_then_three_lanes_land_in_sequence() {
+    let main = piece("[80, 'style observations'],\n");
+    let lane = piece("[919, 'route state'],\n[54, 'history'],\n");
+    let (repo, mut options) = branches("pieces.toml", &piece(""), &main, &lane);
+    let base = git(repo.directory.path(), &["merge-base", "main", "HEAD"]).unwrap();
+    repo.command(&["git", "branch", "lane/second", &base]);
+    repo.command(&["git", "branch", "lane/third", &base]);
+    repo.command(&["git", "-c", "commit.gpgsign=false", "merge", "--no-edit", "main"]);
+    let output = fs::read_to_string(repo.directory.path().join("pieces.toml")).unwrap();
+    assert_eq!(
+        output,
+        piece("[919, 'route state'],\n[54, 'history'],\n[80, 'style observations'],\n")
+    );
+    let result = submit(&options);
+    assert!(result.passed, "{result:?}");
+    crate::pieces::transition(&main, &output).unwrap();
+    for (branch, amount, reason, expected) in
+        [("lane/second", 2, "second lane", 1065), ("lane/third", 3, "third lane", 1068)]
+    {
+        repo.command(&["git", "checkout", "-q", branch]);
+        assert_eq!(git(repo.directory.path(), &["rev-parse", "HEAD"]).unwrap(), base);
+        repo.write("pieces.toml", &piece(&format!("[{amount}, '{reason}'],\n")));
+        repo.commit();
+        // A real queue-direction merge pins the union order before submission.
+        let parent = git(repo.directory.path(), &["rev-parse", "HEAD"]).unwrap();
+        repo.command(&["git", "checkout", "-qb", "queue-preview", "main"]);
+        repo.command(&["git", "-c", "commit.gpgsign=false", "merge", "--no-edit", branch]);
+        let preview = fs::read_to_string(repo.directory.path().join("pieces.toml")).unwrap();
+        crate::pieces::transition(&output, &preview).unwrap();
+        repo.command(&["git", "checkout", "-q", branch]);
+        repo.command(&["git", "branch", "-D", "queue-preview"]);
+        assert_eq!(git(repo.directory.path(), &["rev-parse", "HEAD"]).unwrap(), parent);
+        options.branch = branch.into();
+        let result = submit(&options);
+        assert!(result.passed, "{result:?}");
+        let landed = git(repo.directory.path(), &["show", "main:pieces.toml"]).unwrap();
+        assert_eq!(landed, preview.trim_end());
+        assert_eq!(crate::pieces::ceilings(&landed).unwrap()["leaf"], expected);
+    }
+}
+
+#[test]
 fn union_damaged_ceilings_are_refused_by_row_before_the_gate() {
     let base = piece("[2, 'retained'],\n");
     for (a, b, expected) in [
         (
             base.replace("ceiling=10", "ceiling=12"),
             base.replace("ceiling=10", "ceiling=13"),
-            "append growths",
+            "retain existing growths",
         ),
         (
             piece("").replace("ceiling=10", "ceiling=12"),
             piece("[2, 'retained'],\n[3, 'other'],\n"),
             "concurrent base change",
         ),
-        (piece("[2, 'retained'],\n[3, 'other'],\n"), piece(""), "append growths"),
+        (piece("[2, 'retained'],\n[3, 'other'],\n"), piece(""), "retain existing growths"),
         (
             piece("[2, 'retained'],\n[3, 'same'],\n"),
             piece("[2, 'retained'],\n[3, 'same'],\n"),
@@ -69,6 +113,26 @@ fn union_damaged_ceilings_are_refused_by_row_before_the_gate() {
                 && result.failures[0].reason.contains(expected),
             "{result:?}"
         );
+        assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), before);
+    }
+}
+
+#[test]
+fn seeded_old_growth_damage_is_refused_before_the_queue_gate() {
+    let base = piece("[2, 'first'],\n[3, 'second'],\n");
+    let valid = piece("[4, 'inserted'],\n[2, 'first'],\n[3, 'second'],\n");
+    for seed in [
+        base.replace("2, 'first'", "4, 'first'"),
+        base.replace("'first'", "'edited'"),
+        piece("[3, 'second'],\n"),
+        piece("[3, 'second'],\n[2, 'first'],\n"),
+        piece("[2, 'first'],\n[2, 'first'],\n[3, 'second'],\n"),
+    ] {
+        let (repo, options) = branches("pieces.toml", &base, &valid, &seed);
+        let before = git(repo.directory.path(), &["rev-parse", "main"]).unwrap();
+        let result = submit_with(&options, |_| panic!("damaged growth reached the gate"));
+        assert!(!result.passed, "{result:?}");
+        assert!(result.failures[0].reason.contains("piece[leaf]"), "{result:?}");
         assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), before);
     }
 }
