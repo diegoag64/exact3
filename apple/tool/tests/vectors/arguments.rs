@@ -1,0 +1,372 @@
+//! Baked instance selections are compared with the engine executing unresolved conditions.
+use exact_apple_tool::{
+    build::{self, Options},
+    root, Result,
+};
+use exact_engine_api::{Engine, Metrics, Platform, Viewport};
+use exact_engine_interim::Interim;
+use exact_kernel::{
+    svg::{
+        scene::{self, Kind},
+        Seg,
+    },
+    NodeType,
+};
+use serde_json::{json, Value};
+use std::fs;
+
+fn attach(text: &str, anchor: &str, replacement: &str) -> std::result::Result<String, String> {
+    let matches = text.matches(anchor).count();
+    if matches != 1 {
+        return Err(format!(
+            "fixture hook {anchor:?}: expected one anchor, got {matches}"
+        ));
+    }
+    Ok(text.replace(anchor, replacement))
+}
+#[test]
+fn fixture_hooks_refuse_absent_and_duplicate_anchors() {
+    assert_eq!(attach("x", "x", "y").unwrap(), "y");
+    for seed in ["", "xx"] {
+        assert!(attach(seed, "x", "y")
+            .unwrap_err()
+            .contains("expected one anchor"));
+    }
+}
+
+fn source(count: usize, dynamic: bool) -> String {
+    let values: Vec<String> = serde_json::from_str(include_str!(
+        "../../../../vector/tests/arguments/values.json"
+    ))
+    .unwrap();
+    let (_, icon) = include_str!("../../../../vector/tests/arguments/app.contract")
+        .split_once("component Icon")
+        .unwrap();
+    let mut out =
+        "component App\n  state ticks = 0\n  action bump\n    ticks = ticks + 1\n".to_string();
+    if dynamic {
+        for (i, value) in values.iter().cycle().take(count).enumerate() {
+            out += &format!("  state arg{i} = {value:?}\n");
+        }
+    }
+    out += "  view\n    column\n      row gap=8\n";
+    for (i, value) in values.iter().cycle().take(count).enumerate() {
+        if i > 0 && i % values.len() == 0 {
+            out += "      row gap=8\n";
+        }
+        out += &format!(
+            "        Icon(name={})\n",
+            if dynamic {
+                format!("arg{i}")
+            } else {
+                format!("{value:?}")
+            }
+        );
+    }
+    out += "      button press=bump aria-label=\"Unrelated\"\n        text \"Unrelated\"\n      text `${ticks}`\n\ncomponent Icon";
+    let icon = attach(icon, "  view\n    svg", "  state on = false\n  action change\n    on = !on\n  view\n    button press=change aria-label=\"Change icon\"\n      svg").unwrap();
+    let icon = attach(&icon, "stroke=\"blue\"", "stroke=(on ? \"red\" : \"blue\")").unwrap();
+    for line in icon.lines() {
+        if line.trim_start().starts_with("if ") || line.starts_with("        ") {
+            out += "  ";
+        }
+        out += line;
+        out += "\n";
+    }
+    out
+}
+struct Text;
+impl Platform for Text {
+    fn measure(&self, _: &str, size: f32, _: f32) -> Metrics {
+        Metrics {
+            width: 40.,
+            height: size,
+            baseline: size,
+        }
+    }
+}
+fn oracle(count: usize) -> Vec<Value> {
+    let plan = contract::compile(&source(count, true)).unwrap();
+    assert!(
+        !plan.regions.is_empty(),
+        "the reference executes conditional regions"
+    );
+    assert!(
+        exact_vector::bake(&plan).is_err(),
+        "the reference must execute its conditions"
+    );
+    let mut engine = Interim::from_plan(
+        &plan.encode(),
+        1,
+        Box::new(Text),
+        Viewport {
+            width: 390.,
+            height: 844.,
+            font: 17.,
+        },
+        exact_engine_interim::Links::ALL,
+    )
+    .unwrap();
+    engine.open("/").unwrap();
+    engine
+        .image_layout(|kernel, _, _| {
+            kernel
+                .preorder_where(&kernel.roots(), |ty, _| ty == NodeType::Svg)
+                .into_iter()
+                .map(|id| {
+                    let node = kernel.node(id).unwrap();
+                    let drawing =
+                        scene::resolve(kernel, &node, (0., 0., 24., 24.), &|_, _| None, false);
+                    assert!(drawing.refused.is_none() && drawing.over.is_none());
+                    let mut paths = vec![];
+                    drawing.walk(&mut |item| {
+                        if let Kind::Shape(shape) = &item.kind {
+                            paths.push(
+                                shape
+                                    .path
+                                    .0
+                                    .iter()
+                                    .map(|s| match *s {
+                                        Seg::Move(x, y) => json!([0, x, y]),
+                                        Seg::Line(x, y) => json!([1, x, y]),
+                                        Seg::Cubic(a, b, c, d, e, f) => {
+                                            json!([2, a, b, c, d, e, f])
+                                        }
+                                        Seg::Close => json!([3]),
+                                    })
+                                    .collect::<Vec<_>>(),
+                            );
+                        }
+                    });
+                    assert!(!paths.is_empty());
+                    json!(paths)
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+fn seed(plan: &exact_plan::Plan, which: &str) -> Vec<u8> {
+    let (mut records, refused) = exact_vector::lower::lower_plan(plan, None);
+    assert!(refused.is_empty());
+    let first = records[0].record.clone();
+    let all: Vec<_> = records[..4]
+        .iter()
+        .flat_map(|r| r.record.nodes.clone())
+        .collect();
+    for r in &mut records {
+        match which {
+            "first-selection" => r.record.nodes = first.nodes.clone(),
+            "all-children" => r.record.nodes = all.clone(),
+            "drop-child" => {
+                r.record.nodes.pop();
+            }
+            "per-instance" => {}
+            _ => panic!("unknown selection seed"),
+        }
+        for row in &mut r.record.rows {
+            row.site -= r.site;
+        }
+    }
+    let mut bytes = (records.len() as u32).to_le_bytes().to_vec();
+    for r in records {
+        let record = exact_vector::record::encode(&r.record);
+        bytes.extend(r.site.to_le_bytes());
+        bytes.extend((record.len() as u32).to_le_bytes());
+        bytes.extend(record);
+    }
+    bytes
+}
+
+#[test]
+fn argument_fixture_has_an_executed_scene_reference() {
+    for count in [8, 64] {
+        assert_eq!(oracle(count).len(), count);
+    }
+}
+
+#[test]
+#[ignore = "presents literal selections, bake seeds and counted work on an owned simulator"]
+fn literal_arguments_match_the_engine_scene_on_uikit() -> Result<()> {
+    use exact_apple_tool::simulator::Simulator;
+    for count in [8, 64] {
+        let start = std::time::Instant::now();
+        let app = root().join(format!("target/avec2-arguments-{count}"));
+        fs::create_dir_all(&app).unwrap();
+        fs::write(app.join("app.contract"), source(count, false)).unwrap();
+        fs::copy(
+            root().join("vector/tests/arguments/app.json"),
+            app.join("app.json"),
+        )
+        .unwrap();
+        let expected = oracle(count);
+        let plan = contract::compile_path(&app.join("app.contract")).unwrap();
+        let product = build::build_app_from(
+            Options {
+                simulator: true,
+                development: true,
+                reference: false,
+            },
+            &format!("apple-vectors-arguments-{count}"),
+            &app.join("app.contract"),
+        )?;
+        fs::write(
+            product.bundle.join("vector-arguments.json"),
+            serde_json::to_vec(&expected).unwrap(),
+        )
+        .unwrap();
+        let control = fs::read(product.bundle.join("vectors.bin")).unwrap();
+        let mut device = Simulator::named(&format!("avec2-arguments-{}", std::process::id()))?;
+        let result = (|| -> Result<()> {
+            for which in [
+                "control",
+                "first-selection",
+                "all-children",
+                "drop-child",
+                "per-instance",
+            ] {
+                fs::write(
+                    product.bundle.join("vectors.bin"),
+                    if which == "control" {
+                        control.clone()
+                    } else {
+                        seed(&plan, which)
+                    },
+                )
+                .unwrap();
+                device.install(&product)?;
+                let report = device.documents(&product)?.join("vectors.json");
+                let _ = fs::remove_file(report);
+                let pid = device.start(
+                    &product,
+                    &[
+                        "--vectors-suite",
+                        "--vector-arguments",
+                        "--vector-rows",
+                        &count.to_string(),
+                    ],
+                )?;
+                let row = device.tree(&product, "vectors.json", pid);
+                device.stop(pid)?;
+                let row = row?;
+                let failures = row["failures"].as_array().ok_or("missing failures")?;
+                if which == "control" {
+                    assert!(failures.is_empty(), "{row}");
+                } else {
+                    let reason = if which == "per-instance" {
+                        "selection-record-count"
+                    } else {
+                        "selection-pixels"
+                    };
+                    assert!(
+                        failures
+                            .iter()
+                            .any(|f| f.as_str().is_some_and(|s| s.starts_with(reason))),
+                        "{which} fails for its own reason: {row}"
+                    );
+                }
+                assert_eq!(row["comparisons"], count * 3);
+                fs::write(
+                    root().join(format!("target/avec2-arguments-{count}-{which}.json")),
+                    serde_json::to_vec_pretty(&row).unwrap(),
+                )
+                .unwrap();
+                eprintln!(
+                    "arguments N={count} {which}: {row}; elapsed_ms={:.3}",
+                    start.elapsed().as_secs_f64() * 1000.
+                );
+            }
+            Ok(())
+        })();
+        let deleted = device.delete();
+        result?;
+        deleted?;
+        fs::write(product.bundle.join("vectors.bin"), control).unwrap();
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "compares development and release UIKit cells with Chrome at 2x and 3x"]
+fn literal_argument_publications_match_chrome() -> Result<()> {
+    let app = root().join("target/avec2-argument-pixels-8");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(app.join("app.contract"), source(8, false)).unwrap();
+    fs::copy(
+        root().join("vector/tests/arguments/app.json"),
+        app.join("app.json"),
+    )
+    .unwrap();
+    for development in [true, false] {
+        let product = build::build_app_from(
+            Options {
+                simulator: true,
+                development,
+                reference: false,
+            },
+            "apple-vectors-argument-pixels-8",
+            &app.join("app.contract"),
+        )?;
+        fs::write(
+            product.bundle.join("vector-arguments.json"),
+            serde_json::to_vec(&oracle(8)).unwrap(),
+        )
+        .unwrap();
+    }
+    let web = root().join("target/avec2-arguments-chrome");
+    fs::create_dir_all(&web).unwrap();
+    fs::copy(
+        root().join("vector/tests/arguments/app.json"),
+        web.join("app.json"),
+    )
+    .unwrap();
+    let values: Vec<String> = serde_json::from_str(include_str!(
+        "../../../../vector/tests/arguments/values.json"
+    ))
+    .unwrap();
+    let (_, icon) = include_str!("../../../../vector/tests/arguments/app.contract")
+        .split_once("component Icon")
+        .unwrap();
+    let mut static_source = "component App\n  view\n    row gap=8\n".to_string();
+    for value in values.iter().cycle().take(8) {
+        static_source += &format!("      Icon(name={value:?})\n");
+    }
+    static_source += &format!("\ncomponent Icon{icon}");
+    fs::write(web.join("app.contract"), static_source).unwrap();
+    eprintln!(
+        "{}",
+        exact_apple_tool::run(
+            "bun",
+            &exact_apple_tool::strings(&["apple/tool/tests/vectors/argument-pixels.mjs"]),
+        )?
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "links all literal selections into an unsigned device release product"]
+fn literal_arguments_build_for_device() -> Result<()> {
+    let app = root().join("target/avec2-device-arguments");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(app.join("app.contract"), source(8, false)).unwrap();
+    fs::copy(
+        root().join("vector/tests/arguments/app.json"),
+        app.join("app.json"),
+    )
+    .unwrap();
+    let product = build::build_app_from(
+        Options {
+            simulator: false,
+            development: false,
+            reference: false,
+        },
+        "apple-vectors-arguments-8",
+        &app.join("app.contract"),
+    )?;
+    assert!(product.executable.is_file() && product.bundle.join("vectors.bin").is_file());
+    eprintln!(
+        "literal selections: device release product exists, {} executable bytes",
+        product.executable_bytes
+    );
+    Ok(())
+}

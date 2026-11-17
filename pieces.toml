@@ -926,7 +926,7 @@ check = "cargo test -p exact-vector"
 seeded = "cargo test -p exact-vector seeds_change_what_they_name"
 interface = "vector/src/record.rs"
 ceiling = 1000
-grow = []
+grow = [[44, "Named unresolved-condition operands and shared baked selections avoid runtime condition evaluation."]]
 
 [[piece]]
 path = "apple/vectors"

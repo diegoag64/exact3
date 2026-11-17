@@ -1377,3 +1377,26 @@ pub(crate) fn animation_reason(e: &exact_kernel::StyleValueError, value: &Expr) 
         _ => None,
     }
 }
+
+/// SVG children after conditions on literal instance arguments are decided.
+pub(crate) fn constant_children<'a>(
+    nodes: &'a [contract_syntax::Node],
+    fns: &[contract_syntax::FnDecl],
+) -> Vec<&'a contract_syntax::Node> {
+    use contract_syntax::Node;
+    nodes
+        .iter()
+        .flat_map(|node| match node {
+            Node::When {
+                cond,
+                then,
+                otherwise,
+                ..
+            } => match crate::keyframes::condition(cond, fns) {
+                Some(selected) => constant_children(if selected { then } else { otherwise }, fns),
+                None => vec![node],
+            },
+            _ => vec![node],
+        })
+        .collect()
+}

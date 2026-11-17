@@ -15,6 +15,15 @@ pub(crate) fn constant(e: &Expr, fns: &[FnDecl]) -> Option<String> {
     Some(text(fold(e, fns, &[], 0, &mut remaining)?))
 }
 
+/// A condition known at build, through the compiler's constant folder.
+pub(crate) fn condition(e: &Expr, fns: &[FnDecl]) -> Option<bool> {
+    let mut remaining = FOLD_STEPS;
+    match fold(e, fns, &[], 0, &mut remaining)? {
+        Constant::Bool(value) => Some(value),
+        _ => None,
+    }
+}
+
 /// A value a keyframe knows when the app compiles.
 #[derive(Debug, Clone, PartialEq)]
 enum Constant {

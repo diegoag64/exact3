@@ -168,6 +168,25 @@ fn resident_show_and_icon_button_press() -> Result<()> {
     eprintln!("native session: Search is shown; icon-only button press presents Pressed");
     exact(&app, &["close", "ios"]);
     exact(&app, &["close"]);
+    let app = root().join(format!("target/avec2-session-{}", std::process::id()));
+    fs::create_dir_all(&app).unwrap();
+    for name in ["app.contract", "app.json"] {
+        fs::copy(
+            root().join("vector/tests/arguments").join(name),
+            app.join(name),
+        )
+        .unwrap();
+    }
+    let _close = Closing(app.clone());
+    exact(&app, &["open", "/"]);
+    exact(&app, &["open", "ios", "/"]);
+    for name in ["cart", "search"] {
+        let shown = exact(&app, &["show", "ios", name]);
+        assert!(shown.to_string().contains(name), "{shown}");
+    }
+    eprintln!("native literal session: cart and search present their named images");
+    exact(&app, &["close", "ios"]);
+    exact(&app, &["close"]);
     Ok(())
 }
 
@@ -379,3 +398,6 @@ fn vector_and_image_catalogue_keeps_image_symbols() -> Result<()> {
     eprintln!("vector-only acceptance refuses the real combined catalogue's image symbols");
     Ok(())
 }
+
+#[path = "vectors/arguments.rs"]
+mod arguments;

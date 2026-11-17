@@ -9,6 +9,7 @@ final class VectorProductChecks {
     var counts: [[String: Any]] = []
     var frames: [[String: Any]] = []
     var observedAt: CFTimeInterval = 0
+    var argumentMode: Bool { CommandLine.arguments.contains("--vector-arguments") }
     init(_ host: SessionView) { self.host = host; host.overrideUserInterfaceStyle = CommandLine.arguments.contains("--vector-dark") ? .dark : .light; poll() }
     func poll() { DispatchQueue.main.asyncAfter(deadline: .now()+0.08) { [weak self] in self?.step() } }
     func icons(_ host: SessionView) -> [(UInt32, SceneVectorView)] {
@@ -40,8 +41,9 @@ final class VectorProductChecks {
         if let failure = host.failure?.text { failures.append(failure); finish(); return }
         if attempts > 120 { failures.append("vector-timeout-\(stage)"); finish(); return }
         guard host.acknowledgement == nil else { poll(); return }
-        let views = icons(host), expected = Int(argument("--vector-rows") ?? "8")! + 4
+        let views = icons(host), expected = Int(argument("--vector-rows") ?? "8")! + (argumentMode ? 0 : 4)
         guard views.count == expected, views.allSatisfy({ $0.1.vector != nil }) else { poll(); return }
+        if argumentMode { argumentStep(host); return }
         switch stage {
         case 0:
             checkRecordBoundary()
@@ -81,6 +83,65 @@ final class VectorProductChecks {
             counts.append(["disabledChangedIcons":changed,"disabledLayerWrites":writes]); finish(); return
         }
         poll()
+    }
+    func argumentStep(_ host: SessionView) {
+        switch stage {
+        case 0:
+            if host.vectorCatalogue?.decodes != 4 { failures.append("selection-record-count") }
+            counts.append(["records":host.vectorCatalogue?.decodes ?? -1,"views":icons(host).count])
+            frames = icons(host).map { id, view in let r = view.convert(view.bounds, to: host.window); return ["node":id,"site":view.site!,"frame":[r.minX,r.minY,r.width,r.height]] }
+            argumentCompare(host, changed: false)
+            if CommandLine.arguments.contains("--vector-snapshot") { finish(); return }
+            host.overrideUserInterfaceStyle = .dark
+        case 1:
+            argumentCompare(host, changed: false)
+            host.overrideUserInterfaceStyle = .light
+        case 2:
+            remember(host); action("Change icon")
+        case 3:
+            checkedWork(host, paints: 1)
+            let changed = work(host).filter { previous[$0.key] != $0.value }.count
+            let writes = work(host).reduce(0) { $0 + $1.value - (previous[$1.key] ?? 0) }
+            if changed != 1 || writes != 2 { failures.append("selection-colour-work") }
+            counts.append(["changedIcons":changed,"layerWrites":writes])
+            argumentCompare(host, changed: true)
+            remember(host); action("Unrelated")
+        default:
+            checkedWork(host, paints: 0)
+            if previous != work(host) { failures.append("selection-unrelated-work") }
+            finish(); return
+        }
+        stage += 1; poll()
+    }
+    func argumentCompare(_ host: SessionView, changed: Bool) {
+        do {
+            let data = try Data(contentsOf: Bundle.main.url(forResource:"vector-arguments",withExtension:"json")!)
+            let drawings = try JSONSerialization.jsonObject(with:data) as! [[[[Double]]]]
+            let views = icons(host)
+            guard drawings.count == views.count else { failures.append("selection-reference-count"); return }
+            for (index, entry) in views.enumerated() {
+                let vector = entry.1.vector!
+                let hand = UIView(frame:CGRect(origin:.zero,size:vector.bounds.size))
+                for segments in drawings[index] {
+                    let path = CGMutablePath()
+                    for s in segments {
+                        switch Int(s[0]) {
+                        case 0: path.move(to:CGPoint(x:s[1],y:s[2]))
+                        case 1: path.addLine(to:CGPoint(x:s[1],y:s[2]))
+                        case 2: path.addCurve(to:CGPoint(x:s[5],y:s[6]),control1:CGPoint(x:s[1],y:s[2]),control2:CGPoint(x:s[3],y:s[4]))
+                        default: path.closeSubpath()
+                        }
+                    }
+                    let layer = CAShapeLayer(); layer.path = path; layer.fillColor = nil
+                    layer.strokeColor = (changed && index == 0 ? UIColor.red : UIColor.blue).cgColor; layer.lineWidth = 2
+                    hand.layer.addSublayer(layer)
+                }
+                let actual = pixels(vector), expected = pixels(hand)
+                let different = zip(actual,expected).filter { abs(Int($0)-Int($1)) > 64 }.count
+                if actual.count != expected.count || Double(different)/Double(max(1,actual.count)) > 0.01 { failures.append("selection-pixels-\(index)-stage-\(stage)") }
+                comparisons += 1
+            }
+        } catch { failures.append("selection-reference-\(error)") }
     }
     func checkRecordBoundary() {
         do {

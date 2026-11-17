@@ -69,7 +69,15 @@ impl Lowerer<'_> {
     ) -> Result<(), LowerError> {
         let outer = (self.sharing.arm, self.sharing.instance);
         self.sharing.arm = arm;
-        for (order, n) in nodes.iter().enumerate() {
+        // Expansion has substituted each instance's arguments. Flatten only
+        // SVG conditions the compiler can decide, before assigning sibling order.
+        let selected = if self.svg_depth > 0 {
+            let fns: Vec<_> = self.fns.values().map(|(f, _)| (*f).clone()).collect();
+            crate::svg::constant_children(nodes, &fns)
+        } else {
+            nodes.iter().collect()
+        };
+        for (order, n) in selected.into_iter().enumerate() {
             if theme::retained::stops_at_refusal() && !self.errors.is_empty() {
                 break;
             }

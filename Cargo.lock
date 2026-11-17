@@ -589,6 +589,7 @@ dependencies = [
  "exact-engine-interim",
  "exact-engine-slice",
  "exact-image-api",
+ "exact-kernel",
  "exact-loader",
  "exact-op",
  "exact-plan",
@@ -1443,6 +1444,7 @@ dependencies = [
  "exact-kernel",
  "exact-plan",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

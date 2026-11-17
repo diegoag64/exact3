@@ -58,6 +58,44 @@ fn value<'a>(plan: &'a Plan, code: exact_plan::Code) -> Value<'a> {
     }
 }
 
+/// Name the unresolved read without evaluating the condition beside the compiler.
+fn operand(plan: &Plan, code: exact_plan::Code) -> String {
+    use exact_plan::{bytes::Reader, Operand};
+    let mut reader = Reader::new(plan.read_code(plan.code(code)).0);
+    while !reader.is_empty() {
+        let op = Opcode::from_wire(reader.u8().unwrap()).unwrap();
+        for field in op.operands() {
+            match field {
+                Operand::Idx(table) => {
+                    let id = reader.u32().unwrap();
+                    let name = match *table {
+                        "slots" => Some(plan.slot(exact_plan::SlotsId(id)).name),
+                        "derives" => Some(plan.derive(exact_plan::DerivesId(id)).name),
+                        "resources" => Some(plan.resource(exact_plan::ResourcesId(id)).name),
+                        _ => None,
+                    };
+                    if let Some(name) = name {
+                        return format!("{op:?} `{}`", plan.str(name));
+                    }
+                }
+                Operand::U8 | Operand::Enum(_) => {
+                    reader.u8().unwrap();
+                }
+                Operand::U16 => {
+                    reader.u16().unwrap();
+                }
+                Operand::U32 | Operand::Str => {
+                    reader.u32().unwrap();
+                }
+                Operand::F64 => {
+                    reader.f64().unwrap();
+                }
+            }
+        }
+    }
+    "expression not folded by the compiler".into()
+}
+
 /// Every binding of a node, by kind and id.
 struct Bindings<'a> {
     props: BTreeMap<u16, Value<'a>>,
@@ -117,7 +155,7 @@ impl Default for Inherited {
 struct Lowering<'a> {
     plan: &'a Plan,
     children: &'a BTreeMap<u32, Vec<u32>>,
-    regions: &'a BTreeMap<u32, usize>,
+    regions: &'a BTreeMap<u32, Vec<String>>,
     seed: Option<&'a dyn Fn(&str) -> String>,
     refusals: Vec<Refusal>,
     record: Record,
@@ -144,7 +182,11 @@ pub fn lower_plan<'a>(plan: &'a Plan, seed: Option<&'a dyn Fn(&str) -> String>) 
     let mut regions = BTreeMap::new();
     for r in plan.regions.iter() {
         if let Some(p) = r.parent {
-            *regions.entry(p.0).or_insert(0) += 1;
+            regions.entry(p.0).or_insert_with(Vec::new).push(format!(
+                "{:?} condition with non-constant operand {}",
+                r.kind,
+                operand(plan, r.subject)
+            ));
         }
     }
     let (mut out, mut refusals) = (vec![], vec![]);
@@ -284,12 +326,8 @@ impl Lowering<'_> {
             // Opacity and transform on the svg's own box are the box's; the
             // record draws inside it.
         }
-        if self.regions.contains_key(&site) {
-            self.refuse(
-                site,
-                "an svg child chosen by state (if, for or match inside an svg)",
-                "Write the shapes statically and bind only fill, stroke or color",
-            );
+        for what in self.regions.get(&site).cloned().unwrap_or_default() {
+            self.refuse(site, what, "Choose SVG children with literal component arguments and constants; bind only fill, stroke or color at runtime");
         }
         let inherited = self.paint(site, &b, &Inherited::default());
         for child in self.children.get(&site).cloned().unwrap_or_default() {
@@ -331,12 +369,8 @@ impl Lowering<'_> {
                 format!("Remove <{tag}>, or draw the icon as an image (refused: {})", REFUSED.join(", ")),
             );
         }
-        if self.regions.contains_key(&site) {
-            self.refuse(
-                site,
-                "an svg child chosen by state (if, for or match inside an svg)",
-                "Write the shapes statically and bind only fill, stroke or color",
-            );
+        for what in self.regions.get(&site).cloned().unwrap_or_default() {
+            self.refuse(site, what, "Choose SVG children with literal component arguments and constants; bind only fill, stroke or color at runtime");
         }
         let b = bindings(plan, site);
         let mut test_id = None;

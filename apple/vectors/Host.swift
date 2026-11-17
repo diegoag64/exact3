@@ -18,6 +18,10 @@ final class VectorCatalogue {
         for _ in 0..<count {
             let site = try word(), length = Int(try word())
             guard at + length <= data.count, records[site] == nil else { throw VectorRecordError.truncated }
+            if length == 0 {
+                guard let record = records[try word()] else { throw VectorRecordError.truncated }
+                records[site] = record; continue
+            }
             let (record, end) = try VectorRecord.decode(data, range: at..<at+length)
             guard end == at + length else { throw VectorRecordError.truncated }
             records[site] = record; at += length
@@ -71,7 +75,7 @@ extension SessionView {
         let current = [row.current, row.light, row.dark]
         if view.current != current { view.current = current; vector.textColor = row.current == 0 ? .label : vectorColour(row.light, row.dark) }
         let values: [UInt32: ExactSceneVectorPaint] = Dictionary(uniqueKeysWithValues: snapshot.subtree([id]).compactMap { n in
-            (snapshot.row(n, .vectorpaint) as ExactSceneVectorPaint?).map { ($0.site, $0) }
+            (snapshot.row(n, .vectorpaint) as ExactSceneVectorPaint?).map { ($0.site - row.site, $0) }
         })
         for (index, binding) in record.rows.enumerated() {
             guard let value = values[binding.site] else { preconditionFailure("a vector row has no instance; publish its static subtree") }
