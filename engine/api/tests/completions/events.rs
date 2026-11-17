@@ -294,3 +294,41 @@ pub(super) fn completion_live_scroll_observation_moves_only_the_interim_containe
     assert_eq!(verdict, Verdict::CommitRefused);
     b.usable();
 }
+
+#[test]
+fn completion_focus_and_navigation_observations_check_identity() {
+    fn check<E: Inspect>(make: impl Fn() -> E) {
+        for kind in [Observed::Focus, Observed::Navigation] {
+            for field in ["session", "generation", "owner", "current"] {
+                let mut d = Drive::new(make());
+                let mut input = observation(&mut d, "field", kind, "");
+                if let Event::Observed { record, .. } = &mut input {
+                    match field {
+                        "session" => record.session += 1,
+                        "generation" => record.generation += 1,
+                        "owner" => record.node_generation += 1,
+                        "current" => {}
+                        _ => unreachable!(),
+                    }
+                }
+                let before = d.capture();
+                let verdict = event(&mut d.e, input);
+                assert_eq!(
+                    verdict,
+                    match field {
+                        "session" => Verdict::WrongSession,
+                        "generation" => Verdict::StaleGeneration,
+                        "owner" => Verdict::Dropped,
+                        _ => Verdict::Accepted,
+                    }
+                );
+                if field != "current" {
+                    unchanged(&before, &d.capture(), verdict).unwrap();
+                }
+                d.usable();
+            }
+        }
+    }
+    check(|| interim(SOURCE, 7));
+    check(|| shell(SOURCE, 7));
+}

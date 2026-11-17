@@ -54,6 +54,9 @@ fn rlib(deps: &Path, name: &str) -> PathBuf {
     matches[0].clone()
 }
 fn compile(source: &str, name: &str) -> Output {
+    probe(source, name, &[], false)
+}
+pub fn probe(source: &str, name: &str, cfgs: &[String], run: bool) -> Output {
     let deps = std::env::current_exe()
         .unwrap()
         .parent()
@@ -70,15 +73,26 @@ fn compile(source: &str, name: &str) -> Output {
         .args([
             "--edition=2021",
             "--crate-name=completion_probe",
-            "--crate-type=lib",
-            "--emit=metadata",
+            if run {
+                "--crate-type=bin"
+            } else {
+                "--crate-type=lib"
+            },
         ])
         .arg(&input)
         .arg("--out-dir")
         .arg(&directory)
         .arg("-L")
         .arg(format!("dependency={}", deps.display()));
+    if !run {
+        command.arg("--emit=metadata");
+    }
+    for cfg in cfgs {
+        command.args(["--cfg", cfg]);
+    }
     for name in [
+        "serde",
+        "exact_scene",
         "exact_engine_api",
         "exact_engine_shell",
         "exact_engine_interim",
@@ -90,7 +104,15 @@ fn compile(source: &str, name: &str) -> Output {
             .arg("--extern")
             .arg(format!("{name}={}", rlib(&deps, name).display()));
     }
-    let result = command.output().unwrap();
+    let compiled = command.output().unwrap();
+    assert!(run || cfgs.is_empty());
+    let result = if run && compiled.status.success() {
+        Command::new(directory.join("completion_probe"))
+            .output()
+            .unwrap()
+    } else {
+        compiled
+    };
     std::fs::remove_dir_all(directory).unwrap();
     result
 }

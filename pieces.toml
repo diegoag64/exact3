@@ -475,6 +475,7 @@ grow = [
   [28, "The development style interface names a selected candidate and its condition, state or mode inputs; acceptance retains the unimplemented decisions"],
   [141, "Development readers resolve compiler selections and validate candidate guards in mounted node frames; token aliases follow effective modes and the node colour scheme"],
     [6, "Test-only entry points inspect each engine capability without a forgeable public constructor"],
+  [3, "The optional native completion audit compiles the shell with an explicit refusal arm"],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.

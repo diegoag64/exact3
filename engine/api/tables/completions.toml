@@ -2,7 +2,18 @@
 # This test-only inventory is beside the interface; release hosts never read or link it.
 # compares is what this entry reads at the door, not a producer guard or ticket cancellation.
 # generation includes the named node generation where the protocol has no UI generation.
+# protocol owns each receiver once; via references an already inventoried door.
+# All rows: 27 = 10 carried, 4 interface, 13 absent; default/typography: 24 = 7/4/13.
+# Native configurations: 27 = 10/4/13. Native findings: 3 rows, 9 occurrences, 3 kinds.
 # Absent means no typed receiver; a generic AppRefused is not a named family refusal.
+# Apple builds the base, typography and typography/native catalogues; the Rust web
+# session uses default. Native alone is checked as the optional receiver's own seam.
+[configuration]
+default = []
+exact_typography = ["exact_typography"]
+exact_native = ["exact_native"]
+"exact_typography+exact_native" = ["exact_typography", "exact_native"]
+
 [family]
 Q = 1281
 A = 344
@@ -19,6 +30,7 @@ V = 4
 J = 1
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "q-http"
 explorer = ["generation-ticket-alias", "mutation-refetch-generation-ticket-alias", "restored-request-ticket-alias"]
 family = "Q"
@@ -34,10 +46,12 @@ scope = "HTTP response and transport failure only; ticket cancellation protects 
 finding = ["reply-generation-field", "reply-owner-field"]
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "q-call"
 family = "Q"
 kind = "one-shot reply"
-protocol = ["exact_engine_api::Engine::deliver", "exact_engine_api::Reply::Called", "exact_engine_api::Calls::take_calls"]
+protocol = ["exact_engine_api::Reply::Called", "exact_engine_api::Calls::take_calls"]
+via = ["exact_engine_api::Engine::deliver"]
 compares = { session = true, generation = false, owner = false }
 in_turn = "exclusive borrow"
 status = "carried"
@@ -48,6 +62,7 @@ scope = "The resident engine host carries app calls; the shell issues none. Pres
 finding = ["reply-generation-field", "reply-owner-field"]
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "q-stream"
 family = "Q"
 kind = "subscription"
@@ -62,6 +77,7 @@ scope = "Generic stream fulfillment has no message, ordering or end entry. M3 po
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "a-announcement"
 family = "A"
 kind = "subscription"
@@ -76,6 +92,7 @@ scope = "No topic binding, announcement or subscription sequence entry. M3 ports
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "m-event"
 family = "M"
 kind = "subscription"
@@ -90,6 +107,7 @@ scope = "No typed module event, activation or presence binding. M3 ports these p
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "m-presence"
 family = "M"
 kind = "one-shot reply"
@@ -104,6 +122,7 @@ scope = "A presence reply has no issued presence capability. Reply::Called answe
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "m-view"
 family = "M"
 kind = "native view"
@@ -118,6 +137,7 @@ scope = "A module view event has no incarnation protocol. M3 ports native module
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "c-clock"
 explorer = ["restored-timer-instance-alias"]
 family = "C"
@@ -133,6 +153,7 @@ scope = "Current-session clock input covers one-shot and repeating tasks. No cap
 finding = ["clock-session", "clock-generation", "clock-owner"]
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "f-fact"
 family = "F"
 kind = "host fact"
@@ -147,6 +168,7 @@ scope = "No appearance, reachability, location, preferences or general geometry 
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "f-image"
 family = "F"
 kind = "host fact"
@@ -161,6 +183,7 @@ scope = "Optional image dimensions compare session, node generation, live node a
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "b-feedback"
 family = "B"
 kind = "subscription"
@@ -175,6 +198,7 @@ scope = "No collection/region feedback revision or retained action binding entry
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "b-scroll"
 family = "B"
 kind = "input"
@@ -189,10 +213,12 @@ scope = "Scroll observation checks session, UI generation, displayed revision an
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "b-shown"
 family = "B"
 kind = "input"
-protocol = ["exact_engine_api::Event::Shown", "exact_engine_api::Event::Press", "exact_engine_api::Event::Text"]
+protocol = ["exact_engine_api::Event::Shown"]
+via = ["exact_engine_api::Event::Press", "exact_engine_api::Event::Text"]
 compares = { session = false, generation = true, owner = true }
 in_turn = "queued"
 status = "carried"
@@ -203,6 +229,7 @@ scope = "Shown input compares displayed and live node generations; it carries no
 finding = ["shown-session"]
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "e-input"
 family = "E"
 kind = "input"
@@ -217,20 +244,23 @@ scope = "Current dispatch target only; raw input and Back have no captured sessi
 finding = ["input-session", "input-generation", "input-owner"]
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "e-value"
 family = "E"
 kind = "input"
-protocol = ["exact_engine_api::Event::Observed", "exact_scene::Observed::Value", "exact_scene::Observed::Composition"]
+protocol = ["exact_scene::Observed::Value", "exact_scene::Observed::Composition", "exact_scene::Observed::Focus", "exact_scene::Observed::Navigation"]
+via = ["exact_engine_api::Event::Observed"]
 compares = { session = true, generation = true, owner = true }
 in_turn = "queued"
 status = "interface"
 interim = "value observation"
 shell = "value observation"
 evidence = "engine/host/src/lib.rs: Host::observed"
-scope = "The typed observation entry accepts platform text value and composition. No platform host currently posts these kinds; Apple text posts Shown(Text)."
+scope = "The typed observation entry accepts value and composition, converts completed navigation to Back and validates focus without dispatching a handler. No platform host currently posts these kinds; Apple text posts Shown(Text)."
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "e-native"
 family = "E"
 kind = "input"
@@ -241,10 +271,11 @@ status = "absent"
 interim = "absent"
 shell = "absent"
 evidence = "engine/api/src/lib.rs: Event"
-scope = "No media, picker, location or activation event entry; the ordinary input subset does not stand for all native events. M3 ports these producers."
+scope = "No media, picker or location event entry; native activation, navigation and dialog callbacks have their own rows; the ordinary input subset does not stand for all native events. M3 ports these producers."
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "d-update"
 family = "D"
 kind = "update control"
@@ -259,6 +290,7 @@ scope = "No candidate preparation/activation token protocol. M3 ports delivery a
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "y-durable"
 family = "Y"
 kind = "durable receiver"
@@ -273,10 +305,12 @@ scope = "No persisted registration, logical operation or attempt receiver. A one
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "x-executor"
 family = "X"
 kind = "executor reply"
-protocol = ["exact_engine_api::Engine::deliver", "exact_engine_api::Reply::Response", "exact_engine_api::Reply::Failed"]
+protocol = []
+via = ["exact_engine_api::Engine::deliver", "exact_engine_api::Reply::Response", "exact_engine_api::Reply::Failed"]
 compares = { session = true, generation = false, owner = false }
 in_turn = "exclusive borrow"
 status = "interface"
@@ -287,6 +321,7 @@ scope = "The terminal HTTP reply kind fits the door; no copied executor is conne
 finding = ["reply-generation-field", "reply-owner-field"]
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "x-stream"
 family = "X"
 kind = "subscription"
@@ -301,6 +336,7 @@ scope = "No executor run generation, progress, message sequence or cancellation 
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "n-view"
 family = "N"
 kind = "native view"
@@ -315,10 +351,12 @@ scope = "No module incarnation or snapshot token receiver. M3 ports native modul
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "v-event"
 family = "V"
 kind = "browser event"
-protocol = ["exact_engine_api::Event::Shown", "exact_engine_api::Event::Press", "exact_engine_api::Event::Text"]
+protocol = []
+via = ["exact_engine_api::Event::Shown", "exact_engine_api::Event::Press", "exact_engine_api::Event::Text"]
 compares = { session = false, generation = true, owner = true }
 in_turn = "queued"
 status = "interface"
@@ -329,6 +367,7 @@ scope = "A browser can address displayed input with this record, but its current
 finding = ["shown-session"]
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "v-observer"
 family = "V"
 kind = "subscription"
@@ -343,10 +382,12 @@ scope = "No resize/intersection observer binding or revocation protocol. M3 port
 finding = []
 
 [[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native"]
 id = "j-reply"
 family = "J"
 kind = "browser reply"
-protocol = ["exact_engine_api::Engine::deliver", "exact_engine_api::Reply::Response", "exact_engine_api::Reply::Failed"]
+protocol = []
+via = ["exact_engine_api::Engine::deliver", "exact_engine_api::Reply::Response", "exact_engine_api::Reply::Failed"]
 compares = { session = true, generation = false, owner = false }
 in_turn = "exclusive borrow"
 status = "interface"
@@ -355,3 +396,50 @@ shell = "http"
 evidence = "engine/api/src/lib.rs: Reply; engine/interim/src/lib.rs: Engine::deliver"
 scope = "Browser HTTP resource/mutation answers fit this kind; the JS host has its own door and does not carry this Rust capability."
 finding = ["reply-generation-field", "reply-owner-field"]
+
+[[row]]
+configuration = ["exact_native", "exact_typography+exact_native"]
+id = "e-native-activate"
+family = "E"
+kind = "input"
+protocol = ["exact_engine_api::Event::Native", "exact_scene::NativeEvent::Activate"]
+compares = { session = false, generation = true, owner = true }
+in_turn = "queued"
+status = "carried"
+interim = "native activate"
+shell = "native input refused; no native carrier"
+evidence = "engine/interim/src/native.rs: native_event; apple/src/native.rs: exact_session_native"
+scope = "Activation dispatches Press on the addressed live node. Target carries displayed revision, node and node generation; request correlates a decision. The door compares current node existence, node generation and disabled state. It reads no captured session or UI generation, ignores Target.revision and has no issued callback capability. Node generation is not UI generation."
+finding = ["native-session", "native-ui-generation", "native-displayed-revision"]
+
+[[row]]
+configuration = ["exact_native", "exact_typography+exact_native"]
+id = "e-native-navigation"
+family = "E"
+kind = "input"
+protocol = ["exact_scene::NativeEvent::Navigate"]
+via = ["exact_engine_api::Event::Native"]
+compares = { session = false, generation = true, owner = true }
+in_turn = "queued"
+status = "carried"
+interim = "native navigation"
+shell = "native input refused; no native carrier"
+evidence = "engine/interim/src/native.rs: native_event; apple/src/native.rs: exact_session_native"
+scope = "Navigation dispatches Navigate on the nearest handler ancestor, or navigates through host_go. Target carries displayed revision, node and node generation; request correlates a decision. The door compares current node existence, node generation and disabled state. It reads no captured session or UI generation, ignores Target.revision and has no issued callback capability. Node generation is not UI generation."
+finding = ["native-session", "native-ui-generation", "native-displayed-revision"]
+
+[[row]]
+configuration = ["exact_native", "exact_typography+exact_native"]
+id = "e-native-dialog"
+family = "E"
+kind = "input"
+protocol = ["exact_scene::NativeEvent::Close", "exact_scene::NativeEvent::RequestClose"]
+via = ["exact_engine_api::Event::Native"]
+compares = { session = false, generation = true, owner = true }
+in_turn = "queued"
+status = "carried"
+interim = "native dialog"
+shell = "native input refused; no native carrier"
+evidence = "engine/interim/src/native.rs: native_event; apple/src/native.rs: exact_session_native"
+scope = "Close dispatches Close. RequestClose dispatches Cancel and returns a request-correlated decision, with preventDefault controlling permission. Target carries displayed revision, node and node generation; request correlates a decision. The door compares current node existence, node generation and disabled state. It reads no captured session or UI generation, ignores Target.revision and has no issued callback capability. Node generation is not UI generation."
+finding = ["native-session", "native-ui-generation", "native-displayed-revision"]

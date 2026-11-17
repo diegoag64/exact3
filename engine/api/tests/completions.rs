@@ -11,6 +11,9 @@ mod harness;
 mod images;
 #[path = "completions/inventory.rs"]
 mod inventory;
+#[cfg(exact_native)]
+#[path = "completions/native.rs"]
+mod native;
 #[path = "completions/replies.rs"]
 mod replies;
 
@@ -19,6 +22,15 @@ mod replies;
 fn closed_input(event: exact_engine_api::Event) {
     use exact_engine_api::Event;
     match event {
+        #[cfg(exact_native)]
+        Event::Native {
+            target,
+            kind,
+            request,
+            value,
+        } => {
+            let _ = (target, kind, request, value);
+        }
         Event::Press { node } => {
             let _ = node;
         }
@@ -71,9 +83,14 @@ fn closed_reply(reply: exact_engine_api::Reply) {
 #[test]
 fn completion_matrix() {
     let table = inventory::load();
-    assert!(inventory::verify(&table).is_empty());
+    let errors = inventory::verify(&table);
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
     let mut tested = std::collections::BTreeSet::new();
-    for row in &table.row {
+    for row in table.row.iter().filter(|r| {
+        r.configuration
+            .iter()
+            .any(|c| c == inventory::receivers::configuration())
+    }) {
         if row.status == "absent" {
             assert!(row.protocol.is_empty());
             closed_input(exact_engine_api::Event::Back);
@@ -92,17 +109,32 @@ fn completion_matrix() {
             }
             "clock" => ("clock", [false, false, false]),
             "host fact" => ("images", [true, true, true]),
-            "input" | "browser event" if row.protocol.iter().any(|p| p.ends_with("::Observed")) => {
+            "input" | "browser event"
+                if row
+                    .protocol
+                    .iter()
+                    .chain(&row.via)
+                    .any(|p| p.ends_with("::Observed")) =>
+            {
                 ("observations", [true, true, true])
             }
-            "input" | "browser event" if row.protocol.iter().any(|p| p.ends_with("::Shown")) => {
+            "input" | "browser event"
+                if row
+                    .protocol
+                    .iter()
+                    .chain(&row.via)
+                    .any(|p| p.ends_with("::Shown")) =>
+            {
                 ("shown", [false, true, true])
             }
+            "input" if row.id.starts_with("e-native-") => ("native", [false, true, true]),
             "input" => ("input", [false, false, false]),
             other => panic!("{}: no running check for {other}", row.id),
         };
         if tested.insert(group) {
             match group {
+                #[cfg(exact_native)]
+                "native" => native::completion_native_identity_matrix(),
                 "replies" => { replies::reply_identity_matrix(); replies::issuing_exposes_work_and_never_runs_a_reply_inline(); }
                 "clock" => { clock::completion_deadlines_use_both_seek_and_platform_monotonic_clocks(); clock::completion_known_clock_has_no_session_or_arming_generation(); clock::completion_shell_names_clock_and_scroll_as_unimplemented_and_stays_usable(); }
                 "images" => images::completion_image_observations_compare_identity_and_keep_the_session_usable(),
@@ -126,5 +158,5 @@ fn completion_matrix() {
             row.id, row.interim, row.shell
         );
     }
-    assert_eq!(tested.len(), 6);
+    assert_eq!(tested.len(), if cfg!(exact_native) { 7 } else { 6 });
 }

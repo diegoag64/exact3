@@ -415,6 +415,7 @@ impl Shell {
         self.evaluate(state, router, code, (frames, params), &[])
             .map(|o| o.value)
     }
+    #[allow(unexpected_cfgs)]
     fn event(
         &self,
         state: &mut State,
@@ -438,6 +439,8 @@ impl Shell {
         let (node, mut kind, mut payload) = match event {
             Event::Press { node } => (*node, EventKind::Press, None),
             Event::Text { node, text } => (*node, EventKind::Input, Some(Value::str(text))),
+            #[cfg(exact_native)]
+            Event::Native { .. } => return Err("native input requires the interim".into()),
             Event::Back => unreachable!(),
             Event::Scroll { .. } => return Err("scroll is not supported by this executor".into()),
             Event::Clock { .. } => return Err("clock is not supported by this executor".into()),
