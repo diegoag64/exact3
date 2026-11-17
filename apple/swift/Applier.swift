@@ -142,8 +142,32 @@ final class SessionView: UIView {
     var accessibilityAcceptance: AccessibilityChecks?
 #endif
 #endif
+#if ALERTS
+    lazy var dialogues = DialogHost(self)
+#if FIELD
+    func adoptPromptField(_ id: UInt32,_ field:UITextField) {
+        views[id]?.removeFromSuperview();views[id]=field;field.tag=Int(id)
+        field.addTarget(self,action:#selector(edit(_:)),for:.editingChanged);fieldFace(id)
+    }
+#endif
+#endif
+#if ALERTS_ACCEPTANCE
+    var alertAcceptance: AlertChecks?
+#endif
+#if APPEARANCE_ACCEPTANCE
+    var appearanceAcceptance: AppearanceChecks?
+#endif
+#if NAVIGATION_ACCEPTANCE
+    var navigationAcceptance:NavigationChecks?
+#endif
     deinit { dispose() }
     var contentRect: CGRect {
+#if VIEWPORT
+        if viewportCover {return bounds}
+#endif
+#if NAV_CHROME
+        if let rect=nativeContentRect{return rect}
+#endif
 #if NAVIGATION
         if let c = navigation.sorted(by: { $0.key < $1.key }).first?.value.topViewController {
             return c.view.convert(c.view.safeAreaLayoutGuide.layoutFrame, to: self)
@@ -191,7 +215,22 @@ final class SessionView: UIView {
     var hostStarted = false
     let hostWitness = HostWitness()
 #endif
+#if FIELDS_ACCEPTANCE
+    var fieldAcceptance: FieldChecks?
+#endif
     func take() {
+#if NAVIGATION_ACCEPTANCE
+        if navigationAcceptance == nil && CommandLine.arguments.contains("--navigation-suite"){navigationAcceptance=NavigationChecks(self)}
+#endif
+#if APPEARANCE_ACCEPTANCE
+        if appearanceAcceptance == nil && CommandLine.arguments.contains("--appearance-suite") {appearanceAcceptance=AppearanceChecks(self)}
+#endif
+#if ALERTS_ACCEPTANCE
+        if alertAcceptance == nil && CommandLine.arguments.contains("--alerts-suite") { alertAcceptance=AlertChecks(self) }
+#endif
+#if FIELDS_ACCEPTANCE
+        if fieldAcceptance == nil && CommandLine.arguments.contains("--fields-suite") { fieldAcceptance = FieldChecks(self) }
+#endif
 #if IMAGE_ACCEPTANCE
         if imageAcceptance == nil && CommandLine.arguments.contains("--image-suite") { imageAcceptance = ImageProductChecks(self) }
 #endif
@@ -239,6 +278,9 @@ final class SessionView: UIView {
             self.layoutIfNeeded()
 #if NAVIGATION
             if self.barsMoving() && !self.seeded("answers-moving-bar") { return }
+#endif
+#if ALERTS
+            if self.dialogues.moving {return}
 #endif
             CFRunLoopObserverInvalidate(observer)
             let h = snapshot.header
@@ -405,8 +447,20 @@ final class SessionView: UIView {
             presentAccess(view, id)
 #endif
         }
+#if NAV_CHROME
+        applyNavigationChrome()
+#endif
+#if VIEWPORT
+        fitViewport()
+#endif
+#if VISUAL_STYLE
+        for id in touched.union(gates) {applyNativeAppearance(id)}
+#endif
 #if ACCESSIBILITY
         announceModal()
+#endif
+#if ALERTS
+        dialogues.refresh()
 #endif
     }
     override var accessibilityElements: [Any]? {
@@ -511,6 +565,9 @@ final class SessionView: UIView {
             if let progress = progressType(n) { type = progress }
             if recreatesOnState(id) { remove(id) }
 #endif
+#if HREFS
+            if n.kind == SceneKind.text.rawValue, let _:ExactSceneHref=snapshot.row(id,.href) {type=LinkTextControl.self}
+#endif
             if let held = views[id], Swift.type(of: held) != type && !seeded("keeps-class") { remove(id) }
 #if APPEARANCE
             if layers[id] != nil && views[id] == nil { remove(id) }
@@ -530,7 +587,7 @@ final class SessionView: UIView {
 #if APPEARANCE
                 (view as? SceneScroll)?.host = self; (view as? SceneBox)?.host = self
 #endif
-#if REPORTS
+#if REPORTS || SNAP
                 (view as? UIScrollView)?.delegate = self
 #endif
                 if let label = view as? UILabel { label.numberOfLines = 0; label.textColor = .label }
@@ -552,6 +609,9 @@ final class SessionView: UIView {
         }
         style(id)
         controlFace(id)
+#if HREFS
+        hrefFace(id)
+#endif
 #if IMAGES
         imageFace(id)
 #endif
@@ -562,6 +622,9 @@ final class SessionView: UIView {
     func placement(_ id: UInt32) -> (UIView, CGRect)? {
         guard let snapshot = snapshot, let n = snapshot.node(id) else { return nil }
         var at = snapshot.parent(id), frame = n.frame, parent: UIView? = nil
+#if ALERTS
+        if let target=dialogues.parent(id) {parent=target;frame.origin = .zero}
+#endif
 #if NAVIGATION
         if let entry = snapshot.entries.first(where: { $0.node == id }), let c = controllers[entry.visit] {
             parent = c.view; frame.origin.x += entryContent(entry).minX; frame.origin.y += seeded("under-bar") ? 0 : entryContent(entry).minY
@@ -596,6 +659,12 @@ final class SessionView: UIView {
     }
     @objc func press(_ control: UIControl) {
         guard let snapshot = snapshot, (seeded("accepts-removed-control") || views[UInt32(clamping: control.tag)] === control), let n = snapshot.node(UInt32(control.tag)), !snapshot.inert(n.node), n.flags & SceneFlag.disabled == 0 else { return }
+#if HREFS
+        if followHref(n.node){return}
+#endif
+#if ALERTS
+        if dialogues.activate(n.node) {return}
+#endif
         var target = ExactSceneTarget(revision: snapshot.header.revision, node: n.node, generation: n.generation)
         if seeded("press-without-generation") { target.generation = 0 }
 #if DEVELOPMENT
@@ -613,6 +682,9 @@ final class SessionView: UIView {
             guard let self = self, let session = self.session else { return }
             if !exact_session_run(session) { self.refuse(self.sessionError()) }
             self.take()
+#if ALERTS
+            self.dialogues.completeRequest()
+#endif
 #if FIELD
             if self.acknowledgement == nil && !self.seeded("field-keeps-rejected") { for id in self.views.keys { self.fieldFace(id) } }
 #endif

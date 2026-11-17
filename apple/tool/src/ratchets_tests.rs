@@ -169,3 +169,48 @@ fn removing_owed_seed_is_refused_while_engine_is_interim() {
         336896
     );
 }
+
+#[test]
+fn current_main_attribution_is_used_and_still_refuses_group_growth() {
+    let limits: Ratchets = toml::from_str(include_str!("../../ratchets.toml")).unwrap();
+    let recorded: BTreeMap<String, Ledger> =
+        toml::from_str(include_str!("../../ledger.toml")).unwrap();
+    let mut evidence = json!({});
+    for (name, size) in [
+        ("hello", limits.device.hello),
+        ("reference", limits.device.reference),
+    ] {
+        let mut ledger = recorded[name].clone();
+        let code = ledger::executable_bytes(&ledger) - ledger[ledger::UNOWNED];
+        ledger.insert(ledger::UNOWNED.into(), size.executable_bytes - code);
+        ledger.retain(|key, _| !key.starts_with("resource:"));
+        ledger.insert(
+            "resource:fixture".into(),
+            size.bundle_bytes - size.executable_bytes,
+        );
+        evidence[name] = json!({"executable_bytes":size.executable_bytes,"bundle_bytes":size.bundle_bytes,"ledger":ledger});
+    }
+    let mut main = recorded["hello"].clone();
+    let group = "rust:exact_num";
+    *main.get_mut(group).unwrap() += 1;
+    *main.get_mut(ledger::UNOWNED).unwrap() -= 1;
+    evidence["hello"]["ledger"][group] = main[group].into();
+    evidence["hello"]["ledger"][ledger::UNOWNED] = main[ledger::UNOWNED].into();
+    assert!(check(&mut evidence.clone())
+        .unwrap_err()
+        .to_string()
+        .contains(group));
+    let main = [("hello".into(), main)].into();
+    check_against(&mut evidence, &main).unwrap();
+    let value = evidence["hello"]["ledger"][group].as_u64().unwrap();
+    evidence["hello"]["ledger"][group] = (value + 1).into();
+    let residual = evidence["hello"]["ledger"][ledger::UNOWNED]
+        .as_u64()
+        .unwrap();
+    evidence["hello"]["ledger"][ledger::UNOWNED] = (residual - 1).into();
+    let refusal = check_against(&mut evidence, &main).unwrap_err().to_string();
+    assert!(
+        refusal.contains(group) && refusal.contains("difference +1"),
+        "{refusal}"
+    );
+}

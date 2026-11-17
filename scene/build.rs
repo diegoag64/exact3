@@ -322,6 +322,7 @@ fn camel_lower(name: &str) -> String {
 
 #[path = "image_body.rs"]
 mod image_body;
+mod native_build;
 fn input(path: &str) {
     let prefix = if std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ends_with("images") {
         "../"
@@ -332,12 +333,23 @@ fn input(path: &str) {
 }
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_typography)");
+    println!("cargo:rustc-check-cfg=cfg(exact_native)");
+    input("native_build.rs");
     if std::path::Path::new("../tables/scene.json").is_file() {
         env::set_current_dir("..").unwrap();
     }
     input("tables/scene.json");
-    let table: Value =
+    let mut table: Value =
         serde_json::from_str(&fs::read_to_string("tables/scene.json").unwrap()).unwrap();
+    table["uikit_styles"]["native"] = Value::Array(
+        table["native_style_groups"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .map(Value::String)
+            .collect(),
+    );
     input("src/lib.rs");
     let source = fs::read_to_string("src/lib.rs").unwrap();
     let body = image_body::body(&source).expect("image scene algorithm selection");
@@ -347,6 +359,27 @@ fn main() {
         .expect("image colour projection");
     fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("paint-images.rs"), paint)
         .unwrap();
+    let mut native = table.clone();
+    native["version"] = table["native_version"].clone();
+    for row in native["tables"].as_array_mut().unwrap() {
+        if let Some(fields) = row["typography_fields"].as_array().cloned() {
+            row["fields"].as_array_mut().unwrap().extend(fields);
+        }
+    }
+    generate(&native, "-images-native");
+    for key in ["roles", "kinds", "tables", "records", "observations"] {
+        native[key].as_array_mut().unwrap().retain(|r| r["feature"] != "images");
+    }
+    generate(&native, "-native");
+    if env::var_os("CARGO_CFG_EXACT_NATIVE").is_none() {
+        table["tables"].as_array_mut().unwrap().retain(|r| r["feature"] != "native");
+        table["records"].as_array_mut().unwrap().retain(|r| r["feature"] != "native");
+        if env::var_os("CARGO_FEATURE_NATIVE_HEADERS").is_none() {
+            table["uikit_styles"]["native"] = Value::Array(vec![]);
+        }
+    } else {
+        table["typography_version"] = table["native_version"].clone();
+    }
     // Typography is an optional catalogue: the core records stay byte-for-byte unchanged.
     let mut typography = table.clone();
     typography["version"] = table["typography_version"].clone();
@@ -383,7 +416,7 @@ fn generate(table: &Value, suffix: &str) {
     input("../kernel/tables/schema.json");
     let kernel: Value =
         serde_json::from_str(&fs::read_to_string("../kernel/tables/schema.json").unwrap()).unwrap();
-    let paragraph_enums: &[&str] = if suffix.ends_with("typography") {
+    let paragraph_enums: &[&str] = if suffix.ends_with("typography") || suffix.ends_with("native") {
         &["WhiteSpace", "TextOverflow", "FontVariantNumeric"]
     } else {
         &[]
@@ -398,7 +431,7 @@ fn generate(table: &Value, suffix: &str) {
             list(&kernel["enums"][name]["values"]),
         );
     }
-    if suffix.ends_with("typography") {
+    if suffix.ends_with("typography") || suffix.ends_with("native") {
         let values = list(&kernel["enums"]["TextDecorationLine"]["values"]);
         let bit =
             |name: &str| values.iter().position(|v| v == name).expect("decoration enum") as u32;
@@ -433,12 +466,16 @@ fn generate(table: &Value, suffix: &str) {
         list(&kernel["props"]).iter().find(|p| p["name"] == "accessibilityHeadingLevel").unwrap()
             ["id"]
     );
+    if list(&table["tables"]).iter().any(|r| r["feature"] == "native") {
+        native_build::generate(table, &mut rust, &mut swift);
+    }
     let mut disposition = String::new();
     for style in list(&kernel["styles"]) {
         let (id, name) = (&style["bit"], s(&style["field"]));
         let rules = &table["uikit_styles"];
         let has = |key| list(&rules[key]).iter().any(|v| s(v) == name);
         let carried = has("carried")
+            || has("native")
             || (suffix.starts_with("-images") && has("images"))
             || name.starts_with("border_")
             || (style["layout"] == true && style["text"] != true);

@@ -1,8 +1,8 @@
 # Device byte totals are ceilings: growth fails; shrinkage passes, with advice past 1%.
 # apple/ledger.toml attributes these bytes by group.
 # Includes the image paths and the settled navigation, clipping and border projections.
-applier_lines = 1265 # +146 optional typography lines. +29 (alist1) buys the hooks of the scroll reports and the wake in Applier.swift, each under REPORTS or CLOCK. +6 adds simulator-only mixed image/accessibility acceptance hooks. +7 shares nearest numeric font weights with headings and retains a refusal seed. +34 (main 1050): the accessibility presenter's hooks in Applier.swift, each under ACCESSIBILITY.
-swift_lines = 2065 # +146 optional typography lines. +115 (alist1) buys the list's scroll reports, coalesced a frame (Reports.swift), the one native wake for the engine's deadline (Wake.swift) and their hooks in Applier.swift, each compiled only into an app that uses it. +6 adds simulator-only mixed image/accessibility acceptance hooks. +7 shares nearest numeric font weights with headings and retains a refusal seed. +157 (main 1641): the accessibility presenter, Accessibility.swift and its hooks in Applier.swift, compiled only into an app that uses an accessibility role or state.
+applier_lines = 1739 # +41 measured lines share alert action handlers, validate their generations and read presented controller metadata.
+swift_lines = 2548 # +41 measured lines qualify shared alert handlers and presented metadata.
 
 # While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.

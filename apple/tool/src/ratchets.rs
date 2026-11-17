@@ -129,6 +129,12 @@ fn byte_debt(
 /// Totals and named code groups are ceilings; every byte remains attributed.
 /// Shrinkage advice is returned as evidence, never as a finding.
 pub fn check(evidence: &mut Value) -> Result<()> {
+    check_against(evidence, &BTreeMap::new())
+}
+
+/// A current-main link map may supply attribution only after product identity has passed.
+/// Total ceilings and complete measured attribution remain the recorded obligations.
+pub fn check_against(evidence: &mut Value, main: &BTreeMap<String, Ledger>) -> Result<()> {
     let text = std::fs::read_to_string(root().join("apple/ratchets.toml"))
         .map_err(|e| format!("read ratchets: {e}"))?;
     let limits: Ratchets = toml::from_str(&text).map_err(|e| format!("parse ratchets: {e}"))?;
@@ -186,7 +192,13 @@ pub fn check(evidence: &mut Value) -> Result<()> {
         let recorded = ledgers.get(name).ok_or_else(|| {
             format!("apple/ledger.toml has no {name} table; record its attribution")
         })?;
-        let sizes = check_size(name, &measured, recorded, &actual, &size);
+        let sizes = check_size(
+            name,
+            &measured,
+            main.get(name).unwrap_or(recorded),
+            &actual,
+            &size,
+        );
         failures.extend(sizes.failures);
         advice.extend(sizes.advice);
     }
@@ -201,6 +213,13 @@ pub fn check(evidence: &mut Value) -> Result<()> {
         "Field.swift",
         "TextStyle.swift",
         "Typography.swift",
+        "Dialogs.swift",
+        "NativeAppearance.swift",
+        "Snap.swift",
+        "Href.swift",
+        "Chrome.swift",
+        "Viewport.swift",
+        "NativeInput.swift",
         "ImageHost.swift",
     ];
     let swift_files: Vec<_> = applier_files

@@ -47,15 +47,20 @@ fn route_free_presenter_omits_navigation_source() {
 
 #[test]
 fn unused_appearance_is_absent_from_hello_and_reached_by_notes() {
-    for (app,wanted) in [("hello",false),("notes",true)] {
-        let plan=contract::compile_path_mapped(&crate::root().join(format!("apps/{app}/app.contract"))).unwrap().0;
-        assert_eq!(appearance(&plan),wanted,"{app}");
+    for (app, wanted) in [("hello", false), ("notes", true)] {
+        let plan =
+            contract::compile_path_mapped(&crate::root().join(format!("apps/{app}/app.contract")))
+                .unwrap()
+                .0;
+        assert_eq!(appearance(&plan), wanted, "{app}");
     }
 }
 
 #[test]
 fn hello_reaches_no_heading_adapter() {
-    let plan=contract::compile_path_mapped(&crate::root().join("apps/hello/app.contract")).unwrap().0;
+    let plan = contract::compile_path_mapped(&crate::root().join("apps/hello/app.contract"))
+        .unwrap()
+        .0;
     assert!(!heading(&plan));
 }
 
@@ -67,15 +72,21 @@ fn native_sources_follow_the_control_kinds_the_plan_reaches() {
         ("input value=\"Value\" aria-label=\"Value\"", false, true),
     ] {
         let plan = contract::compile(&format!("component Test\n  view\n    {body}\n")).unwrap();
-        assert_eq!((native(&plan, "Button"), native(&plan, "Field")), (button, field));
+        assert_eq!(
+            (native(&plan, "Button"), native(&plan, "Field")),
+            (button, field)
+        );
     }
 }
 
 #[test]
 fn scroll_maintenance_follows_the_scroll_kind_admission() {
-    for (body,wanted) in [("text \"Hello\"",false),("scroll height=80\n      text \"Overflow\"",true)] {
+    for (body, wanted) in [
+        ("text \"Hello\"", false),
+        ("scroll height=80\n      text \"Overflow\"", true),
+    ] {
         let plan = contract::compile(&format!("component Test\n  view\n    {body}\n")).unwrap();
-        assert_eq!(native(&plan,"Scroll"),wanted);
+        assert_eq!(native(&plan, "Scroll"), wanted);
     }
 }
 
@@ -107,7 +118,8 @@ fn unsupported_styles_are_all_refused_by_name() {
     let refused = style_refusals(&plan);
     assert!(refused.iter().any(|r| r.1 == "font_family"));
     assert!(refused.iter().any(|r| r.1 == "overflow_wrap"));
-    assert!(refused.iter().any(|r| r.1 == "opacity"));
+    assert!(!refused.iter().any(|r| r.1 == "opacity"));
+    assert!(appearance_effects(&plan));
 }
 
 #[test]

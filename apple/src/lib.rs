@@ -351,3 +351,6 @@ impl Session {
         &mut self.error
     }
 }
+
+#[cfg(exact_native)]
+mod native;

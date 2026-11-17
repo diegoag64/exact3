@@ -63,8 +63,20 @@ fn prebuild_piece(simulator: bool, resident: bool) -> Result<()> {
         "--config",
         "build.rustflags=['--cfg','exact_typography']",
     ]));
+    let mut native_args = typography_args.clone();
+    *native_args
+        .iter_mut()
+        .find(|a| a.as_str() == "target/skelios/rust-typography")
+        .unwrap() = "target/skelios/rust-native".into();
+    *native_args.last_mut().unwrap() =
+        "build.rustflags=['--cfg','exact_typography','--cfg','exact_native']".into();
+    if !resident {
+        transport::prebuild(native_args.clone())?;
+        native_args[3] = "exact-apple-images".into();
+        run("cargo", &native_args)?;
+    }
     if resident {
-        args = typography_args;
+        args = native_args;
     } else {
         run("cargo", &typography_args)?;
         typography_args[3] = "exact-apple-images".into();
@@ -128,7 +140,11 @@ fn app_product_at(
         reference,
     } = options;
     let platform = if simulator { "simulator" } else { "device" };
-    let flavor = if development { "development" } else { "release" };
+    let flavor = if development {
+        "development"
+    } else {
+        "release"
+    };
     let app = if reference { "reference" } else { app };
     let out = resident
         .map(|(_, out)| out.to_path_buf())
@@ -162,6 +178,13 @@ fn app_product_at(
         false, false, false, false, false, false, false, false, false, false, false,
     );
     let mut typography = resident.is_some();
+    let mut native_hints = resident.is_some();
+    let mut alerts = resident.is_some();
+    let mut visual_effects = resident.is_some();
+    let mut snap = resident.is_some();
+    let mut nav_chrome = resident.is_some();
+    let mut hrefs = resident.is_some();
+    let mut viewport = resident.is_some();
     let mut sources = vec![root().join("apple/swift/App.swift")];
     if reference {
         sources.push(root().join("apple/swift/Reference.swift"));
@@ -183,7 +206,50 @@ fn app_product_at(
         images = resident.is_some() || crate::selection::native(&plan, "Image");
         accessibility = resident.is_some() || crate::selection::accessibility(&plan);
 
-        typography |= crate::selection::typography(&plan);
+        visual_effects |= crate::selection::visual_effects(&plan);
+        snap |= crate::selection::snap(&plan);
+        if visual_effects {
+            sources.push(root().join("apple/swift/NativeAppearance.swift"));
+        }
+        if snap {
+            sources.push(root().join("apple/swift/Snap.swift"));
+        }
+        if development && app == "apple-appearance" {
+            sources.push(root().join("apple/tool/tests/appearance/Checks.swift"));
+        }
+        hrefs |= crate::selection::hrefs(&plan);
+        viewport |= crate::selection::viewport(&plan);
+        nav_chrome |= crate::selection::navigation_chrome(&plan) || viewport;
+        if hrefs {
+            sources.push(root().join("apple/swift/Href.swift"));
+        }
+        if viewport {
+            sources.push(root().join("apple/swift/Viewport.swift"));
+        }
+        if nav_chrome {
+            sources.push(root().join("apple/swift/Chrome.swift"));
+        }
+        if development && app == "apple-navigation" {
+            sources.push(root().join("apple/tool/tests/navigation/Checks.swift"));
+        }
+        alerts |= crate::selection::alerts(&plan);
+        if alerts || hrefs {
+            sources.push(root().join("apple/swift/NativeInput.swift"));
+        }
+        native_hints |= crate::selection::native_hints(&plan)
+            || alerts
+            || visual_effects
+            || snap
+            || nav_chrome
+            || hrefs
+            || viewport;
+        if alerts {
+            sources.push(root().join("apple/swift/Dialogs.swift"));
+        }
+        if development && app == "apple-alerts" {
+            sources.push(root().join("apple/tool/tests/alerts/Checks.swift"));
+        }
+        typography |= crate::selection::typography(&plan) || native_hints;
         let refusals = crate::selection::style_refusals(&plan);
         if !refusals.is_empty() {
             return Err(format!(
@@ -200,7 +266,7 @@ fn app_product_at(
         };
         navigation = header.contains("exact_links_router(");
         appearance = resident.is_some() || crate::selection::appearance(&plan);
-        text_styles = resident.is_some() || crate::selection::text_styles(&plan);
+        text_styles = resident.is_some() || crate::selection::text_styles(&plan) || typography;
         if text_styles {
             sources.push(root().join("apple/swift/TextStyle.swift"));
         }
@@ -281,6 +347,9 @@ fn app_product_at(
         if field {
             sources.push(root().join("apple/swift/Field.swift"));
         }
+        if development && app == "apple-fields" {
+            sources.push(root().join("apple/tool/tests/fields/Checks.swift"));
+        }
         registry += &format!(
             "typealias PlatformControl = {}\ntypealias PlatformScroll = {}\ntypealias PlatformBox = {}\ntypealias PlatformLabel = {}\n",
             if appearance { "SceneControl" } else { "UIControl" },
@@ -357,7 +426,11 @@ fn app_product_at(
         }
         fs::write(
             out.join("Scene.h"),
-            if typography && images {
+            if native_hints && images {
+                exact_scene::NATIVE_IMAGES_C_HEADER
+            } else if native_hints {
+                exact_scene::NATIVE_C_HEADER
+            } else if typography && images {
                 exact_scene_images::TYPOGRAPHY_C_HEADER
             } else if typography {
                 exact_scene::TYPOGRAPHY_C_HEADER
@@ -370,7 +443,11 @@ fn app_product_at(
         .map_err(|e| e.to_string())?;
         fs::write(
             out.join("Scene.swift"),
-            if typography && images {
+            if native_hints && images {
+                exact_scene::NATIVE_IMAGES_SWIFT
+            } else if native_hints {
+                exact_scene::NATIVE_SWIFT
+            } else if typography && images {
                 exact_scene_images::TYPOGRAPHY_SWIFT
             } else if typography {
                 exact_scene::TYPOGRAPHY_SWIFT
@@ -386,7 +463,9 @@ fn app_product_at(
             root().join("apple/swift/Applier.swift"),
             root().join("apple/swift/Snapshot.swift"),
         ]);
-        if transport { transport::select(&plan, &out, &sdk, triple, development, &mut sources)?; }
+        if transport {
+            transport::select(&plan, &out, &sdk, triple, development, &mut sources)?;
+        }
         if navigation {
             sources.push(root().join("apple/swift/Navigation.swift"));
         }
@@ -398,7 +477,21 @@ fn app_product_at(
         }
         if development && app == "notes" && resident.is_none() {
             sources.push(root().join("apple/development/Input.swift"));
-            sources.extend(["Notes", "Comparison", "Fixtures", "Drawing", "SceneChecks", "Buttons", "Fields", "Timing", "Back", "WireNotes"].map(|name| root().join(format!("apple/tests/swift/{name}.swift"))));
+            sources.extend(
+                [
+                    "Notes",
+                    "Comparison",
+                    "Fixtures",
+                    "Drawing",
+                    "SceneChecks",
+                    "Buttons",
+                    "Fields",
+                    "Timing",
+                    "Back",
+                    "WireNotes",
+                ]
+                .map(|name| root().join(format!("apple/tests/swift/{name}.swift"))),
+            );
         }
     }
     let bridge = if reference {
@@ -416,9 +509,21 @@ fn app_product_at(
     };
     fs::write(out.join("Bridge.h"), bridge).map_err(|e| e.to_string())?;
     let mut args = strings(&[
-        "--sdk", sdk_name, "swiftc", "-parse-as-library", "-Osize", "-whole-module-optimization",
-        "-swift-version", "5", "-module-name", "ExactHello", "-sdk", &sdk,
-        "-target", triple, "-import-objc-header",
+        "--sdk",
+        sdk_name,
+        "swiftc",
+        "-parse-as-library",
+        "-Osize",
+        "-whole-module-optimization",
+        "-swift-version",
+        "5",
+        "-module-name",
+        "ExactHello",
+        "-sdk",
+        &sdk,
+        "-target",
+        triple,
+        "-import-objc-header",
     ]);
     args.push(out.join("Bridge.h").display().to_string());
     source_paths(&mut args, &out, &sdk);
@@ -436,8 +541,16 @@ fn app_product_at(
     if images {
         args.extend(strings(&["-Xcc", "-DIMAGES"]));
     }
+    if native_hints {
+        args.extend(strings(&["-Xcc", "-DNATIVE_HINTS"]));
+    }
     if !development {
-        args.extend(strings(&["-Xfrontend", "-disable-reflection-metadata", "-Xlinker", "-no_function_starts"]));
+        args.extend(strings(&[
+            "-Xfrontend",
+            "-disable-reflection-metadata",
+            "-Xlinker",
+            "-no_function_starts",
+        ]));
     }
     for (needed, flag) in [
         (resident.is_some(), "RESIDENT"),
@@ -454,6 +567,23 @@ fn app_product_at(
         (appearance, "APPEARANCE"),
         (text_styles, "TEXT_STYLES"),
         (typography, "TYPOGRAPHY"),
+        (native_hints, "NATIVE_HINTS"),
+        (alerts, "ALERTS"),
+        (visual_effects, "VISUAL_STYLE"),
+        (snap, "SNAP"),
+        (nav_chrome, "NAV_CHROME"),
+        (hrefs, "HREFS"),
+        (viewport, "VIEWPORT"),
+        (
+            development && app == "apple-navigation",
+            "NAVIGATION_ACCEPTANCE",
+        ),
+        (
+            development && app == "apple-appearance",
+            "APPEARANCE_ACCEPTANCE",
+        ),
+        (development && app == "apple-alerts", "ALERTS_ACCEPTANCE"),
+        (development && app == "apple-fields", "FIELDS_ACCEPTANCE"),
         (images, "IMAGES"),
         (accessibility, "ACCESSIBILITY"),
         (
@@ -485,6 +615,10 @@ fn app_product_at(
                     | "IMAGE_ACCEPTANCE"
                     | "ACCESSIBILITY_ACCEPTANCE"
                     | "LIST_ACCEPTANCE"
+                    | "FIELDS_ACCEPTANCE"
+                    | "ALERTS_ACCEPTANCE"
+                    | "APPEARANCE_ACCEPTANCE"
+                    | "NAVIGATION_ACCEPTANCE"
             );
         if needed || resident_feature {
             args.extend(strings(&["-D", flag]));
@@ -496,11 +630,23 @@ fn app_product_at(
             sources.push(root().join("apple/swift/AppliedTree.swift"));
         }
         args.extend(strings(&["-D", "OBSERVATION"]));
-        let mut clock = strings(&["--sdk", sdk_name, "clang", "-target", triple, "-isysroot", &sdk, "-Oz", "-c"]);
+        let mut clock = strings(&[
+            "--sdk",
+            sdk_name,
+            "clang",
+            "-target",
+            triple,
+            "-isysroot",
+            &sdk,
+            "-Oz",
+            "-c",
+        ]);
         clock.extend([
             root().join("apple/swift/Clock.c").display().to_string(),
-            "-I".into(), root().join("apple/include").display().to_string(),
-            "-o".into(), out.join("Clock.o").display().to_string(),
+            "-I".into(),
+            root().join("apple/include").display().to_string(),
+            "-o".into(),
+            out.join("Clock.o").display().to_string(),
         ]);
         run("xcrun", &clock)?;
         args.push(out.join("Clock.o").display().to_string());
@@ -521,7 +667,9 @@ fn app_product_at(
         } else {
             "session"
         };
-        let catalogue = if typography {
+        let catalogue = if native_hints {
+            "rust-native"
+        } else if typography {
             "rust-typography"
         } else {
             "rust"
@@ -535,10 +683,25 @@ fn app_product_at(
             )));
         }
         args.push(archive.display().to_string());
-        if unused { args.extend([transport::archive(&out, &sdk, triple, development)?, archive.with_file_name("libexact_apple_transport.a")].iter().map(|p| p.display().to_string())); }
+        if unused {
+            args.extend(
+                [
+                    transport::archive(&out, &sdk, triple, development)?,
+                    archive.with_file_name("libexact_apple_transport.a"),
+                ]
+                .iter()
+                .map(|p| p.display().to_string()),
+            );
+        }
     }
     args.extend(strings(&[
-        "-framework", "UIKit", "-framework", "QuartzCore", "-framework", "Security", "-liconv",
+        "-framework",
+        "UIKit",
+        "-framework",
+        "QuartzCore",
+        "-framework",
+        "Security",
+        "-liconv",
     ]));
     // LLP 1177.013: re-read on a new OS/device; withdraw below 15 ms paired saving,
     // above 5% unexplained first-commit image growth, or on changed byte/memory cost.
@@ -549,7 +712,13 @@ fn app_product_at(
         }
     }
     args.extend(strings(&[
-        "-Xlinker", "-dead_strip", "-Xlinker", "-no_adhoc_codesign", "-Xlinker", "-map", "-Xlinker",
+        "-Xlinker",
+        "-dead_strip",
+        "-Xlinker",
+        "-no_adhoc_codesign",
+        "-Xlinker",
+        "-map",
+        "-Xlinker",
     ]));
     // The linker's default UUID hashes the output, so it keeps the bytes reproducible;
     // dyld refuses to launch an executable without LC_UUID, on a phone and in the simulator.
@@ -605,12 +774,31 @@ fn app_product_at(
         } else {
             format!("the {flavor} {platform} executable lacks {marker:?}, so its absence elsewhere proves nothing; name a marker the instrument links")
         };
-        return Err(Failure::finding(message, &["cargo", "run", "-p", "exact-apple-tool", "--", "build", platform]));
+        return Err(Failure::finding(
+            message,
+            &[
+                "cargo",
+                "run",
+                "-p",
+                "exact-apple-tool",
+                "--",
+                "build",
+                platform,
+            ],
+        ));
     }
     run("xcrun", &["strip".into(), executable.display().to_string()])?;
     fs::write(bundle.join("Info.plist"), plist(&identifier, images)).map_err(|e| e.to_string())?;
     if simulator {
-        run("/usr/bin/codesign", &["--force".into(), "--sign".into(), "-".into(), bundle.display().to_string()])?;
+        run(
+            "/usr/bin/codesign",
+            &[
+                "--force".into(),
+                "--sign".into(),
+                "-".into(),
+                bundle.display().to_string(),
+            ],
+        )?;
     }
     let executable_bytes = fs::metadata(&executable).map_err(|e| e.to_string())?.len();
     let ledger = ledger::of_bundle(&out.join("link.map"), &bundle, &executable)?;
@@ -621,13 +809,27 @@ fn app_product_at(
             ledger.values().sum::<u64>()
         )));
     }
-    let product = Product { bundle_bytes, bundle, executable, identifier, executable_bytes, ledger };
-    fs::write(out.join("product.json"), serde_json::to_vec_pretty(&product).unwrap()).map_err(|e| e.to_string())?;
+    let product = Product {
+        bundle_bytes,
+        bundle,
+        executable,
+        identifier,
+        executable_bytes,
+        ledger,
+    };
+    fs::write(
+        out.join("product.json"),
+        serde_json::to_vec_pretty(&product).unwrap(),
+    )
+    .map_err(|e| e.to_string())?;
     Ok(product)
 }
 
 pub fn outcome(product: &Product) -> Result<Outcome> {
-    let mut outcome = Outcome::new(serde_json::to_value(product).unwrap(), "The Apple bundle is linked.");
+    let mut outcome = Outcome::new(
+        serde_json::to_value(product).unwrap(),
+        "The Apple bundle is linked.",
+    );
     for path in [
         product.executable.clone(),
         product.bundle.join("Info.plist"),
@@ -688,7 +890,8 @@ fn plist_with_network(identifier: &str, name: &str, images: bool) -> String {
     )
 }
 
-#[path = "../../transport/build.rs"] mod transport;
+#[path = "../../transport/build.rs"]
+mod transport;
 pub use transport::byte_specimens;
 
 fn launch_link(manifest: &serde_json::Value) -> Result<bool> {

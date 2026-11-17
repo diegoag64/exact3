@@ -32,8 +32,7 @@ pub use host::{Publish, RECEIPTS, WALK};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-/// The links and publisher a host's registry selected; links alone publish from receipts.
-/// A registry's router link is [`checked_router`], as is the router of links given alone.
+#[doc = "The links and publisher a host's registry selected; links alone publish from receipts.\nA registry's router link is [`checked_router`], as is the router of links given alone."]
 pub struct Linked(pub Links, pub Publish);
 impl From<Links> for Linked {
     fn from(links: Links) -> Self {
@@ -48,12 +47,9 @@ impl DataSource for Declared {
         Err(DataError::UnknownSource(name.into()))
     }
 }
-/// The interim's data source: [`Declared`] for a plan whose sources the runner answers itself,
-/// or one for a plan with app sources (LLP 1172.005 E20). A host picks it by constructor, from
-/// the plan ([`Interim::app_sources`]), so a host whose plan has none links no other.
+#[doc = "The interim's data source: [`Declared`] for a plan whose sources the runner answers itself,\nor one for a plan with app sources (LLP 1172.005 E20). A host picks it by constructor, from\nthe plan ([`Interim::app_sources`]), so a host whose plan has none links no other."]
 pub trait Answering: DataSource + Sized {
-    /// Whether this source issues calls; the hooks below run only where it does, so the engine
-    /// over [`Declared`] compiles to what it was before them.
+    #[doc = "Whether this source issues calls; the hooks below run only where it does, so the engine\nover [`Declared`] compiles to what it was before them."]
     const CALLS: bool;
     fn fresh() -> Self;
     /// Whether the runner's request is an app call this source asked; it is then released.
@@ -84,7 +80,6 @@ impl Answering for Declared {
     #[inline(always)]
     fn wrote(_: &mut Runner<Self>, _: &mut Vec<Write>) {}
 }
-/// What the runner parses for an HTTP reply.
 pub fn http(reply: Reply) -> Result<Outcome, String> {
     let kind = |kind| match kind {
         FailureKind::Network => RunnerFailure::Network,
@@ -123,7 +118,6 @@ impl<S: Answering> std::ops::DerefMut for Calling<S> {
     }
 }
 impl<S: Answering> Calling<S> {
-    /// Construct over a delivered plan.
     pub fn new(
         plan: &[u8],
         session: u64,
@@ -139,7 +133,6 @@ impl<S: Answering> Calling<S> {
     fn input_event(&mut self, event: Event, within: bool) -> Verdict {
         self.0.input_event(event, within)
     }
-    /// [`Interim::scrollable`].
     pub fn scrollable(&self) -> Vec<Node> {
         self.0.scrollable()
     }
@@ -187,8 +180,7 @@ fn capability(session: u64, ticket: Ticket) -> Capability {
     })
 }
 const QUEUE_BOUND: usize = 16;
-/// The plan's input part: a posted scroll or clock, or (`within` a turn) a scroll an
-/// observation resolved to.
+#[doc = "The plan's input part: a posted scroll or clock, or (`within` a turn) a scroll an\nobservation resolved to."]
 type Input<S> = fn(&mut Interim<S>, Event, bool) -> Verdict;
 type Edit<S> = fn(&mut Interim<S>, String, String) -> Result<Answered, Verdict>;
 pub struct Interim<S: Answering = Declared> {
@@ -206,6 +198,8 @@ pub struct Interim<S: Answering = Declared> {
     at: Ledger,
     scene: host::Host,
     declarations: record::Declarations,
+    #[cfg(exact_native)]
+    native_decision: exact_scene::NativeDecision,
 }
 #[derive(Default)]
 struct Ledger {
@@ -232,7 +226,6 @@ impl Interim<Declared> {
             &Plan::decode(bytes).map_err(|e| e.to_string())?,
         ))
     }
-
     /// Construct from a delivered plan, without compiling or loading source files.
     pub fn from_plan(
         plan: &[u8],
@@ -306,9 +299,7 @@ impl Interim<Declared> {
             },
         )
     }
-    /// The plan's app sources: rows no `fetches` or `modules` row answers and the runner does not
-    /// own. A host with none constructs this engine; one with any, [`Calling`] over a source
-    /// that answers them as calls.
+    #[doc = "The plan's app sources: rows no `fetches` or `modules` row answers and the runner does not\nown. A host with none constructs this engine; one with any, [`Calling`] over a source\nthat answers them as calls."]
     pub fn app_sources(bytes: &[u8]) -> Result<Vec<String>, String> {
         let plan = Plan::decode(bytes).map_err(|e| e.to_string())?;
         Ok(app_sources(&plan))
@@ -397,6 +388,8 @@ impl<S: Answering> Interim<S> {
             at: Ledger::default(),
             scene: host::Host::publishing(session, publish)?,
             declarations: Default::default(),
+            #[cfg(exact_native)]
+            native_decision: Default::default(),
         })
     }
     pub fn walk(&self) -> Result<Option<Tables>, String> {
@@ -407,6 +400,13 @@ impl<S: Answering> Interim<S> {
         };
         let Some(runner) = &self.runner else {
             return Ok(None);
+        };
+        #[cfg(exact_native)]
+        let pressed = self.native_pressed();
+        #[cfg(exact_native)]
+        let facts = Facts {
+            pressed: Some(&|id| pressed.contains(&id)),
+            ..facts
         };
         self.scene.walk(runner.kernel(), &facts).map(Some)
     }
@@ -480,7 +480,6 @@ impl<S: Answering> Interim<S> {
         self.at.turns.push(Turn {
             index: self.at.turns.len() as u64,
             cause,
-            // The copied runner evaluates eagerly and keeps no account of what it read.
             reads: Vec::new(),
             writes,
             verdict,
@@ -494,8 +493,6 @@ impl<S: Answering> Interim<S> {
         let at = &mut self.at;
         let (mut released, mut cancelled) = (vec![], vec![]);
         if let Some(runner) = self.runner.as_mut() {
-            // The router is `checked_router`: a change it hands over is the canonical URL its
-            // commit was admitted with.
             if let Some(change) = runner.take_router_change() {
                 (at.url, at.top) = (change.location(), change.top);
                 (at.visits, at.routes) = (change.visits, change.routes);
@@ -569,7 +566,6 @@ fn json(value: &Value) -> String {
     agent::untyped_json(value, &mut out);
     out
 }
-/// The verdict for a runner's result, keeping its cause for the turn's detail.
 fn committed<T>(cause: &mut Option<String>, result: Result<T, RunnerError>) -> Verdict {
     match result {
         Ok(_) => Verdict::Accepted,
@@ -579,8 +575,6 @@ fn committed<T>(cause: &mut Option<String>, result: Result<T, RunnerError>) -> V
         }
     }
 }
-/// One body for both engines: concrete over [`Declared`], so a host that drives it builds the
-/// instances this crate builds, and generic in [`Calling`].
 macro_rules! engine {
     ($($head:tt)*) => { $($head)* {
     type Capability = Capability;
@@ -636,10 +630,14 @@ macro_rules! engine {
                 }
                 e => e,
             };
+            #[cfg(exact_native)]
+            if let Event::Native {target,kind,request,value}=event {return me.native_event(target,kind,request,value);}
             let Some(runner) = me.runner.as_mut() else {
                 return Verdict::Ended;
             };
             match event {
+                #[cfg(exact_native)]
+                Event::Native {..} => unreachable!("native input enters its optional door"),
                 Event::Press { node } => {
                     committed(&mut me.at.refusal, runner.dispatch(node, Raw::Press))
                 }
@@ -648,9 +646,7 @@ macro_rules! engine {
                     committed(&mut me.at.refusal, runner.dispatch(node, raw))
                 }
                 Event::Back => committed(&mut me.at.refusal, runner.host_back(me.at.top)),
-                // An observation resolved to a scroll: the plan's input part answers it.
                 e @ (Event::Scroll { .. } | Event::Clock { .. }) => me.input_event(e, true),
-                // Cannot happen: `Shown` and `Observed` resolve above to their input or return.
                 Event::Shown { .. } | Event::Observed { .. } => unreachable!(),
             }
         })
@@ -745,6 +741,10 @@ macro_rules! engine {
             routes: &me.at.routes,
             ..Facts::default()
         };
+        #[cfg(exact_native)]
+        let pressed=me.native_pressed();
+        #[cfg(exact_native)]
+        let facts=Facts {pressed:Some(&|id|pressed.contains(&id)),..facts};
         me.runner
             .as_ref()
             .map(|r| me.scene.next(r.kernel(), &facts))
@@ -825,3 +825,10 @@ mod development;
 #[cfg(test)]
 #[path = "../tests/completions/identity.rs"]
 mod completion_identity;
+
+#[cfg(exact_native)]
+mod native;
+// Core panic locations stay fixed so an unselected catalogue changes no executable bytes.
+// The copied runner reads eagerly without tracking dependencies. The checked router supplies
+// the canonical URL its commit was admitted with. Committed results retain the refusal cause.
+// Both engines share the dispatch body; observations resolve to their input before dispatch.

@@ -333,26 +333,20 @@ fn product_text_fixture_tracks_pending_styles() {
     let mut names: Vec<_> = refused.iter().map(|r| r.1).collect();
     names.sort();
     names.dedup();
-    let pending = [
-        "opacity",
-        "pointer_events",
-        "scroll_snap_align",
-        "scroll_snap_type",
-    ];
-    assert_eq!(
-        names, pending,
-        "pending styles must fail until their presentation check passes"
+    assert!(
+        names.is_empty(),
+        "qualified styles remain refused: {names:?}"
     );
 }
 
 #[test]
 #[ignore = "runs the Apple build admission against the product fixture"]
-fn product_text_build_refuses_each_pending_style() {
+fn product_text_build_presents_each_qualified_style() {
     let source = root().join("apps/apple-text/app.contract");
     let plan = contract::compile_path(&source).unwrap();
     let refused = exact_apple_tool::selection::style_refusals(&plan);
-    assert_eq!(refused.len(), 6);
-    let error = build::build_app_from(
+    assert!(refused.is_empty());
+    let product = build::build_app_from(
         build::Options {
             simulator: true,
             development: false,
@@ -361,15 +355,8 @@ fn product_text_build_refuses_each_pending_style() {
         "apple-text",
         &source,
     )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("UIKit cannot present"), "{error}");
-    for (_, name) in refused {
-        assert!(
-            error.contains(name),
-            "{name} absent from build refusal: {error}"
-        );
-    }
+    .expect("qualified styles build their native product");
+    assert!(product.executable.is_file());
 }
 
 #[path = "typography/line_height.rs"]

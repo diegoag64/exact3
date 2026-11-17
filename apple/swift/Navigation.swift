@@ -14,7 +14,13 @@ extension SessionView: UINavigationControllerDelegate {
 #endif
         return entryGroups()[outlet] ?? []
     }
-    func entryContent(_ entry: ExactSceneEntry) -> CGRect { navigation[entry.outlet]?.topViewController?.view.safeAreaLayoutGuide.layoutFrame ?? bounds }
+    func entryContent(_ entry: ExactSceneEntry) -> CGRect {
+#if NAV_CHROME
+        return chromeRect(entry)
+#else
+        return navigation[entry.outlet]?.topViewController?.view.safeAreaLayoutGuide.layoutFrame ?? bounds
+#endif
+    }
     func presentEntries() throws {
         guard let snapshot = snapshot else { return }
         let entries = snapshot.entries

@@ -84,11 +84,14 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
     assert!(["hello", "reference", "notes"]
         .iter()
         .all(|name| evidence.get(name).is_some()));
+    let mut main_ledgers = std::collections::BTreeMap::new();
     for app in ["hello", "notes"] {
         let product: build::Product = serde_json::from_value(evidence[app].clone()).unwrap();
-        unchanged_feature_free_product(app, &product)?;
+        if let Some(ledger) = unchanged_feature_free_product(app, &product)? {
+            main_ledgers.insert(app.to_string(), ledger);
+        }
     }
-    let result = ratchets::check(&mut evidence);
+    let result = ratchets::check_against(&mut evidence, &main_ledgers);
     std::fs::create_dir_all(root().join("target/lane")).map_err(|e| e.to_string())?;
     std::fs::write(
         root().join("target/lane/device-ratchets.json"),
@@ -106,7 +109,10 @@ fn hello_links_no_scroll_clock_collection_or_timer() {
     input_check::check();
 }
 
-fn unchanged_feature_free_product(app: &str, product: &build::Product) -> Result<()> {
+fn unchanged_feature_free_product(
+    app: &str,
+    product: &build::Product,
+) -> Result<Option<exact_apple_tool::ledger::Ledger>> {
     use sha2::{Digest, Sha256};
     let baseline_text = match std::env::var_os("EXACT_IMAGE_MAIN_PRODUCTS") {
         Some(path) => std::fs::read_to_string(path).map_err(|e| e.to_string())?,
@@ -118,7 +124,7 @@ fn unchanged_feature_free_product(app: &str, product: &build::Product) -> Result
     assert_eq!(
         product.executable_bytes,
         baseline[app]["executable_bytes"].as_u64().unwrap(),
-        "{app} grows without images"
+        "{app} grows without selecting the optional feature"
     );
     assert_eq!(
         identity::digest(&bytes)?,
@@ -126,10 +132,18 @@ fn unchanged_feature_free_product(app: &str, product: &build::Product) -> Result
         "{app} changes unused-feature release payload; select optional link units by use"
     );
     eprintln!(
-        "{app}: content-identical to the stable device baseline (LC_UUID excluded); executable {} bytes, bundle {} bytes; raw sha256 {:x}, baseline {}",
+        "{app}: content-identical to the device baseline (LC_UUID excluded); executable {} bytes, bundle {} bytes; raw sha256 {:x}, baseline {}",
         product.executable_bytes, product.bundle_bytes, Sha256::digest(&bytes), baseline[app]["sha256"].as_str().unwrap()
     );
-    Ok(())
+    // A byte-identical current-main product also supplies its pre-strip symbol attribution.
+    // Local symbol folding may differ from a recorded ledger without changing shipped bytes.
+    baseline[app]["link_map"]
+        .as_str()
+        .map(|path| {
+            let map = std::fs::read(path).map_err(|e| e.to_string())?;
+            exact_apple_tool::ledger::of_link_map(&map, product.executable_bytes)
+        })
+        .transpose()
 }
 
 #[path = "ratchet_inputs/identity.rs"]

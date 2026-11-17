@@ -1772,6 +1772,463 @@
         ]
       ],
       "feature": "images"
+    },
+    {
+      "name": "FieldHints",
+      "rows": "fields",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "feature": "native",
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "capitalization",
+          "u32",
+          [
+            0,
+            3
+          ]
+        ],
+        [
+          "keyboard",
+          "u32",
+          [
+            0,
+            7
+          ]
+        ],
+        [
+          "returnkey",
+          "u32",
+          [
+            0,
+            5
+          ]
+        ],
+        [
+          "content",
+          "u32",
+          [
+            0,
+            38
+          ]
+        ],
+        [
+          "correction_off",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "spelling_off",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "secure",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "coloured",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "light",
+          "u32"
+        ],
+        [
+          "dark",
+          "u32"
+        ],
+        [
+          "placeholder",
+          "str"
+        ]
+      ]
+    },
+    {
+      "name": "Dialog",
+      "rows": "dialogs",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "kind",
+          "u32",
+          [
+            0,
+            3
+          ]
+        ],
+        [
+          "commanded",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "closedby",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ],
+        [
+          "title",
+          "str"
+        ]
+      ],
+      "raises": {
+        "uikit": "View",
+        "appkit": "View",
+        "painted": "Nothing"
+      }
+    },
+    {
+      "name": "DialogPart",
+      "rows": "dialogparts",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "owner",
+          "u32"
+        ],
+        [
+          "part",
+          "u32",
+          [
+            1,
+            4
+          ]
+        ],
+        [
+          "style",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "Invocation",
+      "rows": "invocations",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "target",
+          "u32"
+        ],
+        [
+          "command",
+          "u32",
+          [
+            1,
+            6
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "Effect",
+      "rows": "effects",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "opacity",
+          "f32"
+        ],
+        [
+          "interactive",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "disabled_styled",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ]
+      ],
+      "raises": {
+        "uikit": "View",
+        "appkit": "View",
+        "painted": "Nothing"
+      }
+    },
+    {
+      "name": "SnapPort",
+      "rows": "snapports",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "axes",
+          "u32",
+          [
+            1,
+            3
+          ]
+        ],
+        [
+          "mandatory",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "width",
+          "f32"
+        ],
+        [
+          "height",
+          "f32"
+        ]
+      ]
+    },
+    {
+      "name": "SnapArea",
+      "rows": "snapareas",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "owner",
+          "u32"
+        ],
+        [
+          "axes",
+          "u32",
+          [
+            1,
+            3
+          ]
+        ],
+        [
+          "x_from",
+          "f32"
+        ],
+        [
+          "x_to",
+          "f32"
+        ],
+        [
+          "y_from",
+          "f32"
+        ],
+        [
+          "y_to",
+          "f32"
+        ]
+      ]
+    },
+    {
+      "name": "Href",
+      "rows": "hrefs",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "external",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "destination",
+          "str"
+        ]
+      ],
+      "raises": {
+        "uikit": "View",
+        "appkit": "View",
+        "painted": "Nothing"
+      }
+    },
+    {
+      "name": "Chrome",
+      "rows": "chrome",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "bar",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ],
+        [
+          "mode",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ],
+        [
+          "large",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
+          "scroll",
+          "u32"
+        ],
+        [
+          "header",
+          "u32"
+        ],
+        [
+          "title",
+          "str"
+        ]
+      ]
+    },
+    {
+      "name": "ViewportFit",
+      "rows": "viewports",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "cover",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "Covered",
+      "rows": "covered",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "whole",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ]
+      ],
+      "raises": {
+        "uikit": "View",
+        "appkit": "View",
+        "painted": "Nothing"
+      }
     }
   ],
   "uikit_styles": {
@@ -2163,6 +2620,28 @@
           "str"
         ]
       ]
+    },
+    {
+      "name": "NativeDecision",
+      "feature": "native",
+      "fields": [
+        [
+          "request",
+          "u64"
+        ],
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "generation",
+          "u32"
+        ],
+        [
+          "allowed",
+          "u32"
+        ]
+      ]
     }
   ],
   "core_version": 8,
@@ -2179,5 +2658,337 @@
       "underlineStyle",
       "strikethroughStyle"
     ]
+  },
+  "native_version": 16,
+  "field_traits": {
+    "content": [
+      [
+        "on off",
+        "nil"
+      ],
+      [
+        "name",
+        "name"
+      ],
+      [
+        "honorific-prefix",
+        "namePrefix"
+      ],
+      [
+        "given-name",
+        "givenName"
+      ],
+      [
+        "additional-name",
+        "middleName"
+      ],
+      [
+        "family-name",
+        "familyName"
+      ],
+      [
+        "honorific-suffix",
+        "nameSuffix"
+      ],
+      [
+        "nickname",
+        "nickname"
+      ],
+      [
+        "organization-title",
+        "jobTitle"
+      ],
+      [
+        "organization",
+        "organizationName"
+      ],
+      [
+        "username",
+        "username"
+      ],
+      [
+        "current-password",
+        "password"
+      ],
+      [
+        "new-password",
+        "newPassword"
+      ],
+      [
+        "one-time-code",
+        "oneTimeCode"
+      ],
+      [
+        "street-address",
+        "fullStreetAddress"
+      ],
+      [
+        "address-line1",
+        "streetAddressLine1"
+      ],
+      [
+        "address-line2",
+        "streetAddressLine2"
+      ],
+      [
+        "address-level3",
+        "sublocality"
+      ],
+      [
+        "address-level2",
+        "addressCity"
+      ],
+      [
+        "address-level1",
+        "addressState"
+      ],
+      [
+        "country-name",
+        "countryName"
+      ],
+      [
+        "postal-code",
+        "postalCode"
+      ],
+      [
+        "cc-name",
+        "creditCardName",
+        "17.0"
+      ],
+      [
+        "cc-given-name",
+        "creditCardGivenName",
+        "17.0"
+      ],
+      [
+        "cc-additional-name",
+        "creditCardMiddleName",
+        "17.0"
+      ],
+      [
+        "cc-family-name",
+        "creditCardFamilyName",
+        "17.0"
+      ],
+      [
+        "cc-number",
+        "creditCardNumber"
+      ],
+      [
+        "cc-exp",
+        "creditCardExpiration",
+        "17.0"
+      ],
+      [
+        "cc-exp-month",
+        "creditCardExpirationMonth",
+        "17.0"
+      ],
+      [
+        "cc-exp-year",
+        "creditCardExpirationYear",
+        "17.0"
+      ],
+      [
+        "cc-csc",
+        "creditCardSecurityCode",
+        "17.0"
+      ],
+      [
+        "cc-type",
+        "creditCardType",
+        "17.0"
+      ],
+      [
+        "bday",
+        "birthdate",
+        "17.0"
+      ],
+      [
+        "bday-day",
+        "birthdateDay",
+        "17.0"
+      ],
+      [
+        "bday-month",
+        "birthdateMonth",
+        "17.0"
+      ],
+      [
+        "bday-year",
+        "birthdateYear",
+        "17.0"
+      ],
+      [
+        "tel",
+        "telephoneNumber"
+      ],
+      [
+        "email",
+        "emailAddress"
+      ],
+      [
+        "url",
+        "URL"
+      ]
+    ],
+    "capitalization": [
+      [
+        "none off",
+        "none"
+      ],
+      [
+        "sentences on",
+        "sentences"
+      ],
+      [
+        "words",
+        "words"
+      ],
+      [
+        "characters",
+        "allCharacters"
+      ]
+    ],
+    "keyboard": [
+      [
+        "text",
+        "default"
+      ],
+      [
+        "none",
+        "default"
+      ],
+      [
+        "numeric number",
+        "numberPad"
+      ],
+      [
+        "decimal",
+        "decimalPad"
+      ],
+      [
+        "tel",
+        "phonePad"
+      ],
+      [
+        "email",
+        "emailAddress"
+      ],
+      [
+        "url",
+        "URL"
+      ],
+      [
+        "search",
+        "webSearch"
+      ]
+    ],
+    "returnkey": [
+      [
+        "enter",
+        "default"
+      ],
+      [
+        "done",
+        "done"
+      ],
+      [
+        "go",
+        "go"
+      ],
+      [
+        "next",
+        "next"
+      ],
+      [
+        "search",
+        "search"
+      ],
+      [
+        "send",
+        "send"
+      ]
+    ]
+  },
+  "field_refused": {
+    "autocomplete": [
+      "address-line3",
+      "address-level4",
+      "country",
+      "sex",
+      "language",
+      "transaction-currency",
+      "transaction-amount",
+      "tel-country-code",
+      "tel-national",
+      "tel-area-code",
+      "tel-local",
+      "tel-local-prefix",
+      "tel-local-suffix",
+      "tel-extension",
+      "impp",
+      "photo"
+    ],
+    "enterkeyhint": [
+      "previous"
+    ]
+  },
+  "native_props": [
+    "placeholder",
+    "autocapitalize",
+    "autocomplete",
+    "enterKeyHint",
+    "inputMode"
+  ],
+  "field_sources": {
+    "placeholder": "https://developer.apple.com/documentation/uikit/uitextfield/placeholder",
+    "traits": "https://developer.apple.com/documentation/uikit/uitextinputtraits",
+    "autocomplete": "https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#autofill",
+    "content": "https://developer.apple.com/documentation/uikit/uitextcontenttype"
+  },
+  "native_events": [
+    "activate",
+    "close",
+    "request-close",
+    "navigate"
+  ],
+  "native_commands": {
+    "show-modal": 1,
+    "close": 2,
+    "request-close": 3,
+    "show-popover": 4,
+    "hide-popover": 5,
+    "toggle-popover": 6
+  },
+  "alert_sources": [
+    "https://developer.apple.com/documentation/uikit/uialertcontroller",
+    "https://developer.apple.com/documentation/uikit/uialertaction/style-swift.enum",
+    "https://developer.apple.com/documentation/uikit/uisheetpresentationcontroller"
+  ],
+  "native_style_groups": {
+    "placeholder_color": "fields",
+    "opacity": "effects",
+    "pointer_events": "effects",
+    "scroll_snap_type": "snap",
+    "scroll_snap_align": "snap"
+  },
+  "appearance_sources": {
+    "hit-testing": "https://developer.apple.com/documentation/uikit/uiview/hittest(_:with:)",
+    "pointer-events": "https://drafts.csswg.org/css-ui-4/#pointer-events-control",
+    "opacity": "https://drafts.csswg.org/css-color-4/#transparency",
+    "snap": "https://www.w3.org/TR/css-scroll-snap-1/"
+  },
+  "navigation_props": [
+    "href",
+    "navigationBar",
+    "navigationScroll",
+    "viewportFit"
+  ],
+  "navigation_sources": {
+    "bar": "https://developer.apple.com/documentation/uikit/uinavigationbar",
+    "scroll": "https://developer.apple.com/documentation/uikit/uiviewcontroller/setcontentscrollview(_:for:)",
+    "safe-area": "https://developer.apple.com/documentation/uikit/uiview/safearealayoutguide",
+    "external": "https://developer.apple.com/documentation/uikit/uiapplication/open(_:options:completionhandler:)"
   }
 }

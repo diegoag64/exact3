@@ -99,6 +99,16 @@ impl<S: Answering> Interim<S> {
     /// The target and handler of an input aimed at a node, read before it runs.
     pub(super) fn aimed(&self, cause: &Cause) -> (Option<String>, Option<String>) {
         let (node, kind) = match cause {
+            #[cfg(exact_native)]
+            Cause::Event(Event::Native { target, kind, .. }) => (
+                target.node,
+                match kind {
+                    exact_scene::NativeEvent::Activate => EventKind::Press,
+                    exact_scene::NativeEvent::Close => EventKind::Close,
+                    exact_scene::NativeEvent::RequestClose => EventKind::Cancel,
+                    exact_scene::NativeEvent::Navigate => EventKind::Navigate,
+                },
+            ),
             Cause::Event(Event::Press { node }) => (*node, EventKind::Press),
             Cause::Event(Event::Text { node, .. }) => (*node, EventKind::Input),
             Cause::Event(Event::Scroll { node, .. }) => (*node, EventKind::Reachend),

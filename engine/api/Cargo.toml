@@ -11,6 +11,9 @@ exact-scene = { path = "../../scene" }
 exact-location = { path = "../../location" }
 serde = { version = "1", features = ["derive"] }
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)'] }
+
 [dev-dependencies]
 toml = "0.8"
 serde_json = "1"

@@ -305,6 +305,7 @@ dependencies = [
  "exact-scene",
  "exact-scene-images",
  "exact-session-host",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

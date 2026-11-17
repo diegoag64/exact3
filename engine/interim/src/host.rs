@@ -15,6 +15,12 @@ impl<S: Answering> Interim<S> {
             .and_then(|_| runner.set_root_font_size(self.viewport.font as f64));
         result.map_err(|e| format!("{e:?}"))?;
         let runner = self.runner.as_mut().expect("layout has a runner");
+        #[cfg(exact_native)]
+        let runner = {
+            let _ = runner;
+            self.native_blocks()?;
+            self.runner.as_mut().expect("native layout has a runner")
+        };
         for root in runner.roots() {
             let v = self.viewport;
             let offer = Offer::definite(v.width, v.height);

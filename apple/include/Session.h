@@ -65,3 +65,10 @@ void *exact_images_create_styled_inputs(const uint8_t *, size_t, uint64_t, float
 bool exact_images_sizes(void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t);
 const uint8_t *exact_images_snapshot_source(const void *, uint32_t, size_t *);
 #endif
+
+const uint8_t *exact_snapshot_side_text(const void *, uint32_t, uint64_t, size_t *);
+
+#ifdef NATIVE_HINTS
+bool exact_session_native(void *, const ExactSceneTarget *, uint32_t, uint64_t, const uint8_t *, size_t);
+bool exact_session_native_decision(void *, ExactSceneNativeDecision *);
+#endif

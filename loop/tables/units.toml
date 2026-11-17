@@ -1382,6 +1382,66 @@ requires = ["xcrun --sdk iphoneos --show-sdk-path"]
 reason = "Hello and notes device executables and every unsigned bundle file have identical SHA-256 hashes in two checkouts with different path lengths; the temporary checkout and its target are removed."
 
 [[unit]]
+check = "cargo test -p exact-apple-tool --test fields -- --ignored --nocapture"
+gate = false
+package = "exact-apple-tool"
+paths = ["apple", "scene", "apps/apple-fields"]
+requires = ["xcrun --find simctl"]
+reason = "Input hints and placeholder colours equal independent UIKit fields through changes and clears; seven native trait mutations are refused on an owned simulator."
+
+[[unit]]
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_typography' cargo test -p exact-scene --test fields --test dialogs"
+gate = false
+package = "exact-scene"
+paths = ["scene", "apps/apple-fields", "apps/apple-alerts"]
+reason = "The optional native catalogue carries field hints, resolves autofill qualifiers, restores defaults, names tokens UIKit cannot present and refuses popover commands by name."
+
+[[unit]]
+check = "cargo test -p exact-apple-tool --test alerts -- --ignored --nocapture"
+gate = false
+package = "exact-apple-tool"
+paths = ["apple", "scene", "engine", "apps/apple-alerts"]
+requires = ["xcrun --find simctl"]
+reason = "Native alert metadata and sheets equal independent controllers; session and UIKit share action handlers, dismissal order and authored events. The real CLI qualifies press, show and presented waits. Stale generations and prevented closes run on an owned simulator; UIKit touch delivery remains unqualified."
+
+[[unit]]
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_typography' cargo test -p exact-apple-session --test native"
+gate = false
+package = "exact-apple-session"
+paths = ["apple", "scene", "engine", "apps/apple-alerts"]
+reason = "The optional native input door runs authored activation, close and cancellable close requests and rejects stale generations."
+
+[[unit]]
+check = "cargo test -p exact-apple-tool --test appearance -- --ignored --nocapture"
+gate = false
+package = "exact-apple-tool"
+paths = ["apple", "scene", "apps/apple-appearance"]
+requires = ["xcrun --find simctl"]
+reason = "UIKit alpha, CSS hit eligibility, inherited pointer gates, authored disabled ink and variable-position snap delegates equal independent controls; six native mutations are refused."
+
+[[unit]]
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_typography' cargo test -p exact-scene --test effects"
+gate = false
+package = "exact-scene"
+paths = ["scene", "apps/apple-appearance"]
+reason = "The shared scene preserves inherited pointer eligibility, opacity-independent input and oversized snap intervals, with a mutated pointer record refused."
+
+[[unit]]
+check = "cargo test -p exact-apple-tool --test navigation -- --ignored --nocapture"
+gate = false
+package = "exact-apple-tool"
+paths = ["apple", "scene", "engine", "apps/apple-navigation"]
+requires = ["xcrun --find simctl"]
+reason = "Native links, authored Navigate, Back, bar modes, large titles, observed scroll views, viewport fit and real system URL opening compare with independent controllers; five mutations are refused."
+
+[[unit]]
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_typography' cargo test -p exact-scene --test navigation"
+gate = false
+package = "exact-scene"
+paths = ["scene", "apps/apple-navigation"]
+reason = "Typed destinations, chrome and viewport policy carry platform intent and name unsupported or ambiguous values."
+
+[[unit]]
 check = "cargo test -p exact-style"
 gate = false
 package = "exact-style"

@@ -16,7 +16,11 @@ final class SceneBox: UIView {
 }
 // UIKit descends only inside a parent's bounds; scene overflow is clipped only where authored or scrolled.
 func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
+#if VISUAL_STYLE
+    guard cssCanTraverse(view) else {return nil}
+#else
     guard view.isUserInteractionEnabled, !view.isHidden, view.alpha > 0.01 else { return nil }
+#endif
     let inside = view.point(inside:point,with:event)
     if !inside && view.clipsToBounds { return nil }
     // A ClipRect bounds descendants only (R16); a view's mask is that clip, in its own box.
@@ -28,10 +32,20 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
     let clipped = mask.flatMap { m in m.path.map { !$0.contains(view.layer.convert(point, to: m)) } } ?? false
     for child in clipped ? [] : view.subviews.reversed() {
         let p = child.convert(point,from:view)
-        if let hit = child is SceneControl || child is SessionView || (child.tag != 0 && !(child is UIScrollView)) ? sceneHit(child,p,event) : child.hitTest(p,with:event) { return hit }
+        if let hit = child is SceneControl || child is SessionView || (child.tag != 0 && !(child is UIScrollView)) ? sceneHit(child,p,event) : child.hitTest(p,with:event) {
+#if VISUAL_STYLE
+            if cssCanReceive(hit) {return hit}
+#else
+            return hit
+#endif
+        }
     }
     if let box = view as? SceneBox, let host = box.host, let n = host.snapshot?.node(UInt32(box.tag)), n.flags & (SceneFlag.pressable | SceneFlag.editable) == 0 && !host.seeded("box-swallows-press") { return nil }
+#if VISUAL_STYLE
+    return inside && cssCanReceive(view) ? view : nil
+#else
     return inside ? view : nil
+#endif
 }
 extension SessionView {
     func packedColour(_ light: UInt32, _ dark: UInt32) -> UIColor {

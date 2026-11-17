@@ -229,7 +229,10 @@ interface = "scene/src/lib.rs"
 # (walk.rs); the entry's route; spellings read by position and a host's refusal (lib.rs).
 # +110 (aacc1; 2,071 -> 2,181 counted, formatted) buys accessibility state in the Authored row: the generated state bits,
 # prop readers and UIKit role mapping (build.rs), the reader a publisher hands the walk (access.rs, walk.rs).
-grow = []
+grow = [[561, "Typed optional field, dialog, appearance, link, chrome and viewport facts; required formatting and isolated host-only catalogue headers"],
+  [9, "Refuse native popover commands by name before publishing their scene records"],
+  [2, "Case-normalized command tokens share the explicit native popover refusal"],
+]
 ceiling = 2265 # Main plus 84 typography lines, including matching core and image catalogues.
 
 [[piece]]
@@ -256,8 +259,12 @@ interface = "engine/api/src/lib.rs"
 # +4 (wait3): the listener answers the state read and the screen root's texts, and names the observation record.
 grow = [
   [14, "The development host forwards the style reader and reads bundled development ranges without source files"],
+  [908, "Optional UIKit field traits, alert and sheet presentation, CSS effects, snapping, links, chrome and viewport fit, including required Rust formatting and host-only admission"],
+  [9, "Current-main component attribution follows product identity while native-only exports stay outside the core catalogue"],
+  [47, "Shared alert action closures, captured target generations and presented-controller readback"],
   [3, "The development listener refuses the build-record request by name"],
   [15, "Stopping an exited launched app is done, with its seeded test; a resident host opens a routed plan at its navigation content and any other at its bounds"],
+  [-4, "The shared termination helper replaces the duplicate native-lane process liveness branch"],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its
@@ -460,6 +467,7 @@ interface = "engine/api/src/lib.rs"
 # it. The evaluator moved to the session (wait3), down from wait2's +94.
 grow = [
   [273, "Style origins for every style property: the origin types in their own interface crate and the selected reader, development only; the old core style module and owning query are removed"],
+  [199, "Optional native activation, cancellable dismissal, Navigate and native header layout, with stable core panic locations"],
   [28, "The development style interface names a selected candidate and its condition, state or mode inputs; acceptance retains the unimplemented decisions"],
     [6, "Test-only entry points inspect each engine capability without a forgeable public constructor"],
 ]

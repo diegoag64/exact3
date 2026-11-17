@@ -34,6 +34,9 @@ final class HostListener {
     func settled(_ done: @escaping () -> Void) {
         DispatchQueue.main.async { [self] in
             host.layoutIfNeeded(); host.take()
+#if ALERTS
+            if host.dialogues.moving {DispatchQueue.main.asyncAfter(deadline:.now()+0.01) {self.settled(done)};return}
+#endif
             if host.acknowledgement == nil { done() }
             else { host.afterPresentation = { [self] in host.afterPresentation = nil; done() } }
         }
@@ -66,12 +69,19 @@ final class HostListener {
             if opening { host.hostStarted = true }
             var shown: Any = [String](), tree: [String] = [], platform = false, scrolled: UIScrollView?
             if let node = action["press"] as? NSNumber {
+                var alertAction = false
+#if ALERTS
+                alertAction = try host.dialogues.press(node.uint32Value)
+#endif
+                if alertAction {platform=true}
+                else {
                 guard let control = host.views[node.uint32Value] as? UIControl, let window = host.window else { throw NSError(domain: "press needs a mounted control", code: 1) }
                 if seed == "engine-input" {
                     let row = host.snapshot!.node(node.uint32Value)!
                     var target = ExactSceneTarget(revision: host.snapshot!.header.revision, node: node.uint32Value, generation: row.generation)
                     _ = exact_session_press(host.session!, &target); _ = exact_session_run(host.session!)
                 } else { try pointPress(control, in: window); platform = true }
+                }
             } else if let node = action["type"] as? NSNumber {
                 guard let field = host.views[node.uint32Value] as? UITextField, field.becomeFirstResponder() else { throw NSError(domain: "type needs an editable UITextField", code: 1) }
                 field.text = action["text"] as? String; field.sendActions(for: .editingChanged); platform = true
@@ -98,11 +108,19 @@ final class HostListener {
                     if let field = root as? UITextField { field.text = "platform text sentinel" }
                     if let label = root as? UILabel { label.text = "platform text sentinel" }
                 }
+#if ALERTS
+                tree = host.dialogues.texts(node.uint32Value) ?? platformTexts(root, host)
+#else
                 tree = platformTexts(root, host)
+#endif
                 if seed == "scene-texts" { shown = host.snapshot!.subtree([node.uint32Value]).map { host.snapshot!.text($0) }.filter { !$0.isEmpty } }
                 else { shown = tree }
             } else if action["screen"] as? Bool == true {
-                tree = platformTexts(host.window ?? host, host); shown = tree
+                tree = platformTexts(host.window ?? host, host)
+#if ALERTS
+                tree += host.dialogues.controllers.keys.sorted().flatMap {host.dialogues.texts($0) ?? []}
+#endif
+                shown = tree
             }
             if let node = action["style"] as? NSNumber, seed == "scene-style" {
                 (host.views[node.uint32Value] as? UILabel)?.textColor = .magenta

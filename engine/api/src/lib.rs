@@ -22,6 +22,13 @@ pub trait Platform {
 pub type Node = u32;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Event {
+    #[cfg(exact_native)]
+    Native {
+        target: exact_scene::Target,
+        kind: exact_scene::NativeEvent,
+        request: u64,
+        value: String,
+    },
     Press {
         node: Node,
     },

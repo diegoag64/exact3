@@ -70,6 +70,16 @@ impl Snapshot {
     /// Whether the node is inside a covered entry's content: shown, but taking no input and
     /// not read.
     pub fn inert(&self, node: u32) -> bool {
+        #[cfg(exact_native)]
+        {
+            let mut at = Some(node);
+            while let Some(id) = at {
+                if self.row::<Covered>(id).is_some_and(|(r, _)| r.whole != 0) {
+                    return true;
+                }
+                at = self.parent(id);
+            }
+        }
         let mut at = Some(node);
         while let Some(n) = at.filter(|n| !self.covered.contains(n)) {
             at = self.parent(n);
@@ -136,7 +146,15 @@ impl Snapshot {
     }
 
     /// Input eligibility, including the covered-entry gate.
+    #[cfg(exact_native)]
+    fn native_pointer(&self, node: u32) -> bool {
+        self.row::<Effect>(node).is_none_or(|(r, _)| r.interactive != 0)
+    }
     pub fn takes_input(&self, node: u32) -> bool {
+        #[cfg(exact_native)]
+        if !self.native_pointer(node) {
+            return false;
+        }
         self.item(node).is_some_and(|i| takes(i.node.flags) && !self.inert(node))
     }
 
@@ -184,6 +202,10 @@ impl Snapshot {
                 return Some(hit);
             }
         }
+        #[cfg(exact_native)]
+        if !self.native_pointer(id) {
+            return None;
+        }
         let (w, h) = (n.width + s.left + s.right, n.height + s.top + s.bottom);
         (takes(n.flags) && within(ox - s.left, oy - s.top, w, h)).then_some(id)
     }
@@ -198,6 +220,8 @@ impl Snapshot {
         match self.items.get(&node).map(|i| (i.node.generation, i.node.flags)) {
             None => Err(format!("node {node} is gone; the input is dropped")),
             Some((g, _)) if g != seen => Err(format!("node {node} generation {seen} is stale against the held {g}: it was rebound; the input is dropped")),
+            #[cfg(exact_native)]
+            Some(_) if !self.native_pointer(node) => Err(format!("node {node} has pointer-events none; target an eligible descendant")),
             Some(_) if self.inert(node) => Err(format!("node {node} is covered by a later entry; only the top entry takes input")),
             Some((_, flags)) if !takes(flags) => Err(format!("node {node} takes no input; the input is dropped")),
             Some(_) => Ok(node),

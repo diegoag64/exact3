@@ -2,6 +2,18 @@
 //! frame, child list, and the side rows a node has) and nothing a consumer derives from
 //! them (tier, name, hit region, inertness).
 use crate::*;
+#[cfg(exact_native)]
+#[path = "native_dialogs.rs"]
+mod native_dialogs;
+#[cfg(exact_native)]
+#[path = "native_effects.rs"]
+mod native_effects;
+#[cfg(exact_native)]
+#[path = "native_fields.rs"]
+mod native_fields;
+#[cfg(exact_native)]
+#[path = "native_navigation.rs"]
+mod native_navigation;
 use exact_kernel::generated::StyleId;
 use exact_kernel::{ControlKind, Kernel, NodeRef, PropId, StyleMask, TextAlign};
 
@@ -22,6 +34,8 @@ pub struct Facts<'a> {
     /// The reader of accessibility state, for an app that presents it; without it no node's
     /// state is read, and its `Authored` row carries only an authored role.
     pub access: Option<Access>,
+    #[cfg(exact_native)]
+    pub pressed: Option<&'a dyn Fn(u32) -> bool>,
 }
 
 impl Facts<'_> {
@@ -111,7 +125,19 @@ pub(crate) fn record<S: Sink>(
         let what = format!("{:?}", n.node_type);
         format!("the scene has no kind for {what}; add its row to scene/tables/scene.json")
     })?;
+    #[cfg(exact_native)]
+    native_fields::record(kernel, n, sink)?;
+    #[cfg(exact_native)]
+    native_dialogs::record(kernel, n, facts, sink)?;
+    #[cfg(exact_native)]
+    native_effects::record(kernel, n, sink)?;
+    #[cfg(exact_native)]
+    native_navigation::record(kernel, n, facts, sink)?;
     let mut flags = kind.flags();
+    #[cfg(exact_native)]
+    if props.link().is_some() {
+        flags |= flag::PRESSABLE | flag::FOCUSABLE;
+    }
     match props.bool(PropId::Focusable) {
         Some(true) => flags |= flag::FOCUSABLE,
         Some(false) => flags &= !flag::FOCUSABLE,
@@ -121,6 +147,8 @@ pub(crate) fn record<S: Sink>(
         flags |= flag::DISABLED;
     }
     let role = props.str(PropId::AccessibilityRole).map(Role::authored).transpose()?.flatten();
+    #[cfg(exact_native)]
+    let role = role.or_else(|| props.link().map(|_| Role::Link));
     let mut authored_role =
         role.filter(|&r| r != kind.role()).map(|r| Authored::new(node, r as u32, 0, 0));
     if let Some(read) = facts.access {

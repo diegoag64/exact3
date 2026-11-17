@@ -33,11 +33,15 @@ impl ImageScene {
         if self.flight {
             return Ok(None);
         }
+        #[cfg(exact_native)]
+        let pressed = engine.native_pressed();
         let revision = engine.image_layout(|kernel, visits, routes| {
             let facts = scene::Facts {
                 visits,
                 routes,
                 access,
+                #[cfg(exact_native)]
+                pressed: Some(&|id| pressed.contains(&id)),
                 ..scene::Facts::default()
             };
             self.producer.publish(kernel, &facts)

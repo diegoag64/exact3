@@ -35,3 +35,6 @@ path = "tests/fixtures/core_host.rs"
 [[example]]
 name = "all-host"
 path = "tests/fixtures/all_host.rs"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)'] }

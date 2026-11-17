@@ -179,7 +179,10 @@ pub unsafe extern "C" fn exact_snapshot_whole(raw: *const c_void) -> *mut c_void
     let h = &*raw.cast::<Held>();
     let mut p = exact_scene::Producer::new(h.scene.header.session, h.scene.header.generation)
         .expect("held identity");
-    let mut whole = p.next(h.scene.tables()).expect("held tables").expect("whole");
+    let mut whole = p
+        .next(h.scene.tables())
+        .expect("held tables")
+        .expect("whole");
     whole.header.revision = h.scene.header.revision;
     Box::into_raw(Box::new(whole)).cast()
 }
@@ -219,13 +222,67 @@ pub unsafe extern "C" fn exact_snapshot_children(
 /// # Safety
 /// Consumer is live; the generated side record is borrowed until apply. Null means absent.
 #[no_mangle]
-pub unsafe extern "C" fn exact_snapshot_row(raw: *const c_void, table: u32, key: u64) -> *const c_void {
-    struct Row<'a> { scene: &'a Snapshot, table: u32, node: u32, found: *const c_void }
+pub unsafe extern "C" fn exact_snapshot_row(
+    raw: *const c_void,
+    table: u32,
+    key: u64,
+) -> *const c_void {
+    struct Row<'a> {
+        scene: &'a Snapshot,
+        table: u32,
+        node: u32,
+        found: *const c_void,
+    }
     impl exact_scene::Visit for Row<'_> {
         fn side<R: exact_scene::Side>(&mut self) {
-            if R::BY_NODE && R::TABLE as u32 == self.table { self.found = self.scene.row::<R>(self.node).map_or(ptr::null(), |(r,_)| (r as *const R).cast()); }
+            if R::BY_NODE && R::TABLE as u32 == self.table {
+                self.found = self
+                    .scene
+                    .row::<R>(self.node)
+                    .map_or(ptr::null(), |(r, _)| (r as *const R).cast());
+            }
         }
     }
-    let mut row = Row {scene: &(*raw.cast::<Held>()).scene, table, node: key as u32, found: ptr::null()};
-    exact_scene::each_side(&mut row); row.found
+    let mut row = Row {
+        scene: &(*raw.cast::<Held>()).scene,
+        table,
+        node: key as u32,
+        found: ptr::null(),
+    };
+    exact_scene::each_side(&mut row);
+    row.found
+}
+
+/// # Safety
+/// Consumer and count are live. The string is borrowed until the next apply.
+#[cfg(exact_native)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_side_text(
+    raw: *const c_void,
+    table: u32,
+    node: u64,
+    count: *mut usize,
+) -> *const u8 {
+    let text = match exact_scene::Table::of(table) {
+        Some(exact_scene::Table::Href) => (*raw.cast::<Held>())
+            .scene
+            .row::<exact_scene::Href>(node as u32)
+            .map(|(_, s)| s.as_str()),
+        Some(exact_scene::Table::Chrome) => (*raw.cast::<Held>())
+            .scene
+            .row::<exact_scene::Chrome>(node as u32)
+            .map(|(_, s)| s.as_str()),
+        Some(exact_scene::Table::Dialog) => (*raw.cast::<Held>())
+            .scene
+            .row::<exact_scene::Dialog>(node as u32)
+            .map(|(_, s)| s.as_str()),
+        Some(exact_scene::Table::FieldHints) => (*raw.cast::<Held>())
+            .scene
+            .row::<exact_scene::FieldHints>(node as u32)
+            .map(|(_, s)| s.as_str()),
+        _ => None,
+    }
+    .unwrap_or("");
+    *count = text.len();
+    text.as_ptr()
 }

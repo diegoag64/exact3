@@ -309,3 +309,38 @@ fn default_workloads_include_every_tracked_app_entry() {
         1
     );
 }
+
+#[test]
+fn native_fixture_styles_use_product_admission_and_refuse_an_unsupported_style() {
+    for name in [
+        "apple-fields",
+        "apple-alerts",
+        "apple-appearance",
+        "apple-navigation",
+    ] {
+        let app = root().join("apps").join(name);
+        let (mut plan, map) = contract::compile_path_all(&app.join("app.contract"), true).unwrap();
+        let map = map.unwrap();
+        let findings = audit(&plan, &map, &app);
+        assert!(
+            !findings["apple"].as_object().is_some_and(|rows| rows
+                .keys()
+                .any(|name| name.starts_with("style not carried:"))),
+            "{name}: {findings}"
+        );
+        if name == "apple-fields" {
+            let binding = plan
+                .bindings
+                .to_mut()
+                .iter_mut()
+                .find(|b| b.kind == exact_plan::BindingKind::Style)
+                .unwrap();
+            binding.id = exact_kernel::generated::StyleId::TouchAction as u16;
+            let seeded = audit(&plan, &map, &app);
+            assert_eq!(
+                seeded["apple"]["style not carried:touch_action"]["count"], 1,
+                "{seeded}"
+            );
+        }
+    }
+}

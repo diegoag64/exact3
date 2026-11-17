@@ -20,8 +20,8 @@ pub const ACCESSIBILITY_SWIFT: &str =
 pub mod access;
 mod paint;
 mod producer;
-mod receipts;
 mod read;
+mod receipts;
 mod sides;
 mod snapshot;
 pub mod text;
@@ -206,3 +206,14 @@ impl Revision {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(any(exact_native, feature = "native_headers"))]
+pub const NATIVE_C_HEADER: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene-native.h"));
+#[cfg(any(exact_native, feature = "native_headers"))]
+pub const NATIVE_SWIFT: &str = include_str!(concat!(env!("OUT_DIR"), "/Scene-native.swift"));
+#[cfg(any(exact_native, feature = "native_headers"))]
+pub const NATIVE_IMAGES_C_HEADER: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-native.h"));
+#[cfg(any(exact_native, feature = "native_headers"))]
+pub const NATIVE_IMAGES_SWIFT: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/Scene-images-native.swift"));

@@ -10,6 +10,8 @@ macro_rules! env {
 mod active;
 #[path = "../../../web/src/admission.rs"]
 mod admission;
+#[path = "../../../web/src/assets.rs"]
+mod assets;
 #[path = "../../../web/src/census.rs"]
 mod census;
 #[path = "../../../web/src/clock.rs"]
@@ -220,7 +222,7 @@ fn survey_mode(app: &Path, apple: bool) -> Value {
     if out["web"]["exit"] != 0 {
         out["session-web"] = json!({"class":"development publication refused","location":line("session/web/src/lib.rs","if built.exit_code")});
     } else if out["web"]["session_surface"] == false {
-        out["session-web"] = json!({"class":"no session development surface","location":line("session/web/src/lib.rs","if !page.contains")});
+        out["session-web"] = json!({"class":"no session development surface","location":line("session/web/helper.mjs","const surface=")});
     }
     if !apple {
         return out;
@@ -286,8 +288,8 @@ fn survey_mode(app: &Path, apple: bool) -> Value {
     out["session-assumptions"] = json!([
         {"class":"resident identity comes from manifest","location":line("apple/tool/src/build/prebuilt.rs","let manifest = contract::Manifest::read")},
         {"class":"app sources are selected from the plan","location":line("engine/interim/src/lib.rs","pub fn app_sources")},
-        {"class":"web needs index.html","location":line("session/web/src/lib.rs","publication.join(\"index.html\")")},
-        {"class":"web needs sessionHost","location":line("session/web/src/lib.rs","if !page.contains")},
+        {"class":"web needs index.html","location":line("session/web/helper.mjs","document:'index.html'")},
+        {"class":"web needs sessionHost","location":line("session/web/helper.mjs","const surface=")},
         {"class":"web fetches wait for session replies","location":line("session/web/helper.mjs","self.fetch=")}
     ]);
     out
@@ -465,8 +467,6 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
     let props = schema["props"].as_array().unwrap();
     let manifest: Value =
         serde_json::from_slice(&std::fs::read(app.join("app.json")).unwrap()).unwrap();
-    let snapshot = manifest.get("web").is_some();
-    let live = resource::live(p, snapshot);
     let add = |f: &mut Findings, stage: &str, class: String, site: String, location: String| {
         f.add(
             stage,
@@ -476,6 +476,7 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
             "refusal-table audit; all plan sites, including unmounted arms",
         )
     };
+    let style_refusals = exact_apple_tool::selection::style_refusals(p);
     for (i, n) in p.nodes.iter().enumerate() {
         let at = node_loc(map, i);
         let name = node_name(n.node_type);
@@ -513,20 +514,13 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
                 at.clone(),
             );
         }
-        let heading = n
-            .bindings
-            .iter()
-            .map(|b| p.binding(b))
-            .any(|b| b.kind == B::Prop && b.id == P::AccessibilityHeadingLevel as u16);
         for id in n.bindings.iter() {
             let b = p.binding(id);
             let site = format!("binding:{}", id.0);
             if b.kind == B::Style {
                 let row = styles.iter().find(|r| r["bit"] == b.id).unwrap();
                 let field = row["field"].as_str().unwrap();
-                let (_, carried, heading_only, _) =
-                    exact_scene_images::uikit_style(b.id.into()).expect("plan style disposition");
-                if !carried && !(heading && heading_only) {
+                if style_refusals.contains(&(i as u32, field)) {
                     add(
                         &mut f,
                         "apple",
@@ -567,8 +561,8 @@ fn audit(p: &exact_plan::Plan, map: &contract::SourceMap, app: &Path) -> Value {
             let site = format!("handler:{}", id.0);
             let event = format!("{:?}", h.event);
             // A list's `reachend` runs in the engine from UIKit's scroll report (LLP 1172.005 E6).
-            if !["Press", "Input", "Reachend"].contains(&event.as_str())
-                && !(event == "Navigate" && !live)
+            if !["Press", "Input", "Reachend", "Navigate", "Close", "Cancel"]
+                .contains(&event.as_str())
             {
                 add(
                     &mut f,
