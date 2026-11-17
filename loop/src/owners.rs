@@ -190,7 +190,9 @@ impl Shared {
             let known = match self.array.as_str() {
                 "unit" => crate::units::KEYS.to_string(),
                 "owner" => "path owner prose".into(),
-                "piece" => "path check seeded interface interim ceiling exception reason".into(),
+                "piece" => {
+                    "path check seeded interface interim ceiling grow exception reason".into()
+                }
                 "copy" => row.keys().cloned().collect::<Vec<_>>().join(" "),
                 _ => return None,
             };

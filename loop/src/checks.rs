@@ -120,6 +120,25 @@ pub(crate) fn for_gate(
     let options = CheckOptions { root: root.into(), range: Some(range.into()), deny: deny.clone() };
     let report = inputs::inventory(root, deadline).and_then(|inputs| {
         let mut report = check_inputs(&options, &inputs, Some(cache), deadline)?;
+        if let Some(input) = inputs.get("pieces.toml") {
+            let current = String::from_utf8_lossy(&input.bytes);
+            let old =
+                capture(root, &["git", "ls-tree", change.0, "--", "pieces.toml"], &[], deadline)?;
+            let before = if old.is_empty() {
+                String::new()
+            } else {
+                capture(
+                    root,
+                    &["git", "show", &format!("{}:pieces.toml", change.0)],
+                    &[],
+                    deadline,
+                )?
+            };
+            if let Err(fix) = crate::pieces::transition(&before, &current) {
+                report.finding("pieces.toml", 1, "piece-growth", "scripts/gate");
+                report.findings.last_mut().unwrap().fix = Some(fix);
+            }
+        }
         if let Some(units) = units {
             report.declare(units, &inputs);
             let command = format!("scripts/gate --base {}", change.0);
@@ -248,6 +267,12 @@ pub(crate) fn inspect(
     let table = table(inputs)?;
     let mut report =
         CheckReport { schema: 1, unchecked: patterns.unchecked.clone(), ..Default::default() };
+    if let Some(input) = inputs.get("pieces.toml") {
+        if let Err(fix) = crate::pieces::validate(&String::from_utf8_lossy(&input.bytes)) {
+            report.finding("pieces.toml", 1, "piece-growth", "scripts/gate check");
+            report.findings.last_mut().unwrap().fix = Some(fix);
+        }
+    }
     let table_key =
         inputs.get("loop/tables/revision.toml").map_or("absent", |i| i.fingerprint.as_str());
     let scope = inputs::digest([identity.as_bytes(), table_key.as_bytes()]);

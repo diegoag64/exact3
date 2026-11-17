@@ -116,8 +116,11 @@ fn shared_rows(change: &str) {
             "pieces.toml",
             &format!(
                 "{}{b}",
-                a.replace("3", "6")
-                    .replace("Room for the interface.", "The interface carries another field.")
+                a.replace(
+                    "ceiling = 3",
+                    "ceiling = 3\ngrow = [[3, 'The interface carries another field.']]"
+                )
+                .replace("Room for the interface.", "The interface carries another field.")
             ),
         ),
     }
@@ -388,3 +391,5 @@ fn papercut_row_boundaries_duplicates_and_unknown_keys_fall_back_to_the_file_own
 }
 
 mod regressions;
+
+mod growth;

@@ -84,6 +84,22 @@ mod pieces {
     }
 
     #[test]
+    fn seeded_additive_ceiling_uses_the_sum_and_refuses_malformed_growth() {
+        let tree = invented("growths");
+        tree.table(&format!(
+            "{}grow = [[2, 'extension'], [-1, 'deletion']]\n",
+            fresh(1)
+        ));
+        refuses_none(tree.read().ceilings());
+        tree.write("p/src/lib.rs", "fn one() {}\nfn two() {}\nfn three() {}\n");
+        refused(tree.read().ceilings(), "p: 3 source lines exceed ceiling 2");
+        for seed in ["grow = [[1, '']]", "grow = [1]", "ceiling = 2"] {
+            tree.table(&format!("{}{seed}\n", fresh(1)));
+            refused(tree.read().ceilings(), "piece[p]");
+        }
+    }
+
+    #[test]
     fn seeded_comment_counter_is_refused_and_code_growth_still_fails() {
         let tree = invented("comments");
         tree.table(&fresh(2));
@@ -256,21 +272,31 @@ mod pieces {
                 .collect();
             let text =
                 std::fs::read_to_string(root.join("pieces.toml")).expect("write pieces.toml");
-            let table: toml::Table = toml::from_str(&text).expect("write a TOML pieces table");
             let mut tree = Self {
                 root: root.into(),
                 files,
                 rows: Vec::new(),
                 problems: Vec::new(),
             };
+            if let Err(error) = exact_loop::pieces::validate(&text) {
+                tree.problems.push(error);
+                return tree;
+            }
+            let table: toml::Table = toml::from_str(&text).expect("validated pieces table");
+            let ceilings = exact_loop::pieces::ceilings(&text).unwrap();
             for key in table.keys().filter(|k| k.as_str() != "piece") {
                 tree.problems
                     .push(format!("pieces.toml: remove unknown key `{key}`"));
             }
             if let Some(rows) = table.get("piece") {
                 for value in rows.as_array().expect("write [[piece]] rows") {
+                    let mut value = value.clone();
+                    value.as_table_mut().unwrap().remove("grow");
                     match value.clone().try_into::<Row>() {
-                        Ok(row) => tree.rows.push(row),
+                        Ok(mut row) => {
+                            row.ceiling = ceilings.get(&row.path).copied();
+                            tree.rows.push(row);
+                        }
                         Err(e) => tree.problems.push(format!(
                             "{}: write only the fresh or exception keys: {e}",
                             value
@@ -391,7 +417,13 @@ mod pieces {
                         lines - ceiling
                     ));
                 } else if (lines as u128) * 10 < (ceiling as u128) * 9 {
-                    println!("write:\n[[piece]]\npath = {:?}\ncheck = {:?}\nseeded = {:?}\ninterface = {:?}\nceiling = {lines}", row.path, row.check.as_deref().unwrap_or(""), row.seeded.as_deref().unwrap_or(""), row.interface.as_deref().unwrap_or(""));
+                    println!(
+                        "write:\n[[piece]]\npath = {:?}\ncheck = {:?}\nseeded = {:?}\ninterface = {:?}\nceiling = {lines}",
+                        row.path,
+                        row.check.as_deref().unwrap_or(""),
+                        row.seeded.as_deref().unwrap_or(""),
+                        row.interface.as_deref().unwrap_or("")
+                    );
                 }
             }
             failures
@@ -508,6 +540,8 @@ mod pieces {
         tree
     }
     fn fresh(ceiling: usize) -> String {
-        format!("[[piece]]\npath = 'p'\ncheck = 'cargo test -p p'\nseeded = 'cargo test -p p acceptance'\ninterface = 'p/src/lib.rs'\nceiling = {ceiling}\n")
+        format!(
+            "[[piece]]\npath = 'p'\ncheck = 'cargo test -p p'\nseeded = 'cargo test -p p acceptance'\ninterface = 'p/src/lib.rs'\nceiling = {ceiling}\n"
+        )
     }
 }

@@ -39,7 +39,7 @@ A merge queue is the only writer to `main`. Do not push to `main`.
 LLP 1177.010 binds a piece written fresh; its rules are W1 to W9. Before the piece has code:
 
 - **A check that has been seen to fail** (W1): one command or named test, and for each behaviour claimed a seeded mutation it refuses, kept in the tree as a test.
-- **A ceiling** (W2), in lines or shipped bytes. It only falls; raising it states what the growth buys.
+- **A ceiling** (W2) is the sum of its `ceiling` base and `grow` pairs of signed lines and nonempty reasons; append one pair for growth or shrinkage. Fold to the sum and `grow = []` only in an otherwise unchanged row with no concurrent edit.
 - **An interface fixed first** (W3), in its own small crate, with an interim implementation so nothing waits.
 
 Build one thin slice that runs end to end before widening it (W4). Report lines before and after, and delete what you replace (W5). Keep an instrument simpler than what it checks (W6). After three failed passes, make the piece smaller instead of patching it, without dropping what its check must establish (W9).

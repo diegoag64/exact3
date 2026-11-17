@@ -6,6 +6,7 @@ mod lease;
 mod lock;
 pub mod measure;
 pub mod owners;
+pub mod pieces;
 mod process;
 pub mod queue;
 mod receipt;

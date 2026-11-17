@@ -139,10 +139,21 @@ fn integrate(
             denied.join("; ")
         ));
     }
+    let piece_text = |revision: &str| -> Result<String, String> {
+        if git(&root, &["ls-tree", revision, "--", "pieces.toml"])?.is_empty() {
+            Ok(String::new())
+        } else {
+            git(&root, &["show", &format!("{revision}:pieces.toml")])
+        }
+    };
+    let (base_pieces, main_pieces, branch_pieces) =
+        (piece_text(&base)?, piece_text(&main)?, piece_text(&submitted)?);
+    crate::pieces::concurrent(&base_pieces, &main_pieces, &branch_pieces)?;
     let view = integration(&root, &common, &options.cache, &main)?;
-    let tree = git(&root, &["merge-tree", "--write-tree", &main, &submitted]).map_err(|e| {
+    let tree = git(&view, &["merge-tree", "--write-tree", &main, &submitted]).map_err(|e| {
         format!("merge-conflict: resolve the named paths on the submission and resubmit: {e}")
     })?;
+    crate::pieces::merged(&base_pieces, &main_pieces, &branch_pieces, &piece_text(&tree)?)?;
     let candidate = git(
         &view,
         &["-c", "commit.gpgsign=false", "commit-tree", &tree, "-p", &main, "-m", &options.message],

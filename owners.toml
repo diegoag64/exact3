@@ -285,3 +285,7 @@ owner = "studio"
 [[owner]]
 path = "toolchain"
 owner = "tool1"
+
+[[owner]]
+path = ".gitattributes"
+owner = "loop"

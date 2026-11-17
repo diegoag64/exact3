@@ -883,6 +883,7 @@ name = "exact-governs"
 version = "0.1.0"
 dependencies = [
  "exact-diag",
+ "exact-loop",
  "exact-op",
  "serde",
  "serde_json",
