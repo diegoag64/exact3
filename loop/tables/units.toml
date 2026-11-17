@@ -1391,3 +1391,10 @@ gate = false
 package = "exact-style-api"
 paths = ["engine/style/api"]
 reason = "Origin field shapes and serialized records block in exact-session's style_origins tests. This package-only compile check declares the development interface package explicitly."
+
+[[unit]]
+check = "CARGO_INCREMENTAL=0 CHROME_NO_SANDBOX=1 bun test web/tests/bar.test.mjs && CARGO_INCREMENTAL=0 CHROME_NO_SANDBOX=1 bun web/tests/bar-driver.mjs --build"
+gate = false
+package = "exact-static-web"
+paths = ["web", "apps/web-fixture", "engine", "runner", "plan", "tools/browser/launch.mjs", "package.json", "bun.lock"]
+reason = "The published web bar reruns every exact delivered closure, five lab samples, real cold and warm inputs, HTTP cache and bfcache. It refuses missing readings and static script; the full fixture product list currently violates its zero-script bar. Phone and field readings need their named hardware and deployment."

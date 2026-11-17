@@ -184,6 +184,7 @@ grow = [
   [80, "Style observations on the page: the resolved style trace per node, by test id and by numeric node, in the development host only"],
   [919, "The fixture root publishes: the lowerings listed above, counted on the merged tree."],
   [54, "Plan-wide facts (slots read, slots written, reachable arithmetic) are computed once per plan, not once per lowered expression: the plan wrapper is 25 lines, its imports and test bindings the rest."],
+  [9, "Published local asset literals keep their address at every route depth"],
 ]
 
 [[piece]]

@@ -318,28 +318,38 @@ raw = 264
 brotli = 146
 
 # The root marketing document and its sole image; no script is delivered.
+# Published asset literals use an origin-root address on every route.
+# The added slash costs one raw byte on each static image and three on each live document;
+# it removes the nested product image's failed request and measured layout shift.
 [fixture_root]
-raw = 1888
+raw = 1889
 brotli = 517
-closure_raw = 2396
+closure_raw = 2397
 closure_brotli = 789
 script = 0
 
-# Every cold document of the root publication has its own delivered-byte ceiling.
+# One ceiling mechanism for every cold document and its complete delivered closure.
 [fixture_root_routes]
-"404.html" = { raw = 1452, brotli = 351 }
-"counter/index.html" = { raw = 83315, brotli = 20151 }
-"docs/index.html" = { raw = 32882, brotli = 9110 }
-"form/index.html" = { raw = 83429, brotli = 20150 }
-"head/10.html" = { raw = 84138, brotli = 20293 }
-"head/11.html" = { raw = 84076, brotli = 20213 }
-"head/12.html" = { raw = 84308, brotli = 20251 }
-"head/13.html" = { raw = 84153, brotli = 20261 }
-"head/14.html" = { raw = 84151, brotli = 20313 }
-"head/15.html" = { raw = 84152, brotli = 20313 }
-"head/8.html" = { raw = 84134, brotli = 20316 }
-"head/9.html" = { raw = 84135, brotli = 20298 }
-"index.html" = { raw = 1888, brotli = 517 }
-"live/index.html" = { raw = 83520, brotli = 20200 }
-"products/index.html" = { raw = 84496, brotli = 20281 }
-"routes/4.html" = { raw = 83323, brotli = 20125 }
+"404.html" = { raw = 1452, brotli = 351, closure_raw = 1452, closure_brotli = 351, script = 0, script_brotli = 0 }
+"counter/index.html" = { raw = 83318, brotli = 20135, closure_raw = 83318, closure_brotli = 20135, script = 81515, script_brotli = 19797 }
+"docs/index.html" = { raw = 32883, brotli = 9107, closure_raw = 33198, closure_brotli = 9284, script = 0, script_brotli = 0 }
+"form/index.html" = { raw = 83432, brotli = 20176, closure_raw = 83432, closure_brotli = 20176, script = 81515, script_brotli = 19797 }
+"head/10.html" = { raw = 84142, brotli = 20293, closure_raw = 84457, closure_brotli = 20470, script = 81515, script_brotli = 19797 }
+"head/11.html" = { raw = 84079, brotli = 20252, closure_raw = 84079, closure_brotli = 20252, script = 0, script_brotli = 0 }
+"head/12.html" = { raw = 84311, brotli = 20221, closure_raw = 84311, closure_brotli = 20221, script = 0, script_brotli = 0 }
+"head/13.html" = { raw = 84157, brotli = 20323, closure_raw = 84472, closure_brotli = 20500, script = 81515, script_brotli = 19797 }
+"head/14.html" = { raw = 84155, brotli = 20303, closure_raw = 84470, closure_brotli = 20480, script = 81515, script_brotli = 19797 }
+"head/15.html" = { raw = 84156, brotli = 20259, closure_raw = 84471, closure_brotli = 20436, script = 81515, script_brotli = 19797 }
+"head/8.html" = { raw = 84138, brotli = 20268, closure_raw = 84453, closure_brotli = 20445, script = 81515, script_brotli = 19797 }
+"head/9.html" = { raw = 84139, brotli = 20278, closure_raw = 84454, closure_brotli = 20455, script = 81515, script_brotli = 19797 }
+"index.html" = { raw = 1889, brotli = 517, closure_raw = 2397, closure_brotli = 789, script = 0, script_brotli = 0 }
+"live/index.html" = { raw = 83523, brotli = 20164, closure_raw = 83523, closure_brotli = 20164, script = 81515, script_brotli = 19797 }
+"products/index.html" = { raw = 84499, brotli = 20273, closure_raw = 84499, closure_brotli = 20273, script = 0, script_brotli = 0 }
+"routes/4.html" = { raw = 83326, brotli = 20133, closure_raw = 83326, closure_brotli = 20133, script = 81515, script_brotli = 19797 }
+
+# Union of files delivered across every published cold document, each file once.
+[fixture_root_app]
+raw = 1128422
+brotli = 273502
+script = 1059695
+script_brotli = 257361

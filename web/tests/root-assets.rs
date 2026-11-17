@@ -83,3 +83,41 @@ fn seeded_asset_symlink_cannot_publish_bytes_outside_the_app() {
     );
     assert!(!out.exists());
 }
+
+#[test]
+fn local_asset_urls_reach_the_published_file_from_nested_routes() {
+    let dir = fixture();
+    std::fs::write(dir.path().join("app.contract"), "routes nav\n  home \"/\" render=build\n  item \"/items/:id\" render=request\n  notfound render=build\ncomponent Asset\n  state count = 0\n  action add\n    count = count + 1\n  action follow(url: string)\n    nav = go(nav, url)\n  view\n    column navigationKey=`${top(nav).id}` navigate=follow\n      image \"assets/picture.svg\" alt=\"Picture\" width=16 height=16\n      text `${count}`\n      button press=add\n        text \"Add\"\n").unwrap();
+    let out = dir.path().join("site");
+    let built = build(dir.path(), &out);
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let reaches_file = |html: &str| {
+        let src = html
+            .split("src=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        url::Url::parse("https://example.test/items/one")
+            .unwrap()
+            .join(src)
+            .unwrap()
+            .path()
+            == "/assets/picture.svg"
+    };
+    assert!(
+        reaches_file(&html),
+        "nested route must request the published asset"
+    );
+    assert!(
+        html.contains("src:\"/assets/picture.svg\""),
+        "live templates use the same publication address"
+    );
+    let seed = html.replace("/assets/picture.svg", "assets/picture.svg");
+    assert!(
+        !reaches_file(&seed),
+        "a relative-asset seed must fail the same URL check"
+    );
+}

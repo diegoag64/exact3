@@ -1,0 +1,71 @@
+import {test, expect} from 'bun:test';
+import {readFileSync} from 'node:fs';
+import {measureBytes, checkReading, summarize, validateCoverage, inputTimings, traceTimes, inputPoint, cacheAccepted, repeatFailures, closureFiles} from './bar-driver.mjs';
+
+const bar = () => Bun.TOML.parse(readFileSync('apps/web-fixture/bar.toml', 'utf8'));
+test('bar counts inline script, all eager assets and one-byte growth through its acceptance path', () => {
+  const html = Buffer.from('<script>0</script>');
+  const files = new Map([['index.html', html], ['eager.js', Buffer.from('let x=1')], ['style.css', Buffer.from('a{}')], ['state.json', Buffer.from('{}')], ['support.wasm', Buffer.from([0,97,115,109])]]);
+  const actual = measureBytes(files, ['index.html', 'eager.js', 'style.css', 'state.json', 'support.wasm']);
+  expect(actual.raw).toBe([...files.values()].reduce((n,b) => n+b.length,0));
+  expect(actual.script).toBe(8);
+  const limits = {...actual};
+  expect(checkReading(actual, limits)).toEqual([]);
+  files.set('index.html', Buffer.concat([html, Buffer.from(' ')]));
+  expect(checkReading(measureBytes(files, [...files.keys()]), limits)).toContain('raw exceeds ceiling');
+  expect(checkReading({...actual, brotli:actual.brotli+1}, limits)).toContain('brotli exceeds ceiling');
+  expect(checkReading({...actual, raw:actual.raw-1, brotli:actual.brotli-1}, limits)).toEqual([]);
+  console.info('bar seed refused: one added delivered byte; moving a byte to an eager file cannot hide it');
+});
+test('bar refuses missing route/profile samples, missing interactions and wrong effects', () => {
+  const definition={route:[{name:'counter', measures:['inp']}], measures:{lcp:{samples:5}}};
+  const row={route:'counter', profile:'lab', samples:Array.from({length:5},()=>({lcp:20, cls:0, interactions:['keyboard-cold','pointer-cold','keyboard-warm','pointer-warm'].map(kind=>({kind, duration:16, event_count:1, outcome:true}))}))};
+  expect(validateCoverage(definition,['lab'],[row])).toEqual([]);
+  expect(validateCoverage(definition,['lab'],[])).toContain('counter/lab: missing reading');
+  expect(validateCoverage(definition,['lab'],[{...row,samples:row.samples.slice(1)}])).toContain('counter/lab: expected 5 samples');
+  const mutant=structuredClone(row);mutant.samples[0].interactions[0].outcome=false;
+  expect(validateCoverage(definition,['lab'],[mutant]).join('\n')).toContain('presented outcome');
+  mutant.samples[0].interactions[0].outcome=true;mutant.samples[0].interactions[0].event_count=0;
+  expect(validateCoverage(definition,['lab'],[mutant]).join('\n')).toContain('Event Timing');
+  console.info('bar seeds refused: missing reading, sample, presented outcome and Event Timing');
+});
+test('bar median and full spread retain all five readings and reject empty input', () => {
+  expect(summarize([5,1,2,4,3])).toEqual({median:3,min:1,max:5,spread:4});
+  expect(()=>summarize([])).toThrow('reading');
+});
+
+test('bar attributes Event Timing and compilation to the measured document', () => {
+  const data={frame:'measured',interactionId:3,timeStamp:20,duration:7};
+  const event=data=>({name:'EventTiming',ph:'b',args:{data}});
+  expect(inputTimings([event(data),event({...data,frame:'other'}),event({...data,interactionId:0}),event({...data,timeStamp:1})],'measured',10)).toEqual([data]);
+  const slice=(name,url,dur)=>({name,ph:'X',dur,args:{data:{url}}});
+  expect(traceTimes([slice('v8.compile','http://127.0.0.1:1/counter',1000),slice('EvaluateScript','http://127.0.0.1:1/counter',2000),slice('EvaluateScript','chrome-extension://fixture',90000)])).toEqual({parse_ms:1,evaluation_ms:2});
+  console.info('bar seeds refused: unrelated frame, noninteraction, old input and browser-extension evaluation');
+});
+
+test('real input coordinates follow the visual viewport after mobile overflow scroll', () => {
+  const rect={left:0,right:390,top:722,bottom:742},viewport={offsetLeft:0,offsetTop:310,width:390,height:844};
+  expect(inputPoint(rect,viewport)).toEqual({x:195,y:422});
+  expect(inputPoint(rect,{...viewport,offsetTop:0})).not.toEqual({x:195,y:422});
+});
+
+test('cache evidence allows disk lookup time and refuses real network waits or owned history blockers', () => {
+  const timing={transfer:0,encoded:100,request_ms:0.25};
+  expect(cacheAccepted(timing,0)).toBe(true);
+  expect(cacheAccepted(timing,1)).toBe(false);
+  expect(cacheAccepted({...timing,transfer:1},0)).toBe(false);
+  expect(cacheAccepted({...timing,encoded:0},0)).toBe(false);
+  const reading={second:{cache:true},back:{restored:false,cdp_reasons:[{reason:'HTTPStatusNotOK'}],exact_owned_reasons:[]}};
+  expect(repeatFailures(reading)).toEqual([]);
+  expect(repeatFailures({...reading,back:{...reading.back,exact_owned_reasons:[{reason:'UnloadHandler'}]}})).toContain('Exact-owned bfcache blocker');
+  expect(repeatFailures(null)).toContain('missing bfcache reading');
+});
+
+test('prepared imports and preloads count before delivery, including CSS, state and wasm', () => {
+  const files=new Map(Object.entries({'index.html':'<script type="module">import "./eager.js"</script><link rel="preload" href="state.json"><link rel="preload" href="support.wasm"><link rel="stylesheet" href="style.css">','eager.js':'import("./later.js");const text="import(\\\"ignored.js\\\")";','later.js':'0','state.json':'{}','support.wasm':'wasm','style.css':'@import "extra.css";','extra.css':'a{}'}).map(([n,s])=>[n,Buffer.from(s)]));
+  const closure=closureFiles(files,'index.html','https://example.test/');
+  expect(closure.sort()).toEqual([...files.keys()].sort());
+  const baseline=measureBytes(files,closure);files.set('later.js',Buffer.from('0 '));
+  expect(checkReading(measureBytes(files,closureFiles(files,'index.html','https://example.test/')),baseline)).toContain('raw exceeds ceiling');
+  files.delete('support.wasm');expect(()=>closureFiles(files,'index.html','https://example.test/')).toThrow('Missing prepared closure file');
+});

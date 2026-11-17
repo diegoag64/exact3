@@ -49,3 +49,12 @@ pub(crate) fn collect(plan: &Plan, app: &Path) -> Result<BTreeMap<String, Vec<u8
     }
     Ok(files)
 }
+
+/// Collected asset names are relative to the publication, independent of route depth.
+pub(crate) fn url(source: &str) -> std::borrow::Cow<'_, str> {
+    if source.starts_with("assets/") {
+        format!("/{source}").into()
+    } else {
+        source.into()
+    }
+}

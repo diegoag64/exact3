@@ -293,7 +293,9 @@ pub(crate) fn attribute(
     if printer == Printer::Image {
         image_url(&text)?;
     }
-    let text = if printer == Printer::Tokens {
+    let text = if printer == Printer::Image {
+        crate::assets::url(&text).into_owned()
+    } else if printer == Printer::Tokens {
         text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
     } else {
         text
@@ -367,7 +369,7 @@ pub(crate) fn expression(
         match serde_json::from_str::<String>(value) {
             Ok(source) => {
                 image_url(&source)?;
-                value.into()
+                crate::resource::quote(&crate::assets::url(&source))
             }
             Err(_) => format!("$image({value})"),
         }

@@ -45,7 +45,7 @@ function checkTargets(row: any) {
 
 test("a target rendered only by another entry is refused", () => {
   const row = bar.route.find((r: any) => r.name === "counter");
-  const seed = { ...row, ready: "marketing-page" };
+  const seed = { ...row, entry_source: "counter/app.contract", ready: "marketing-page" };
   expect(exists(seed.ready)).toBe(true);
   expect(() => checkTargets(seed)).toThrow("marketing-page");
 });
