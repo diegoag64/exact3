@@ -424,8 +424,9 @@ files with drift; added lines are still checked by the gate, and old drift may
 shrink. A formatting error or an increased file count fails. The gate's revision checks
 refuse a hunk of the pinned toolchain's rustfmt, run with the crate's edition on each Rust file the
 change touches, that overlaps a line the change adds; the hourly whole-tree check still reports the
-drift on every other line. Each blocking command takes three fresh processor
-readings; a row fails growth when the smallest exceeds `budget_ms`. The smallest
+drift on every other line. A blocking command admitted quiet or with one worker takes three fresh processor
+readings; its row fails growth when the smallest exceeds `budget_ms`. Other parallel
+commands retain one reading and judge no processor budget. The smallest
 is least affected by the scheduler placing work on slower cores. All three
 readings appear in `readings_ms`; any failed check fails its row even when a
 later reading passes. Hourly-only commands run once. It uses the same process-group executor as the gate: `prepare` and
@@ -442,7 +443,7 @@ rows also carry status `not_started`. The record is written before returning.
 A normal record has status `complete`.
 `passed_count`, `failed_count` and `skipped_count` count commands, with shared
 command records counted once when their requirements and unavailable exit codes match;
-a record with a blocking row takes three readings. An absent requirement is
+a quiet blocking row takes three readings. An absent requirement is
 named in the log tail; that command does not run, pass or earn a receipt. Skips
 also appear in `gate --all`, alongside the hourly commands that could run here.
 A record with skips or an interruption is incomplete and has `passed = false`.
@@ -476,3 +477,45 @@ source lines; the corrected quote handling restores previously uncounted code.
 
 A package with a build script whose inputs are not declared is selected by every path (`cli`,
 `diag`, `scene` and `plan` today), so every change runs their units.
+
+### Hourly artifact execution
+
+The hourly dispatcher derives compilation and execution from each declared command.
+It compiles recognized Cargo test, build, run and clippy commands alone with JSON
+artifact output. Preparations stay attached to their checks: a row that prepares
+inputs runs its preparation and check together under declared build ownership. Identical compilation arguments share one build within the
+invocation; each declared filter still executes. Test filters and harness arguments are retained. Tests run
+from the package manifest directory with its Cargo package variables, Rustup toolchain selection, binary paths and
+library search paths. Executables are copied before subsequent flag sets can replace
+them. Implicit and explicit doctests compile and run during preparation because stable
+Cargo does not emit reusable doctest executables. Compilation failures do not stop
+unrelated rows. The record separates `build_seconds` from each row's run seconds.
+
+A shell command that builds, or a command using another manifest or target directory,
+declares `builds = "<reason>"`, `quiet = true`, and the `build-directory` exclusive
+resource. It runs unchanged, alone, so it cannot relink a running reader's binary.
+The workspace suite includes such integration tests. Scripts that generate products
+through Cargo declare the same resource. A run-phase Cargo guard refuses undeclared
+shared compilation and names the declaration needed; private fixture workspaces retain
+ordinary Cargo behavior. Run records name `artifacts`, `shell`, or `declared-build`.
+
+Blocking rows run three times and judge their process-tree CPU budget only with one
+worker or declared quiet admission. Other parallel rows run once, retain their own CPU
+reading and set `budget_judged = false`. The hourly tier still checks declared budget
+shape and selection sums, and sustained growth on comparable quiet rows. Doctests
+run during preparation; those artifact rows retain their total CPU reading without
+judging a run-phase budget against a preparation-inclusive reference. It never judges a
+parallel reading against a blocking processor budget.
+
+`EXACT_HOURLY_WORKERS` sets the dispatcher worker count; `EXACT_HOURLY_TEST_THREADS`
+sets each test executable's default libtest thread count (including declared builders). Both accept positive integers
+and default to available processors; the test thread default also honors `RUST_TEST_THREADS`. Explicit declared `--test-threads` arguments win.
+Both settings appear in the record. No hourly receipt is reused.
+
+For N distinct commands, A emitted test executables, W workers and at most R resources
+per command, the dispatcher admits each command once, launches at most 3A executables,
+and inspects at most 2N²(W+1)(R+1)² scheduling candidates. Source verification takes at most four inventories per command. Retained artifact bytes do
+not add run-phase Cargo calls: undeclared shared builds and overlapping shared writers
+are both zero. Development records carry these counts. The acceptance check runs 8
+and 64 generated cases, checks that every filter accepts a test, and refuses excess
+admission scans, undeclared builds and a writer overlapping readers.

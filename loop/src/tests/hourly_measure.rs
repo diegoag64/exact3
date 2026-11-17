@@ -1,0 +1,160 @@
+//! Complete tier comparisons use the declared commands in the real working tree.
+use super::*;
+
+#[test]
+#[ignore = "runs the repository hourly tier four times for dispatcher qualification"]
+fn compare_real_rows() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let directory = root.join("target/loop18-measurements");
+    std::fs::create_dir_all(&directory).unwrap();
+    let cache = directory.join("cache");
+    let mut incomplete = Vec::new();
+    for (name, workers, legacy) in [
+        ("serial", 1, true),
+        ("previous-parallel", 4, true),
+        ("parallel-1", 4, false),
+        ("parallel-2", 4, false),
+    ] {
+        let (record, _) = hourly_run(root, &cache, workers, 1, |root, units, commands, start| {
+            if legacy {
+                previous(root, units, commands, start, workers)
+            } else {
+                parallel(root, units, commands, start, workers, 1)
+            }
+        })
+        .unwrap();
+        crate::write_json(&directory.join(format!("{name}.json")), &record).unwrap();
+        if record.status != "complete" || !record.not_started.is_empty() {
+            incomplete.push(name);
+        }
+        println!("{name}: makespan {:.3} summed rows {:.3} processor {:.3} passed {} failed {} skipped {}", record.makespan_seconds, record.commands.iter().map(|c| c.seconds).sum::<f64>(), record.processor_seconds, record.passed_count, record.failed_count, record.skipped_count);
+    }
+    assert!(incomplete.is_empty(), "incomplete measurement phases: {incomplete:?}");
+}
+
+fn previous(
+    root: &std::path::Path,
+    units: &Units,
+    commands: &mut [Command],
+    start: Instant,
+    workers: usize,
+) -> bool {
+    let deadline = start + Duration::from_secs(365 * 24 * 3600);
+    let storage = tempfile::tempdir_in(root.join("target")).unwrap();
+    let baseline = capture(root, &["git", "merge-base", "HEAD", "main"], &[], None).unwrap();
+    let mut original = Vec::new();
+    let sources =
+        std::iter::once("loop/tables/units.toml").chain(units.copy_rows.keys().map(String::as_str));
+    for file in sources {
+        let raw =
+            capture(root, &["git", "show", &format!("{}:{file}", baseline.trim())], &[], None)
+                .unwrap();
+        collect(&toml::from_str::<toml::Value>(&raw).unwrap(), &mut original);
+    }
+    let recorded: Vec<schedule::Job> =
+        serde_json::from_str(include_str!("../hourly/recorded.json")).unwrap();
+    let jobs: Vec<_> = commands
+        .iter()
+        .map(|c| {
+            let mut job = schedule::Job {
+                command: c.command.clone(),
+                seconds: recorded.iter().find(|j| j.command == c.command).map_or_else(
+                    || unit_for(units, c).and_then(|u| u.measured_ms).unwrap_or(0) as f64 / 1000.0,
+                    |j| j.seconds,
+                ),
+                ..Default::default()
+            };
+            for u in &original {
+                if u["check"].as_str()
+                    == unit_for(units, c).map(|u| u.check.as_str()).or(Some(c.command.as_str()))
+                {
+                    job.quiet |= u.get("quiet").and_then(|v| v.as_bool()).unwrap_or(false);
+                    job.exclusive.extend(
+                        u.get("exclusive")
+                            .and_then(|v| v.as_array())
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|v| v.as_str().map(str::to_string)),
+                    );
+                }
+            }
+            job
+        })
+        .collect();
+    let run = |command: &mut Command| {
+        let begun = Instant::now();
+        command.start_offset_seconds = begun.duration_since(start).as_secs_f64();
+        command.execution = "previous-cargo".into();
+        let guard = artifacts::Guard::new(root, storage.path(), true, 1).unwrap();
+        let interrupted = run_one(
+            root,
+            command,
+            unit_for(units, command),
+            deadline,
+            true,
+            false,
+            |_, text, deadline| guard.shell(text, deadline),
+        );
+        command.seconds = begun.elapsed().as_secs_f64();
+        let (builds, denied) = guard.counts();
+        command.dispatch_work.shared_builds = builds;
+        command.dispatch_work.denied_builds = denied;
+        interrupted
+    };
+    for command in commands.iter_mut().filter(|c| unit_for(units, c).is_some_and(|u| u.warm)) {
+        if run(command) {
+            return true;
+        }
+    }
+    let mut pending: Vec<_> = commands
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| (c.status == "not_started").then_some(i))
+        .collect();
+    let mut active = Vec::new();
+    let mut stopped = false;
+    std::thread::scope(|scope| {
+        let (send, receive) = std::sync::mpsc::channel();
+        while !pending.is_empty() || !active.is_empty() {
+            while !stopped && active.len() < workers {
+                let Some(i) = schedule::next(&jobs, &pending, &active) else { break };
+                pending.retain(|&p| p != i);
+                active.push(i);
+                let mut command = commands[i].clone();
+                let send = send.clone();
+                let run = &run;
+                scope.spawn(move || {
+                    let interrupted = run(&mut command);
+                    send.send((i, command, interrupted)).unwrap();
+                });
+            }
+            if active.is_empty() {
+                break;
+            }
+            let (i, command, interrupted) = receive.recv().unwrap();
+            commands[i] = command;
+            stopped |= interrupted;
+            active.retain(|&j| j != i);
+        }
+    });
+    stopped
+}
+
+fn collect(value: &toml::Value, rows: &mut Vec<toml::Value>) {
+    match value {
+        toml::Value::Table(table) => {
+            if table.get("check").and_then(|c| c.as_str()).is_some() {
+                rows.push(value.clone());
+            }
+            for value in table.values() {
+                collect(value, rows);
+            }
+        }
+        toml::Value::Array(values) => {
+            for value in values {
+                collect(value, rows);
+            }
+        }
+        _ => {}
+    }
+}

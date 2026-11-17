@@ -114,6 +114,9 @@ paths = ["semantics", "runner", "contract", "host/web-js"]
 [[check]]
 name = "difftest-corpus"
 check = "cargo run -p contract-difftest -- corpus"
+exclusive = ["build-directory"]
+builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
+quiet = true
 prepare = "cd semantics && bun install --frozen-lockfile"
 oracle = "All scripted corpus expectations and runner observations against Lean, including property sidecars."
 input_sets = ["lean", "rust", "corpus"]
@@ -136,6 +139,9 @@ paths = ["semantics", "runner", "contract", "host/web-js"]
 [[check]]
 name = "difftest-tests"
 check = "cargo test -p contract-difftest --no-fail-fast"
+exclusive = ["build-directory"]
+builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
+quiet = true
 prepare = "cd semantics && bun install --frozen-lockfile"
 oracle = "The differential harness's complete default Rust test suite."
 input_sets = ["lean", "rust", "corpus", "gate"]
@@ -157,6 +163,9 @@ paths = ["semantics", "runner", "contract", "host/web-js"]
 [[check]]
 name = "difftest-js"
 check = "cargo run -p contract-difftest -- corpus --js"
+exclusive = ["build-directory"]
+builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
+quiet = true
 prepare = "cd semantics && bun install --frozen-lockfile"
 oracle = "The full scripted corpus on the runner and Lean, plus the web JS target through the Bun driver."
 input_sets = ["lean", "rust", "corpus", "js"]
@@ -180,6 +189,9 @@ paths = ["semantics", "runner", "contract", "host/web-js"]
 [[check]]
 name = "difftest-gate"
 check = "cargo run -p contract-difftest -- gate"
+exclusive = ["build-directory"]
+builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
+quiet = true
 prepare = "cargo build -p contract-difftest --bin difftest"
 oracle = "Exactly twelve selected programs and all sixteen scripted variants against committed Lean observations and authored expectations, with a digest covering every byte of the recording."
 input_sets = ["lean", "rust", "corpus", "gate"]

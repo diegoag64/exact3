@@ -252,17 +252,15 @@ fn ownership_bounce_leaves_main_and_worktree_unchanged_and_override_records_reas
 }
 
 #[test]
-fn a_revision_failure_and_a_test_failure_are_both_reported_and_main_stays() {
+fn a_message_failure_starts_no_gate_and_main_stays() {
     let (repo, mut options, before) = setup();
     options.message = ["See issue ", "37"].concat();
     repo.write("leaf/src/lib.rs", "#[test] fn refuses() { panic!(\"deliberate\"); }\n");
     repo.commit();
     let result = submit(&options);
     assert!(!result.passed, "{result:?}");
-    let gate = result.gate.unwrap();
-    let units: Vec<_> = gate.failures.iter().map(|f| f.unit.as_str()).collect();
-    assert!(units.contains(&"revision:issue-reference"), "{units:?}");
-    assert!(units.contains(&"default:leaf"), "{units:?}");
+    assert!(result.gate.is_none());
+    assert!(result.failures[0].reason.contains("message: issue-reference"), "{result:?}");
     assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), before);
 }
 
@@ -393,3 +391,28 @@ fn papercut_row_boundaries_duplicates_and_unknown_keys_fall_back_to_the_file_own
 mod regressions;
 
 mod growth;
+
+#[test]
+fn ownership_and_message_refusals_precede_discovery_and_select_no_units() {
+    let (repo, mut options, _) = setup();
+    for wrong_owner in [true, false] {
+        options.owner = if wrong_owner { "wrong" } else { "fixture" }.into();
+        options.message = if wrong_owner {
+            "The fixture returns its value.".into()
+        } else {
+            ["See issue ", "37"].concat()
+        };
+        let start = Instant::now();
+        let result =
+            submit_with(&options, |_| panic!("discovery and unit selection must not start"));
+        println!("early refusal owner={wrong_owner}: {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(1), "{result:?}");
+        assert!(result.gate.is_none());
+        assert!(!result.failures.is_empty());
+        assert!(
+            result.failures[0].reason.contains(if wrong_owner { "ownership:" } else { "message:" }),
+            "{result:?}"
+        );
+    }
+    assert!(!repo.cache.path().join("queue").exists());
+}

@@ -1,0 +1,431 @@
+//! Derive artifacts from Cargo's JSON; unrecognized commands remain declared shell commands.
+use crate::process::{capture, program, Output};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+type Env = BTreeMap<String, String>;
+#[derive(Clone, Default)]
+pub(super) struct Plan {
+    pub runs: Vec<(PathBuf, PathBuf, Env)>,
+    args: Vec<String>,
+    snapshots: Vec<std::sync::Arc<tempfile::TempPath>>,
+    documentation: Option<Output>,
+    pub build_cpu: u64,
+}
+struct Cargo {
+    words: Vec<String>,
+    env: Env,
+    args: Vec<String>,
+    build_only: bool,
+    run: bool,
+}
+fn parse(text: &str) -> Option<Cargo> {
+    if text.contains(['$', '\n', '\r', ';', '|', '&', '<', '>', '`']) {
+        return None;
+    }
+    let mut words = shlex::split(text)?;
+    if words.first().is_some_and(|w| w == "env") {
+        words.remove(0);
+    }
+    let mut env = Env::new();
+    while words.first()?.contains('=') {
+        let (k, v) =
+            words.remove(0).split_once('=').map(|(k, v)| (k.to_string(), v.to_string()))?;
+        if !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return None;
+        }
+        env.insert(k, v);
+    }
+    if words.first()?.as_str() != "cargo"
+        || !matches!(words.get(1)?.as_str(), "test" | "build" | "clippy" | "run")
+    {
+        return None;
+    }
+    let at = words.iter().position(|w| w == "--").unwrap_or(words.len());
+    let args = words.get(at + 1..).unwrap_or_default().to_vec();
+    words.truncate(at);
+    if words.iter().any(|w| {
+        matches!(w.as_str(), "--target-dir" | "--help" | "-h" | "--list" | "--manifest-path")
+            || w.starts_with("--target-dir=")
+            || w.starts_with("--manifest-path=")
+    }) || env.contains_key("CARGO_TARGET_DIR")
+    {
+        return None;
+    }
+    let build_only = !matches!(words[1].as_str(), "test" | "run")
+        || words.iter().any(|w| matches!(w.as_str(), "--no-run" | "--doc"));
+    // Positional filters belong to libtest, not the compilation request.
+    let values = [
+        "-p",
+        "--package",
+        "--exclude",
+        "--test",
+        "--bench",
+        "--bin",
+        "--example",
+        "--features",
+        "-F",
+        "--target",
+        "--profile",
+        "--config",
+        "-j",
+        "--jobs",
+        "--color",
+    ];
+    let mut i = 2;
+    let mut args = args;
+    let mut filters = 0;
+    while i < words.len() {
+        if values.contains(&words[i].as_str()) {
+            i += 2;
+        } else if words[i].starts_with('-') {
+            i += 1;
+        } else {
+            if words[1] != "test" || filters != 0 {
+                return None;
+            }
+            filters += 1;
+            args.insert(0, words.remove(i));
+        }
+    }
+    let run = words[1] == "run";
+    Some(Cargo { words, env, args, build_only, run })
+}
+impl Plan {
+    pub fn key(text: &str) -> Option<String> {
+        let cargo = parse(text)?;
+        let docs = cargo.words[1] == "test"
+            && !cargo.words.iter().any(|w| {
+                [
+                    "--lib",
+                    "--test",
+                    "--tests",
+                    "--bin",
+                    "--bins",
+                    "--example",
+                    "--examples",
+                    "--bench",
+                    "--benches",
+                    "--all-targets",
+                ]
+                .contains(&w.split('=').next().unwrap())
+            });
+        let args = if docs || cargo.words[1] == "clippy" { cargo.args } else { vec![] };
+        serde_json::to_string(&(cargo.words, cargo.env, args)).ok()
+    }
+    pub fn cacheable(&self) -> bool {
+        self.documentation.is_none()
+    }
+    pub fn for_command(&self, text: &str) -> Self {
+        let mut plan = self.clone();
+        plan.args = parse(text).unwrap().args;
+        plan.build_cpu = 0;
+        plan
+    }
+    pub fn build(
+        root: &Path,
+        text: &str,
+        directory: &Path,
+        deadline: Instant,
+    ) -> Result<Self, String> {
+        let cargo =
+            parse(text).ok_or("artifact-command: declare builds with a reason for this command")?;
+        let mut command = Command::new("cargo");
+        command
+            .current_dir(root)
+            .arg(if cargo.run { "build" } else { &cargo.words[1] })
+            .args(&cargo.words[2..])
+            .envs(&cargo.env);
+        if cargo.words[1] == "test" && !cargo.build_only {
+            command.arg("--no-run");
+        }
+        command.arg("--message-format=json");
+        if (cargo.words[1] == "clippy" || cargo.words.iter().any(|w| w == "--doc"))
+            && !cargo.args.is_empty()
+        {
+            command.arg("--").args(&cargo.args);
+        }
+        let output = program(command, deadline)?;
+        if !output.success && !cargo.words.iter().any(|w| w == "--doc") {
+            return Err(format!("artifact-build: {}", crate::process::tail(&output.log, 8000)));
+        }
+        std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+        let mut result =
+            Self { args: cargo.args.clone(), build_cpu: output.cpu_ms, ..Self::default() };
+        if cargo.words.iter().any(|w| w == "--doc") {
+            result.documentation = Some(output);
+            return Ok(result);
+        }
+        let has_selector = cargo.words.iter().any(|w| {
+            [
+                "--lib",
+                "--bins",
+                "--bin",
+                "--tests",
+                "--test",
+                "--examples",
+                "--example",
+                "--benches",
+                "--bench",
+                "--all-targets",
+            ]
+            .contains(&w.split('=').next().unwrap())
+        });
+        if !cargo.run && !cargo.build_only && !has_selector {
+            let mut docs = Command::new("cargo");
+            docs.current_dir(root).envs(&cargo.env).args(&cargo.words[1..]).arg("--doc");
+            if !cargo.args.is_empty() {
+                docs.arg("--").args(&cargo.args);
+            }
+            let docs = program(docs, deadline)?;
+            result.build_cpu += docs.cpu_ms;
+            result.documentation = Some(docs);
+        }
+        let metadata: serde_json::Value = serde_json::from_str(&capture(
+            root,
+            &["cargo", "metadata", "--format-version", "1", "--no-deps"],
+            &[],
+            Some(deadline),
+        )?)
+        .map_err(|e| e.to_string())?;
+        let toolchain = match cargo
+            .env
+            .get("RUSTUP_TOOLCHAIN")
+            .cloned()
+            .or_else(|| std::env::var("RUSTUP_TOOLCHAIN").ok())
+        {
+            Some(toolchain) => toolchain,
+            None => capture(root, &["rustup", "show", "active-toolchain"], &[], Some(deadline))?
+                .split_whitespace()
+                .next()
+                .ok_or(
+                    "artifact-toolchain: select the pinned Rust toolchain with rustup and retry",
+                )?
+                .to_string(),
+        };
+        let mut binaries = Env::new();
+        for line in output.log.lines() {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            if value["reason"] != "compiler-artifact" {
+                continue;
+            }
+            let Some(exe) = value["executable"].as_str() else { continue };
+            if value["target"]["kind"].as_array().is_some_and(|k| k.iter().any(|v| v == "bin"))
+                && !value["profile"]["test"].as_bool().unwrap_or(false)
+            {
+                binaries.insert(
+                    format!("CARGO_BIN_EXE_{}", value["target"]["name"].as_str().unwrap()),
+                    exe.into(),
+                );
+            }
+            let selected = if cargo.run {
+                value["target"]["kind"].as_array().is_some_and(|k| k.iter().any(|v| v == "bin"))
+            } else {
+                value["profile"]["test"].as_bool().unwrap_or(false)
+            };
+            if !selected || cargo.build_only {
+                continue;
+            }
+            let manifest = PathBuf::from(
+                value["manifest_path"].as_str().ok_or("artifact has no manifest_path")?,
+            );
+            let cwd = manifest.parent().unwrap().to_path_buf();
+            let package = metadata["packages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == value["package_id"])
+                .ok_or("artifact package is absent from metadata")?;
+            let mut env = cargo.env.clone();
+            env.insert("RUSTUP_TOOLCHAIN".into(), toolchain.clone());
+            for key in [
+                "name",
+                "version",
+                "description",
+                "homepage",
+                "repository",
+                "license",
+                "license_file",
+                "rust_version",
+                "readme",
+            ] {
+                env.insert(
+                    format!("CARGO_PKG_{}", key.to_uppercase()),
+                    package[key].as_str().unwrap_or("").into(),
+                );
+            }
+            env.insert(
+                "CARGO_PKG_AUTHORS".into(),
+                package["authors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|a| a.as_str())
+                    .collect::<Vec<_>>()
+                    .join(":"),
+            );
+            for (key, v) in ["MAJOR", "MINOR", "PATCH"]
+                .into_iter()
+                .zip(package["version"].as_str().unwrap().split(['.', '-']))
+            {
+                env.insert(format!("CARGO_PKG_VERSION_{key}"), v.into());
+            }
+            env.insert(
+                "CARGO_PKG_VERSION_PRE".into(),
+                package["version"]
+                    .as_str()
+                    .unwrap()
+                    .split_once('-')
+                    .map_or("", |(_, pre)| pre)
+                    .into(),
+            );
+            env.insert("CARGO_MANIFEST_DIR".into(), cwd.to_string_lossy().into());
+            env.insert("CARGO_MANIFEST_PATH".into(), manifest.to_string_lossy().into());
+            env.insert(
+                "CARGO_CRATE_NAME".into(),
+                value["target"]["name"].as_str().unwrap().replace('-', "_"),
+            );
+            let original = Path::new(exe);
+            for key in ["LD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"] {
+                let mut paths = vec![original.parent().unwrap().to_path_buf()];
+                paths.extend(std::env::split_paths(&std::env::var_os(key).unwrap_or_default()));
+                env.insert(
+                    key.into(),
+                    std::env::join_paths(paths)
+                        .map_err(|e| e.to_string())?
+                        .to_string_lossy()
+                        .into(),
+                );
+            }
+            let snapshot = tempfile::NamedTempFile::new_in(original.parent().unwrap())
+                .map_err(|e| e.to_string())?
+                .into_temp_path();
+            std::fs::copy(exe, &snapshot).map_err(|e| e.to_string())?;
+            let path = snapshot.to_path_buf();
+            result.snapshots.push(std::sync::Arc::new(snapshot));
+            result.runs.push((path, if cargo.run { root.into() } else { cwd }, env));
+        }
+        for (_, _, env) in &mut result.runs {
+            env.extend(binaries.clone());
+        }
+        if result.runs.is_empty() && !cargo.build_only {
+            return Err("artifact-build: Cargo emitted no test executables; declare builds for this command".into());
+        }
+        Ok(result)
+    }
+    pub fn execute(
+        &self,
+        guard: &Guard,
+        deadline: Instant,
+        threads: usize,
+    ) -> Result<Output, String> {
+        let mut total = Output {
+            success: true,
+            timed_out: false,
+            code: Some(0),
+            log: String::new(),
+            elapsed_ms: 0,
+            cpu_ms: 0,
+        };
+        for (path, cwd, env) in &self.runs {
+            let mut command = Command::new(path);
+            command.current_dir(cwd).envs(env).args(&self.args);
+            guard.environment(&mut command);
+            command.env(
+                "RUST_TEST_THREADS",
+                env.get("RUST_TEST_THREADS").cloned().unwrap_or_else(|| threads.to_string()),
+            );
+            let output = program(command, deadline)?;
+            total.elapsed_ms += output.elapsed_ms;
+            total.cpu_ms += output.cpu_ms;
+            total.success &= output.success;
+            if !output.success {
+                total.code = output.code;
+            }
+            total.timed_out |= output.timed_out;
+            total.log.push_str(&output.log);
+        }
+        if let Some(docs) = &self.documentation {
+            total.success &= docs.success;
+            if !docs.success {
+                total.code = docs.code;
+                total.log.push_str(&docs.log);
+            }
+        }
+        Ok(total)
+    }
+}
+
+/// A row cannot silently return to shared Cargo after artifact preparation.
+pub(super) struct Guard {
+    directory: tempfile::TempDir,
+    path: std::ffi::OsString,
+    declared: bool,
+    test_threads: usize,
+    root: PathBuf,
+    #[cfg(debug_assertions)]
+    audit: PathBuf,
+}
+impl Guard {
+    pub fn new(
+        root: &Path,
+        directory: &Path,
+        declared: bool,
+        test_threads: usize,
+    ) -> Result<Self, String> {
+        let directory = tempfile::tempdir_in(directory).map_err(|e| e.to_string())?;
+        let real = capture(root, &["sh", "-c", "command -v cargo"], &[], None)?;
+        let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+        // Private fixture workspaces retain their own build directories and Cargo behavior.
+        let audit = directory.path().join("audit");
+        let log = if cfg!(debug_assertions) {
+            format!("printf '%s\\n' \"$event\" >> {}", quote(&audit.to_string_lossy()))
+        } else {
+            ":".into()
+        };
+        let script = format!("#!/bin/sh\ncase \"$PWD/\" in {}/*) shared=1;; *) shared=0;; esac\nfor arg in \"$@\" \"${{CARGO_TARGET_DIR-}}\"; do case \"$arg\" in {}/*|--target-dir={}/*|--manifest-path={}/*) shared=1;; esac; done\ncase \"$1\" in --version|-V|metadata|fmt|locate-project) shared=0;; esac\nif [ \"$shared\" = 1 ]; then\n event=build\n if [ {} != 1 ]; then event=denied; fi\n {}\n if [ \"$event\" = denied ]; then\n echo 'undeclared-build: run-phase Cargo needs builds with a reason and quiet build-directory ownership' >&2\n exit 97\n fi\nfi\nexec {} \"$@\"\n", quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), u8::from(declared), log, quote(real.trim()));
+        let cargo = directory.path().join("cargo");
+        std::fs::write(&cargo, script).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
+        let mut paths = vec![directory.path().to_path_buf()];
+        paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+        let path = std::env::join_paths(paths).map_err(|e| e.to_string())?;
+        Ok(Self {
+            directory,
+            path,
+            declared,
+            test_threads,
+            root: root.into(),
+            #[cfg(debug_assertions)]
+            audit,
+        })
+    }
+    fn environment(&self, command: &mut Command) {
+        command
+            .env("RUST_TEST_THREADS", self.test_threads.to_string())
+            .env("PATH", &self.path)
+            .env("CARGO", self.directory.path().join("cargo"))
+            .env("EXACT_HOURLY_BUILD_DECLARED", if self.declared { "1" } else { "0" });
+    }
+    #[cfg(debug_assertions)]
+    pub fn counts(&self) -> (u64, u64) {
+        let text = std::fs::read_to_string(&self.audit).unwrap_or_default();
+        (
+            text.lines().filter(|l| *l == "build").count() as u64,
+            text.lines().filter(|l| *l == "denied").count() as u64,
+        )
+    }
+    pub fn shell(&self, text: &str, deadline: Instant) -> Result<Output, String> {
+        let mut command = Command::new("sh");
+        command.args(["-c", text]).current_dir(&self.root);
+        self.environment(&mut command);
+        program(command, deadline)
+    }
+}

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const UNITS: &str = "loop/tables/units.toml";
-pub(crate) const KEYS: &str = "whole_tables check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms max_format_files exclusive quiet warm";
+pub(crate) const KEYS: &str = "whole_tables check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms max_format_files exclusive quiet warm builds";
 
 /// The keys the gate reads; other keys of a copy table are measurements.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -34,6 +34,8 @@ pub struct Unit {
     /// A quiet, hourly Cargo build completed before checks are admitted.
     #[serde(default)]
     pub warm: bool,
+    /// Reason this row needs run-phase Cargo; it runs alone under the build resource.
+    pub builds: Option<String>,
     gate: Option<bool>,
     #[serde(default)]
     pub paths: Vec<String>,
@@ -338,14 +340,23 @@ impl Units {
         }
         let selections = self.path_selections();
         // The rows every path selects: by `"."`, by a package input or through dependencies.
-        let everywhere = selections.iter().map(|(s, _)| s.gate.iter().copied().collect::<BTreeSet<_>>()).reduce(|a, b| &a & &b).unwrap_or_default();
-        for (u, ms) in everywhere.iter().map(|&i| &self.units[i]).filter_map(|u| Some(u).zip(u.measured_ms.filter(|&ms| ms > EVERY_PATH_MS))) {
+        let everywhere = selections
+            .iter()
+            .map(|(s, _)| s.gate.iter().copied().collect::<BTreeSet<_>>())
+            .reduce(|a, b| &a & &b)
+            .unwrap_or_default();
+        for (u, ms) in everywhere
+            .iter()
+            .map(|&i| &self.units[i])
+            .filter_map(|u| Some(u).zip(u.measured_ms.filter(|&ms| ms > EVERY_PATH_MS)))
+        {
             errors.push(format!("{} {:?}: every path selects it and it measures {ms} ms, over {EVERY_PATH_MS} ms; declare it gate = false and its blocking subset as its own row", u.id, u.check));
         }
         let mut cases = Vec::new();
         for (selected, path) in selections {
             let rule = self.exception.as_ref().filter(|_| path == "loop");
-            let (own, every): (Vec<usize>, Vec<usize>) = selected.gate.iter().partition(|&i| rule.is_some() && !everywhere.contains(i));
+            let (own, every): (Vec<usize>, Vec<usize>) =
+                selected.gate.iter().partition(|&i| rule.is_some() && !everywhere.contains(i));
             let own_ms = self.budget_sum(&own);
             if let Some(e) = rule.filter(|e| own_ms > e.bound_ms()) {
                 errors.push(format!("loop: its own rows sum to {own_ms} ms; bound {} ms ({} ms + {}%); move a partition hourly, or restate measured_ms with a reason", e.bound_ms(), e.measured_ms, e.headroom_percent));
@@ -363,10 +374,19 @@ impl Units {
                 .iter()
                 .enumerate()
                 .filter(|(_, v)| {
-                    v.gate() && (v.whole_tables || Self::declaration_rows(v, &self.copy_rows[u.source.as_ref().unwrap()]).any(|(at, _)| {
-                        let ancestor = format!("{}#{at}", u.source.as_ref().unwrap());
-                        u.id == ancestor || u.id.strip_prefix(&ancestor).is_some_and(|tail| at.is_empty() || tail.starts_with('.'))
-                    }))
+                    v.gate()
+                        && (v.whole_tables
+                            || Self::declaration_rows(
+                                v,
+                                &self.copy_rows[u.source.as_ref().unwrap()],
+                            )
+                            .any(|(at, _)| {
+                                let ancestor = format!("{}#{at}", u.source.as_ref().unwrap());
+                                u.id == ancestor
+                                    || u.id
+                                        .strip_prefix(&ancestor)
+                                        .is_some_and(|tail| at.is_empty() || tail.starts_with('.'))
+                            }))
                 })
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>();
@@ -378,7 +398,9 @@ impl Units {
         }
         cases.sort_by_key(|(p, sum)| (std::cmp::Reverse(*sum), p.clone()));
         let count = cases.len();
-        let median_ms = cases.get(count / 2).map_or(0.0, |(_, hi)| (hi + cases[(count - 1) / 2].1) as f64 / 2.0);
+        let median_ms = cases
+            .get(count / 2)
+            .map_or(0.0, |(_, hi)| (hi + cases[(count - 1) / 2].1) as f64 / 2.0);
         let wide_ms = commands.values().map(|(m, b)| m.or(*b).unwrap()).sum();
         cases.truncate(5);
         (BudgetDistribution { largest: cases, median_ms, count, wide_ms }, errors)
@@ -502,6 +524,8 @@ fn unit(file: &str, at: &str, table: &toml::Value, measuring: bool) -> Result<Un
         *path = path.trim_end_matches('/').to_string();
     }
     let refusal = match (unit.gate, &unit.package) {
+        _ if unit.builds.as_ref().is_some_and(|r| r.trim().is_empty()) => Some("builds needs a nonempty reason"),
+        _ if unit.builds.is_some() && (!unit.quiet || !unit.exclusive.iter().any(|r| r == "build-directory")) => Some("builds requires quiet = true and exclusive = [build-directory] so no running reader can be relinked"),
         _ if unit.warm && (unit.gate() || !unit.quiet || unit.prepare.is_some() || crate::gate::build_command(&unit.check).as_deref() != Some(unit.check.as_str())) => Some("warm requires a nonblocking quiet Cargo build without prepare; declare its build command and quiet = true"),
         _ if unit.max_format_files.is_some() && (unit.gate() || unit.check != "cargo fmt --all -- --check") => Some("max_format_files requires the hourly cargo fmt --all -- --check row"),
         _ if unit.exclusive.iter().any(|r| r.trim().is_empty()) => Some("exclusive resources need nonempty names"),

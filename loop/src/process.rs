@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[derive(Clone)]
 pub(crate) struct Output {
     pub(crate) success: bool,
     pub(crate) timed_out: bool,
@@ -204,4 +205,9 @@ pub(crate) fn capture(
 pub(crate) fn tail(log: &str, limit: usize) -> String {
     let count = log.chars().count();
     log.chars().skip(count.saturating_sub(limit)).collect()
+}
+
+/// Direct artifact execution retains process-tree accounting and cleanup.
+pub(crate) fn program(command: Command, deadline: Instant) -> Result<Output, String> {
+    run_until(command, || Instant::now() >= deadline, true)
 }

@@ -563,6 +563,7 @@ grow = [
   [460, "resource-aware hourly workers, compiler warming, recorded schedule acceptance and source-write refusal"],
   [519, "object-id input reuse, batched immutable revision reads, full-stat dirty verification, development work counters and queue phase records"],
   [7, "preserve the initial lockfile identity across Cargo discovery before snapshotting"],
+  [512, "derive and retain Cargo artifacts and test environments, pair generated preparations with checks, guard run-phase builds, count dispatch work, and refuse submission messages before discovery"],
 ]
 
 [[piece]]

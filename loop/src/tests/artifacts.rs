@@ -1,0 +1,370 @@
+use crate::{hourly, tests::Repo};
+
+fn fixture() -> Repo {
+    let repo = Repo::new();
+    repo.write("Cargo.toml", "[workspace]\nmembers = ['leaf']\nresolver = '2'\n");
+    repo.command(&["cargo", "generate-lockfile", "--offline"]);
+    repo
+}
+
+#[test]
+fn undeclared_builds_and_shared_relinks_are_refused() {
+    for command in [
+        "cargo build --offline -p leaf",
+        "cargo build --offline -p leaf && cargo build --offline -p leaf",
+    ] {
+        let repo = fixture();
+        repo.write(
+            "loop/tables/units.toml",
+            &format!("[[unit]]\ncheck = {command:?}\ngate = false\npaths = ['leaf']\n"),
+        );
+        repo.command(&["cargo", "fmt", "--all"]);
+        repo.commit();
+        let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+        let row = record.commands.iter().find(|c| c.command == command).unwrap();
+        assert_eq!(row.status, "failed", "undeclared build seed passed: {row:?}");
+        assert!(row.log_tail.as_deref().unwrap().contains("build"));
+    }
+}
+
+#[test]
+fn artifacts_keep_filters_cwd_environment_bins_and_no_shared_cargo() {
+    let repo = fixture();
+    repo.write("leaf/src/main.rs", "fn main() { println!(\"artifact-bin\"); }\n");
+    repo.write("leaf/tests/environment.rs", r#"
+#[test]
+fn environment() {
+    assert_eq!(std::env::current_dir().unwrap(), std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
+    assert_eq!(std::env::var("CARGO_MANIFEST_DIR").unwrap(), env!("CARGO_MANIFEST_DIR"));
+    assert_eq!(std::env::var("CARGO_PKG_NAME").unwrap(), "leaf");
+    assert_eq!(std::env::var("SLICE_VALUE").unwrap(), "two words");
+    let own = std::env::current_exe().unwrap();
+    assert!(own.parent().unwrap().parent().unwrap().join("leaf").exists(), "Cargo profile ancestry is preserved");
+    let bin = std::process::Command::new(env!("CARGO_BIN_EXE_leaf")).output().unwrap();
+    assert_eq!(bin.stdout, b"artifact-bin\n");
+    assert!(!std::process::Command::new("cargo").args(["build", "--offline", "-p", "leaf"]).status().unwrap().success());
+}
+#[test]
+fn omitted_by_filter() { panic!("filter lost"); }
+"#);
+    repo.write("loop/tables/units.toml", r#"
+[[unit]]
+check = "SLICE_VALUE='two words' cargo test --offline -p leaf --test environment environment -- --exact"
+gate = false
+paths = ["leaf"]
+"#);
+    repo.command(&["cargo", "fmt", "--all"]);
+    repo.commit();
+    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let row = record.commands.iter().find(|c| c.command.starts_with("SLICE_VALUE")).unwrap();
+    assert_eq!(row.status, "passed", "{row:?}");
+    assert_eq!(row.execution, "artifacts");
+    assert_eq!(row.dispatch_work.denied_builds, 1);
+    assert_eq!(row.dispatch_work.shared_builds, 0);
+}
+
+#[test]
+fn declared_relinker_is_alone_and_missing_ownership_is_refused() {
+    let repo = fixture();
+    repo.write("leaf/src/main.rs", "fn main() { let _open = std::fs::File::open(std::env::current_exe().unwrap()).unwrap(); std::fs::write(\"target/reading\", \"open\").unwrap(); std::thread::sleep(std::time::Duration::from_millis(50)); std::fs::remove_file(\"target/reading\").unwrap(); }\n");
+    repo.write(
+        "loop/tables/units.toml",
+        r#"
+[[unit]]
+check = "cargo run --offline -p leaf --bin leaf"
+gate = false
+paths = ["leaf"]
+[[unit]]
+check = "test ! -f target/reading && cargo build --offline -p leaf --bin leaf"
+gate = false
+paths = ["leaf"]
+builds = "This fixture relinks a shared artifact."
+quiet = true
+exclusive = ["build-directory"]
+"#,
+    );
+    repo.command(&["cargo", "fmt", "--all"]);
+    repo.commit();
+    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    assert!(record.passed, "{record:?}");
+    let writer = record.commands.iter().find(|c| c.execution == "declared-build").unwrap();
+    for reader in record.commands.iter().filter(|c| c.command != writer.command) {
+        assert!(
+            reader.start_offset_seconds + reader.seconds <= writer.start_offset_seconds
+                || writer.start_offset_seconds + writer.seconds <= reader.start_offset_seconds
+        );
+    }
+    let path = repo.directory.path().join("loop/tables/units.toml");
+    let table = std::fs::read_to_string(path).unwrap();
+    for seed in [
+        table.replace("quiet = true", "quiet = false"),
+        table.replace("exclusive = [\"build-directory\"]", "exclusive = []"),
+    ] {
+        repo.write("loop/tables/units.toml", &seed);
+        assert!(hourly::hourly(repo.directory.path(), repo.cache.path())
+            .unwrap_err()
+            .contains("builds requires"));
+    }
+}
+
+fn bounded(record: &hourly::Record) -> bool {
+    let n = record.commands.len() as u64;
+    record.dispatch_work.build_requests <= 4
+        && record.dispatch_work.source_inventories <= 4 * n
+        && record.dispatch_work.scheduler_visits <= 2 * n * n * (record.workers as u64 + 1)
+        && record.dispatch_work.artifact_write_overlaps == 0
+        && record
+            .commands
+            .iter()
+            .all(|c| c.execution == "declared-build" || c.dispatch_work.shared_builds == 0)
+}
+
+#[test]
+fn dispatcher_law_counts_commands_and_artifacts_at_eightfold_sizes() {
+    for size in [8, 64] {
+        let repo = fixture();
+        let mut table = String::new();
+        let mut source = String::new();
+        for i in 0..size {
+            table.push_str(&format!("[[unit]]\ncheck = 'cargo test --offline -p leaf --lib case_{i} -- --exact'\ngate = false\npaths = ['leaf']\n"));
+            source.push_str(&format!("#[test] fn case_{i}() {{ assert_eq!(2 + 2, 4); }}\n"));
+            repo.write(&format!("leaf/retained/{i}.txt"), "retained\n");
+        }
+        repo.write("leaf/src/lib.rs", &source);
+        repo.write("loop/tables/units.toml", &table);
+        repo.command(&["cargo", "fmt", "--all"]);
+        repo.commit();
+        let (record, _) = hourly::hourly_run(
+            repo.directory.path(),
+            repo.cache.path(),
+            2,
+            1,
+            |root, units, commands, start| hourly::parallel(root, units, commands, start, 2, 1),
+        )
+        .unwrap();
+        println!(
+            "dispatcher N={} retained={size} {:?} wall={:.6}",
+            record.commands.len(),
+            record.dispatch_work,
+            record.makespan_seconds
+        );
+        assert!(record.passed, "{record:?}");
+        assert!(bounded(&record));
+        assert_eq!(record.dispatch_work.artifact_runs, size + 2);
+        for row in record.commands.iter().filter(|c| c.command.contains("case_")) {
+            assert_eq!(row.test_cases, 1, "{row:?}");
+        }
+        let jobs: Vec<hourly::schedule::Job> = record
+            .commands
+            .iter()
+            .map(|c| hourly::schedule::Job { command: c.command.clone(), ..Default::default() })
+            .collect();
+        let visits = |seed| {
+            let mut count = 0;
+            let mut pending: Vec<_> = (0..jobs.len()).collect();
+            while let Some(i) =
+                hourly::schedule::next_counted(&jobs, &pending, &[], seed, || count += 1)
+            {
+                pending.retain(|&j| j != i);
+            }
+            count
+        };
+        assert_eq!(visits(false), record.dispatch_work.scheduler_visits);
+        let seed_start = std::time::Instant::now();
+        let seeded = visits(true);
+        println!("excess admission seed: {seeded} visits, {:?}", seed_start.elapsed());
+        let mut excess = record;
+
+        excess.dispatch_work.scheduler_visits = seeded;
+        assert!(!bounded(&excess), "excess admission scans seed");
+        excess.dispatch_work.scheduler_visits = 0;
+        excess.dispatch_work.artifact_write_overlaps = 1;
+        assert!(!bounded(&excess), "relink a running reader seed");
+    }
+}
+
+#[test]
+fn parallel_processor_readings_are_recorded_without_judgment() {
+    let repo = fixture();
+    repo.write(
+        "loop/tables/units.toml",
+        "[[unit]]\ncheck = 'true'\ngate = true\npackage = 'leaf'\nbudget_ms = 100\n",
+    );
+    let units = crate::units::Units::load(repo.directory.path(), None).unwrap();
+    let unit = units.units.iter().find(|u| u.package.as_deref() == Some("leaf")).unwrap();
+    for quiet in [false, true] {
+        let mut row = hourly::Command { command: "true".into(), ..Default::default() };
+        let mut calls = 0;
+        let interrupted = hourly::run_one(
+            repo.directory.path(),
+            &mut row,
+            Some(unit),
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            quiet,
+            true,
+            |_, _, _| {
+                calls += 1;
+                Ok(crate::process::Output {
+                    success: true,
+                    timed_out: false,
+                    code: Some(0),
+                    log: String::new(),
+                    elapsed_ms: 1,
+                    cpu_ms: 1000,
+                })
+            },
+        );
+        assert!(!interrupted);
+        assert_eq!(row.budget_judged, quiet);
+        assert_eq!(row.readings_ms, vec![1000; if quiet { 3 } else { 1 }]);
+        assert_eq!(calls, if quiet { 3 } else { 1 });
+        assert_eq!(row.status, if quiet { "failed" } else { "passed" });
+    }
+    let mut row = hourly::Command { command: "true".into(), ..Default::default() };
+    hourly::run_one(
+        repo.directory.path(),
+        &mut row,
+        Some(unit),
+        std::time::Instant::now() + std::time::Duration::from_secs(10),
+        false,
+        true,
+        crate::process::shell,
+    );
+    assert_eq!(row.status, "passed");
+    assert!(row.processor_seconds > 0.0);
+}
+
+#[test]
+fn worker_and_test_thread_settings_reach_the_real_record() {
+    if std::env::var_os("EXACT_LOOP_WORKER_SETTING_CHILD").is_some() {
+        let repo = fixture();
+        repo.command(&["cargo", "fmt", "--all"]);
+        let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+        assert_eq!((record.workers, record.test_threads), (2, 1));
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "hourly::artifact_tests::worker_and_test_thread_settings_reach_the_real_record",
+        ])
+        .env("EXACT_LOOP_WORKER_SETTING_CHILD", "1")
+        .env("EXACT_HOURLY_WORKERS", "2")
+        .env("EXACT_HOURLY_TEST_THREADS", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    for value in ["0", "wrong"] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "hourly::artifact_tests::worker_and_test_thread_settings_reach_the_real_record",
+            ])
+            .env("EXACT_LOOP_WORKER_SETTING_CHILD", "1")
+            .env("EXACT_HOURLY_WORKERS", value)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "invalid worker seed passed");
+    }
+}
+
+#[test]
+fn doctest_failures_and_declared_clippy_flags_are_not_lost() {
+    let repo = fixture();
+    repo.write(
+        "leaf/src/lib.rs",
+        "/// ```\n/// assert_eq!(leaf::value(), 2);\n/// ```\npub fn value() -> u8 { 1 }\n",
+    );
+    repo.write(
+        "loop/tables/units.toml",
+        "[[unit]]\ncheck = 'cargo test --offline -p leaf'\ngate = false\npaths = ['leaf']\n[[unit]]\ncheck = 'cargo test --offline -p leaf --doc -- --skip value'\ngate = false\npaths = ['leaf']\n",
+    );
+    repo.command(&["cargo", "fmt", "--all"]);
+    repo.commit();
+    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let row = record.commands.iter().find(|c| c.command == "cargo test --offline -p leaf").unwrap();
+    let skipped_doc = record.commands.iter().find(|c| c.command.contains("--doc --")).unwrap();
+    assert_eq!(skipped_doc.status, "passed", "doctest harness arguments: {skipped_doc:?}");
+    assert_eq!(row.status, "failed", "{row:?}");
+    assert!(row.log_tail.as_deref().unwrap().contains("doctest"));
+    repo.write("leaf/src/lib.rs", "pub fn value() -> u8 { let unused = 1; 1 }\n");
+    repo.command(&["cargo", "fmt", "--all"]);
+    repo.commit();
+    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let clippy = record.commands.iter().find(|c| c.command.starts_with("cargo clippy")).unwrap();
+    assert_eq!(clippy.status, "failed", "-D warnings seed: {clippy:?}");
+}
+
+#[test]
+fn preparations_stay_with_the_generated_input_they_check() {
+    let repo = fixture();
+    repo.write("leaf/build.rs", r#"
+fn main() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/generated");
+    println!("cargo:rerun-if-changed={}", path.display());
+    let value = std::fs::read_to_string(path).unwrap();
+    std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("value.rs"), format!("const VALUE: u8 = {};", value.trim())).unwrap();
+}
+"#);
+    repo.write("leaf/src/lib.rs", "include!(concat!(env!(\"OUT_DIR\"), \"/value.rs\"));\n#[test] fn first() { assert_eq!(VALUE, 1); }\n#[test] fn second() { assert_eq!(VALUE, 2); }\n");
+    let table = ["first", "second"].iter().enumerate().map(|(i, filter)| format!("[[unit]]\ncheck = 'cargo test --offline -p leaf --lib {filter} -- --exact'\nprepare = 'mkdir -p target && echo {} > target/generated'\ngate = false\npackage = 'leaf'\nbuilds = 'The generator selects the compilation input for this row.'\nquiet = true\nexclusive = ['build-directory']\n", i + 1)).collect::<String>();
+    repo.write("loop/tables/units.toml", &table);
+    repo.command(&["cargo", "fmt", "--all"]);
+    repo.commit();
+    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    let rows: Vec<_> =
+        record.commands.iter().filter(|c| c.command.starts_with("prepare:")).collect();
+    assert_eq!(rows.len(), 2, "{record:?}");
+    for row in rows {
+        assert_eq!(row.status, "passed", "{row:?}");
+        assert_eq!(row.test_cases, 1);
+    }
+    repo.write(
+        "loop/tables/units.toml",
+        &table.lines().filter(|l| !l.starts_with("builds =")).collect::<Vec<_>>().join("\n"),
+    );
+    let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+    for row in record.commands.iter().filter(|c| c.command.starts_with("prepare:")) {
+        assert_eq!(row.status, "failed", "undeclared generated build seed: {row:?}");
+        assert!(row.log_tail.as_deref().unwrap().contains("undeclared-build"));
+    }
+}
+
+#[test]
+fn artifacts_restore_toolchain_selection_without_parent_rustup() {
+    if std::env::var_os("EXACT_LOOP_TOOLCHAIN_CHILD").is_some() {
+        let repo = fixture();
+        repo.write(
+            "rust-toolchain.toml",
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rust-toolchain.toml"),
+            )
+            .unwrap(),
+        );
+        repo.write("leaf/src/lib.rs", "#[test] fn selected_toolchain() { assert!(!std::env::var(\"RUSTUP_TOOLCHAIN\").unwrap().is_empty()); }\n");
+        repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'cargo test --offline -p leaf --lib selected_toolchain -- --exact'\ngate = false\npackage = 'leaf'\n");
+        repo.command(&["cargo", "fmt", "--all"]);
+        repo.commit();
+        let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
+        let row =
+            record.commands.iter().find(|c| c.command.contains("selected_toolchain")).unwrap();
+        assert_eq!(row.status, "passed", "{row:?}");
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "hourly::artifact_tests::artifacts_restore_toolchain_selection_without_parent_rustup",
+            "--nocapture",
+        ])
+        .env("EXACT_LOOP_TOOLCHAIN_CHILD", "1")
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

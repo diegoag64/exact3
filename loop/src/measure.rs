@@ -133,7 +133,7 @@ pub fn selections(root: &Path, margin: Option<u64>) -> Result<serde_json::Value,
         "selections": rows, "failures": failures}))
 }
 
-fn format_drift(output: &mut Output, ceiling: usize) {
+pub(crate) fn format_drift(output: &mut Output, ceiling: usize) {
     let files: std::collections::BTreeSet<_> = output
         .log
         .lines()

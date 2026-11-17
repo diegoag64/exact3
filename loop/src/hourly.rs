@@ -1,4 +1,5 @@
 //! Workspace and unit checks run in place, after warming, under declared resources.
+mod artifacts;
 mod schedule;
 use crate::gate::tree_id;
 use crate::process::{capture, shell, tail, Output};
@@ -8,8 +9,23 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[cfg(debug_assertions)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct DispatchWork {
+    pub artifact_runs: u64,
+    pub build_requests: u64,
+    pub source_inventories: u64,
+    pub shared_builds: u64,
+    pub denied_builds: u64,
+    pub artifact_write_overlaps: u64,
+    pub scheduler_visits: u64,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Record {
+    #[cfg(debug_assertions)]
+    #[serde(default)]
+    pub dispatch_work: DispatchWork,
     pub schema: u32,
     pub passed: bool,
     pub status: String,
@@ -37,6 +53,10 @@ pub struct Record {
     pub load_before: String,
     #[serde(default)]
     pub load_after: String,
+    #[serde(default)]
+    pub workers: usize,
+    #[serde(default)]
+    pub test_threads: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -48,6 +68,9 @@ pub struct AwaitedRow {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Command {
+    #[cfg(debug_assertions)]
+    #[serde(default)]
+    pub dispatch_work: DispatchWork,
     /// The units that declare this command; empty for the workspace commands.
     pub units: Vec<String>,
     pub command: String,
@@ -62,6 +85,15 @@ pub struct Command {
     pub processor_seconds: f64,
     pub log_tail: Option<String>,
     pub readings_ms: Vec<u64>,
+    #[serde(default)]
+    pub budget_judged: bool,
+    #[serde(default)]
+    pub execution: String,
+    #[serde(default)]
+    pub build_seconds: f64,
+    #[cfg(debug_assertions)]
+    #[serde(default)]
+    pub test_cases: u64,
 }
 
 const WORKSPACE: [&str; 3] = [
@@ -75,9 +107,13 @@ pub fn hourly(
     root: &std::path::Path,
     cache: &std::path::Path,
 ) -> Result<(Record, PathBuf), String> {
-    let workers = worker_count(std::thread::available_parallelism())?;
-    hourly_run(root, cache, |root, units, commands, start| {
-        parallel(root, units, commands, start, workers)
+    let workers =
+        setting("EXACT_HOURLY_WORKERS", || worker_count(std::thread::available_parallelism()))?;
+    let test_threads = setting("EXACT_HOURLY_TEST_THREADS", || {
+        setting("RUST_TEST_THREADS", || worker_count(std::thread::available_parallelism()))
+    })?;
+    hourly_run(root, cache, workers, test_threads, |root, units, commands, start| {
+        parallel(root, units, commands, start, workers, test_threads)
     })
 }
 
@@ -93,12 +129,12 @@ pub(crate) fn hourly_with(
     cache: &std::path::Path,
     mut execute: impl FnMut(&std::path::Path, &str, Instant) -> Result<Output, String>,
 ) -> Result<(Record, PathBuf), String> {
-    hourly_run(root, cache, |root, units, commands, start| {
+    hourly_run(root, cache, 1, 1, |root, units, commands, start| {
         let deadline = start + Duration::from_secs(365 * 24 * 3600);
         for command in commands {
             command.start_offset_seconds = start.elapsed().as_secs_f64();
             let unit = unit_for(units, command);
-            if run_one(root, command, unit, deadline, &mut execute) {
+            if run_one(root, command, unit, deadline, true, false, &mut execute) {
                 return true;
             }
         }
@@ -109,6 +145,8 @@ pub(crate) fn hourly_with(
 fn hourly_run(
     root: &std::path::Path,
     cache: &std::path::Path,
+    workers: usize,
+    test_threads: usize,
     run: impl FnOnce(&std::path::Path, &Units, &mut [Command], Instant) -> bool,
 ) -> Result<(Record, PathBuf), String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
@@ -159,6 +197,19 @@ fn hourly_run(
         })
         .collect();
     let record = Record {
+        #[cfg(debug_assertions)]
+        dispatch_work: commands.iter().fold(DispatchWork::default(), |mut total, c| {
+            total.source_inventories += c.dispatch_work.source_inventories;
+            total.build_requests += c.dispatch_work.build_requests;
+            total.artifact_runs += c.dispatch_work.artifact_runs;
+            total.shared_builds += c.dispatch_work.shared_builds;
+            total.denied_builds += c.dispatch_work.denied_builds;
+            total.artifact_write_overlaps += c.dispatch_work.artifact_write_overlaps;
+            total.scheduler_visits += c.dispatch_work.scheduler_visits;
+            total
+        }),
+        workers,
+        test_threads,
         makespan_seconds,
         processor_seconds: commands.iter().map(|c| c.processor_seconds).sum(),
         quiet_seconds: commands
@@ -203,13 +254,19 @@ fn run_one(
     command: &mut Command,
     unit: Option<&crate::units::Unit>,
     unbounded: Instant,
+    quiet: bool,
+    prepared: bool,
     mut execute: impl FnMut(&std::path::Path, &str, Instant) -> Result<Output, String>,
 ) -> bool {
+    #[cfg(debug_assertions)]
+    {
+        command.dispatch_work.source_inventories += 2;
+    }
     let before = source_key(root);
     let mut interrupted = false;
     let result: Result<Output, String> = (|| {
         let mut missing = Vec::new();
-        for requirement in unit.into_iter().flat_map(|u| &u.requires) {
+        for requirement in unit.filter(|_| !prepared).into_iter().flat_map(|u| &u.requires) {
             let output = shell(root, requirement, unbounded)?;
             command.processor_seconds += output.cpu_ms as f64 / 1000.0;
             if !output.success {
@@ -220,8 +277,9 @@ fn run_one(
             return Err(format!("missing requirements: {}", missing.join(", ")));
         }
         let mut readings = Vec::new();
-        for _ in 0..if unit.is_some_and(|u| u.gate()) { 3 } else { 1 } {
-            let output = if let Some(unit) = unit {
+        command.budget_judged = quiet && unit.is_some_and(|u| u.gate());
+        for _ in 0..if command.budget_judged { 3 } else { 1 } {
+            let mut output = if let Some(unit) = unit.filter(|_| !prepared) {
                 crate::measure::reading(unit, |step, _| {
                     let result = execute(root, step, unbounded);
                     if let Ok(output) = &result {
@@ -238,6 +296,21 @@ fn run_one(
                     crate::process::command_output(result)?
                 }
             };
+            if prepared {
+                if let Some(ceiling) = unit.and_then(|u| u.max_format_files) {
+                    crate::measure::format_drift(&mut output, ceiling);
+                }
+            }
+            #[cfg(debug_assertions)]
+            {
+                command.test_cases += output
+                    .log
+                    .lines()
+                    .filter_map(|l| {
+                        l.strip_prefix("running ")?.split_once(' ')?.0.parse::<u64>().ok()
+                    })
+                    .sum::<u64>();
+            }
             command.seconds += output.elapsed_ms as f64 / 1000.0;
 
             if unit.is_some_and(|u| u.gate()) {
@@ -246,7 +319,7 @@ fn run_one(
             readings.push(output);
         }
         let mut output = readings.into_iter().min_by_key(|o| o.success).unwrap();
-        if let Some(unit) = unit.filter(|u| u.gate()) {
+        if let Some(unit) = unit.filter(|_| command.budget_judged) {
             let smallest = *command.readings_ms.iter().min().unwrap();
             if smallest > unit.budget_ms.unwrap() {
                 output.success = false;
@@ -316,19 +389,112 @@ fn parallel(
     commands: &mut [Command],
     start: Instant,
     workers: usize,
+    test_threads: usize,
 ) -> bool {
     let deadline = start + Duration::from_secs(365 * 24 * 3600);
-    let warm: Vec<_> = commands
-        .iter()
-        .enumerate()
-        .filter_map(|(i, c)| {
-            units.units.iter().any(|u| c.units.contains(&u.id) && u.warm).then_some(i)
-        })
-        .collect();
-    for i in warm {
-        let unit = unit_for(units, &commands[i]);
-        if run_at(root, &mut commands[i], unit, deadline, start) {
-            return true;
+    if let Err(e) = std::fs::create_dir_all(root.join("target")) {
+        for c in commands {
+            c.status = "failed".into();
+            c.log_tail = Some(e.to_string());
+        }
+        return false;
+    }
+    let storage = match tempfile::tempdir_in(root.join("target")) {
+        Ok(storage) => storage,
+        Err(e) => {
+            for c in commands {
+                c.status = "failed".into();
+                c.log_tail = Some(e.to_string());
+            }
+            return false;
+        }
+    };
+    let mut plans = Vec::new();
+    let mut compiled = std::collections::BTreeMap::<String, artifacts::Plan>::new();
+    for (i, command) in commands.iter_mut().enumerate() {
+        let unit = unit_for(units, command);
+        let check = unit.map_or(command.command.as_str(), |u| u.check.as_str());
+        let declared = unit.is_some_and(|u| u.builds.is_some());
+        let begun = Instant::now();
+        let build_offset = begun.duration_since(start).as_secs_f64();
+        #[cfg(debug_assertions)]
+        {
+            command.dispatch_work.source_inventories += 2;
+        }
+        let before = source_key(root);
+        let mut plan = (|| {
+            if let Some(u) = unit {
+                let missing = u.missing(root, deadline)?;
+                if !missing.is_empty() {
+                    return Err(format!("missing requirements: {}", missing.join(", ")));
+                }
+            }
+            if !declared && (check.starts_with("cargo build ") && !unit.is_some_and(|u| u.warm)) {
+                return Err("undeclared-build: declare builds with a reason and quiet build-directory ownership".into());
+            }
+            if let Some(key) = artifacts::Plan::key(check)
+                .filter(|_| !declared && unit.is_none_or(|u| u.prepare.is_none()))
+            {
+                command.execution = "artifacts".into();
+                if let Some(plan) = compiled.get(&key) {
+                    return Ok(Some(plan.for_command(check)));
+                }
+                let plan = artifacts::Plan::build(
+                    root,
+                    check,
+                    &storage.path().join(i.to_string()),
+                    deadline,
+                )?;
+                #[cfg(debug_assertions)]
+                {
+                    command.dispatch_work.build_requests += 1;
+                }
+                command.processor_seconds += plan.build_cpu as f64 / 1000.0;
+                if plan.cacheable() {
+                    compiled.insert(key, plan.clone());
+                }
+                Ok(Some(plan))
+            } else {
+                command.execution = if declared { "declared-build" } else { "shell" }.into();
+                Ok(None)
+            }
+        })();
+        if !plan.as_ref().err().is_some_and(|reason| reason.starts_with("interrupted"))
+            && !matches!(
+                before.and_then(|key| source_key(root).map(|after| key == after)),
+                Ok(true)
+            )
+        {
+            plan = Err(
+                "working-tree-changed: preparation changed tracked inputs; restore them and retry"
+                    .into(),
+            );
+        }
+        command.build_seconds = begun.elapsed().as_secs_f64();
+        match plan {
+            Ok(plan) => {
+                if unit.is_some_and(|u| u.warm) && plan.is_some() {
+                    command.status = "passed".into();
+                    command.start_offset_seconds = build_offset;
+                    command.seconds = command.build_seconds;
+                }
+                plans.push(plan);
+            }
+            Err(reason) => {
+                if reason.starts_with("interrupted") {
+                    command.status = "interrupted".into();
+                    command.log_tail = Some(reason);
+                    return true;
+                }
+                command.status =
+                    if reason.starts_with("missing requirements:") { "skipped" } else { "failed" }
+                        .into();
+                if command.status == "failed" && unit.is_some_and(|u| u.awaited.is_some()) {
+                    command.status = "awaited".into();
+                }
+                command.log_tail = Some(reason);
+                plans.push(None);
+            }
         }
     }
     let recorded: Vec<schedule::Job> = serde_json::from_str(include_str!("hourly/recorded.json"))
@@ -360,21 +526,97 @@ fn parallel(
         .collect();
     let mut active: Vec<(usize, usize)> = vec![];
     let mut interrupted = false;
+    #[cfg(debug_assertions)]
+    let mut visits = 0;
     std::thread::scope(|scope| {
         let (send, receive) = std::sync::mpsc::channel();
         loop {
             while !interrupted && active.len() < workers {
                 let indices: Vec<_> = active.iter().map(|r| r.0).collect();
-                let Some(i) = schedule::next(&jobs, &pending, &indices) else { break };
+                let Some(i) = schedule::next_counted(&jobs, &pending, &indices, false, || {
+                    #[cfg(debug_assertions)]
+                    {
+                        visits += 1;
+                    }
+                }) else {
+                    break;
+                };
                 pending.retain(|&p| p != i);
                 let worker = (0..workers).find(|w| active.iter().all(|r| r.1 != *w)).unwrap();
-                active.push((i, worker));
                 let mut command = commands[i].clone();
+                #[cfg(debug_assertions)]
+                if !active.is_empty()
+                    && (command.execution == "declared-build"
+                        || active.iter().any(|(j, _)| commands[*j].execution == "declared-build"))
+                {
+                    command.dispatch_work.artifact_write_overlaps += 1;
+                }
+                active.push((i, worker));
                 command.worker = worker;
                 let send = send.clone();
+                let plan = &plans[i];
+                let storage_path = storage.path();
+                let alone = jobs[i].quiet
+                    || jobs[i].exclusive.iter().any(|r| r == "checkout")
+                    || workers == 1;
+                let comparable = plan.as_ref().is_none_or(|p| p.cacheable());
                 scope.spawn(move || {
                     let unit = unit_for(units, &command);
-                    let interrupted = run_at(root, &mut command, unit, deadline, start);
+                    let prepared = plan.is_some()
+                        || unit.is_none_or(|u| u.prepare.is_none() && u.builds.is_none());
+                    let begun = Instant::now();
+                    command.start_offset_seconds = begun.duration_since(start).as_secs_f64();
+                    let result = artifacts::Guard::new(
+                        root,
+                        storage_path,
+                        unit.is_some_and(|u| u.builds.is_some()),
+                        test_threads,
+                    );
+                    let interrupted = match result {
+                        Ok(guard) => {
+                            #[cfg(debug_assertions)]
+                            let mut artifact_runs = 0;
+                            let interrupted = run_one(
+                                root,
+                                &mut command,
+                                unit,
+                                deadline,
+                                alone && comparable,
+                                prepared,
+                                |_, step, deadline| match plan {
+                                    Some(plan) => {
+                                        #[cfg(debug_assertions)]
+                                        {
+                                            artifact_runs += plan.runs.len() as u64;
+                                        }
+                                        plan.execute(&guard, deadline, test_threads)
+                                    }
+                                    None => guard.shell(
+                                        if prepared {
+                                            unit.map_or(step, |u| u.check.as_str())
+                                        } else {
+                                            step
+                                        },
+                                        deadline,
+                                    ),
+                                },
+                            );
+                            #[cfg(debug_assertions)]
+                            {
+                                command.dispatch_work.artifact_runs += artifact_runs;
+                                let (builds, denied) = guard.counts();
+                                command.dispatch_work.shared_builds += builds;
+                                command.dispatch_work.denied_builds += denied;
+                            }
+                            interrupted
+                        }
+                        Err(reason) => {
+                            command.status = "failed".into();
+                            command.log_tail = Some(reason);
+                            false
+                        }
+                    };
+                    command.seconds = begun.elapsed().as_secs_f64();
                     let _ = send.send((i, command, interrupted));
                 });
             }
@@ -387,20 +629,10 @@ fn parallel(
             active.retain(|r| r.0 != i);
         }
     });
-    interrupted
-}
-
-fn run_at(
-    root: &std::path::Path,
-    command: &mut Command,
-    unit: Option<&crate::units::Unit>,
-    deadline: Instant,
-    start: Instant,
-) -> bool {
-    let begun = Instant::now();
-    command.start_offset_seconds = begun.duration_since(start).as_secs_f64();
-    let interrupted = run_one(root, command, unit, deadline, shell);
-    command.seconds = begun.elapsed().as_secs_f64();
+    #[cfg(debug_assertions)]
+    if let Some(c) = commands.first_mut() {
+        c.dispatch_work.scheduler_visits += visits;
+    }
     interrupted
 }
 
@@ -419,3 +651,23 @@ fn source_key(root: &std::path::Path) -> Result<String, String> {
     }
     Ok(crate::tree::digest([bytes.as_slice()]))
 }
+
+#[cfg(test)]
+#[path = "tests/artifacts.rs"]
+mod artifact_tests;
+
+fn setting(name: &str, default: impl FnOnce() -> Result<usize, String>) -> Result<usize, String> {
+    match std::env::var(name) {
+        Ok(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|v| *v > 0)
+            .ok_or_else(|| format!("{name} needs a positive integer")),
+        Err(std::env::VarError::NotPresent) => default(),
+        Err(e) => Err(format!("{name}: {e}")),
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/hourly_measure.rs"]
+mod measurements;

@@ -274,8 +274,11 @@ fn a_tool_version_change_invalidates_the_receipt() {
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
         let stdout = String::from_utf8(output.stdout).unwrap();
-        serde_json::from_str::<Verdict>(stdout.lines().find(|l| l.starts_with('{')).unwrap())
-            .unwrap()
+        stdout
+            .lines()
+            .filter_map(|line| line.find('{').map(|at| &line[at..]))
+            .find_map(|line| serde_json::from_str::<Verdict>(line).ok())
+            .expect("the child gate prints its JSON verdict, including beside test progress")
     };
     assert_eq!(reuse(&run()), [false]);
     assert_eq!(reuse(&run()), [true]);

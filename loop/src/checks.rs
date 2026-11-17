@@ -202,6 +202,24 @@ pub(crate) fn for_gate(
     }
 }
 
+/// Submission messages are refused before discovery, building or integration.
+pub(crate) fn submission_message(message: &str, deny: Option<&Path>) -> Result<(), String> {
+    let mut report = CheckReport::default();
+    Patterns::load(deny)?.scan("submission", message, true, false, &mut report);
+    if report.findings.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "message: {}; edit the submission message and retry",
+        report
+            .findings
+            .iter()
+            .map(|f| format!("{} at line {}", f.category, f.line))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
 /// Checks the working tree and the commit messages of `range`.
 pub fn check(options: &CheckOptions) -> Result<CheckReport, String> {
     let start = Instant::now();

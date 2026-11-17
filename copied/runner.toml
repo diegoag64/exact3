@@ -93,7 +93,9 @@ warm_result = "6 passed; 182 assertions"
 [[copy.verification]]
 name = "chrome"
 check = "bun canvas/tests/cases.mjs --chrome"
-exclusive = ["browser", "bun-install"]
+exclusive = ["build-directory", "browser", "bun-install"]
+builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
+quiet = true
 prepare = "bun install --frozen-lockfile"
 gate = false
 warm_wall_seconds = 0.011
@@ -139,6 +141,9 @@ paths = ["semantics/vm-extract", "runner/src/machine.rs"]
 [[copy.verification]]
 name = "difftest"
 check = "cargo run -p contract-difftest -- corpus"
+exclusive = ["build-directory"]
+builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
+quiet = true
 prepare = "cd semantics && bun install --frozen-lockfile"
 gate = false
 requires = ["command -v lake"]

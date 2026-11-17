@@ -46,6 +46,7 @@ fn submit_with(
     options: &SubmitOptions,
     mut run_gate: impl FnMut(&GateOptions) -> Verdict,
 ) -> QueueVerdict {
+    let started = Instant::now();
     let mut verdict = QueueVerdict { schema: 1, ..QueueVerdict::default() };
     if let Err(reason) = integrate(options, &mut verdict, &mut run_gate) {
         verdict.failures.push(Finding {
@@ -61,6 +62,7 @@ fn submit_with(
             },
         });
     }
+    verdict.wall_ms = started.elapsed().as_millis() as u64;
     verdict.passed = verdict.landed.is_some();
     verdict
 }
@@ -82,6 +84,7 @@ fn integrate(
     if options.owner_override.as_ref().is_some_and(|r| r.trim().is_empty()) {
         return Err("--owner-override needs a reason".into());
     }
+    crate::checks::submission_message(&options.message, options.deny.as_deref())?;
     let root = options.root.canonicalize().map_err(|e| e.to_string())?;
     let common =
         PathBuf::from(git(&root, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
