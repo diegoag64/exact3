@@ -10,6 +10,45 @@
 use contract_lower::{style_names::STYLE_NAMES, tags::AttrTarget};
 use exact_kernel::{Dimension, RowValue, StyleId, StyleProps};
 
+/// Root percentages read the document's dynamic viewport, with CSS 2's fallback.
+/// Overflow stays on the document unless an authored element establishes a scroller.
+pub(crate) const ROOT_CHAIN: &str = "html{height:100%;height:100dvh}body{height:100%}";
+pub(crate) const ROOT_HEIGHT_ROWS: [StyleId; 3] =
+    [StyleId::Height, StyleId::MinHeight, StyleId::MaxHeight];
+
+pub(crate) fn root_value(style: &StyleProps) -> bool {
+    ROOT_HEIGHT_ROWS
+        .iter()
+        .any(|id| matches!(style.get(*id), RowValue::Dimension(d) if d.has_percent()))
+}
+
+/// Inspect every finite alternative, including roots in initially hidden regions.
+/// An embedded fragment instead reads its host-supplied containing block (LLP 1172.011 E14).
+pub(crate) fn root_height(plan: &crate::plan::Plan) -> bool {
+    let mut needed = false;
+    for node in plan.nodes.iter().filter(|n| n.parent.is_none()) {
+        let scope = node.arm.map_or_else(crate::expr::Scope::default, |arm| {
+            crate::expr::Scope::at_arm(plan, arm)
+        });
+        for b in node.bindings.iter().map(|id| plan.binding(id)).filter(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && ROOT_HEIGHT_ROWS.iter().any(|id| *id as u16 == b.id)
+        }) {
+            // Projection reports any invalid value through the normal style acceptance path.
+            let _ = crate::expr::finite(plan, b.expr, &scope, &mut |value| {
+                let mut style = StyleProps::default();
+                if !exact_runner::bridge::unsets(b.id, value) {
+                    exact_runner::bridge::set_binding_style(&mut style, &b, value, plan)
+                        .map_err(|e| format!("{e:?}"))?;
+                    needed |= root_value(&style);
+                }
+                Ok(String::new())
+            });
+        }
+    }
+    needed
+}
+
 /// How a printed row's value becomes CSS text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Printer {

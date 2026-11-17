@@ -403,29 +403,30 @@ fn prepare_inner(
         if let Some(status) = page.head.status {
             statuses.insert(file.clone(), status);
         }
+        let root_css = if page.root_height {
+            projection::styles::ROOT_CHAIN
+        } else if routes::joined(&plan) {
+            "html,body{height:100%}"
+        } else {
+            ""
+        };
         let html = match &options.fragment {
-            None => head::document(document(title, lang, &page.html), &page.head)
-                .and_then(|html| projection::props::document(&plan, html))
-                .map_err(|why| {
-                    refusal(
-                        diagnostic::STATIC,
-                        why,
-                        "Give the standalone document one constant viewport-fit",
-                    )
-                })?,
+            None => head::document(
+                output::document(title, lang, &page.html, root_css),
+                &page.head,
+            )
+            .and_then(|html| projection::props::document(&plan, html))
+            .map_err(|why| {
+                refusal(
+                    diagnostic::STATIC,
+                    why,
+                    "Give the standalone document one constant viewport-fit",
+                )
+            })?,
             Some(root) => format!(
                 "<style>@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif}}}}</style>{}",
                 page.html
             ),
-        };
-        let html = if routes::joined(&plan) {
-            html.replacen(
-                "<style>body{margin:0",
-                "<style>html,body{height:100%}body{margin:0",
-                1,
-            )
-        } else {
-            html
         };
         for (path, range) in page.elements {
             elements.insert(format!("{url}#{path}"), range);
@@ -574,8 +575,7 @@ fn routes(plan: &crate::plan::Plan) -> Result<Vec<(String, String)>, Box<Diagnos
 }
 
 pub(crate) fn document(title: &str, lang: &str, content: &str) -> String {
-    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><style>body{{margin:0;font:1rem system-ui,sans-serif}}</style></head><body>{content}</body></html>",
-        projection::escape(lang), projection::escape(title))
+    output::document(title, lang, content, "")
 }
 
 #[cfg(test)]

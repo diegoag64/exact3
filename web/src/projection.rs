@@ -3,7 +3,7 @@ use crate::{
     provenance,
 };
 use exact_diag::{Diagnostic, Range};
-use exact_kernel::{Kernel, NodeRef, NodeType, PropId, RowValue, StyleId};
+use exact_kernel::{Kernel, NodeRef, NodeType, PropId, StyleId};
 use exact_runner::Runner;
 use std::{collections::BTreeMap, path::Path};
 #[path = "nodes.rs"]
@@ -29,6 +29,7 @@ pub(crate) fn escape(text: &str) -> String {
 #[derive(Default)]
 pub(crate) struct Page {
     pub html: String,
+    pub root_height: bool,
     pub head: exact_runner::head::Head,
     pub elements: BTreeMap<String, Range>,
     active: crate::active::Active,
@@ -58,8 +59,11 @@ pub(crate) fn project(
     if census.development {
         census.sites = provenance::sites(plan, map, app).map_err(unsupported)?;
     }
-    let mut page = Page::default();
-    page.head = runner.head();
+    let mut page = Page {
+        root_height: live && styles::root_height(plan),
+        head: runner.head(),
+        ..Page::default()
+    };
     let mut context = Context {
         plan,
         map,
@@ -154,6 +158,9 @@ fn emit_checked(
         .site_of(node.id)
         .ok_or_else(|| unsupported("A node lacks its plan site"))?
         .0;
+    if node.is_root {
+        page.root_height |= styles::root_value(node.style);
+    }
     if census.native {
         let row = plan.node(site);
         for key in row
@@ -179,14 +186,6 @@ fn emit_checked(
     let range = provenance::range(map, site.0 as usize, app).map_err(unsupported)?;
     let requirement = if node.is_inline_run() {
         Some("inline run projection")
-    } else if node.is_root
-        && !crate::routes::joined(plan)
-        && matches!(
-            node.style.get(StyleId::Height),
-            RowValue::Dimension(exact_kernel::Dimension::Percent(_))
-        )
-    {
-        Some("a percentage-height root containing block")
     } else {
         None
     };

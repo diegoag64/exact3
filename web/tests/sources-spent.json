@@ -1,7 +1,7 @@
 {
   "apps/notes/404.html": {
-    "after_brotli": 9833,
-    "after_raw": 35324,
+    "after_brotli": 9835,
+    "after_raw": 35350,
     "after_script": 34213,
     "after_script_brotli": 9581,
     "before_brotli": 7339,
@@ -12,8 +12,8 @@
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   },
   "apps/notes/index.html": {
-    "after_brotli": 9712,
-    "after_raw": 34733,
+    "after_brotli": 9725,
+    "after_raw": 34759,
     "after_script": 34213,
     "after_script_brotli": 9581,
     "before_brotli": 7233,
@@ -24,8 +24,8 @@
     "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
   },
   "apps/notes/routes/1.html": {
-    "after_brotli": 9787,
-    "after_raw": 35099,
+    "after_brotli": 9801,
+    "after_raw": 35125,
     "after_script": 34213,
     "after_script_brotli": 9581,
     "before_brotli": 7302,

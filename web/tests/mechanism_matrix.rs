@@ -208,10 +208,47 @@ fn mechanisms() -> Vec<Mechanism> {
         "",
     ));
     rows.push(row("mutation-refresh", "mutation.rs:script(refreshes)", "source read@() as shape string[]\n  url \"https://matrix.example/rows\"\nsource write@() as shape string\n  url \"https://matrix.example/save\"\n", "  resource rows@ = read@() when false as shape string[] else empty()\n  mutation @ as shape string refreshes rows@\n  action save@\n    send @ = write@()\n", "      text (match @ { case some(v) => v, case none => \"None\" }) testId=\"@\"\n      button press=save@\n        text \"Save\"\n", "None"));
+    rows.push(row(
+        "field-derive",
+        "derive.rs:dependencies; bindings.rs:inputs",
+        "shape Box@\n  value: number\n  other: number\n",
+        "  state box@ = Box@(value=1, other=9)\n  derive @ = box@.value\n  action edit@\n    box@ = Box@(value=box@.value, other=10)\n",
+        "      text `${@}` testId=\"@\"\n      input submit=edit@ aria-label=\"Field\"\n",
+        "1",
+    ));
+    rows.push(row(
+        "parsed-row-number",
+        "expr.rs:call(ParseNumber); number_rows.rs:wire",
+        "shape Number@\n  price: string\n",
+        "  state @ = [Number@(price=\"12\")]\n  action edit@\n    @ = [Number@(price=\"24\")]\n",
+        "      column testId=\"@\"\n        for item in @ key=item.price\n          text (match parseNumber(item.price) { case some(n) => n.toString(), case none => \"None\" })\n      input submit=edit@ aria-label=\"Row number\"\n",
+        "12",
+    ));
+    rows.push(row(
+        "scalar-leaf",
+        "leaf_updates.rs:slots; leaf_updates.rs:wire",
+        "",
+        "  mutation transaction@ as shape string\n  state @ = \"Draft\"\n  state rows@ = [\"One\", \"Two\"]\n  action edit@(value: string)\n    @ = value\n",
+        "      column testId=\"@\"\n        for item in rows@ key=item\n          text @\n      input value=@ input=edit@ aria-label=\"Leaf\"\n",
+        "DraftDraft",
+    ));
+    rows.push(row(
+        "root-height",
+        "styles.rs:ROOT_HEIGHT_ROWS; output.rs:document",
+        "",
+        "",
+        "      text \"Root\" testId=\"@\"\n",
+        "Root",
+    ));
     rows
 }
 fn source(rows: &[Mechanism], ids: &[usize]) -> String {
     let mut result = String::new();
+    let height = if ids.iter().any(|i| rows[*i].name == "root-height") {
+        " height=\"100%\""
+    } else {
+        ""
+    };
     let routed = ids.iter().any(|i| {
         [
             "routes",
@@ -244,14 +281,14 @@ fn source(rows: &[Mechanism], ids: &[usize]) -> String {
     if routed {
         if let Some(i) = ids.iter().find(|i| rows[**i].name == "navigation-listener") {
             result.push_str(&format!(
-                "  view\n    main navigationKey=`${{top(nav).id}}` navigate=navigatem{i}\n"
+                "  view\n    main navigationKey=`${{top(nav).id}}` navigate=navigatem{i}{height}\n"
             ));
         } else {
-            result.push_str("  view\n    main\n");
+            result.push_str(&format!("  view\n    main{height}\n"));
         }
         result.push_str("      link href=\"/away\"\n        text \"Away\"\n");
     } else {
-        result.push_str("  view\n    column\n");
+        result.push_str(&format!("  view\n    column{height}\n"));
     }
     for &i in ids {
         result.push_str(&rows[i].view.replace('@', &format!("m{i}")));
@@ -310,7 +347,7 @@ fn qualifies(name: &str, exit: i32, findings: &[exact_diag::Diagnostic]) -> bool
 fn every_mechanism_and_pair_publishes() {
     let start = Instant::now();
     let rows = mechanisms();
-    assert_eq!(rows.len(), 60);
+    assert_eq!(rows.len(), 64);
     let inputs = cases(rows.len());
     let temp = tempfile::tempdir().unwrap();
     let mut results = vec![];

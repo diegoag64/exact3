@@ -1544,7 +1544,7 @@ paths = ["toolchain", "cli", "session", "web", "tools/browser", "apps/hello", "a
 requires = ["test $(uname -sm | tr ' ' '-') = Linux-x86_64", "test -f \"$EXACT_TOOLCHAIN_PACK_ORIGIN/pack.json\"", "command -v strace", "test -x \"$CHROME\""]
 reason = "The unchanged routed notes page opens at /missing, shows its not-found title and closes in fifteen cold and warm real-browser runs, beside fifteen hostless hello pairs. This positive control must pass and does not qualify the browser hello bar."
 [[unit]]
-check = "cargo test -p exact-static-web --test root --test root-markup --test root-repeat --test root-route --test root-multi --test root-submit --test root-assets --test root-full --test root-static"
+check = "cargo test -p exact-static-web --test root --test root_height --test root-markup --test root-repeat --test root-route --test root-multi --test root-submit --test root-assets --test root-full --test root-static"
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture", "trials/app-census"]
@@ -1553,12 +1553,12 @@ reason = "Root lowering compares finite CSS, cold and live metadata, reader piec
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
 quiet = true
-check = "bun test web/tests/root-browser.test.mjs"
+check = "bun test web/tests/root-browser.test.mjs web/tests/root-height-browser.test.mjs"
 exclusive = ["build-directory", "browser"]
 gate = false
 package = "exact-static-web"
 paths = ["web", "apps/web-fixture", "runner", "tools/browser/launch.mjs"]
-reason = "Chrome compares finite style alternatives across state and row frames with the runner and refuses wrong branches, wrong row frames and missing CSS units."
+reason = "Chrome compares finite alternatives and root sizing across three viewport sizes and two mounts, document and root scrolling, footer pinning, safe-area insets and viewport resizing; emitted geometry and excess-work seeds must refuse."
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."

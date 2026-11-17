@@ -85,11 +85,13 @@ fn inline_runs_are_refused_at_the_run() {
 }
 
 #[test]
-fn percentage_height_root_is_refused_at_the_root() {
+fn percentage_height_root_has_a_definite_document_basis() {
     let source = "component App\n  view\n    column height=\"100%\"\n      text \"Full height\"\n";
     let (_temp, request) = fixture(source);
-    let d = refused(&request, "percentage-height root");
-    assert_eq!(d.range.unwrap().line, 3);
+    let result = build(&request);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+    assert!(html.contains(super::projection::styles::ROOT_CHAIN));
 }
 
 const NOTFOUND: &str = "routes nav\n  tab home \"/\" render=build\n  notfound render=build\ncomponent App\n  view\n    column\n      if top(nav).name == \"notfound\"\n        text \"Authored missing page\"\n      else\n        text \"Home\"\n";
