@@ -935,3 +935,11 @@ seeded = "cargo test -p exact-apple-tool --test vectors"
 interface = "apple/vectors/swift/VectorRecord.swift"
 ceiling = 700
 grow = []
+
+[[piece]]
+path = "engine/wire"
+check = "cargo test -p exact-engine-wire"
+seeded = "cargo test -p exact-engine-wire seeded_"
+interface = "engine/wire/src/lib.rs"
+ceiling = 600
+grow = [[717, "Session lifecycle, compact cancellation, admitted signatures, framing, terminal decisions and every compatible adverse pair follow one policy table; observed map and copy primitives refuse unannotated work and empty maps release ended-call storage"]]

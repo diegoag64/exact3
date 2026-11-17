@@ -207,10 +207,11 @@ pub(super) fn acceptance() {
             .collect();
         durations.push(compile);
         let runs = replay(&jobs, &durations, &early, compile);
-        // The viewport row adds its measured 27.391 s to the declared replay.
-        let ceiling = if cold { 8540.0 } else { 7048.0 };
-        assert!(accepts(&jobs, &durations, &runs, &early, ceiling));
+        // The viewport and wire rows retain both measured phase contributions.
+        let ceiling = if cold { 8557.0 } else { 7063.0 };
         let makespan = finish(&runs);
+        println!("OBSERVED_REPLAY cold={cold} makespan={makespan} ceiling={ceiling}");
+        assert!(accepts(&jobs, &durations, &runs, &early, ceiling));
         println!("REAL_REPLAY {} rows={} readers={} shared-writers={} early={} compile={compile:.3}s makespan={makespan:.3}s",
             if cold { "cold" } else { "warm" }, rows.len(), jobs.iter().filter(|j| !j.reads.is_empty()).count(),
             jobs.iter().take(rows.len()).filter(|j| j.exclusive.iter().any(|r| r == "build-directory")).count(), early.iter().filter(|&&e| e).count());

@@ -1854,6 +1854,17 @@ budget_ms = 3100
 reason = "Every tracked or unignored Cargo.lock beside a manifest must satisfy Cargo offline before landing. All manifests and locks are inputs; source-only changes reuse the receipt. The layout trial's existing preparation supplies its generated patch manifest. Cargo permits extra unused packages; pruning those is outside this freshness check."
 
 [[unit]]
+check = "cargo test -p exact-engine-wire"
+gate = false
+package = "exact-engine-wire"
+paths = ["engine/wire", "engine/api/src/lib.rs", "model/src/protocol.rs", "model/src/engine.rs", "model/src/record.rs", "location/src/model.rs"]
+requires = ["command -v bun"]
+builds = "Acceptance compiles mutated Rust readers and reference states in target/wire-tests."
+exclusive = ["build-directory"]
+block_on_dependency_change = true
+reason = "Both wire codecs, door-field comparison, rule-derived adverse cases, native evidence and counted cost laws run hourly because the engine's blocking selection has no processor headroom. Rust alone generates the interface; Bun executes only acceptance tests."
+
+[[unit]]
 check = "bun test web/tests/viewport-browser.test.mjs"
 builds = "The viewport browser check builds its release and development fixture publications through Cargo."
 exclusive = ["build-directory", "browser"]

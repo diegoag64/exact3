@@ -38,6 +38,7 @@ members = [
     "engine/slice",
     "engine/shell",
     "engine/worker",
+    "engine/wire",
     "explore",
     "explore-runner",
     "filesystem",

@@ -858,6 +858,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-engine-wire"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-engine-api",
+ "exact-engine-calls",
+ "exact-engine-carrier",
+ "exact-engine-interim",
+ "exact-plan",
+ "exact-runner",
+ "quote",
+ "serde_json",
+ "syn 2.0.119",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "exact-engine-worker"
 version = "0.1.0"
 dependencies = [

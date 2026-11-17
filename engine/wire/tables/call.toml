@@ -1,0 +1,543 @@
+# LLP 1177.023 §6 step 1; LLP 1172.005 E11, E12, E20.
+[protocol]
+policy_status = "1177.023/step1: settled interface rules."
+version = 1
+max_payload = 16777216
+max_text = 4096
+encoding = "Little-endian integers; text and bytes have a u32 byte length; exact frame, no padding."
+payload = "The plan value encoding, unchanged; Call.payload is one list of arguments."
+ownership = "Post the writer's ArrayBuffer with its transfer list. The receiver owns it; the sender's view is detached."
+version_disagreement = "1177.023/step1-limits: retire the named generation, report VersionDisagreement and require a reload."
+watchdog_expiry = "1177.023/step1-retirement: TurnLimit names watchdog expiry; no watchdog duration or module heap profile is chosen here."
+retiring_failures = ["Trap", "TurnLimit", "VersionDisagreement", "Retired"]
+oversized = "Refuse before allocation or dispatch with PayloadTooLarge; an incoming rejected frame consumes no call."
+limits = "Transport policy: 16 MiB per payload and 4096 UTF-8 bytes per metadata string; not a module heap limit."
+capability = "1177.023/step1-numbers: the reference mints strictly increasing generations and correlations for the session; highest issued plus live entries distinguishes ended from unknown without an ended history."
+cancellation = "Cancel names one correlation; Cancelled acknowledges stopping carriage, not rollback of an effect. The page ends its authority before posting; removed entries use the issued high-water mark."
+retirement = "1177.023/step1-retirement: a retirement names the generation and ends every live call of it by name."
+owner_transition = "1177.023/step1-ends-once: inactive or gone cancels live calls at the transition, finally; a later owner transition cannot revive them."
+result_signature = "1177.023/step1-order: Entry holds the opaque page-local result-signature key; it is never serialized and reaches the checker only after admission."
+validation = "The door checks plan value conformance after identity admission; malformed or wrong-typed answers spend the call and keep its last value."
+
+[framing]
+order = ["version", "lengths", "tag", "exact"]
+rule = "1177.023/step1-order"
+[[framing.faults]]
+names = ["version"]
+verdict = "VersionDisagreement"
+rule = "1177.023/step1-limits"
+[[framing.faults]]
+names = ["oversized", "detail-limit"]
+verdict = "PayloadTooLarge"
+rule = "1177.023/step1-limits"
+[[framing.faults]]
+names = ["unknown-tag", "enum-tag", "truncated", "trailing", "control-correlation"]
+verdict = "Malformed"
+rule = "1177.023/step1-order"
+
+[envelope]
+fields = ["version:u16", "session:u64", "generation:u64", "correlation:u64"]
+
+[state.Context]
+fields = ["session:u64", "generation:u64", "carrier_generation:u64", "suspended:bool", "retired_generation:u64", "highest_correlation:u64"]
+[state.Entry]
+fields = ["session:u64", "generation:u64", "carrier_generation:u64", "owner:Owner", "phase:Phase", "signature:u64"]
+# generation in these page-local records is UI authority; envelope generation is the carrier's.
+
+[enum]
+Failure = ["None", "UnknownSource", "BadArguments", "Unavailable", "Trap", "WrongType", "VersionDisagreement", "Retired", "PayloadTooLarge", "Malformed", "HeapLimit", "TurnLimit"]
+Verdict = ["Accepted", "WrongSession", "StaleGeneration", "OwnerGone", "OwnerPaused", "OwnerInactive", "Suspended", "Consumed", "Cancelled", "UnknownCorrelation", "Retired", "CommitRefused", "Acknowledged", "Control", "WrongMessage", "PayloadTooLarge", "VersionDisagreement", "Malformed"]
+Owner = ["Active", "Paused", "Inactive", "Gone"]
+Phase = ["Live", "Cancelled", "Spent"]
+
+[read_refusal]
+Malformed = "Malformed"
+PayloadTooLarge = "PayloadTooLarge"
+VersionDisagreement = "VersionDisagreement"
+
+[repair]
+None = "No repair required."
+UnknownSource = "Declare and export the requested app source."
+BadArguments = "Send one list of arguments matching the source signature."
+Unavailable = "Restore the module's availability and issue a new call."
+Trap = "Retire this carrier generation and start a fresh carrier before asking again."
+WrongType = "Return the source's declared type; the spent call cannot be delivered again."
+VersionDisagreement = "Load the page and carrier with the same wire version."
+Retired = "Issue a new call on the current carrier generation."
+PayloadTooLarge = "Reduce the payload or metadata to its declared byte ceiling."
+Malformed = "Send one complete frame with the declared field types and no trailing bytes."
+HeapLimit = "Reduce the call's memory use to its module profile's heap limit."
+TurnLimit = "Retire the expired generation, start a fresh carrier and reduce the call's work."
+
+[message.Call]
+id = 1
+fields = ["source:text", "payload:bytes"]
+direction = "page to carrier"
+rule = "E20/work"
+[message.Reply]
+id = 2
+fields = ["failure:Failure", "detail:text", "payload:bytes"]
+direction = "carrier to page"
+rule = "E20/answer"
+[message.Cancel]
+id = 3
+fields = []
+direction = "page to carrier"
+rule = "E11/lifetime"
+[message.Cancelled]
+id = 4
+fields = []
+direction = "carrier to page"
+rule = "E20/cancelled"
+[message.Control]
+id = 5
+zero_correlation = true
+fields = ["failure:Failure", "detail:text"]
+direction = "either; correlation must be zero"
+rule = "1177.023/step1-ends-once"
+[message.Delivery]
+id = 6
+fields = ["verdict:Verdict"]
+direction = "page to carrier; suspension and pause retain the reply there for redelivery"
+rule = "E11/carrier-retains"
+
+# Ordered identity rules consume nothing; a typed commit refusal spends the call.
+[[match]]
+when = "wrong_session"
+condition = "m.envelope.session != c.session"
+verdict = "WrongSession"
+rule = "E11/session"
+[[match]]
+when = "entry_session"
+condition = "entry.is_some() && e.session != c.session"
+verdict = "WrongSession"
+rule = "E11/session"
+[[match]]
+when = "retired"
+condition = "c.retired_generation != 0 && m.envelope.generation == c.retired_generation"
+verdict = "Retired"
+rule = "1177.023/step1-retirement"
+[[match]]
+when = "wrong_generation"
+condition = "m.envelope.generation != c.carrier_generation"
+verdict = "StaleGeneration"
+rule = "1177.023/step1-order"
+[[match]]
+when = "entry_carrier_generation"
+condition = "entry.is_some() && e.carrier_generation != m.envelope.generation"
+verdict = "StaleGeneration"
+rule = "1177.023/step1-order"
+[[match]]
+when = "control"
+condition = "kind == ${Control}"
+verdict = "Control"
+rule = "1177.023/step1-ends-once"
+[[match]]
+when = "ended"
+condition = "entry.is_none() && m.envelope.correlation <= c.highest_correlation"
+verdict = "Consumed"
+rule = "1177.023/step1-numbers"
+[[match]]
+when = "unknown"
+condition = "entry.is_none()"
+verdict = "UnknownCorrelation"
+rule = "1177.023/step1-numbers"
+[[match]]
+when = "spent"
+condition = "e.phase == Phase::Spent"
+verdict = "Consumed"
+rule = "E11/duplicate"
+[[match]]
+when = "cancel_ack"
+condition = "e.phase == Phase::Cancelled && kind == ${Cancelled}"
+verdict = "Acknowledged"
+rule = "E20/cancelled"
+[[match]]
+when = "cancelled"
+condition = "e.phase == Phase::Cancelled"
+verdict = "Cancelled"
+rule = "1177.023/step1-ends-once"
+[[match]]
+when = "gone"
+condition = "e.owner == Owner::Gone"
+verdict = "OwnerGone"
+rule = "E11/owner"
+[[match]]
+when = "suspended"
+condition = "c.suspended"
+verdict = "Suspended"
+rule = "E11/suspension"
+[[match]]
+when = "paused"
+condition = "e.owner == Owner::Paused"
+verdict = "OwnerPaused"
+rule = "E11/paused"
+[[match]]
+when = "inactive"
+condition = "e.owner == Owner::Inactive"
+verdict = "OwnerInactive"
+rule = "E11/lifetime"
+[[match]]
+when = "entry_generation"
+condition = "e.generation != c.generation"
+verdict = "StaleGeneration"
+rule = "1177.023/step1-order"
+[[match]]
+when = "not_completion"
+condition = "kind != ${Reply} && kind != ${Cancelled}"
+verdict = "WrongMessage"
+rule = "E20/protocol"
+[[match]]
+when = "unexpected_ack"
+condition = "kind == ${Cancelled}"
+verdict = "WrongMessage"
+rule = "E20/protocol"
+[[match]]
+when = "wrong_type"
+condition = "!typed && m.success()"
+verdict = "CommitRefused"
+spend = true
+rule = "E20/wrong-type"
+[[match]]
+when = "accept"
+condition = "true"
+verdict = "Accepted"
+spend = true
+rule = "E20/answer"
+
+[law]
+matching = "One observed key access and zero scans per match, independent of outstanding N and ended P; each keyed primitive and iterator visit is counted."
+lifecycle = "Start: 1 key access. Issue: 3. Admitted ordinary reply including removal: 4. Owner cancellation including removal: 3. Retire with N retained calls and C ended: at most 1+N+3C <= 1+4N; a retiring receive adds at most 2. Outputs: exactly C named failures. Source metadata is bounded by max_text."
+codec = "One payload copy per write and per read: exactly B payload bytes, independent of retained calls. Header and text work bounded separately by fixed fields and max_text."
+
+[door_excluded]
+"model::Model" = "The executable model implementation is not a transported record."
+"api::Deadline" = "Clock deadlines use the timer protocol, outside one-shot module replies."
+"api::Viewport" = "Viewport inputs belong to layout, outside module calls."
+"api::Work" = "Network work has its own protocol and is not an app-source call."
+"location::Destination" = "URL routing records belong to the location codec, outside one-shot module calls."
+"location::Kind" = "URL routing records belong to the location codec, outside one-shot module calls."
+"location::Location" = "URL routing records belong to the location codec, outside one-shot module calls."
+"location::Param" = "URL routing records belong to the location codec, outside one-shot module calls."
+"location::Parameter" = "URL routing records belong to the location codec, outside one-shot module calls."
+"location::Place" = "URL routing records belong to the location codec, outside one-shot module calls."
+"location::Presentation" = "URL routing records belong to the location codec, outside one-shot module calls."
+"location::Route" = "URL routing records belong to the location codec, outside one-shot module calls."
+"location::Routes" = "URL routing records belong to the location codec, outside one-shot module calls."
+"location::VisitHistory" = "URL routing records belong to the location codec, outside one-shot module calls."
+"model::Class" = "The class accessor is computed metadata, not carried in the capability record."
+"model::PressMode" = "Press scheduling is a model setting, not call data."
+"api::Platform" = "Platform layout measurement never crosses the one-shot module call boundary."
+[door_declaration]
+"api::Answered" = "# [derive (Clone , Debug , PartialEq , Eq , Serialize , Deserialize)] pub enum Answered { Node (Option < Node >) , Texts (Vec < String >) , Site (Site) , }; resolves:[api::Node,api::Site]"
+"api::Call" = "# [derive (Clone , Debug , PartialEq , Eq , Serialize , Deserialize)] pub struct Call < C > { pub capability : C , pub target : String , pub source : String , pub args : Vec < u8 > , }; resolves:[]"
+"api::CallFailure" = "# [derive (Clone , Debug , PartialEq , Eq , Serialize , Deserialize)] pub struct CallFailure { pub kind : CallFailureKind , pub message : String , }; resolves:[api::CallFailureKind]"
+"api::CallFailureKind" = "# [derive (Clone , Copy , Debug , PartialEq , Eq , Serialize , Deserialize)] pub enum CallFailureKind { UnknownSource , BadArguments , Unavailable , }; resolves:[]"
+"api::Calls" = "pub trait Calls : Engine { fn take_calls (& mut self) -> Vec < Call < Self :: Capability > > ; }; resolves:[api::Call,api::Engine]"
+"api::Cause" = "# [derive (Clone , Debug , PartialEq , Serialize , Deserialize)] pub enum Cause { Open (String) , Event (Event) , Deliver (Ticket) , Edit (String) , }; resolves:[api::Event,model::Ticket]"
+"api::Deadlines" = "pub trait Deadlines : Engine { fn live_clock (& mut self , now_ms : Box < dyn FnMut () -> f64 >) -> Verdict ; fn deadline (& self) -> Option < Deadline > ; }; resolves:[api::Deadline,api::Engine,model::Verdict]"
+"api::Engine" = "pub trait Engine { type Capability : Clone + std :: fmt :: Debug ; fn info (capability : & Self :: Capability) -> CapabilityInfo ; fn post (& mut self , event : Event) -> Verdict ; fn run (& mut self) -> Verdict ; fn sync (& mut self , question : Question) -> Result < Answered , Verdict > ; fn deliver (& mut self , capability : & Self :: Capability , reply : Reply) -> Verdict ; fn take_work (& mut self) -> Vec < Work < Self :: Capability > > ; fn take_cancelled (& mut self) -> Vec < Ticket > ; fn resize (& mut self , viewport : Viewport) -> Verdict ; fn acknowledge (& mut self , shown : Acknowledgement) -> Verdict ; fn refuse (& mut self , shown : Acknowledgement) -> Verdict ; fn take_revision (& mut self) -> Result < Option < Revision > , String > ; fn open (& mut self , url : & str) -> Result < String , Refusal > ; fn url (& self) -> String ; fn turns (& self , from : u64) -> Vec < Turn > ; }; resolves:[api::Answered,api::Event,api::Question,api::Reply,api::Turn,api::Viewport,api::Work,location::Refusal,model::CapabilityInfo,model::Ticket,model::Verdict]"
+"api::Event" = "# [derive (Clone , Debug , PartialEq , Serialize , Deserialize)] pub enum Event { # [cfg (exact_native)] Native { target : exact_scene :: Target , kind : exact_scene :: NativeEvent , request : u64 , value : String , } , Press { node : Node , } , Text { node : Node , text : String , } , Back , Scroll { node : Node , motion : ScrollMotion , position : Option < ScrollPosition > , } , Clock { by_ms : Option < f64 > , } , Observed { record : Observation , value : Vec < u8 > , } , Shown { revision : u64 , generation : u32 , input : Box < Event > , } , }; resolves:[api::Event,api::Node,api::ScrollMotion,api::ScrollPosition]"
+"api::FailureKind" = "# [derive (Clone , Copy , Debug , PartialEq , Eq , Serialize , Deserialize)] pub enum FailureKind { Network , Timeout , Refused , Status , Decode , }; resolves:[]"
+"api::Mounted" = "# [derive (Clone , Debug , PartialEq , Eq , Serialize , Deserialize)] pub struct Mounted { pub site : u64 , pub keys : Option < Vec < String > > , pub node : Option < Node > , pub test_id : Option < String > , }; resolves:[api::Node]"
+"api::Node" = "pub type Node = u32 ;; resolves:[]"
+"api::Question" = "# [derive (Clone , Debug , PartialEq , Eq , Serialize , Deserialize)] pub enum Question { Find { test_id : String , } , Text { node : Node , } , Site { node : Node , } , Sources , SetToken { name : String , value : String , } , }; resolves:[api::Node]"
+"api::Read" = "# [derive (Clone , Debug , PartialEq , Eq , Serialize , Deserialize)] pub struct Read { pub kind : ReadKind , pub name : String , pub scope : String , }; resolves:[api::ReadKind]"
+"api::ReadKind" = "# [derive (Clone , Copy , Debug , PartialEq , Eq , Serialize , Deserialize)] pub enum ReadKind { State , Derive , Resource , Mutation , Param , }; resolves:[]"
+"api::Reply" = "# [derive (Clone , Debug , PartialEq , Eq , Serialize , Deserialize)] pub enum Reply { Response { status : u16 , headers : Vec < (String , String) > , body : Vec < u8 > , } , Failed { kind : FailureKind , message : String , } , Called (Result < Vec < u8 > , CallFailure >) , }; resolves:[api::CallFailure,api::FailureKind]"
+"api::ScrollMotion" = "# [derive (Clone , Copy , Debug , PartialEq , Serialize , Deserialize)] pub enum ScrollMotion { Start , End , By (f64) , Offset (f64) , }; resolves:[]"
+"api::ScrollPosition" = "# [derive (Clone , Copy , Debug , PartialEq , Serialize , Deserialize)] pub struct ScrollPosition { pub offset : f64 , pub maximum : f64 , }; resolves:[]"
+"api::Site" = "# [derive (Clone , Debug , PartialEq , Eq , Serialize , Deserialize)] pub struct Site { pub source : Source , pub tokens : Vec < (String , String) > , }; resolves:[model::Source]"
+"api::Turn" = "# [derive (Clone , Debug , PartialEq , Serialize , Deserialize)] pub struct Turn { pub index : u64 , pub cause : Cause , pub reads : Vec < Read > , pub writes : Vec < Write > , pub verdict : Verdict , pub released : Vec < Ticket > , pub cancelled : Vec < Ticket > , pub url : String , }; resolves:[api::Cause,api::Read,api::Write,model::Ticket,model::Verdict]"
+"api::Write" = "# [derive (Clone , Debug , PartialEq , Eq , Serialize , Deserialize)] pub struct Write { pub slot : String , pub value : String , pub source : Option < Source > , }; resolves:[model::Source]"
+"api::export#1" = "pub use exact_location :: Refusal ;; resolves:[]"
+"api::export#2" = "pub use exact_model :: { CapabilityInfo , Source , Ticket , Verdict } ;; resolves:[]"
+"api::export#3" = "pub use exact_scene :: text :: { Measurement , StyledPlatform } ;; resolves:[]"
+"api::export#4" = "pub use exact_scene :: { Acknowledgement , Metrics , Observation , Revision } ;; resolves:[]"
+"location::Reason" = "# [derive (Clone , Copy , Debug , PartialEq , Eq , serde :: Serialize , serde :: Deserialize)] pub enum Reason { Table , Syntax , Escape , Utf8 , UnknownRoute , UnknownParameter , Duplicate , Missing , Type , Placement , Limit , }; resolves:[]"
+"location::Refusal" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Refusal { pub reason : Reason , pub detail : String , pub fix : & 'static str , }; resolves:[location::Reason]"
+"model::Answer" = "# [derive (Clone , Copy , Debug , PartialEq , Eq)] pub enum Answer { Value (i64) , Failed (u16) , }; resolves:[]"
+"model::App" = "pub trait App : Clone { fn initial (& self) -> State ; fn durable_keys (& self) -> Vec < u16 > ; fn propose (& self , input : Input , reads : & mut Reads < '_ >) -> Result < Proposal , Verdict > ; fn laws (& self , state : State) -> Result < () , String > ; }; resolves:[model::Input,model::Proposal,model::Reads,model::State,model::Verdict]"
+"model::Call" = "# [derive (Clone , Copy , Debug , PartialEq , Eq)] pub enum Call { Posted , Sync (SyncCall) , }; resolves:[]"
+"model::Capability" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Capability { pub (crate) ticket : Ticket , pub (crate) session : u64 , pub (crate) generation : u64 , pub (crate) owner : OwnerId , pub (crate) kind : Kind , }; resolves:[model::Kind,model::OwnerId,model::Ticket]"
+"model::CapabilityInfo" = "# [derive (Clone , Debug , PartialEq , Eq , serde :: Serialize , serde :: Deserialize)] pub struct CapabilityInfo { pub ticket : Ticket , pub session : u64 , pub generation : u64 , pub owner : OwnerId , pub kind : Kind , }; resolves:[model::Kind,model::OwnerId,model::Ticket]"
+"model::CapabilityView" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct CapabilityView { pub work : Work , pub status : Status , pub transport_pending : bool , }; resolves:[model::Status,model::Work]"
+"model::Command" = "# [derive (Clone , Debug , PartialEq , Eq)] pub enum Command { Call { call : Call , owner : OwnerId , action : u16 , } , Drain , Deliver { ticket : Ticket , completion : Completion , } , ForeignDelivery { session : u64 , ticket : Ticket , completion : Completion , } , Delay , Drop (Ticket) , Retire (OwnerId) , Life { owner : OwnerId , life : Life , } , Create { parent : OwnerId , kind : OwnerKind , key : u64 , } , Suspend , Resume , Reload , RefuseNext , End , Restore , RestoreFrom (Box < DurableState >) , }; resolves:[model::Call,model::Completion,model::DurableState,model::Life,model::OwnerId,model::OwnerKind,model::Ticket]"
+"model::Completion" = "# [derive (Clone , Copy , Debug , PartialEq , Eq)] pub struct Completion { pub sequence : u64 , pub answer : Answer , }; resolves:[model::Answer]"
+"model::DoorSubject" = "pub trait DoorSubject { fn step (& mut self , command : Command) -> Response ; fn observe (& self) -> Observation ; fn records (& self) -> Vec < Record > ; fn state_key (& self) -> Vec < u8 > ; }; resolves:[model::Command,model::Observation,model::Record,model::Response]"
+"model::DurableState" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct DurableState { pub (crate) session : u64 , pub (crate) state : State , pub (crate) capabilities : Vec < CapabilityView > , pub (crate) requests : Vec < RequestRecord > , pub (crate) held : Vec < HeldWork > , pub (crate) next_ticket : u64 , pub (crate) next_operation : u64 , }; resolves:[model::CapabilityView,model::HeldWork,model::RequestRecord,model::State]"
+"model::HeldWork" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct HeldWork { pub operation : u64 , pub intent : Intent , }; resolves:[model::Intent]"
+"model::Input" = "# [derive (Clone , Debug , PartialEq , Eq)] pub enum Input { Action { owner : OwnerId , action : u16 , } , Completion { owner : OwnerId , handler : u16 , completion : Completion , } , }; resolves:[model::Completion,model::OwnerId]"
+"model::Intent" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Intent { pub owner : OwnerId , pub kind : Kind , pub handler : u16 , pub ordering : Ordering , pub source : Source , }; resolves:[model::Kind,model::Ordering,model::OwnerId,model::Source]"
+"model::Kind" = "# [derive (Clone , Copy , Debug , PartialEq , Eq , PartialOrd , Ord , serde :: Serialize , serde :: Deserialize ,)] pub enum Kind { OneShot , Subscription , Durable (Recovery) , }; resolves:[model::Recovery]"
+"model::Life" = "# [derive (Clone , Copy , Debug , PartialEq , Eq , PartialOrd , Ord)] pub enum Life { Active , HiddenKept , HiddenPaused , Inactive , Retired , }; resolves:[]"
+"model::Observation" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Observation { pub session : u64 , pub generation : u64 , pub ended : bool , pub suspended : bool , pub state : State , pub revision : u64 , pub owners : Vec < Owner > , pub capabilities : Vec < CapabilityView > , pub outbox : Vec < Work > , pub requests : Vec < RequestRecord > , pub held : Vec < HeldWork > , pub queued : Vec < (OwnerId , u16) > , pub refuse_next : bool , }; resolves:[model::CapabilityView,model::HeldWork,model::Owner,model::OwnerId,model::RequestRecord,model::State,model::Work]"
+"model::Ordering" = "# [derive (Clone , Copy , Debug , PartialEq , Eq)] pub enum Ordering { Independent , Read (u16) , Send (u16) , }; resolves:[]"
+"model::Outcome" = "# [derive (Clone , Debug , PartialEq , Eq)] pub enum Outcome { Pending , Landed (Answer) , Unknown , Refused (Verdict) , }; resolves:[model::Answer,model::Verdict]"
+"model::Owner" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Owner { pub id : OwnerId , pub parent : Option < OwnerId > , pub kind : OwnerKind , pub key : u64 , pub life : Life , }; resolves:[model::Life,model::OwnerId,model::OwnerKind]"
+"model::OwnerId" = "pub type OwnerId = u64 ;; resolves:[]"
+"model::OwnerKind" = "# [derive (Clone , Copy , Debug , PartialEq , Eq , PartialOrd , Ord)] pub enum OwnerKind { Session , Visit , Component , Argument , }; resolves:[]"
+"model::Proposal" = "# [derive (Clone , Debug , Default , PartialEq , Eq)] pub struct Proposal { pub writes : Vec < Write > , pub effects : Vec < Intent > , }; resolves:[model::Intent,model::Write]"
+"model::Reads" = "pub struct Reads < 'a > { state : & 'a State , read : State , }; resolves:[model::State]"
+"model::Record" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Record { pub index : u64 , pub input : Command , pub reads : State , pub proposal : Proposal , pub verdict : Verdict , pub released : Vec < Ticket > , pub waited : Vec < Record > , pub cancelled : Vec < u64 > , }; resolves:[model::Command,model::Proposal,model::Record,model::State,model::Ticket,model::Verdict]"
+"model::Recovery" = "# [derive (Clone , Copy , Debug , PartialEq , Eq , PartialOrd , Ord , serde :: Serialize , serde :: Deserialize ,)] pub enum Recovery { Idempotent , Unknown , }; resolves:[]"
+"model::RequestRecord" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct RequestRecord { pub operation : u64 , pub issued_turn : u64 , pub tickets : Vec < Ticket > , pub accepted : Vec < Completion > , pub outcome : Outcome , pub source : Source , }; resolves:[model::Completion,model::Outcome,model::Source,model::Ticket]"
+"model::Response" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Response { pub verdict : Verdict , pub observation : Observation , pub records : Vec < Record > , pub waited : Vec < Response > , }; resolves:[model::Observation,model::Record,model::Response,model::Verdict]"
+"model::Schedule" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Schedule { pub scenario : u16 , pub seed : u64 , pub commands : Vec < Command > , }; resolves:[model::Command]"
+"model::Source" = "# [derive (Clone , Copy , Debug , PartialEq , Eq , serde :: Serialize , serde :: Deserialize)] pub struct Source { pub file : u32 , pub start : u32 , pub end : u32 , }; resolves:[]"
+"model::State" = "pub type State = BTreeMap < u16 , i64 > ;; resolves:[]"
+"model::Status" = "# [derive (Clone , Debug , PartialEq , Eq)] pub enum Status { Pending { next : u64 } , Consumed , Cancelled , }; resolves:[]"
+"model::Ticket" = "pub type Ticket = u64 ;; resolves:[]"
+"model::Verdict" = "($ ($ name : ident) ,+ $ (,) ?) => { # [derive (Clone , Copy , Debug , PartialEq , Eq , serde :: Serialize , serde :: Deserialize)] pub enum Verdict { $ ($ name) ,+ } impl Verdict { pub const ALL : &'static [Self] = & [$ (Self ::$ name) ,+] ; } } ;;verdicts ! { Accepted , Queued , Idle , Delayed , Dropped , WrongSession , StaleGeneration , Suspended , OwnerGone , OwnerPaused , OwnerInactive , UnknownCapability , Consumed , OutOfOrder , Cancelled , CommitRefused , AppRefused , Ended , NotEnded , InvalidOwner , QueueFull , }; resolves:[]"
+"model::Work" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Work { pub identity : CapabilityInfo , pub intent : Intent , pub operation : u64 , }; resolves:[model::CapabilityInfo,model::Intent]"
+"model::Write" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Write { pub key : u16 , pub value : i64 , pub source : Source , }; resolves:[model::Source]"
+
+
+[[case]]
+name = "answer"
+verdict = "Accepted"
+spend = true
+rule = "E20/answer"
+
+[[case]]
+name = "wrong-session"
+verdict = "WrongSession"
+spend = false
+rule = "E11/session"
+session = 8
+
+[[case]]
+name = "wrong-generation"
+verdict = "StaleGeneration"
+spend = false
+rule = "E11/generation"
+generation = 4
+
+[[case]]
+name = "owner-gone"
+verdict = "OwnerGone"
+spend = false
+rule = "E11/owner"
+owner = "Gone"
+
+[[case]]
+name = "duplicate"
+verdict = "Consumed"
+spend = false
+rule = "E11/duplicate"
+phase = "Spent"
+
+[[case]]
+name = "late-after-cancellation"
+verdict = "Cancelled"
+spend = false
+rule = "1177.023/step1-ends-once"
+phase = "Cancelled"
+
+[[case]]
+name = "cancelled-acknowledgement"
+verdict = "Acknowledged"
+spend = false
+rule = "E20/cancelled"
+phase = "Cancelled"
+message = "Cancelled"
+
+[[case]]
+name = "wrong-type"
+verdict = "CommitRefused"
+spend = true
+rule = "E20/wrong-type"
+typed = false
+
+[[case]]
+name = "unknown-correlation"
+verdict = "UnknownCorrelation"
+spend = false
+rule = "1177.023/step1-numbers"
+unknown = true
+
+[[case]]
+name = "retired-generation"
+verdict = "Retired"
+spend = false
+rule = "1177.023/step1-retirement"
+retired = true
+
+[[case]]
+name = "oversized-payload"
+verdict = "PayloadTooLarge"
+spend = false
+rule = "1177.023/step1-limits"
+corrupt = "oversized"
+
+[[case]]
+name = "version-disagreement"
+verdict = "VersionDisagreement"
+spend = false
+rule = "1177.023/step1-limits"
+corrupt = "version"
+
+[[case]]
+name = "truncated"
+verdict = "Malformed"
+spend = false
+rule = "E11/framing-refusal"
+corrupt = "truncated"
+
+[[case]]
+name = "trailing-bytes"
+verdict = "Malformed"
+spend = false
+rule = "E11/framing-refusal"
+corrupt = "trailing"
+
+[[case]]
+name = "control-instead-of-reply"
+verdict = "Control"
+spend = false
+rule = "1177.023/step1-ends-once"
+message = "Control"
+
+[[case]]
+name = "suspended"
+verdict = "Suspended"
+spend = false
+rule = "E11/suspension"
+suspended = true
+
+[[case]]
+name = "paused-owner"
+verdict = "OwnerPaused"
+spend = false
+rule = "E11/paused"
+owner = "Paused"
+
+[[case]]
+name = "inactive-owner"
+verdict = "OwnerInactive"
+spend = false
+rule = "E11/lifetime"
+owner = "Inactive"
+
+[[case]]
+name = "wrong-entry-session"
+verdict = "WrongSession"
+spend = false
+rule = "E11/session"
+entry_session = 8
+
+[[case]]
+name = "wrong-entry-generation"
+verdict = "StaleGeneration"
+spend = false
+rule = "E11/generation"
+entry_generation = 4
+
+[[case]]
+name = "unexpected-ack"
+verdict = "WrongMessage"
+spend = false
+rule = "E20/protocol"
+message = "Cancelled"
+
+[[case]]
+name = "call-instead-of-reply"
+verdict = "WrongMessage"
+spend = false
+rule = "E20/protocol"
+message = "Call"
+
+[[case]]
+name = "malformed-plan-value"
+malformed = true
+verdict = "CommitRefused"
+spend = true
+rule = "E20/malformed-answer"
+typed = false
+
+[[case]]
+name = "wrong-entry-carrier-generation"
+verdict = "StaleGeneration"
+spend = false
+rule = "E11/generation"
+entry_carrier_generation = 2
+
+[[case]]
+name = "independent-ui-generation"
+verdict = "Accepted"
+spend = true
+rule = "E11/generation"
+ui_generation = 17
+entry_generation = 17
+
+[[case]]
+name = "ended-correlation"
+verdict = "Consumed"
+spend = false
+rule = "1177.023/step1-numbers"
+unknown = true
+highest_correlation = 11
+
+[[case]]
+name = "oversized-detail"
+verdict = "PayloadTooLarge"
+spend = false
+rule = "1177.023/step1-limits"
+corrupt = "detail-limit"
+[[case]]
+name = "control-correlation"
+message = "Control"
+corrupt = "control-correlation"
+verdict = "Malformed"
+spend = false
+rule = "1177.023/step1-order"
+[[case]]
+name = "unknown-tag"
+corrupt = "unknown-tag"
+verdict = "Malformed"
+spend = false
+rule = "1177.023/step1-limits"
+
+[[case]]
+name = "invalid-failure-tag"
+corrupt = "enum-tag"
+verdict = "Malformed"
+spend = false
+rule = "1177.023/step1-order"
+[[case]]
+name = "delivery-instead-of-reply"
+message = "Delivery"
+verdict = "WrongMessage"
+spend = false
+rule = "1177.023/step1-order"
+[[case]]
+name = "typed-call-failure"
+failure = "Unavailable"
+verdict = "Accepted"
+spend = true
+rule = "1177.023/step1-ends-once"
+[[case]]
+name = "trap"
+failure = "Trap"
+verdict = "Accepted"
+spend = true
+rule = "1177.023/step1-retirement"
+
+[door_external]
+exact_scene = "Presentation records keep their generated scene schema; the stateless call wire carries no scene data."
+standard = "Standard containers and primitives retain their Rust meanings; local aliases and their dependencies are resolved."
+
+[[case]]
+name = "second-reply"
+unknown = true
+highest_correlation = 11
+verdict = "Consumed"
+spend = false
+rule = "1177.023/step1-limits"
+
+[[case]]
+name = "unissued-zero-generation"
+generation = 0
+verdict = "StaleGeneration"
+spend = false
+rule = "1177.023/step1-numbers"
