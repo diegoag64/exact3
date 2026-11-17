@@ -58,7 +58,7 @@ async function enclosed(evaluate,send){
  }
  return {states,last:await read()};
 }
-const wantedEnclosed={states:[[[false,'visible','0'],null],[[true,'hidden','0'],[false,'visible','0']],[[false,'visible','1'],[true,'hidden','1']]],last:[[false,'visible','2'],[true,'hidden','1']]};
+const wantedEnclosed={states:[[[false,'visible','0'],[true,'hidden','0']],[[true,'hidden','0'],[false,'visible','0']],[[false,'visible','1'],[true,'hidden','1']]],last:[[false,'visible','2'],[true,'hidden','1']]};
 test('navigation dependencies cross enclosing tab containers in both directions',async()=>{
  expect(await page('enclosed',enclosed)).toEqual(wantedEnclosed);
 });

@@ -198,8 +198,13 @@ pub(crate) fn hidden(
     } else {
         String::new()
     };
+    let region = if plan.facts.development {
+        format!("({})", crate::tokens::RETAINED)
+    } else {
+        "region".into()
+    };
     Ok(format!(
-        "region({id},k,!({inert}),()=>{deps},()=>{body}{members})"
+        "{region}({id},k,!({inert}),()=>{deps},()=>{body}{members})"
     ))
 }
 pub(crate) fn rollback(source: &str, cold: bool) -> Result<String, String> {
@@ -241,6 +246,86 @@ pub(crate) fn dom(source: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn covered_token_edits_match_fresh_rows_and_refuse_stale_and_excess_work() {
+        let compiled = contract::compile(
+            "component App\n  state count = 0\n  view\n    column\n      text `${count}`\n",
+        )
+        .unwrap();
+        let mut plan = Plan::new(&compiled);
+        plan.facts.development = true;
+        plan.facts.binding_graph.set(true);
+        let view = hidden(
+            &plan,
+            0,
+            &Scope::default(),
+            ",inert:covered",
+            "sample()".into(),
+        )
+        .unwrap();
+        for seed in ["", "stale", "excess", "cold-empty", "cold-unfilled"] {
+            let view = if seed == "stale" {
+                plan.facts.development = false;
+                let stale = hidden(
+                    &plan,
+                    0,
+                    &Scope::default(),
+                    ",inert:covered",
+                    "sample()".into(),
+                )
+                .unwrap();
+                plan.facts.development = true;
+                stale
+            } else if seed == "cold-empty" {
+                assert_eq!(view.matches("visible||!old||!old.value.length").count(), 1);
+                view.replace("visible||!old||!old.value.length", "visible")
+            } else if seed == "cold-unfilled" {
+                assert_eq!(view.matches("||!old.value.length").count(), 1);
+                view.replace("||!old.value.length", "")
+            } else {
+                view.clone()
+            };
+            let runtime = if seed == "excess" {
+                assert_eq!(RUNTIME.matches("const value=compute();").count(), 2);
+                RUNTIME.replace(
+                    "const value=compute();",
+                    "const value=(compute(),compute());",
+                )
+            } else {
+                RUNTIME.into()
+            };
+            let script = format!(
+                r#"{EQUALITY}{runtime}
+const $work={{tokenRows:0}};let hostStyles={{0:'blue'}},covered=false,k='',n=0,s0=0,visits=0;
+function sample(){{return Array.from({{length:n}},(_,id)=>{{visits++;return {{id,text:'row '+id,attrs:{{'data-site':0,style:hostStyles[0],title:'row '+id}}}};}});}}
+const view=()=>{{s0=n;return {view};}};
+for(const size of [8,64])for(const phase of ['warm','cold','delayed']){{bindingCache.clear();regionCache.clear();visits=0;$work.tokenRows=0;covered=phase!=='warm';
+ n=phase==='delayed'?0:size;if(view().length!==n)process.exit(3);n=size;
+ if(view().length!==n)process.exit(3);covered=true;view();
+ const start=performance.now();hostStyles={{0:'red'}};const shown=view(),count=visits+$work.tokenRows;
+ const fresh=sample();if(JSON.stringify(shown)!==JSON.stringify(fresh))process.exit(1);
+ const after=visits+$work.tokenRows;for(let i=0;i<8;i++)view();
+ if(count!==2*n||visits+$work.tokenRows!==after)process.exit(2);
+ console.log(JSON.stringify({{n,phase,visits:count,unchanged:visits+$work.tokenRows-after,ms:performance.now()-start}}));}}
+"#
+            );
+            let output = std::process::Command::new("bun")
+                .args(["-e", &script])
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.success(),
+                seed.is_empty(),
+                "{seed}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            eprintln!(
+                "covered token acceptance {seed:?}: {}{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout)
+            );
+        }
+    }
     #[test]
     fn cache_refusal_requires_one_rollback_anchor() {
         assert!(rollback("function putBack(saved){", false).is_ok());

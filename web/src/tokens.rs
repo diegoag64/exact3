@@ -1,5 +1,24 @@
 use std::path::{Path, PathBuf};
 
+// Covered rows keep their accepted text and attributes while the design changes.
+// Their fixed style prefix is the publication table; live style suffixes stay held.
+pub(crate) const RETAINED: &str = r#"function(id,key,visible,version,compute,members){
+const identity=id+'|'+key,old=regionCache.get(identity);
+if(!visible&&old&&old.styles!==hostStyles){
+ const refresh=rows=>rows.map(row=>{
+  $work.tokenRows=($work.tokenRows||0)+1;
+  const site=row.attrs['data-site'],before=old.styles[site],after=hostStyles[site];
+  if(typeof before!=='string'||typeof after!=='string'||!row.attrs.style.startsWith(before))throw Error('Retained style differs from its publication; reopen the page');
+  const attrs={...row.attrs,style:after+row.attrs.style.slice(before.length)};
+  return {...row,attrs,...(row.children?{children:refresh(row.children)}:{})};
+ });
+ regionCache.set(identity,{...old,value:refresh(old.value),styles:hostStyles});
+}
+const value=region(id,key,visible||!old||!old.value.length,version,compute,members),current=regionCache.get(identity);
+if(current)current.styles=hostStyles;
+return value;
+}"#;
+
 /// A host's launched design and source and the edits it has accepted; no file writes.
 pub struct Design {
     app: PathBuf,

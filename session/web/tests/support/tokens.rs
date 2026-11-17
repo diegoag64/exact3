@@ -14,10 +14,13 @@ fn style(host: &mut Web) -> Value {
     serde_json::to_value(answer.result.unwrap()).unwrap()["style"].clone()
 }
 fn state(running: &mut Running) -> Value {
-    running.probe("(()=>{const h=document.body.sessionHost;return [h.frame().url,h.texts('title'),h.frame().requests,document.activeElement?.dataset.testid];})()")
+    running.probe("(()=>{const h=document.body.sessionHost;return [h.frame().url,h.texts('title'),h.frame().requests,h.state(['draft','draftOf']),document.activeElement?.dataset.testid];})()")
 }
 fn presented(running: &mut Running) -> Value {
     running.probe("[...document.body.querySelectorAll('[data-site]')].map(n=>[n.dataset.site,n.dataset.k,n.dataset.testid||'',Object.fromEntries([...getComputedStyle(n)].map(p=>[p,getComputedStyle(n).getPropertyValue(p)]))])")
+}
+fn bound_presentation(running: &mut Running) -> Value {
+    running.probe("[...document.body.querySelectorAll('[data-site]')].map(n=>[n.dataset.site,n.dataset.k,n.dataset.testid||'',n.textContent,[...n.attributes].map(a=>[a.name,a.value]),Object.fromEntries([...getComputedStyle(n)].map(p=>[p,getComputedStyle(n).getPropertyValue(p)]))])")
 }
 fn prepare(running: &mut Running) {
     inspection::loaded(&mut running.host);
@@ -39,11 +42,26 @@ fn prepare(running: &mut Running) {
 #[test]
 fn an_in_place_edit_matches_a_rebuilt_publication_and_refuses_each_seed() {
     let scratch = tempfile::tempdir().unwrap();
-    let app = scratch.path().join("edited");
+    let original = scratch.path().join("original");
     inspection_copy(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes"),
-        &app,
+        &original,
     );
+    let source = original.join("app.contract");
+    let text = std::fs::read_to_string(&source).unwrap();
+    let anchor = "text n.title color=\"note.ink\"";
+    assert_eq!(text.matches(anchor).count(), 1);
+    // The retained row carries cached text, style and attribute bindings together.
+    std::fs::write(
+        &source,
+        text.replace(
+            anchor,
+            "text n.title color=\"note.ink\" width=(n.id == 1 ? 160 : 180) aria-label=n.title",
+        ),
+    )
+    .unwrap();
+    let app = scratch.path().join("edited");
+    inspection_copy(&original, &app);
     let design = app.join("app.forma");
     std::fs::write(
         &design,
@@ -52,41 +70,63 @@ fn an_in_place_edit_matches_a_rebuilt_publication_and_refuses_each_seed() {
             .replace("#1d4ed8", "#B91C1C"),
     )
     .unwrap();
-    let mut rebuilt = Running::app("", &app);
-    prepare(&mut rebuilt);
-    let expected = presented(&mut rebuilt);
-    for seed in ["", "edit-drift", "reload-kept"] {
-        let mut running = Running::launch(seed);
-        prepare(&mut running);
-        let before = state(&mut running);
-        assert_eq!(style(&mut running.host), "#1d4ed8ff");
-        let start = std::time::Instant::now();
-        let answer = edit(&mut running.host);
-        assert!(
-            matches!(
-                answer.result,
-                Ok(Answered::TokenSet(exact_session_host::Applied::Kept))
-            ),
-            "{answer:?}"
-        );
-        eprintln!("token edit to presented colour: {:?}", start.elapsed());
-        let failures = [
-            (state(&mut running) != before, "kept state"),
-            (presented(&mut running) != expected, "rebuilt presentation"),
-        ]
-        .into_iter()
-        .filter(|(failed, _)| *failed)
-        .map(|(_, name)| name)
-        .collect::<Vec<_>>();
-        match seed {
-            "" => {
-                assert!(failures.is_empty(), "{failures:?}");
-                assert_eq!(style(&mut running.host), "#b91c1cff");
-            }
-            "edit-drift" => assert_eq!(failures, ["rebuilt presentation"]),
-            _ => assert!(failures.contains(&"kept state"), "{failures:?}"),
+    for covered in [false, true] {
+        let mut rebuilt = Running::app("", &app);
+        prepare(&mut rebuilt);
+        if !covered {
+            assert!(rebuilt.host.send(Record::Back).result.is_ok());
         }
-        eprintln!("edit acceptance {seed:?}: {failures:?}");
+        let expected = bound_presentation(&mut rebuilt);
+        for seed in ["", "edit-drift", "reload-kept"] {
+            let mut running = Running::app(seed, &original);
+            prepare(&mut running);
+            if !covered {
+                assert!(running.host.send(Record::Back).result.is_ok());
+            }
+            running
+                .probe("self.tokenNodes=[...document.body.querySelectorAll('[data-site]')];true");
+            let before = state(&mut running);
+            assert_eq!(style(&mut running.host), "#1d4ed8ff");
+            let start = std::time::Instant::now();
+            let answer = edit(&mut running.host);
+            assert!(
+                matches!(
+                    answer.result,
+                    Ok(Answered::TokenSet(exact_session_host::Applied::Kept))
+                ),
+                "{answer:?}"
+            );
+            eprintln!("token edit to presented colour: {:?}", start.elapsed());
+            let failures = [
+                (state(&mut running) != before, "kept state"),
+                (
+                    bound_presentation(&mut running) != expected,
+                    "rebuilt presentation",
+                ),
+            ]
+            .into_iter()
+            .filter(|(failed, _)| *failed)
+            .map(|(_, name)| name)
+            .collect::<Vec<_>>();
+            match seed {
+                "" => {
+                    assert!(failures.is_empty(), "{failures:?}");
+                    assert_eq!(style(&mut running.host), "#b91c1cff");
+                    assert_eq!(running.probe("tokenNodes.every(n=>n.isConnected)"), true);
+                    if !covered {
+                        assert!(running
+                            .host
+                            .send(Record::Press("row-1".into()))
+                            .result
+                            .is_ok());
+                    }
+                    assert_eq!(title(&mut running), serde_json::json!(["Still typing"]));
+                }
+                "edit-drift" => assert_eq!(failures, ["rebuilt presentation"]),
+                _ => assert!(failures.contains(&"kept state"), "{failures:?}"),
+            }
+            eprintln!("edit acceptance {seed:?}, covered={covered}: {failures:?}");
+        }
     }
 }
 
@@ -175,7 +215,9 @@ fn an_in_place_typed_edit_matches_a_rebuilt_publication_and_refuses_each_seed() 
         );
         eprintln!("typed edit to presented gap: {:?}", start.elapsed());
         let mut failures = vec![];
-        if state(&mut running) != before {
+        let after = state(&mut running);
+        if after != before {
+            eprintln!("typed state before={before} after={after}");
             failures.push("kept state");
         }
         if presented(&mut running) != expected {

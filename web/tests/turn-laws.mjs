@@ -14,7 +14,7 @@ export function turnFailures(rows,sizes=[0,64,256,1024]){
   }
   for(const action of ['key','counter','tab'])for(const metric of ['bindings','parses','turns','cacheReads','compares','patchRows']){
     const group=rows.filter(r=>r.action===action);
-    if(new Set(group.map(r=>r[metric])).size>1)failures.push({law:metric==='parses'?'derive':metric==='turns'?'turns':'bindings',action,detail:`${metric} grows with retained rows`});
+    if(group.some(r=>r[metric]>group[0][metric]))failures.push({law:metric==='parses'?'derive':metric==='turns'?'turns':'bindings',action,detail:`${metric} grows with retained rows`});
   }
   return failures;
 }

@@ -69,6 +69,15 @@ async function run(n,mutate=s=>s,{echo=false,own=false,styles=false}={}){
     return readings;
   }finally{html=original;await browser.cdp.send('Target.closeTarget',{targetId})}
 }
+test('cost ceilings accept saved work and refuse growth',()=>{
+  const rows=[0,8,64].flatMap(n=>['key','counter','tab','more'].map(action=>({
+    n,action,derives:{},bindings:0,parses:0,redundant:0,writes:{key:1,counter:1,tab:4,more:0}[action],turns:1,ms:0,
+    cacheReads:16,compares:n?15:16,patchRows:16,
+  })));
+  expect(turnFailures(rows,[0,8,64])).toEqual([]);
+  const seed=structuredClone(rows);seed.find(r=>r.n===64&&r.action==='key').compares=17;
+  expect(turnFailures(seed,[0,8,64])).toEqual([{law:'bindings',action:'key',detail:'compares grows with retained rows'}]);
+});
 test('the historical turn measurement receipt is retained separately from current bounds',()=>{
   const baseline=JSON.parse(readFileSync(new URL('./turn-main.json',import.meta.url)));
   expect(baseline.length).toBe(16);expect(turnFailures(baseline).length).toBeGreaterThan(0);
