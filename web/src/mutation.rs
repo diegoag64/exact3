@@ -196,15 +196,8 @@ pub(crate) fn script(
             ""
         },
     );
-    let runtime = if derive_validation.is_empty() {
-        runtime
-    } else {
-        crate::active::events::replace_once(
-            &runtime,
-            "prepared=view();",
-            &format!("{derive_validation}prepared=view();"),
-        )?
-    };
+    let runtime =
+        crate::active::events::replace_once(&runtime, "/*turn.validate*/", &derive_validation)?;
     let runtime = if development {
         crate::turn_work::instrument(&runtime)?
     } else {

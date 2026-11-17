@@ -8,10 +8,8 @@ const HOOKS: &[(&str, &str)] = &[
         "forced=new Set();edits=[];ended=new Set();",
         "forced=new Set();edits=[];ended=new Set();dialogCommands=[];",
     ),
-    (
-        "/*clock.prepare*/prepared=view();commitView();",
-        "/*clock.prepare*/prepared=view();prepareDialogs();commitView();releaseDialogs();",
-    ),
+    ("/*turn.commands*/", "prepareDialogs();"),
+    ("/*turn.effects*/", "releaseDialogs();"),
 ];
 const HELPER: &str = "let dialogCommands=[],dialogEffects=[];function prepareDialogs(){dialogEffects=dialogCommands.map(id=>{const e=[...r.querySelectorAll('[id]')].find(e=>e.id===id);if(!e||typeof e.showModal!=='function')throw Error('showModal target '+id+' needs a live dialog');return e;});}function releaseDialogs(){for(const e of dialogEffects)if(!e.open)e.showModal();}";
 
@@ -58,7 +56,9 @@ pub(crate) fn lower(plan: &Plan, name: &str, args: &[String]) -> Result<String, 
 }
 pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Result<String, String> {
     if !enabled(plan) {
-        return Ok(runtime);
+        return Ok(runtime
+            .replace("/*turn.commands*/", "")
+            .replace("/*turn.effects*/", ""));
     }
     for &(from, to) in HOOKS {
         runtime = crate::active::events::replace_once(&runtime, from, to)?;
@@ -117,5 +117,6 @@ mod tests {
     mod acceptance {
         use crate as exact_static_web;
         include!("../tests/dialog_commands.rs");
+        include!("../tests/modal_derive.rs");
     }
 }

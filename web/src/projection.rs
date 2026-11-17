@@ -52,7 +52,9 @@ pub(crate) fn project(
     census: &mut crate::census::Census,
     live: bool,
 ) -> Result<Page, Box<Diagnostic>> {
-    let plan = &crate::plan::Plan::new(runner.plan());
+    let mut plan = crate::plan::Plan::new(runner.plan());
+    plan.facts.development = census.development;
+    let plan = &plan;
     if census.development {
         census.sites = provenance::sites(plan, map, app).map_err(unsupported)?;
     }
