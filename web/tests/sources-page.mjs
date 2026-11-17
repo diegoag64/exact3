@@ -37,4 +37,4 @@ await settle();const frames=[capture()];
 for(const step of steps){if(step.press){const node=find(step.press);if(!node?.onclick)throw Error('missing handler '+step.press);node.onclick({stopPropagation(){},target:node});}
 else{if(pending.length!==1)throw Error('expected one pending request, got '+pending.length);pending.shift()({status:step.status??200,text:async()=>replyBody??JSON.stringify({data:{answer:{title:step.reply}}})});}
 await settle();frames.push(capture());}
-console.log(JSON.stringify({requests,frames,scans:context.scans}));
+console.log(JSON.stringify({requests,frames,scans:context.scans,numberWrites:context.numberWrites}));

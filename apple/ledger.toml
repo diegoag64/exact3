@@ -17,13 +17,16 @@
 # that first cause; in notes, the split of the catalogue moves five functions by 4 to 8 bytes
 # against the same change made inside the session crate. Every value is what a machine with or
 # without rust-src builds.
+# The declared-request number writer adds 1,876 text and 24 constant bytes to hello and
+# 1,872 text and 24 constant bytes to notes, inside existing page alignment. The request
+# path already lives in the copied runner; executable and bundle ceilings do not grow.
 [hello]
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 58499
+"headers-alignment-and-linkedit" = 56599
 "linker-synthesized" = 28635
 "resource:Info.plist" = 1312
 "resource:hello.plan" = 442
-"rust-unnamed-data" = 516650
+"rust-unnamed-data" = 516614
 "rust:___rust" = 464
 "rust:addr2line" = 10620
 "rust:alloc" = 278728
@@ -46,7 +49,7 @@
 "rust:exact_num" = 12248
 "rust:exact_plan" = 52684
 "rust:exact_route" = 2000
-"rust:exact_runner" = 889380
+"rust:exact_runner" = 891316
 "rust:exact_scene" = 35760
 "rust:exact_textflow" = 7084
 "rust:gimli" = 28088
@@ -84,12 +87,12 @@
 
 [notes]
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 75763
+"headers-alignment-and-linkedit" = 73867
 "linker-synthesized" = 39118
 "resource:Info.plist" = 1312
 "resource:fixtures.json" = 2
 "resource:hello.plan" = 4527
-"rust-unnamed-data" = 562125
+"rust-unnamed-data" = 562153
 "rust:___rust" = 464
 "rust:addr2line" = 10620
 "rust:alloc" = 316796
@@ -112,8 +115,8 @@
 "rust:exact_motion" = 22608
 "rust:exact_num" = 12264
 "rust:exact_plan" = 52780
-"rust:exact_route" = 17364
-"rust:exact_runner" = 1017124
+"rust:exact_route" = 17368
+"rust:exact_runner" = 1018988
 "rust:exact_scene" = 56324
 "rust:exact_textflow" = 7092
 "rust:gimli" = 28088

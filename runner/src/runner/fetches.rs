@@ -180,7 +180,9 @@ pub fn declared_request(
             }),
             _ => Json::Object(variables),
         };
-        request.body = json.to_string().into_bytes();
+        let mut text = String::new();
+        template::request_json(&json, &mut text);
+        request.body = text.into_bytes();
         if !has(&request, "content-type") {
             request
                 .headers

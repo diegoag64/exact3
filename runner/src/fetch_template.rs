@@ -35,6 +35,60 @@ pub fn encode(text: &str) -> String {
     out
 }
 
+/// Request JSON uses the same finite-number spelling as a URL or text value.
+/// Object order and null optionals retain the declared-source wire contract.
+pub(crate) fn request_json(json: &Json, out: &mut String) {
+    request_json_into(
+        json,
+        out,
+        #[cfg(test)]
+        &mut 0,
+    );
+}
+
+fn request_json_into(json: &Json, out: &mut String, #[cfg(test)] visits: &mut usize) {
+    #[cfg(test)]
+    {
+        *visits += 1;
+    }
+    match json {
+        Json::Number(n) => crate::stdlib::push_number(n.as_f64().expect("a JSON number"), out),
+        Json::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                request_json_into(
+                    item,
+                    out,
+                    #[cfg(test)]
+                    visits,
+                );
+            }
+            out.push(']');
+        }
+        Json::Object(fields) => {
+            out.push('{');
+            for (i, (key, value)) in fields.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(key).expect("a JSON key"));
+                out.push(':');
+                request_json_into(
+                    value,
+                    out,
+                    #[cfg(test)]
+                    visits,
+                );
+            }
+            out.push('}');
+        }
+        _ => out.push_str(&json.to_string()),
+    }
+}
+
 /// What fills a template: a parameter's argument, or a kept secret.
 pub enum Part<'a> {
     /// The parameter `name`.
@@ -105,6 +159,28 @@ pub fn graphql_error(json: &Json) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_json_visits_each_input_node_once_and_refuses_repeated_work() {
+        for n in [8, 64] {
+            let input = serde_json::json!({"alpha":24.0,"items":vec![24.5;n]});
+            let bound = n + 3; // object, scalar, array, then N array elements
+            for repeat in [false, true] {
+                let start = std::time::Instant::now();
+                let (mut out, mut visits) = (String::new(), 0);
+                request_json_into(&input, &mut out, &mut visits);
+                if repeat {
+                    request_json_into(&input, &mut String::new(), &mut visits);
+                }
+                assert_eq!(
+                    out,
+                    format!("{{\"alpha\":24,\"items\":[{}]}}", vec!["24.5"; n].join(","))
+                );
+                assert_eq!(visits <= bound, !repeat);
+                println!("REQUEST_JSON_WORK=N:{n}, visits:{visits}, bound:{bound}, repeated:{repeat}, elapsed_us:{}", start.elapsed().as_micros());
+            }
+        }
+    }
 
     #[test]
     fn a_template_encodes_all_but_the_unreserved() {

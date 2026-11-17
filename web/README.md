@@ -641,3 +641,23 @@ artifacts fail with their page path and that command. The clock, node, route and
 source hash copies are redundant and removed. `notes-bytes.json`,
 `routes-bytes.json` and `sources-spent.json` remain independent size ceilings;
 blessing hashes never raises them.
+
+Declared request bodies use JavaScript finite-number text on web and native
+hosts: `24`, `24.5`, `0` for negative zero, fixed decimal below `1e21` down to
+`1e-6`, and exponents outside that range. Large numbers carry the rounded IEEE
+double value. Request keys remain sorted and `none` remains `null`, including
+inside records and lists. URL placeholders and argument headers use the same
+number text. The request-only native writer calls the existing number formatter;
+the general seam JSON codec retains its format.
+
+The request comparison holds raw body strings against the runner and an explicit
+number-text reference. Chrome sends them to a local typed server that refuses a
+float-spelled Int, wrong scalar kinds and wrong list element kinds. Retained
+mutations restore the float spelling and excess numeric formatting. The cost law
+is one numeric format per numeric leaf of each constructed request, independent
+of retained state: an N-element numeric list and one scalar cost N+1 formats.
+The check uses N=8 and 64, each with 8 and 512 retained values; Chrome also checks
+the real transport's three-leaf request. The native writer visits every JSON
+node once: N array elements beside one scalar cost N+3 visits (11 and 67).
+Repeated traversal is refused even when its extra output is discarded. Native
+counters compile only in tests; browser counters exist only in test documents.

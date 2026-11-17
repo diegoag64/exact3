@@ -460,3 +460,207 @@ fn requests_index_used_only_by_a_joined_handler_matches_engine() {
     );
     assert_ne!(seeded["frames"][2]["chosen"], expected.join(""));
 }
+
+#[test]
+fn requests_numeric_wire_matches_runner() {
+    let fixture = include_str!("request-values.contract");
+    let origin =
+        std::env::var("EXACT_REQUESTS_ORIGIN").unwrap_or("https://requests.example".into());
+    let mut cases = Vec::new();
+    let mut failures = Vec::new();
+    for (literal, number) in [
+        ("24", "24"),
+        ("24.5", "24.5"),
+        ("-0", "0"),
+        ("9007199254740993", "9007199254740992"),
+        ("1000000000000000100", "1000000000000000100"),
+        ("1e21", "1e+21"),
+        ("1e20", "100000000000000000000"),
+        ("1e16", "10000000000000000"),
+        ("1e-5", "0.00001"),
+        ("1e-6", "0.000001"),
+        ("1e-7", "1e-7"),
+        ("-24", "-24"),
+    ] {
+        let source = fixture
+            .replace("https://requests.example", &origin)
+            .replace("${24}", &format!("${{{literal}}}"))
+            .replace("values=[24, 24.5]", &format!("values=[{literal}, 24.5]"))
+            .replace(
+                "draft, 24, draft.absent",
+                &format!("draft, {literal}, draft.absent"),
+            );
+        let mut engine = boot(&source);
+        engine.open("/").unwrap();
+        let work = engine.take_work();
+        assert_eq!(work.len(), 1);
+        let native = request(&work[0]);
+        let Answered::Node(Some(node)) = engine
+            .sync(Question::Find {
+                test_id: "numeric-text".into(),
+            })
+            .unwrap()
+        else {
+            panic!("numeric text")
+        };
+        let Answered::Texts(text) = engine.sync(Question::Text { node }).unwrap() else {
+            panic!("numeric text")
+        };
+        assert_eq!(text.join(""), number);
+        let expected = format!(
+            r#"{{"after":null,"alpha":{number},"payload":{{"absent":null,"present":"yes","values":[{number},24.5],"zeta":"quote\" slash\\ line\n tab\t é"}},"zeta":"a/b ?"}}"#
+        );
+        let (result, out, _dir) = publication(&source);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let seen = page_input(&json!({"html":html,"steps":[]}));
+        if native["body"] != expected || seen["requests"][0]["body"] != expected {
+            failures.push(format!(
+                "{literal}: expected {expected}; runner {}; page {}",
+                native["body"], seen["requests"][0]["body"]
+            ));
+        }
+        let history = if ["24", "24.5", "1e21"].contains(&literal) {
+            let source = include_str!("request-history.contract")
+                .replace("amount = 24", &format!("amount = {literal}"));
+            let (result, out, _dir) = publication(&source);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            Some(std::fs::read_to_string(out.join("index.html")).unwrap())
+        } else {
+            None
+        };
+        cases.push(json!({"literal":literal,"number":number,"html":html,"history":history,"request":native,"body":expected}));
+    }
+    if let Some(path) = std::env::var_os("EXACT_REQUEST_VALUES_RECORD") {
+        std::fs::write(path, json!(cases).to_string()).unwrap();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    println!("REQUEST_VALUES=12 raw bodies match runner and finite-number reference");
+}
+
+#[test]
+fn requests_graphql_native_variables_keep_integer_tokens() {
+    let source = include_str!("request-values.contract")
+        .replace("  method \"POST\"\n", "")
+        .replace(
+            "  body json",
+            "  graphql \"query($alpha: Int!) { answer(first: $alpha) { title } }\"",
+        );
+    let mut e = boot(&source);
+    e.open("/").unwrap();
+    let work = e.take_work();
+    assert_eq!(work.len(), 1);
+    let body = String::from_utf8(work[0].body.clone()).unwrap();
+    assert!(
+        body.contains(r#""variables":{"after":null,"alpha":24,"payload":{"absent":null"#),
+        "{body}"
+    );
+    assert!(!body.contains("24.0"));
+    assert!(body.starts_with(r#"{"query":"query($alpha: Int!)"#));
+}
+
+#[test]
+fn seeded_requests_number_work_is_one_format_per_numeric_leaf() {
+    fn attach(text: &str, from: &str, to: &str) -> Result<String, &'static str> {
+        if text.matches(from).count() != 1 {
+            return Err("counter hook needs exactly one match");
+        }
+        Ok(text.replace(from, to))
+    }
+    for missing in ["absent", "return String(n)return String(n)"] {
+        assert!(attach(missing, "return String(n)", "return $number(n)").is_err());
+    }
+    // One request formats N list numbers and its one scalar, independent of M
+    // retained values. A repeated format is excess work even if bytes agree.
+    for count in [8, 64] {
+        for retained in [8, 512] {
+            let numbers = vec!["24"; count].join(",");
+            let kept = vec!["0"; retained].join(",");
+            let source = include_str!("request-values.contract")
+                .replace("values=[24, 24.5]", &format!("values=[{numbers}]"))
+                .replace(
+                    "  state draft",
+                    &format!("  state kept = [{kept}]\n  state draft"),
+                )
+                .replace(
+                    "      text answer.title",
+                    "      text `${kept.length}` testId=\"retained\"\n      text answer.title",
+                );
+            let (result, out, _dir) = publication(&source);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+            let anchor = "return String(n)";
+            assert_eq!(html.matches(anchor).count(), 1);
+            assert_eq!(html.matches("function $jsonNumber").count(), 1);
+            let instrument = "function $number(n){globalThis.numberWrites=(globalThis.numberWrites||0)+1;return String(n)}";
+            let measured = attach(
+                &attach(&html, anchor, "return $number(n)").unwrap(),
+                "function $jsonNumber",
+                &(instrument.to_owned() + "function $jsonNumber"),
+            )
+            .unwrap();
+            let start = std::time::Instant::now();
+            let seen = page_input(&json!({"html":measured,"steps":[],"ids":["retained"]}));
+            assert_eq!(seen["frames"][0]["retained"], retained.to_string());
+            assert_eq!(seen["requests"].as_array().unwrap().len(), 1);
+            assert_eq!(seen["numberWrites"], count + 1);
+            let bad = page_input(
+                &json!({"html":attach(&measured,"return $number(n)","return ($number(n),$number(n))").unwrap(),"steps":[]}),
+            );
+            assert_eq!(seen["requests"], bad["requests"]);
+            assert!(bad["numberWrites"].as_u64().unwrap() > (count + 1) as u64);
+            println!("REQUEST_NUMBER_WORK=N:{count}, M:{retained}, formats:{}, bound:{}, elapsed_ms:{:.3}, excess seed refused", seen["numberWrites"], count+1, start.elapsed().as_secs_f64()*1000.);
+        }
+    }
+}
+
+#[test]
+fn requests_present_optional_and_missing_argument_follow_runner_admission() {
+    let source = include_str!("request-values.contract")
+        .replace("draft, 24, draft.absent", "draft, 24, draft.present");
+    let mut e = boot(&source);
+    e.open("/").unwrap();
+    let work = e.take_work();
+    let body = String::from_utf8(work[0].body.clone()).unwrap();
+    assert!(body.starts_with(r#"{"after":"yes","alpha":24,"#));
+    let (result, out, _dir) = publication(&source);
+    assert_eq!(result.exit_code, 0);
+    let seen = page_input(
+        &json!({"html":std::fs::read_to_string(out.join("index.html")).unwrap(),"steps":[]}),
+    );
+    assert_eq!(seen["requests"][0]["body"], body);
+    let plan = contract::compile(&source).unwrap();
+    let args = [
+        exact_plan::Value::str("a"),
+        exact_plan::Value::Record(
+            vec![
+                exact_plan::Value::str("nested"),
+                exact_plan::Value::List(vec![exact_plan::Value::Number(24.)].into()),
+                exact_plan::Value::Option(None),
+                exact_plan::Value::Option(Some(exact_plan::Value::str("yes").into())),
+            ]
+            .into(),
+        ),
+        exact_plan::Value::Number(24.),
+    ];
+    // Missing is refused before transport; it is distinct from the typed none above.
+    assert!(
+        matches!(exact_runner::runner::declared_request(&plan, "read", &args, |_| None),
+        Err(exact_runner::DataError::BadArguments(message)) if message.contains("argument 4 is missing"))
+    );
+}
+
+#[test]
+fn requests_mutation_numeric_forms_match_runner() {
+    for number in ["24", "24.5", "1e21"] {
+        let source = SOURCE.replace("draft, 1)", &format!("draft, {number})"));
+        let want = journey(&source);
+        let (result, out, _dir) = publication(&source);
+        assert_eq!(result.exit_code, 0);
+        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(
+            compare(&want, &page(&html, &want["steps"])),
+            "{number}: raw read and mutation bodies"
+        );
+    }
+}

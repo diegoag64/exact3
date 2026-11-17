@@ -2,14 +2,14 @@
   "recorded": "Release device products built on any machine, with or without the rust-src component; the content digest excludes LC_UUID.",
   "hello": {
     "executable_bytes": 4200808,
-    "sha256": "d8daf3a241a86ec5fad4d50d3108640402b20801b8de117977b672aa73296363",
-    "content_sha256": "807aa2a768bfb5637a20ff466f3590b09c891ff53bbd25111b905a25e02c1065",
-    "why": "Changed from the previous record by three causes and nothing else. The input catalogue holds the list and timer entries and the input constructors, so they and the engine's input part are no longer alive while hello's archive is optimised: its content is 1,118 bytes smaller and the file 200. The UIKit role table presents listitem (the landing of lists and timers): one table entry, no size change. The coder initialiser's trap names no line."
+    "sha256": "b6e7f2d7a6ca7e8fd6999fa1d67063e4d88b434e83ae6f81c51aef2d850232e0",
+    "content_sha256": "68eb9a5536f0e8c279cd563c5fd0d4c56e3244b062323cb9544d68fb49869151",
+    "why": "The declared-request number writer uses the existing JavaScript-compatible number formatter. Against the byte-identical main control, request_json_into adds 1,836 text bytes; fetch_answer adds 40, other retained functions and outlining have zero net change, and constant data adds 24. Text grows 1,876 bytes and constant data 24 inside existing page alignment; the executable remains 4,200,808 bytes. The copied runner already retains the dynamic declared-request path in this source-free product; removing its request-only code requires a separately selected implementation and runner interface."
   },
   "notes": {
     "executable_bytes": 4608672,
-    "sha256": "4b25f43f1c111b0f0cae87af316161a5f08501d7fe3745e92e6fe4173af49875",
-    "content_sha256": "9389aeda46be4b9e08a3570ba3d269000a61cd96f3f3fd96251066ca73ed0fe6",
-    "why": "Changed by the same causes as hello: the input part no longer alive during optimisation (3,327 content bytes less, the file size equal), the listitem row and the line-free trap; and the split of the catalogue into its own crate moves five functions by 4 to 8 bytes against the same change made inside the session crate."
+    "sha256": "02e066d53b40818833afe1c7cc9260aee1a64ef68d72987cb28dd67735d2e585",
+    "content_sha256": "8f7aee45f3510c55c36fde5829a77412cb2f0746b2a4b763328c1ab8a7963024",
+    "why": "The declared-request number writer uses the existing JavaScript-compatible number formatter. Against the byte-identical main control, request_json_into adds 1,836 text bytes; fetch_answer adds 32, other retained functions and outlining add 4 net, and constant data adds 24. Text grows 1,872 bytes and constant data 24 inside existing page alignment; the executable remains 4,608,672 bytes. This product selects the request transport and its existing declared-request path; the new writer changes request bodies without adding file bytes."
   }
 }

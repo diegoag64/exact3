@@ -118,6 +118,7 @@ fn build() {
 #[test]
 #[ignore = "builds the URLSession comparison on its own simulator and controls loopback sockets"]
 fn carrier_comparison() {
+    let _build_lock = byte_build_lock();
     build();
     let device = Simulator::create().unwrap();
     eprintln!("comparison simulator {}", device.id);
@@ -161,6 +162,42 @@ fn carrier_comparison() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+#[ignore = "sends a declared numeric request through URLSession on its own simulator"]
+fn declared_request_whole_number_reaches_the_wire() {
+    let _build_lock = byte_build_lock();
+    let plan = contract::compile(
+        "shape Reply\n  count: number\nsource sendNumber(count: number) as shape Reply\n  url \"https://notes.example/number\"\n  method \"POST\"\n  body json\ncomponent Numbers\n  resource answer = sendNumber(24) as shape Reply else empty()\n  view\n    text `${answer.count}`\n",
+    )
+    .unwrap();
+    build();
+    fs::write(root().join("target/carrier/notes.plan"), plan.encode()).unwrap();
+    let device = Simulator::create().unwrap();
+    let mut server = server::Server::new();
+    let mut host = Host::start("", &server.origin, &device);
+    let _ = host.step(json!({}));
+    let mut socket = server.accept("/number");
+    let body: Vec<u8> = serde_json::from_value(server.received[0]["body"].clone()).unwrap();
+    let accepts = |bytes: &[u8]| bytes == br#"{"count":24}"#;
+    assert!(
+        !accepts(br#"{"count":24.0}"#),
+        "the old writer seed escapes"
+    );
+    assert!(
+        accepts(&body),
+        "numeric request wire bytes: {:?}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(server.received.len(), 1);
+    assert_eq!(server.received[0]["method"], "POST");
+    server::Server::answer(&mut socket, 200, br#"{"count":24}"#);
+    let row =
+        host.step(json!({"await":true,"reply":{"to":0,"status":200,"body":"{\"count\":24}"}}));
+    assert_eq!(row["violations"], json!([]));
+    assert_eq!(row["native"]["texts"], row["script"]["texts"]);
+    eprintln!("declared request on simulator: POST /number, body {} ({} bytes), one request; old 24.0 seed refused", String::from_utf8_lossy(&body), body.len());
 }
 
 #[test]

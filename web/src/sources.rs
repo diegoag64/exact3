@@ -363,7 +363,7 @@ fn member(name: &str) -> String {
 }
 
 /// JSON text, rather than an intermediate object: sorted keys also stay sorted
-/// for integer-looking names, and every engine number remains a float on the wire.
+/// for integer-looking names. Numbers use the runner's JavaScript spelling.
 fn encode(plan: &Plan, ty: TypesId, v: &str, depth: usize) -> Checked<String> {
     if depth > 64 {
         return Err("source argument shape nests deeper than 64".into());
@@ -420,7 +420,7 @@ fn encode(plan: &Plan, ty: TypesId, v: &str, depth: usize) -> Checked<String> {
         Form::Refused(why) => return Err(why.into()),
     })
 }
-const REQUEST_HELPERS: &str = "const $encode=v=>encodeURIComponent(String(v)).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());function $jsonNumber(n){if(!Number.isFinite(n))throw Error('source argument is not finite');if(Object.is(n,-0))return '-0.0';const a=Math.abs(n),s=a!==0&&(a<1e-5||a>=1e16)?n.toExponential():String(n);return /[.e]/.test(s)?s:s+'.0'}function $headers(h){for(const [n,v]of h)if(/[\\r\\n\\0]/.test(v))throw Error('the header `'+n+'` would have a line break');return h}";
+const REQUEST_HELPERS: &str = "const $encode=v=>encodeURIComponent(String(v)).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());function $jsonNumber(n){if(!Number.isFinite(n))throw Error('source argument is not finite');return String(n)}function $headers(h){for(const [n,v]of h)if(/[\\r\\n\\0]/.test(v))throw Error('the header `'+n+'` would have a line break');return h}";
 
 pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String> {
     let exact_plan::FetchesRow {
