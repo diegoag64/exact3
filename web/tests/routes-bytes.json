@@ -5,16 +5,16 @@
     "raw": 286
   },
   {
-    "brotli": 7885,
+    "brotli": 7988,
     "file": "about/index.html",
-    "raw": 29558,
-    "reason": "Declared binding inputs skip unchanged subtrees; a hidden region reconciles its saved inputs on show."
+    "raw": 29976,
+    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication."
   },
   {
-    "brotli": 7893,
+    "brotli": 7978,
     "file": "index.html",
-    "raw": 29552,
-    "reason": "Declared binding inputs skip unchanged subtrees; a hidden region reconciles its saved inputs on show."
+    "raw": 29970,
+    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication."
   },
   {
     "brotli": 117,
@@ -22,15 +22,15 @@
     "raw": 295
   },
   {
-    "brotli": 7980,
+    "brotli": 8080,
     "file": "routes/2.html",
-    "raw": 30354,
-    "reason": "Declared binding inputs skip unchanged subtrees; a hidden region reconciles its saved inputs on show."
+    "raw": 30772,
+    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication."
   },
   {
-    "brotli": 7883,
+    "brotli": 7951,
     "file": "routes/3.html",
-    "raw": 29581,
-    "reason": "Declared binding inputs skip unchanged subtrees; a hidden region reconciles its saved inputs on show."
+    "raw": 29999,
+    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication."
   }
 ]

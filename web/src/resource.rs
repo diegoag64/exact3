@@ -117,7 +117,7 @@ fn arithmetic(plan: &Plan, root: Option<Code>) -> bool {
 #[path = "sources.rs"]
 pub(crate) mod sources;
 pub(crate) use sources::decode;
-fn key_expr(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
+pub(crate) fn key_expr(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
     let value = lower(plan, code, scope)?;
     Ok(if guarded(plan, Some(code)) {
         format!("finite({value},'key')")
@@ -623,13 +623,13 @@ fn nested(
             (RegionKind::When, [a,b]) if indexed => format!("...({subject}?((items,indices)=>{a})([undefined,...items],[undefined,...indices]):((items,indices)=>{b})([undefined,...items],[undefined,...indices]))"),
             (RegionKind::When, [a,b]) if joined => format!("...({subject}?((items)=>{a})([undefined,...items]):((items)=>{b})([undefined,...items]))"),
             (RegionKind::When, [a,b]) => format!("...({subject}?{a}:{b})"),
-            (RegionKind::Each, [a]) if indexed && plan.slots.iter().any(|s| s.owner.is_some()) => format!(
+            (RegionKind::Each, [a]) if indexed && (crate::bindings::scoped(plan) || plan.slots.iter().any(|s| s.owner.is_some())) => format!(
                 "...each({subject},([v,x])=>((items,indices)=>{})([v,...items],[x,...indices]),([v,x],key)=>((items,indices,parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})([v,...items],[x,...indices],k))",key()?),
             (RegionKind::Each, [a]) if indexed => format!(
                 "...each({subject},([v,x])=>((items,indices)=>{})([v,...items],[x,...indices]),([v,x],key)=>((items,indices)=>{{const k='r{id}:'+key;return {a}}})([v,...items],[x,...indices]))",key()?),
             (RegionKind::Each, [a]) if joined => format!(
                 "...each({subject},v=>((items)=>{})([v,...items]),(v,key)=>((items)=>{{const k='r{id}:'+key;return {a}}})([v,...items]))", key()?),
-            (RegionKind::Each, [a]) if plan.slots.iter().any(|s| s.owner.is_some() && sources::delayed(plan, &s)) => format!("...each({subject},{}=>{},({row},key)=>((parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})(k))", if index.is_some() { format!("({row})") } else { row.clone() }, key()?),
+            (RegionKind::Each, [a]) if crate::bindings::scoped(plan) || plan.slots.iter().any(|s| s.owner.is_some() && sources::delayed(plan, &s)) => format!("...each({subject},{}=>{},({row},key)=>((parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);return {a}}})(k))", if index.is_some() { format!("({row})") } else { row.clone() }, key()?),
             (RegionKind::Each, [a]) => format!("...each({subject},{}=>{},({row},key)=>{{const k='r{id}:'+key;return {a}}})", if index.is_some() { format!("({row})") } else { row.clone() }, key()?),
             (RegionKind::Match, [a,b]) if indexed => format!("...(({v})=>((items,indices)=>{v}===null?{b}:{a})([{v},...items],[undefined,...indices]))({subject})"),
             (RegionKind::Match, [a, b]) => format!("...(({v})=>{v}===null?{b}:{a})({subject})"),
@@ -728,10 +728,11 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     if census.development || transactional(plan) {
         crate::mutation::script(plan, page, census, census.development)?;
         if census.refusals.is_empty()
-            && plan
-                .slots
-                .iter()
-                .any(|s| s.owner.is_some() && sources::delayed(plan, &s))
+            && (crate::bindings::scoped(plan)
+                || plan
+                    .slots
+                    .iter()
+                    .any(|s| s.owner.is_some() && sources::delayed(plan, &s)))
         {
             page.html =
                 crate::routes::instances(plan, plan, std::mem::take(&mut page.html), census)?;

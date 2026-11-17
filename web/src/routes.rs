@@ -401,13 +401,22 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         ] {
             script = script.replace(runtime, &route_template(runtime, expanded(plan)));
         }
-        if !input(plan) {
+        if !input(plan)
+            && !plan.handlers.iter().any(|h| {
+                matches!(
+                    h.event,
+                    exact_plan::EventKind::Blur
+                        | exact_plan::EventKind::Focusout
+                        | exact_plan::EventKind::Change
+                )
+            })
+        {
             script = without_publication_guard(&script)?;
         }
         if !census.refusals.is_empty() {
             return Ok(());
         }
-        if expanded(plan) {
+        if expanded(plan) || crate::bindings::scoped(&selected) {
             script = instances(&selected, plan, script, census)?;
         }
         if visit_state(plan) {
@@ -633,7 +642,7 @@ pub(crate) fn instances(
     let runtime = include_str!("route-instances.js");
     let graph = plan.facts.binding_graph.get();
     let runtime = if graph {
-        crate::bindings::scope_runtime(runtime, reached.len())?
+        crate::bindings::scope_runtime(runtime, reached.len(), plan.router.is_some())?
     } else {
         runtime.into()
     };
@@ -876,9 +885,9 @@ fn seeded_fragment_href_hook_refuses_missing_and_duplicate_names() {
 }
 
 const PUBLICATION_GUARD_HOOKS: &[(&str, &str)] = &[
-    (",publishing=false", ""),
-    ("publishing=true;try{", ""),
-    ("}finally{publishing=false;}", ""),
+    (",publishing=0", ""),
+    ("publishing++;try{if(publishing>1)return;", ""),
+    ("}finally{publishing--;}", ""),
 ];
 fn without_publication_guard(script: &str) -> Result<String, String> {
     checked_route_hooks(script.to_owned(), PUBLICATION_GUARD_HOOKS)

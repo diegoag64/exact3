@@ -36,7 +36,7 @@ async function run(html) {
     head: { insertAdjacentHTML() {} },
     addEventListener() {},
   };
-  const context = vm.createContext({
+  const context = vm.createContext({structuredClone,
     document, console, crypto, AbortController, Promise, queueMicrotask, setTimeout, clearTimeout,
     location: { pathname: '/', search: '', hash: '' }, history: { state: null, replaceState() {}, pushState() {} },
     addEventListener() {}, performance,

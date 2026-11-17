@@ -1,9 +1,10 @@
-import {beforeAll,afterAll,test,expect} from 'bun:test';
+import {beforeAll,afterAll,describe,test,expect} from 'bun:test';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {turnFailures} from './turn-laws.mjs';
+describe('counted turn work',()=>{
 let browser,server,temp,html,releaseHTML;
 function once(s,a,b){if(s.split(a).length!==2)throw Error('counter or seed requires one hook: '+a);return s.replace(a,b)}
 const pause=ms=>new Promise(done=>setTimeout(done,ms));
@@ -13,12 +14,16 @@ beforeAll(async()=>{
   expect(await child.exited).toBe(0);
   html=readFileSync(resolve(temp,'dev/index.html'),'utf8');releaseHTML=readFileSync(resolve(temp,'release/index.html'),'utf8');
   html=once(html,'function kept(id,key,inputs,compute){','function kept(id,key,inputs,compute){$work.cacheReads++;');
-  html=once(html,'const equal=(a,b)=>a===b||','const equal=(a,b)=>(($work.compares++),a===b)||');
+  html=once(html,'const cacheEqual=(a,b)=>Object.is(a,b)||','const cacheEqual=(a,b)=>(($work.compares++),Object.is(a,b))||');
   html=once(html,'let cursor=parent.firstElementChild;for(const row of rows){','let cursor=parent.firstElementChild;for(const row of rows){$work.patchRows++;');
   server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
   browser=await cdpBrowser();
 },120000);
 afterAll(async()=>{await browser?.close();server?.stop(true);if(temp)rmSync(temp,{recursive:true,force:true})});
+async function outcomes(evaluate,n,query,count){
+  const actual=await evaluate(`(()=>{const rows=document.querySelector('[data-testid=rows]');return {input:document.querySelector('[data-testid=query]').value,found:document.querySelector('[data-testid=found]').textContent,count:document.querySelector('[data-testid=count]').textContent,badge:document.querySelector('[data-testid=badge]').textContent,prices:[...rows.children].map(row=>[...row.children].map(n=>n.textContent)),verdict:root.exact.verdict};})()`);
+  expect(actual).toEqual({input:query,found:query?'Beta':'Alpha,Beta,Gamma,Delta',count:String(count),badge:'0',prices:Array.from({length:n},(_,i)=>[`${i}.50`,String(n),`${i}.50`]),verdict:'Accepted'});
+}
 async function run(n,mutate=s=>s,{echo=false,own=false,styles=false}={}){
   const original=html;html=mutate(html);
   const {targetId,sessionId}=await browser.page(),send=(method,params)=>browser.cdp.send(method,params,sessionId);
@@ -32,12 +37,16 @@ async function run(n,mutate=s=>s,{echo=false,own=false,styles=false}={}){
     await evaluate("click('search')");await pause(30);
     await evaluate("globalThis.controls=Object.fromEntries(['query','increment','cart','more'].map(id=>[id,document.querySelector('[data-testid='+id+']')]));click=id=>controls[id]?controls[id].click():document.querySelector('[data-testid='+id+']').click();");
     if(echo)await evaluate(`globalThis.historyEchoes=0;globalThis.historyBefore=navigation.entries().length;for(const name of ['pushState','replaceState']){const native=history[name].bind(history);history[name]=(...args)=>{const value=native(...args);if(historyEchoes===0){historyEchoes++;const event=new Event('navigate');Object.defineProperties(event,{canIntercept:{value:true},hashChange:{value:false},downloadRequest:{value:null},navigationType:{value:'replace'},sourceElement:{value:null},destination:{value:{url:location.href}},intercept:{value:({handler})=>handler()}});navigation.dispatchEvent(event);}return value;};}`);
+    await outcomes(evaluate,n,'',0);
+    await evaluate("globalThis.retained=[...document.querySelector('[data-testid=rows]').children];");
     const readings=[];
     for(const action of ['key','counter','tab','more']){
-      const row=await evaluate(`(()=>{const w=root.turnWork;w.derives={};w.bindings=w.writes=w.parses=w.turns=w.cacheReads=w.compares=w.patchRows=0;const observer=new MutationObserver(()=>{});observer.observe(root,{subtree:true,attributes:true,attributeOldValue:true,childList:true,characterData:true,characterDataOldValue:true});const start=performance.now();${action==='key'?`const q=controls.query;q.value='a';q.dispatchEvent(new InputEvent('input',{bubbles:true,data:'a'}));`:action==='counter'?"click('increment');":action==='tab'?((echo||own)?"root.routeCheck.move('go','/cart');":"click('cart');"):"click('more');"}const ms=performance.now()-start;const mutations=observer.takeRecords();observer.disconnect();return {action:'${action}',n,ms,...w,writes:mutations.length,mutations:mutations.length,redundant:mutations.filter(m=>m.type==='attributes'&&m.oldValue===m.target.getAttribute(m.attributeName)).length};})()`.replace('n,ms',`n:${n},ms`));
+      const row=await evaluate(`(()=>{const w=root.turnWork;w.derives={};w.bindings=w.writes=w.parses=w.turns=w.cacheReads=w.compares=w.patchRows=0;const observer=new MutationObserver(()=>{});observer.observe(root,{subtree:true,attributes:true,attributeOldValue:true,childList:true,characterData:true,characterDataOldValue:true});const start=performance.now();${action==='key'?`const q=controls.query;q.value='Beta';q.dispatchEvent(new InputEvent('input',{bubbles:true,data:'Beta'}));`:action==='counter'?"click('increment');":action==='tab'?((echo||own)?"root.routeCheck.move('go','/cart');":"click('cart');"):"click('more');"}const ms=performance.now()-start;const mutations=observer.takeRecords();observer.disconnect();return {action:'${action}',n,ms,...w,writes:mutations.length,mutations:mutations.length,redundant:mutations.filter(m=>m.type==='attributes'&&m.oldValue===m.target.getAttribute(m.attributeName)).length};})()`.replace('n,ms',`n:${n},ms`));
       await pause(20);
       const final=await evaluate('root.turnWork.turns');row.turns=final;
       if(echo)row.echoes=await evaluate('historyEchoes');
+      await outcomes(evaluate,n,'Beta',action==='key'?0:1);
+      expect(await evaluate("retained.every((node,i)=>node===document.querySelector('[data-testid=rows]').children[i])")).toBe(true);
       readings.push(row);
     }
     expect(await evaluate("document.querySelector('[data-testid=count]').textContent")).toBe('1');
@@ -45,6 +54,8 @@ async function run(n,mutate=s=>s,{echo=false,own=false,styles=false}={}){
     expect(await evaluate("root.exact.verdict")).toBe('Accepted');
     await evaluate("click('home')");
     expect(await evaluate("document.querySelectorAll('[data-testid=rows] > *').length")).toBe(n+1);
+    await outcomes(evaluate,n+1,'Beta',1);
+    expect(await evaluate("retained.every((node,i)=>node===document.querySelector('[data-testid=rows]').children[i])")).toBe(true);
     if(echo){expect(await evaluate('historyEchoes')).toBe(1);expect(await evaluate('navigation.entries().length')).toBe(await evaluate('historyBefore'));}
     await evaluate("click('add');click('open')");
     expect(await evaluate("document.querySelector('[data-testid=badge]').textContent")).toBe('1');
@@ -58,6 +69,12 @@ async function run(n,mutate=s=>s,{echo=false,own=false,styles=false}={}){
     return readings;
   }finally{html=original;await browser.cdp.send('Target.closeTarget',{targetId})}
 }
+test('the historical turn measurement receipt is retained separately from current bounds',()=>{
+  const baseline=JSON.parse(readFileSync(new URL('./turn-main.json',import.meta.url)));
+  expect(baseline.length).toBe(16);expect(turnFailures(baseline).length).toBeGreaterThan(0);
+  console.info('TURN_BASELINE_RECEIPT=web/tests/turn-main.json; 16 historical readings');
+});
+
 test('one input costs its changed dependency closure across retained row counts',async()=>{
   const readings=[];for(const n of [0,64,256,1024])readings.push(...await run(n));
   console.info('TURN_READINGS='+JSON.stringify(readings));
@@ -70,8 +87,8 @@ test('actual runtime mutations refuse repeated work, redundant writes and a stal
   for(const [name,from,to,law] of [
     ['unrelated bindings',"old=bindingCache.get(identity);if(old&&","old=bindingCache.get(identity);if(false&&old&&",'bindings'],
     ['redundant inert write','if(node.inert!==!!row.inert)node.inert=!!row.inert;','node.inert=!!row.inert;','writes'],
-    ['hidden region walk','if(!visible)return old?.value||[];','','bindings'],
-    ['stale on show','const inputs=version();if(old&&','const inputs=version();if(old||false&&','show'],
+    ['hidden region walk','if(!visible){const covered=members?scopeCovered(identity,old,version,members):old;scopeKeep(identity,covered?.scope);return covered?.value||[];}','','bindings'],
+    ['stale on show','const inputs=version();if(old&&!old.invalid&&','const inputs=version();if(old||false&&','show'],
   ]){
     const mutated=once(html,from,to);let refused=false;
     try{const rows=await run(64,()=>mutated);refused=turnFailures(rows,[64]).some(r=>r.law===law);}catch{refused=true;}
@@ -113,8 +130,8 @@ test('development style publication is an explicit input to the kept view',async
 },30000);
 
 test('ignoring the development style input refuses the same presented color check',async()=>{
-  const from='old=bindingCache.get(identity);if(old&&inputs.length===old.inputs.length&&inputs.every((v,i)=>equal(v,old.inputs[i])))';
-  const mutated=once(html,from,'old=bindingCache.get(identity);if(old&&inputs.length===old.inputs.length&&inputs.every((v,i)=>v===hostStyles||equal(v,old.inputs[i])))');
+  const from='old=bindingCache.get(identity);if(old&&inputs.length===old.inputs.length&&inputs.every((v,i)=>cacheEqual(v,old.inputs[i])))';
+  const mutated=once(html,from,'old=bindingCache.get(identity);if(old&&inputs.length===old.inputs.length&&inputs.every((v,i)=>v===hostStyles||cacheEqual(v,old.inputs[i])))');
   const rows=await run(0,()=>mutated,{styles:true});
   expect(rows.styleChanged).toBe(false);console.info('TURN_SEED_REFUSED=development style input');
 },30000);
@@ -131,7 +148,7 @@ test('release script times exclude development recording and retain presented ou
       let ready=false;for(let i=0;i<500;i++){if(await evaluate("!!document.querySelector('[data-testid=increment]')?.onclick")){ready=true;break;}await pause(10);}expect(ready).toBe(true);
       if(n)await evaluate(`document.querySelector('[data-testid=load-${n}]').click()`);
       await evaluate("document.querySelector('[data-testid=search]').click()");await pause(20);
-      const row=await evaluate(`(()=>{const controls=Object.fromEntries(['query','increment','cart','more'].map(id=>[id,document.querySelector('[data-testid='+id+']')])),actions={key:()=>{controls.query.value='a';controls.query.dispatchEvent(new InputEvent('input',{bubbles:true,data:'a'}));},counter:()=>controls.increment.click(),tab:()=>controls.cart.click(),more:()=>controls.more.click()},times={};for(const [name,run]of Object.entries(actions)){const start=performance.now();run();times[name]=performance.now()-start;}return times;})()`);
+      const row=await evaluate(`(()=>{const controls=Object.fromEntries(['query','increment','cart','more'].map(id=>[id,document.querySelector('[data-testid='+id+']')])),actions={key:()=>{controls.query.value='Beta';controls.query.dispatchEvent(new InputEvent('input',{bubbles:true,data:'Beta'}));},counter:()=>controls.increment.click(),tab:()=>controls.cart.click(),more:()=>controls.more.click()},times={};for(const [name,run]of Object.entries(actions)){const start=performance.now();run();times[name]=performance.now()-start;}return times;})()`);
       await evaluate("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))");
       expect(await evaluate("document.querySelector('[data-testid=count]').textContent")).toBe('1');
       await evaluate("document.querySelector('[data-testid=home]').click()");await pause(20);
@@ -144,5 +161,15 @@ test('release script times exclude development recording and retain presented ou
   for(const r of readings.filter(r=>r.version==='after'))for(const key of ['key','counter','tab','more'])expect(r[key]).toBeLessThan(100);
 },120000);
 
+test('a wrong search result is refused by the counted outcome check',async()=>{
+  const source='["Alpha","Beta","Gamma","Delta"].filter((a0,a1)=>a0.includes(s3))';
+  const mutated=once(html,source,source+'.slice(0,0)');
+  await expect(run(64,()=>mutated)).rejects.toThrow();
+  console.info('TURN_SEED_REFUSED=wrong search result with unchanged evaluation counts');
+},30000);
+
+});
+
+import './turn-correctness-browser.test.mjs';
 import "./modal-derive-browser.test.mjs";
 import "./mechanism-matrix-browser.test.mjs";

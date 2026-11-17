@@ -395,7 +395,7 @@ fn dynamic(
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
     projection::nodes::runtime(&cold_plan, &mut page.html, false)?;
     let html = crate::head::wire(&cold_plan, page.html, &local)?;
-    let html = crate::expr::helpers(html);
+    let html = crate::expr::helpers(html, false);
     let body = html
         .strip_prefix("<script>(()=>{")
         .and_then(|s| s.strip_suffix("})();</script>"))

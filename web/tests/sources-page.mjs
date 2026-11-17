@@ -24,7 +24,7 @@ if(typeof mutation==='number')html=seed(html,...seeds[mutation].slice(1));
 const root=new Node('body'),requests=[],pending=[];
 const document={currentScript:{parentElement:root},createElement:tag=>new Node(tag),head:{insertAdjacentHTML(){}},addEventListener(){}};
 const navigation={currentEntry:{key:'0',index:0,getState(){return this.state}},entries(){return[this.currentEntry]},updateCurrentEntry({state}){this.currentEntry.state=state},addEventListener(){}};
-const context=vm.createContext({navigation,URL,URLSearchParams,document,console,crypto,AbortController,Promise,queueMicrotask,setTimeout,clearTimeout,
+const context=vm.createContext({structuredClone,navigation,URL,URLSearchParams,document,console,crypto,AbortController,Promise,queueMicrotask,setTimeout,clearTimeout,
   location:{pathname:'/',search:'',hash:'',origin:'https://requests.example'},history:{state:null,replaceState(){},pushState(){}},addEventListener(){},performance,
   fetch:(url,options)=>{requests.push({method:options.method,url,path:new URL(url).pathname,
     headers:Object.fromEntries(options.headers.map(([n,v])=>[n.toLowerCase(),v])),body:options.body||''});

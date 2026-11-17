@@ -14,6 +14,17 @@ pub(crate) fn equality() -> &'static str {
 
 pub(crate) const RUNTIME: &str = include_str!("derive.js");
 
+pub(crate) fn runtime(scoped: bool) -> Result<String, String> {
+    if !scoped {
+        return Ok(RUNTIME.into());
+    }
+    crate::active::events::replace_once(
+        RUNTIME,
+        "const identity=id+'|'+key,old=deriveCache.get(identity);",
+        "const identity=id+'|'+key;scopeUse('d',identity);const old=deriveCache.get(identity);",
+    )
+}
+
 pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<String, String> {
     let mut inputs = BTreeSet::new();
     let conditional = instructions(plan.code(code))

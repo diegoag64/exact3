@@ -7,8 +7,8 @@ export function turnFailures(rows,sizes=[0,64,256,1024]){
     const add=(law,detail)=>failures.push({law,n:r.n,action:r.action,detail});
     const allowed=r.action==='key'?1:r.action==='more'?2:0;
     if(Object.values(r.derives).reduce((a,b)=>a+b,0)>allowed||Object.values(r.derives).some(n=>n>1)||r.parses>(r.action==='more'?2*(r.n+1):0))add('derive',r.derives);
-    if(r.bindings>(r.action==='key'?1:r.action==='counter'?1:r.action==='tab'?12:0))add('bindings',r.bindings);
-    if(r.redundant||r.writes!==({key:0,counter:1,tab:4,more:0})[r.action])add('writes',{redundant:r.redundant,writes:r.writes});
+    if(r.bindings>(r.action==='key'?2:r.action==='counter'?1:r.action==='tab'?12:0))add('bindings',r.bindings);
+    if(r.redundant||r.writes!==({key:1,counter:1,tab:4,more:0})[r.action])add('writes',{redundant:r.redundant,writes:r.writes});
     if(r.turns!==1)add('turns',r.turns);
     if(!(r.ms<100))add('time',r.ms);
   }

@@ -428,7 +428,10 @@ fn prepare_inner(
         for (path, range) in page.elements {
             elements.insert(format!("{url}#{path}"), range);
         }
-        files.insert(file.clone(), expr::helpers(html).into_bytes());
+        files.insert(
+            file.clone(),
+            expr::helpers(html, options.development).into_bytes(),
+        );
     }
     if !statuses.is_empty() {
         if let Some(bytes) = files.get_mut("routes.json") {

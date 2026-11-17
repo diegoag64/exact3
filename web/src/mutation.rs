@@ -264,16 +264,19 @@ pub(crate) fn script(
             &format!(
                 "const r=document.currentScript.parentElement;{}{}{definitions}",
                 crate::derive::equality(),
-                crate::derive::RUNTIME
+                &crate::derive::runtime(crate::bindings::scoped(plan))?
             ),
         )?;
     }
     if plan.facts.binding_graph.get() {
-        js.push_str(&crate::bindings::runtime(
-            plan.slots.iter().any(|s| s.owner.is_some()),
-        )?);
+        js.push_str(crate::bindings::EQUALITY);
+        js.push_str(&crate::bindings::runtime(crate::bindings::scoped(plan))?);
     }
-    js.push_str(&runtime);
+    js.push_str(&if plan.facts.binding_graph.get() {
+        crate::bindings::rollback(&runtime, plan.facts.cold_region.is_some())?
+    } else {
+        runtime
+    });
     let each = include_str!("resource.js")
         .split_once("function each(")
         .unwrap()

@@ -190,6 +190,17 @@ grow = [
   [95, "Development pages read compiler selection programs in their lexical scope and refuse a losing declaration through its emitted candidate guard"],
   [923, "Route and scalar-region selection, checked navigation handoff, listener retirement and cold URL shells retain transient state without storing it; behavioral seeds, per-page slots and plan-wide selection facts qualify the boundary."],
   [657, "Checked development counter hooks and formatted counted turns, kept derives, declared binding and subtree inputs, saved hidden-region versions, scoped retirement, native history publication and complete cold adoption; unused publications retain their bytes."],
+  [24, "Controlled inputs reconcile accepted text through the independent event dispatcher while composition retains ownership"],
+  [29, "Mounted scopes own binding, region and derive cache identities independently of local state and release them by reference count"],
+  [19, "Generated navigation dependencies propagate through enclosing subtree input sets, including hidden region versions"],
+  [19, "Refused preparation invalidates speculative binding, region and derive entries before restored local versions can name different values"],
+  [138, "Covered membership observes keyed and conditional instance lifetimes independently of deferred DOM reconciliation and preserves surviving local state"],
+  [3, "Helper instrumentation receives the explicit build mode at both document and cold-region emission sites"],
+  [-5, "Finite alternatives survive derive lowering for every result type, removing the string-only condition"],
+  [8, "History publication counts nested focus commits and writes the accepted destination once after synchronous blur"],
+  [3, "Cache-specific leaf equality uses Object.is for signed zero and NaN while Contract equality keeps its semantics"],
+  [1, "Cold scalar activation omits scope calls whose ownership runtime is absent"],
+  [-7, "Direct visit handler lowering removes the redundant action hook when the mechanism matrix composes with cache scopes"],
 ]
 
 [[piece]]

@@ -57,9 +57,9 @@ fn turn_mechanisms_are_priced() {
     );
     let mut unguarded = script.to_owned();
     for from in [
-        ",publishing=false",
-        "publishing=true;try{",
-        "}finally{publishing=false;}",
+        ",publishing=0",
+        "publishing++;try{if(publishing>1)return;",
+        "}finally{publishing--;}",
         "publishing||",
     ] {
         assert_eq!(unguarded.matches(from).count(), 1);
@@ -76,6 +76,8 @@ fn turn_mechanisms_are_priced() {
         ("turn_derives", include_str!("../src/derive.js")),
         ("turn_bindings", include_str!("../src/bindings.js")),
         ("turn_scopes", include_str!("../src/binding-scopes.js")),
+        ("turn_members", include_str!("../src/binding-members.js")),
+        ("turn_equality", include_str!("../src/cache-equal.js")),
     ] {
         let raw = helper.len();
         let brotli = compressed(helper.as_bytes());
@@ -123,6 +125,7 @@ fn turn_capture_publication_costs() {
     let mut scripts = vec![];
     let mut failures = vec![];
     let mut accepted = 0;
+    let mut captured = BTreeSet::new();
     for app in &apps {
         let site = temp.path().join(app.replace('/', "-"));
         let result = exact_static_web::build(&exact_static_web::Build {
@@ -139,6 +142,15 @@ fn turn_capture_publication_costs() {
         for file in result.result["files"].as_array().unwrap() {
             let name = file["file"].as_str().unwrap();
             let bytes = std::fs::read(site.join(name)).unwrap();
+            if let Some(root) = std::env::var_os("EXACT_TURN_ARTIFACTS") {
+                let dest = artifact_path(std::path::Path::new(&root), app, name);
+                assert!(
+                    captured.insert(dest.clone()),
+                    "artifact capture must not overwrite {dest:?}"
+                );
+                std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+                std::fs::write(dest, &bytes).unwrap();
+            }
             let text = String::from_utf8_lossy(&bytes);
             let script = if name.ends_with(".js") {
                 text.as_ref()
@@ -177,4 +189,17 @@ fn turn_capture_publication_costs() {
         "TURN_PUBLICATION_COSTS={accepted} accepted apps, {} artifacts",
         rows.len()
     );
+}
+
+fn artifact_path(root: &Path, app: &str, file: &str) -> std::path::PathBuf {
+    root.join(app.replace('/', "--")).join(file)
+}
+#[test]
+fn seeded_artifact_capture_refuses_overlapping_app_and_document_names() {
+    let check = |path: fn(&Path, &str, &str) -> std::path::PathBuf| {
+        path(Path::new("capture"), "apps/page", "counter/index.html")
+            != path(Path::new("capture"), "apps/page/counter", "index.html")
+    };
+    assert!(check(artifact_path));
+    assert!(!check(|root, app, file| root.join(app).join(file)));
 }

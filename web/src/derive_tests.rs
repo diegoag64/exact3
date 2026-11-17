@@ -24,7 +24,7 @@ fn run(source: &str, seed: bool) -> bool {
         RUNTIME.into()
     };
     let finite = include_str!("finite.js");
-    let script=format!("{equal}{finite}const $work={{derives:{{}}}};let s0=0;{runtime}{definitions}{call};{call};s0=2;{call};if($work.derives[0]!==2||$work.derives[1]!==1)process.exit(1);");
+    let script=format!("{}{equal}{finite}const $work={{derives:{{}}}};let s0=0;{runtime}{definitions}{call};{call};s0=2;{call};if($work.derives[0]!==2||$work.derives[1]!==1)process.exit(1);",crate::bindings::EQUALITY);
     std::process::Command::new("bun")
         .args(["-e", &script])
         .status()
@@ -71,7 +71,7 @@ fn conditional_dependencies_do_not_pull_an_unread_trap() {
         .unwrap()
         .1;
     let finite = include_str!("finite.js");
-    let script=format!("{equal}{finite}let s0=false,s1=0;{RUNTIME}{definitions}if({expr}!==1)process.exit(1);s0=true;let trapped=false;try{{{expr}}}catch{{trapped=true}}if(!trapped)process.exit(1);");
+    let script=format!("{}{equal}{finite}let s0=false,s1=0;{RUNTIME}{definitions}if({expr}!==1)process.exit(1);s0=true;let trapped=false;try{{{expr}}}catch{{trapped=true}}if(!trapped)process.exit(1);",crate::bindings::EQUALITY);
     assert!(std::process::Command::new("bun")
         .args(["-e", &script])
         .status()
@@ -109,7 +109,7 @@ fn unread_root_refusals_keep_the_copied_runners_turn_boundary() {
         .1;
     let finite = include_str!("finite.js");
     for (seed, check) in [(false, checks.as_str()), (true, "")] {
-        let script=format!("{equal}{finite}let s0=1;{RUNTIME}{definitions}{checks}s0=0;let trapped=false;try{{{check}}}catch{{trapped=true;s0=1}}if(!trapped||s0!==1)process.exit(1);");
+        let script=format!("{}{equal}{finite}let s0=1;{RUNTIME}{definitions}{checks}s0=0;let trapped=false;try{{{check}}}catch{{trapped=true;s0=1}}if(!trapped||s0!==1)process.exit(1);",crate::bindings::EQUALITY);
         assert_eq!(
             std::process::Command::new("bun")
                 .args(["-e", &script])
@@ -119,4 +119,20 @@ fn unread_root_refusals_keep_the_copied_runners_turn_boundary() {
             !seed
         );
     }
+}
+
+#[test]
+fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
+    let accepts = |comparison: &str| {
+        let script = format!("{comparison}{RUNTIME}if(cacheEqual(-0,0)||cacheEqual([-0],[0])||cacheEqual([[-0]],[[0]])||!cacheEqual(NaN,NaN))process.exit(1);let calls=0;derived(0,'',[NaN],()=>{{calls++;return NaN}});derived(0,'',[NaN],()=>{{calls++;return NaN}});if(calls!==1)process.exit(2);");
+        std::process::Command::new("bun")
+            .args(["-e", &script])
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(accepts(crate::bindings::EQUALITY));
+    assert!(!accepts(
+        &crate::bindings::EQUALITY.replace("Object.is(a,b)", "(a===b)")
+    ));
 }

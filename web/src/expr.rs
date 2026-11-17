@@ -138,7 +138,7 @@ pub(crate) const HELPERS: &[(&str, &str)] = &[
 
 /// `html` with each helper its script calls defined at the top of its first
 /// script, once; a page that calls none is returned unchanged.
-pub(crate) fn helpers(html: String) -> String {
+pub(crate) fn helpers(html: String, development: bool) -> String {
     let needed: String = HELPERS
         .iter()
         .filter(|(name, source)| {
@@ -146,7 +146,7 @@ pub(crate) fn helpers(html: String) -> String {
                 && !html.contains(&source[..source.find('=').unwrap() + 1])
         })
         .map(|(name, source)| {
-            if *name == "$num" && html.contains("r.turnWork=$work;") {
+            if *name == "$num" && development {
                 crate::turn_work::number(source).expect("development number counter hook")
             } else {
                 (*source).to_owned()
@@ -573,12 +573,7 @@ fn lower_checked(
                         ..entry(format!("s{}", state()?), false)
                     })
                 }
-                Opcode::LoadDerive
-                    if plan.facts.derive_cache.get()
-                        && !(scope.alternatives
-                            && plan.type_(plan.derives[id as usize].ty).kind
-                                == TypeKind::String) =>
-                {
+                Opcode::LoadDerive if plan.facts.derive_cache.get() && !scope.alternatives => {
                     Some(Entry {
                         option: typed(Some(plan.derives[id as usize].ty)),
                         ..entry(crate::derive::call(plan, id, scope)?, false)

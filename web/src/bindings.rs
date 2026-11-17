@@ -2,6 +2,8 @@
 use crate::{expr::Scope, plan::Plan};
 use exact_plan::{ArmsId, Code, NodesId, Opcode};
 use std::collections::BTreeSet;
+#[path = "binding-members.rs"]
+mod members;
 pub(crate) fn selection(plan: &Plan) -> (bool, bool) {
     let codes = crate::regions::codes(plan);
     let ops = crate::active::walk(plan, codes);
@@ -21,6 +23,16 @@ pub(crate) fn selection(plan: &Plan) -> (bool, bool) {
     });
     (derive, derive || retained)
 }
+pub(crate) fn scoped(plan: &Plan) -> bool {
+    plan.facts.cold_region.is_none()
+        && plan.facts.binding_graph.get()
+        && (plan.slots.iter().any(|s| s.owner.is_some())
+            || plan.regions.iter().any(|r| {
+                r.kind == exact_plan::RegionKind::Each
+                    && crate::regions::included(plan, r.parent, r.arm)
+            }))
+}
+pub(crate) const EQUALITY: &str = include_str!("cache-equal.js");
 pub(crate) const RUNTIME: &str = include_str!("bindings.js");
 
 pub(crate) fn value(
@@ -101,14 +113,22 @@ pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Str
         values.into_iter().collect::<Vec<_>>().join(",")
     ))
 }
-fn codes(plan: &Plan, parent: Option<NodesId>, arm: Option<ArmsId>) -> Vec<Code> {
+fn codes(plan: &Plan, parent: Option<NodesId>, arm: Option<ArmsId>) -> (Vec<Code>, bool) {
     let mut all = vec![];
+    let mut navigation = false;
     for (id, node) in plan
         .nodes_at(parent, arm)
         .filter(|(_, n)| crate::regions::included(plan, n.parent, n.arm))
     {
         all.extend(node.bindings.iter().map(|b| plan.binding(b).expr));
-        all.extend(codes(plan, Some(NodesId(id as u32)), arm));
+        navigation |= node.bindings.iter().any(|b| {
+            let b = plan.binding(b);
+            b.kind == exact_plan::BindingKind::Prop
+                && b.id == exact_kernel::PropId::NavigationKey as u16
+        });
+        let (child, nav) = codes(plan, Some(NodesId(id as u32)), arm);
+        all.extend(child);
+        navigation |= nav;
     }
     for (_, r) in plan
         .regions_at(parent, arm)
@@ -116,31 +136,38 @@ fn codes(plan: &Plan, parent: Option<NodesId>, arm: Option<ArmsId>) -> Vec<Code>
     {
         all.extend([r.subject, r.key]);
         for arm in r.arms.iter() {
-            all.extend(codes(plan, None, Some(arm)));
+            let (child, nav) = codes(plan, None, Some(arm));
+            all.extend(child);
+            navigation |= nav;
         }
     }
-    all
+    (all, navigation)
+}
+fn navigation_input(mut deps: String) -> String {
+    deps.pop();
+    if deps.len() > 1 {
+        deps.push(',');
+    }
+    deps.push_str("nav]");
+    deps
 }
 pub(crate) fn row(plan: &Plan, id: usize, scope: &Scope, row: String) -> Result<String, String> {
     if !plan.facts.binding_graph.get() {
         return Ok(row);
     }
     let node = plan.node(NodesId(id as u32));
-    let mut all = codes(plan, Some(NodesId(id as u32)), node.arm);
+    let (mut all, navigation) = codes(plan, Some(NodesId(id as u32)), node.arm);
     all.extend(node.bindings.iter().map(|b| plan.binding(b).expr));
     let mut deps = inputs(plan, all, scope)?;
     if plan.router.is_some()
-        && node.bindings.iter().any(|b| {
-            let b = plan.binding(b);
-            b.kind == exact_plan::BindingKind::Prop
-                && b.id == exact_kernel::PropId::NavigationKey as u16
-        })
+        && (navigation
+            || node.bindings.iter().any(|b| {
+                let b = plan.binding(b);
+                b.kind == exact_plan::BindingKind::Prop
+                    && b.id == exact_kernel::PropId::NavigationKey as u16
+            }))
     {
-        deps.pop();
-        if deps.len() > 1 {
-            deps.push(',');
-        }
-        deps.push_str("nav]");
+        deps = navigation_input(deps);
     }
     Ok(format!("kept('n{id}',k,{deps},()=>({row}))"))
 }
@@ -155,28 +182,83 @@ pub(crate) fn hidden(
         return Ok(body);
     }
     let node = plan.node(NodesId(id as u32));
-    let deps = inputs(plan, codes(plan, Some(NodesId(id as u32)), node.arm), scope)?;
+    let (codes, navigation) = codes(plan, Some(NodesId(id as u32)), node.arm);
+    let mut deps = inputs(plan, codes, scope)?;
+    if plan.router.is_some() && navigation {
+        deps = navigation_input(deps);
+    }
     let inert = inert
         .strip_prefix(",inert:")
         .ok_or("hidden region needs its declared inert expression")?;
-    Ok(format!("region({id},k,!({inert}),()=>{deps},()=>{body})"))
+    let members = if scoped(plan) && plan.router.is_some() {
+        format!(
+            ",()=>{}",
+            members::tree(plan, Some(NodesId(id as u32)), node.arm, scope)?
+        )
+    } else {
+        String::new()
+    };
+    Ok(format!(
+        "region({id},k,!({inert}),()=>{deps},()=>{body}{members})"
+    ))
+}
+pub(crate) fn rollback(source: &str, cold: bool) -> Result<String, String> {
+    let anchor = if cold {
+        "restore(saved);turn.error=error;"
+    } else {
+        "function putBack(saved){"
+    };
+    crate::active::events::replace_once(source, anchor, &format!("{anchor}cacheRefuse();"))
 }
 pub(crate) fn dom(source: &str) -> Result<String, String> {
     let mut source = source.to_owned();
     let has_input = source.contains("input(node);");
     for (from,to) in [
-        ("node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';",if has_input {"node._door=e=>{const result=r.contains(node)&&node._press?node._press(e):'Dropped';if(result!=='Dropped'&&node.tagName.toLowerCase()==='input'&&node.model!==undefined&&!node.composing&&node.value!==node.model)node.value=node.model;return result;};"}else{"node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';"}),
+        ("node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';",if has_input {"node._door=e=>{const result=r.contains(node)&&node._press?node._press(e):'Dropped';if(result!=='Dropped')repair(node);return result;};"}else{"node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';"}),
         ("const old=new Map(Array.from(parent.children,n=>[n.dataset.k,n]));","const old=new Map();for(const n of parent.children)old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);"),
         ("function patch(parent,rows){","function patch(parent,rows){if(parent._rows===rows)return;parent._rows=rows;"),
         ("old.delete(row.key);if(!node)","old.delete(row.key);if(node&&node._row===row){if(node!==cursor)parent.insertBefore(node,cursor);else cursor=cursor.nextElementSibling;continue;}if(!node)"),
         ("node._press=row.press;","node._row=row;node._press=row.press;"),
         ("if(row.text!==undefined){if(node.textContent!==String(row.text))node.textContent=String(row.text);}","if(row.text!==undefined){const value=String(row.text);node._text??=node.firstChild;if(node._text){if(node._text.data!==value)node._text.data=value;}else if(node.textContent!==value){node.textContent=value;node._text=node.firstChild;}}"),
     ] {source=crate::active::events::replace_once(&source,from,to)?;}
+    if has_input {
+        if source.contains("function attachEvent(") {
+            let call = if source.contains("const id=row.event.join(':');") {
+                "n._events[id](e)"
+            } else {
+                "n._eventRun(e)"
+            };
+            source = crate::active::events::replace_once(
+                &source,
+                call,
+                &format!("({call}!=='Dropped'&&repair(n))"),
+            )?;
+        }
+        source = format!("function repair(node){{if(node.model!==undefined&&!node.composing&&!node._eventComposing&&node.value!==node.model)node.value=node.model;}}{source}");
+    }
     Ok(source)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cache_refusal_requires_one_rollback_anchor() {
+        assert!(rollback("function putBack(saved){", false).is_ok());
+        assert!(rollback("restore(saved);turn.error=error;", true).is_ok());
+        for source in ["", "function putBack(saved){function putBack(saved){"] {
+            assert!(rollback(source, false).is_err());
+            assert!(rollback(source, true).is_err());
+        }
+    }
+    #[test]
+    fn event_repair_requires_its_dispatch_anchor_once() {
+        let source = "function attachEvent(n,row){n._eventRun(e)}";
+        let source = format!("{source}{}", include_str!("mutation-dom.js"));
+        assert!(dom(&source).is_ok());
+        for replacement in ["", "n._eventRun(e);n._eventRun(e)"] {
+            assert!(dom(&source.replace("n._eventRun(e)", replacement)).is_err());
+        }
+    }
     #[test]
     fn seeded_binding_hooks_require_each_anchor_once() {
         let source = include_str!("mutation-dom.js");
@@ -207,15 +289,35 @@ fn scoped_runtime(source: &str) -> Result<String, String> {
         ("return old.value;","{scopeKeep(identity,old.scope);return old.value;}",2),
         ("const value=compute();","const captured=String(id).startsWith('binding:')?{value:compute()}:scopeCapture(identity,compute),value=captured.value;",2),
         ("{inputs,value}","{inputs,value,scope:captured.scope}",2),
-        ("if(!visible)return old?.value||[];","if(!visible){scopeKeep(identity,old?.scope);return old?.value||[];}",1),
+        ("if(!visible)return old?.value||[];","if(!visible){const covered=members?scopeCovered(identity,old,version,members):old;scopeKeep(identity,covered?.scope);return covered?.value||[];}",1),
     ]{if runtime.matches(from).count()!=count{return Err(format!("binding scope hook needs {count} copies: {from}"))}runtime=runtime.replace(from,to);}
+    for (from, to) in [
+        (
+            "const identity=id+'|'+key,old=bindingCache.get(identity);",
+            "const identity=id+'|'+key;scopeUse('b',identity);const old=bindingCache.get(identity);",
+        ),
+        (
+            "const identity=id+'|'+key,old=regionCache.get(identity);",
+            "const identity=id+'|'+key;scopeUse('r',identity);const old=regionCache.get(identity);",
+        ),
+    ] {
+        runtime = crate::active::events::replace_once(&runtime, from, to)?;
+    }
+    runtime = crate::active::events::replace_once(&runtime,
+        "regionCache.set(identity,{inputs,value,scope:captured.scope});",
+        "regionCache.set(identity,{inputs,value,scope:captured.scope,memberInputs:inputs,members:members?members():[]});")?;
+    runtime = crate::active::events::replace_once(
+        &runtime,
+        "const inputs=version();if(old&&",
+        "const inputs=version();if(old&&!old.invalid&&",
+    )?;
     Ok(runtime)
 }
 
 const SCOPE_INSTANCE_HOOKS:&[(&str,&str)]=&[
     ("routeSeen=new Set()","routeSeen=scopeNew(),acceptedScope=null"),
     ("routeSeen.add(identity)","routeSeen.locals.add(identity)"),
-    ("routeLocal(slot,key).value=value;","const local=routeLocal(slot,key);if(!equal(local.value,value)){local.value=value;bindingVersions[slot]++;}"),
+    ("routeLocal(slot,key).value=value;","const local=routeLocal(slot,key);if(!cacheEqual(local.value,value)){local.value=value;bindingVersions[slot]++;}"),
 ];
 const SCOPE_COMMIT_HOOKS: &[(&str, &str)] = &[
     (
@@ -243,10 +345,15 @@ fn hooks(source: &str, rows: &[(&str, &str)]) -> Result<String, String> {
     }
     Ok(source)
 }
-pub(crate) fn scope_runtime(runtime: &str, slots: usize) -> Result<String, String> {
+pub(crate) fn scope_runtime(runtime: &str, slots: usize, covered: bool) -> Result<String, String> {
     Ok(format!(
-        "{}let bindingVersions=Array({slots}).fill(0);{}",
+        "{}{}let bindingVersions=Array({slots}).fill(0);{}",
         include_str!("binding-scopes.js"),
+        if covered {
+            include_str!("binding-members.js")
+        } else {
+            ""
+        },
         hooks(runtime, SCOPE_INSTANCE_HOOKS)?
     ))
 }

@@ -84,10 +84,11 @@ script_brotli = 1953
 # and checks selected by numeric arguments/keys keep raw bytes flat; document -2 Brotli, script +4.
 # Refused continuations rearm queued sends: +23 raw/+14 Brotli document, +23 raw script.
 [saves]
-raw = 24436
-brotli = 5696
-script = 21335
-script_brotli = 5240
+# Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
+raw = 27545
+brotli = 6545
+script = 24444
+script_brotli = 6058
 
 # The expression fixture (apps/web-fixture/expr): every lowered expression row's
 # cases in one page, with each helper it reaches once. A page that reaches no
@@ -121,30 +122,33 @@ helper_brotli = 352
 # Formatting changes no emitted bytes: shipped core 505; all route source 545.
 # +2: a page with a timer takes the route runtime (the one-shot deadline's two conditions).
 [routes_source]
+# Cache scopes and publication depth compose with retained visit state (LLP 1172.011 E16).
 # +1 formats the timer guard: a timer input already owns its transaction.
 # +1: the helper-ceiling test binds its two plans to the facts each lowering reads once.
-lines = 987 # Formatted declared dependency versions and checked instance-lifetime wiring.
+lines = 996 # Formatted declared dependency versions and checked instance-lifetime wiring.
 
 # Tabs pay for root selection and retained scalar frames; unused pages keep their exact bytes.
 # Browser-entry focus restoration adds 126 raw / 19 Brotli script bytes.
 [tabs]
+# Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
 # Merged node/property runtime adds 10 raw / 7 Brotli bytes for element namespaces.
 # The merged navigation and spent-once source changes compose in this script.
-script = 30086
-script_brotli = 8436
+script = 32741
+script_brotli = 9113
 
 # Exact Studio's canvas (apps/studio): the board's cards from a live list resource, two
 # mutations that refresh it, and a text input. Set at the first measured size.
 # The `main` landmark and the expression and node tables' printing: raw falls, Brotli +8 / +10.
 [studio]
+# Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
 # Declared input caches and controlled model reconciliation in the accepted canvas cut.
 # The operation outcome and message/fix views carry refusals over successful transport.
 # Grid cards replace the wrapping row: page 20626 -> 20719 raw, 5549 -> 5579 Brotli;
 # its grid declarations and live row template add 39 raw / 32 Brotli script bytes.
-raw = 23999
-brotli = 6115
-script = 22897
-script_brotli = 5877
+raw = 27165
+brotli = 6944
+script = 26063
+script_brotli = 6684
 
 # Event-only helpers measured from the accepted events fixture. Each row
 # counts the complete helper when only that mechanism is reached.
@@ -191,10 +195,11 @@ brotli = 78
 # POST reads and writes, two constant headers, ordered nested JSON, reply pointers,
 # constant record state and mutation status derives. Other documents retain their bytes.
 [requests]
+# Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
 # Declared binding inputs and scoped region lifetimes select this cost.
 # Kept derive slots and their declared inputs.
-raw = 17736
-brotli = 5119
+raw = 18058
+brotli = 5185
 
 # Request helper: UTF-8 template expansion, finite float spelling and header validation.
 [requests_wire]
@@ -221,8 +226,9 @@ brotli = 4523
 [requests_index]
 # Declared binding inputs and scoped region lifetimes select this cost.
 # Kept derive slots and their declared inputs.
-raw = 28649
-brotli = 7833
+# Covered membership and stateless instance ownership compose with indexed row frames (LLP 1172.011 E16).
+raw = 34244
+brotli = 9171
 
 # A standalone POST resource uses the same carriers, row decoder and constant state.
 [requests_resource]
@@ -237,12 +243,13 @@ max_brotli_growth = 59
 
 # Visit-owned scalar state lives in browser entry state, with no page history cache.
 [routed_state]
+# Cache refusal and controlled dispatch repair join nested native publication (LLP 1172.011 E16).
 # The merged spent-once source delivery adds 147 raw / 33 Brotli document bytes
 # and 147 raw / 34 Brotli script bytes to the accepted route-state fixture.
-raw = 24718
-brotli = 7154
-script = 23536
-script_brotli = 6926
+raw = 25136
+brotli = 7244
+script = 23954
+script_brotli = 7020
 
 # Scalar activation includes the node query and guarded src writes in each reached handler.
 [wprops_image_state]
@@ -253,10 +260,11 @@ brotli = 168
 # Pages without these list rows retain all publication bytes.
 # DOM row identity and count rearm growth; exit rearms success and failure alike.
 [reach]
-raw = 16606
-brotli = 5208
-script = 16177
-script_brotli = 5073
+# Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
+raw = 19765
+brotli = 6045
+script = 19336
+script_brotli = 5909
 
 [reach_helper]
 raw = 952
@@ -277,9 +285,10 @@ raw = 98
 brotli = 85
 # Item families link membership reconciliation into the existing transaction.
 [src3_items]
+# Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
 # Declared binding inputs and scoped region lifetimes select this cost.
-raw = 16955
-brotli = 4959
+raw = 20050
+brotli = 5749
 
 [src3_members]
 raw = 2047
@@ -297,14 +306,16 @@ brotli = 129
 
 # The full selected closure, including the existing transaction and router.
 [routed_input_pages]
-raw = 26106
-brotli = 7465
+# Stateless link rows own caches and native publication counts nested focus commits (LLP 1172.011 E16).
+raw = 30993
+brotli = 8733
 
 # Selected instance helper: +17 raw and +12 Brotli over constant initialization.
 [activation_initializers]
+# Owned-slot revisions compare signed zero through the selected cache helper (LLP 1172.011 E16).
 # Declared binding inputs and scoped region lifetimes select this cost.
-raw = 487
-brotli = 233
+raw = 492
+brotli = 259
 root_raw = 117
 root_brotli = 78
 
@@ -355,56 +366,74 @@ script = 0
 
 # One ceiling mechanism for every cold document and its complete delivered closure.
 [fixture_root_routes]
+# Cache fixes grow active forms and live regions; changed continuation addresses retain deferred loading (LLP 1172.011 E16).
 "404.html" = { raw = 1452, brotli = 351, closure_raw = 1452, closure_brotli = 351, script = 0, script_brotli = 0 }
 "counter/index.html" = { raw = 5295, brotli = 1967, closure_raw = 5295, closure_brotli = 1967, script = 3492, script_brotli = 1541 }
 "docs/index.html" = { raw = 32883, brotli = 9107, closure_raw = 33198, closure_brotli = 9284, script = 0, script_brotli = 0 }
-"form/index.html" = { raw = 20273, brotli = 5260, closure_raw = 20273, closure_brotli = 5260, script = 18356, script_brotli = 4902 }
-"head/10.html" = { raw = 11510, brotli = 3824, closure_raw = 11825, closure_brotli = 4001, script = 8883, script_brotli = 3177 }
+"form/index.html" = { raw = 21132, brotli = 5460, closure_raw = 21132, closure_brotli = 5460, script = 19215, script_brotli = 5105 }
+"head/10.html" = { raw = 11510, brotli = 3824, closure_raw = 11825, closure_brotli = 4001, script = 8883, script_brotli = 3179 }
 "head/11.html" = { raw = 2547, brotli = 569, closure_raw = 2547, closure_brotli = 569, script = 0, script_brotli = 0 }
 "head/12.html" = { raw = 2779, brotli = 607, closure_raw = 2779, closure_brotli = 607, script = 0, script_brotli = 0 }
-"head/13.html" = { raw = 11525, brotli = 3830, closure_raw = 11840, closure_brotli = 4007, script = 8883, script_brotli = 3177 }
-"head/14.html" = { raw = 11523, brotli = 3825, closure_raw = 11838, closure_brotli = 4002, script = 8883, script_brotli = 3177 }
-"head/15.html" = { raw = 11524, brotli = 3834, closure_raw = 11839, closure_brotli = 4011, script = 8883, script_brotli = 3177 }
+"head/13.html" = { raw = 11525, brotli = 3834, closure_raw = 11840, closure_brotli = 4011, script = 8883, script_brotli = 3179 }
+"head/14.html" = { raw = 11523, brotli = 3825, closure_raw = 11838, closure_brotli = 4002, script = 8883, script_brotli = 3179 }
+"head/15.html" = { raw = 11524, brotli = 3834, closure_raw = 11839, closure_brotli = 4011, script = 8883, script_brotli = 3179 }
 "head/16.html" = { raw = 2310, brotli = 533, closure_raw = 2310, closure_brotli = 533, script = 0, script_brotli = 0 }
-"head/8.html" = { raw = 11506, brotli = 3824, closure_raw = 11821, closure_brotli = 4001, script = 8883, script_brotli = 3177 }
-"head/9.html" = { raw = 11507, brotli = 3823, closure_raw = 11822, closure_brotli = 4000, script = 8883, script_brotli = 3177 }
+"head/8.html" = { raw = 11506, brotli = 3824, closure_raw = 11821, closure_brotli = 4001, script = 8883, script_brotli = 3179 }
+"head/9.html" = { raw = 11507, brotli = 3825, closure_raw = 11822, closure_brotli = 4002, script = 8883, script_brotli = 3179 }
 "index.html" = { raw = 1889, brotli = 517, closure_raw = 2397, closure_brotli = 789, script = 0, script_brotli = 0 }
-"live/index.html" = { raw = 19968, brotli = 5301, closure_raw = 19968, closure_brotli = 5301, script = 17960, script_brotli = 4928 }
+"live/index.html" = { raw = 20827, brotli = 5471, closure_raw = 20827, closure_brotli = 5471, script = 18819, script_brotli = 5118 }
 "products/index.html" = { raw = 2967, brotli = 627, closure_raw = 2967, closure_brotli = 627, script = 0, script_brotli = 0 }
-"routes/3.html" = { raw = 22645, brotli = 5823, closure_raw = 22645, closure_brotli = 5823, script = 19661, script_brotli = 5371 }
-"routes/4.html" = { raw = 21386, brotli = 5911, closure_raw = 21386, closure_brotli = 5911, script = 19575, script_brotli = 5620 }
+"routes/3.html" = { raw = 23504, brotli = 6017, closure_raw = 23504, closure_brotli = 6017, script = 20520, script_brotli = 5571 }
+"routes/4.html" = { raw = 22245, brotli = 6132, closure_raw = 22245, closure_brotli = 6132, script = 20434, script_brotli = 5783 }
 
 # Cold documents and every deferred route chunk, each file once.
 [fixture_root_app]
-raw = 345884
-brotli = 92063
-script = 271914
-script_brotli = 73505
+# The app ledger includes the selected shared continuation and affected cold documents (LLP 1172.011 E16).
+raw = 351737
+brotli = 93421
+script = 277767
+script_brotli = 74845
 
 [fixture_root_code]
-"@continuation" = { raw = 31283, brotli = 9530 }
-"counter" = { raw = 8456, brotli = 1624 }
-"docs" = { raw = 48861, brotli = 11178 }
-"form" = { raw = 9269, brotli = 1822 }
-"live" = { raw = 9201, brotli = 1771 }
-"marketing" = { raw = 8940, brotli = 1734 }
-"notfound" = { raw = 8395, brotli = 1578 }
-"product" = { raw = 7511, brotli = 1500 }
-"products" = { raw = 7656, brotli = 1344 }
+# The deferred continuation owns cache lifetime, covered membership and refusal repair; unused templates retain bytes.
+"@continuation" = { raw = 34046, brotli = 10227 }
+"counter" = { raw = 8521, brotli = 1653 }
+"docs" = { raw = 48926, brotli = 11202 }
+"form" = { raw = 9334, brotli = 1856 }
+"live" = { raw = 9331, brotli = 1800 }
+"marketing" = { raw = 9005, brotli = 1769 }
+"notfound" = { raw = 8460, brotli = 1609 }
+"product" = { raw = 7576, brotli = 1524 }
+"products" = { raw = 7721, brotli = 1374 }
 
 # Declared dependency caches are selected only by derives and retained regions.
 [turn_derives]
-raw = 354
-brotli = 186
+# Cache equality preserves zero signs and treats NaN as the same cache value.
+raw = 364
+brotli = 189
 [turn_bindings]
-raw = 672
-brotli = 211
-# Only visit-owned slots select scope retention and retirement.
+# Refusal clears speculative rows and derives before restored versions can be reused.
+raw = 812
+brotli = 268
+# Mounted instances own caches even when they declare no local state.
 [turn_scopes]
-raw = 1289
-brotli = 488
+# Cache identity refcounts release stateless instances without scanning all caches.
+raw = 1397
+brotli = 507
 
 # Incremental cost in the routed counted fixture, with identical history branches.
 [turn_history]
-raw = 76
-brotli = 19
+# Scope-helper compression changes the measured marginal compressed cost.
+raw = 88
+brotli = 66
+
+# Only retained navigation regions observe covered membership without DOM bindings.
+[turn_members]
+# Retired descendants invalidate cached ancestors; surviving scopes and nested covered regions remain owned.
+raw = 1635
+brotli = 624
+
+# Only declared caches select this comparison; Contract equality is unchanged.
+[turn_equality]
+raw = 135
+brotli = 114
