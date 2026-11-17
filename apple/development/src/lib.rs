@@ -199,7 +199,7 @@ pub unsafe extern "C" fn exact_host_begin(
                 json!({"type":Listener::node(s,test_id.clone())?,"text":text})
             }
             Record::Texts(id) if id.is_empty() => json!({"screen":true}),
-            Record::Texts(id) => json!({"texts":Listener::node(s,id.clone())?}),
+            Record::Texts(id) => json!({"texts":Listener::node(s,id.clone())?, "testId":id}),
             Record::Scroll { test_id, motion } => {
                 let node = Listener::node(s, test_id.clone())?;
                 json!({"scroll": node.ok_or("no target; scroll a mounted test id")?, "motion": motion})

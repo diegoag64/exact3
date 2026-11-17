@@ -234,6 +234,9 @@ fn app_product_at(
         if nav_chrome {
             sources.push(root().join("apple/swift/Chrome.swift"));
         }
+        if development && app == "apple-tabs" {
+            sources.push(root().join("apple/tool/tests/navigation/Tabs.swift"));
+        }
         if development && app == "apple-navigation" {
             sources.push(root().join("apple/tool/tests/navigation/Checks.swift"));
         }
@@ -475,11 +478,17 @@ fn app_product_at(
         if navigation {
             sources.push(root().join("apple/swift/Navigation.swift"));
         }
+        if resident.is_some() || development && matches!(app, "notes" | "apple-tabs") {
+            sources.push(root().join("apple/development/Visibility.swift"));
+        }
         if resident.is_some() {
             sources.extend(
                 ["Input", "Listener"]
                     .map(|name| root().join(format!("apple/development/{name}.swift"))),
             );
+        }
+        if development && app == "apple-tabs" {
+            sources.push(root().join("apple/development/Input.swift"));
         }
         if development && app == "notes" && resident.is_none() {
             sources.push(root().join("apple/development/Input.swift"));
@@ -588,6 +597,7 @@ fn app_product_at(
             development && app == "apple-appearance",
             "APPEARANCE_ACCEPTANCE",
         ),
+        (development && app == "apple-tabs", "TABS_ACCEPTANCE"),
         (development && app == "apple-alerts", "ALERTS_ACCEPTANCE"),
         (development && app == "apple-fields", "FIELDS_ACCEPTANCE"),
         (images, "IMAGES"),
@@ -625,6 +635,7 @@ fn app_product_at(
                     | "ALERTS_ACCEPTANCE"
                     | "APPEARANCE_ACCEPTANCE"
                     | "NAVIGATION_ACCEPTANCE"
+                    | "TABS_ACCEPTANCE"
             );
         if needed || resident_feature {
             args.extend(strings(&["-D", flag]));

@@ -1493,7 +1493,7 @@ check = "cargo test -p exact-apple-tool --test navigation -- --ignored --nocaptu
 exclusive = ["cache:apple-device", "cache:apple-simulator", "simulator"]
 gate = false
 package = "exact-apple-tool"
-paths = ["apple", "scene", "engine", "apps/apple-navigation"]
+paths = ["apple", "scene", "engine", "apps/apple-navigation", "apps/apple-tabs"]
 requires = ["xcrun --find simctl"]
 reason = "Native links, authored Navigate, Back, bar modes, large titles, observed scroll views, viewport fit and real system URL opening compare with independent controllers; five mutations are refused."
 
@@ -1563,3 +1563,28 @@ check = "cargo test --workspace --no-fail-fast"
 gate = false
 paths = ["."]
 quiet = true
+
+[[unit]]
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_typography' cargo test -p exact-scene --test unbound_tabs"
+gate = false
+package = "exact-scene"
+paths = ["scene", "apps/apple-tabs"]
+reason = "An unvisited tab covers no native outlet; the seeded pending entry explicitly assigned to that outlet covers its previous entry."
+
+[[unit]]
+check = "cargo test -p exact-apple-tool --test tab_observation -- --ignored --nocapture"
+exclusive = ["cache:apple-device", "cache:apple-simulator", "simulator"]
+gate = false
+package = "exact-apple-tool"
+paths = ["apple", "scene", "apps/apple-tabs"]
+requires = ["xcrun --find simctl"]
+reason = "The resident socket reads visible resource content through tab switches, a retained detail and Back on its own simulator."
+
+[[unit]]
+check = "cargo test -p exact-session-ios --test cli routed_tabs_show_and_wait_follow_visible_content -- --ignored --nocapture"
+exclusive = ["cache:apple-device", "cache:apple-simulator", "simulator"]
+gate = false
+package = "exact-session-ios"
+paths = ["apple", "session/ios", "apps/apple-tabs"]
+requires = ["xcrun --find simctl"]
+reason = "The real CLI observes tab content and structural roots, refuses covered content by name, and times out a visible-text wait while that content is covered."

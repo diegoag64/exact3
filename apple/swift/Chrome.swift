@@ -10,8 +10,13 @@ extension SessionView {
         return chrome(entry.node)?.mode == 2 ? c.view.bounds : c.view.safeAreaLayoutGuide.layoutFrame
     }
     var nativeContentRect:CGRect? {
-        guard let s=snapshot,let outlet=navigation.keys.sorted().first,let e=entryGroups()[outlet]?.last,let c=controllers[e.visit] else{return nil}
-        return c.view.convert(chromeRect(e),to:self)
+        guard let outlet=navigation.keys.sorted().first,let e=entryGroups()[outlet]?.last,let c=controllers[e.visit] else{return nil}
+        let content = chromeRect(e), whole = c.view.bounds
+        if seeded("shrinks-to-outlet") { return c.view.convert(content, to:self) }
+        // The viewport pays only the platform's insets. An authored outlet may occupy
+        // part of the session; feeding its height back into layout shrinks it each turn.
+        return bounds.inset(by:UIEdgeInsets(top:content.minY-whole.minY,left:content.minX-whole.minX,
+                                          bottom:whole.maxY-content.maxY,right:whole.maxX-content.maxX))
     }
     func applyNavigationChrome() {
         guard let s=snapshot else{return}

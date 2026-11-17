@@ -14,8 +14,9 @@
 //!
 //! - **Revisions.** A host states its engine's revision numbers. The reference presents
 //!   each revision as each record ends, so over a step its numbers advance the most any
-//!   host's can: where it publishes, the host's applied revision advances by at least one
-//!   and no more than the reference's; where it does not, not at all. No answer's applied
+//!   host's can before native geometry: where it publishes, the host's applied revision
+//!   advances by at least one and no more than the reference's, plus one on an iOS URL
+//!   change for UIKit's reported bar insets. A no-op advances none. No answer's applied
 //!   or presented revision goes backwards before a relaunch, nor presented passes applied.
 //!   A `Replayed` token edit is a relaunch: its revisions must equal an independent fresh
 //!   launch replaying the same journal on the edited design, rather than an increment.
@@ -35,6 +36,10 @@
 //!   uncompared and a refused `reopen` leaves the relaunch and replay unreached. A refusal of
 //!   a verb the host did not state, or an answer to one it did, is a failure. A refused
 //!   `set-token` leaves the round trip unreached, and a refused `set-style` the typed one.
+//! - **Native entry coverage.** The scene identifies covered entries. An iOS text read of
+//!   one must refuse it by name; its expected visible text is empty. A successful covered
+//!   read, an unnamed refusal or a refusal of a visible entry fails. Other hosts keep their
+//!   engine-text comparison.
 //! - **The resolved value.** Every observation reads the colour `title-1` presents, on the
 //!   host through its `Style` record and on the reference from the scene its engine
 //!   published, unless the host refuses `set-token`, which that record serves.
@@ -183,6 +188,10 @@ impl Seen {
     }
 }
 
+fn revision_advance(host: u64, reference: u64, native_navigation: bool) -> bool {
+    (host == 0) == (reference == 0) && host <= reference + u64::from(native_navigation)
+}
+
 /// The step's acts, or `None` when it has an input no host record carries.
 fn acts(step: &Step, app: &Path) -> Result<Option<Acts>, String> {
     let engine_only = step.set_token.is_some() || step.resize.is_some() || step.shown.is_some();
@@ -260,6 +269,7 @@ struct Run<'h, 'w, H: Host> {
     /// The scene the reference presented.
     scene: Snapshot,
     referenced_stepped: u64,
+    observed_url: String,
     /// The slice's labels, each the reference's ticket.
     labels: BTreeMap<String, Ticket>,
     /// Released requests in their order of release: the reference's, and the host's.
@@ -350,9 +360,27 @@ impl<H: Host> Run<'_, '_, H> {
             .is_some_and(|v| refuses.iter().any(|r| r == v))
     }
 
+    fn native_covered(&self, id: &str) -> bool {
+        self.at.applied != 0
+            && self.host.about().platform.as_deref() == Some("ios")
+            && self.node(id).is_some_and(|node| self.scene.inert(node))
+    }
+
     fn texts(&mut self, id: &str) -> Option<Vec<String>> {
+        let covered = self.native_covered(id);
         let refused = self.refuses(&Record::Texts(id.into()));
         match self.send(Record::Texts(id.into())) {
+            Err(d)
+                if covered
+                    && d.id == "session.refused"
+                    && d.message.contains(&format!("`{id}`"))
+                    && d.message.contains("not visible") =>
+            {
+                Some(vec![])
+            }
+            other if covered => Some(vec![format!(
+                "covered target needs a named visibility refusal: {other:?}"
+            )]),
             Ok(Answered::Texts(texts)) => Some(texts),
             _ if refused => None,
             other => Some(vec![format!("{other:?}")]),
@@ -433,6 +461,9 @@ impl<H: Host> Run<'_, '_, H> {
         };
         let texts = (self.ids.clone().iter())
             .map(|id| {
+                if self.native_covered(id) {
+                    return Some(vec![]);
+                }
                 match self
                     .node(id)
                     .map(|node| self.said(Op::Sync(Question::Text { node })))
@@ -656,8 +687,16 @@ impl<H: Host> Run<'_, '_, H> {
         let applied = self.at.applied;
         let host = applied.saturating_sub(self.stepped);
         let reference = self.referenced - self.referenced_stepped;
-        if (host == 0) != (reference == 0) || host > reference {
-            let want = format!("advanced 1 to {reference}, or 0 where the reference advanced 0");
+        let url = match self.said(Op::Url) {
+            Said::Url(url) => url,
+            _ => unreachable!(),
+        };
+        let native_navigation =
+            self.host.about().platform.as_deref() == Some("ios") && url != self.observed_url;
+        self.observed_url = url;
+        if !revision_advance(host, reference, native_navigation) {
+            let maximum = reference + u64::from(native_navigation);
+            let want = format!("advanced 1 to {maximum}, including one native viewport revision on navigation, or 0 where the reference advanced 0");
             self.fail("revisions", format!("applied advanced {host}"), want);
         }
         (self.stepped, self.referenced_stepped) = (applied, self.referenced);
@@ -774,6 +813,7 @@ pub fn conform_with<H: Host>(
         referenced: 0,
         scene: Snapshot::default(),
         referenced_stepped: 0,
+        observed_url: String::new(),
         labels: BTreeMap::new(),
         order: vec![],
         hosted: vec![],
@@ -904,6 +944,23 @@ mod tests {
             body,
             forced,
         }
+    }
+
+    #[test]
+    fn seeded_native_viewport_allowance_is_bounded_to_navigation() {
+        assert!(revision_advance(2, 1, true));
+        assert!(
+            !revision_advance(3, 1, true),
+            "a second extra revision escapes the native viewport bound"
+        );
+        assert!(
+            !revision_advance(2, 1, false),
+            "a non-navigation cannot spend the viewport allowance"
+        );
+        assert!(
+            !revision_advance(1, 0, true),
+            "a no-op publishes no native revision"
+        );
     }
 
     /// Seeded: two bodies that differ only in bytes no UTF-8 decoding keeps.

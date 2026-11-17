@@ -1,12 +1,25 @@
 import UIKit
 extension SessionView: UINavigationControllerDelegate {
     func entryGroups() -> [UInt32: [ExactSceneEntry]] {
+#if NATIVE_HINTS
+        var groups: [UInt32: [ExactSceneEntry]] = [:]
+        for entry in snapshot?.entries ?? [] where entry.outlet != 0 {
+            groups[entry.outlet, default: []].append(entry)
+        }
+#if DEVELOPMENT
+        if seeded("appends-unbound-tab"), let outlet = groups.keys.sorted().first {
+            groups[outlet]! += (snapshot?.entries ?? []).filter { $0.node == 0 && $0.outlet == 0 }
+        }
+#endif
+        return groups
+#else
         var outlet: UInt32 = 0, groups: [UInt32: [ExactSceneEntry]] = [:]
         for entry in snapshot?.entries ?? [] {
             if entry.node != 0 { outlet = entry.outlet }
             groups[outlet, default: []].append(entry)
         }
         return groups
+#endif
     }
     func entriesForPop(_ outlet: UInt32) -> [ExactSceneEntry] {
 #if DEVELOPMENT
@@ -28,6 +41,9 @@ extension SessionView: UINavigationControllerDelegate {
         defer { installing = false }
         var stacks: [UInt32: [UIViewController]] = [:]
         for (outlet, group) in entryGroups() {
+#if DEVELOPMENT
+          let resets = seeded("resets-tab-stack") && group.count > 1 && group.last.flatMap { controllers[$0.visit] }.map { c in navigation[outlet]?.viewControllers.contains(c) == false } == true
+#endif
           for entry in group {
             let controller = controllers[entry.visit] ?? UIViewController()
             if controllers[entry.visit] == nil {
@@ -39,6 +55,10 @@ extension SessionView: UINavigationControllerDelegate {
             controllers[entry.visit] = controller
             stacks[outlet, default: []].append(controller)
           }
+#if DEVELOPMENT
+          if resets { stacks[outlet]?.removeLast() }
+          if seeded("blank-tab-top") { stacks[outlet, default: []].append(UIViewController()) }
+#endif
         }
         for (outlet, nav) in navigation {
             let retained = nav.viewControllers.filter { c in stacks[outlet]?.contains(where: { $0 === c }) == true }

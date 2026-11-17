@@ -245,8 +245,7 @@ extension SessionView {
         if !visits.isEmpty {
             var outlets = Set<UInt32>()
             for entries in [old?.entries ?? [], now.entries] {
-                var outlet: UInt32 = 0
-                for e in entries { if e.node != 0 { outlet = e.outlet }; if visits.contains(e.visit) { outlets.insert(outlet) } }
+                for e in entries where visits.contains(e.visit) { outlets.insert(e.outlet) }
             }
             let roots = Set(((old?.entries ?? []) + now.entries).filter { $0.node != 0 && outlets.contains($0.outlet) }.map { $0.node })
             geometry.formUnion(widen(roots)); ordering.formUnion(widen(roots))

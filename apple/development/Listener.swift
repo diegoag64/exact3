@@ -103,23 +103,22 @@ final class HostListener {
                 let inset = scroll.adjustedContentInset
                 scroll.setContentOffset(at.across ? CGPoint(x: to - inset.left, y: scroll.contentOffset.y) : CGPoint(x: scroll.contentOffset.x, y: to - inset.top), animated: false)
                 host.flushReports(); scrolled = scroll; platform = true
-            } else if let node = action["texts"] as? NSNumber, let root = host.views[node.uint32Value] ?? controllerView(node.uint32Value) {
+            } else if let node = action["texts"] as? NSNumber {
+                let root = host.views[node.uint32Value] ?? controllerView(node.uint32Value)
                 if seed == "scene-texts" {
                     if let field = root as? UITextField { field.text = "platform text sentinel" }
                     if let label = root as? UILabel { label.text = "platform text sentinel" }
                 }
 #if ALERTS
-                tree = host.dialogues.texts(node.uint32Value) ?? platformTexts(root, host)
+                if let labels = host.dialogues.texts(node.uint32Value) { tree = labels }
+                else { tree = try host.observedTexts(node.uint32Value, action["testId"] as? String) }
 #else
-                tree = platformTexts(root, host)
+                tree = try host.observedTexts(node.uint32Value, action["testId"] as? String)
 #endif
                 if seed == "scene-texts" { shown = host.snapshot!.subtree([node.uint32Value]).map { host.snapshot!.text($0) }.filter { !$0.isEmpty } }
                 else { shown = tree }
             } else if action["screen"] as? Bool == true {
                 tree = platformTexts(host.window ?? host, host)
-#if ALERTS
-                tree += host.dialogues.controllers.keys.sorted().flatMap {host.dialogues.texts($0) ?? []}
-#endif
                 shown = tree
             }
             if let node = action["style"] as? NSNumber, seed == "scene-style" {
@@ -341,12 +340,6 @@ func textPixels(_ label: UILabel) -> (String, Int) {
     }
     return (image.pngData()!.base64EncodedString(), lines)
 
-}
-func platformTexts(_ root: UIView, _ host: SessionView) -> [String] {
-    if let field = root as? UITextField { return [field.text ?? ""] }
-    if let button = root as? UIButton { return [button.title(for: .normal) ?? ""].filter { !$0.isEmpty } }
-    if let label = root as? UILabel, host.views[UInt32(clamping: root.tag)] === root { return [label.text ?? ""].filter { !$0.isEmpty } }
-    return root.subviews.flatMap { platformTexts($0, host) }
 }
 
 func platformColour(_ view: UIView?) -> String? {

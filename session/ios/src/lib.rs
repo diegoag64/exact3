@@ -183,6 +183,15 @@ impl Ios {
             self.presentation = value["platformNodes"].clone();
         }
         if let Some(error) = value["error"].as_str() {
+            if wire.get("texts").is_some() {
+                return Err(Box::new(Diagnostic::new(ids::SESSION_REFUSED, error).fix(
+                    Fix::command(
+                        "Show visible content",
+                        Applicability::None,
+                        ["exact", "show", "ios"],
+                    ),
+                )));
+            }
             return Err(refused(error));
         }
         self.at = serde_json::from_value(value["at"].clone()).map_err(refused)?;

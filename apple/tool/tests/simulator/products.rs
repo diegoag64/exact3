@@ -80,7 +80,7 @@ pub(super) fn comparison_programs() -> Vec<Value> {
     let mut pending = base.clone();
     entry(&mut pending, 1, 1, 0);
     entry(&mut pending, 2, 0, 1);
-    pending.sides.entries.get_mut(&2).unwrap().0.outlet = 0;
+    // A pending entry still names the outlet it covers.
     let mut realised = pending.clone();
     realised.sides.entries.get_mut(&2).unwrap().0.node = 3;
     realised.sides.entries.get_mut(&2).unwrap().0.outlet = 100;

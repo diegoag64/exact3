@@ -160,7 +160,16 @@ impl Walked {
         let Some(fresh) = self.0.walk().expect("the interim walks") else { return };
         let expected = self.1.producer.next(fresh.clone()).expect("the reference publishes");
         assert_eq!(serde_json::to_vec(&published).unwrap(), serde_json::to_vec(&expected).unwrap());
-        if let Some(r) = &expected { self.1.producer.acknowledge(&Acknowledgement::new(r.header.session, r.header.revision, r.header.generation)).unwrap(); }
+        if let Some(r) = &expected {
+            self.1
+                .producer
+                .acknowledge(&Acknowledgement::new(
+                    r.header.session,
+                    r.header.revision,
+                    r.header.generation,
+                ))
+                .unwrap();
+        }
         if let Some(change) = published {
             if self.1.seed == Seed::StaleGenerationWhole && change.header.whole == 0 {
                 // As if the consumer refused: the producer answers with a whole snapshot.
@@ -452,7 +461,7 @@ fn under_an_unrealised_push(seeded: bool) -> Result<usize, String> {
     let visit = *entries.iter().find(|(_, (e, _))| e.order == 1).expect("the pushed entry").0;
     match seeded {
         true => _ = entries.remove(&visit),
-        false => entries.get_mut(&visit).map(|(e, _)| (e.node, e.outlet) = (0, 0)).unwrap(),
+        false => entries.get_mut(&visit).map(|(e, _)| e.node = 0).unwrap(),
     }
     let mut held = snapshots(&check);
     let mut unrealised = Snapshot::default();

@@ -357,3 +357,85 @@ fn state_and_presented_wait_rows_ios() {
         assert!(texts.iter().any(|t| t == text), "{text} on screen: {shown}");
     }
 }
+
+#[test]
+#[ignore = "walks routed tabs and visible-text waits through the real iOS session"]
+fn routed_tabs_show_and_wait_follow_visible_content() {
+    assert!(Command::new(env!("CARGO"))
+        .args(["build", "-p", "exact-cli", "--bins"])
+        .status()
+        .unwrap()
+        .success());
+    let app = exact_apple_tool::root().join("apps/apple-tabs");
+    let dir = exact_session::default_dir(&app).unwrap();
+    assert!(
+        !exact_session::socket(&dir).exists(),
+        "fixture session is already in use"
+    );
+    struct Close(std::path::PathBuf);
+    impl Drop for Close {
+        fn drop(&mut self) {
+            if exact_session::socket(&self.0).exists() {
+                exact_session::close(&self.0).unwrap();
+            }
+        }
+    }
+    let _close = Close(dir);
+    assert_eq!(exact(&app, &["open", "/"]).unwrap()["verdict"], "pass");
+    assert_eq!(
+        exact(&app, &["open", "ios", "/"]).unwrap()["verdict"],
+        "pass"
+    );
+    for (button, text) in [
+        (None, "Products"),
+        (Some("tab-search"), "Search products"),
+        (Some("tab-saved"), "Saved products"),
+        (Some("tab-home"), "Products"),
+        (Some("pending"), "Product detail"),
+        (Some("tab-search"), "Search products"),
+        (Some("tab-home"), "Product detail"),
+    ] {
+        if let Some(button) = button {
+            let r = exact(&app, &["press", "ios", button]).unwrap();
+            assert_eq!(r["verdict"], "pass", "{r}");
+        }
+        for words in [
+            vec!["show", "ios"],
+            vec!["show", "ios", "root"],
+            vec!["show", "ios", "outlet"],
+        ] {
+            let r = exact(&app, &words).unwrap();
+            assert_eq!(r["verdict"], "pass", "{r}");
+            assert!(r["result"].to_string().contains(text), "{r}");
+        }
+    }
+    assert_eq!(exact(&app, &["back", "ios"]).unwrap()["verdict"], "pass");
+    let covered = exact(&app, &["press", "ios", "cover"]).unwrap();
+    assert_eq!(covered["verdict"], "pass", "{covered}");
+    let whole = exact(&app, &["show", "ios"]).unwrap();
+    assert!(
+        !whole["result"].to_string().contains("\"Products\""),
+        "{whole}"
+    );
+    let hidden = exact(&app, &["show", "ios", "pending"]).unwrap();
+    assert_eq!(hidden["exit_code"], 1, "{hidden}");
+    assert_eq!(hidden["findings"][0]["id"], "session.refused", "{hidden}");
+    assert!(hidden.to_string().contains("not visible"), "{hidden}");
+    let wait = exact(
+        &app,
+        &[
+            "wait", "ios", "pending", "--shows", "Products", "--within", "100",
+        ],
+    )
+    .unwrap();
+    assert_eq!(wait["exit_code"], 1, "{wait}");
+    assert_eq!(wait["findings"][0]["id"], "session.wait-missed", "{wait}");
+    assert!(
+        wait.to_string().contains("pending") && wait.to_string().contains("not visible"),
+        "{wait}"
+    );
+    let restored = exact(&app, &["press", "ios", "uncover"]).unwrap();
+    assert_eq!(restored["verdict"], "pass", "{restored}");
+    let show = exact(&app, &["show", "ios", "pending"]).unwrap();
+    assert_eq!(show["verdict"], "pass", "{show}");
+}

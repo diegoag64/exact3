@@ -58,3 +58,64 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
     result?;
     deleted
 }
+
+#[test]
+#[ignore = "compares tab stacks and resource content on an owned simulator"]
+fn selected_tab_content_matches_independent_uikit_stacks() -> Result<()> {
+    build::prebuild(true)?;
+    let product = build::build_app(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "apple-tabs",
+    )?;
+    let mut device = Simulator::named(&format!("tabs-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        device.install(&product)?;
+        let mut failures = vec![];
+        for seed in [
+            "control",
+            "appends-unbound-tab",
+            "blank-tab-top",
+            "resets-tab-stack",
+            "shrinks-to-outlet",
+            "covers-tab-content",
+            "paints-over-tab-content",
+        ] {
+            let _ = fs::remove_file(device.documents(&product)?.join("tabs.json"));
+            let pid = device.start(&product, &["--tabs-suite", "--applier-seed", seed])?;
+            let row = device.tree(&product, "tabs.json", pid);
+            device.screenshot(&format!("tabs-{seed}.png"))?;
+            device.stop(pid)?;
+            let row = row?;
+            fs::write(
+                root().join(format!("target/skelios/evidence/tabs-{seed}.json")),
+                serde_json::to_vec_pretty(&row).unwrap(),
+            )
+            .unwrap();
+            let refused = row["failures"].as_array().ok_or("missing failures")?;
+            eprintln!(
+                "{seed}: {} comparisons; {} refusals: {refused:?}",
+                row["comparisons"],
+                refused.len()
+            );
+            if (seed == "control") != refused.is_empty() {
+                failures.push(format!("{seed}: {row}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
+#[test]
+fn routed_tabs_fixture_has_independent_stacks_and_a_resource() {
+    let p = contract::compile_path(&root().join("apps/apple-tabs/app.contract")).unwrap();
+    assert_eq!(p.routes.iter().filter(|r| r.tab).count(), 3);
+    assert_eq!(p.resources.len(), 1);
+}

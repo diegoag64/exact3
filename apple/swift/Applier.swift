@@ -160,6 +160,9 @@ final class SessionView: UIView {
 #if NAVIGATION_ACCEPTANCE
     var navigationAcceptance:NavigationChecks?
 #endif
+#if TABS_ACCEPTANCE
+    var tabAcceptance: TabChecks?
+#endif
     deinit { dispose() }
     var contentRect: CGRect {
 #if VIEWPORT
@@ -219,6 +222,9 @@ final class SessionView: UIView {
     var fieldAcceptance: FieldChecks?
 #endif
     func take() {
+#if TABS_ACCEPTANCE
+        if tabAcceptance == nil && CommandLine.arguments.contains("--tabs-suite") { tabAcceptance = TabChecks(self) }
+#endif
 #if NAVIGATION_ACCEPTANCE
         if navigationAcceptance == nil && CommandLine.arguments.contains("--navigation-suite"){navigationAcceptance=NavigationChecks(self)}
 #endif
