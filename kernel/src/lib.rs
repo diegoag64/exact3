@@ -130,3 +130,7 @@ fn diagnostic(args: std::fmt::Arguments<'_>) {
     use std::io::Write;
     let _ = writeln!(std::io::stderr().lock(), "{args}");
 }
+
+/// Platform-start ownership for the isolated layout preparation.
+#[cfg(exact_layout_trial)]
+pub mod layout_trial;

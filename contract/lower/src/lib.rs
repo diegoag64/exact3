@@ -415,7 +415,7 @@ pub fn lower_all(
     });
     result.map_err(theme::shown_errors)
 }
-
+#[rustfmt::skip] // Keep cfg-only hooks from moving linked panic locations.
 fn lower_with_sites(
     checked: &Checked<'_>,
     _analysis: &Analysis,
@@ -519,7 +519,7 @@ fn lower_with_sites(
                 Profile::Terminal => "terminal",
                 Profile::Web => "gui",
             }
-            .into();
+            .into(); #[cfg(exact_layout_trial)] layout_trial::finish(&mut plan, asset_root).map_err(|message| LowerError { id: "lower-layout-trial", message, span: root.span })?;
             l.selection_program(&plan)?;
             Ok((plan, l.sites))
         }
@@ -1485,3 +1485,7 @@ pub fn names_tokens_outside_views(file: &File, root: &contract_types::ComponentT
             .any(|s| !exact_plan::runner_owned_source(s))
         || !native::module_tags(file).is_empty()
 }
+
+/// The isolated defaults preparation; absent from ordinary builds.
+#[cfg(exact_layout_trial)]
+pub mod layout_trial;

@@ -1600,6 +1600,27 @@ paths = ["."]
 quiet = true
 
 [[unit]]
+check = "cd trials/layout-protocol && cargo test --locked --no-fail-fast"
+gate = false
+paths = ["trials/layout-protocol", "contract", "kernel", "runner", "plan", "apps", "web", "engine", "scene", "model", "markdown", "diag", "cli/op", "color", "num", "textflow", "vendor/taffy", "forma", "route", "location", "tools/browser/launch.mjs"]
+reason = "LLP 1177.020 track A's isolated lowering and platform-start fixtures, including a reset on a projected control that the same comparison refuses; the custom cfg is confined to this workspace."
+
+[[unit]]
+check = "cd trials/layout-protocol && bun test prepare.test.mjs && CHROME_NO_SANDBOX=1 bun browser.mjs"
+prepare = "bun install --frozen-lockfile && cd trials/layout-protocol && cargo build --locked"
+gate = false
+paths = ["trials/layout-protocol", "contract", "kernel", "runner", "plan", "apps", "web", "engine", "scene", "model", "markdown", "diag", "cli/op", "color", "num", "textflow", "vendor/taffy", "forma", "route", "location", "tools/browser/launch.mjs"]
+reason = "Finished layout tasks: both references and both content sets under all sixteen web conditions; external accessibility and presented revisions; six wrong solutions per task; fixed-condition and failed-publication seeds. Pending tasks are reported separately and never count as finished."
+
+[[unit]]
+check = "cd trials/layout-protocol && EXACT_LAYOUT_AUTHOR_C=../../target/lay1/author-c/exact EXACT_LAYOUT_AUTHOR_D=../../target/lay1/author-d/exact cargo test --locked --test isolation -- --ignored --nocapture"
+prepare = "cd trials/layout-protocol && cargo rustc --release --locked --bin layout-author-build -- -C target-feature=+crt-static && mkdir -p ../../target/lay1/author-c && cp ../../target/layout-protocol/release/layout-author-build ../../target/lay1/author-c/exact && cargo rustc --release --locked --bin layout-author-build -- --cfg layout_author_d -C target-feature=+crt-static && mkdir -p ../../target/lay1/author-d && cp ../../target/layout-protocol/release/layout-author-build ../../target/lay1/author-d/exact"
+gate = false
+paths = ["trials/layout-protocol", "contract", "kernel", "runner", "plan", "apps", "web", "engine", "scene", "model", "markdown", "diag", "cli/op", "color", "num", "textflow", "vendor/taffy", "forma", "route", "location", "tools/browser/launch.mjs"]
+requires = ["test $(uname -s) = Linux"]
+reason = "Real prebuilt tools publish within the filesystem boundary in both default sets, overwrite a changed selector with their fixed set, keep tools read-only and refuse the planted outside read. The hostless ordinary suite separately checks the confinement without executing tools."
+
+[[unit]]
 check = "env RUSTFLAGS='--cfg exact_native --cfg exact_typography' cargo test -p exact-scene --test unbound_tabs"
 gate = false
 package = "exact-scene"

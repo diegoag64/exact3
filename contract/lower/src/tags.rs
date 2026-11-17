@@ -50,7 +50,7 @@ pub struct Tag {
 fn p(name: &str) -> PropId {
     PropId::from_name(name).unwrap_or_else(|| panic!("kernel schema has no prop `{name}`"))
 }
-/// Look up a tag.
+#[rustfmt::skip] #[doc = "Look up a tag."] // Keep linked panic locations.
 pub fn tag(name: &str) -> Option<Tag> {
     let fe = |fixed_props: &'static [(PropId, &'static str)]| Tag {
         node_type: NodeType::SvgFe,
@@ -348,7 +348,7 @@ pub fn tag(name: &str) -> Option<Tag> {
         // @ref LLP 1153 D7 — HTML's table and description list (`tables.rs`).
         "table" | "caption" | "thead" | "tbody" | "tfoot" | "tr" | "th" | "td" | "dl" | "dt"
         | "dd" => crate::tables::tag(name),
-        _ => return None,
+        _ => { #[cfg(exact_layout_trial)] return crate::layout_trial::tag(name); #[cfg(not(exact_layout_trial))] return None; },
     })
 }
 /// What a prop attribute's value must be.
