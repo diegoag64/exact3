@@ -232,7 +232,9 @@ grow = [
   [50, "One validated outer box shadow uses the shared typed CSS printer; state-bound shadows select existing transactional style bindings and shadow documents declare automatic light and dark schemes. Shadow-free publications retain their bytes."],
   [3, "Hostless publications run without a style observer and unsupported provenance reads name the browser requirement"],
   [154, "Mounted shadow and scheme selection, local transactions, and in-place edit checks over document schemes and live alternatives; 13525 measured source lines."],
+  [449, "Shared explicit column, press and slot-text functions, inert site records and per-instance caches; 14016 source lines on the combined publisher"],
   [10, "Copied list rows use ordinary binding invalidation, native readers restrict cancellation and range attributes, and cold route retirement reuses the observer selection; the repairs add 10 source lines on the merged tree, at 13577 measured."],
+  [70, "Structured view specialization and allocation-free shared cache hits with mounted press validation; 14026 to 14096 counted source lines including 36 for pinned formatting."],
 ]
 
 [[piece]]

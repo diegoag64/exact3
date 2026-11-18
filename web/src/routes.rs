@@ -395,7 +395,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         selected.facts.viewport_bake = plan.facts.viewport_bake.clone();
         selected.facts.route_arms = plan.facts.route_arms.clone();
         selected.facts.cold_region = plan.facts.cold_region.clone();
-        crate::mutation::script(&selected, page, census, census.development)?;
+        crate::mutation::script(&selected, page, census, census.development, Some(plan))?;
         let mut script = page.html.split_off(start);
         for runtime in [
             include_str!("route-session.js"),
@@ -405,9 +405,6 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         }
         if !census.refusals.is_empty() {
             return Ok(());
-        }
-        if expanded(plan) || crate::bindings::scoped(&selected) {
-            script = instances(&selected, plan, script, census)?;
         }
         if visit_state(plan) {
             script = visit_script(script)?;
@@ -515,7 +512,7 @@ fn joined_fact(plan: &Plan) -> bool {
 }
 
 /// A visit frame and several roots are linked only by plans that use them.
-fn expanded(plan: &Plan) -> bool {
+pub(crate) fn expanded(plan: &Plan) -> bool {
     plan.slots.iter().any(|s| s.owner.is_some())
         || plan
             .routes
@@ -552,16 +549,11 @@ fn route_template(source: &str, tabs: bool) -> String {
 pub(crate) fn instances(
     plan: &Plan,
     authored: &Plan,
-    mut script: String,
+    head: &mut String,
+    mut view: String,
+    tail: &mut String,
     census: &Census,
 ) -> Result<String, String> {
-    let (head, tail) = script
-        .split_once("const view=()=>")
-        .ok_or("route view boundary")?;
-    let (view, tail) = tail
-        .split_once(";const sourceNames=")
-        .ok_or("route source boundary")?;
-    let mut view = view.to_owned();
     let reached = crate::resource::slots(plan);
     let mut depths = vec![0; reached.len()];
     let mut instrument = Census::default();
@@ -628,9 +620,7 @@ pub(crate) fn instances(
     }
     view = view.replace("})([v,...items]))", "})([v,...items],k))");
     if plan.facts.cold_region.is_some() {
-        return Ok(format!(
-            "{head}const view=()=>{view};const sourceNames={tail}"
-        ));
+        return Ok(view);
     }
     if plan.router.is_some() {
         for (id, node) in plan.nodes.iter().enumerate() {
@@ -648,7 +638,7 @@ pub(crate) fn instances(
     }
     let runtime = include_str!("route-instances.js");
     let runtime = if plan.facts.binding_graph.get() {
-        crate::bindings::scope_runtime(runtime, reached.len(), plan.router.is_some())?
+        crate::bindings::scope_runtime(plan, runtime, reached.len(), plan.router.is_some())?
     } else {
         runtime.into()
     };
@@ -670,18 +660,21 @@ pub(crate) fn instances(
     } else {
         runtime
     };
-    script = format!("{head}const routeDepth={};{runtime}const view=()=>{{routeSeen=new Set();return {view}}};const sourceNames={tail}",json!(depths));
+    head.push_str(&format!("const routeDepth={};{runtime}", json!(depths)));
     let routed = plan.router.is_some() && (census.development || enabled(plan));
     let commit = String::from("patch(r,prepared);") + ["", "routeCommit();"][routed as usize];
-    script = checked_route_hooks(script, &[
+    *tail = checked_route_hooks(std::mem::take(tail), &[
         ("waiting:[...m.waiting]})),sequence};", "waiting:[...m.waiting]})),sequence,instances:structuredClone(routeLocals)};"),
         ("sequence=saved.sequence;", "sequence=saved.sequence;routeLocals=saved.instances;"),
         (&commit, &format!("{commit}for(const key of routeLocals.keys())if(!routeSeen.has(key))routeLocals.delete(key);")),
     ])?;
-    if plan.facts.binding_graph.get() {
-        script = crate::bindings::scope_wire(&script)?;
-    }
-    Ok(script)
+    let scope = if plan.facts.binding_graph.get() {
+        *tail = crate::bindings::scope_wire(tail)?;
+        "scopeNew()"
+    } else {
+        "new Set()"
+    };
+    Ok(format!("{{routeSeen={scope};return {view}}}"))
 }
 // Specialisation sees JavaScript tokens, never the contents of authored strings.
 fn code_replace(source: &str, from: &str, to: &str) -> String {

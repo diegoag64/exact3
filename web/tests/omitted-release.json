@@ -142,7 +142,7 @@
       "routes/3.html": "9c2f4b40d219e4b42f4c2be7b64f47382fb8f2f336332f3519d299461c2ce970",
       "routes/4.html": "8a293ace21d4093b6adaffbc292846205f6f144de02ae0e3f6761448d8e0bad0"
     },
-    "inputs_sha256": "80be9c3def6fd496641fc1b4df46174f2a5df3c88f42661072edefca7a296ac5"
+    "inputs_sha256": "d058b817f86a3b22478168303728029bf9d5bcb65fd3b4474b22dd9b5339c704"
   },
   "apps/web-fixture/back-hint": {
     "exit": 0,
@@ -363,7 +363,7 @@
     "exit": 0,
     "files": {
       "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
-      "index.html": "a468c7af2c690f15674d46d54fed9c0a781312a30dff406f8f04d2b93fb63043"
+      "index.html": "2156c67a580b9a6698a01fe2ccc22a9731c3a4f947654cbaa371f0d83b7db13b"
     },
     "inputs_sha256": "a0b7b1b1ca9fb80a93f6ea78baa370cfc7e8cc63a7c3444ecfab3afa7c90dddc"
   },
@@ -441,26 +441,55 @@
   "apps/web-fixture/turn-startup/64": {
     "exit": 0,
     "files": {
-      "404.html": "577e4f7682df14cdb151c09a3905fc32d6c1d656bdb5a709c7c093dbc4cfbdd6",
-      "cart/index.html": "7b59924afddbdc844117f70d00c3523166558b9e598fe33340aed829c86267fd",
-      "collection/index.html": "6f71f6b33b67e7d3a9bf9549eaf8c7bc152fff9c880a387df66a6b470202b9bf",
-      "index.html": "8f7fe6d0e48041859f9aa4cced589c2c9b3346bb2a329484241ee7302b93ac4c",
+      "404.html": "0e7c7140047f3258adaeffe3b9420f188f0ed7fe77206a4503d15adf65d7852c",
+      "cart/index.html": "5cbe51c906f47265ea0750fe6da334a38e50d2f7ccd79524bbd0d2d6ab894dc9",
+      "collection/index.html": "35fd3dc3dafd4ce4033b753fac18c09718596e6203a981ad82dcb9e3579b8e3a",
+      "index.html": "b141138645d76592542a257cb14a121194f94ce259330e3d8300aa15a12c8f41",
       "routes.json": "ad3844ee6ff101ab339a2b2ecc255e4998055d95b2daf3cb049850fcb20ece49",
-      "search/index.html": "f983ba599d2d3cf32fba59a9ea0e9df02677bbf55f8b35babc4193edc562483c"
+      "search/index.html": "20fbf9af8cb75f4d312669ae910f2cf43e81309e20617b1f2da2249daae4f6e7"
     },
     "inputs_sha256": "61271f4698ad0f87769d276a38be1a58819d2c29083ade24c66a146a4b90bced"
   },
   "apps/web-fixture/turn-startup/8": {
     "exit": 0,
     "files": {
-      "404.html": "4f362a4a870a740134a479804ffbe1ab8b50466414ef2ba64dc11463acbd69cf",
-      "cart/index.html": "4e97db6cc7bfcf50b0870a2d7959d39b29204e840f53e9e934008b7923c66ac9",
-      "collection/index.html": "ed7b247d3a7aa722d48d0cdf9f67fa5fa73513a88b06b2bee7645bd13c75b68f",
-      "index.html": "0ddb653f36781eb569e6ae6fb01f7ced9daff743d96366763411be3ec4dbc858",
+      "404.html": "db8e802fa931969d49486a807c37d7eff109092c270810620df9304f291d2762",
+      "cart/index.html": "30c31295e7f19785d0ec0d02fd930d19f38d1b1fe2bb4cad1b7250bf2729b96f",
+      "collection/index.html": "6b1dfc876ede0e167d5bf4422ec35ff9276702d4a8c0dcb4625a3ac1e4fe6ce6",
+      "index.html": "97ee12743d2ad1aae8baf1629471a6620bb13a9bd6658a1aa085c2899667df03",
       "routes.json": "ad3844ee6ff101ab339a2b2ecc255e4998055d95b2daf3cb049850fcb20ece49",
-      "search/index.html": "bd2cc2b551541040414638bdfac8db7a46c8a48d3a45d2d426ba0f2699a2ac84"
+      "search/index.html": "e6ad0cb8261dc1ad1f7e16d32766b6b031aeca950cb892a60e635e2d0994605f"
     },
     "inputs_sha256": "01d7a292389e8f8b67a3e0d8b9f7176f8e7f0da51385a3030313e632e2f73ef4"
+  },
+  "apps/web-fixture/turn-startup/independent": {
+    "exit": 0,
+    "files": {
+      "404.html": "54084ed64f3962a7613e938dd430daabd7a312b60569575504e94a5fe1f9cf98",
+      "away/index.html": "ec15f3a89a54d441670023eba67b74192d27bc5545845a753fecfa852ab388f3",
+      "index.html": "ec15f3a89a54d441670023eba67b74192d27bc5545845a753fecfa852ab388f3",
+      "routes.json": "2bda412b48b8db38144cf3d6f4466b17b591fed7d68791fbcbb9ef182d3b3967"
+    },
+    "inputs_sha256": "22144afa7fa3f0a02224ee75553e1410768e534b1a87acd7af8d7acbef34a3d0"
+  },
+  "apps/web-fixture/turn-startup/owned-visit": {
+    "exit": 0,
+    "files": {
+      "404.html": "dfb149e55e9dccf8d540f34c8adf9c48d44d2158b2bc92433cba42c1d34f0a7b",
+      "away/index.html": "5f1f083a674976578de9c3d0db09d8af9c42fea1c0dfa89244f12c674906de86",
+      "index.html": "5f1f083a674976578de9c3d0db09d8af9c42fea1c0dfa89244f12c674906de86",
+      "routes.json": "47fc973fbec3ecfa72837a64471e858886b70c4d9ed62827184baa0940c38f88",
+      "routes/1.html": "ed07b00e6f5f367ba10c35aff2bee9617b8f3347768a4f4a678de273792abf83"
+    },
+    "inputs_sha256": "6b670bd3018e984ad95748dbea0bd9e265955b0cbf7854fcf5a76b13020a6506"
+  },
+  "apps/web-fixture/turn-startup/slots": {
+    "exit": 0,
+    "files": {
+      "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
+      "index.html": "ec9ff912abd91bb473beffdb6ad05dd412abb1f6b567f648c0b8a8072efedb2a"
+    },
+    "inputs_sha256": "ce2cbb6ca293aa7cc9f0fbb6cd369bb9ed88fa596755564b8c4f0e6e4d7a598b"
   },
   "apps/web-fixture/value-projections": {
     "exit": 0,

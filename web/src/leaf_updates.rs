@@ -208,6 +208,7 @@ pub(crate) fn wire(plan: &Plan, mut script: String) -> Result<String, String> {
     } else {
         helper.into()
     };
+    let helper = crate::shapes::arguments(plan, helper, crate::shapes::LEAF)?;
     crate::active::events::replace_once(
         &script,
         "const bindingCache=new Map(),regionCache=new Map();",

@@ -208,6 +208,11 @@ fn nested(
         .and_then(|n| key(&n, PropId::NavigationKey))
         .map_or(Ok(String::new()), |b| expr(plan, b.expr))?;
     for (id, node) in plan.nodes_at(parent, arm) {
+        let shape = plan
+            .facts
+            .shapes
+            .get()
+            .and_then(|shapes| shapes.site(id).map(|site| (shapes, site)));
         let node_site = id;
         census.take(
             format!("node:{id}"),
@@ -257,7 +262,15 @@ fn nested(
         for id in node.bindings.iter() {
             let b = plan.binding(id);
             let site = format!("binding:{}", id.0);
-            let value = census.lower(plan, b.expr, scope, &site);
+            let mut value = census.lower(plan, b.expr, scope, &site);
+            if let Some((shapes, site)) = shape {
+                if b.kind == BindingKind::Prop && b.id == PropId::TestId as u16 {
+                    value = "s[4]".into();
+                }
+                if b.kind == BindingKind::Prop && b.id == PropId::Text as u16 {
+                    value = shapes.text(site, census.development);
+                }
+            }
             if census.refusals.keys().any(|(owner, _)| owner == &site)
                 || invalid_element && b.id == PropId::ImageSource as u16
             {
@@ -423,7 +436,9 @@ fn nested(
                 attrs.push(format!("'data-selection':{selection}"));
             }
             site["site"]["tokens"] = serde_json::json!(tokens.into_iter().collect::<Vec<_>>());
-            attrs.push(format!("'data-site':{id}"));
+            let id_expr =
+                shape.map_or_else(|| id.to_string(), |(_, site)| format!("s[{}]", site.level));
+            attrs.push(format!("'data-site':{id_expr}"));
             census.styles.insert(
                 id,
                 styles
@@ -431,7 +446,7 @@ fn nested(
                     .filter_map(|s| serde_json::from_str::<String>(s).ok())
                     .collect(),
             );
-            let mut style = format!("style:hostStyles[{id}]");
+            let mut style = format!("style:hostStyles[{id_expr}]");
             if let Some(ink) = link_ink {
                 style.push_str(&format!("+{ink}"));
             }
@@ -447,6 +462,7 @@ fn nested(
             }
         }
         let mut handlers = Vec::new();
+        let mut mounted_action = None;
         let node_site = exact_plan::NodesId(id as u32);
         for id in node.handlers.iter() {
             let h = plan.handler(id);
@@ -503,37 +519,42 @@ fn nested(
                     .collect::<String>();
                 body = prefix + &body;
             }
-            let args: Vec<_> = h.args.iter().collect();
-            for (index, arg) in args.iter().enumerate().rev() {
-                body = format!(
-                    "((p{index})=>{{{body}}})({});",
-                    census.lower(plan, plan.arg(*arg).expr, scope, &site)
-                );
-            }
-            press = if !(census.development || transactional(plan)) {
-                if guarded(plan, None) || crate::routes::visit_state(plan) {
-                    format!("e=>{{e.stopPropagation();turn(()=>{{{body}}})}}")
-                } else {
-                    format!("e=>{{e.stopPropagation();{}gates();render()}}", body)
-                }
+            press = if let Some((shapes, _)) = shape {
+                mounted_action = Some(shapes.action(h, &body));
+                "shapeDoor".into()
             } else {
-                let body = if h.event == exact_plan::EventKind::Input {
-                    format!(
-                        "const p{}={};{body}",
-                        h.args.len,
-                        crate::active::events::arguments(event, 1)?[0]
-                    )
-                } else {
-                    body
-                };
-                format!(
-                    "e=>{{e.stopPropagation();{}turn(()=>{{{body}}})}}",
-                    if h.event == exact_plan::EventKind::Reachend {
-                        "return "
+                let args: Vec<_> = h.args.iter().collect();
+                for (index, arg) in args.iter().enumerate().rev() {
+                    body = format!(
+                        "((p{index})=>{{{body}}})({});",
+                        census.lower(plan, plan.arg(*arg).expr, scope, &site)
+                    );
+                }
+                if !(census.development || transactional(plan)) {
+                    if guarded(plan, None) || crate::routes::visit_state(plan) {
+                        format!("e=>{{e.stopPropagation();turn(()=>{{{body}}})}}")
                     } else {
-                        ""
+                        format!("e=>{{e.stopPropagation();{}gates();render()}}", body)
                     }
-                )
+                } else {
+                    let body = if h.event == exact_plan::EventKind::Input {
+                        format!(
+                            "const p{}={};{body}",
+                            h.args.len,
+                            crate::active::events::arguments(event, 1)?[0]
+                        )
+                    } else {
+                        body
+                    };
+                    format!(
+                        "e=>{{e.stopPropagation();{}turn(()=>{{{body}}})}}",
+                        if h.event == exact_plan::EventKind::Reachend {
+                            "return "
+                        } else {
+                            ""
+                        }
+                    )
+                }
             };
             if node.handlers.len > 1 {
                 handlers.push(format!(
@@ -601,7 +622,9 @@ fn nested(
         } else {
             usize::from(press != "null")
         };
-        let interaction = if node.handlers.len > 1 {
+        let interaction = if let Some(action) = mounted_action {
+            format!(",press:{press},action:{action},site:s,instance:k")
+        } else if node.handlers.len > 1 {
             format!(",events:[{}]", handlers.join(","))
         } else if crate::routes::enabled(plan) && plan.handlers.is_empty() {
             String::new()
@@ -624,8 +647,12 @@ fn nested(
             })
             .map(crate::active::events::event_field)
             .unwrap_or_default();
+        let key = shape.map_or_else(
+            || format!("'n{id}'+k"),
+            |(_, site)| format!("'n'+s[{}]+k", site.level),
+        );
         let row = format!(
-            "{{tag:'{tag}'{}{},key:'n{id}'+k,attrs:{{{}}},{content}{interaction}{event}{inert}}}",
+            "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}}}",
             if namespace == crate::projection::nodes::SVG {
                 format!(",ns:{}", quote(namespace))
             } else {
@@ -643,6 +670,12 @@ fn nested(
         } else {
             row
         };
+        if let Some((shapes, site)) = shape {
+            if let Some(row) = shapes.row(site, row, census.development) {
+                rows.push((node.order, row));
+            }
+            continue;
+        }
         let row = crate::bindings::row(plan, id, scope, row)?;
         rows.push((node.order, row));
     }
@@ -711,6 +744,9 @@ fn nested(
             (RegionKind::Match, [a, b]) => format!("...(({v})=>{v}===null?{b}:{a})({subject})"),
             _ => return Err("resource region beyond keyed each and option match".into()),
         };
+        if region.kind == RegionKind::Each && !crate::viewport_list::enabled(plan) {
+            plan.facts.view_each.set(true);
+        }
         rows.push((
             region.order,
             crate::viewport_list::region(plan, id, scope, value)?,
@@ -807,17 +843,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         return Ok(());
     }
     if census.development || transactional(plan) {
-        crate::mutation::script(plan, page, census, census.development)?;
-        if census.refusals.is_empty()
-            && (crate::bindings::scoped(plan)
-                || plan
-                    .slots
-                    .iter()
-                    .any(|s| s.owner.is_some() && sources::delayed(plan, s)))
-        {
-            page.html =
-                crate::routes::instances(plan, plan, std::mem::take(&mut page.html), census)?;
-        }
+        crate::mutation::script(plan, page, census, census.development, None)?;
         return Ok(());
     }
     if plan.router.is_some() || !plan.mutations.is_empty() {

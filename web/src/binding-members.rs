@@ -23,6 +23,14 @@ pub(super) fn tree(
         .nodes_at(parent, arm)
         .filter(|(_, n)| crate::regions::included(plan, n.parent, n.arm))
     {
+        if plan
+            .facts
+            .shapes
+            .get()
+            .is_some_and(|shapes| shapes.site(id).is_some())
+        {
+            continue;
+        }
         rows.push(format!(
             "...{}",
             tree(plan, Some(NodesId(id as u32)), arm, scope)?

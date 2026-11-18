@@ -13,6 +13,7 @@ pub(crate) fn script(
     page: &mut Page,
     census: &mut Census,
     development: bool,
+    authored: Option<&Plan>,
 ) -> Checked<()> {
     let local = !development
         && (crate::projection::nodes::controlled(plan) || plan.facts.live_shadow)
@@ -57,6 +58,11 @@ pub(crate) fn script(
     let reached = slots(plan);
     let emitted_start = census.emitted_handlers;
     let mut js = "<script>(()=>{const r=document.currentScript.parentElement;".to_owned();
+    let shape_start = js.len();
+    let shapes = plan
+        .facts
+        .shapes
+        .get_or_init(|| crate::shapes::Shapes::select(plan, census));
     if crate::projection::nodes::controlled(plan) {
         js.push_str("document.currentScript.remove();");
     }
@@ -186,16 +192,16 @@ pub(crate) fn script(
     }
     if crate::routes::joined(plan) {
         js.push_str(if crate::expr::indexed(plan) {
-            "];const k='';const items=[];const indices=[];const view=()=>"
+            "];const k='';const items=[];const indices=[];"
         } else {
-            "];const k='';const items=[];const view=()=>"
+            "];const k='';const items=[];"
         });
     } else {
-        js.push_str("];const k='';const view=()=>");
+        js.push_str("];const k='';");
     }
-    let view = children(plan, None, None, census)?;
-    js.push_str(&view);
-    js.push(';');
+    plan.facts.view_each.set(false);
+    let mut view = children(plan, None, None, census)?;
+    let mut head = std::mem::take(&mut js);
     js.push_str(&format!(
         "const sourceNames=[{}],origins=[{}];",
         plan.fetches
@@ -285,27 +291,29 @@ pub(crate) fn script(
         } else {
             runtime
         };
-    if !plan.facts.derive_functions.borrow().is_empty() {
-        let definitions = plan
-            .facts
-            .derive_functions
-            .borrow()
-            .values()
-            .cloned()
-            .collect::<String>();
-        js = crate::active::events::replace_once(
-            &js,
-            "const r=document.currentScript.parentElement;",
-            &format!(
-                "const r=document.currentScript.parentElement;{}{}{definitions}",
-                crate::derive::equality(),
-                crate::derive::runtime(crate::bindings::scoped(plan))?
-            ),
-        )?;
-    }
+    let definitions = if plan.facts.derive_functions.borrow().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "{}{}{}",
+            crate::derive::equality(),
+            crate::derive::runtime(crate::bindings::scoped(plan))?,
+            plan.facts
+                .derive_functions
+                .borrow()
+                .values()
+                .cloned()
+                .collect::<String>()
+        )
+    };
     if plan.facts.binding_graph.get() {
         js.push_str(crate::bindings::EQUALITY);
-        js.push_str(&crate::bindings::runtime(crate::bindings::scoped(plan))?);
+        let scoped = crate::bindings::scoped(plan);
+        js.push_str(&crate::shapes::kept(
+            plan,
+            crate::bindings::runtime(scoped)?,
+            scoped,
+        )?);
     }
     js.push_str(&if plan.facts.binding_graph.get() {
         crate::bindings::rollback(&runtime, plan.facts.cold_region.is_some())?
@@ -319,7 +327,7 @@ pub(crate) fn script(
         .split_once("function patch(")
         .unwrap()
         .0;
-    if plan.facts.cold_region.is_none() || js.contains("...each(") {
+    if plan.facts.cold_region.is_none() || plan.facts.view_each.get() {
         js.push_str("function each(");
         js.push_str(each);
     }
@@ -461,7 +469,11 @@ pub(crate) fn script(
         } else {
             "const hostURL=()=>'/';function hostOpen(raw){if(raw!=='/')return {Err:{reason:'UnknownRoute',detail:raw,fix:'This app declares no routes; open /'}};if(!hostApplied)turn(()=>{});return {Ok:'/'};}"
         });
-        js.push_str(&host_runtime(plan)?);
+        js.push_str(&crate::shapes::arguments(
+            plan,
+            host_runtime(plan)?,
+            crate::shapes::HOST,
+        )?);
         if routed {
             js.push_str("r.routeCheck.open=raw=>{const result=hostOpen(raw);if(result.Err)throw result.Err;return verdict;};");
         }
@@ -470,7 +482,33 @@ pub(crate) fn script(
         js.push_str("adopt(r,view());turn(()=>{});})();</script>");
     }
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
-    let js = crate::resource::sources::before_paint(plan, js)?;
+    if census.refusals.is_empty()
+        && (crate::bindings::scoped(plan)
+            || authored.map_or_else(
+                || {
+                    plan.slots
+                        .iter()
+                        .any(|s| s.owner.is_some() && crate::resource::sources::delayed(plan, s))
+                },
+                crate::routes::expanded,
+            ))
+    {
+        view = crate::routes::instances(
+            plan,
+            authored.unwrap_or(plan),
+            &mut head,
+            view,
+            &mut js,
+            census,
+        )?;
+    }
+    head.insert_str(shape_start, &(definitions + &shapes.runtime(reached.len())));
+    head.push_str("const view=()=>");
+    head.push_str(&view);
+    head.push(';');
+    head.push_str(&js);
+    let js = crate::resource::sources::before_paint(plan, head)?;
+    page.shape_data = shapes.data();
     page.html.push_str(&js);
     Ok(())
 }

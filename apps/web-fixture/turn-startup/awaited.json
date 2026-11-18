@@ -1,5 +1,3 @@
 [
-  "function-body-count",
-  "executable-body-bytes",
   "cold-task-over-50ms"
 ]

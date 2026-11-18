@@ -27,6 +27,7 @@ pub(crate) mod recorded;
 pub(crate) mod regions;
 pub(crate) mod resource;
 pub(crate) mod routes;
+mod shapes;
 pub(crate) mod snapshot;
 pub(crate) mod tokens;
 pub(crate) mod turn_work;
@@ -471,6 +472,13 @@ fn prepare_inner(
             }
         };
         let html = expr::helpers(html, options.development);
+        let html = shapes::beside_script(html, &page.shape_data).map_err(|why| {
+            refusal(
+                diagnostic::STATIC,
+                why,
+                "Restore the inline activation script",
+            )
+        })?;
         let html = resource::sources::paint_guard(
             &plan,
             html,

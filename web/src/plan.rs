@@ -20,7 +20,9 @@ pub(crate) struct Facts {
     pub(crate) development: bool,
     pub(crate) viewport_bake: BTreeMap<u32, (exact_plan::Value, bool)>,
     pub(crate) derive_cache: Cell<bool>,
+    pub(crate) shapes: OnceCell<crate::shapes::Shapes>,
     pub(crate) row_numbers: Cell<bool>,
+    pub(crate) view_each: Cell<bool>,
     pub(crate) leaf_slots: OnceCell<BTreeSet<u32>>,
     pub(crate) binding_graph: Cell<bool>,
     pub(crate) derive_functions: RefCell<BTreeMap<u32, String>>,
@@ -68,7 +70,7 @@ impl<'p> Plan<'p> {
                 .collect(),
         })
     }
-    fn children(
+    pub(crate) fn children(
         &self,
         parent: Option<exact_plan::NodesId>,
         arm: Option<exact_plan::ArmsId>,

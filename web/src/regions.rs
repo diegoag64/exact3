@@ -19,7 +19,7 @@ fn chunk(files: &mut Files, source: &str) -> String {
 
 // The continuation uses the existing route session unchanged. Owned visits,
 // stored values and asynchronous sources retain their existing lowering.
-fn eligible(plan: &Plan) -> bool {
+pub(crate) fn eligible(plan: &Plan) -> bool {
     plan.router.is_some()
         && plan.resources.is_empty()
         && plan.mutations.is_empty()

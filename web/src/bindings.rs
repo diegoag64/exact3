@@ -553,7 +553,6 @@ const SCOPE_COMMIT_HOOKS: &[(&str, &str)] = &[
         "function turn(body){",
         "function turn(body){routeSeen=scopeNew();",
     ),
-    ("routeSeen=new Set();return", "routeSeen=scopeNew();return"),
     (
         "for(const key of routeLocals.keys())if(!routeSeen.has(key))routeLocals.delete(key);",
         "scopeRetire(acceptedScope,routeSeen);acceptedScope=routeSeen;",
@@ -574,10 +573,19 @@ fn hooks(source: &str, rows: &[(&str, &str)]) -> Result<String, String> {
     }
     Ok(source)
 }
-pub(crate) fn scope_runtime(runtime: &str, slots: usize, covered: bool) -> Result<String, String> {
+pub(crate) fn scope_runtime(
+    plan: &Plan,
+    runtime: &str,
+    slots: usize,
+    covered: bool,
+) -> Result<String, String> {
     Ok(format!(
         "{}{}let bindingVersions=Array({slots}).fill(0);{}",
-        include_str!("binding-scopes.js"),
+        crate::shapes::arguments(
+            plan,
+            include_str!("binding-scopes.js").into(),
+            crate::shapes::SCOPE
+        )?,
         if covered {
             include_str!("binding-members.js")
         } else {
