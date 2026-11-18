@@ -19,3 +19,24 @@ export async function fixtureReady(page, fixture, signal) {
     })]);
   } finally { active = false; clearTimeout(timer); }
 }
+
+// Type-ahead uses Chromium's native input and change path on either desktop theme.
+// Sample the offered choice before an Exact listener can repair it.
+export async function selectByTyping(evaluate, send, letter, value, label) {
+  await evaluate(`{
+    const select = document.querySelector('select');
+    globalThis.selectInput = null;
+    select.addEventListener('input', event => {
+      selectInput = [event.isTrusted, select.value, select.selectedOptions[0]?.text];
+    }, {capture: true, once: true});
+    select.focus();
+  }`);
+  const upper = letter.toUpperCase();
+  const params = {key: letter, code: 'Key' + upper, windowsVirtualKeyCode: upper.charCodeAt(0)};
+  await send('Input.dispatchKeyEvent', {type: 'keyDown', ...params, text: letter});
+  await send('Input.dispatchKeyEvent', {type: 'keyUp', ...params});
+  const offered = await evaluate('selectInput');
+  if (!offered?.[0] || offered[1] !== value || (label !== undefined && offered[2] !== label)) {
+    throw Error(`Typing ${letter} should offer ${label ?? value} in a trusted select input; observed ${JSON.stringify(offered)}`);
+  }
+}

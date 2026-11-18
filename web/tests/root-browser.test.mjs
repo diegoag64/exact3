@@ -180,15 +180,34 @@ test('independent route roots carry shared state without requiring a resource',a
   const dir=mkdtempSync(resolve(tmpdir(),'exact-root-routes-'));let browser,server,data,html;
   try{
     const path=resolve(dir,'routes.json');const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','root-route','--','--nocapture'],{cwd:root,env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_ROOT_ROUTES:path},stdout:'inherit',stderr:'inherit'});expect(await child.exited).toBe(0);data=JSON.parse(readFileSync(path,'utf8'));server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});browser=await cdpBrowser();
-    async function compare(mutate=s=>s){html=mutate(data.html);const {targetId,sessionId}=await browser.page();const call=(m,p)=>browser.cdp.send(m,p,sessionId),evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};try{
+    async function compare(document){html=document;const {targetId,sessionId}=await browser.page();const call=(m,p)=>browser.cdp.send(m,p,sessionId),evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};try{
       await call('Page.enable');await call('Page.navigate',{url:server.url.href});await fixtureReady({evaluate},'independent route roots',"!!document.querySelector('[data-route-navigate]')?._navigateRun");await evaluate('self.rootDocument="retained"');
-      for(const f of data.frames){if(f.op==='press')await evaluate(`document.querySelector('[data-testid=${f.arg}]').click()`);else if(f.op==='navigate')await evaluate(`navigation.navigate(${JSON.stringify(f.arg)});true`);await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');expect(await evaluate('self.rootDocument')).toBe('retained');const actual=await evaluate(`Object.fromEntries(['route','count','calls'].map(id=>[id,document.querySelector('[data-testid='+id+']').textContent]))`);expect(actual).toEqual({route:f.route,count:f.count,calls:f.calls});}
+      for(const f of data.frames){
+        let navigationError=null;
+        if(f.op==='press')await evaluate(`document.querySelector('[data-testid=${f.arg}]').click()`);
+        else if(f.op==='navigate')navigationError=await evaluate(`navigation.navigate(${JSON.stringify(f.arg)}).finished.then(()=>null,error=>String(error))`);
+        expect(await evaluate('self.rootDocument')).toBe('retained');
+        const actual=await evaluate(`Object.fromEntries(['route','count','calls'].map(id=>[id,document.querySelector('[data-testid='+id+']').textContent]))`);
+        expect(actual,`runner checkpoint ${f.op} ${f.arg}`).toEqual({route:f.route,count:f.count,calls:f.calls});
+        expect(navigationError,`runner checkpoint ${f.op} ${f.arg} settled`).toBeNull();
+      }
     }finally{await browser.cdp.send('Target.closeTarget',{targetId});}}
-    expect(data.frames.length).toBe(7);await compare();
-    for(const [name,from,to]of [['selected root','nav.tabs.find(t=>t[0]===nav.tab)','nav.tabs[0]'],['navigate argument','e.location',"'/'"],['state write','s0+1','s0']]){
-      const seed=s=>s.replace(from,to);expect(seed(data.html),name+' applies').not.toBe(data.html);await expect(compare(seed),name+' is refused').rejects.toThrow();console.info('root projection seed refused: '+name);
+    expect(data.frames.length).toBe(7);
+    for(const mode of ['release','development']){
+      const document=data.pages[mode];
+      await compare(document);
+      for(const [name,from,to]of [
+        ['selected root','this.tabs.find(t=>t[0]===this.tab)?.[1]','this.tabs[0]?.[1]'],
+        ['navigate argument','e.location',"'/'"],
+        ['state write','s0+1','s0'],
+      ]){
+        expect(document.split(from),`${mode} ${name} has one anchor`).toHaveLength(2);
+        const seeded=document.replace(from,to);
+        await expect(compare(seeded),`${mode} ${name} is refused`).rejects.toThrow('runner checkpoint');
+        console.info(`root projection seed refused: ${mode} ${name}`);
+      }
     }
-    console.info('resource-independent roots: 7 runner checkpoints; no new helper');
+    console.info('resource-independent roots: 7 runner checkpoints per publication');
   }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
 },120000);
 

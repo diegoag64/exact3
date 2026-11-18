@@ -232,6 +232,19 @@ fn property_only_helper_bytes_are_reported() {
     }
     println!("PROPERTY_ONLY={}/{}", helper.len(), compressed.len());
 }
+fn numbered_choices(count: usize) -> String {
+    (0..count)
+        .map(|i| {
+            let label = if i + 1 == count {
+                "Target".to_owned()
+            } else {
+                i.to_string()
+            };
+            format!("        option \"{label}\" value=\"{i}\"\n")
+        })
+        .collect()
+}
+
 #[test]
 fn counted_native_workloads_publish() {
     for controls in [8, 64] {
@@ -243,9 +256,7 @@ fn counted_native_workloads_publish() {
         let timer=format!("component App\n  state checked = true\n  action clear\n    checked = false\n  task once mount\n    after(500,clear)\n  view\n    column\n      input type=\"checkbox\" checked=checked aria-label=\"Control\"\n{retained}");
         publish(&format!("work-timer-{controls}"), &timer);
         for options in [8, 512] {
-            let choices = (0..options)
-                .map(|i| format!("        option \"{i}\" value=\"{i}\"\n"))
-                .collect::<String>();
+            let choices = numbered_choices(options);
             let source=format!("component App\n  state choice = \"0\"\n  state seen = \"none\"\n  action edit(v: string)\n    choice = \"1\"\n  action observe(v: string)\n    seen = v\n  view\n    column\n      select value=choice input=edit change=observe aria-label=\"Control\"\n{choices}      text seen testId=\"seen\"\n{retained}");
             publish(&format!("work-select-{controls}-{options}"), &source);
         }
@@ -274,9 +285,7 @@ fn event_repairs_keep_native_normalization_and_the_blank() {
     for controls in [8, 64] {
         let retained=format!("      column\n        for i in range({controls}) key=i\n          input type=\"checkbox\" checked=true aria-label=\"Retained\" testId=\"retained\"\n");
         publish(&format!("work-normalized-{controls}"),&format!("component App\n  state amount = 2\n  action reject(v: number)\n    amount = 2\n  view\n    column\n      input type=\"range\" value=amount step=3 min=0 max=12 input=reject aria-label=\"Control\"\n{retained}"));
-        let choices = (0..512)
-            .map(|i| format!("        option \"{i}\" value=\"{i}\"\n"))
-            .collect::<String>();
+        let choices = numbered_choices(512);
         publish(&format!("work-select-missing-{controls}"),&format!("component App\n  state choice = \"0\"\n  action reject(v: string)\n    choice = \"missing\"\n  view\n    column\n      select value=choice input=reject aria-label=\"Control\"\n{choices}{retained}"));
     }
 }

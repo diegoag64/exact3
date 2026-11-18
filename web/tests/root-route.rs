@@ -15,20 +15,29 @@ fn independent_route_roots_share_the_existing_transaction() {
         include_str!("root-route.contract"),
     )
     .unwrap();
-    let out = dir.path().join("site");
-    let built = exact_static_web::build(&exact_static_web::Build {
-        app: dir.path().into(),
-        out: out.clone(),
-        development: false,
-        fragment: None,
-    });
-    if include_str!("root-awaited.json").contains("resource-independent routes") {
-        assert_ne!(built.exit_code, 0);
-        assert!(built.findings[0].message.contains("record resource"));
+    let mut pages = std::collections::BTreeMap::new();
+    for (mode, development) in [("release", false), ("development", true)] {
+        let out = dir.path().join(mode);
+        let built = exact_static_web::build(&exact_static_web::Build {
+            app: dir.path().into(),
+            out: out.clone(),
+            development,
+            fragment: None,
+        });
+        if include_str!("root-awaited.json").contains("resource-independent routes") {
+            assert_ne!(built.exit_code, 0);
+            assert!(built.findings[0].message.contains("record resource"));
+        } else {
+            assert_eq!(built.exit_code, 0, "{mode}: {:?}", built.findings);
+            pages.insert(
+                mode,
+                std::fs::read_to_string(out.join("index.html")).unwrap(),
+            );
+        }
+    }
+    if pages.is_empty() {
         return;
     }
-    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
-    let html = std::fs::read_to_string(out.join("index.html")).unwrap();
     let plan = contract::compile_path(&dir.path().join("app.contract")).unwrap();
     let mut runner = exact_runner::Runner::boot(
         plan,
@@ -80,7 +89,7 @@ fn independent_route_roots_share_the_existing_transaction() {
     if let Ok(path) = std::env::var("EXACT_ROOT_ROUTES") {
         std::fs::write(
             path,
-            serde_json::to_vec(&serde_json::json!({"html":html,"frames":frames})).unwrap(),
+            serde_json::to_vec(&serde_json::json!({"pages":pages,"frames":frames})).unwrap(),
         )
         .unwrap();
     }

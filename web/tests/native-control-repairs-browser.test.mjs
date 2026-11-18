@@ -3,7 +3,7 @@ import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
-import {fixtureReady} from './support/browser.mjs';
+import {fixtureReady,selectByTyping} from './support/browser.mjs';
 let browser,server,temp,html,ranges,site,holdRegion;
 const freshSnapshot='n._cancelled=false;n._observed=controlRead(n)}});',staleSnapshot='n._observed=controlRead(n)}});';
 const seedFailures=[];
@@ -101,11 +101,13 @@ async function nextControlGesture(e,send,kind,pointer,read){
   expect(accepted.edits).toBe(1);
   expect(Number(accepted.model)).toBeGreaterThan(2);
   expect(accepted.value).toBe(accepted.model);
+ }else if(kind==='range'){
+  await e("document.querySelector('input').focus()");
+  await key(send,'ArrowRight','ArrowRight',39);
+  expect(await read()).toEqual({model:'3',edits:1,value:'3'});
  }else{
-  await e(`document.querySelector('${kind==='range'?'input':'select'}').focus()`);
-  await key(send,kind==='range'?'ArrowRight':'End',kind==='range'?'ArrowRight':'End',kind==='range'?39:35);
-  const next=kind==='range'?'3':'c';
-  expect(await read()).toEqual({model:next,edits:1,value:next});
+  await selectByTyping(e,send,'g','c');
+  expect(await read()).toEqual({model:'c',edits:1,value:'c'});
  }
 }
 
