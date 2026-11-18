@@ -1,5 +1,5 @@
 //! Scalar leaves update through the same prepared rows and DOM patcher.
-use crate::{active, plan::Plan};
+use crate::{active, plan::Plan, projection::props};
 use exact_plan::{BindingKind, NodesId, Opcode, TypeKind};
 use std::collections::BTreeSet;
 pub(crate) fn flat_controls(plan: &Plan) -> bool {
@@ -39,6 +39,11 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
             .collect::<BTreeSet<_>>();
         let mut observed = BTreeSet::new();
         for (id, node) in plan.nodes.iter().enumerate() {
+            // List styling copies each immediate row before the DOM attaches it.
+            let copied = flat
+                && node.parent.is_some_and(|parent| {
+                    props::has_prop(plan, parent.0 as usize, exact_kernel::PropId::Virtualized)
+                });
             let leaf = plan
                 .nodes_at(Some(NodesId(id as u32)), node.arm)
                 .next()
@@ -100,7 +105,7 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
                                     | exact_kernel::PropId::AccessibilityChecked
                             )
                         );
-                if !leaf || !direct || !plain {
+                if copied || !leaf || !direct || !plain {
                     eligible.retain(|id| !reads.contains(id));
                 }
             }

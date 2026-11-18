@@ -394,7 +394,7 @@ fn dynamic(
     let mut page = projection::Page::default();
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
     page.html = crate::head::wire(&cold_plan, page.html, &local)?;
-    projection::nodes::runtime(&cold_plan, &mut page.html, false)?;
+    let observe_unread = projection::nodes::runtime(&cold_plan, &mut page.html, false)?;
     let html = page.html;
     let html = crate::expr::helpers(html, false);
     let body = html
@@ -411,13 +411,17 @@ fn dynamic(
             format!("Object.defineProperty(regionState.slots,{target},{{get:()=>s{i}}});")
         })
         .collect::<String>();
-    let retire = if cold_plan.timers.is_empty() {
-        "hidden=true;"
-    } else {
-        "hidden=true;c.clear(h);"
-    };
+    let mut retire = "hidden=true;".to_owned();
+    if !cold_plan.timers.is_empty() {
+        retire.push_str("c.clear(h);");
+    }
+    if observe_unread {
+        retire.push_str("r.removeEventListener('input',controlObserve,true);controlDirty.clear();");
+    }
     let loader = loader_from(LOADER, kernel, paths, manifest)?;
-    Ok(format!("<script>(()=>{{const regionState={{slots:[],entry:location.pathname+location.search}};{body}{bridge}regionState.retire=()=>{{{retire}r.removeEventListener('submit',regionState.submit);}};{loader}}})();</script>"))
+    Ok(format!(
+        "<script>(()=>{{const regionState={{slots:[],entry:location.pathname+location.search}};{body}{bridge}regionState.retire=()=>{{{retire}r.removeEventListener('submit',regionState.submit);}};{loader}}})();</script>"
+    ))
 }
 
 pub(crate) fn included(

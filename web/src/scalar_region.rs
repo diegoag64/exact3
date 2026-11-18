@@ -27,7 +27,11 @@ pub(super) fn script(plan: &Plan, runner: &Runner<()>) -> Result<Option<String>,
     let mut written = BTreeSet::new();
     for view in visible(runner) {
         let site = runner.site_of(view).ok_or("region site")?.0;
-        for id in plan.node(site).handlers.iter() {
+        let node = plan.node(site);
+        if projection::nodes::unread_control(plan, site.0 as usize, &node) {
+            return Ok(None);
+        }
+        for id in node.handlers.iter() {
             let h = plan.handler(id);
             if h.event == EventKind::Navigate
                 || crate::snapshot::navigation(

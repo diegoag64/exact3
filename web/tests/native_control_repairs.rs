@@ -30,6 +30,16 @@ fn publication(name: &str, source: &str, development: bool) -> String {
         "release"
     };
     write_fixture(&format!("{name}-{mode}.html"), &html);
+    if name.starts_with("retire-") && !development {
+        if let Some(dest) = std::env::var_os("EXACT_CONTROL_REPAIRS") {
+            let chunks = Path::new(&dest).join(format!("{name}-{mode}/regions"));
+            fs::create_dir_all(&chunks).unwrap();
+            for file in fs::read_dir(out.join("regions")).unwrap() {
+                let file = file.unwrap();
+                fs::copy(file.path(), chunks.join(file.file_name())).unwrap();
+            }
+        }
+    }
     html
 }
 
@@ -377,4 +387,160 @@ fn numeric_reader_oracle() {
         );
         println!("RANGE_ORACLE development={development}: 49 match, clamp seed rejected at row 35");
     }
+}
+
+#[test]
+fn copied_list_counter_publications() {
+    let list = r#"component App
+  state count = 0
+  state on = true
+  action bump
+    count = count + 1
+  action toggle
+    on = not on
+  view
+    column
+      input type="checkbox" checked=on aria-label="Live"
+      button press=toggle
+        text "Toggle"
+      button press=bump testId="bump"
+        text "Count"
+      list appearance="none" virtualized=false
+        text `${count}` testId="count"
+        input type="checkbox" checked=true aria-label="Constant"
+"#;
+    publish("list-counter", list);
+    publish(
+        "list-counter-rebuilt",
+        &list.replace("count = 0", "count = 1"),
+    );
+    publish(
+        "list-counter-styled",
+        &list
+            .replace("virtualized=false", "virtualized=true height=64 estimated-item-height=32")
+            .replace(
+                "        text `${count}` testId=\"count\"\n        input type=\"checkbox\" checked=true aria-label=\"Constant\"",
+                "        for i in [0] key=i\n          text `${count}` testId=\"count\"",
+            ),
+    );
+}
+
+#[test]
+fn select_after_escape_publications() {
+    let rebuilt = r#"component App
+  state value = "c"
+  state edits = 1
+  action edit(v: string)
+    value = v
+    edits = edits + 1
+  view
+    column
+      select value=value change=edit aria-label="Choice"
+        option "Alpha" value="a"
+        option "Beta" value="b"
+        option "Gamma" value="c"
+      text `${value}` testId="accepted"
+      text `${edits}` testId="edits"
+"#;
+    publish("select-after-escape-rebuilt", rebuilt);
+    publish(
+        "select-after-escape-paired",
+        &rebuilt
+            .replace("state value = \"c\"", "state value = \"b\"")
+            .replace("state edits = 1", "state edits = 0")
+            .replace(
+                "  action edit",
+                "  action observe(v: string)\n    value = v\n  action edit",
+            )
+            .replace(" change=edit", " input=observe change=edit"),
+    );
+}
+
+#[test]
+fn range_grammar_publications() {
+    use exact_kernel::{PropId, PropList, PropValue, Range};
+    let hex = DECIMAL_RANGE
+        .replace("amount = 0.84", "amount = 2")
+        .replace("min=0 max=1 step=0.01", "min=0 max=32 step=\"0x10\"");
+    publish("range-hex", &hex);
+    publish(
+        "range-hex-rebuilt",
+        &hex.replace("amount = 2", "amount = 3"),
+    );
+
+    let mut cases = vec![];
+    for spelling in [
+        "0x10",
+        "2e+1",
+        "+2",
+        ".5",
+        "2.",
+        " 2 ",
+        "",
+        "Infinity",
+        "NaN",
+        "\u{85}2",
+        "\u{feff}2",
+    ] {
+        for prop in [PropId::Min, PropId::Max, PropId::Step] {
+            let mut props = PropList::default();
+            props.set(prop, PropValue::Str(spelling.into()));
+            let value = if prop == PropId::Min { 0.3 } else { 27.3 };
+            let (mut min, mut max, mut step) = ("0", "100", "1");
+            match prop {
+                PropId::Min => min = spelling,
+                PropId::Max => max = spelling,
+                PropId::Step => step = spelling,
+                _ => unreachable!(),
+            }
+            cases.push(serde_json::json!([
+                spelling,
+                value,
+                step,
+                min,
+                max,
+                Range::of(&props).sanitize(value)
+            ]));
+        }
+    }
+    write_fixture(
+        "range-grammar.json",
+        &serde_json::to_string(&cases).unwrap(),
+    );
+}
+
+#[test]
+fn dirty_region_publications() {
+    let routed = r#"routes nav
+  home "/" render=build
+  next "/next" render=request
+  notfound render=build
+component App
+  state on = true
+  state shown = true
+  action toggle
+    on = not on
+  action toggleShown
+    shown = not shown
+  action follow(url: string)
+    nav = go(nav, url)
+  view
+    column navigationKey=`${top(nav).id}` navigate=follow
+      if shown
+        input type="checkbox" checked=on aria-label="Unread"
+      if top(nav).name == "home"
+        button press=toggle
+          text "Toggle model"
+      else
+        button press=toggleShown testId="mount"
+          text "Toggle control"
+      link href=path("next") testId="next"
+        text "Next"
+"#;
+    publish("retire-dynamic", routed);
+    let scalar = routed
+        .replace("  action toggle\n", "  state count = 0\n  action bump\n    count = count + 1\n  action toggle\n")
+        .replace("        button press=toggle\n          text \"Toggle model\"", "        button press=bump testId=\"bump\"\n          text \"Count\"\n        text `${count}` testId=\"count\"")
+        .replace("      else\n", "      else\n        button press=toggle\n          text \"Toggle model\"\n");
+    publish("retire-scalar", &scalar);
 }

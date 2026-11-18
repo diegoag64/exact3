@@ -4,18 +4,28 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady} from './support/browser.mjs';
-let browser,server,temp,html,ranges;
+let browser,server,temp,html,ranges,site,holdRegion;
+const freshSnapshot='n._cancelled=false;n._observed=controlRead(n)}});',staleSnapshot='n._observed=controlRead(n)}});';
 const seedFailures=[];
 function once(s,a,b){const count=s.split(a).length-1;if(count!==1){seedFailures.push({anchor:a,count});throw Error('seed needs one anchor: '+a)}return s.replace(a,b)}
 beforeAll(async()=>{
  temp=process.env.EXACT_CONTROL_REPAIRS_MAIN||mkdtempSync(resolve(tmpdir(),'exact-control-repairs-'));
  if(!process.env.EXACT_CONTROL_REPAIRS_MAIN){const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','native_control_repairs'],{env:{...process.env,EXACT_CONTROL_REPAIRS:temp},stdout:'inherit',stderr:'inherit'});expect(await child.exited).toBe(0)}
  ranges=JSON.parse(readFileSync(resolve(temp,'range-oracle.json'),'utf8'));
- server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
+ server=Bun.serve({port:0,fetch:async request=>{
+  const path=new URL(request.url).pathname;
+  if(site&&path.startsWith('/regions/')){
+   const asset=Bun.file(resolve(site,'.'+path));
+   await holdRegion?.();
+   return new Response(asset);
+  }
+  return new Response(html,{headers:{'content-type':'text/html'}});
+ }});
  browser=await cdpBrowser();
 },120000);
 afterAll(async()=>{await browser?.close();server?.stop(true);if(temp&&!process.env.EXACT_CONTROL_REPAIRS_MAIN)rmSync(temp,{recursive:true,force:true});expect(seedFailures).toEqual([])});
 async function page(name,mode,check,mutate=s=>s){
+ site=name.startsWith('retire-')?resolve(temp,`${name}-${mode}`):null;
  html=mutate(readFileSync(resolve(temp,`${name}-${mode}.html`),'utf8'));
  const {targetId,sessionId}=await browser.page(),send=(m,p={})=>browser.cdp.send(m,p,sessionId);
  const e=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
@@ -43,7 +53,7 @@ async function cancelGesture(kind,e,send){
 }
 for(const mode of ['release','development'])for(const kind of ['range','select'])test(`${mode} cancelled ${kind} immediately drops its observation and paints the model`,()=>page(`cancel-${kind}`,mode,(e,send)=>cancelGesture(kind,e,send)));
 
-for(const mode of ['release','development'])for(const kind of ['range','select'])test(`${mode} missing ${kind} cancellation fails immediate observation cleanup`,async()=>{await expect(page(`cancel-${kind}`,mode,(e,send)=>cancelGesture(kind,e,send),s=>once(s,"const cancel=()=>{n._observed=null;",'const cancel=()=>{'))).rejects.toThrow('toBeNull')});
+for(const mode of ['release','development'])for(const kind of ['range','select'])test(`${mode} missing ${kind} cancellation fails immediate observation cleanup`,async()=>{await expect(page(`cancel-${kind}`,mode,(e,send)=>cancelGesture(kind,e,send),s=>once(s,"n._observed=null;n._activation=null;setTimeout","n._activation=null;setTimeout"))).rejects.toThrow('toBeNull')});
 
 function cancelProbe(s,excess=false){s=once(s,'function controlRepair(n){','function controlRepair(n){if(globalThis.cancelWork)cancelWork.repairs++;');s=once(s,'function controlRead(n){','function controlRead(n){if(globalThis.cancelWork)cancelWork.reads++;');s=once(s,'function turn(body){','function turn(body){if(globalThis.cancelWork)cancelWork.turns++;');if(excess)s=once(s,'const cancel=()=>{','const cancel=()=>{if(r.contains(n))controlRepair(n);');return s}
 function cancelWorkFails(r){return r.repairs!==1||r.reads!==0||r.turns!==0}
@@ -122,7 +132,7 @@ for(const mode of ['release','development'])for(const [pointer,anchor] of [
  await expect(page('late-change-range-64',mode,async(e,send)=>{
   const {read}=await lateChange(e,send,'range');
   await nextControlGesture(e,send,'range',pointer,read);
- },s=>once(s,anchor,''))).rejects.toThrow('1');
+ },s=>once(once(s,anchor,''),freshSnapshot,staleSnapshot))).rejects.toThrow('1');
 });
 for(const kind of ['range','select'])test(`development extra abort work fails the ${kind} late change bound`,async()=>{
  for(const n of [8,64]){
@@ -195,7 +205,7 @@ for(const mode of ['release','development']){
  test(`${mode} an untidied number reader fails Range sanitize`,async()=>{await expect(page('range-decimal',mode,decimalRange,s=>exposeNumber(once(s,readFileSync(resolve(import.meta.dir,'../src/range-number.js'),'utf8'),'function controlNumber(value,step,min,max){return Number(value)}')))).rejects.toThrow('0.85')});
  test(`${mode} published step any clamps bounds and preserves precision`,()=>page('range-any',mode,anyRange));
  test(`${mode} step any without the clamp commits the out-of-bounds input`,async()=>{
-  await expect(page('range-any',mode,anyRange,s=>once(s,"if(step?.trim().toLowerCase()==='any')return clamped;","if(step?.trim().toLowerCase()==='any')return Number(value);"))).rejects.toThrow('-3.25');
+  await expect(page('range-any',mode,anyRange,s=>once(s,"if(step?.toLowerCase()==='any')return clamped;","if(step?.toLowerCase()==='any')return Number(value);"))).rejects.toThrow('-3.25');
  });
 }
 
@@ -332,7 +342,7 @@ const numericSeeds=[
  ['upper step','if(snapped>hi)snapped-=size;',''],
  ['decimal rounding','const tidy=Math.round(Math.abs(snapped)*1e9)/1e9*Math.sign(snapped);','const tidy=snapped;'],
  ['final clamp','return Math.min(hi,Math.max(lo,tidy));','return tidy;'],
- ['any precision',"if(step?.trim().toLowerCase()==='any')return clamped;",'']
+ ['any precision',"if(step?.toLowerCase()==='any')return clamped;",'']
 ];
 for(const mode of ['release','development'])for(const [name,anchor,replacement] of numericSeeds)test(`${mode} missing range ${name} fails the runner comparison`,async()=>{await expect(page('range-decimal',mode,numericOracle,s=>exposeNumber(once(s,anchor,replacement)))).rejects.toThrow('toEqual')});
 function numberWorkProbe(s,excess=false){s=once(s,'function controlNumber(value,step,min,max){','function controlNumber(value,step,min,max){if(globalThis.numberWork)numberWork.conversions++;');s=once(s,'function controlRead(n){','function controlRead(n){if(globalThis.numberWork)numberWork.reads++;');s=once(s,'function turn(body){','function turn(body){if(globalThis.numberWork)numberWork.turns++;');if(excess)s=once(s,'return Math.min(hi,Math.max(lo,tidy));','if(!globalThis.numberSeed){globalThis.numberSeed=true;try{controlNumber(value,step,min,max)}finally{globalThis.numberSeed=false}}return Math.min(hi,Math.max(lo,tidy));');return s}
@@ -343,3 +353,149 @@ for(const mode of ['release','development'])test(`${mode} range endpoints agree 
 for(const mode of ['release','development'])test(`${mode} missing observed range bounds fails the native Home regression`,async()=>{await expect(page('endpoint-0',mode,endpointHome,s=>once(s,'step:n.step,min:n.min,max:n.max','step:n.step'))).rejects.toThrow('1e-10')});
 
 for(const mode of ['release','development'])test(`${mode} deferred activation repairs agree with cold rebuilt states`,async()=>{for(const kind of ['disabled','select']){const read=e=>e(kind==='disabled'?`({checked:document.querySelector('input').checked,disabled:document.querySelector('input').disabled,model:document.querySelector('[data-testid=accepted]').textContent})`:`({value:document.querySelector('select').value,model:document.querySelector('[data-testid=accepted]').textContent})`);const live=await page(`deferred-${kind}`,mode,async(e,send)=>{await (kind==='disabled'?deferredDisabled:deferredSelect)(e,send);return read(e)});for(const cold of [false,true])expect(live).toEqual(await page(`deferred-${kind}-rebuilt`,mode,read,s=>cold?s.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g,''):s))}});
+
+const coldMarkup=s=>s.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g,'');
+const listCount=e=>e("document.querySelector('[data-testid=count]').textContent");
+async function countInList(e,send){
+ expect(await listCount(e)).toBe('0');
+ await click(e,send,'[data-testid=bump]');
+ expect(await listCount(e)).toBe('1');
+}
+function copiedLeaf(s){
+ const row=s.match(/kept\('n7',k,\[(?:hostStyles,)?s0\],.+?(?=,kept\('n8')/)?.[0];
+ expect(row).toContain('"count"');
+ const kept=row.includes('[hostStyles,s0]')?'hostStyles':'';
+ const inputs=kept?`${kept},s0`:'s0';
+ const leaf=once(row,`kept('n7',k,[${inputs}],`,`leaf('n7',k,()=>[${inputs}],`).slice(0,-1)+',[0])';
+ s=once(once(s,'const leafInputs=[1];','const leafInputs=[0,1];'),row,leaf);
+ for(const n of ['n0','n6'])s=once(s,`kept('${n}',k,[${inputs}],`,`kept('${n}',k,[${kept}],`);
+ return s;
+}
+for(const mode of ['release','development']){
+ test(`${mode} counter directly in a copied list row updates and agrees with a cold rebuild`,async()=>{
+  for(const name of ['list-counter','list-counter-styled'])await page(name,mode,countInList);
+  for(const mutate of [undefined,coldMarkup])expect(await page('list-counter-rebuilt',mode,listCount,mutate)).toBe('1');
+ });
+ test(`${mode} subscribing a copied list row freezes the counter`,async()=>{
+  await expect(page('list-counter',mode,countInList,copiedLeaf)).rejects.toThrow('Received: "0"');
+ });
+}
+
+async function changeAfterEscape(e,send,pending,withInput=pending){
+ await e(`document.querySelector('select').focus()`);
+ if(pending)await e(`document.querySelector('select').dispatchEvent(new Event('input'))`);
+ await key(send,'Escape','Escape',27);
+ await e(`(()=>{const n=document.querySelector('select');n.value='c';${withInput?"n.dispatchEvent(new Event('input'));":''}n.dispatchEvent(new Event('change'));})()`);
+ const state=await selectState(e);
+ expect(state).toEqual({value:'c',model:'c',edits:'1'});
+ return state;
+}
+const selectState=e=>e(`({
+ value:document.querySelector('select').value,
+ model:document.querySelector('[data-testid=accepted]').textContent,
+ edits:document.querySelector('[data-testid=edits]').textContent
+})`);
+for(const mode of ['release','development']){
+ for(const [pending,withInput] of [[false,false],[false,true],[true,true]])test(
+  `${mode} ${pending?'cancelled select gesture':'closed select Escape'} accepts ${withInput?'input then change':'change alone'}`,
+  ()=>page('late-change-select-8',mode,(e,send)=>changeAfterEscape(e,send,pending,withInput)));
+ test(`${mode} a change after Escape agrees with both cold and activated markup`,async()=>{
+  const live=await page('select-after-escape-paired',mode,(e,send)=>changeAfterEscape(e,send,true));
+  for(const mutate of [undefined,coldMarkup])expect(await page('select-after-escape-rebuilt',mode,selectState,mutate)).toEqual(live);
+ });
+ for(const [pending,anchor,replacement] of [
+  [false,'n._cancelled=change&&!!(n._observed||n._activation);','n._cancelled=change;'],
+  [true,freshSnapshot,staleSnapshot],
+ ])test(`${mode} a stale mark suppresses ${pending?'fresh input and change':'change after closed Escape'}`,async()=>{
+  await expect(page('late-change-select-8',mode,(e,send)=>changeAfterEscape(e,send,pending),s=>once(s,anchor,replacement))).rejects.toThrow('edits');
+ });
+ test(`${mode} a stale mark suppresses change after an authored input reader`,async()=>{
+  await expect(page('select-after-escape-paired',mode,(e,send)=>changeAfterEscape(e,send,true),
+   s=>once(s,"if(kind==='input'||kind==='change'&&!n._observed){n._cancelled=false;", "if(kind==='input'||kind==='change'&&!n._observed){"))).rejects.toThrow('edits');
+ });
+}
+
+async function decimalGrammar(e){
+ const rows=JSON.parse(readFileSync(resolve(temp,'range-grammar.json'),'utf8'));
+ expect(rows.length).toBe(33);
+ const actual=await e(`(${JSON.stringify(rows)}).map(([s,...args])=>controlNumberProbe(...args.slice(0,4)))`);
+ expect(rows.flatMap(([s,value,step,min,max,expected],i)=>
+   actual[i]===expected?[]:[{s,value,step,min,max,expected,actual:actual[i]}])).toEqual([]);
+}
+async function hexStep(e,send){
+ await e("document.querySelector('input').focus()");
+ await key(send,'ArrowRight','ArrowRight',39);
+ const state=await rangeState(e);
+ expect(state).toEqual({model:'3',value:'3'});
+ return state;
+}
+const rangeState=e=>e(`({
+ model:document.querySelector('[data-testid=accepted]').textContent,
+ value:document.querySelector('input').value
+})`);
+const legacyNumber=s=>once(s,
+ "const number=(s,f)=>/^[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?$/i.test(s)&&Number.isFinite(+s)?+s:f;",
+ "const number=(s,f)=>s&&Number.isFinite(+s)?+s:f;");
+for(const mode of ['release','development']){
+ test(`${mode} native range with hexadecimal step advances by one and agrees with a rebuild`,async()=>{
+  const live=await page('range-hex',mode,hexStep);
+  for(const mutate of [undefined,coldMarkup])expect(await page('range-hex-rebuilt',mode,rangeState,mutate)).toEqual(live);
+ });
+ test(`${mode} finite decimal grammar agrees with the runner for all range attributes`,()=>page('range-decimal',mode,decimalGrammar,exposeNumber));
+ test(`${mode} a permissive numeric parser disagrees with the runner`,async()=>{
+  await expect(page('range-decimal',mode,decimalGrammar,s=>exposeNumber(legacyNumber(s)))).rejects.toThrow('0x10');
+ });
+}
+
+function retiredProbe(s){
+ return once(s,'function controlFlush(){','globalThis.retiredDirty=()=>controlDirty.size;function controlFlush(){');
+}
+async function retiredRoute(e,send,n,mode){
+ await click(e,send);
+ expect(await e('retiredDirty()')).toBe(1);
+ await click(e,send,'[data-testid=next]');
+ await fixtureReady({evaluate:e},'live route',"location.pathname==='/next' && !!document.querySelector('[data-testid=mount]')");
+ const result=await e(`(()=>{
+  const start=performance.now(),retirement=retiredDirty();
+  const toggle=document.querySelector('[data-testid=mount]');
+  let rounds=0;
+  for(let i=0;i<${n};i++){
+   const control=document.querySelector('input');
+   if(!control)throw Error('Continuation failed to mount the control');
+   control.click();
+   toggle.click();
+   if(control.isConnected)throw Error('Continuation failed to remove the control');
+   toggle.click();
+   rounds++;
+  }
+  return {retirement,retained:retiredDirty(),rounds,ms:performance.now()-start};
+ })()`);
+ console.info(`DIRTY_${mode}_${n}=`+JSON.stringify(result));
+ expect(result).toMatchObject({retirement:0,retained:0,rounds:n});
+}
+for(const mode of ['release','development']){
+ for(const n of [8,64])test(`${mode} ${mode==='release'?'retired':'active'} dirty set stays empty across ${n} route rounds`,
+  ()=>page('retire-dynamic',mode,(e,send)=>retiredRoute(e,send,n,mode),retiredProbe));
+ test(`${mode} scalar cold route repairs its unread control after a counter turn`,()=>page('retire-scalar',mode,(e,send)=>dirtyTurn(e,send,true)));
+}
+for(const n of [8,64])test(`release a still-registered retired listener retains ${n} removed controls`,async()=>{
+ await expect(page('retire-dynamic','release',(e,send)=>retiredRoute(e,send,n,'seed'),
+  s=>retiredProbe(once(s,"r.removeEventListener('input',controlObserve,true);",'')))).rejects.toThrow(`"retained": ${n}`);
+});
+test('release retirement without clearing keeps an already dirty control',async()=>{
+ await expect(page('retire-dynamic','release',(e,send)=>retiredRoute(e,send,8,'seed'),
+  s=>retiredProbe(once(s,"r.removeEventListener('input',controlObserve,true);controlDirty.clear();","r.removeEventListener('input',controlObserve,true);")))).rejects.toThrow('"retirement": 1');
+});
+test('release a cancelled navigation leaves the cold route and its dirty set live',()=>page('retire-dynamic','release',async(e,send)=>{
+ await click(e,send);
+ let release,started;
+ const held=new Promise(done=>release=done),request=new Promise(done=>started=done);
+ holdRegion=()=>{started();return held};
+ try{
+  await e(`globalThis.finishedRoute=navigation.navigate('/next').finished.then(()=>null,e=>e.name);void 0`);
+  expect(await Promise.race([request.then(()=>true),Bun.sleep(1000).then(()=>false)])).toBe(true);
+  await send('Page.stopLoading');
+  expect(await e('finishedRoute')).toBe('AbortError');
+  expect(await e('[location.pathname,retiredDirty(),document.querySelector("input").checked]')).toEqual(['/',1,false]);
+ }finally{holdRegion=undefined;release()}
+},retiredProbe));

@@ -1,4 +1,4 @@
 [native_observation]
-why = "The reader door checks effective disability and drops late changes after cancellation. A pointer or key gesture clears the mark. A pending click keeps one fallback repair."
-raw = 2058
-brotli = 648
+why = "The reader door checks effective disability and drops late changes after cancellation of a pending gesture. Fresh input and new gestures clear the mark. A pending click keeps one fallback repair."
+raw = 2131
+brotli = 664

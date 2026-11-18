@@ -1,6 +1,7 @@
 //! Every generated kind has a web disposition. The element's namespace is
 //! data in both the static markup and the live row (LLP 1172.011 E3).
 use exact_kernel::{NodeType, PropId, PropList};
+use exact_plan::{EventKind, NodesRow};
 
 pub(crate) const SVG: &str = "http://www.w3.org/2000/svg";
 pub(crate) const HTML: &str = "http://www.w3.org/1999/xhtml";
@@ -234,19 +235,36 @@ pub(crate) fn controlled(plan: &crate::plan::Plan) -> bool {
         .any(|(site, node)| needs_control(plan, site, &node))
 }
 
+fn reads_control(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
+    let reads = |id| matches!(plan.handler(id).event, EventKind::Input | EventKind::Change);
+    node.handlers.iter().any(reads)
+}
+
+pub(crate) fn unread_control(plan: &crate::plan::Plan, site: usize, node: &NodesRow) -> bool {
+    !reads_control(plan, node) && needs_control(plan, site, node)
+}
+
+const CONTROL_MOUNT: &str = "const r=document.currentScript.parentElement;";
+const DIRTY_CONTROL_HOOKS: [(&str, &str); 2] = [
+    (CONTROL_MOUNT, "unread controlled input observation"),
+    ("patch(r,prepared);", "dirty controlled input publication"),
+];
+
 /// Specialise only pages that use a new DOM operation. The existing live row
 /// writers share this seam; unused operations add no shipped bytes (P9).
+/// The return value tells a cold publication whether it must retire the observer.
 pub(crate) fn runtime(
     plan: &crate::plan::Plan,
     html: &mut String,
     development: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let controls: Vec<_> = plan
         .nodes
         .iter()
         .enumerate()
         .filter(|(site, n)| needs_control(plan, *site, n))
         .collect();
+    let observe_unread = controls.iter().any(|(_, n)| !reads_control(plan, n));
     if !controls.is_empty() {
         let uses = |kind| {
             controls.iter().any(|(site, _)| {
@@ -260,26 +278,15 @@ pub(crate) fn runtime(
             .iter()
             .any(|n| n.node_type == NodeType::TextInput as u8);
         control_runtime(html, checked, readers, range, text)?;
-        if controls.iter().any(|(_, node)| {
-            !node.handlers.iter().any(|id| {
-                matches!(
-                    plan.handler(id).event,
-                    exact_plan::EventKind::Input | exact_plan::EventKind::Change
-                )
-            })
-        }) {
+        if observe_unread {
+            let [(mount, observe), (patch, flush)] = DIRTY_CONTROL_HOOKS;
             hook(
                 html,
-                "<script>(()=>{",
-                &format!("<script>(()=>{{{}", include_str!("control-dirty.js")),
-                "unread controlled input observation",
+                mount,
+                &format!("{mount}{}", include_str!("control-dirty.js")),
+                observe,
             )?;
-            hook(
-                html,
-                "patch(r,prepared);",
-                "patch(r,prepared);controlFlush();",
-                "dirty controlled input publication",
-            )?;
+            hook(html, patch, &format!("{patch}controlFlush();"), flush)?;
         }
 
         if uses("select") {
@@ -310,12 +317,7 @@ pub(crate) fn runtime(
         )?;
         let numeric = plan.nodes.iter().enumerate().any(|(site, n)| {
             super::props::literal(plan, site, PropId::Type).as_deref() == Some("range")
-                && n.handlers.iter().any(|id| {
-                    matches!(
-                        plan.handler(id).event,
-                        exact_plan::EventKind::Input | exact_plan::EventKind::Change
-                    )
-                })
+                && reads_control(plan, &n)
         });
         if numeric {
             hook(
@@ -431,7 +433,7 @@ pub(crate) fn runtime(
         let from = "if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);";
         hook(html,from,"if(value===null)node.removeAttribute(name);else if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);","boolean projection")?;
     }
-    Ok(())
+    Ok(observe_unread)
 }
 
 /// Element selection is fixed at build. An authored link still selects an
@@ -689,10 +691,8 @@ fn seeded_control_hooks_require_each_anchor_exactly_once() {
 
 #[test]
 fn seeded_dirty_control_hooks_require_each_anchor_once() {
-    let compiled = contract::compile(
-        &include_str!("../tests/fixtures/native-checkbox.contract").replace("input=keep", ""),
-    )
-    .unwrap();
+    let checkbox = include_str!("../tests/fixtures/native-checkbox.contract");
+    let compiled = contract::compile(&checkbox.replace("input=keep", "")).unwrap();
     let plan = crate::plan::Plan::new(&compiled);
     let dom = crate::active::events::wire(
         &plan,
@@ -701,13 +701,14 @@ fn seeded_dirty_control_hooks_require_each_anchor_once() {
     )
     .unwrap();
     let dom = crate::bindings::dom(&dom).unwrap();
-    let base = format!("<script>(()=>{{{}{dom}", include_str!("mutation.js"));
+    let [(mount, _), _] = DIRTY_CONTROL_HOOKS;
+    let base = format!("<script>(()=>{{{mount}{}{dom}", include_str!("mutation.js"));
     runtime(&plan, &mut base.clone(), false).unwrap();
-    for anchor in ["<script>(()=>{", "patch(r,prepared);"] {
+    for (anchor, diagnostic) in DIRTY_CONTROL_HOOKS {
         for replacement in [String::new(), format!("{anchor}{anchor}")] {
-            assert!(
-                runtime(&plan, &mut base.replacen(anchor, &replacement, 1), false).is_err(),
-                "{anchor}"
+            assert_eq!(
+                runtime(&plan, &mut base.replacen(anchor, &replacement, 1), false).unwrap_err(),
+                format!("{diagnostic} needs exactly one hook; restore its runtime anchor"),
             );
         }
     }
