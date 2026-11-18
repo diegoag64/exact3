@@ -207,9 +207,9 @@ pub(super) fn acceptance() {
             .collect();
         durations.push(compile);
         let runs = replay(&jobs, &durations, &early, compile);
-        // The measured control differential takes 365.96 s. The replay
-        // measures 7411.567 s warm and 8907.478 s cold with that job.
-        let ceiling = if cold { 8908.0 } else { 7412.0 };
+        // The measured native navigation comparisons take 3233.54 s.
+        // The expanded row brings the replay to 10555.138 s warm and 12051.522 s cold.
+        let ceiling = if cold { 12052.0 } else { 10556.0 };
         let makespan = finish(&runs);
         println!("OBSERVED_REPLAY cold={cold} makespan={makespan} ceiling={ceiling}");
         assert!(accepts(&jobs, &durations, &runs, &early, ceiling));

@@ -11,6 +11,9 @@ final class FrameObserver: NSObject {
     var proxy: [String: Any] = [:]
     var ticks = 0
     var before: [[String: Any]] = []
+#if NAVIGATION && !RESIDENT
+    var walk: [[String: Any]] = [], walkStart = CACurrentMediaTime(), walkKeyboard: WalkKeyboard?, walkNext = 0
+#endif
     init(controller: ScreenController) { self.controller = controller }
     deinit {
         link?.invalidate()
@@ -40,6 +43,9 @@ final class FrameObserver: NSObject {
         ticks += 1
         // Later ticks give the system time to present before the checks screenshot from outside.
         guard ticks >= 3, let controller = controller, let name = argument("--tree") else { return }
+#if NAVIGATION && !RESIDENT
+        if navigationWalk(controller) { return }
+#endif
         let freeing = CommandLine.arguments.contains("--free-first") && controller.sessions.count == 2
         if freeing && before.isEmpty {
             // Both sessions are written, then held until the check has captured them on screen.
@@ -63,6 +69,9 @@ final class FrameObserver: NSObject {
             "contentArea": rect(controller.view.safeAreaLayoutGuide.layoutFrame),
             "scale": controller.view.window?.screen.scale ?? 1,
         ]
+#if NAVIGATION && !RESIDENT
+        if !walk.isEmpty { data["walk"] = walk }
+#endif
         data.merge(proxy) { kept, _ in kept }
         do {
             guard !name.contains("/") else { throw NSError(domain: "--tree requires a document filename", code: 1) }

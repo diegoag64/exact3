@@ -57,6 +57,24 @@ fn unused_appearance_is_absent_from_hello_and_reached_by_notes() {
 }
 
 #[test]
+fn navigation_and_ancestor_paint_are_selected_from_plan_records() {
+    let marker =
+        contract::compile("component App\n  view\n    text \"exact_links_router(\"\n").unwrap();
+    assert!(!swift_registry(&marker.encode()).unwrap().1);
+    let notes = contract::compile_path(&crate::root().join("apps/notes/app.contract")).unwrap();
+    assert!(swift_registry(&notes.encode()).unwrap().1);
+    assert!(appearance(&notes));
+    assert!(
+        !emits_paint(&notes),
+        "foreground colour alone selects no ancestor paint"
+    );
+    let painted =
+        contract::compile(include_str!("../tests/navigation/painted_toggle.contract")).unwrap();
+    assert!(swift_registry(&painted.encode()).unwrap().1);
+    assert!(emits_paint(&painted));
+}
+
+#[test]
 fn hello_reaches_no_heading_adapter() {
     let plan = contract::compile_path_mapped(&crate::root().join("apps/hello/app.contract"))
         .unwrap()

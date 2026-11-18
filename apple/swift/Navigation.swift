@@ -69,7 +69,10 @@ extension SessionView: UINavigationControllerDelegate {
             if seed == "keeps-outlet" { continue }
 #endif
             let nav = navigation.removeValue(forKey: outlet)!
-            nav.willMove(toParent: nil); nav.view.removeFromSuperview(); nav.removeFromParent()
+#if ROUTED_PAINT
+            navigationAncestors.removeValue(forKey: outlet)
+#endif
+            worked("navigation-remove",outlet); nav.willMove(toParent: nil); nav.view.removeFromSuperview(); nav.removeFromParent()
         }
         for (outlet, stack) in stacks.sorted(by: { (snapshot.all.firstIndex(of:$0.key) ?? 0) < (snapshot.all.firstIndex(of:$1.key) ?? 0) }) {
             let nav = navigation[outlet] ?? UINavigationController()
@@ -78,7 +81,7 @@ extension SessionView: UINavigationControllerDelegate {
                 var responder: UIResponder? = self
                 while responder != nil && !(responder is UIViewController) { responder = responder?.next }
                 if let owner = responder as? UIViewController { owner.addChild(nav) }
-                addSubview(nav.view); nav.view.frame = bounds; nav.didMove(toParent: nav.parent)
+                worked("navigation-insert",outlet); addSubview(nav.view); nav.view.frame = bounds; nav.didMove(toParent: nav.parent)
                 navigation[outlet] = nav
             }
             if nav.viewControllers != stack { nav.setViewControllers(stack, animated: false) }
@@ -89,20 +92,68 @@ extension SessionView: UINavigationControllerDelegate {
     }
     func layoutEntries() {
         for (outlet, nav) in navigation {
-            // An outlet that is an entry's own content lies inside the stack's controllers, so the
-            // stack takes the session's place; at the outlet's place it would contain itself.
             let placed = snapshot?.entries.contains(where: { $0.node == outlet }) == true && !seeded("stack-in-own-entry") ? nil : placement(outlet)
             var frame = bounds
             if let (parent, rect) = placed {
                 frame = parent.convert(rect, to: self); frame.size.width = min(frame.width, max(0, bounds.maxX-frame.minX))
                 frame.size.height = min(frame.height + nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom, max(0, bounds.maxY-frame.minY))
             }
+#if ROUTED_PAINT
+            if installing && !seeded("installs-fallback-parent") {
+                if let parent = nav.view.superview { nav.view.frame = convert(frame, to: parent) }
+                nav.view.layoutIfNeeded()
+                continue
+            }
+            var target = seeded("lifts-stack-outside-wrapper") ? self : placed?.0 ?? self
+            if installing || navigationAncestors[outlet] == nil {
+                var backing: UIView?
+                if !installing, let snapshot = snapshot {
+                    var ancestors = Set<UInt32>()
+                    for _ in 0..<(seeded("root-paint-excess-work") ? 16 : 1) {
+                        var at = Int64(nav.topViewController?.view.tag ?? 0)
+                        while at >= 0 {
+                            let id = UInt32(at); ancestors.insert(id); at = navigationParent(snapshot, id)
+                            guard at >= 0, backing == nil,
+                                  !seeded("lifts-stack-outside-wrapper"),
+                                  let view = views[UInt32(at)], layers[UInt32(at)] != nil, !view.isDescendant(of: nav.view),
+                                  view.convert(view.bounds, to: target).contains(placed?.1 ?? bounds),
+                                  target.isDescendant(of: view) || view.isDescendant(of: target) else { continue }
+                            backing = view
+                            if !seeded("root-paint-in-front") && (view.isDescendant(of: target) || seeded("root-paint-lifts-scroll")) { target = view }
+                        }
+                    }
+                    navigationAncestors[outlet] = ancestors
+                }
+                let clear = backing.flatMap { layers[UInt32($0.tag)]?.backgroundColor?.alpha } == 1 || (backing != nil && seeded("root-paint-clears-nonfill"))
+                for entry in nav.viewControllers where entry === nav.topViewController || !seeded("keeps-covered-backing") {
+                    let content = entry.view!, clear = clear && entry === nav.topViewController
+                    let background: UIColor = clear ? .clear : .systemBackground
+                    if content.backgroundColor != background { content.backgroundColor = background }
+                    if content.isOpaque == clear { content.isOpaque = !clear }
+                }
+                if seeded("root-paint-dropped"), let backing = backing { layers[UInt32(backing.tag)]?.isHidden = true }
+            } else {
+                target = nav.view.superview ?? target
+            }
+#else
             let target = seeded("lifts-stack-outside-wrapper") ? self : placed?.0 ?? self
-            if nav.view.superview !== target { target.addSubview(nav.view) }
+#endif
+            if nav.view.superview !== target {
+                worked("navigation-insert", outlet)
+#if ALERTS
+                attachStack(nav, to: target)
+#else
+                target.addSubview(nav.view)
+#endif
+            }
             nav.view.frame = convert(frame, to:target); nav.view.layoutIfNeeded()
         }
         if !seeded("skips-order"), let snapshot = snapshot {
             for id in mountOrder(snapshot.all) {
+#if DEVELOPMENT
+                if navigation[id]?.view.superview != nil { worked("ordered", id) }
+                if views[id]?.superview != nil { worked("ordered", id) }
+#endif
                 if let view = navigation[id]?.view { view.superview?.bringSubviewToFront(view) }
                 if let view = views[id] {
                     view.superview?.bringSubviewToFront(view)
@@ -113,8 +164,24 @@ extension SessionView: UINavigationControllerDelegate {
             }
         }
     }
-    // A layer whose presentation differs from its model is animating, keyed or not, unless each of
-    // its animations is standing (infinite, tying it to another layer), which never ends.
+#if ALERTS
+    func attachStack(_ nav: UINavigationController, to target: UIView, owner: UIViewController? = nil) {
+        let controller = owner ?? (sequence(first: target as UIResponder, next: { $0.next }).first { $0 is UIViewController } as? UIViewController)
+        guard let controller = controller, nav.parent !== controller else { target.addSubview(nav.view); return }
+        nav.willMove(toParent: nil); nav.view.removeFromSuperview()
+        nav.removeFromParent(); controller.addChild(nav)
+        target.addSubview(nav.view); nav.didMove(toParent: controller)
+    }
+#endif
+#if ROUTED_PAINT
+    private func navigationParent(_ snapshot: Snapshot, _ id: UInt32) -> Int64 {
+#if DEVELOPMENT
+        if argument("--navigation-walk") != nil { operationWork["root-ancestors", default: 0] += 1 }
+#endif
+        return snapshot.parent(id)
+    }
+#endif
+    // Standing animations do not postpone publication.
     func barsMoving() -> Bool {
         func moving(_ l: CALayer) -> Bool {
             let keys = l.animationKeys() ?? [], standing = !keys.isEmpty && keys.allSatisfy { l.animation(forKey: $0)?.duration == .infinity }
@@ -144,4 +211,3 @@ extension SessionView: UINavigationControllerDelegate {
         runPosted()
     }
 }
-

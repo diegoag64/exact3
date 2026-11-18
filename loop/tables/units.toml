@@ -1674,13 +1674,13 @@ reason = "The shared scene preserves inherited pointer eligibility, opacity-inde
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-check = "cargo test -p exact-apple-tool --test navigation -- --ignored --nocapture"
+check = "cargo test -p exact-apple-tool --test navigation --test navigation_phase --no-fail-fast -- --ignored --nocapture --test-threads=1"
 exclusive = ["build-directory", "cache:apple-device","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-apple-tool"
 paths = ["apple", "scene", "engine", "apps/apple-navigation", "apps/apple-tabs"]
 requires = ["xcrun --find simctl"]
-reason = "Native links, authored Navigate, Back, bar modes, large titles, observed scroll views, viewport fit and real system URL opening compare with independent controllers; five mutations are refused."
+reason = "Independent UIKit navigation comparisons and painted outlet checks cover scroll clips, appearance, paint-only turns, focused stacks, sheets, Back and system margins."
 
 [[unit]]
 check = "env RUSTFLAGS='--cfg exact_native --cfg exact_typography' cargo test -p exact-scene --test navigation"

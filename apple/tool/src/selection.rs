@@ -17,15 +17,20 @@ macro_rules! names {
 }
 apple_links!(names);
 pub fn swift(bytes: &[u8]) -> Result<(String, String)> {
+    Ok(swift_registry(bytes)?.0)
+}
+
+pub(crate) fn swift_registry(bytes: &[u8]) -> Result<((String, String), bool)> {
     let required = Interim::required_links(bytes)?;
     macro_rules! select {
         ($($name:ident => $field:ident [$catalogue:ident]),*) => { vec![$(if required.$field.is_some() { Some(stringify!($name)) } else { None }),*] };
     }
     let selected: Vec<_> = apple_links!(select).into_iter().flatten().collect();
-    emit(
+    let sources = emit(
         &selected,
         accessibility(&exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?),
-    )
+    )?;
+    Ok((sources, required.router.is_some()))
 }
 fn emit(selected: &[&str], accessible: bool) -> Result<(String, String)> {
     let mut header = "void *exact_links_create(void);\n".to_string();
@@ -79,6 +84,23 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
 }
 /// Authored appearance is a separate Swift source, absent from a plan that uses none.
 pub fn appearance(plan: &exact_plan::Plan) -> bool {
+    selects_style(plan, |style, field| {
+        style["layout"] != true
+            || field.starts_with("border_")
+            || ["overflow_x", "overflow_y"].contains(&field)
+    })
+}
+
+pub(crate) fn emits_paint(plan: &exact_plan::Plan) -> bool {
+    selects_style(plan, |_, field| {
+        field == "background_color" || field.starts_with("border_")
+    })
+}
+
+fn selects_style(
+    plan: &exact_plan::Plan,
+    selects: impl Fn(&serde_json::Value, &str) -> bool,
+) -> bool {
     let schema: serde_json::Value =
         serde_json::from_str(include_str!("../../../kernel/tables/schema.json"))
             .expect("kernel schema");
@@ -86,10 +108,7 @@ pub fn appearance(plan: &exact_plan::Plan) -> bool {
         b.kind == exact_plan::BindingKind::Style
             && schema["styles"].as_array().unwrap().iter().any(|s| {
                 let field = s["field"].as_str().unwrap();
-                s["bit"].as_u64() == Some(u64::from(b.id))
-                    && (s["layout"] != true
-                        || field.starts_with("border_")
-                        || ["overflow_x", "overflow_y"].contains(&field))
+                s["bit"].as_u64() == Some(u64::from(b.id)) && selects(s, field)
             })
     })
 }

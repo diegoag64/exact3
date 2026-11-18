@@ -175,6 +175,7 @@ final class ScreenController: UIViewController {
         if CommandLine.arguments.contains("--notes-suite") { return }
 #endif
         if argument("--tree") != nil {
+            if argument("--navigation-walk") != nil && observer != nil { return }
             observer = FrameObserver(controller: self)
             observer?.start()
         }

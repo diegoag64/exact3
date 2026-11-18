@@ -92,7 +92,14 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
             }
             let fresh=controllers[id] == nil
             if fresh {controllers[id]=make(id);actionShapes[id]=shape}
-            if let root=host.views[id],let parent=parent(id),root.superview !== parent {root.removeFromSuperview();parent.addSubview(root);root.frame.origin = .zero}
+            if let root=host.views[id],let parent=parent(id),root.superview !== parent {
+#if NAVIGATION
+                for (outlet, nav) in host.navigation where nav.view.isDescendant(of: root) {
+                    if let target = nav.view.superview, let owner = controllers[id], nav.parent !== owner { host.worked("navigation-insert", outlet); host.attachStack(nav, to: target, owner: owner) }
+                }
+#endif
+                root.removeFromSuperview();parent.addSubview(root);root.frame.origin = .zero
+            }
             if let alert=controllers[id] as? UIAlertController {
                 alert.title=host.seeded("alert-title") ? "wrong" : text(id)
                 alert.message=host.seeded("alert-message") ? "wrong" : parts(id).filter {$0.part == 2 && s.node($0.node)?.kind == SceneKind.text.rawValue}.map {s.text($0.node)}.filter {!$0.isEmpty}.joined(separator:"\n")

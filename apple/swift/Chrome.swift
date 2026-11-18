@@ -39,6 +39,9 @@ extension SessionView {
             nav.setNavigationBarHidden(seeded("chrome-bar") ? !hidden : hidden,animated:false)
             nav.view.layoutIfNeeded()
         }
-        for id in s.all {let r:ExactSceneCovered?=s.row(id,.covered);views[id]?.isHidden=r?.whole == 1}
+        for id in s.all {let r:ExactSceneCovered?=s.row(id,.covered);if let view=views[id] {worked("visibility",id);view.isHidden=r?.whole == 1}}
+#if DEVELOPMENT
+        if seeded("tab-visits-all") { for view in views.values { operationWork["visibility", default: 0] += 1; let hidden = view.isHidden; view.isHidden = hidden } }
+#endif
     }
 }

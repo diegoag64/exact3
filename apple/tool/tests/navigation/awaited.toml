@@ -1,0 +1,38 @@
+# The selected visit is missing when this live open re-enters the first tab.
+[[failure]]
+case = "live-url-first"
+checkpoint = { flavour = "development", from = "/second", to = "/", state = 1, assertion = "content" }
+
+[[failure]]
+case = "live-url-first"
+checkpoint = { flavour = "release", from = "/second", to = "/", state = 1, assertion = "content" }
+
+# The generated inputs reach the tab controls. The listed visits still lack their screen.
+[[failure]]
+case = "tab-selection-law"
+checkpoint = { flavour = "development", from = "/t1", to = "/", state = 2, assertion = "presented-screen" }
+
+[[failure]]
+case = "tab-selection-law"
+checkpoint = { flavour = "development", from = "/t7", to = "/", state = 8, assertion = "presented-screen" }
+
+[[failure]]
+case = "tab-selection-law"
+checkpoint = { flavour = "development", from = "/", to = "/t1", state = 9, assertion = "presented-screen" }
+
+[[failure]]
+case = "tab-selection-law"
+checkpoint = { flavour = "development", from = "/t7/d7", to = "/t0/d7", state = 8, assertion = "presented-screen" }
+
+[[failure]]
+case = "tab-selection-law"
+checkpoint = { flavour = "development", from = "/t0/d7", to = "/t1/d7", state = 9, assertion = "presented-screen" }
+
+# Visibility still visits retained tabs.
+[[failure]]
+case = "tab-selection-law"
+checkpoint = { flavour = "development", from = "/", to = "/t1", state = 9, assertion = "visibility-bound" }
+
+[[failure]]
+case = "tab-selection-law"
+checkpoint = { flavour = "development", from = "/", to = "/t1", state = 9, assertion = "retained-tab-work" }

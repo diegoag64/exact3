@@ -22,6 +22,9 @@ final class SessionView: UIView {
     var navigation: [UInt32: UINavigationController] = [:]
     var controllers: [UInt64: UIViewController] = [:]
     var installing = false
+#if ROUTED_PAINT
+    var navigationAncestors: [UInt32: Set<UInt32>] = [:]
+#endif
 #endif
     var acknowledgement: CFRunLoopObserver?
 #if REPORTS
@@ -42,6 +45,7 @@ final class SessionView: UIView {
     var textSink: ((inout ExactSceneTarget) -> Void)?
     var backSink: ((UInt32) -> Void)?
     var revisionWork: [String: [UInt32]] = [:]
+    var operationWork: [String: Int] = [:]
     var navigationTrace: [[String: Any]] = []
     var afterPresentation: (() -> Void)?
     var seedOverride: String?
@@ -190,6 +194,9 @@ final class SessionView: UIView {
         } }
         for id in views.keys { controlFace(id) }
         refreshAppearance(); setNeedsLayout()
+#if ROUTED_PAINT
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previous) { navigationAncestors.removeAll(); layoutEntries() }
+#endif
 #if IMAGES
         for id in views.keys { imageFace(id) }
 #endif
@@ -201,6 +208,9 @@ final class SessionView: UIView {
         let changed = frame != self.frame
         if changed { self.frame = frame }
 #if NAVIGATION
+#if ROUTED_PAINT
+        if changed { navigationAncestors.removeAll() }
+#endif
         layoutEntries()
 #endif
 #if RESIDENT
@@ -315,6 +325,10 @@ final class SessionView: UIView {
     func worked(_ kind: String, _ id: UInt32) {
 #if DEVELOPMENT
         revisionWork[kind, default: []].append(id)
+        if argument("--navigation-walk") != nil {
+            operationWork[kind, default: 0] += 1
+            if kind == "navigation-insert" { operationWork["navigation-insert-\(id)", default: 0] += 1 }
+        }
 #endif
     }
     func apply(_ revision: Revision) throws {
@@ -364,6 +378,12 @@ final class SessionView: UIView {
         let entryRoots = oldEntries.filter { e in outlets.contains(e.outlet) || removedEntries.contains(e.visit) }.map { $0.node }
         let entryNodes = Set(oldEntries.map { $0.node } + revision.entries.map { $0.node }), coveredEntries = Set(entryNodes.filter { snapshot.inert($0) })
         var containers = Set((entryRoots + revision.entries.map { $0.node }).filter { $0 != 0 }.compactMap { placement($0)?.0 }.map { $0 === self ? -1 : Int64($0.tag) })
+#if ROUTED_PAINT
+        let fillChanges = revision.paints.compactMap { paint -> UInt32? in
+            let old: ExactScenePaint? = snapshot.row(paint.node, .paint)
+            return old?.background_light == paint.background_light && old?.background_dark == paint.background_dark ? nil : paint.node
+        } + revision.removals.filter { $0.table == SceneTable.paint.rawValue }.map { UInt32(truncatingIfNeeded: $0.key) }
+#endif
 #else
         var containers = Set<Int64>()
 #endif
@@ -445,7 +465,18 @@ final class SessionView: UIView {
         if seeded("misses-entry-gates") && navChanged && !whole { gates = [] }
 #endif
         if !seeded("keeps-failure") { failure?.removeFromSuperview(); failure = nil }
-#if NAVIGATION
+#if ROUTED_PAINT
+        if !navigation.isEmpty {
+            let changed = Set(geometry + removed + reordered + (seeded("root-paint-stale") ? [] : fillChanges))
+            let affected = changed.isEmpty ? outlets : outlets.union(navigationAncestors.compactMap { id, ancestors in
+                ancestors.isDisjoint(with: changed) ? nil : id
+            })
+            if navChanged || !containers.isEmpty || !affected.isEmpty {
+                if whole { navigationAncestors.removeAll() } else { for id in affected { navigationAncestors[id] = nil } }
+                layoutEntries()
+            }
+        }
+#elseif NAVIGATION
         if !navigation.isEmpty && (navChanged || !containers.isEmpty) { layoutEntries() }
 #endif
         for id in gates {
@@ -483,6 +514,9 @@ final class SessionView: UIView {
 #endif
 #if ALERTS
         dialogues.refresh()
+#endif
+#if ROUTED_PAINT && OBSERVATION && DEVELOPMENT && !RESIDENT
+        observePaintCommit()
 #endif
     }
     override var accessibilityElements: [Any]? {

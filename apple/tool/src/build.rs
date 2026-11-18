@@ -191,6 +191,7 @@ fn app_product_at(
         false, false, false, false, false, false, false, false, false, false, false,
     );
     let mut vectors = false;
+    let mut routed_paint = false;
     let mut typography = resident.is_some();
     let mut input_catalogue = false;
     let mut request_catalogue = false;
@@ -286,13 +287,14 @@ fn app_product_at(
             .into());
         }
         let bytes = plan.encode();
-        let (mut header, mut registry) = if resident.is_some() {
-            prebuilt::links()
+        let ((mut header, mut registry), router) = if resident.is_some() {
+            (prebuilt::links(), true)
         } else {
-            crate::selection::swift(&bytes)?
+            crate::selection::swift_registry(&bytes)?
         };
-        navigation = header.contains("exact_links_router(");
+        navigation = router;
         appearance = resident.is_some() || crate::selection::appearance(&plan);
+        routed_paint = navigation && (resident.is_some() || crate::selection::emits_paint(&plan));
         text_styles = resident.is_some() || crate::selection::text_styles(&plan) || typography;
         if text_styles {
             sources.push(root().join("apple/swift/TextStyle.swift"));
@@ -677,6 +679,7 @@ fn app_product_at(
             "LIST_ACCEPTANCE",
         ),
         (navigation, "NAVIGATION"),
+        (routed_paint, "ROUTED_PAINT"),
         (app == "notes", "NOTES"),
         (development, "DEVELOPMENT"),
     ] {
@@ -702,6 +705,9 @@ fn app_product_at(
     }
     if simulator {
         sources.push(root().join("apple/swift/Observation.swift"));
+        if navigation && resident.is_none() {
+            sources.push(root().join("apple/tool/tests/navigation/Walk.swift"));
+        }
         if !reference {
             sources.push(root().join("apple/swift/AppliedTree.swift"));
         }

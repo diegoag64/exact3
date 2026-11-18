@@ -86,8 +86,13 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
         .all(|name| evidence.get(name).is_some()));
     let mut main_ledgers = std::collections::BTreeMap::new();
     let mut failures = Vec::new();
+    let recorded: std::collections::BTreeMap<String, exact_apple_tool::ledger::Ledger> =
+        toml::from_str(include_str!("../../ledger.toml")).unwrap();
     for app in ["hello", "notes"] {
         let product: build::Product = serde_json::from_value(evidence[app].clone()).unwrap();
+        let swift = product.ledger.get("swift:ExactHello").copied().unwrap_or(0);
+        let was = recorded[app].get("swift:ExactHello").copied().unwrap_or(0);
+        eprintln!("{app}: executable {} bytes; Swift {swift} bytes, recorded {was}, difference {:+} bytes",product.executable_bytes,swift as i64-was as i64);
         match unchanged_feature_free_product(app, &product) {
             Ok(Some(ledger)) => {
                 main_ledgers.insert(app.to_string(), ledger);
@@ -142,7 +147,9 @@ fn unchanged_feature_free_product(
     );
     if product.executable_bytes != recorded_bytes || digest != recorded_digest {
         return Err(format!(
-            "{app} changes unused-feature release payload (LC_UUID excluded); select optional link units by use"
+            "{app} changes unused-feature release payload (LC_UUID excluded): executable {} bytes, baseline {recorded_bytes}, difference {:+} bytes; select optional link units by use",
+            product.executable_bytes,
+            product.executable_bytes as i64 - recorded_bytes as i64
         ).into());
     }
     eprintln!("{app}: content-identical to the device baseline (LC_UUID excluded)");
