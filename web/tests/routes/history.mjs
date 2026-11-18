@@ -304,7 +304,7 @@ export function historyTests({test,tab}){
  },120000);
 
  test('routed history rejects a mismatched selected tab',async()=>{
-  try{await assert.rejects(()=>run(histories,s=>once(s,'tab:state.router.tab','tab:nav.tabs[0][0]')),e=>e.code==='ERR_ASSERTION');console.info('HISTORY_SEED_REFUSED=selected tab')}finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}
+  try{await assert.rejects(()=>run(histories,s=>once(s,'tab:state.router.tab','tab:nav.tabs[0][0]')),e=>e.code==='ERR_ASSERTION'&&e.actual?.tab!==e.expected?.tab);console.info('HISTORY_SEED_REFUSED=selected tab')}finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}
  },120000);
  async function focus(p){
   await click(p,'tab-search');await click(p,'push-product');await p.evaluate(`const id='push-collection';(${active}).focus({preventScroll:true})`);await traverse(p,-1);

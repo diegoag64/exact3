@@ -6,7 +6,7 @@ import {Node} from './saves-hostless.mjs';
 import {compareFrame,comparisons,at as checkpoint} from './comparison.mjs';
 import {documentFor,seeds,replyFor,history as historyKey,listed,served} from './routes-publication.mjs';
 // Layout eligibility is exercised in Chrome; this carrier supplies only the DOM surface.
-class RouteNode extends Node {
+export class RouteNode extends Node {
   closest(){for(let n=this;n;n=n.parentElement)if(n.inert||n.getAttribute('inert')!==null||n.getAttribute('hidden')!==null||n.getAttribute('aria-hidden')==='true')return n;return null;}
   getClientRects(){return this.closest()?[]:[{}];}
   querySelectorAll(selector){if(!selector.startsWith('h1,'))return super.querySelectorAll(selector);const rows=[];const visit=n=>{if(/^h[1-6]$/.test(n.tagName)||n.getAttribute('role')==='heading')rows.push(n);n.children.forEach(visit)};this.children.forEach(visit);return rows;}
@@ -20,7 +20,7 @@ export async function compareRoute(p,path){
   const location=new URL('https://routes.invalid'+p.scenario.entry),events=new Map(),entries=[];let at=-1;
   const move=(value)=>{if(value===undefined)return;const url=new URL(value,location);location.href=url.href;};
   const navigation={get currentEntry(){return this.entries()[at]},entries(){return entries.map((e,index)=>({index,key:String(index),url:location.origin+e.url,getState:()=>structuredClone(e.nstate)}))},updateCurrentEntry({state}){entries[at].nstate=structuredClone(state);},addEventListener(name,f){events.set('navigation:'+name,[f]);},traverseTo(key){history.go(Number(key)-at);return {finished:new Promise(resolve=>queueMicrotask(resolve))};}};
-  const history={get state(){return entries[at]?.state},replaceState(state,_,url){move(url);entries[at<0?at=0:at]={...entries[at],state,url:location.pathname+location.search};},pushState(state,_,url){move(url);entries.length=++at;entries.push({state,url:location.pathname+location.search});},go(delta){const index=at+delta;if(!entries[index])return;at=index;move(entries[at].url);queueMicrotask(()=>{for(const f of events.get('navigation:currententrychange')||[])f({navigationType:'traverse'});});}};
+  const history={get state(){return entries[at]?.state},replaceState(state,_,url){move(url);entries[at<0?at=0:at]={...entries[at],state,url:location.pathname+location.search};},pushState(state,_,url){move(url);entries.length=++at;entries.push({state,url:location.pathname+location.search});},go(delta){const index=at+delta;if(!entries[index])return;const from=navigation.currentEntry;at=index;move(entries[at].url);queueMicrotask(()=>{for(const f of events.get('navigation:currententrychange')||[])f({navigationType:'traverse',from});});}};
   entries.push({url:location.pathname+location.search});at=0;
   function boot(){events.clear();const row=documentFor(s.table,location.pathname+location.search),html=s.html(row.document);
   document={head:{insertAdjacentHTML(){}},title:html.match(/<title>(.*?)<\/title>/)?.[1],createElement(tag){return new RouteNode(tag,this)},activeElement:null};

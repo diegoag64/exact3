@@ -1,8 +1,8 @@
 {
   "index.html": {
-    "brotli": 9252,
+    "brotli": 9224,
     "file": "index.html",
-    "raw": 34632,
-    "reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet. Cold route frames share parameter binding and pathname construction with URL matching."
+    "raw": 34451,
+    "reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet. Cold route frames share parameter binding and pathname construction with URL matching. Cold ancestors bind their declared captures and literal tables omit capture helpers."
   }
 }

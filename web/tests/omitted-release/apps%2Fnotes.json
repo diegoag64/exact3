@@ -2,10 +2,10 @@
   "apps/notes": {
     "exit": 0,
     "files": {
-      "404.html": "b8f21e96a6a4ab4c59972265ac6a26e3e72cf0bad868fcd8f993423baacea965",
-      "index.html": "0a978f0d2be71b22b77aff3fc09e7725e8b5e34902da7bda3a807af23ca0e21e",
+      "404.html": "6dc51b48deddf562f6a104b280220b7c297aebdf3e26b5f26b894d80efa53c00",
+      "index.html": "f61f6d5b7cb5f827e340522f9e266ded09288503580849bf83315af9025eae32",
       "routes.json": "6245e74a9b66704fa1d908488b520305ef7b5e4636217bdded1a487b440ac627",
-      "routes/1.html": "a67578d8981c791a0766dac17ec6deeec4a3052c23e4319b58754f4beb408b0e"
+      "routes/1.html": "e0fd55ccd91bdad507a1a638ee3fc98cff5e29dac03fb88d8b57659932af0bc5"
     },
     "inputs_sha256": "029db29e13ffdd3927a9022178685a82cdf39d945ffd5976160c7275fe211dc8"
   }

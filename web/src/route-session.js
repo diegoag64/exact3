@@ -11,15 +11,22 @@ const routeTop=()=>nav.stack.at(-1);
   const routeRoot=root;/*}else{*/function routeMove(op,current,raw,d){routeCapture();d??=routeURL(raw);const out={stack:current.stack.slice(),next:current.next},mint=(row,url,params)=>[out.next++,row.name,url,routeRoot.name,paramNames.map(n=>params[n]||''),''];/*}tabs*/
   if(op==='open'||!out.stack.length){
     const chain=[d];
-    for(let row=d.row.notfound?routeRoot:routeRows[d.row.parent];row;row=routeRows[row.parent]){
-      const params=routeParams(row,name=>d.params[name]);
-      chain.push({row,params,url:routePathname(row,params)});
-    }
+    for(let row=d.row.notfound?routeRoot:routeRows[d.row.parent];row;row=routeRows[row.parent])
+      chain.push(/*ancestor{*/routeAncestor(row,d.params)/*}else{*/{row,params:Object.create(null),url:routePathname(row)}/*}ancestor*/);
     out.stack=chain.reverse().map(({row,params,url},i)=>{const /*tabs{*/old=out.stack[i];/*}else{*/old=current.stack[i];/*}tabs*/return old?.[2]===url?old:mint(row,url,params);});
   }
   else if(op==='replace'){if(out.stack.length===1&&out.stack[0][1]!==d.row.name)throw Error('replace cannot change the root route');const old=out.stack.at(-1);out.stack[out.stack.length-1]=[old[0],d.row.name,d.url,old[3],paramNames.map(n=>d.params[n]||''),''];}
   else {const found=op==='go'?out.stack.findLastIndex(e=>e[2]===d.url):-1;if(found>=0)out.stack.length=found+1;else if(out.stack.at(-1)[2]!==d.url)out.stack.push(mint(d.row,d.url,d.params));}
   return out;}
+/*ancestor{*/function routeAncestor(row,leaf){
+  const params=Object.create(null);
+  const url='/'+(row.spell||row.parts).map(p=>{
+    if(!p.startsWith(':'))return p;
+    const name=p.slice(1);
+    return urlEncode(params[name]=leaf[name]);
+  }).join('/');
+  return {row,params,url};
+}/*}else{*//*}ancestor*/
 /*tabs{*/let routeEntry,nav=routeShape({tabs:[],tab:'',next:0});/*}else{*/let routeEntry,nav={stack:[],next:0};/*}tabs*/
 let published=null,traversing=false,publishing=0,pending;const current=()=>navigation.currentEntry.getState()||{},routeScope=current().scope||crypto.randomUUID();
 function stamp(){navigation.updateCurrentEntry({state:{...current(),scope:routeScope,router:nav/*visit{*/,visitState:/*private-visit{*/visitRecord()/*}else{*/read()/*}private-visit*//*}else{*//*}visit*/}});/*route.retire*/}

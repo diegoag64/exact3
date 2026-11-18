@@ -1,16 +1,16 @@
 {
   "apps/web-fixture/clock/index.html": {
-    "after_brotli": 7747,
-    "after_raw": 24473,
-    "after_script": 23705,
-    "after_script_brotli": 7575,
+    "after_brotli": 7538,
+    "after_raw": 23534,
+    "after_script": 22766,
+    "after_script_brotli": 7363,
     "before_brotli": 6807,
     "before_raw": 21382,
     "bindings_brotli": 0,
     "derive_brotli": 0,
     "turn_cost_brotli": 175,
     "turn_cost_reason": "The control publication includes the shared activation and routed helpers.",
-    "turn_fixes_brotli": 706,
-    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching."
+    "turn_fixes_brotli": 497,
+    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching. Cold ancestors bind their declared captures and literal tables omit capture helpers."
   }
 }

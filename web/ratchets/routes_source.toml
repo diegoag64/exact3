@@ -18,4 +18,5 @@
 # Cold visit binding and pathname construction add 12 lines on the merged tree.
 # Sensitive visit indices and development-only counting are included.
 # The publisher includes the build-time sensitive write graph.
-lines = 1892
+# Each ancestor binds only its own captures, and literal tables omit capture lowering.
+lines = 1917

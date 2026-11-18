@@ -259,6 +259,7 @@ grow = [
   [-161, "Remove the tab stop and selection projection after the smaller arrow helper exceeds its delivery ceiling."],
   [94, "Scalar browser visits project sensitive control writes out of kept state and restore those slots from their initial values, with development-only index counts."],
   [345, "Build the sensitive write dependency graph once per publication, keep dense visit records and admit routed text and password type switches."],
+  [25, "Bind only an ancestor’s declared captures and omit capture lowering for literal route tables. The merged web piece has 15591 counted source lines."],
 ]
 
 [[piece]]

@@ -5,12 +5,12 @@ function urlDecode(text){
   try{return decodeURIComponent(text);}catch{urlRefuse('Utf8','escaped bytes','encode valid UTF-8 text');}
 }
 const urlEncode=text=>encodeURIComponent(text).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
-const routePathname=(row,params)=>'/'+(row.spell||row.parts).map(p=>params&&p.startsWith(':')?urlEncode(params[p.slice(1)]):p).join('/');
-function routeParams(row,read){
+const routePathname=(row/*captures{*/,params/*}else{*//*}captures*/)=>'/'+(row.spell||row.parts)/*captures{*/.map(p=>params&&p.startsWith(':')?urlEncode(params[p.slice(1)]):p)/*}else{*//*}captures*/.join('/');
+/*captures{*/function routeParams(row,read){
   const params=Object.fromEntries(paramNames.map(n=>[n,'']));
   row.parts.forEach((p,i)=>{if(p.startsWith(':')){const name=p.slice(1);params[name]=read(name,i);}});
   return params;
-}
+}/*}else{*//*}captures*/
 function routeURL(raw,external=false){
   if(raw.includes('#'))urlRefuse('Syntax','fragment','this trial accepts path and typed query only');
   const q=raw.indexOf('?'),path=q<0?raw:raw.slice(0,q),query=q<0?'':raw.slice(q+1),values=new Map();
@@ -30,15 +30,15 @@ function routeURL(raw,external=false){
   const unmatched=!row;if(unmatched)row=routeRows.find(r=>r.notfound);
   if(!row)urlRefuse('UnknownRoute',path,'open a URL the app declares');
   if(unmatched){values.clear();for(const [k,v]of originalValues)values.set(k,v);}
-  const params=routeParams(row,(name,i)=>{if(values.has(name))urlRefuse('Duplicate',name,'put a path parameter only in the path');values.set(name,segments[i]);return segments[i];});
+  /*captures{*/const params=routeParams(row,(name,i)=>{if(values.has(name))urlRefuse('Duplicate',name,'put a path parameter only in the path');values.set(name,segments[i]);return segments[i];});/*}else{*/const params={};/*}captures*/
   for(const [name,value]of [...values].sort(([a],[b])=>a<b?-1:a>b?1:0)){
-    if(!queryNames.includes(name)&&!row.parts.includes(':'+name))urlRefuse('UnknownParameter',name,'use a parameter declared on this destination');
+    if(!queryNames.includes(name)/*captures{*/&&!row.parts.includes(':'+name)/*}else{*//*}captures*/)urlRefuse('UnknownParameter',name,'use a parameter declared on this destination');
   }
-  for(const [name,value]of [...values].sort(([a],[b])=>a<b?-1:a>b?1:0)){
+  /*captures{*/for(const [name,value]of [...values].sort(([a],[b])=>a<b?-1:a>b?1:0)){
     if(row.parts.includes(':'+name)&&(!value||value==='.'||value==='..'||/[\/\\]/.test(value)))urlRefuse('Type',name,'use a non-empty, non-dot path segment without separators');
-  }
+  }/*}else{*//*}captures*/
   if(context!==undefined){const child=routeURL(context);urlRefuse('Placement',child.row.name,'choose a context allowed by the destination');}
   for(const [name,value]of outlets){routeURL(value);urlRefuse('Placement',name.slice(8),'declare this outlet on its owning destination');}
-  const suffix=[...values].filter(([n])=>!row.parts.includes(':'+n)).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([n,v])=>urlEncode(n)+'='+urlEncode(v)).join('&');
+  const suffix=[...values]/*captures{*/.filter(([n])=>!row.parts.includes(':'+n))/*}else{*//*}captures*/.sort(([a],[b])=>a<b?-1:a>b?1:0).map(([n,v])=>urlEncode(n)+'='+urlEncode(v)).join('&');
   return {row,params,url:(unmatched?new URL('https://exact.invalid/'+segments.map(urlEncode).join('/')).pathname:routePathname(row,params))+(suffix?'?'+suffix:'')};
 }

@@ -15,6 +15,39 @@ use serde_json::{json, Value};
 mod awaited;
 mod keyboard;
 #[test]
+fn parent_path_capture_must_be_in_the_leaf_path() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        include_str!("history-app.json"),
+    )
+    .unwrap();
+    for query in ["", "  derive group = searchParam(top(nav), \"group\")\n"] {
+        let source = format!(
+            "routes nav\n  home \"/\"\n    groups \"/groups/:group\"\n      item \"/items/:id\"\ncomponent App\n{query}  view\n    text \"Item\"\n"
+        );
+        let compiler =
+            contract::compile(&source).expect_err("the leaf must supply group in its path");
+        assert_eq!(
+            compiler.message,
+            "item cannot supply its parent's parameters"
+        );
+        std::fs::write(app.path().join("app.contract"), source).unwrap();
+        for development in [false, true] {
+            let out = app.path().join("site");
+            let result = exact_static_web::build(&exact_static_web::Build {
+                app: app.path().into(),
+                out: out.clone(),
+                development,
+                fragment: None,
+            });
+            assert_ne!(result.exit_code, 0);
+            assert_eq!(result.findings[0].message, compiler.message);
+            assert!(!out.join("routes.json").exists());
+        }
+    }
+}
+#[test]
 fn routes_publication_awaits_named_lowering() {
     let rows: Vec<Value> = serde_json::from_value(recorded::json("routes-awaited")).unwrap();
     let results = awaited::observations();
@@ -359,6 +392,8 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/comparison.mjs",
         "web/tests/routes/browser.test.mjs",
         "web/tests/routes/cold-stack.mjs",
+        "web/tests/routes/forward-fallback.mjs",
+        "web/tests/routes/traversal.test.mjs",
         "web/tests/routes/generate.rs",
         "web/tests/routes/product.rs",
         "web/tests/routes/tabs.rs",
@@ -415,8 +450,9 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The delivery case and seed cover a retained tab in both publication modes.
 // The released Notes page checks the absent PATCH and the titles sent after a load or an edit.
 // Rollback, write-graph seeds and awaited destinations extend the browser matrix.
+// Browser traversal journeys and the in-memory history carrier share this ceiling.
 // Tab keyboard journeys check native reachability in cold HTML and both publication modes.
-const ROUTES_CHECK_CEILING: usize = 8911;
+const ROUTES_CHECK_CEILING: usize = 9662;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,
@@ -647,7 +683,7 @@ fn emitted_seeds(site: &std::path::Path, root: &std::path::Path, subject: &str) 
     };
     rows.extend([
         ("entry-on-load", "function routeCommit(){", "function routeCommit(){if(!published)history.pushState(null,'','/');"),
-        if subject==generate::NOTES {("body-on-back", "node?.focus({preventScroll:true});", "void node;")}else{("body-on-back", "function routeFocus(){document.activeElement?.blur();}", "function routeFocus(){r.querySelector('[data-testid=push]')?.focus();}")},
+        ("body-on-back", "node?.focus({preventScroll:true});", "void node;"),
         if subject==generate::NOTES {("painted-inactive","visibility:hidden","visibility:visible")}else{("painted-inactive","function routeCommit(){","function routeCommit(){r.insertAdjacentHTML('beforeend','<div inert>Inactive route</div>');")},
     ]);
     let mut seeds = serde_json::Map::new();

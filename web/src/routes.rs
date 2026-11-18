@@ -304,7 +304,10 @@ pub(crate) fn prelude(plan: &Plan) -> String {
         "{}const {{routeRows,paramNames,queryNames}}={};{}",
         ["", COVERED][joined(plan) as usize],
         data.to_string().replace('<', "\\u003c"),
-        include_str!("route-url.js")
+        select_template(include_str!("route-url.js"), "captures", !names.is_empty())
+            .lines()
+            .map(str::trim)
+            .collect::<String>()
     )
 }
 
@@ -598,6 +601,21 @@ pub(crate) fn session(plan: &Plan, development: bool, private: bool) -> Result<S
         crate::route_scroll::enabled(plan),
         include_str!("route-focus.js"),
     )?;
+    let has_captures = |row: &exact_plan::RoutesRow| {
+        plan.str(row.pattern)
+            .split('/')
+            .any(|part| part.starts_with(':'))
+    };
+    let captured_parent = plan.routes.iter().any(|row| {
+        row.parent
+            .is_some_and(|id| has_captures(&plan.routes[id.0 as usize]))
+    });
+    let captured_root = plan
+        .routes
+        .iter()
+        .find(|row| !row.notfound && row.parent.is_none())
+        .is_some_and(has_captures);
+    let source = select_template(&source, "ancestor", captured_parent || captured_root);
     let source = select_template(&source, "tab-focus", plan.routes.iter().any(|r| r.tab));
     let session = route_session(
         &source,

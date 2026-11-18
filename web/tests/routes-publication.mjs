@@ -167,7 +167,15 @@ export function emittedTests({test,tab}) {
       await comparePublication(p,input.site,tab);
       const mutant=input.seeds[seed];assert.ok(mutant,`missing emitted seed ${seed}`);
       assert.notEqual(readFileSync(join(mutant,'index.html'),'utf8'),readFileSync(join(input.site,'index.html'),'utf8'),`${seed} changes emitted router`);
-      await assert.rejects(()=>comparePublication(p,mutant,tab),error=>error.comparison===true);console.info('Chrome seed refused: '+seed);
+      await assert.rejects(()=>comparePublication(p,mutant,tab),error=>{
+        if(error.comparison!==true)return false;
+        if(seed==='entry-on-load')return error.actual.some(row=>row.step===0&&row.kind==='history'
+          &&row.actual.length===row.expected.length+1&&row.actual.index===row.expected.index+1
+          &&row.actual.url===row.expected.url);
+        if(seed==='body-on-back')return error.actual.some(row=>row.kind==='focus');
+        if(seed==='painted-inactive')return error.actual.some(row=>row.kind==='painted');
+        return true;
+      });console.info('Chrome seed refused: '+seed);
     }
   },600000);
   test('routes emitted load and reload compare with multi-page documents',async()=>{

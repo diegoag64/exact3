@@ -92,6 +92,13 @@ pub fn shapes(label: &str, subject: &str) -> Vec<Case> {
                 json!([{"op":"push","url":"/items/a"},{"op":"reply","ticket":1},{"op":"back"},{"op":"open","url":"/?q=first"},{"op":"forward"}]),
                 &[],
             ),
+            case(
+                "back-to-recreated-root",
+                subject,
+                "/items/a",
+                json!([{"op":"open","url":"/"},{"op":"open","url":"/items/a"},{"op":"open","url":"/?q=first"},{"op":"back"}]),
+                &[],
+            ),
             case("fragment-entry", subject, "/items/a#end", json!([]), &[]),
             case(
                 "abort-on-back",

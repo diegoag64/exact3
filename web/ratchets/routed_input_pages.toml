@@ -2,8 +2,9 @@
 # The full selected closure, including the existing transaction and router.
 # Named view functions reduce repeated source traversal during activation.
 [routed_input_pages]
+# Cold ancestors bind their declared captures and literal tables omit capture helpers.
 # Cold route frames share parameter binding and pathname construction with URL matching.
 # Stateless link rows own caches and native publication counts nested focus commits (LLP 1172.011 E16).
 # Scalar links restore a surviving visit using the same lookup as the traversal key.
-raw = 35239
-brotli = 10047
+raw = 35058
+brotli = 10014

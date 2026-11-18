@@ -1,9 +1,9 @@
 {
   "apps/web-fixture/tabs/routes/1.html": {
-    "after_brotli": 10711,
-    "after_raw": 40078,
-    "after_script": 37762,
-    "after_script_brotli": 10399,
+    "after_brotli": 10648,
+    "after_raw": 39897,
+    "after_script": 37581,
+    "after_script_brotli": 10362,
     "before_brotli": 7700,
     "before_raw": 27597,
     "bindings_brotli": 871,
@@ -12,7 +12,7 @@
     "layout_defaults_reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet.",
     "turn_cost_brotli": 480,
     "turn_cost_reason": "The control publication includes the shared activation and routed helpers.",
-    "turn_fixes_brotli": 1397,
-    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching."
+    "turn_fixes_brotli": 1334,
+    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching. Cold ancestors bind their declared captures and literal tables omit capture helpers."
   }
 }

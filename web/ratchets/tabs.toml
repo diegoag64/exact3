@@ -3,6 +3,7 @@
 # Browser-entry focus restoration adds 126 raw / 19 Brotli script bytes.
 # Named view functions reduce repeated source traversal during activation.
 [tabs]
+# Cold ancestors bind their declared captures and literal tables omit capture helpers.
 # Cold route frames share parameter binding and pathname construction with URL matching.
 # Zero-specificity heading margins and pressable sizing in the reset stylesheet.
 # Measured merged history and field-path inputs; own dependency declarations add 43 raw bytes.
@@ -10,5 +11,5 @@
 # Merged node/property runtime adds 10 raw / 7 Brotli bytes for element namespaces.
 # The merged navigation and spent-once source changes compose in this script.
 # Runtime scroll assembly and emitted-only factories remove 75 raw bytes and add 16 Brotli bytes.
-script = 37762
-script_brotli = 10399
+script = 37581
+script_brotli = 10362
