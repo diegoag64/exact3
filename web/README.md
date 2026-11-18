@@ -34,6 +34,13 @@ The compiler also requires its normal `app.id` and `app.name`. The document
 leaves colour scheme to the browser and uses system typography. The empty
 data favicon prevents a second network request without shipping an icon.
 
+## Deployment
+
+Publish content-hashed files before publishing documents that reference them.
+Keep each hash available while any document that references it can still be
+served, including from a cache. An older document otherwise points to a file
+it can no longer load.
+
 ## Results and provenance
 
 The routed development publication exposes `sessionHost` on its mount. Its
