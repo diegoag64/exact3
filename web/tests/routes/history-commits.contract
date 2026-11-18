@@ -83,7 +83,11 @@ component History
       for t in nav.tabs key=t.name
         for e in t.stack key=e.id
           column navigationKey=`${e.id}`
-            text e.name role="heading" testId="heading"
+            if e.name == "alternate"
+              header
+                text e.name role="heading" testId="heading"
+            else
+              text e.name role="heading" testId="heading"
             scroll width=320 height=150 overflow="auto" testId="scroll"
               text "Element content" height=2000 width=1200 min-height=2000
             text "Document content" width=1800 height=2200 min-height=2200 flex-shrink=0

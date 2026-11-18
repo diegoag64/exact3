@@ -283,6 +283,15 @@ fn browser(apps: &[(&str, &str)]) {
             sites["navigateSeeds"] = seeds;
         }
         if name == "links" {
+            let release = dir.path().join("links-release");
+            let built = exact_static_web::build(&exact_static_web::Build {
+                app: generate::root().join(app),
+                out: release.clone(),
+                development: false,
+                fragment: None,
+            });
+            assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+            sites["linkRelease"] = json!(release);
             let case = generate::case(
                 "links",
                 app,
@@ -305,7 +314,7 @@ fn browser(apps: &[(&str, &str)]) {
             let mut seeds = json!({});
             for (seed,from,to) in [
                 ("stale-href", "function routeHref(raw){", "const seedHrefs=new Map();function routeHref(raw){const key=raw.slice(0,-1);raw=seedHrefs.get(key)||raw;seedHrefs.set(key,raw);"),
-                ("document-reload", "event.intercept({handler()", "return;event.intercept({handler()"),
+                ("document-reload", "event.intercept({focusReset:'manual',handler()", "return;event.intercept({focusReset:'manual',handler()"),
                 ("modified-intercepted", "navigation.addEventListener('navigate',event=>{", "r.addEventListener('click',e=>{if(e.ctrlKey||e.metaKey){e.preventDefault();navigation.navigate(e.target.closest('a').href);}});navigation.addEventListener('navigate',event=>{"),
                 ("noncanonical-href", "href:\"/items/a\"", "href:\"/items/%61\"")
             ] {

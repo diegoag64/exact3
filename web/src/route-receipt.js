@@ -1,3 +1,4 @@
+if(published&&changed&&/*tab-focus{*/!tabChanged&&traversing!==true&&/*}else{*/traversing!==true&&(tabChanged||/*}tab-focus*/now.length>=old.length&&(prev[0]!==top[0]||prev[2].split('?')[0]!==url.split('?')[0])/*tab-focus{*//*}else{*/)/*}tab-focus*/)routeArrive(top);
 published=nav;}finally{publishing--;}
 }
 function routeGates(){for(const [index,row]of resources.entries()){if(forced.has(index))row.force=true;const enabled=row.gate(),identity=enabled?JSON.stringify(row.request()):null;if(!enabled){row.pending=false;row.failed=false;row.failure=null;row.active=null;}else if(identity!==row.identity||row.force){row.pending=true;row.failed=false;row.failure=null;row.active={resource:index,request:row.request(),forced:!!row.force||row.enabled===false};row.force=false;}row.identity=identity;row.enabled=enabled;}forced.clear();}

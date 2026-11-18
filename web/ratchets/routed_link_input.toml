@@ -1,4 +1,5 @@
+# Intercepted visits keep the focus the browser has already assigned.
 # The Navigation API input is selected only by routed links or navigate.
 [routed_link_input]
-raw = 894
-brotli = 390
+raw = 916
+brotli = 405

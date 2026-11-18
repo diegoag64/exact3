@@ -1,3 +1,4 @@
+# A live visit can focus its header or container after the browser resolves autofocus.
 # Visit-owned scalar state lives in browser entry state, with no page history cache.
 [routed_state]
 # Cache refusal and controlled dispatch repair join nested native publication (LLP 1172.011 E16).
@@ -7,7 +8,7 @@
 # (+42 document / +54 script Brotli bytes even though raw bytes fell by 20).
 # The lookup now returns the saved scalar state and backward traversal key independently.
 # This costs 96 raw bytes and 28 document / 26 script Brotli bytes.
-raw = 27405
-brotli = 8008
-script = 26223
-script_brotli = 7772
+raw = 28194
+brotli = 8237
+script = 27012
+script_brotli = 8001

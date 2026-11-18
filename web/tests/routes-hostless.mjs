@@ -26,10 +26,11 @@ export async function compareRoute(p,path){
   document={head:{insertAdjacentHTML(){}},title:html.match(/<title>(.*?)<\/title>/)?.[1],createElement(tag){return new RouteNode(tag,this)},activeElement:null};
   root=document.body=new RouteNode('body',document);document.currentScript={parentElement:root};
   // A browser rejects an aborted fetch with AbortError; the reply itself is scheduled by the history.
-  context=vm.createContext({document,location,history,navigation,scrollTo(){},getComputedStyle:()=>({visibility:'visible'}),console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,
+  context=vm.createContext({document,location,history,navigation,requestAnimationFrame(){},scrollTo(){},getComputedStyle:()=>({visibility:'visible'}),console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,
     addEventListener(name,f){if(!events.has(name))events.set(name,[]);events.get(name).push(f)},
     fetch(url,options){fetches.push({url,options});return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError'))));},
   });
+    context.self=context;
     s.script(row.document,html).runInContext(context);x=root.routeCheck;assert.ok(x,'emitted route hook');
   }
   compareFrame(row.status??200,served(p.entry),p.name+' document status','document status');

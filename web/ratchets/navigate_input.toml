@@ -1,3 +1,4 @@
+# Intercepted visits keep the focus the browser has already assigned.
 [navigate_input]
-raw = 977
-brotli = 428
+raw = 999
+brotli = 434

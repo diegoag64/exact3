@@ -1024,11 +1024,6 @@ pub(crate) fn routed_platforms(plan: &Plan, script: String) -> Checked<String> {
     if !platforms(plan) {
         return Ok(script);
     }
-    let script = crate::active::events::replace_once(
-        &script,
-        "if(before?.[0]!==focused[0]||before?.[2]!==focused[2])routeFocus();",
-        "if(published&&(before?.[0]!==focused[0]||before?.[2]!==focused[2]))routeFocus();",
-    )?;
     crate::active::events::replace_once(&script,"function routeGates(){for(const [index,row]of resources.entries()){","function routeGates(){platformReplay();for(const [index,row]of resources.entries()){if(row.platform){platformGate(row,forced.has(index));continue;}")
 }
 fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String> {
@@ -1198,13 +1193,9 @@ mod viewport_tests {
         let plan = Plan::new(&compiled);
         let runtime = crate::routes::session(&plan, false).unwrap();
         assert!(routed_platforms(&plan, runtime.clone()).is_ok());
-        for anchor in [
-            "function routeGates(){for(const [index,row]of resources.entries()){".to_owned(),
-            "if(before?.[0]!==focused[0]||before?.[2]!==focused[2])routeFocus();".into(),
-        ] {
-            for replacement in [String::new(), anchor.repeat(2)] {
-                assert!(routed_platforms(&plan, runtime.replace(&anchor, &replacement)).is_err());
-            }
+        let anchor = "function routeGates(){for(const [index,row]of resources.entries()){";
+        for replacement in [String::new(), anchor.repeat(2)] {
+            assert!(routed_platforms(&plan, runtime.replace(anchor, &replacement)).is_err());
         }
     }
     #[test]

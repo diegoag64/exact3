@@ -617,8 +617,9 @@ fn shadow_free_static_route_keeps_its_bytes() {
         let matches_home = |html: &str| format!("{:x}", Sha256::digest(html)) == expected;
         assert!(
             matches_home(&html),
-            "{mode} home route changed: {} raw bytes",
-            html.len()
+            "{mode} home route changed: {} raw bytes, {:x}",
+            html.len(),
+            Sha256::digest(&html)
         );
         if !development {
             let plain = source.replace(&format!(" box-shadow=\"{FIRST}\""), "");

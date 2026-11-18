@@ -106,7 +106,7 @@ test('a wrong numeric style alternative fails the same presented-width check',as
  expect(await page('numeric-style',numericStyle,s=>once(s,'width:40px;','width:41px;'),`document.readyState==='complete'`)).not.toEqual(['20px','40px','40px']);
 });
 
-async function nestedFocus(evaluate,n=8){return evaluate(`(async()=>{click('load-${n}');get('focus').focus();const before=navigation.entries().length;document.body.turnWork.turns=0;document.body.routeCheck.move('push','/detail');await new Promise(done=>setTimeout(done,20));return {turns:document.body.turnWork.turns,entries:navigation.entries().length-before,path:location.pathname,saves:get('saves').textContent,focused:document.activeElement===document.body,errors:pageErrors,retained:document.querySelectorAll('[data-testid=retained]').length};})()`)}
+async function nestedFocus(evaluate,n=8){return evaluate(`(async()=>{click('load-${n}');get('focus').focus();const before=navigation.entries().length;document.body.turnWork.turns=0;document.body.routeCheck.move('push','/detail');await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));return {turns:document.body.turnWork.turns,entries:navigation.entries().length-before,path:location.pathname,saves:get('saves').textContent,focused:document.activeElement.textContent==='detail'&&document.activeElement.tabIndex===-1,errors:pageErrors,retained:document.querySelectorAll('[data-testid=retained]').length};})()`)}
 const wantedFocus={turns:2,entries:1,path:'/detail',saves:'1',focused:true,errors:[],retained:8};
 test('native blur during history publication stays inside the nested commit depth',async()=>{
  for(const n of [8,64]){const actual=await page('focus',e=>nestedFocus(e,n));console.info('TURN_NESTED_FOCUS='+JSON.stringify(actual));expect(actual).toEqual({...wantedFocus,retained:n});}
@@ -114,10 +114,11 @@ test('native blur during history publication stays inside the nested commit dept
 test('non-reentrant publication is refused by the same native blur check',async()=>{
  const mutate=s=>{
   s=once(once(once(s,',publishing=0',',publishing=false'),'publishing++;try{if(publishing>1)return;','publishing=true;try{'),'}finally{publishing--;}','}finally{publishing=false;}');
-  s=once(s,'const before=published?.stack.at(-1),focused=routeTop();if(before?.[0]!==focused[0]||before?.[2]!==focused[2])routeFocus();','');
+  s=once(s,`if(published&&published.stack.at(-1)!==routeTop()&&(traversing===true||nav.stack.length<published.stack.length&&nav.tab===published.tab||document.activeElement?._row?.event?.[0]==='blur'))routeFocus();`,'');
   return once(s,'if(target){pending=target.key;', 'if(changed)routeFocus();if(target){pending=target.key;');
  };
- expect(await page('focus',e=>nestedFocus(e,8),mutate)).not.toEqual(wantedFocus);
+ const actual=await page('focus',e=>nestedFocus(e,8),mutate);
+ expect(actual.entries).toBe(2);
 });
 
 async function signedZero(evaluate){return evaluate(`(()=>{if(get('equal').textContent!=='true')throw Error('Contract zero equality changed');const signs=[get('sign').textContent];click('flip');signs.push(get('sign').textContent);click('flip');signs.push(get('sign').textContent);return signs;})()`)}

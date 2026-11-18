@@ -62,12 +62,13 @@ export async function run(p,html,door){
   const fetches=[],tasks=[],errors=[],listeners=new Map(),location={pathname:'/',search:'',hash:'',origin:'https://page.example',get href(){return this.origin+this.pathname+this.search+this.hash;}};
   const go=url=>{const u=new URL(url,location.href);Object.assign(location,{pathname:u.pathname,search:u.search,hash:u.hash});};
   let state;const navigation={currentEntry:{index:0,getState:()=>state},entries:()=>[],updateCurrentEntry:s=>state=s.state,addEventListener(){}};
-  const context=vm.createContext({document,navigation,scrollTo(){},console,crypto,AbortController,DOMException,structuredClone,performance,
+  const context=vm.createContext({document,navigation,requestAnimationFrame(){},scrollTo(){},console,crypto,AbortController,DOMException,structuredClone,performance,
     location,URL,URLSearchParams,history:{state:null,length:1,pushState(state,_,url){this.state=state;this.length++;go(url);},replaceState(state,_,url){this.state=state;go(url);},back(){},forward(){},go(){}},
     addEventListener(name,f){listeners.set(name,f);},
     setTimeout(f){tasks.push(f);return tasks.length;},clearTimeout(id){tasks[id-1]=null;},
     fetch(url,options){return new Promise((resolve,reject)=>{const held={url,method:options?.method??'GET',body:options?.body??'',resolve,reject};fetches.push(held);
       options?.signal?.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')));});}});
+  context.self=context;
   const rejected=e=>errors.push(String(e?.message??e));process.on('unhandledRejection',rejected);
   const failures=[];let at=0;const given=new Map();
   async function pump(){for(let n=0;n<8;n++){await settle();const due=tasks.splice(0);for(const f of due)if(f)try{f();}catch(e){errors.push(String(e.message));}}}

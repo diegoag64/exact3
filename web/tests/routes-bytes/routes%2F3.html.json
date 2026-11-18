@@ -1,8 +1,7 @@
 {
   "routes/3.html": {
-    "brotli": 8911,
+    "brotli": 9152,
     "file": "routes/3.html",
-    "raw": 33484,
-    "reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Browser history policy. Route-only node-key focus restoration and visible-heading fallback. Recreated browser visits retain keyed presentation identity. Field-path inputs and retained lexical values compose with the merged history. The pop-only history scan reads each candidate state once. Named view and record factories bound lexical span during activation."
+    "raw": 34273
   }
 }

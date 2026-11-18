@@ -1,7 +1,8 @@
+# Live links yield to focus the browser has already assigned.
 # The full selected closure, including the existing transaction and router.
 # Named view functions reduce repeated source traversal during activation.
 [routed_input_pages]
 # Stateless link rows own caches and native publication counts nested focus commits (LLP 1172.011 E16).
 # Scalar links restore a surviving visit using the same lookup as the traversal key.
-raw = 34147
-brotli = 9728
+raw = 34958
+brotli = 9973

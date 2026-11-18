@@ -33,6 +33,7 @@ fn routed_history_fixture_publishes() {
                 .iter()
                 .find(|f| f["file"] == "index.html")
                 .unwrap();
+            println!("HISTORY_FIXTURE_BYTES={page}");
             for key in ["raw", "brotli"] {
                 let limit = limits["history_restoration"][key].as_integer().unwrap() as u64;
                 let accepts = |size| size <= limit;
@@ -42,21 +43,97 @@ fn routed_history_fixture_publishes() {
             }
         }
     }
+    std::fs::write(
+        temp.path().join("app.contract"),
+        r#"routes nav
+  tab home "/"
+    product "/products/:id"
+    framed "/framed/:id"
+  tab other "/other"
+shape Receipt
+  quantity: number
+source add() as shape Receipt
+  url "https://history.example/add"
+  method "POST"
+component Shop
+  state count = 0
+  state quantity = 0
+  mutation receipt as shape Receipt then added
+  action requestAdd
+    send receipt = add()
+  action added
+    match receipt
+      case some(answer)
+        quantity = answer.quantity
+        nav = select(nav, "other")
+      case none
+        quantity = 0
+  action framedPage
+    nav = push(nav, "/framed/a")
+  action productPage
+    count = count + 1
+    nav = push(nav, "/products/a")
+  view
+    main
+      text `${count}`
+      if top(nav).name == "product"
+        header
+          text "Product" role="heading" testId="product-title"
+        button press=requestAdd disabled=pending(receipt) testId="add"
+          text "Add"
+      else
+        button press=productPage testId="push-product"
+          text "Open"
+      if nav.tab == "other"
+        text `Quantity ${quantity}` testId="quantity"
+      button press=framedPage testId="push-framed"
+        text "Open framed"
+      for e in stack(nav) key=e.id
+        if e.name == "framed"
+          column navigationKey=`${e.id}` testId="framed-pane"
+            for row in range(128) key=row
+              text `${row}`
+      dialog
+        text "Suggestions"
+"#,
+    )
+    .unwrap();
+    if let Some(out) = std::env::var_os("EXACT_HISTORY_CASES") {
+        for development in [false, true] {
+            let built = exact_static_web::build(&exact_static_web::Build {
+                app: temp.path().into(),
+                out: std::path::Path::new(&out).join(if development {
+                    "unframed-dev"
+                } else {
+                    "unframed-release"
+                }),
+                development,
+                fragment: None,
+            });
+            assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        }
+    }
     let window_source = include_str!("history.contract")
         .replace("scroll height=", "column height=")
         .replace(" overflow=\"auto\"", "");
     std::fs::write(temp.path().join("app.contract"), window_source).unwrap();
-    let out = std::env::var_os("EXACT_HISTORY_CASES")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| temp.path().join("cases"))
-        .join("window");
-    let built = exact_static_web::build(&exact_static_web::Build {
-        app: temp.path().into(),
-        out,
-        development: true,
-        fragment: None,
-    });
-    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    for development in [false, true] {
+        let out = std::env::var_os("EXACT_HISTORY_CASES")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| temp.path().join("cases"))
+            .join(if development {
+                "window"
+            } else {
+                "window-release"
+            });
+        let built = exact_static_web::build(&exact_static_web::Build {
+            app: temp.path().into(),
+            out,
+            development,
+            fragment: None,
+        });
+        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    }
 }
 
 #[test]
@@ -139,7 +216,9 @@ fn routed_history_table_matches_the_copied_router() {
             compared += 1;
         }
     }
-    println!("HISTORY_ROUTER_CHECKPOINTS={compared}; browser entry order, reload and cache restore have no core verb");
+    println!(
+        "HISTORY_ROUTER_CHECKPOINTS={compared}; browser entry order, reload and cache restore have no core verb"
+    );
 }
 
 #[test]
@@ -149,12 +228,24 @@ fn routed_history_measure_publications() {
     };
     let out = std::path::PathBuf::from(out);
     for (label, app) in [
+        ("hello", "apps/hello"),
+        ("root", "apps/web-fixture"),
+        ("clock", "apps/web-fixture/clock"),
+        ("startup-slots", "apps/web-fixture/turn-startup/slots"),
+        ("counter", "apps/web-fixture/counter"),
         ("notes", "apps/notes"),
         ("routes", "apps/web-fixture/routes"),
         ("tabs", "apps/web-fixture/tabs"),
         ("links", "apps/web-fixture/routes/links"),
         ("navigate", "apps/web-fixture/routes/navigate"),
         ("state", "apps/web-fixture/routes/gates"),
+        ("startup", "apps/web-fixture/turn-startup/owned-visit"),
+        (
+            "startup-independent",
+            "apps/web-fixture/turn-startup/independent",
+        ),
+        ("startup-8", "apps/web-fixture/turn-startup/8"),
+        ("startup-64", "apps/web-fixture/turn-startup/64"),
     ] {
         let result = exact_static_web::build(&exact_static_web::Build {
             app: generate::root().join(app),

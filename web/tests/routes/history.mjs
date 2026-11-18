@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {publication} from '../routes-publication.mjs';
+import {documentFor,publication} from '../routes-publication.mjs';
 import {siteFor} from '../routes-browser.mjs';
+import {fixtureReady} from '../support/browser.mjs';
 const settle=p=>p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
 const once=(s,a,b)=>{assert.equal(s.split(a).length,2,'seed anchor '+a);return s.replace(a,b)};
 const active=`[...document.querySelectorAll('[data-testid="'+id+'"]')].find(n=>!n.closest('[inert]'))`;
 async function click(p,id){await p.evaluate(`(()=>{const id=${JSON.stringify(id)},n=${active};if(!n)throw Error('missing '+id);n.focus({preventScroll:true});n.click()})()`);await settle(p)}
 async function traverse(p,n){await p.evaluate(`history.go(${n})`);await settle(p)}
-async function read(p){return p.evaluate(`({url:location.pathname+location.search,tab:document.querySelector('[aria-selected=true]')?.dataset.testid?.slice(4),heading:[...document.querySelectorAll('[data-testid=heading]')].filter(n=>!n.closest('[inert]')).at(-1)?.textContent,entries:navigation.entries().length})`)}
+async function read(p){return p.evaluate(`({url:location.pathname+location.search,tab:document.querySelector('[aria-selected=true]')?.dataset.testid?.slice(4),heading:[...document.querySelectorAll('[data-testid=heading],[data-testid$=-title]')].filter(n=>!n.closest('[inert]')).at(-1)?.textContent,entries:navigation.entries().length})`)}
 // Every row is an input followed by URL, selected tab, visible heading, entry count.
 export const table=JSON.parse(readFileSync(new URL('history-table.json',import.meta.url)));
 export function historyTests({test,tab}){
@@ -17,16 +18,24 @@ export function historyTests({test,tab}){
  async function fixture(){
   if(sites)return sites;temp=mkdtempSync(join(tmpdir(),'exact-history-'));
   const child=Bun.spawn(['cargo','test','-q','-p','exact-web-routes-check','routed_history_fixture_publishes'],{env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_HISTORY_CASES:temp},stdout:'inherit',stderr:'inherit'});
-  assert.equal(await child.exited,0);sites={dev:join(temp,'dev'),release:join(temp,'release'),window:join(temp,'window')};return sites;
+  assert.equal(await child.exited,0);sites=Object.fromEntries(['dev','release','window','window-release','unframed-dev','unframed-release'].map(mode=>[mode,join(temp,mode)]));return sites;
  }
  async function run(check,mutate=s=>s,mode='dev',cache=false){
   const sites=await fixture(),base=publication(sites[mode]);
-  await siteFor((req,res)=>{if(req.url==='/__outside')return base.handler(req,res);const row=JSON.parse(readFileSync(join(sites[mode],'routes.json'))).find(r=>r.url===req.url)||{document:'index.html'};res.setHeader('Content-Type','text/html');res.end(mutate(readFileSync(join(sites[mode],row.document),'utf8')))},async origin=>{
-   const p=await tab({cache});try{await p.navigate(origin+'/');await settle(p);await check(p,origin)}finally{await p.close()}
+  const table=JSON.parse(readFileSync(join(sites[mode],'routes.json')));
+  const posted=[];
+  await siteFor((req,res)=>{
+   if(req.url==='/__outside')return base.handler(req,res);
+   if(req.url==='/__add'){posted.push(req.method);res.end('{"quantity":1}');return;}
+   const row=documentFor(table,req.url),html=readFileSync(join(sites[mode],row.document),'utf8');
+   res.setHeader('Content-Type','text/html');
+   res.end(mutate(mode.startsWith('unframed-')?once(html,'https://history.example/add','/__add'):html));
+  },async origin=>{
+   const p=await tab({cache});try{await p.navigate(origin+'/');await settle(p);await check(p,origin,posted)}finally{await p.close()}
   });
  }
  const awaited=JSON.parse(readFileSync(new URL('history-awaited.json',import.meta.url)));
- function acceptance(name,check,mode='dev'){test('routed history '+name,async()=>{try{if(awaited.includes(name)){await assert.rejects(()=>run(check,s=>s,mode),e=>{if(name==='global-focus'){console.info('GLOBAL_FOCUS_REFUSAL='+e.message);return e.code==='ERR_ASSERTION'&&e.message.includes('global row key')}return e.code==='ERR_ASSERTION'});console.info('HISTORY_AWAITED='+name)}else await run(check,s=>s,mode)}finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}},120000)}
+ function acceptance(name,check,mode='dev'){test('routed history '+name,async()=>{try{if(awaited.includes(name)){await assert.rejects(()=>run(check,s=>s,mode),e=>e.code==='ERR_ASSERTION');console.info('HISTORY_AWAITED='+name)}else await run(check,s=>s,mode)}finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}},120000)}
  async function histories(p,origin){
   for(const reload of [false,true])for(const [name,steps]of table){
    await p.call('Emulation.setDeviceMetricsOverride',{width:reload?1280:375,height:800,deviceScaleFactor:1,mobile:false});
@@ -40,6 +49,249 @@ export function historyTests({test,tab}){
 
  }
  acceptance('history',histories);
+ const focused=p=>p.evaluate("document.activeElement.dataset.testid||document.activeElement.tagName");
+ const dom=(p,code)=>p.evaluate(`(()=>{const node=id=>[...document.querySelectorAll('[data-testid='+id+']')].find(n=>!n.closest('[inert]')); ${code}})()`);
+ async function navigate(p,id='push-product'){
+  await dom(p,`node('${id}').click()`);await settle(p);
+ }
+ const cases={
+  async 'typed destination excludes a persistent search'(p,origin){
+   await dom(p,`const field=document.createElement('input');field.dataset.k='external-search';
+    field.onfocus=()=>{document.querySelector('dialog').showModal()};
+    navigation.addEventListener('currententrychange',()=>document.body.prepend(field),{once:true});`);
+   await navigate(p);
+   assert.equal(await focused(p),'product-title','the active route header takes focus');
+   assert.equal(await p.evaluate("document.querySelector('dialog').open"),false,'the search suggestion stays closed');
+   const live=await dom(p,"return node('product-title').textContent");
+   await p.call('Emulation.setScriptExecutionDisabled',{value:true});
+   await p.navigate(origin+'/products/a');
+   await p.call('Emulation.setScriptExecutionDisabled',{value:false});
+   assert.equal(await dom(p,"return node('product-title').textContent"),live,'cold paint shows the same destination');
+   assert.equal(await focused(p),'BODY','cold paint leaves focus to the browser');
+   await p.reload();await settle(p);
+   assert.equal(await dom(p,"return node('product-title').textContent"),live,'cold activation keeps the destination');
+   assert.equal(await focused(p),'BODY','cold activation leaves focus to the browser');
+  },
+  async 'destination autofocus wins'(p){
+   await navigate(p,'push-collection');
+   assert.equal(await focused(p),'autofocus','the browser focuses the inserted field');
+   await p.call('Input.insertText',{text:'typed'});
+   assert.equal(await p.evaluate('document.activeElement.value'),'typed');
+  },
+  async 'browser entry keeps the opener across reload'(p){
+   await click(p,'push-product');
+   const saved=await p.evaluate('navigation.entries().at(-2).getState().focus');
+   assert.ok(saved?.length,'the outgoing browser entry stores the opener');
+   await p.reload();await settle(p);
+   assert.equal(await focused(p),'BODY','reload leaves focus to the browser');
+   await traverse(p,-1);
+   assert.equal(await focused(p),'push-product','Back after reload restores the opener');
+  },
+  async 'selected tab focus yields to Back'(p){
+   await click(p,'push-product');
+   await dom(p,"node('role-tab-home').focus()");
+   await traverse(p,-1);
+   assert.equal(await focused(p),'push-product','Back restores the opener instead of the selected tab');
+   await click(p,'role-tab-search');
+   assert.equal(await focused(p),'role-tab-search','tab activation keeps the tab focused');
+  },
+  async 'unattended navigation uses browser focus indication'(p){
+   for(const type of ['keyDown','keyUp'])await p.call('Input.dispatchKeyEvent',
+    {type,key:'Shift',code:'ShiftLeft',windowsVirtualKeyCode:16});
+   await dom(p,"setTimeout(()=>node('push-product').click(),0)");
+   await settle(p);
+   assert.equal(await focused(p),'product-title','the unattended push lands on the title');
+   assert.deepEqual(await p.evaluate('focusOptions'),[{preventScroll:true}],'the browser alone selects the focus ring');
+  },
+  async 'popped pane releases its DOM'(p){
+   await navigate(p,'push-framed');
+   assert.equal(await p.evaluate("location.pathname"),'/framed/a','the pane is published');
+   await dom(p,"window.popped=new WeakRef(node('framed-pane'))");
+   await traverse(p,-1);
+   assert.equal(await dom(p,"return !!node('framed-pane')"),false,'the popped pane leaves the document');
+   await p.call('HeapProfiler.collectGarbage');
+   assert.equal(await p.evaluate('popped.deref()===undefined'),true,'the retired pane can be collected');
+  },
+  async 'a delivered action selects an existing tab without landing'(p,origin,posted){
+   await navigate(p);
+   const entry=await p.evaluate('navigation.currentEntry.key');
+   const point=await dom(p,"const b=node('add').getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}");
+   for(const type of ['mousePressed','mouseReleased'])await p.call('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
+   await fixtureReady(p,'selected tab after delivery',"location.pathname==='/other'");await settle(p);
+   assert.deepEqual(posted,['POST'],'one browser request reaches the server');
+   assert.equal(await dom(p,"return node('quantity').textContent"),'Quantity 1','the response updates the destination');
+   assert.equal(await p.evaluate('navigation.entries().at(-2).key'),entry,'tab selection retains the outgoing entry');
+   assert.equal(await focused(p),'BODY','the delivered tab selection leaves focus with the browser');
+  },
+  async 'a surviving editor owns focus'(p){
+   await dom(p,"node('editor').focus()");
+   await p.call('Input.insertText',{text:'draft'});
+   await dom(p,"node('editor').setSelectionRange(1,4)");
+   await navigate(p);
+   assert.deepEqual(await p.evaluate('[location.pathname,document.activeElement.dataset.testid,document.activeElement.value,document.activeElement.selectionStart,document.activeElement.selectionEnd]'),
+    ['/products/a','editor','draft',1,4],'a surviving editor keeps focus and selection');
+  },
+  async 'destination effect and user focus win'(p){
+   await dom(p,`navigation.addEventListener('currententrychange',()=>queueMicrotask(()=>node('editor').focus()),{once:true});`);
+   await navigate(p);
+   assert.equal(await focused(p),'editor','focus set after commit stays with the editor');
+  },
+  async 'open dialog and popover hold focus'(p){
+   for(const [selector,open,close,field] of [
+    ['dialog','showModal','close','dialog-field'],['[popover]','showPopover','hidePopover','menu-field']
+   ]){
+    await dom(p,`const overlay=document.querySelector('${selector}');overlay.${open}();overlay.querySelector('button').focus()`);
+    await navigate(p,open==='showModal'?'push-product':'replace');
+    assert.equal(await focused(p),field,'the open overlay owns focus');
+    await dom(p,`document.querySelector('${selector}').${close}();document.activeElement.blur()`);
+   }
+   await dom(p,`document.querySelector('[popover]').showPopover();document.activeElement.blur();
+    navigation.addEventListener('currententrychange',()=>{
+     const closed=document.createElement('div');closed.setAttribute('role','menu');closed.hidden=true;
+     document.body.prepend(closed);
+     queueMicrotask(()=>{
+      const menu=document.querySelector('[popover]');
+      if(!menu.matches(':popover-open'))menu.showPopover();
+      document.activeElement.blur();
+     });
+    },{once:true});`);
+   await navigate(p,'push-product');
+   assert.equal(await p.evaluate("document.querySelector('[popover]').matches(':popover-open')"),true,'the destination has an open popover');
+   assert.equal(await focused(p),'BODY','a displayed popover can own the interaction without a focused control');
+  },
+  async 'new navigation supersedes a queued landing'(p){
+   await dom(p,"node('push-product').click();node('replace').click()");
+   await settle(p);
+   assert.deepEqual(await p.evaluate('[location.pathname,document.activeElement.dataset.testid,focusOptions.length]'),
+    ['/products/b','replacement-title',1],'only the winning visit lands');
+  },
+  async 'query and fragment keep the current focus'(p){
+   await navigate(p);
+   await p.evaluate('document.activeElement.blur()');
+   await navigate(p,'query');
+   assert.deepEqual(await p.evaluate('[location.search,document.activeElement.tagName]'),['?q=next','BODY'],'same-visit query does no landing');
+   await dom(p,"node('editor').focus()");
+   await p.evaluate("location.hash='tail'");await settle(p);
+   assert.equal(await focused(p),'editor','same-visit fragment keeps focus');
+  },
+  async 'refusal and abort preserve the restored target'(p){
+   await click(p,'push-product');
+   const remember=()=>dom(p,"node('push-collection').focus()");
+   const testRestore=async(label,blur=true)=>{
+    if(blur)await p.evaluate('document.activeElement.blur()');
+    await traverse(p,-1);assert.equal(await focused(p),'push-product',label+' preserves the Back opener');
+    await traverse(p,1);assert.equal(await focused(p),'push-collection',label+' preserves Forward focus');
+   };
+   await remember();
+   await testRestore('baseline',false);
+   await navigate(p,'refuse');
+   assert.equal(await p.evaluate('location.pathname'),'/products/a','the draft refuses');
+   assert.equal(await focused(p),'push-collection','the draft leaves current focus alone');
+   await p.evaluate('window.seenFocusRefusal=true');
+   await testRestore('refusal');
+   assert.equal(await p.evaluate(`(async()=>{
+    navigation.addEventListener('navigate',event=>event.preventDefault(),{once:true});
+    return (await Promise.allSettled(Object.values(navigation.back())))[1].reason?.name;
+   })()`),'AbortError','the browser aborts traversal');
+   assert.equal(await focused(p),'push-collection','the abort leaves current focus alone');
+   await testRestore('abort');
+  }
+ };
+ const counted=async(p,origin,check,posted)=>{
+  await p.evaluate(`window.focusOptions=[];const native=HTMLElement.prototype.focus;
+   HTMLElement.prototype.focus=function(options){if(this.dataset.testid?.endsWith('-title'))focusOptions.push(options);return native.call(this,options)};`);
+  await check(p,origin,posted);
+  assert.deepEqual(p.errors(),[]);
+ };
+ const selection=(name,mode)=>/^(typed destination|popped pane|a delivered action)/.test(name)?'unframed-'+mode:mode;
+ for(const mode of ['dev','release'])for(const [name,check] of Object.entries(cases))
+  acceptance(name+' '+mode,(p,origin,posted)=>counted(p,origin,check,posted),selection(name,mode));
+ const eligibility="active?.isConnected&&!active.matches('body,[inert],[inert] *')";
+ const focusCall='node.focus({preventScroll:true});';
+ const visitCheck='routeTop()!==visit||navigation.currentEntry!==entry||';
+ const seeds=[
+  ['typed destination excludes a persistent search','active route header',
+   s=>once(s,'const pane=r.querySelector(`','const pane=r.firstElementChild||r.querySelector(`')],
+  ['destination autofocus wins','browser focuses the inserted field',
+   s=>once(s,arrivalFrame,arrivalFrame.replace('requestAnimationFrame','queueMicrotask'))],
+  ['browser entry keeps the opener across reload','outgoing browser entry stores the opener',
+   s=>once(s,'if(focus.length)navigation.updateCurrentEntry','if(false)navigation.updateCurrentEntry')],
+  ['selected tab focus yields to Back','Back restores the opener instead of the selected tab',
+   s=>once(once(s,'document.activeElement?.blur();',"if(!document.activeElement?.matches('[role=tab]'))document.activeElement?.blur();"),
+    'function routeRestore(){',"function routeRestore(){if(document.activeElement?.matches('[role=tab]'))return;")],
+  ['unattended navigation uses browser focus indication','browser alone selects the focus ring',
+   s=>once(s,focusCall,'node.focus({preventScroll:true,focusVisible:true});')],
+  ['popped pane releases its DOM','retired pane can be collected',
+   s=>once(s,'const heading=pane?.querySelector','r.heldPane=pane;const heading=pane?.querySelector')],
+  ['a delivered action selects an existing tab without landing','delivered tab selection leaves focus with the browser',
+   s=>once(s,'!tabChanged&&traversing!==true&&now.length>=old.length&&',
+    'traversing!==true&&(tabChanged||now.length>=old.length)&&')],
+  ['a surviving editor owns focus','surviving editor keeps focus and selection',
+   s=>once(s,eligibility,'false')],
+  ['destination effect and user focus win','focus set after commit stays with the editor',
+   s=>once(s,eligibility,'false')],
+  ['open dialog and popover hold focus','displayed popover can own the interaction',
+   s=>once(s,"||Array.from(r.querySelectorAll('dialog[open],:popover-open,[role=menu]:not([popover])')).some(routeVisible)","")],
+  ['new navigation supersedes a queued landing','only the winning visit lands',
+   s=>once(once(s,visitCheck,''),eligibility,'false')],
+  ['query and fragment keep the current focus','same-visit query does no landing',
+   s=>once(s,"(prev[0]!==top[0]||prev[2].split('?')[0]!==url.split('?')[0])",'true')],
+  ['refusal and abort preserve the restored target','refusal preserves Forward focus',
+   s=>once(s,'function routeRestore(){',`function routeRestore(){
+    if(window.seenFocusRefusal&&location.pathname==='/products/a')
+      navigation.updateCurrentEntry({state:{...current(),focus:['missing']}});`)]
+ ];
+ for(const mode of ['dev','release'])test('routed history landing seeds '+mode,async()=>{
+  try{
+   for(const [name,message,mutate] of seeds){
+    await assert.rejects(()=>run((p,origin,posted)=>counted(p,origin,cases[name],posted),mutate,selection(name,mode)),
+     e=>e.code==='ERR_ASSERTION'&&e.message.includes(message),'seed refuses '+name);
+    console.info('HISTORY_LANDING_SEED_REFUSED='+name);
+   }
+  }finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}
+ },120000);
+ const rowLoop='for(const row of rows){let node=old.get(row.key);';
+ const arrivalFrame='requestAnimationFrame(()=>{\n    const active=document.activeElement;';
+ const rowProbe=(source,seed=false)=>once(once(source,arrivalFrame,
+  arrivalFrame+'r.focusWork.frames++;'),rowLoop,rowLoop+`
+  if(row.attrs['data-testid']?.startsWith('ordinary-')){
+   r.focusWork.rows++;
+   if(!Object.hasOwn(row.attrs,'data-route-frame'))Object.defineProperty(row.attrs,'data-route-frame',{
+    configurable:true,get(){r.focusWork.focusRows++;}
+   });
+   ${seed?"void row.attrs['data-route-frame'];":""}
+  }`);
+ async function ordinaryWork(p,n){
+  await p.evaluate('document.body.focusWork={rows:0,focusRows:0,frames:0}');
+  await click(p,'load-'+n);
+  assert.equal(await p.evaluate("document.querySelectorAll('[data-testid^=ordinary-]').length"),n);
+  await p.evaluate('document.body.focusWork={rows:0,focusRows:0,frames:0}');
+  const start=performance.now();
+  await click(p,'update-list');
+  const work=await p.evaluate('document.body.focusWork');
+  assert.equal(await dom(p,"return node('focus-marker').textContent"),'/*arrival.pane*/','authored hook text remains data');
+  console.info('HISTORY_FOCUS_WORK='+JSON.stringify({n,ms:performance.now()-start,...work}));
+  assert.equal(await p.evaluate("document.querySelector('[data-testid=ordinary-0]').textContent"),'0:true','the keyed update writes the changed rows');
+  assert.equal(work.rows,n,'the probe visits each ordinary row');
+  assert.deepEqual([work.focusRows,work.frames],[0,0],'ordinary keyed updates do no focus work');
+  await p.evaluate('document.activeElement.blur()');
+  await navigate(p);
+  assert.equal(await focused(p),'product-title','navigation still performs a landing');
+  assert.equal(await p.evaluate('document.body.focusWork.frames'),1,'one accepted visit runs one landing frame');
+  const tabStart=performance.now();
+  await navigate(p,'tab-cart');
+  const frames=await p.evaluate('document.body.focusWork.frames');
+  console.info('HISTORY_TAB_FOCUS_WORK='+JSON.stringify({n,ms:performance.now()-tabStart,frames:frames-1}));
+  assert.equal(frames,1,'selecting a retained tab schedules zero landing frames');
+ }
+ test('routed history ordinary keyed rows do no focus work',async()=>{
+  try{
+   for(const mode of ['dev','window'])for(const n of [8,64])await run(p=>ordinaryWork(p,n),rowProbe,mode);
+   await assert.rejects(()=>run(p=>ordinaryWork(p,64),s=>rowProbe(s,true)),
+    e=>e.code==='ERR_ASSERTION'&&e.message.includes('ordinary keyed updates do no focus work'));
+   console.info('HISTORY_SEED_REFUSED=ordinary row focus work');
+  }finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}
+ },120000);
  test('routed history restores a real back-forward cache entry',async()=>{
   try{await run(async(p,origin)=>{
    await click(p,'tab-search');
@@ -63,12 +315,14 @@ export function historyTests({test,tab}){
  acceptance('focus',focus);
  async function globalFocus(p){await click(p,'push-product');await p.evaluate(`document.querySelector('[data-testid=global-3]').focus({preventScroll:true})`);await traverse(p,-1);await traverse(p,1);assert.equal(await p.evaluate('document.activeElement.dataset.testid'),'global-3','a global row key is independent of a recreated route visit')}
  acceptance('global-focus',globalFocus);
+ acceptance('global-focus release',globalFocus,'release');
  test('routed history focus refuses missing restoration and hidden targets',async()=>{
   try{
-   await assert.rejects(()=>run(focus,s=>once(s,'node?.focus({preventScroll:true});','void node;')),e=>e.code==='ERR_ASSERTION');
+   await assert.rejects(()=>run(focus,s=>once(s,'node?.focus({preventScroll:true});','void node;')),
+    e=>e.code==='ERR_ASSERTION'&&e.message.includes('restore opener by node key'));
    for(const attribute of ['hidden','inert','aria-hidden'])await run(async p=>{
     await click(p,'tab-search');await click(p,'push-product');
-    await p.evaluate(`(()=>{const n=[...document.querySelectorAll('[data-testid=heading]')].find(n=>n.textContent==='search').parentElement.querySelector('[data-testid=push-product]');n.setAttribute('${attribute}','true')})()`);
+    await p.evaluate(`(()=>{const n=[...document.querySelectorAll('[data-testid=heading],[data-testid$=-title]')].find(n=>n.textContent==='search').parentElement.querySelector('[data-testid=push-product]');n.setAttribute('${attribute}','true')})()`);
     await traverse(p,-1);assert.equal(await p.evaluate('document.activeElement.dataset.testid'),'heading','hidden opener gets heading');
    });
    await assert.rejects(()=>run(globalFocus,s=>once(once(s,'frame!==null&&visit!==undefined','visit!==undefined'),'p[0]===frame&&','')),e=>e.code==='ERR_ASSERTION');
@@ -147,7 +401,8 @@ export function historyTests({test,tab}){
    const extra=s=>count(once(s,'function routeScrollers(){',`function routeScrollers(){for(const row of r.querySelectorAll('[data-testid=retained]')){row.getAttribute('data-k');$work.bindings++;}`));
    const excess=[];for(const n of [0,1024])await run(async p=>excess.push(await traversalWork(p,n)),extra);
    assert.equal(excess.filter(failures).length,1,'the same law refuses visiting retained rows');
-   const repeated=[];await run(async p=>repeated.push(await traversalWork(p,0)),s=>count(once(s,'traversing=true;turn(()=>{','traversing=true;turn(()=>{});turn(()=>{')));
+   const repeated=[];await run(async p=>repeated.push(await traversalWork(p,0)),s=>count(once(s,
+    "traversing=true;turn(()=>{","traversing=true;turn(()=>{});turn(()=>{")));
    assert.equal(repeated.filter(failures).length,1,'the same law refuses a second turn');
    await assert.rejects(()=>run(async p=>traversalWork(p,1024),s=>count(once(s,'function turn(body){','function turn(body){routeCapture();'))),e=>e.code==='ERR_ASSERTION','capturing on an unrelated action is refused');
    console.info('HISTORY_WORK_SEEDS='+JSON.stringify({excess,repeated}));

@@ -67,6 +67,22 @@ fn event_payloads_and_attachments_follow_the_runner() {
 }
 
 #[test]
+fn seeded_route_landing_hooks_refuse_missing_and_duplicate_anchors() {
+    let landing = include_str!("../src/route-focus.js");
+    let commit = include_str!("../src/route-commit.js");
+    for (source, hook) in [
+        (landing, "/*arrival.pane*/"),
+        (landing, "/*arrival.overlay*/"),
+        (commit, "/*route.blur*/"),
+    ] {
+        assert!(events::replace_once(source, hook, "").is_ok());
+        for seed in [String::new(), hook.repeat(2)] {
+            assert!(events::replace_once(&source.replace(hook, &seed), hook, "").is_err());
+        }
+    }
+}
+
+#[test]
 fn seeded_missing_or_duplicate_event_hook_is_refused() {
     assert!(events::replace_once("no seam", "hook", "attached").is_err());
     assert!(events::replace_once("hook hook", "hook", "attached").is_err());

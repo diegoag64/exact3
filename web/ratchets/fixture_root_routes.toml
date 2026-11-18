@@ -1,3 +1,4 @@
+# A single landing changes the continuation and the documents that link it.
 # One ceiling mechanism for every cold document and its complete delivered closure.
 # The route continuation retains entry focus and resets the document on new navigation; its address changes cold-document compression.
 [fixture_root_routes]
@@ -5,20 +6,20 @@
 # Cache fixes grow active forms and live regions; changed continuation addresses retain deferred loading (LLP 1172.011 E16).
 # The shorter history continuation has a new address. Brotli changes in documents that carry it.
 "404.html" = { raw = 1452, brotli = 351, closure_raw = 1452, closure_brotli = 351, script = 0, script_brotli = 0 }
-"counter/index.html" = { raw = 5295, brotli = 1962, closure_raw = 5295, closure_brotli = 1962, script = 3492, script_brotli = 1539 }
+"counter/index.html" = { raw = 5315, brotli = 1971, closure_raw = 5315, closure_brotli = 1971, script = 3512, script_brotli = 1523 }
 "docs/index.html" = { raw = 32883, brotli = 9107, closure_raw = 33198, closure_brotli = 9284, script = 0, script_brotli = 0 }
-"form/index.html" = { raw = 20593, brotli = 5361, closure_raw = 20593, closure_brotli = 5361, script = 18676, script_brotli = 4994 }
-"head/10.html" = { raw = 11510, brotli = 3821, closure_raw = 11825, closure_brotli = 3998, script = 8883, script_brotli = 3178 }
+"form/index.html" = { raw = 20613, brotli = 5345, closure_raw = 20613, closure_brotli = 5345, script = 18696, script_brotli = 5013 }
+"head/10.html" = { raw = 11530, brotli = 3831, closure_raw = 11845, closure_brotli = 4008, script = 8903, script_brotli = 3190 }
 "head/11.html" = { raw = 2547, brotli = 569, closure_raw = 2547, closure_brotli = 569, script = 0, script_brotli = 0 }
 "head/12.html" = { raw = 2779, brotli = 607, closure_raw = 2779, closure_brotli = 607, script = 0, script_brotli = 0 }
-"head/13.html" = { raw = 11525, brotli = 3828, closure_raw = 11840, closure_brotli = 4005, script = 8883, script_brotli = 3178 }
-"head/14.html" = { raw = 11523, brotli = 3818, closure_raw = 11838, closure_brotli = 3995, script = 8883, script_brotli = 3178 }
-"head/15.html" = { raw = 11524, brotli = 3827, closure_raw = 11839, closure_brotli = 4004, script = 8883, script_brotli = 3178 }
+"head/13.html" = { raw = 11545, brotli = 3837, closure_raw = 11860, closure_brotli = 4014, script = 8903, script_brotli = 3190 }
+"head/14.html" = { raw = 11543, brotli = 3837, closure_raw = 11858, closure_brotli = 4014, script = 8903, script_brotli = 3190 }
+"head/15.html" = { raw = 11544, brotli = 3838, closure_raw = 11859, closure_brotli = 4015, script = 8903, script_brotli = 3190 }
 "head/16.html" = { raw = 2310, brotli = 533, closure_raw = 2310, closure_brotli = 533, script = 0, script_brotli = 0 }
-"head/8.html" = { raw = 11506, brotli = 3808, closure_raw = 11821, closure_brotli = 3985, script = 8883, script_brotli = 3178 }
-"head/9.html" = { raw = 11507, brotli = 3819, closure_raw = 11822, closure_brotli = 3996, script = 8883, script_brotli = 3178 }
+"head/8.html" = { raw = 11526, brotli = 3828, closure_raw = 11841, closure_brotli = 4005, script = 8903, script_brotli = 3190 }
+"head/9.html" = { raw = 11527, brotli = 3832, closure_raw = 11842, closure_brotli = 4009, script = 8903, script_brotli = 3190 }
 "index.html" = { raw = 1889, brotli = 517, closure_raw = 2397, closure_brotli = 789, script = 0, script_brotli = 0 }
-"live/index.html" = { raw = 20288, brotli = 5371, closure_raw = 20288, closure_brotli = 5371, script = 18280, script_brotli = 5001 }
+"live/index.html" = { raw = 20308, brotli = 5372, closure_raw = 20308, closure_brotli = 5372, script = 18300, script_brotli = 5012 }
 "products/index.html" = { raw = 2967, brotli = 627, closure_raw = 2967, closure_brotli = 627, script = 0, script_brotli = 0 }
-"routes/3.html" = { raw = 22972, brotli = 5902, closure_raw = 22972, closure_brotli = 5902, script = 19988, script_brotli = 5443 }
-"routes/4.html" = { raw = 21706, brotli = 5984, closure_raw = 21706, closure_brotli = 5984, script = 19895, script_brotli = 5661 }
+"routes/3.html" = { raw = 22992, brotli = 5899, closure_raw = 22992, closure_brotli = 5899, script = 20008, script_brotli = 5458 }
+"routes/4.html" = { raw = 21726, brotli = 5981, closure_raw = 21726, closure_brotli = 5981, script = 19915, script_brotli = 5697 }

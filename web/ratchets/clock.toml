@@ -1,3 +1,4 @@
+# Timer navigation has one landing after the browser processes autofocus.
 # Deadline scheduling is linked only by timer plans.
 # +10 raw bytes refuse a deadline after its mount is detached.
 # +14 raw and +2 Brotli over the row (+6 over 346) bind the default clock's setTimeout and
@@ -5,9 +6,9 @@
 [clock]
 # The expression-table lowering shares the timer turn: 23661/7324 -> 21368/6804 document bytes.
 # +14 raw / +3 Brotli: the bound default clock.
-raw = 23441
+raw = 24192
 # The routed deadline fixture includes the pop-only history lookup.
-brotli = 7465
+brotli = 7687
 helper_lines = 4
 helper_raw = 595
 helper_brotli = 352

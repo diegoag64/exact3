@@ -113,7 +113,7 @@ pub(crate) fn split(
         selections.insert(name, selected);
     }
     let paths = serde_json::to_string(&templates).unwrap();
-    let load = format!("const regionPaths={paths},regionViews=new Map(),regionLoads=new Map();async function regionLoad(name){{if(regionViews.has(name))return;if(!regionLoads.has(name))regionLoads.set(name,fetch(regionPaths[name]).then(x=>{{if(!x.ok)throw Error('Region HTTP '+x.status);return x.text()}}).then(code=>{{regionViews.set(name,eval(code));}}));return regionLoads.get(name);}}async function regionInput(raw,owner,signal){{await regionLoad(routeURL(raw).row.name);signal.throwIfAborted();traversing=true;try{{routeInput(raw,owner);}}finally{{traversing=false;}}}}");
+    let load = format!("const regionPaths={paths},regionViews=new Map(),regionLoads=new Map();async function regionLoad(name){{if(regionViews.has(name))return;if(!regionLoads.has(name))regionLoads.set(name,fetch(regionPaths[name]).then(x=>{{if(!x.ok)throw Error('Region HTTP '+x.status);return x.text()}}).then(code=>{{regionViews.set(name,eval(code));}}));return regionLoads.get(name);}}async function regionInput(raw,owner,signal){{await regionLoad(routeURL(raw).row.name);signal.throwIfAborted();traversing='link';try{{routeInput(raw,owner);}}finally{{traversing=false;}}}}");
     let view = "()=>{const name=routeTop()[1];if(!regionViews.has(name))throw Error('Region not loaded: '+name);return regionViews.get(name)();}";
     let shared = format!("{head}{load}const view={view};const sourceNames={tail}");
     let shared = hook(
@@ -143,7 +143,7 @@ pub(crate) fn split(
         "routeURL(location.pathname+location.search+location.hash,true)",
         "routeURL(regionState.entry||location.pathname+location.search+location.hash,true)",
     )?;
-    let continuation = hook(&shared,"/*region.start*/", "regionViews.set(routeURL(regionState.entry).row.name,eval(regionInitial[1]));regionViews.set(routeURL(destination).row.name,eval(regionInitial[0]));prepared=view();patch(r,prepared);published=nav;stamp();const regionActivate=()=>{traversing=true;try{routeInput(destination,r.querySelector('[data-route-navigate]'));}finally{traversing=false;}};")?;
+    let continuation = hook(&shared,"/*region.start*/", "regionViews.set(routeURL(regionState.entry).row.name,eval(regionInitial[1]));regionViews.set(routeURL(destination).row.name,eval(regionInitial[0]));prepared=view();patch(r,prepared);published=nav;stamp();const regionActivate=()=>{traversing='link';try{routeInput(destination,r.querySelector('[data-route-navigate]'));}finally{traversing=false;}};")?;
     let continuation = format!(
         "{}return regionActivate;}})",
         continuation

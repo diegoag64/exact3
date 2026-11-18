@@ -1,3 +1,4 @@
+# The route source ceiling includes the landing that resolves the emitted route node keys.
 # Several roots and instance-owned scalar state share the existing route transaction runtime.
 # Shipped core: 236 -> 366; URL and development glue bring the total to 406.
 # Growth buys retained root stacks, scalar frames, retirement and browser entry ownership.
@@ -12,4 +13,5 @@
 # The guarded history lookup and confirmation-only retirement add 65 lines.
 # The forward snapshot lookup, scalar template selection and retained seed add 51 lines.
 # Plan-selected route frames and handler arguments enter the view writer directly.
-lines = 1214
+# One line selects the retained-tab guard from declared tabs.
+lines = 1255

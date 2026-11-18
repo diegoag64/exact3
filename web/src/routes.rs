@@ -139,9 +139,9 @@ fn navigation_helpers(plan: &Plan, scroll: bool) -> Result<String, String> {
     )?;
     js.push_str(
         &[
-            "  event.intercept({",
+            "  event.intercept({focusReset:'manual',",
             mode,
-            "handler(){traversing=true;try{routeInput(destination,owner);}finally{traversing=false;",
+            "handler(){traversing='link';try{routeInput(destination,owner);}finally{traversing=false;",
             reset,
             "}}});\n});\n",
         ]
@@ -559,11 +559,52 @@ fn select_template(source: &str, choice: &str, selected: bool) -> String {
     out
 }
 pub(crate) fn session(plan: &Plan, development: bool) -> Result<String, String> {
-    route_session(
-        &scroll_session(&scroll_kinds(plan)),
-        expanded(plan),
-        development,
-        visit_state(plan),
+    use crate::projection::{nodes, props};
+    use exact_kernel::PropId;
+    use exact_plan::{BindingKind, EventKind, Opcode};
+    let (root, _) = plan
+        .nodes_at(None, None)
+        .next()
+        .ok_or("route landing needs a root node")?;
+    let root = format!("r.querySelector('[data-k=n{root}]')");
+    let frames =
+        plan.nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(id, node)| {
+                let binding = node.bindings.iter().map(|b| plan.binding(b)).find(|b| {
+                    b.kind == BindingKind::Prop && b.id == PropId::NavigationKey as u16
+                })?;
+                let item = !crate::active::access(plan, binding.expr, Opcode::LoadItem).is_empty();
+                item.then(|| format!("[data-k^='n{id}[']"))
+            })
+            .collect::<Vec<_>>();
+    let pane = if frames.is_empty() {
+        root
+    } else {
+        format!(
+            r#"r.querySelector(`[data-k$=',"${{visit[0]}}:0"]]']:is({})`)||{root}"#,
+            frames.join(",")
+        )
+    };
+    let overlay = plan.nodes.iter().enumerate().any(|(id, node)| {
+        nodes::plan_element(plan, &node).is_ok_and(|(tag, _)| tag == "dialog")
+            || props::has_prop(plan, id, PropId::Popover)
+            || props::literal(plan, id, PropId::AccessibilityRole).as_deref() == Some("menu")
+    });
+    let blur = plan.handlers.iter().any(|h| h.event == EventKind::Blur);
+    let source = scroll_session(&scroll_kinds(plan), include_str!("route-focus.js"));
+    let source = select_template(&source, "tab-focus", plan.routes.iter().any(|r| r.tab));
+    let session = route_session(&source, expanded(plan), development, visit_state(plan))?;
+    const OVERLAY: &str = "||Array.from(r.querySelectorAll('dialog[open],:popover-open,[role=menu]:not([popover])')).some(routeVisible)";
+    const BLUR: &str = "||document.activeElement?._row?.event?.[0]==='blur'";
+    checked_route_hooks(
+        session,
+        &[
+            ("/*arrival.pane*/", &pane),
+            ("/*arrival.overlay*/", if overlay { OVERLAY } else { "" }),
+            ("/*route.blur*/", if blur { BLUR } else { "" }),
+        ],
     )
 }
 fn route_session(
@@ -590,7 +631,7 @@ pub(crate) fn development(plan: &Plan) -> String {
 }
 #[test]
 fn seeded_route_retirement_requires_one_confirmation_hook() {
-    let source = scroll_session(&[]);
+    let source = scroll_session(&[], "");
     let anchor = "/*route.retire*/";
     for development in [false, true] {
         assert!(route_session(&source, true, development, false).is_ok());
@@ -856,7 +897,7 @@ fn checked_route_hooks(mut script: String, hooks: &[(&str, &str)]) -> Result<Str
 }
 #[test]
 fn seeded_visit_hooks_refuse_absent_and_duplicate_anchors() {
-    let source = scroll_session(&[]);
+    let source = scroll_session(&[], "");
     assert!(route_session(&source, false, false, true).is_ok());
     for &(anchor, _) in VISIT_SESSION {
         assert!(route_session(&source.replacen(anchor, "", 1), false, false, true).is_err());
@@ -1030,7 +1071,7 @@ fn scroll_kinds(plan: &Plan) -> Vec<usize> {
         .collect()
 }
 
-fn scroll_session(kinds: &[usize]) -> String {
+fn scroll_session(kinds: &[usize], landing: &str) -> String {
     let (runtime, save, restore, commit) = if kinds.is_empty() {
         (
             String::new(),
@@ -1056,6 +1097,7 @@ function routeRestore(){let node=routeNode(current().focus,current().focusVisit,
         restore,
         "}\n",
         &runtime,
+        landing,
         include_str!("route-commit.js"),
         "  ",
         commit,

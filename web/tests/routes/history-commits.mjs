@@ -450,6 +450,17 @@ const checks = {
     assertFrame('real modal focus has an independent write', await read(page), {modal:true, focus:'1', active:'dialog-field'});
     assert.equal(await page.evaluate('matrix.modals'), 1, 'one modal effect releases');
   },
+  async 'arrival-heading'({page}) {
+    await click(page,'alternate');
+    await frame(page);
+    assertFrame('the destination header receives focus', await read(page),
+      {url:'/alternate', view:'/alternate', active:'heading'});
+    assert.equal(await page.evaluate('document.activeElement.tabIndex'),-1,'the heading stays out of Tab order');
+    await click(page,'push-effect');
+    await frame(page);
+    assertFrame('a dialog opened by navigation owns focus', await read(page),
+      {url:'/detail', view:'/detail', modal:true, active:'dialog-field'});
+  },
 
   async 'reload-live-offsets'({page}) {
     await page.evaluate("scrollTo(90,330); matrix.node('scroll').scrollTo(70,240); matrix.node('draft').focus({preventScroll:true})");
@@ -1081,6 +1092,7 @@ const specs = [
   ['retained-back-write'],
   ['throwing-blur'],
   ['dialog-focus'],
+  ['arrival-heading'],
   ['reload-live-offsets'],
   ['older-entry-newer-visit'],
   ['listener-rejections'],
