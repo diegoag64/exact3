@@ -207,9 +207,9 @@ pub(super) fn acceptance() {
             .collect();
         durations.push(compile);
         let runs = replay(&jobs, &durations, &early, compile);
-        // The measured native navigation comparisons take 3233.54 s.
-        // The expanded row brings the replay to 10555.138 s warm and 12051.522 s cold.
-        let ceiling = if cold { 12052.0 } else { 10556.0 };
+        // With native navigation and routed turns, the replay measures
+        // 10708.378 s warm and 12204.762 s cold. Round up to whole seconds.
+        let ceiling = if cold { 12205.0 } else { 10709.0 };
         let makespan = finish(&runs);
         println!("OBSERVED_REPLAY cold={cold} makespan={makespan} ceiling={ceiling}");
         assert!(accepts(&jobs, &durations, &runs, &early, ceiling));

@@ -1915,6 +1915,16 @@ builds = "The browser check builds generated publications and replays observed c
 exclusive = ["build-directory", "browser", "bun-install"]
 gate = false
 package = "exact-static-web"
-paths = ["web/tests/control-differential-browser.test.mjs", "web/tests/control-differential", "web/tests/control_differential.rs", "web/src", "kernel/src/control.rs", "runner/src/runner/control.rs", "runner/src/runner/event.rs", "tools/browser/launch.mjs", "package.json", "bun.lock"]
+paths = ["web/tests/control-differential-browser.test.mjs", "web/tests/control-differential", "web/tests/control_differential.rs", "web/tests/support/differential.mjs", "web/tests/support/differential.rs", "web/src", "kernel/src/control.rs", "runner/src/runner/control.rs", "runner/src/runner/event.rs", "tools/browser/launch.mjs", "package.json", "bun.lock"]
 requires = ["command -v bun"]
 reason = "Generated release and development pages replay native browser observations through the runner, check rebuilt projections and retain seeds for control conversion, cancellation and unread repair."
+
+[[unit]]
+check = "CARGO_INCREMENTAL=0 bun test web/tests/routed-turn-differential-browser.test.mjs"
+prepare = "bun install --frozen-lockfile"
+builds = "The browser check builds generated publications and replays routed turns through the runner."
+exclusive = ["build-directory", "browser", "bun-install"]
+gate = false
+paths = ["web/tests/routed-turn-differential-browser.test.mjs", "web/tests/routed-turn-differential", "web/tests/routed_turn_differential.rs", "web/tests/support/differential.mjs", "web/tests/support/differential.rs", "web/tests/routes-publication.mjs", "apps/web-fixture/turn-shop/back-members", "apps/hello/app.json", "web/src", "runner/src", "route/src", "kernel/src", "engine/interim/src", "contract", "tools/browser/launch.mjs", "package.json", "bun.lock"]
+requires = ["command -v bun"]
+reason = "Generated release and development journeys compare the router, accepted state and visible bindings with the runner and cold publications. Seeded faults validate refusal, section membership and navigation frame findings."

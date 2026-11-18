@@ -1,3 +1,5 @@
+import { random } from '../support/differential.mjs';
+
 const kinds = ['checkbox', 'switch', 'select', 'range', 'text'];
 const placements = ['plain', 'for', 'list', 'virtual', 'conditional'];
 const gates = ['open', 'disabled', 'fieldset', 'inert'];
@@ -163,13 +165,7 @@ export function* sequences(f, extra) {
     yield ['repeat:write:g:write', ['write', 'g', 'write']];
   }
   for (let seed = 0; seed < extra; seed++) {
-    let word = (0x9e3779b9 ^ Math.imul(seed + 1, 0x85ebca6b)) >>> 0;
-    const next = () => {
-      word ^= word << 13;
-      word ^= word >>> 17;
-      word ^= word << 5;
-      return word >>> 0;
-    };
+    const next = random(seed);
     yield [`seed:${seed}`, Array.from({length: 1 + seed % 6}, () => steps[next() % steps.length])];
   }
 }

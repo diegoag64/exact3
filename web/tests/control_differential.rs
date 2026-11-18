@@ -1,9 +1,12 @@
 use exact_kernel::{Kernel, NodeRef, PropId};
 use exact_runner::{ControlValue, Event, Runner, RunnerLinks};
-use exact_static_web::{build, Build};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, path::Path, thread};
+use std::{collections::BTreeMap, fs, path::Path};
+
+#[path = "support/differential.rs"]
+mod differential;
+use differential::fixture_jobs;
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -74,47 +77,9 @@ fn control_differential_exchange() {
     }
 }
 
-fn fixture_jobs<T, U>(items: &[T], run: impl Fn(&T) -> U + Sync) -> Vec<U>
-where
-    T: Sync,
-    U: Send,
-{
-    let workers = thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 8));
-    thread::scope(|scope| {
-        let jobs: Vec<_> = items
-            .chunks(items.len().div_ceil(workers).max(1))
-            .map(|chunk| scope.spawn(|| chunk.iter().map(&run).collect::<Vec<_>>()))
-            .collect();
-        jobs.into_iter()
-            .flat_map(|job| job.join().unwrap())
-            .collect()
-    })
-}
-
 fn publish(root: &Path, fixtures: &[Fixture]) {
     let results = fixture_jobs(fixtures, |f| {
-        let app = root.join("apps").join(&f.id);
-        fs::create_dir_all(&app).unwrap();
-        fs::write(
-            app.join("app.json"),
-            include_str!("../../apps/hello/app.json"),
-        )
-        .unwrap();
-        fs::write(app.join("app.contract"), &f.source).unwrap();
-        ["release", "development"].map(|mode| {
-            let out = root.join("sites").join(&f.id).join(mode);
-            let result = build(&Build {
-                app: app.clone(),
-                out,
-                development: mode == "development",
-                fragment: None,
-            });
-            if result.exit_code == 0 {
-                None
-            } else {
-                Some(format!("{}/{}: {:?}", f.id, mode, result.findings))
-            }
-        })
+        differential::publish(root, &f.id, &f.source, [], &["release", "development"])
     });
     let refused: Vec<_> = results.into_iter().flatten().flatten().collect();
     let total = fixtures.len() * 2;

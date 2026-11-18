@@ -3,15 +3,7 @@ import { join } from 'node:path';
 import { fixtureReady } from '../support/browser.mjs';
 import { isMark, keys } from './generate.mjs';
 
-function attach(source, anchor, substitute, expected) {
-  const pattern = typeof anchor === 'string' ? new RegExp(RegExp.escape(anchor), 'g')
-    : new RegExp(anchor.source, 'g');
-  const count = [...source.matchAll(pattern)].length;
-  if (count !== expected) throw new Error(`Expected ${expected} attachments for ${anchor}, found ${count}`);
-  return source.replace(pattern, substitute);
-}
-
-export const once = (source, anchor, substitute) => attach(source, anchor, substitute, 1);
+import { attach, once } from '../support/differential.mjs';
 
 const observe = 'n._cancelled=false;n._observed=controlRead(n)}const event=';
 export const mutations = {

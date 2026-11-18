@@ -3,8 +3,9 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { availableParallelism, tmpdir } from 'node:os';
 import { cdpBrowser } from '../../tools/browser/launch.mjs';
-import { audit, differences, findingKey, findings, identical, shortest, signature } from './control-differential/compare.mjs';
-import { driver, mutations, once, site } from './control-differential/drive.mjs';
+import { differences, findings } from './control-differential/compare.mjs';
+import { audit, findingKey, identical, shortest, signature, once, selectedSeed, awaitedPrefixes, groupedFindings } from './support/differential.mjs';
+import { driver, mutations, site } from './control-differential/drive.mjs';
 import { contract, fixtures, sequences } from './control-differential/generate.mjs';
 import awaited from './control-differential/awaited.json';
 
@@ -30,8 +31,8 @@ test('the probe refuses missing and duplicate anchors before a browser run', () 
 test('the awaited prefixes reject both new findings and stale entries', () => {
   const known = ['turns','select','release','pair:Escape:change',2];
   const other = ['reads','select','release','pair:Escape:change',2];
-  expect(audit([known],[known])).toEqual([]);
-  expect(audit([other],[known])).toEqual([
+  expect(audit([known],[known], 'control')).toEqual([]);
+  expect(audit([other],[known], 'control')).toEqual([
     `Unexpected control prefix ${JSON.stringify(other)}`,
     `Stale awaited control prefix ${JSON.stringify(known)}`,
   ]);
@@ -39,7 +40,6 @@ test('the awaited prefixes reject both new findings and stale entries', () => {
 
 const modes = ['release', 'development'];
 const defaultSeeds = 6;
-const selectedSeed = (seed, count) => !seed.startsWith('seed:') || Number(seed.slice(5)) < count;
 const cargo = async root => {
   const child = Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','control_differential',
     '--','--ignored','--nocapture'], {
@@ -71,15 +71,6 @@ function table(rows) {
 const traceKey = t => `${t.fixture}/${t.mode}/${t.seed}`;
 const unprobed = new Set(['pair:input:bump', 'pair:down:bump', 'pair:down:toggle', 'pair:g:write',
   'interrupt:input:cancel:change', 'interrupt:down:cancel:change', 'repeat:write:g:write']);
-
-function awaitedPrefixes() {
-  return Object.entries(awaited).flatMap(([classification, causes]) => {
-    if (classification !== 'PRODUCT' && classification !== 'UNDECIDED') {
-      throw Error(`Resolve ${classification} findings in the comparison before recording them`);
-    }
-    return Object.values(causes).flat();
-  });
-}
 
 async function driveJobs(browser, jobs) {
   const tracesByJob = Array(jobs.length);
@@ -229,7 +220,7 @@ test('generated native controls agree with the runner except the awaited prefixe
   const requested = Number(process.env.EXACT_CONTROL_DIFFERENTIAL_SEEDS ?? defaultSeeds);
   expect(Number.isSafeInteger(requested) && requested >= 0, 'seed count must be a nonnegative integer').toBe(true);
   const extra = Math.max(defaultSeeds, requested);
-  const expectedPrefixes = awaitedPrefixes().filter(([, , , seed]) => selectedSeed(seed, extra));
+  const expectedPrefixes = awaitedPrefixes(awaited).filter(([, , , seed]) => selectedSeed(seed, extra));
   const root = await mkdtemp(resolve(tmpdir(), 'exact-control-differential-'));
   const results = resolve(process.env.EXACT_CONTROL_DIFFERENTIAL_REPORT ?? 'target/control-differential.md');
   const generated = fixtures();
@@ -324,7 +315,7 @@ test('generated native controls agree with the runner except the awaited prefixe
     const summary = `${generated.length} generated fixtures, ${normal.length} sequences, ${scheduled} steps, ${extra} additional seeds per fixture and mode`;
     const seconds = (end, begin) => ((end - begin) / 1000).toFixed(2);
     const timings = `Wall ${seconds(performance.now(), start)} s. Publish ${seconds(published, start)} s, browser ${seconds(driven, published)} s, replay ${seconds(replayed, driven)} s, and rebuild and report ${seconds(performance.now(), replayed)} s.`;
-    problems.push(...audit(signatures, expectedPrefixes));
+    problems.push(...audit(signatures, expectedPrefixes, 'control'));
     const kinds = Object.fromEntries([...new Set(generated.map(f => f.kind))].map(kind =>
       [kind, generated.filter(f => f.kind === kind).length]));
     const lengths = Array.from({length:6}, (_, i) => normal.filter(t => t.steps.length === i + 1).length);
@@ -338,7 +329,7 @@ test('generated native controls agree with the runner except the awaited prefixe
       '', '## Incomplete traces and page errors', '', ...[...new Set(problems)].sort()].join('\n') + '\n';
     await Bun.write(results, report);
     await Bun.write(results + '.json', JSON.stringify({pinned:signatures, rows, fixed,
-      surfaceRows:surfaces, summary, timings, rebuilt:rebuilt.count, signals, work, kinds, lengths}, null, 2) + '\n');
+      surfaceRows:surfaces, inventory:groupedFindings([...rows,...surfaces],awaited), summary, timings, rebuilt:rebuilt.count, signals, work, kinds, lengths}, null, 2) + '\n');
     console.info(`${summary}. ${timings} ${rows.length} main rows, ${surfaces.length} publication rows. Report ${results}`);
     expect(problems.length, `${results} lists every refusal or unexpected prefix`).toBe(0);
   } finally {
