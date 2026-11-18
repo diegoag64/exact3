@@ -1,3 +1,14 @@
+// Compact after a fourfold fall, so deletion history cannot retain peak storage.
+class Storage {
+  constructor(rows) {this.raw=new Map(rows);this.peak=this.raw.size;}
+  get size() {return this.raw.size;}
+  get(key) {return this.raw.get(key);}
+  has(key) {return this.raw.has(key);}
+  set(key,value) {this.raw.set(key,value);this.peak=Math.max(this.peak,this.raw.size);return this;}
+  delete(key) {const removed=this.raw.delete(key);if(this.peak>4*this.size){this.raw=new Map(this.raw);this.peak=this.size;}return removed;}
+  entries() {return this.raw.entries();}
+  [Symbol.iterator]() {return this.entries();}
+}
 /*primitives*/
 const encoder=new TextEncoder(), decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
 export function write(m,work) {
@@ -54,6 +65,7 @@ export function read(input,work) {
   m.kind=field('kind','u8'); const spec=layout[m.kind]; if(!spec) throw Failure.Malformed;
   for(const f of spec.fields) {const [n,t]=f.split(':');m[n]=field(n,t);}
   if(spec.zero_correlation&&m.envelope.correlation!==0n) throw Failure.Malformed;
+  /*read-result*/
   return m;
 }
 // postMessage transfers this buffer; successful posting detaches every sender view.
@@ -70,56 +82,30 @@ export function receive(table,context,bytes,check,work) {
   }
   const admission=admitted(table,context,frame,true,work);let decision=admission.decision;
   if(decision.verdict===Verdict.Accepted&&layout[frame.kind].name==='Reply'&&frame.failure===Failure.None) {
+    const entry=admission.entry;entry.phase=Phase.Checking;
     let typed=false;try {typed=check(frame,admission.entry);} catch {}
-    decision=valueDecision(typed);
+    if(entry.phase===Phase.Checking)entry.phase=Phase.Live;
+    decision=admitted(table,context,frame,true,work).decision;
+    if(decision.verdict===Verdict.Accepted)decision=valueDecision(typed);
   }
   return {frame,decision};
 }
 
-export function setOwner(entry,owner) {
-  if(entry.owner===Owner.Gone) return false;
-  entry.owner=owner;
-  const cancel=entry.phase===Phase.Live&&(owner===Owner.Inactive||owner===Owner.Gone);
-  if(cancel) entry.phase=Phase.Cancelled;
-  return cancel;
-}
+export function setOwner(entry,owner) {return Reference.ownerTransition(entry,owner);}
 
 export class Reference {
-  constructor(session,work) {this.session=session;this.generations=new Entries();this.lastGeneration=0n;this.lastCorrelation=0n;this.entries=new Entries();this.sources=new Entries();/*reference-work*/}
-  start() {
-    if(this.lastGeneration===0xffffffffffffffffn) throw Error('generation exhausted; end this session');
-    this.generations.set(++this.lastGeneration,true);return this.lastGeneration;
-  }
-  issue(carrier_generation,source,generation,signature) {
-    if(!this.generations.has(carrier_generation)) throw Failure.Retired;
-    if(typeof signature!=='bigint'||signature<0n||signature>0xffffffffffffffffn)throw Failure.Malformed;
-    if(encoder.encode(source).length>MAX_TEXT)throw Failure.PayloadTooLarge;
-    if(this.lastCorrelation===0xffffffffffffffffn) throw Error('correlation exhausted; end this session');
-    const correlation=++this.lastCorrelation;
-    this.entries.set(correlation,{session:this.session,generation,carrier_generation,owner:Owner.Active,phase:Phase.Live,signature});
-    this.sources.set(correlation,source);return correlation;
-  }
-  setOwner(correlation,owner) {
-    const entry=this.entries.get(correlation),cancelled=entry?setOwner(entry,owner):false;
-    if(cancelled) {this.entries.delete(correlation);this.sources.delete(correlation);}
-    return cancelled;
-  }
+  constructor(session,work) {this.session=session;this.suspended=false;this.generations=new Entries();this.lastGeneration=0n;this.lastCorrelation=null;this.entries=new Entries();this.sources=new Entries();/*reference-work*/}
+  /*lifecycle*/
+  retainedSlots() {return this.entries.peak+this.sources.peak+this.generations.peak;}
   remembered() {return 2+this.generations.size+this.entries.size+this.sources.size;}
-  retire(generation,failure) {
-    this.generations.delete(generation);const ended=[];
-    for(const [correlation,entry] of this.entries) if(entry.carrier_generation===generation) {
-      ended.push({correlation,source:this.sources.get(correlation),failure});this.entries.delete(correlation);this.sources.delete(correlation);
-    }
-    return ended;
-  }
   receive(carrier_generation,generation,bytes,check,work) {
     /*entry-work*/
-    const c={session:this.session,generation,carrier_generation,suspended:false,highest_correlation:this.lastCorrelation,retired_generation:this.generations.has(carrier_generation)?0n:carrier_generation};
-    const result=receive(this.entries,c,bytes,check,work);
+    const c={session:this.session,generation,carrier_generation,suspended:this.suspended,highest_correlation:this.lastCorrelation??0n,retired_generation:this.generations.has(carrier_generation)?0n:carrier_generation};
+    const result=receive(this.entries,c,bytes,(frame,entry)=>{try{return check(frame,entry);}finally{c.suspended=this.suspended;c.retired_generation=this.generations.has(carrier_generation)?0n:carrier_generation;}},work);
     const failure=result.decision.verdict===Verdict.VersionDisagreement?Failure.VersionDisagreement:
-      [Verdict.Control,Verdict.Accepted].includes(result.decision.verdict)&&retiringFailures.includes(result.frame?.failure)?result.frame.failure:undefined;
+      result.decision.verdict===Verdict.Control&&retiringFailures.includes(result.frame?.failure)?result.frame.failure:undefined;
     result.ended=failure!==undefined?this.retire(carrier_generation,failure):[];
-    if(failure===undefined&&result.decision.spend) {this.entries.delete(result.frame.envelope.correlation);this.sources.delete(result.frame.envelope.correlation);}
+    if(failure===undefined&&result.decision.spend) {this.spend(result.frame.envelope.correlation);}
     return result;
   }
 }

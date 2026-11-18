@@ -132,8 +132,8 @@ native_spend = false
 rule = "1177.023/step1-order"
 [[trace]]
 case = "trap"
-wire = "Accepted"
-wire_spend = true
+wire = "Malformed"
+wire_spend = false
 native = "Accepted"
 native_spend = true
 rule = "1177.023/step1-order"
@@ -223,3 +223,10 @@ wire_spend = true
 native = "CommitRefused"
 native_spend = true
 rule = "1177.023/step1-order"
+
+[[missing]]
+case = "zero-correlation"
+wire = "UnknownCorrelation"
+wire_spend = false
+rule = "1177.023/step1-numbers"
+gap = "native interface has no independent correlation input"

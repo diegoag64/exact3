@@ -28,6 +28,10 @@ pub fn page_pair(
         if let Some(object) = row.as_object_mut() {
             object.remove("counts");
             object.remove("elapsed_ms");
+            if object.contains_key("bounded") {
+                object.remove("burst");
+                object.remove("retire");
+            }
         }
         row
     };
@@ -123,6 +127,10 @@ fn rust_mode(name: &str, source: &str, check: &str, release: bool) -> bool {
         String::from_utf8_lossy(&compiled.stderr)
     );
     let output = Command::new(binary).arg("--nocapture").output().unwrap();
-    eprintln!("{name}: {}", String::from_utf8_lossy(&output.stdout));
+    eprintln!(
+        "{name}: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     output.status.success()
 }

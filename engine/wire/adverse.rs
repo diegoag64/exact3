@@ -5,13 +5,14 @@ pub fn script(source: &str, counted: bool) -> Result<String, String> {
         (
             "/*primitives*/",
             include_str!("src/counting.js"),
-            "export const Entries=Map;",
+            "export const Entries=Storage;",
         ),
         (
             "/*read-view*/",
             "if(type==='bytes')part=tracked(part,work,'payload_read');",
             "",
         ),
+        ("/*read-result*/", "for(const f of spec.fields){const [n,t]=f.split(':');if(t==='bytes')m[n]=m[n][copied]??m[n];}", ""),
         (
             "/*write-view*/",
             "if(type==='bytes')bytes=tracked(bytes,work,'payload_written');",
@@ -28,15 +29,19 @@ pub fn script(source: &str, counted: bool) -> Result<String, String> {
             "",
         ),
     ] {
-        let count = out.matches(anchor).count();
-        if count != 1 {
-            return Err(format!(
-                "{anchor}: expected one hook, found {count}; restore its declared location"
-            ));
-        }
-        out = out.replace(anchor, if counted { code } else { release });
+        out = attach(&out, anchor, if counted { code } else { release })?;
     }
     Ok(out)
+}
+
+pub fn attach(source: &str, anchor: &str, code: &str) -> Result<String, String> {
+    let count = source.matches(anchor).count();
+    if count != 1 {
+        return Err(format!(
+            "{anchor}: expected one hook, found {count}; restore its declared location"
+        ));
+    }
+    Ok(source.replace(anchor, code))
 }
 
 /// Length admission precedes tag validation and allocates no blobs.
@@ -95,129 +100,6 @@ pub fn framing(t: &toml::Value) -> (String, String) {
     (rs, js)
 }
 
-fn number(c: &toml::Value, k: &str, d: i128) -> i128 {
-    c.get(k)
-        .and_then(toml::Value::as_integer)
-        .map(i128::from)
-        .unwrap_or(d)
-}
-fn flag(c: &toml::Value, k: &str) -> bool {
-    c.get(k).and_then(toml::Value::as_bool).unwrap_or(false)
-}
-fn atom(t: &toml::Value, c: &toml::Value, s: &str) -> i128 {
-    let text = |k: &str, d: &str| {
-        c.get(k)
-            .and_then(toml::Value::as_str)
-            .unwrap_or(d)
-            .to_string()
-    };
-    let absent = flag(c, "unknown") || text("message", "Reply") == "Control";
-    let b = match s {
-        "true" => true,
-        "false" => false,
-        "entry.is_none()" => absent,
-        "entry.is_some()" => !absent,
-        "c.suspended" => flag(c, "suspended"),
-        "typed" => c
-            .get("typed")
-            .and_then(toml::Value::as_bool)
-            .unwrap_or(true),
-        "m.success()" => text("failure", "None") == "None" && text("message", "Reply") == "Reply",
-        _ => {
-            return match s {
-                "m.envelope.session" => number(c, "session", 7),
-                "c.session" => 7,
-                "m.envelope.generation" => number(c, "generation", 3),
-                "c.carrier_generation" => 3,
-                "c.retired_generation" => {
-                    if flag(c, "retired") {
-                        3
-                    } else {
-                        0
-                    }
-                }
-                "m.envelope.correlation" => {
-                    if text("message", "Reply") == "Control" {
-                        0
-                    } else {
-                        11
-                    }
-                }
-                "c.highest_correlation" => number(c, "highest_correlation", 0),
-                "e.session" => {
-                    if absent {
-                        0
-                    } else {
-                        number(c, "entry_session", 7)
-                    }
-                }
-                "e.generation" => {
-                    if absent {
-                        0
-                    } else {
-                        number(c, "entry_generation", 3)
-                    }
-                }
-                "e.carrier_generation" => {
-                    if absent {
-                        0
-                    } else {
-                        number(c, "entry_carrier_generation", 3)
-                    }
-                }
-                "c.generation" => number(c, "ui_generation", 3),
-                "kind" => t["message"][text("message", "Reply")]["id"]
-                    .as_integer()
-                    .unwrap()
-                    .into(),
-                "e.owner" => enum_code(t, "Owner", &text("owner", "Active")),
-                "e.phase" => enum_code(t, "Phase", &text("phase", "Live")),
-                _ if s.starts_with("${") => t["message"][&s[2..s.len() - 1]]["id"]
-                    .as_integer()
-                    .unwrap()
-                    .into(),
-                _ if s.contains("::") => {
-                    let (kind, name) = s.split_once("::").unwrap();
-                    enum_code(t, kind, name)
-                }
-                other => other
-                    .parse()
-                    .unwrap_or_else(|_| panic!("unknown rule operand {other}")),
-            }
-        }
-    };
-    i128::from(b)
-}
-fn enum_code(t: &toml::Value, kind: &str, name: &str) -> i128 {
-    t["enum"][kind]
-        .as_array()
-        .unwrap()
-        .iter()
-        .position(|v| v.as_str() == Some(name))
-        .unwrap() as i128
-}
-fn condition(t: &toml::Value, c: &toml::Value, s: &str) -> bool {
-    if s.contains(" || ") {
-        return s.split(" || ").any(|s| condition(t, c, s));
-    }
-    if s.contains(" && ") {
-        return s.split(" && ").all(|s| condition(t, c, s));
-    }
-    for op in [" != ", " == ", " <= "] {
-        if let Some((a, b)) = s.split_once(op) {
-            let (a, b) = (atom(t, c, a), atom(t, c, b));
-            return match op {
-                " != " => a != b,
-                " == " => a == b,
-                _ => a <= b,
-            };
-        }
-    }
-    if let Some(s) = s.strip_prefix('!') {
-        return !condition(t, c, s);
-    }
-    atom(t, c, s) != 0
-}
 fn expected(t: &toml::Value, c: &toml::Value) -> (String, bool, String) {
     let faults = c
         .get("corrupts")
@@ -240,11 +122,11 @@ fn expected(t: &toml::Value, c: &toml::Value) -> (String, bool, String) {
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| condition(t, c, r["condition"].as_str().unwrap()))
+        .find(|r| super::policy::evaluate(t, c, &r["test"]) != 0)
         .unwrap();
     (
         row["verdict"].as_str().unwrap().into(),
-        flag(row, "spend"),
+        super::policy::flag(row, "spend"),
         row["rule"].as_str().unwrap().into(),
     )
 }
@@ -307,11 +189,6 @@ pub fn cases(t: &toml::Value) -> toml::Value {
             {
                 compatible = false;
             }
-            if faults.iter().any(|v| v.as_str() == Some("oversized"))
-                && c.get("message").and_then(toml::Value::as_str) == Some("Control")
-            {
-                compatible = false;
-            }
             let message = c
                 .get("message")
                 .and_then(toml::Value::as_str)
@@ -332,7 +209,7 @@ pub fn cases(t: &toml::Value) -> toml::Value {
                 compatible = false;
             }
             if (c.get("typed").and_then(toml::Value::as_bool) == Some(false)
-                || flag(&c, "malformed"))
+                || super::policy::flag(&c, "malformed"))
                 && message != "Reply"
             {
                 compatible = false;

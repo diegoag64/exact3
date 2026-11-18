@@ -1,4 +1,6 @@
-mod generation;
+mod adverse;
+mod lifecycle;
+mod policy;
 use std::{env, fs, path::PathBuf};
 use toml::Value;
 fn strings(v: &Value) -> Vec<&str> {
@@ -20,7 +22,9 @@ fn main() {
         "src/runtime.rs",
         "src/runtime.js",
         "src/counting.js",
-        "generation.rs",
+        "adverse.rs",
+        "policy.rs",
+        "lifecycle.rs",
     ] {
         println!("cargo:rerun-if-changed={path}");
     }
@@ -40,11 +44,11 @@ fn main() {
     for (name, values) in t["enum"].as_table().unwrap() {
         let names = strings(values);
         rs += &format!(
-            "#[derive(Clone,Copy,Debug,PartialEq,Eq)] #[repr(u8)] pub enum {name} {{ {} }}",
+            "#[derive(Clone,Copy,Debug,PartialEq,Eq,Default)] #[repr(u8)] pub enum {name} {{ {} }}",
             names
                 .iter()
                 .enumerate()
-                .map(|(i, n)| format!("{n}={i}"))
+                .map(|(i, n)| format!("{}{n}={i}", if i == 0 { "#[default]" } else { "" }))
                 .collect::<Vec<_>>()
                 .join(",")
         );
@@ -114,7 +118,7 @@ fn main() {
         serde_json::to_string(&refusals).unwrap()
     );
     for (name, state) in t["state"].as_table().unwrap() {
-        rs += &format!("#[derive(Clone,Copy,Debug)] pub struct {name}{{");
+        rs += &format!("#[derive(Clone,Copy,Debug,Default)] pub struct {name}{{");
         for (n, ty) in fields(&state["fields"]) {
             rs += &format!("pub {n}:{ty},");
         }
@@ -209,23 +213,16 @@ fn main() {
         "const envelope={};\n",
         serde_json::to_string(&strings(&t["envelope"]["fields"])).unwrap()
     );
-    rs += "/// Match a successfully read frame; typed is the page door plan-type check.\nfn admitted(table:&mut impl Outstanding,c:Context,m:&Frame,typed:bool)->(Decision,Option<Entry>) { let entry=table.lookup(m.envelope.correlation); let e=entry.unwrap_or_default(); let kind=m.message.kind();";
+    rs += "/// Match a successfully read frame; typed is the page door plan-type check.\n#[allow(unused_parens)] fn admitted(table:&mut impl Outstanding,c:Context,m:&Frame,typed:bool)->(Decision,Option<Entry>) { let entry=table.lookup(m.envelope.correlation); let e=entry.unwrap_or_default(); let kind=m.message.kind();";
     js += "function admitted(table,c,m,typed,work) { const entry=table.get(m.envelope.correlation); const e=entry??{session:0n,generation:0n,carrier_generation:0n,owner:Owner.Active,phase:Phase.Live,signature:0n}; const kind=m.kind;\n";
     for rule in t["match"].as_array().unwrap() {
-        let mut expr = rule["condition"].as_str().unwrap().to_string();
-        for (name, m) in messages {
-            expr = expr.replace(&format!("${{{name}}}"), &m["id"].to_string());
-        }
+        let expr = policy::emit(&t, &rule["test"], false);
         let verdict = rule["verdict"].as_str().unwrap();
         let spend = rule.get("spend").and_then(Value::as_bool).unwrap_or(false);
         rs += &format!(
             "if {expr} {{return (Decision{{verdict:Verdict::{verdict},spend:{spend}}},entry)}}\n"
         );
-        let expr = expr
-            .replace("entry.is_none()", "entry === undefined")
-            .replace("entry.is_some()", "entry !== undefined")
-            .replace("::", ".")
-            .replace("m.success()", "m.failure === Failure.None");
+        let expr = policy::emit(&t, &rule["test"], true);
         js += &format!(
             "if ({expr}) return {{decision:{{verdict:Verdict.{verdict},spend:{spend}}},entry}};\n"
         );
@@ -252,11 +249,14 @@ fn main() {
             ";}}\n"
         };
     }
-    let (framing_rs, framing_js) = generation::framing(&t);
+    let (framing_rs, framing_js) = adverse::framing(&t);
     rs += &framing_rs;
     js += &framing_js;
+    let (lifecycle_rs, lifecycle_js) = lifecycle::generate(&t);
     rs += &fs::read_to_string("src/runtime.rs").unwrap();
-    js += &fs::read_to_string("src/runtime.js").unwrap();
+    rs += &lifecycle_rs;
+    let runtime_js = fs::read_to_string("src/runtime.js").unwrap();
+    js += &adverse::attach(&runtime_js, "/*lifecycle*/", &lifecycle_js).unwrap();
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let mut samples = "fn specimens()->Vec<Frame> {vec![".to_string();
     for (name, m) in messages {
@@ -281,19 +281,20 @@ fn main() {
     samples += "]}";
     fs::write(
         out.join("cases.json"),
-        serde_json::to_string(&generation::cases(&t)).unwrap(),
+        serde_json::to_string(&adverse::cases(&t)).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        out.join("lifecycle.json"),
+        serde_json::to_string(&lifecycle::cases(&t)).unwrap(),
     )
     .unwrap();
     fs::write(out.join("samples.rs"), samples).unwrap();
     fs::write(out.join("wire.rs"), rs).unwrap();
-    fs::write(
-        out.join("wire.mjs"),
-        generation::script(&js, false).unwrap(),
-    )
-    .unwrap();
+    fs::write(out.join("wire.mjs"), adverse::script(&js, false).unwrap()).unwrap();
     fs::write(
         out.join("wire.dev.mjs"),
-        generation::script(&js, true).unwrap(),
+        adverse::script(&js, true).unwrap(),
     )
     .unwrap();
 }

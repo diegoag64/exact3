@@ -7,6 +7,52 @@ for(const row of input) {
   const counts=work(),started=performance.now();
   if(row.repairs) {result.push({repairs:w.repairs});continue;}
   try {
+    if(row.survivorStorage) {
+      const state=new w.Reference(7n,counts),g=state.start(),other=row.other?state.start():g;
+      const survivor=state.issue(other,'survivor',3n,0n),calls=[];
+      const frame={envelope:{version:w.VERSION,session:7n,generation:g,correlation:0n},kind:2,failure:0,detail:'',payload:new Uint8Array()};
+      let bounded=true;counts.lookups=0;for(let i=0;i<row.n;i++)calls.push(state.issue(g,'burst',3n,0n));
+      for(const a of calls){frame.envelope.correlation=a;const got=state.receive(g,3n,w.write(frame,counts),()=>true,counts);if(got.decision.verdict!==w.Verdict.Accepted)throw Error('burst refused');if(state.retainedSlots()>4*(state.remembered()-2))bounded=false;}
+      const burst=counts.lookups;counts.lookups=0;const ended=state.retire(g,w.Failure.Trap);
+      const out={bounded,burst,retire:counts.lookups,remaining:state.entries.size,ended:ended.length,slots:state.retainedSlots(),elapsed_ms:performance.now()-started};
+      if(row.other&&state.retire(other,w.Failure.Trap)[0].correlation!==survivor)throw Error('survivor lost');
+      result.push(out);continue;
+    }
+    if(row.lifecycleCase?.operation==='checker')row.reentrant=row.lifecycleCase.action;
+    if(row.lifecycleCase&&row.lifecycleCase.operation!=='checker') {
+      const c=row.lifecycleCase,state=new w.Reference(7n),g=state.start();let checks=0,ended=[],a,restarted;
+      const frame={envelope:{version:w.VERSION,session:7n,generation:g,correlation:0n},kind:2,failure:0,detail:'',payload:new Uint8Array()};
+      const deliver=()=>state.receive(g,3n,w.write(frame,counts),()=>{checks++;if(c.operation==='throw')throw Error('checker failed');return true;},counts);
+      if(c.operation==='zero') {if(c.issued)state.issue(g,'a',3n,0n);}
+      else {
+        a=state.issue(g,'a',3n,0n);frame.envelope.correlation=a;
+        if(c.operation!=='restart')state.issue(g,'b',3n,0n);
+      }
+      if(c.operation==='retire') {state.setOwner(a,w.Owner[c.owner]);state.setSuspended(c.suspended);frame.kind=c.event==='Control'?5:2;frame.failure=w.Failure[c.failure];if(frame.kind===5)frame.envelope.correlation=0n;}
+      if(c.operation==='suspend')state.setSuspended(true);
+      if(c.operation==='cancel') {state.setOwner(a,w.Owner[c.owner]);state.setOwner(a,w.Owner.Active);}
+      if(c.operation==='duplicate')deliver();
+      if(c.operation==='restart') {ended=state.retire(g,w.Failure.Retired);const next=state.start(),b=state.issue(next,'next',3n,0n);restarted=next>g&&b>a;}
+      const got=deliver();ended.push(...got.ended);
+      const out={verdict:got.decision.verdict,spend:got.decision.spend,remaining:state.entries.size,checks,ended:ended.length,named:ended.map(e=>e.source).sort()};
+      if(c.operation==='suspend') {state.setSuspended(false);out.resumed=deliver().decision.verdict;}
+      if(c.operation==='throw')out.redelivery=deliver().decision.verdict;
+      if(c.operation==='restart')out.monotonic=restarted;
+      result.push(out);continue;
+    }
+    if(row.reentrant) {
+      const state=new w.Reference(7n),g=state.start(),a=state.issue(g,'a',3n,0n);
+      const frame={envelope:{version:w.VERSION,session:7n,generation:g,correlation:a},kind:2,failure:0,detail:'',payload:new Uint8Array()};
+      const bytes=w.write(frame,counts);let checks=0,nested,ended=[];
+      const got=state.receive(g,3n,bytes,()=>{
+        checks++;
+        if(row.reentrant==='retire')ended=state.retire(g,w.Failure.Trap);
+        if(row.reentrant==='cancel')state.setOwner(a,w.Owner.Inactive);
+        if(row.reentrant==='duplicate')nested=state.receive(g,3n,bytes,()=>{checks++;return true;},counts).decision;
+        return true;
+      },counts);
+      result.push({verdict:got.decision.verdict,spend:got.decision.spend,checks,nested:nested?.verdict,ended:ended.length,named:ended.map(e=>e.source).sort(),remaining:state.entries.size});continue;
+    }
     if(row.cancellation) {
       const state=new w.Reference(7n),generation=state.start(),frame=w.read(Uint8Array.from(row.bytes),counts);
       frame.envelope.generation=generation;let checks=0,last,retained=0,revivals=0;
@@ -38,7 +84,7 @@ for(const row of input) {
       if(!state.setOwner(cancelled,w.Owner.Inactive))throw Error('owner cancellation refused');const cancelKeys=counts.lookups;
       counts.lookups=0;const ended=state.retire(generation,w.Failure.Trap);
       if(ended.length!==row.n-1||state.entries.size!==0)throw Error('retirement incomplete');
-      result.push({n:row.n,past:row.past,start_keys:startKeys,issue_keys:issueKeys,reply_keys:replyKeys,cancel_keys:cancelKeys,retire_keys:counts.lookups,retire_bound:1+4*row.n,elapsed_ms:performance.now()-started});continue;
+      result.push({n:row.n,past:row.past,start_keys:startKeys,issue_keys:issueKeys,reply_keys:replyKeys,cancel_keys:cancelKeys,retire_keys:counts.lookups,retire_bound:1+16+80*row.n,elapsed_ms:performance.now()-started});continue;
     }
     if(row.history) {
       const state=new w.Reference(7n),generation=state.start();
@@ -71,6 +117,7 @@ for(const row of input) {
       const c={...row.context,session:BigInt(row.context.session),generation:BigInt(row.context.generation),carrier_generation:BigInt(row.context.carrier_generation),retired_generation:BigInt(row.context.retired_generation??0),highest_correlation:BigInt(row.context.highest_correlation??0)};
       const table=new w.Entries(row.entries.map(([k,e])=>[BigInt(k),{...e,session:BigInt(e.session),generation:BigInt(e.generation),carrier_generation:BigInt(e.carrier_generation),signature:BigInt(e.signature??0)}]),counts);
       for(const owner of row.transitions??[]) w.setOwner(table.get(11n),owner);
+      if(row.direct) {const frame=w.read(Uint8Array.from(row.bytes),counts);result.push({decision:w.matching(table,c,frame,row.typed,counts),counts});continue;}
       let checks=0;
       const got=w.receive(table,c,Uint8Array.from(row.bytes),(frame,entry)=>{checks++;if(row.throwChecker) throw Error('invalid value');if(row.signatures) return entry?.session===7n&&String(frame.payload)===String(row.signatures[entry.signature.toString()]);return row.typed;},counts);
       if(row.direct&&got.frame) got.decision=w.matching(table,c,got.frame,row.typed,counts);

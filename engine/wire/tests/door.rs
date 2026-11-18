@@ -15,6 +15,10 @@ fn sources() -> Sources {
         ),
         ("model", include_str!("../../../model/src/engine.rs").into()),
         ("model", include_str!("../../../model/src/record.rs").into()),
+        (
+            "model",
+            include_str!("../../../model/src/checkpoint.rs").into(),
+        ),
     ]
 }
 struct StripDocs;
@@ -27,10 +31,17 @@ impl Fold for StripDocs {
     }
 }
 #[derive(Default)]
-struct Paths(Vec<Vec<String>>);
+struct Paths {
+    names: Vec<Vec<String>>,
+    generics: BTreeSet<String>,
+}
 impl<'a> Visit<'a> for Paths {
+    fn visit_type_param(&mut self, p: &'a syn::TypeParam) {
+        self.generics.insert(p.ident.to_string());
+        syn::visit::visit_type_param(self, p);
+    }
     fn visit_trait_bound(&mut self, bound: &'a syn::TraitBound) {
-        self.0.push(
+        self.names.push(
             bound
                 .path
                 .segments
@@ -41,7 +52,7 @@ impl<'a> Visit<'a> for Paths {
         syn::visit::visit_trait_bound(self, bound);
     }
     fn visit_type_path(&mut self, path: &'a syn::TypePath) {
-        self.0.push(
+        self.names.push(
             path.path
                 .segments
                 .iter()
@@ -92,14 +103,45 @@ fn declarations(sources: &Sources) -> BTreeMap<String, Declaration> {
                 imports(&u.tree, vec![], &mut uses);
             }
         }
-        let macro_body = parsed.items.iter().find_map(|i| match i {
-            syn::Item::Macro(m) if m.ident.as_ref().is_some_and(|i| i == "verdicts") => {
-                Some(m.mac.tokens.to_string())
-            }
-            _ => None,
-        });
+        let macros: BTreeMap<_, _> = parsed
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                syn::Item::Macro(m) => m
+                    .ident
+                    .as_ref()
+                    .map(|n| (n.to_string(), m.mac.tokens.to_string())),
+                _ => None,
+            })
+            .collect();
         let mut exports = 0;
-        for item in parsed.items {
+        for mut item in parsed.items {
+            if let syn::Item::Struct(model) = &mut item {
+                if model.ident == "Model" {
+                    model.fields = match model.fields.clone() {
+                        syn::Fields::Named(mut f) => {
+                            f.named = f
+                                .named
+                                .into_iter()
+                                .filter(|f| {
+                                    f.ident.as_ref().is_some_and(|n| {
+                                        ["next_ticket", "generation", "suspended"]
+                                            .iter()
+                                            .any(|k| n == k)
+                                    })
+                                })
+                                .collect();
+                            assert_eq!(
+                                f.named.len(),
+                                3,
+                                "model identity projection needs three fields"
+                            );
+                            syn::Fields::Named(f)
+                        }
+                        _ => panic!("model identity needs named fields"),
+                    };
+                }
+            }
             let (name, public) = match &item {
                 syn::Item::Mod(m) => (
                     m.ident.to_string(),
@@ -125,17 +167,33 @@ fn declarations(sources: &Sources) -> BTreeMap<String, Declaration> {
                     t.ident.to_string(),
                     matches!(t.vis, syn::Visibility::Public(_)),
                 ),
-                syn::Item::Macro(m) if m.mac.path.is_ident("verdicts") => {
-                    let shape = format!("{};{}", macro_body.as_ref().unwrap(), m.to_token_stream());
-                    raw.push((
-                        scope.to_string(),
-                        "Verdict".into(),
-                        shape,
-                        Vec::new(),
-                        true,
-                        uses.clone(),
-                    ));
+                syn::Item::Macro(m)
+                    if macros.contains_key(&m.mac.path.to_token_stream().to_string()) =>
+                {
+                    let body = &macros[&m.mac.path.to_token_stream().to_string()];
+                    let tokens: Vec<_> = body.split_whitespace().collect();
+                    let names: Vec<_> = tokens
+                        .windows(3)
+                        .filter(|w| {
+                            w[0] == "pub" && ["enum", "struct", "type", "trait"].contains(&w[1])
+                        })
+                        .map(|w| w[2])
+                        .collect();
+                    for name in names {
+                        raw.push((
+                            scope.to_string(),
+                            name.into(),
+                            format!("{};{}", body, m.to_token_stream()),
+                            Vec::new(),
+                            true,
+                            BTreeSet::new(),
+                            uses.clone(),
+                        ));
+                    }
                     continue;
+                }
+                syn::Item::Impl(i) if i.self_ty.to_token_stream().to_string() == "DurableState" => {
+                    ("DurableStateCodec".into(), true)
                 }
                 _ => continue,
             };
@@ -146,8 +204,9 @@ fn declarations(sources: &Sources) -> BTreeMap<String, Declaration> {
                 scope.to_string(),
                 name,
                 item.to_token_stream().to_string(),
-                paths.0,
+                paths.names,
                 public,
+                paths.generics,
                 uses.clone(),
             ));
         }
@@ -157,7 +216,7 @@ fn declarations(sources: &Sources) -> BTreeMap<String, Declaration> {
         .map(|(scope, name, ..)| format!("{scope}::{name}"))
         .collect();
     raw.into_iter()
-        .map(|(scope, name, shape, paths, exported, uses)| {
+        .map(|(scope, name, shape, paths, exported, generics, uses)| {
             let refs = paths
                 .into_iter()
                 .filter_map(|mut path| {
@@ -174,10 +233,55 @@ fn declarations(sources: &Sources) -> BTreeMap<String, Declaration> {
                         "exact_model" => "model",
                         "exact_location" => "location",
                         "crate" | "self" | "super" => &scope,
-                        _ => return None,
+                        _ => {
+                            if generics.contains(&path[0])
+                                || [
+                                    "Fn",
+                                    "FnMut",
+                                    "FnOnce",
+                                    "Self",
+                                    "std",
+                                    "core",
+                                    "alloc",
+                                    "serde",
+                                    "exact_scene",
+                                    "u8",
+                                    "u16",
+                                    "u32",
+                                    "u64",
+                                    "usize",
+                                    "i32",
+                                    "i64",
+                                    "f32",
+                                    "f64",
+                                    "bool",
+                                    "str",
+                                    "String",
+                                    "Vec",
+                                    "Option",
+                                    "Result",
+                                    "Box",
+                                    "Clone",
+                                    "Debug",
+                                    "Serialize",
+                                    "Deserialize",
+                                    "BTreeMap",
+                                    "BTreeSet",
+                                    "VecDeque",
+                                ]
+                                .contains(&path[0].as_str())
+                            {
+                                return None;
+                            }
+                            return Some(format!("unresolved::{}", path.join("::")));
+                        }
                     };
                     let resolved = format!("{other}::{}", path.last().unwrap());
-                    names.contains(&resolved).then_some(resolved)
+                    Some(if names.contains(&resolved) {
+                        resolved
+                    } else {
+                        format!("unresolved::{resolved}")
+                    })
                 })
                 .collect();
             (
@@ -201,6 +305,7 @@ fn inventory(sources: &Sources, table: &toml::Value) -> (BTreeMap<String, String
         "model::CapabilityInfo",
         "model::Verdict",
         "location::Refusal",
+        "model::Model",
     ];
     let mut selected: BTreeSet<String> = roots.iter().map(|s| s.to_string()).collect();
     selected.extend(all.keys().filter(|n| n.contains("::export#")).cloned());
@@ -238,6 +343,13 @@ fn inventory(sources: &Sources, table: &toml::Value) -> (BTreeMap<String, String
     }
     let mut actual = BTreeMap::new();
     for (name, d) in all {
+        if selected.contains(&name) {
+            for reference in &d.refs {
+                if reference.starts_with("unresolved::") {
+                    errors.push(format!("{name}: referenced type {reference} does not resolve; include its declaration"));
+                }
+            }
+        }
         if selected.contains(&name) {
             // Alias declarations and their resolved dependency declarations are both recorded.
             actual.insert(
@@ -324,7 +436,7 @@ fn declarations_themselves_cannot_escape_the_door_check() {
         ("    pub target: String,\n",""),
         ("pub struct Call<C> {","pub struct Call<C> {pub extra:u64,"),
         ("    pub source: String,\n    /// The arguments, as one list value in the plan's value encoding.\n    pub args: Vec<u8>,","    pub args: Vec<u8>,\n    pub source: String,")]
-    {assert!(original[0].1.contains(old));mutations.push((0,original[0].1.replace(old,new)));}
+    {let source=&original[0].1;let start=source.find("pub struct Call<C>").unwrap();let end=start+source[start..].find('}').unwrap()+1;let body=support_replace(&source[start..end],old,new);mutations.push((0,format!("{}{}{}",&source[..start],body,&source[end..])));}
     mutations.push((
         1,
         original[1]
@@ -351,4 +463,71 @@ fn declarations_themselves_cannot_escape_the_door_check() {
         assert!(!errors.is_empty(), "Rust declaration mutation escaped");
         eprintln!("refused declaration seed: {}", errors.join("; "));
     }
+}
+
+#[test]
+fn seeded_macro_unresolved_checkpoint_and_model_identity_changes_are_refused() {
+    let table: toml::Value = include_str!("../tables/call.toml").parse().unwrap();
+    let original = sources();
+    let mut mutations = Vec::new();
+    for (i, old, new) in [
+        (
+            1,
+            "synchronous_calls!(Boot, PlanSwap, Resize, Agent, Press);",
+            "synchronous_calls!(Boot, PlanSwap, Resize, Agent, Press, Added);",
+        ),
+        (
+            0,
+            "pub struct Call<C> {",
+            "pub struct Call<C> {pub unresolved: UnknownRecord,",
+        ),
+        (3, "    next_ticket: u64,", "    next_ticket: u32,"),
+        (3, "    generation: u64,", "    generation: u32,"),
+        (3, "    suspended: bool,", "    suspended: u8,"),
+    ] {
+        mutations.push((i, support_replace(&original[i].1, old, new)));
+    }
+    // The codec is an input of the inventory, including its deterministic identity encoding.
+    if let Some(i) = original
+        .iter()
+        .position(|(_, s)| s.contains("exact-durable 2"))
+    {
+        mutations.push((
+            i,
+            support_replace(&original[i].1, "exact-durable 2 {}", "exact-durable 3 {}"),
+        ));
+    } else {
+        panic!("checkpoint codec is absent from the door inputs");
+    }
+    for (i, mutation) in mutations {
+        let mut changed = original.clone();
+        changed[i].1 = mutation;
+        let errors = differences(&changed, &table);
+        assert!(!errors.is_empty(), "door declaration seed escaped");
+        eprintln!("refused door seed: {}", errors.join("; "));
+    }
+    let mut changed = original;
+    changed[0].1 = support_replace(
+        &changed[0].1,
+        "pub struct Call<C> {",
+        "pub struct Call<C> {pub unresolved: UnknownRecord,",
+    );
+    let (actual, _) = inventory(&changed, &table);
+    let mut rerecorded = table.clone();
+    rerecorded["door_declaration"] = toml::Value::try_from(actual).unwrap();
+    let errors = differences(&changed, &rerecorded);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("unresolved::UnknownRecord") && e.contains("does not resolve")),
+        "an updated shape must not hide an unresolved type: {errors:?}"
+    );
+}
+fn support_replace(source: &str, anchor: &str, replacement: &str) -> String {
+    assert_eq!(
+        source.matches(anchor).count(),
+        1,
+        "seed must change exactly one field"
+    );
+    source.replace(anchor, replacement)
 }

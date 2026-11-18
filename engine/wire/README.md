@@ -17,6 +17,7 @@ that order. The checker receives the admitted entry and frame. The entry holds a
 page-local result-signature key, so out-of-order replies need no second lookup. It runs only for
 an admitted successful reply. A wrong type or a checker exception returns
 `CommitRefused` and spends the call. Identity and lifetime refusals spend nothing.
+Script reserves a call during value checking and checks authority again before spending; retirement and cancellation win. Rust exclusive borrowing prevents reference reentry.
 The carrier holds replies refused for suspension or pause until redelivery.
 
 The page keeps the actual capability. `Entry` contains only matching metadata;
@@ -49,15 +50,17 @@ generated from the description and its ordered rules. Declaration correspondence
 walks exported types and aliases and records bounds and attributes; exclusions
 and their reasons are in the description. Seeds mutate the Rust declarations.
 
-The laws count one key access per match, three per issue and four per admitted ordinary
-reply, independent of outstanding N and ended P. Owner cancellation uses three
-key accesses. Empty Rust maps release their buckets; the retained slot count is
-equal after 8 and 512 completed-call bursts. Retirement touches at most
-`1 + N + 3C` keys for C affected calls, with exactly C named failures; a retiring
-receive adds at most two accesses. Codec copies are exactly B payload bytes per
-read and write, with fixed framing and bounded metadata work. Checks use sizes
-8, 64 and 512 and retain unannotated scan and second-copy mutations. Production
-contains no counter storage or script tracking wrappers.
+The laws count key access, bucket traversal and reclamation. Matching uses one key;
+issue uses three, and ordinary admission uses four Rust keys or six script keys.
+Maps compact after a fourfold fall and retain at most four slots per live entry.
+Over I issued and ended calls with survivors, Rust work is at most 64I + 64 and
+script work at most 128I + 128. Retirement with N retained calls and G generations
+costs at most 1 + 80N + 16G visits, including reclamation, and names exactly C ends.
+Rust charges twice capacity for traversal and that plus survivors for reclamation;
+script charges eight times its high water and counts survivors when compacting.
+Codec copies are exactly B payload bytes per read and write. Checks use sizes
+8, 64 and 512, a survivor in the same and another generation, and retained-storage,
+uncharged-reclamation, scan and second-copy mutations. Production has no counters.
 
 Run `cargo test -p exact-engine-wire` with Bun installed. Native traces are
 independent evidence: each row's wire verdict and spending come from executing

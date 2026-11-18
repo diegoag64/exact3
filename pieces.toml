@@ -952,4 +952,7 @@ check = "cargo test -p exact-engine-wire"
 seeded = "cargo test -p exact-engine-wire seeded_"
 interface = "engine/wire/src/lib.rs"
 ceiling = 600
-grow = [[717, "Session lifecycle, compact cancellation, admitted signatures, framing, terminal decisions and every compatible adverse pair follow one policy table; observed map and copy primitives refuse unannotated work and empty maps release ended-call storage"]]
+grow = [
+  [717, "Session lifecycle, compact cancellation, admitted signatures, framing, terminal decisions and every compatible adverse pair follow one policy table; observed map and copy primitives refuse unannotated work and empty maps release ended-call storage"],
+  [-19, "Structured predicates replace expression parsing, the table generates lifecycle transitions and one checked hook inserts generated code; 1298 counted source lines"],
+]

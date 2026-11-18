@@ -1,3 +1,6 @@
+#[path = "../policy.rs"]
+#[allow(dead_code)]
+mod policy;
 mod support;
 use exact_engine_wire::*;
 use serde_json::{json, Value};
@@ -142,15 +145,7 @@ fn seeded_matcher_rule_changes_are_refused_by_the_adverse_verdicts() {
     let good = DEVELOPMENT_PAGE_MODULE;
     assert!(check(&support::page_source("rules-good", &rows, good)));
     for rule in schema["match"].as_array().unwrap() {
-        let mut condition = rule["condition"].as_str().unwrap().to_string();
-        for (name, m) in schema["message"].as_table().unwrap() {
-            condition = condition.replace(&format!("${{{name}}}"), &m["id"].to_string());
-        }
-        condition = condition
-            .replace("entry.is_none()", "entry === undefined")
-            .replace("entry.is_some()", "entry !== undefined")
-            .replace("::", ".")
-            .replace("m.success()", "m.failure === Failure.None");
+        let condition = policy::emit(&schema, &rule["test"], true);
         let verdict = rule["verdict"].as_str().unwrap();
         let spend = rule
             .get("spend")
@@ -200,7 +195,7 @@ fn seeded_owner_revival_is_refused_in_both_languages() {
     }"#;
     let good = include_str!(concat!(env!("OUT_DIR"), "/wire.rs"));
     assert!(support::rust_source("owner-good", good, check));
-    let seed = support::replace_once(good, "self.phase = Phase::Cancelled;", "");
+    let seed = support::replace_once(good, "entry.phase=Phase::Cancelled;", "");
     assert!(!support::rust_source("owner-seed", &seed, check));
     let rows = [
         json!({"bytes":write(&fixture(&json!({})).0,&mut Work::default()).unwrap(),"typed":true,
@@ -333,10 +328,9 @@ fn seeded_retirement_leaking_calls_fails_both_references() {
                 && got[0]["unaffected"]["verdict"] == Verdict::Accepted as u8
         };
         let good = DEVELOPMENT_PAGE_MODULE;
-        assert!(check(&support::page_source(
+        assert!(check(&support::page(
             &format!("retire-good-{failure:?}"),
-            &rows,
-            good
+            &rows
         )));
         let seed = support::replace_once(
             good,
@@ -411,8 +405,8 @@ fn seeded_restart_reuse_and_ended_history_growth_are_refused() {
     assert!(support::rust_source("history-good", good, check));
     let seed = support::replace_once(
         good,
-        "pub fn start(&mut self) -> u64 {",
-        "pub fn start(&mut self) -> u64 { self.last_generation=0;self.last_correlation=0;",
+        "pub fn start(&mut self)->u64 {",
+        "pub fn start(&mut self)->u64 { self.last_generation=0;self.last_correlation=None;",
     );
     assert!(!support::rust_source("history-reuse-seed", &seed, check));
     let rows:Vec<_>=[8,512].iter().map(|past|json!({"history":past,"bytes":write(&fixture(&json!({})).0,&mut Work::default()).unwrap()})).collect();
@@ -423,15 +417,11 @@ fn seeded_restart_reuse_and_ended_history_growth_are_refused() {
                 && r["late"]["verdict"] != Verdict::Accepted as u8
         }) && got[0]["remembered"] == got[1]["remembered"]
     };
-    assert!(check(&support::page_source(
-        "history-good",
-        &rows,
-        DEVELOPMENT_PAGE_MODULE
-    )));
+    assert!(check(&support::page("history-good", &rows)));
     let seed = support::replace_once(
         DEVELOPMENT_PAGE_MODULE,
-        "  start() {",
-        "  start() {this.lastGeneration=0n;this.lastCorrelation=0n;",
+        "start() {",
+        "start() {this.lastGeneration=0n;this.lastCorrelation=0n;",
     );
     assert!(!check(&support::page_source(
         "history-reuse-seed",
@@ -477,7 +467,7 @@ fn value_checker_runs_only_after_admission() {
 #[test]
 fn seeded_early_value_checks_and_throwing_checker_are_refused() {
     let check = r#"#[test] fn admission_first() {
-        let mut checks=0;let entries=Entries::new();
+        let mut checks=0;let entries=Entries::default();
         let frame=Frame{envelope:Envelope{version:VERSION,session:8,generation:3,correlation:11},message:Message::Reply{failure:Failure::None,detail:String::new(),payload:vec![255]}};
         let c=Context{session:7,generation:3,carrier_generation:3,retired_generation:0,highest_correlation:0,suspended:false};
         let (_,d)=receive(&mut Table{entries:&entries,},c,&write(&frame,&mut Work::default()).unwrap(),|_,_|{checks+=1;true},&mut Work::default());
@@ -498,11 +488,7 @@ fn seeded_early_value_checks_and_throwing_checker_are_refused() {
     let row = json!({"bytes":write(&fixture(&json!({})).0,&mut Work::default()).unwrap(),"typed":true,"throwChecker":true,
         "context":{"session":"7","generation":"3","carrier_generation":"3","retired_generation":"0","suspended":false},
         "entries":[["11",{"session":"7","generation":"3","carrier_generation":"3","owner":0,"phase":0}]]});
-    let good = support::page_source(
-        "throwing-checker",
-        std::slice::from_ref(&row),
-        DEVELOPMENT_PAGE_MODULE,
-    );
+    let good = support::page("throwing-checker", std::slice::from_ref(&row));
     assert_eq!(good[0]["decision"]["verdict"], Verdict::CommitRefused as u8);
     assert_eq!(good[0]["decision"]["checks"], 1);
     let mut refused = row;
@@ -755,7 +741,7 @@ fn seeded_retained_cancellation_history_is_refused() {
     )));
     let seed = support::replace_once(
         DEVELOPMENT_PAGE_MODULE,
-        "if(cancelled) {this.entries.delete(correlation);this.sources.delete(correlation);}",
+        "if(cancelled) {this.spend(correlation);}",
         "if(cancelled) {}",
     );
     assert!(!check(&support::page_source(
@@ -779,10 +765,10 @@ fn generation_failure_retires_all_calls_before_a_value_checker_runs() {
         if framing_failure {
             frame.envelope.version += 1;
         } else {
-            frame.message = Message::Reply {
+            frame.envelope.correlation = 0;
+            frame.message = Message::Control {
                 failure: Failure::Trap,
                 detail: "trapped".into(),
-                payload: vec![255],
             };
         }
         let (_, decision, ended) = state.receive(
@@ -805,7 +791,7 @@ fn generation_failure_retires_all_calls_before_a_value_checker_runs() {
             if framing_failure {
                 Verdict::VersionDisagreement
             } else {
-                Verdict::Accepted
+                Verdict::Control
             }
         );
     }
@@ -887,10 +873,31 @@ fn seeded_empty_map_storage_growth_is_refused() {
     }"#;
     let good = include_str!(concat!(env!("OUT_DIR"), "/wire.rs"));
     assert!(support::rust_source("map-storage-good", good, check));
-    let seed = support::replace_once(good, "if self.raw.is_empty() {", "if false {");
+    let seed = support::replace_once(
+        good,
+        "if self.raw.capacity() > 4 * self.raw.len() {",
+        "if false {",
+    );
     assert!(!support::rust_source(
         "map-storage-growth-seed",
         &seed,
         check
     ));
+}
+
+#[test]
+fn seeded_string_expression_predicates_are_refused_by_the_generator() {
+    let table: toml::Value = include_str!("../tables/call.toml").parse().unwrap();
+    let string = toml::Value::String("m.envelope.session != c.session".into());
+    let result = std::panic::catch_unwind(|| policy::emit(&table, &string, false));
+    let error = result.unwrap_err();
+    let message = error
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| error.downcast_ref::<&str>().copied())
+        .unwrap();
+    assert!(
+        message.contains("predicate is a structured node"),
+        "{message}"
+    );
 }

@@ -20,7 +20,11 @@ pub fn fixture(case: &Value) -> (Frame, Context, Entries) {
         version: VERSION,
         session: number(case, "session", 7),
         generation: number(case, "generation", 3),
-        correlation: if case["message"] == "Control" { 0 } else { 11 },
+        correlation: if case["message"] == "Control" {
+            0
+        } else {
+            number(case, "correlation", 11)
+        },
     };
     let message = match case
         .get("message")
@@ -90,7 +94,7 @@ pub fn fixture(case: &Value) -> (Frame, Context, Entries) {
         signature: number(case, "signature", 0),
     };
     let table = if flag(case, "unknown") {
-        Entries::new()
+        Entries::default()
     } else {
         Entries::from([(11, entry)])
     };

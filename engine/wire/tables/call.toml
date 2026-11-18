@@ -48,7 +48,7 @@ fields = ["session:u64", "generation:u64", "carrier_generation:u64", "owner:Owne
 Failure = ["None", "UnknownSource", "BadArguments", "Unavailable", "Trap", "WrongType", "VersionDisagreement", "Retired", "PayloadTooLarge", "Malformed", "HeapLimit", "TurnLimit"]
 Verdict = ["Accepted", "WrongSession", "StaleGeneration", "OwnerGone", "OwnerPaused", "OwnerInactive", "Suspended", "Consumed", "Cancelled", "UnknownCorrelation", "Retired", "CommitRefused", "Acknowledged", "Control", "WrongMessage", "PayloadTooLarge", "VersionDisagreement", "Malformed"]
 Owner = ["Active", "Paused", "Inactive", "Gone"]
-Phase = ["Live", "Cancelled", "Spent"]
+Phase = ["Live", "Cancelled", "Spent", "Checking"]
 
 [read_refusal]
 Malformed = "Malformed"
@@ -104,114 +104,118 @@ rule = "E11/carrier-retains"
 # Ordered identity rules consume nothing; a typed commit refusal spends the call.
 [[match]]
 when = "wrong_session"
-condition = "m.envelope.session != c.session"
+test = ["ne", ["field", "m.envelope.session"], ["field", "c.session"]]
 verdict = "WrongSession"
 rule = "E11/session"
 [[match]]
 when = "entry_session"
-condition = "entry.is_some() && e.session != c.session"
+test = ["all", ["field", "entry.present"], ["ne", ["field", "e.session"], ["field", "c.session"]]]
 verdict = "WrongSession"
 rule = "E11/session"
 [[match]]
 when = "retired"
-condition = "c.retired_generation != 0 && m.envelope.generation == c.retired_generation"
+test = ["all", ["ne", ["field", "c.retired_generation"], 0], ["eq", ["field", "m.envelope.generation"], ["field", "c.retired_generation"]]]
 verdict = "Retired"
 rule = "1177.023/step1-retirement"
 [[match]]
 when = "wrong_generation"
-condition = "m.envelope.generation != c.carrier_generation"
+test = ["ne", ["field", "m.envelope.generation"], ["field", "c.carrier_generation"]]
 verdict = "StaleGeneration"
 rule = "1177.023/step1-order"
 [[match]]
 when = "entry_carrier_generation"
-condition = "entry.is_some() && e.carrier_generation != m.envelope.generation"
+test = ["all", ["field", "entry.present"], ["ne", ["field", "e.carrier_generation"], ["field", "m.envelope.generation"]]]
 verdict = "StaleGeneration"
 rule = "1177.023/step1-order"
 [[match]]
 when = "control"
-condition = "kind == ${Control}"
+test = ["eq", ["field", "kind"], ["kind", "Control"]]
 verdict = "Control"
 rule = "1177.023/step1-ends-once"
 [[match]]
+when = "retiring_reply"
+test = ["field", "m.retiring_reply()"]
+verdict = "Malformed"
+rule = "1177.023/step1-retirement"
+[[match]]
 when = "ended"
-condition = "entry.is_none() && m.envelope.correlation <= c.highest_correlation"
+test = ["all", ["not", ["field", "entry.present"]], ["ne", ["field", "m.envelope.correlation"], 0], ["le", ["field", "m.envelope.correlation"], ["field", "c.highest_correlation"]]]
 verdict = "Consumed"
 rule = "1177.023/step1-numbers"
 [[match]]
 when = "unknown"
-condition = "entry.is_none()"
+test = ["not", ["field", "entry.present"]]
 verdict = "UnknownCorrelation"
 rule = "1177.023/step1-numbers"
 [[match]]
 when = "spent"
-condition = "e.phase == Phase::Spent"
+test = ["any", ["eq", ["field", "e.phase"], ["enum", "Phase", "Spent"]], ["eq", ["field", "e.phase"], ["enum", "Phase", "Checking"]]]
 verdict = "Consumed"
 rule = "E11/duplicate"
 [[match]]
 when = "cancel_ack"
-condition = "e.phase == Phase::Cancelled && kind == ${Cancelled}"
+test = ["all", ["eq", ["field", "e.phase"], ["enum", "Phase", "Cancelled"]], ["eq", ["field", "kind"], ["kind", "Cancelled"]]]
 verdict = "Acknowledged"
 rule = "E20/cancelled"
 [[match]]
 when = "cancelled"
-condition = "e.phase == Phase::Cancelled"
+test = ["eq", ["field", "e.phase"], ["enum", "Phase", "Cancelled"]]
 verdict = "Cancelled"
 rule = "1177.023/step1-ends-once"
 [[match]]
 when = "gone"
-condition = "e.owner == Owner::Gone"
+test = ["eq", ["field", "e.owner"], ["enum", "Owner", "Gone"]]
 verdict = "OwnerGone"
 rule = "E11/owner"
 [[match]]
 when = "suspended"
-condition = "c.suspended"
+test = ["field", "c.suspended"]
 verdict = "Suspended"
 rule = "E11/suspension"
 [[match]]
 when = "paused"
-condition = "e.owner == Owner::Paused"
+test = ["eq", ["field", "e.owner"], ["enum", "Owner", "Paused"]]
 verdict = "OwnerPaused"
 rule = "E11/paused"
 [[match]]
 when = "inactive"
-condition = "e.owner == Owner::Inactive"
+test = ["eq", ["field", "e.owner"], ["enum", "Owner", "Inactive"]]
 verdict = "OwnerInactive"
 rule = "E11/lifetime"
 [[match]]
 when = "entry_generation"
-condition = "e.generation != c.generation"
+test = ["ne", ["field", "e.generation"], ["field", "c.generation"]]
 verdict = "StaleGeneration"
 rule = "1177.023/step1-order"
 [[match]]
 when = "not_completion"
-condition = "kind != ${Reply} && kind != ${Cancelled}"
+test = ["all", ["ne", ["field", "kind"], ["kind", "Reply"]], ["ne", ["field", "kind"], ["kind", "Cancelled"]]]
 verdict = "WrongMessage"
 rule = "E20/protocol"
 [[match]]
 when = "unexpected_ack"
-condition = "kind == ${Cancelled}"
+test = ["eq", ["field", "kind"], ["kind", "Cancelled"]]
 verdict = "WrongMessage"
 rule = "E20/protocol"
 [[match]]
 when = "wrong_type"
-condition = "!typed && m.success()"
+test = ["all", ["not", ["field", "typed"]], ["field", "m.success()"]]
 verdict = "CommitRefused"
 spend = true
 rule = "E20/wrong-type"
 [[match]]
 when = "accept"
-condition = "true"
+test = true
 verdict = "Accepted"
 spend = true
 rule = "E20/answer"
 
 [law]
 matching = "One observed key access and zero scans per match, independent of outstanding N and ended P; each keyed primitive and iterator visit is counted."
-lifecycle = "Start: 1 key access. Issue: 3. Admitted ordinary reply including removal: 4. Owner cancellation including removal: 3. Retire with N retained calls and C ended: at most 1+N+3C <= 1+4N; a retiring receive adds at most 2. Outputs: exactly C named failures. Source metadata is bounded by max_text."
+lifecycle = "Start: 1 key access. Issue: 3. Admitted ordinary reply including removal: Rust 4, script 6 (reserve and revalidate authority). Owner cancellation including removal: 3. Retain at most four map slots per live entry. Retirement with N calls and G generations: at most 1+80N+16G counted key, bucket and reclamation visits, exactly C named failures. Traversal charges twice Rust map capacity or eight times script high water; reclamation additionally charges survivors. Deletion compacts after a fourfold fall. One ordinary reply costs four Rust or six script keys plus reclamation; over I issued and ended calls with survivors, Rust work <=64I+64 and script <=128I+128. Outputs: exactly C named failures. Source metadata is bounded by max_text."
 codec = "One payload copy per write and per read: exactly B payload bytes, independent of retained calls. Header and text work bounded separately by fixed fields and max_text."
 
 [door_excluded]
-"model::Model" = "The executable model implementation is not a transported record."
 "api::Deadline" = "Clock deadlines use the timer protocol, outside one-shot module replies."
 "api::Viewport" = "Viewport inputs belong to layout, outside module calls."
 "api::Work" = "Network work has its own protocol and is not an app-source call."
@@ -258,7 +262,7 @@ codec = "One payload copy per write and per read: exactly B payload bytes, indep
 "location::Refusal" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Refusal { pub reason : Reason , pub detail : String , pub fix : & 'static str , }; resolves:[location::Reason]"
 "model::Answer" = "# [derive (Clone , Copy , Debug , PartialEq , Eq)] pub enum Answer { Value (i64) , Failed (u16) , }; resolves:[]"
 "model::App" = "pub trait App : Clone { fn initial (& self) -> State ; fn durable_keys (& self) -> Vec < u16 > ; fn propose (& self , input : Input , reads : & mut Reads < '_ >) -> Result < Proposal , Verdict > ; fn laws (& self , state : State) -> Result < () , String > ; }; resolves:[model::Input,model::Proposal,model::Reads,model::State,model::Verdict]"
-"model::Call" = "# [derive (Clone , Copy , Debug , PartialEq , Eq)] pub enum Call { Posted , Sync (SyncCall) , }; resolves:[]"
+"model::Call" = "# [derive (Clone , Copy , Debug , PartialEq , Eq)] pub enum Call { Posted , Sync (SyncCall) , }; resolves:[model::SyncCall]"
 "model::Capability" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Capability { pub (crate) ticket : Ticket , pub (crate) session : u64 , pub (crate) generation : u64 , pub (crate) owner : OwnerId , pub (crate) kind : Kind , }; resolves:[model::Kind,model::OwnerId,model::Ticket]"
 "model::CapabilityInfo" = "# [derive (Clone , Debug , PartialEq , Eq , serde :: Serialize , serde :: Deserialize)] pub struct CapabilityInfo { pub ticket : Ticket , pub session : u64 , pub generation : u64 , pub owner : OwnerId , pub kind : Kind , }; resolves:[model::Kind,model::OwnerId,model::Ticket]"
 "model::CapabilityView" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct CapabilityView { pub work : Work , pub status : Status , pub transport_pending : bool , }; resolves:[model::Status,model::Work]"
@@ -266,11 +270,13 @@ codec = "One payload copy per write and per read: exactly B payload bytes, indep
 "model::Completion" = "# [derive (Clone , Copy , Debug , PartialEq , Eq)] pub struct Completion { pub sequence : u64 , pub answer : Answer , }; resolves:[model::Answer]"
 "model::DoorSubject" = "pub trait DoorSubject { fn step (& mut self , command : Command) -> Response ; fn observe (& self) -> Observation ; fn records (& self) -> Vec < Record > ; fn state_key (& self) -> Vec < u8 > ; }; resolves:[model::Command,model::Observation,model::Record,model::Response]"
 "model::DurableState" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct DurableState { pub (crate) session : u64 , pub (crate) state : State , pub (crate) capabilities : Vec < CapabilityView > , pub (crate) requests : Vec < RequestRecord > , pub (crate) held : Vec < HeldWork > , pub (crate) next_ticket : u64 , pub (crate) next_operation : u64 , }; resolves:[model::CapabilityView,model::HeldWork,model::RequestRecord,model::State]"
+"model::DurableStateCodec" = '''impl DurableState { pub fn to_text (& self) -> String { let state = self . state . iter () . map (| (k , v) | format ! ("{k} {v}")) . collect :: < Vec < _ > > () . join (" ") ; let caps = self . capabilities . iter () . map (| v | { let c = & v . work . identity ; let (status , next) = match v . status { Status :: Pending { next } => ("pending" , next) , Status :: Consumed => ("consumed" , 0) , Status :: Cancelled => ("cancelled" , 0) , } ; format ! ("{} {} {} {} {} {} {} {}" , c . ticket , c . session , c . generation , v . work . operation , status , next , u8 :: from (v . transport_pending) , proposal_text (& Proposal { writes : vec ! [] , effects : vec ! [v . work . intent . clone ()] })) }) . collect :: < Vec < _ > > () . join ("\n") ; let held = self . held . iter () . map (| v | { format ! ("{} {}" , v . operation , proposal_text (& Proposal { writes : vec ! [] , effects : vec ! [v . intent . clone ()] })) }) . collect :: < Vec < _ > > () . join ("\n") ; hex (& format ! ("exact-durable 2 {} {} {}\n{}\n{}\n{}\n{}" , self . session , self . next_ticket , self . next_operation , state , hex (& caps) , hex (& request_text (& self . requests)) , hex (& held))) } pub fn from_text (text : & str) -> Result < Self , String > { fn num < T : std :: str :: FromStr > (s : & str) -> Result < T , String > { s . parse () . map_err (| _ | "Invalid checkpoint integer." . into ()) } fn intent (s : & str) -> Result < Intent , String > { let p = proposal (s) ? ; if ! p . writes . is_empty () || p . effects . len () != 1 { return Err ("Checkpoint work needs one intent." . into ()) ; } Ok (p . effects [0] . clone ()) } let text = unhex (text) ? ; let rows : Vec < _ > = text . split ('\n') . collect () ; if rows . len () != 5 { return Err ("Checkpoint needs five rows." . into ()) ; } let h : Vec < _ > = rows [0] . split_whitespace () . collect () ; if h . len () != 5 || h [.. 2] != ["exact-durable" , "2"] { return Err ("Use exact-durable 2." . into ()) ; } let words : Vec < _ > = rows [1] . split_whitespace () . collect () ; if ! words . len () . is_multiple_of (2) { return Err ("State needs key/value pairs." . into ()) ; } let mut state = State :: new () ; for pair in words . chunks_exact (2) { if state . insert (num (pair [0]) ? , num (pair [1]) ?) . is_some () { return Err ("Duplicate state key." . into ()) ; } } let mut capabilities = vec ! [] ; for row in unhex (rows [2]) ? . lines () { let f : Vec < _ > = row . splitn (8 , ' ') . collect () ; if f . len () != 8 { return Err ("Incomplete checkpoint capability." . into ()) ; } let intent = intent (f [7]) ? ; let next = num (f [5]) ? ; let status = match f [4] { "pending" => Status :: Pending { next } , "consumed" if next == 0 => Status :: Consumed , "cancelled" if next == 0 => Status :: Cancelled , _ => return Err ("Invalid capability status." . into ()) , } ; let transport_pending = match f [6] { "0" => false , "1" => true , _ => return Err ("Invalid transport status." . into ()) , } ; capabilities . push (CapabilityView { work : Work { identity : CapabilityInfo { ticket : num (f [0]) ? , session : num (f [1]) ? , generation : num (f [2]) ? , owner : intent . owner , kind : intent . kind , } , intent , operation : num (f [3]) ? , } , status , transport_pending , }) ; } let mut held = vec ! [] ; for row in unhex (rows [4]) ? . lines () { let (op , p) = row . split_once (' ') . ok_or ("Incomplete held intent.") ? ; held . push (HeldWork { operation : num (op) ? , intent : intent (p) ? , }) ; } let checkpoint = Self { session : num (h [2]) ? , next_ticket : num (h [3]) ? , next_operation : num (h [4]) ? , state , capabilities , requests : parse_requests (& unhex (rows [3]) ?) ? , held , } ; checkpoint . validate () ? ; Ok (checkpoint) } fn validate (& self) -> Result < () , String > { use std :: collections :: BTreeSet ; let mut tickets = BTreeSet :: new () ; let mut operations = BTreeSet :: new () ; for r in & self . requests { if r . operation == 0 || r . operation >= self . next_operation || ! operations . insert (r . operation) { return Err ("Invalid request identity; supply a checkpoint produced by the model." . into () ,) ; } let actual : Vec < _ > = self . capabilities . iter () . filter (| v | v . work . operation == r . operation) . map (| v | v . work . identity . ticket) . collect () ; if actual != r . tickets { return Err ("Request tickets disagree with checkpoint work." . into ()) ; } if r . accepted . len () > 1 { return Err ("A durable operation can land only once." . into ()) ; } } for v in & self . capabilities { let c = & v . work . identity ; if c . ticket == 0 || c . ticket >= self . next_ticket || ! tickets . insert (c . ticket) || c . class () != Class :: Durable || c . owner != 0 || c . session > self . session || ! operations . contains (& v . work . operation) { return Err ("Invalid durable capability; supply a checkpoint produced by the model." . into () ,) ; } } let mut held = BTreeSet :: new () ; for h in & self . held { if h . intent . owner != 0 || ! matches ! (h . intent . kind , Kind :: Durable (_)) || ! operations . contains (& h . operation) || ! held . insert (h . operation) { return Err ("Invalid held durable intent; supply a checkpoint produced by the model." . into () ,) ; } } if self . session == u64 :: MAX || self . next_ticket == 0 || self . next_operation == 0 { return Err ("Checkpoint identity range is exhausted; start a new session namespace." . into () ,) ; } Ok (()) } }; resolves:[model::DurableState,model::Intent]'''
 "model::HeldWork" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct HeldWork { pub operation : u64 , pub intent : Intent , }; resolves:[model::Intent]"
 "model::Input" = "# [derive (Clone , Debug , PartialEq , Eq)] pub enum Input { Action { owner : OwnerId , action : u16 , } , Completion { owner : OwnerId , handler : u16 , completion : Completion , } , }; resolves:[model::Completion,model::OwnerId]"
 "model::Intent" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Intent { pub owner : OwnerId , pub kind : Kind , pub handler : u16 , pub ordering : Ordering , pub source : Source , }; resolves:[model::Kind,model::Ordering,model::OwnerId,model::Source]"
 "model::Kind" = "# [derive (Clone , Copy , Debug , PartialEq , Eq , PartialOrd , Ord , serde :: Serialize , serde :: Deserialize ,)] pub enum Kind { OneShot , Subscription , Durable (Recovery) , }; resolves:[model::Recovery]"
 "model::Life" = "# [derive (Clone , Copy , Debug , PartialEq , Eq , PartialOrd , Ord)] pub enum Life { Active , HiddenKept , HiddenPaused , Inactive , Retired , }; resolves:[]"
+"model::Model" = "# [derive (Clone)] pub struct Model < A : App > { generation : u64 , next_ticket : u64 , suspended : bool }; resolves:[model::App]"
 "model::Observation" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Observation { pub session : u64 , pub generation : u64 , pub ended : bool , pub suspended : bool , pub state : State , pub revision : u64 , pub owners : Vec < Owner > , pub capabilities : Vec < CapabilityView > , pub outbox : Vec < Work > , pub requests : Vec < RequestRecord > , pub held : Vec < HeldWork > , pub queued : Vec < (OwnerId , u16) > , pub refuse_next : bool , }; resolves:[model::CapabilityView,model::HeldWork,model::Owner,model::OwnerId,model::RequestRecord,model::State,model::Work]"
 "model::Ordering" = "# [derive (Clone , Copy , Debug , PartialEq , Eq)] pub enum Ordering { Independent , Read (u16) , Send (u16) , }; resolves:[]"
 "model::Outcome" = "# [derive (Clone , Debug , PartialEq , Eq)] pub enum Outcome { Pending , Landed (Answer) , Unknown , Refused (Verdict) , }; resolves:[model::Answer,model::Verdict]"
@@ -287,6 +293,7 @@ codec = "One payload copy per write and per read: exactly B payload bytes, indep
 "model::Source" = "# [derive (Clone , Copy , Debug , PartialEq , Eq , serde :: Serialize , serde :: Deserialize)] pub struct Source { pub file : u32 , pub start : u32 , pub end : u32 , }; resolves:[]"
 "model::State" = "pub type State = BTreeMap < u16 , i64 > ;; resolves:[]"
 "model::Status" = "# [derive (Clone , Debug , PartialEq , Eq)] pub enum Status { Pending { next : u64 } , Consumed , Cancelled , }; resolves:[]"
+"model::SyncCall" = "($ ($ name : ident) ,+ $ (,) ?) => { # [derive (Clone , Copy , Debug , PartialEq , Eq)] pub enum SyncCall { $ ($ name) ,+ } impl SyncCall { pub const ALL : &'static [Self] = & [$ (Self ::$ name) ,+] ; } } ;;synchronous_calls ! (Boot , PlanSwap , Resize , Agent , Press) ;; resolves:[]"
 "model::Ticket" = "pub type Ticket = u64 ;; resolves:[]"
 "model::Verdict" = "($ ($ name : ident) ,+ $ (,) ?) => { # [derive (Clone , Copy , Debug , PartialEq , Eq , serde :: Serialize , serde :: Deserialize)] pub enum Verdict { $ ($ name) ,+ } impl Verdict { pub const ALL : &'static [Self] = & [$ (Self ::$ name) ,+] ; } } ;;verdicts ! { Accepted , Queued , Idle , Delayed , Dropped , WrongSession , StaleGeneration , Suspended , OwnerGone , OwnerPaused , OwnerInactive , UnknownCapability , Consumed , OutOfOrder , Cancelled , CommitRefused , AppRefused , Ended , NotEnded , InvalidOwner , QueueFull , }; resolves:[]"
 "model::Work" = "# [derive (Clone , Debug , PartialEq , Eq)] pub struct Work { pub identity : CapabilityInfo , pub intent : Intent , pub operation : u64 , }; resolves:[model::CapabilityInfo,model::Intent]"
@@ -519,8 +526,8 @@ rule = "1177.023/step1-ends-once"
 [[case]]
 name = "trap"
 failure = "Trap"
-verdict = "Accepted"
-spend = true
+verdict = "Malformed"
+spend = false
 rule = "1177.023/step1-retirement"
 
 [door_external]
@@ -541,3 +548,43 @@ generation = 0
 verdict = "StaleGeneration"
 spend = false
 rule = "1177.023/step1-numbers"
+
+[[case]]
+name = "zero-correlation"
+correlation = 0
+unknown = true
+highest_correlation = 11
+verdict = "UnknownCorrelation"
+spend = false
+rule = "1177.023/step1-numbers"
+
+# Each transition is emitted into both readers; action order is the commit boundary.
+[transition.start]
+actions = ["next-generation", "open-generation", "return-generation"]
+[transition.issue]
+actions = ["require-generation", "check-source", "next-correlation", "insert-entry", "insert-source", "return-correlation"]
+[transition.suspend]
+actions = ["set-suspended"]
+[transition.cancel]
+actions = ["owner-transition", "erase-cancelled", "return-cancelled"]
+[transition.spend]
+actions = ["erase-call"]
+[transition.retire]
+actions = ["close-generation", "end-generation-calls"]
+
+# Fixture projections for numeric and boolean fields; expected cases read structured data.
+[case_field]
+"m.envelope.session" = ["session", 7]
+"c.session" = ["", 7]
+"m.envelope.generation" = ["generation", 3]
+"c.carrier_generation" = ["", 3]
+"c.highest_correlation" = ["highest_correlation", 0]
+"e.session" = ["entry_session", 7]
+"e.generation" = ["entry_generation", 3]
+"e.carrier_generation" = ["entry_carrier_generation", 3]
+"c.generation" = ["ui_generation", 3]
+"typed" = ["typed", true]
+"c.suspended" = ["suspended", false]
+
+[transition.owner]
+actions = ["apply-owner"]

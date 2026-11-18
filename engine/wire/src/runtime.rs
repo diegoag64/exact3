@@ -4,26 +4,11 @@ pub struct Frame {
     pub message: Message,
 }
 impl Frame {
-    fn success(&self) -> bool {
-        matches!(
-            self.message,
-            Message::Reply {
-                failure: Failure::None,
-                ..
-            }
-        )
+    fn retiring_reply(&self) -> bool {
+        matches!(self.message, Message::Reply{failure,..} if failure.retires())
     }
-}
-impl Default for Entry {
-    fn default() -> Self {
-        Self {
-            session: 0,
-            generation: 0,
-            carrier_generation: 0,
-            owner: Owner::Active,
-            phase: Phase::Live,
-            signature: 0,
-        }
+    fn success(&self) -> bool {
+        matches!(self.message, Message::Reply{failure,..} if failure == Failure::None)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,18 +39,15 @@ pub struct Work {
     pub payload_written: std::rc::Rc<std::cell::Cell<usize>>,
 }
 impl Work {
-    fn lookup(&self) {
+    fn charge(&self, n: usize) {
         #[cfg(debug_assertions)]
-        self.lookups.set(self.lookups.get() + 1);
+        self.lookups.set(self.lookups.get() + n);
+        let _ = n;
     }
     fn copy(&self, n: usize, write: bool) {
         #[cfg(debug_assertions)]
         {
-            let counter = if write {
-                &self.payload_written
-            } else {
-                &self.payload_read
-            };
+            let counter = [&self.payload_read, &self.payload_written][usize::from(write)];
             counter.set(counter.get() + n);
         }
         let _ = (n, write);
@@ -94,7 +76,7 @@ impl<'a, T> Iterator for EntryIter<'a, T> {
     fn next(&mut self) -> Option<Self::Item> {
         let item = self.raw.next();
         if item.is_some() {
-            self.work.lookup();
+            self.work.charge(1);
         }
         item
     }
@@ -134,9 +116,6 @@ impl<T> Entries<T> {
             work: work.clone(),
         }
     }
-    pub fn new() -> Self {
-        Self::default()
-    }
     pub fn work(&self) -> &Work {
         &self.work
     }
@@ -147,39 +126,42 @@ impl<T> Entries<T> {
         self.raw.is_empty()
     }
     pub fn iter(&self) -> EntryIter<'_, T> {
+        self.work.charge(2 * self.raw.capacity());
         EntryIter {
             raw: self.raw.iter(),
             work: &self.work,
         }
     }
     pub fn get(&self, key: &u64) -> Option<&T> {
-        self.work.lookup();
+        self.work.charge(1);
         self.raw.get(key)
     }
     pub fn get_mut(&mut self, key: &u64) -> Option<&mut T> {
-        self.work.lookup();
+        self.work.charge(1);
         self.raw.get_mut(key)
     }
     pub fn insert(&mut self, key: u64, entry: T) -> Option<T> {
-        self.work.lookup();
+        self.work.charge(1);
         self.raw.insert(key, entry)
     }
     pub fn remove(&mut self, key: &u64) -> Option<T> {
-        self.work.lookup();
+        self.work.charge(1);
         let removed = self.raw.remove(key);
         self.release_empty();
         removed
     }
     fn retain(&mut self, mut keep: impl FnMut(&u64, &mut T) -> bool) {
+        self.work.charge(2 * self.raw.capacity());
         self.raw.retain(|k, v| {
-            self.work.lookup();
+            self.work.charge(1);
             keep(k, v)
         });
         self.release_empty();
     }
     fn release_empty(&mut self) {
-        if self.raw.is_empty() {
-            self.raw = Default::default();
+        if self.raw.capacity() > 4 * self.raw.len() {
+            self.work.charge(2 * self.raw.capacity() + self.raw.len());
+            self.raw.shrink_to_fit();
         }
     }
 }
@@ -190,10 +172,15 @@ impl<T> std::ops::Index<&u64> for Entries<T> {
     }
 }
 struct Blob<'a> {
-    bytes: &'a [u8],
+    bytes: std::borrow::Cow<'a, [u8]>,
     work: &'a Work,
     payload: bool,
     write: bool,
+}
+impl Clone for Blob<'_> {
+    fn clone(&self) -> Self {
+        self.to_vec()
+    }
 }
 impl Blob<'_> {
     fn len(&self) -> usize {
@@ -203,12 +190,15 @@ impl Blob<'_> {
         if self.payload {
             self.work.copy(self.len(), self.write);
         }
-        out.extend_from_slice(self.bytes);
+        out.extend_from_slice(&self.bytes);
     }
-    fn to_vec(&self) -> Vec<u8> {
+    fn to_vec(&self) -> Self {
         let mut out = Vec::with_capacity(self.len());
         self.copy_into(&mut out);
-        out
+        Self {
+            bytes: std::borrow::Cow::Owned(out),
+            ..*self
+        }
     }
 }
 struct Writer<'a> {
@@ -237,7 +227,7 @@ impl Writer<'_> {
     fn text(&mut self, text: &str) -> Result<(), Failure> {
         self.blob(
             Blob {
-                bytes: text.as_bytes(),
+                bytes: std::borrow::Cow::Borrowed(text.as_bytes()),
                 work: self.work,
                 payload: false,
                 write: true,
@@ -248,7 +238,7 @@ impl Writer<'_> {
     fn bytes(&mut self, bytes: &[u8]) -> Result<(), Failure> {
         self.blob(
             Blob {
-                bytes,
+                bytes: std::borrow::Cow::Borrowed(bytes),
                 work: self.work,
                 payload: true,
                 write: true,
@@ -285,12 +275,12 @@ impl Reader<'_, '_> {
         }
         let work = self.work;
         let bytes = Blob {
-            bytes: self.take(n)?,
+            bytes: std::borrow::Cow::Borrowed(self.take(n)?),
             work,
             payload,
             write: false,
         };
-        Ok(bytes.to_vec())
+        Ok(bytes.to_vec().bytes.into_owned())
     }
     fn text(&mut self) -> Result<String, Failure> {
         String::from_utf8(self.blob(MAX_TEXT, false)?).map_err(|_| Failure::Malformed)
@@ -327,15 +317,7 @@ pub fn receive(
 impl Entry {
     /// Apply the owner's transition before another delivery can be admitted.
     pub fn set_owner(&mut self, owner: Owner) -> bool {
-        if self.owner == Owner::Gone {
-            return false;
-        }
-        self.owner = owner;
-        let cancel = self.phase == Phase::Live && matches!(owner, Owner::Inactive | Owner::Gone);
-        if cancel {
-            self.phase = Phase::Cancelled;
-        }
-        cancel
+        Reference::owner_transition(self, owner)
     }
 }
 
@@ -348,9 +330,10 @@ pub struct Ended {
 /// Session-local reference lifecycle. The page still owns the actual capabilities.
 pub struct Reference {
     session: u64,
+    suspended: bool,
     generations: Entries<()>,
     last_generation: u64,
-    last_correlation: u64,
+    last_correlation: Option<u64>,
     entries: Entries,
     sources: Entries<String>,
 }
@@ -359,50 +342,13 @@ impl Reference {
         let work = Work::default();
         Self {
             session,
+            suspended: false,
             generations: Entries::with_work(&work),
             last_generation: 0,
-            last_correlation: 0,
+            last_correlation: None,
             entries: Entries::with_work(&work),
             sources: Entries::with_work(&work),
         }
-    }
-    pub fn start(&mut self) -> u64 {
-        self.last_generation = self
-            .last_generation
-            .checked_add(1)
-            .expect("generation exhausted; end this session");
-        self.generations.insert(self.last_generation, ());
-        self.last_generation
-    }
-    pub fn issue(
-        &mut self,
-        carrier_generation: u64,
-        source: &str,
-        generation: u64,
-        signature: u64,
-    ) -> Result<u64, Failure> {
-        if self.generations.get(&carrier_generation).is_none() {
-            return Err(Failure::Retired);
-        }
-        if source.len() > MAX_TEXT {
-            return Err(Failure::PayloadTooLarge);
-        }
-        self.last_correlation = self
-            .last_correlation
-            .checked_add(1)
-            .expect("correlation exhausted; end this session");
-        self.entries.insert(
-            self.last_correlation,
-            Entry {
-                session: self.session,
-                generation,
-                carrier_generation,
-                signature,
-                ..Entry::default()
-            },
-        );
-        self.sources.insert(self.last_correlation, source.into());
-        Ok(self.last_correlation)
     }
     pub fn work(&self) -> &Work {
         self.entries.work()
@@ -413,35 +359,8 @@ impl Reference {
     pub fn remembered(&self) -> usize {
         2 + self.generations.len() + self.entries.len() + self.sources.len()
     }
-    pub fn set_owner(&mut self, correlation: u64, owner: Owner) -> bool {
-        let cancelled = self
-            .entries
-            .get_mut(&correlation)
-            .is_some_and(|e| e.set_owner(owner));
-        if cancelled {
-            self.entries.remove(&correlation);
-            self.sources.remove(&correlation);
-        }
-        cancelled
-    }
     pub fn outstanding(&self) -> usize {
         self.entries.len()
-    }
-    pub fn retire(&mut self, generation: u64, failure: Failure) -> Vec<Ended> {
-        self.generations.remove(&generation);
-        let mut ended = Vec::new();
-        self.entries.retain(|correlation, entry| {
-            if entry.carrier_generation != generation {
-                return true;
-            }
-            ended.push(Ended {
-                correlation: *correlation,
-                source: self.sources.remove(correlation).unwrap(),
-                failure,
-            });
-            false
-        });
-        ended
     }
     pub fn receive(
         &mut self,
@@ -455,8 +374,8 @@ impl Reference {
             session: self.session,
             generation,
             carrier_generation,
-            suspended: false,
-            highest_correlation: self.last_correlation,
+            suspended: self.suspended,
+            highest_correlation: self.last_correlation.unwrap_or(0),
             retired_generation: if self.generations.get(&carrier_generation).is_some() {
                 0
             } else {
@@ -472,27 +391,19 @@ impl Reference {
             check,
             work,
         );
-        let failure = if decision.verdict == Verdict::VersionDisagreement {
-            Some(Failure::VersionDisagreement)
-        } else if matches!(decision.verdict, Verdict::Control | Verdict::Accepted) {
-            frame.as_ref().and_then(|f| match f.message {
-                Message::Reply { failure, .. } | Message::Control { failure, .. }
-                    if failure.retires() =>
-                {
-                    Some(failure)
-                }
-                _ => None,
-            })
-        } else {
-            None
+        let failure = match (decision.verdict, frame.as_ref().map(|f| &f.message)) {
+            (Verdict::VersionDisagreement, _) => Some(Failure::VersionDisagreement),
+            (Verdict::Control, Some(Message::Control { failure, .. })) if failure.retires() => {
+                Some(*failure)
+            }
+            _ => None,
         };
         let ended = if let Some(failure) = failure {
             self.retire(carrier_generation, failure)
         } else {
             if decision.spend {
                 let key = frame.as_ref().unwrap().envelope.correlation;
-                self.entries.remove(&key);
-                self.sources.remove(&key);
+                self.spend(key);
             }
             Vec::new()
         };
