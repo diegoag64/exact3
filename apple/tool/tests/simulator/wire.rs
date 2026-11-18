@@ -1,6 +1,7 @@
 use super::*;
 use std::{io::Write, net::TcpStream, time::Duration};
 #[path = "../carrier/server.rs"]
+#[allow(dead_code)]
 mod server;
 
 #[test]

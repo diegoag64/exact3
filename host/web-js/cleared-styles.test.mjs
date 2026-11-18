@@ -1,3 +1,4 @@
+import { tool } from '../../tools/browser/paths.mjs';
 import { expect, test } from 'bun:test';
 import { EXE } from '../../tools/browser/paths.mjs';
 import { spawnSync } from 'node:child_process';
@@ -52,7 +53,7 @@ async function fixture(runtime, run, contract, files = {}, engine = 'chromium') 
     const source = resolve(dir, 'app.contract');
     writeFileSync(source, contract);
     for (const [name, text] of Object.entries(files)) writeFileSync(resolve(dir, name), text);
-    const built = spawnSync(resolve(ROOT, `target/debug/exact-web-js${EXE}`), ['js', source, '-o', dir], { encoding: 'utf8' });
+    const built = spawnSync(tool(ROOT, "exact-web-js"), ['js', source, '-o', dir], { encoding: 'utf8' });
     expect(built.status, built.stderr).toBe(0);
       const shell = withLook(readFileSync(resolve(ROOT, 'host/web/index.html'), 'utf8'));
       const style = shell.match(/<style>([\s\S]*?)<\/style>/)[1];

@@ -1,18 +1,17 @@
 //! Cargo is the freshness oracle, including failures retained as seeds.
-use std::{fs, path::Path, process::Command};
+mod support;
+use std::{fs, path::Path};
 
 fn run(root: &Path) -> serde_json::Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_exact-loop"))
-        .arg("locks")
-        .current_dir(root)
-        .output()
-        .unwrap();
+    let output =
+        support::command_in(env!("CARGO_BIN_EXE_exact-loop"), root).arg("locks").output().unwrap();
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
 fn fixture(count: usize) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
-    assert!(Command::new("git")
+    support::isolate_cargo(root.path());
+    assert!(support::command("git")
         .args(["init", "-q"])
         .current_dir(root.path())
         .status()
@@ -27,9 +26,8 @@ fn fixture(count: usize) -> tempfile::TempDir {
         )
         .unwrap();
         fs::write(path.join("src/lib.rs"), "").unwrap();
-        assert!(Command::new("cargo")
+        assert!(support::command_in("cargo", &path)
             .args(["generate-lockfile", "--offline"])
-            .current_dir(&path)
             .status()
             .unwrap()
             .success());

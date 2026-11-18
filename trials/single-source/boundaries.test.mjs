@@ -1,3 +1,4 @@
+import { tool } from '../../tools/browser/paths.mjs';
 import {test,expect} from 'bun:test';
 import {resolve} from 'node:path';
 import {root,out} from './compiler.mjs';
@@ -10,7 +11,7 @@ test('the copied JavaScript shape boundary accepts a pair and refuses lone surro
 });
 test('native transport refuses a lone surrogate before calling the rule',()=>{
   const input=JSON.stringify({fn:'text_len',args:['\uD800']})+'\n';
-  const process=Bun.spawnSync([resolve(root,'target/debug/single-source-trial'),'B'],{stdin:new TextEncoder().encode(input),stdout:'pipe',stderr:'pipe'});
+  const process=Bun.spawnSync([tool(root, 'single-source-trial', ['-p','single-source-trial','--bin','single-source-trial']),'B'],{stdin:new TextEncoder().encode(input),stdout:'pipe',stderr:'pipe'});
   expect(process.exitCode).not.toBe(0);
   expect(new TextDecoder().decode(process.stdout)).toBe('');
   expect(new TextDecoder().decode(process.stderr)).toContain('valid JSON input required');

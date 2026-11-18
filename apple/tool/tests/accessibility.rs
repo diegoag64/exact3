@@ -41,7 +41,7 @@ fn the_product_screen_reads_as_a_hand_built_uikit_screen_through_each_state_chan
                 ("container-swallows", "tree first revision"),
                 ("progress-keeps-value", "tree after Upload more"),
             ] {
-                let report = device.documents(&product)?.join("accessibility.json");
+                let report = device.documents(product)?.join("accessibility.json");
                 let _ = fs::remove_file(&report);
                 let socket = socket_path("product");
                 let witness = root().join("target/accessibility-witness");

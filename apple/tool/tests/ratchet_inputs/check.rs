@@ -1,3 +1,5 @@
+#[path = "../../../../tools/browser/cargo.rs"]
+mod tools;
 use exact_apple_tool::root;
 const INPUT_ROOTS: &[&str] = &[
     "scroll_turn",
@@ -19,7 +21,19 @@ fn input_roots(symbols: &str) -> Vec<&'static str> {
         .collect()
 }
 fn input_symbols(names: [&str; 3]) -> [String; 3] {
-    let binaries = names.map(|name| root().join(format!("target/release/examples/{name}")));
+    let binaries = names.map(|name| {
+        tools::peer(
+            name,
+            &[
+                "-p",
+                "exact-apple-tool",
+                "--release",
+                "--examples",
+                "--config",
+                "apple/tool/release.toml",
+            ],
+        )
+    });
     let output = std::process::Command::new("nm")
         // GNU nm drops filename prefixes with -j; -A alone keeps them on both hosts.
         .arg("-A")
@@ -101,10 +115,20 @@ pub fn check() {
             .unwrap();
     let image_file = out.join("images.plan");
     std::fs::write(&image_file, image_plan.encode()).unwrap();
-    let image_run = std::process::Command::new(root().join("target/release/examples/image-used"))
-        .arg(image_file)
-        .output()
-        .unwrap();
+    let image_run = std::process::Command::new(tools::peer(
+        "image-used",
+        &[
+            "-p",
+            "exact-apple-tool",
+            "--release",
+            "--examples",
+            "--config",
+            "apple/tool/release.toml",
+        ],
+    ))
+    .arg(image_file)
+    .output()
+    .unwrap();
     assert!(
         image_run.status.success(),
         "{}",
@@ -155,13 +179,22 @@ pub fn check() {
         );
         let delivered = out.join(format!("{name}-{event}.plan"));
         std::fs::write(&delivered, plan.encode()).unwrap();
-        let run =
-            std::process::Command::new(root().join(format!("target/release/examples/{name}")))
-                .arg(delivered)
-                .arg(event)
-                .arg(test_id)
-                .output()
-                .unwrap();
+        let run = std::process::Command::new(tools::peer(
+            name,
+            &[
+                "-p",
+                "exact-apple-tool",
+                "--release",
+                "--examples",
+                "--config",
+                "apple/tool/release.toml",
+            ],
+        ))
+        .arg(delivered)
+        .arg(event)
+        .arg(test_id)
+        .output()
+        .unwrap();
         assert!(
             run.status.success(),
             "{app}: {}",

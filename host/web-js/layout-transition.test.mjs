@@ -1,3 +1,4 @@
+import { tool } from '../../tools/browser/paths.mjs';
 // A bound `-exact-layout-transition` on the JS runtime: the shape reduced motion takes, `none` while calm
 // and a curve otherwise. A row holding the curve slides when a row above it goes; one whose value is `none` jumps; one
 // that gains the curve in the commit that moves it slides from where it was, as presence-glue.js plays a style op that
@@ -103,7 +104,7 @@ test('a bound layout transition slides while it holds a curve, jumps at none, an
   let server, browser;
   try {
     writeFileSync(resolve(dir, 'app.contract'), SOURCE);
-    const compiled = spawnSync(resolve(target, `debug/exact-web-js${EXE}`), ['js', resolve(dir, 'app.contract'), '-o', dir], { encoding: 'utf8' });
+    const compiled = spawnSync(tool(root, "exact-web-js"), ['js', resolve(dir, 'app.contract'), '-o', dir], { encoding: 'utf8' });
     expect(compiled.status, compiled.stderr).toBe(0);
     server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(request) {
       const path = new URL(request.url).pathname.slice(1);
@@ -620,7 +621,7 @@ async function exitApp(engine, source, pageOptions) {
   const close = async () => { await browser?.close(); server?.stop(true); rmSync(dir, { recursive: true, force: true }); };
   try {
     writeFileSync(resolve(dir, 'app.contract'), source);
-    const compiled = spawnSync(resolve(target, `debug/exact-web-js${EXE}`), ['js', resolve(dir, 'app.contract'), '-o', dir], { encoding: 'utf8' });
+    const compiled = spawnSync(tool(root, "exact-web-js"), ['js', resolve(dir, 'app.contract'), '-o', dir], { encoding: 'utf8' });
     expect(compiled.status, compiled.stderr).toBe(0);
     server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
       const path = new URL(request.url).pathname.slice(1);

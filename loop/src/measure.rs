@@ -118,8 +118,8 @@ pub fn selections(root: &Path, margin: Option<u64>) -> Result<serde_json::Value,
     }
     units.selection_margin_ms = margin;
     let mut rows: Vec<_> = units.path_selections().into_iter().map(|(s, path)| {
-        serde_json::json!({"path": path, "measured_ms": units.budget_sum(&s.gate),
-            "units": s.gate.iter().map(|&i| serde_json::json!({"id": units.units[i].id,
+        serde_json::json!({"path": path, "measured_ms": units.budget_sum(&s),
+            "units": s.iter().map(|&i| serde_json::json!({"id": units.units[i].id,
                 "check": units.units[i].check, "measured_ms": units.units[i].measured_ms})).collect::<Vec<_>>()})
     }).collect();
     rows.sort_by_key(|r| {

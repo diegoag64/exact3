@@ -113,7 +113,10 @@ fn twelve_independent_arrivals_in_any_order_have_twelve_turns_and_no_echo() {
         let before = e.turns(0).len();
         for index in order {
             let report = observations(&s)[index].clone();
-            assert_eq!(e.image_sizes(&[report.clone()]), Verdict::Accepted);
+            assert_eq!(
+                e.image_sizes(std::slice::from_ref(&report)),
+                Verdict::Accepted
+            );
             take(&mut e, &mut s).unwrap();
             assert_eq!(e.image_sizes(&[report]), Verdict::Idle);
             assert!(take(&mut e, &mut s).is_none());

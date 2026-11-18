@@ -55,4 +55,8 @@ fn validate_path(path: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_environment;
+
+#[cfg(test)]
 mod tests;

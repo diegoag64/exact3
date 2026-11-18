@@ -115,6 +115,7 @@ fn real_table_policy_uses_one_discovery() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut units = Units::load(root, None).unwrap();
     let (distribution, budget_errors) = units.budget_report();
+    tool_paths::audit(root, &units);
     {
         // sqlite selects only its crate and hourly rows have inputs.
         assert!(units.units.iter().all(|u| u.package.is_some() || !u.paths.is_empty()));
@@ -207,7 +208,7 @@ fn real_table_policy_uses_one_discovery() {
     }
     {
         // ordinary selections keep the declared headroom.
-        assert_eq!(units.selection_margin_ms, 27000);
+        assert_eq!(units.selection_margin_ms, 29500);
         assert!(budget_errors.is_empty(), "{budget_errors:?}");
     }
     {
@@ -225,4 +226,78 @@ fn real_table_policy_uses_one_discovery() {
         assert!(report.findings.iter().any(|f| f.category == "undeclared-input"
             && f.file == "loop/src/queue/owner_coverage_tests.rs"));
     }
+}
+
+#[path = "tool_paths_tests.rs"]
+pub(crate) mod tool_paths;
+
+#[test]
+fn budget_projection_preserves_every_path_and_its_selected_rows() {
+    use std::collections::BTreeSet;
+
+    fn agrees(units: &Units, rows: &[(Vec<usize>, String)], required: &BTreeSet<&str>) -> bool {
+        let paths = rows.iter().map(|(_, path)| path.as_str()).collect();
+        required.is_subset(&paths)
+            && rows.iter().all(|(selected, path)| {
+                selected == &units.select(&[path.clone()].into(), |_| false, false, None).gate
+            })
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let units = Units::load(root, None).unwrap();
+    let required = units
+        .packages
+        .values()
+        .map(|package| package.directory.as_str())
+        .chain(units.units.iter().flat_map(|unit| unit.paths.iter().map(String::as_str)))
+        .filter(|path| {
+            ![".", "owners.toml", "pieces.toml"].contains(path)
+                && !super::control(path)
+                && !crate::receipt::partial(path)
+                && !units.undeclared(path, &|_| false)
+        })
+        .collect();
+    assert!(agrees(&units, &units.path_selections(), &required));
+    for size in [8, 64] {
+        let repo = crate::tests::Repo::new();
+        let mut units = Units::load(repo.directory.path(), None).unwrap();
+        let inputs: Vec<_> = (0..size).map(|i| format!("source/{i}")).collect();
+        let first = units.units.len();
+        units.units.extend(inputs.iter().map(|path| super::Unit {
+            check: format!("true # {path}"),
+            gate: Some(true),
+            package: Some("leaf".into()),
+            paths: vec![path.clone()],
+            ..Default::default()
+        }));
+        let required = inputs.iter().map(String::as_str).collect();
+        let rows = units.path_selections();
+        assert!(agrees(&units, &rows, &required));
+        let mut changed = Units::load(repo.directory.path(), None).unwrap();
+        changed.units = units.units.clone();
+        changed.units[first].paths.clear();
+        assert!(
+            !agrees(&units, &changed.path_selections(), &required),
+            "the projection omitted its first path"
+        );
+        changed.units[first + 1].paths.push(inputs[0].clone());
+        assert!(
+            !agrees(&units, &changed.path_selections(), &required),
+            "the projection put the first path in the wrong row"
+        );
+        println!(
+            "budget projection size={size} paths={} row-visit-bound={}",
+            rows.len(),
+            rows.len() * units.units.len()
+        );
+    }
+}
+
+#[test]
+fn js_tool_helper_has_a_declared_hourly_row() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let units = Units::load(root, None).unwrap();
+    assert!(units
+        .units
+        .iter()
+        .any(|u| !u.gate() && u.check == "bun test ./loop/tests/tools.test.mjs"));
 }

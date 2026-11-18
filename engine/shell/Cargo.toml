@@ -21,6 +21,7 @@ serde_json = "1"
 exact-scene = { path = "../../scene" }
 
 [dev-dependencies]
+tempfile = "3"
 toml = "0.8"
 exact-engine-interim = { path = "../interim" }
 exact-engine-slice = { path = "../slice" }

@@ -39,10 +39,10 @@ fn notes_host_conforms() {
         exact_session_host_conformance::Report {
             refused: vec![exact_session_host_conformance::Refusal {
                 step: "typed round trip".into(),
-                verb: "set-style".into(),
+                verb: "set-style",
             }],
             unreached: vec![exact_session_host_conformance::Unreached {
-                verb: "set-style".into(),
+                verb: "set-style",
                 steps: vec!["typed round trip".into()],
             }],
             edits: vec![exact_session_host::Applied::Kept],

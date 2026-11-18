@@ -1,3 +1,4 @@
+import { tool } from '../../tools/browser/paths.mjs';
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -30,7 +31,7 @@ test('image rendering inherits and changes live, matching browser sprites at int
       image "assets/sprite.png" width=8 height=3 testId="stretched"
       image "assets/sprite.png" width=7 height=5 image-rendering="auto" testId="own"
 `);
-    const built = spawnSync(resolve(root, 'target/debug/exact-web-js'), ['js', resolve(dir, 'app.contract'), '-o', dir], { encoding: 'utf8' });
+    const built = spawnSync(tool(root, "exact-web-js"), ['js', resolve(dir, 'app.contract'), '-o', dir], { encoding: 'utf8' });
     expect(built.status, built.stderr).toBe(0);
     const shell = withLook(readFileSync(resolve(root, 'host/web/index.html'), 'utf8'));
     const style = shell.match(/<style>([\s\S]*?)<\/style>/)[1];

@@ -1,12 +1,12 @@
 //! The pinned rustfmt refuses a hunk that overlaps a line the change adds, and only that.
 use super::*;
+use crate::test_environment::command;
 use crate::Finding;
-use std::process::Command;
 
 const ABSENT: &str = "absent-fixture-toolchain";
 
 pub(super) fn git(repo: &Repo, args: &[&str]) -> String {
-    let output = Command::new("git").args(args).current_dir(repo.directory.path()).output();
+    let output = command("git").args(args).current_dir(repo.directory.path()).output();
     String::from_utf8(output.unwrap().stdout).unwrap().trim().into()
 }
 

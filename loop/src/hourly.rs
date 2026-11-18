@@ -255,6 +255,7 @@ fn commands_for(units: &Units) -> Vec<Command> {
                     |p| {
                         p.requires == unit.requires
                             && p.build_prepare == unit.build_prepare
+                            && p.tool_build == unit.tool_build
                             && p.unavailable_exit == unit.unavailable_exit
                             && p.awaited == unit.awaited
                     },
@@ -417,7 +418,7 @@ fn prepare_shared(
     for (i, command) in commands.iter_mut().enumerate() {
         let unit = unit_for(units, command);
         // Preparation belongs to the row's admitted execution, not compilation.
-        if early[i] || unit.is_some_and(|u| u.build_prepare.is_some()) {
+        if early[i] || unit.is_some_and(|u| u.build_prepare.is_some() || u.tool_build.is_some()) {
             plans.push(None);
             continue;
         }
@@ -520,7 +521,7 @@ fn jobs_for(units: &Units, commands: &[Command]) -> Vec<schedule::Job> {
         serde_json::from_str::<Vec<schedule::Job>>(include_str!("hourly/recorded-additions.json"))
             .expect("supplemental scheduling fixture"),
     );
-    let jobs: Vec<_> = commands
+    commands
         .iter()
         .map(|c| {
             let unit = unit_for(units, c);
@@ -547,14 +548,14 @@ fn jobs_for(units: &Units, commands: &[Command]) -> Vec<schedule::Job> {
                     || units.units.iter().any(|u| c.units.contains(&u.id) && u.quiet),
             }
         })
-        .collect();
-    jobs
+        .collect()
 }
 
 fn early_row(units: &Units, c: &Command, j: &schedule::Job) -> bool {
     !j.quiet
         && !j.exclusive.iter().any(|r| r == "build-directory")
-        && unit_for(units, c).is_some_and(|u| u.builds.is_some())
+        && unit_for(units, c)
+            .is_some_and(|u| u.builds.is_some() || artifact_key(Some(u), &u.check).is_some())
 }
 
 fn artifact_key(unit: Option<&crate::units::Unit>, check: &str) -> Option<String> {
@@ -562,7 +563,7 @@ fn artifact_key(unit: Option<&crate::units::Unit>, check: &str) -> Option<String
         unit.is_none_or(|u| {
             u.prepare.is_none()
                 && !artifacts::undeclared(u)
-                && (u.builds.is_none() || u.build_prepare.is_some())
+                && (u.builds.is_none() || u.build_prepare.is_some() || u.tool_build.is_some())
         })
     })
 }
@@ -581,7 +582,8 @@ fn compilation_job(
                     .filter(|(i, _)| {
                         let unit = unit_for(units, &commands[*i]);
                         !early[*i]
-                            && unit.is_none_or(|u| u.build_prepare.is_none())
+                            && unit
+                                .is_none_or(|u| u.build_prepare.is_none() && u.tool_build.is_none())
                             && artifact_key(
                                 unit,
                                 unit.map_or(commands[*i].command.as_str(), |u| &u.check),
@@ -717,6 +719,7 @@ fn parallel(
                     );
                     let interrupted = match result {
                         Ok(mut guard) => {
+                            guard.native_cache = unit.is_some_and(|u| u.exclusive.iter().any(|r| r.starts_with("cache:apple-") || r == "cache:carrier"));
                             if is_early && unit.is_some_and(|u| artifacts::Plan::key(&u.check).is_some())
                                 || plan.is_some() && !unit.is_some_and(|u| u.builds.is_some() && !artifacts::undeclared(u))
                             {
@@ -727,21 +730,23 @@ fn parallel(
                                 );
                             }
                             let mut preparation_error = None;
-                            if unit.is_some_and(|u| u.build_prepare.is_some()) {
+                            if unit.is_some_and(|u| u.build_prepare.is_some() || u.tool_build.is_some()) || is_early && unit.is_some_and(|u| artifact_key(Some(u), &u.check).is_some()) {
                                 let unit = unit.unwrap();
-                                let prefix = unit.build_prepare.as_ref().unwrap();
-                                command.build_preparation = Some(prefix.clone());
+                                let prefix = unit.build_prepare.as_ref().or(unit.tool_build.as_ref());
+                                command.build_preparation = prefix.cloned();
                                 command.build_start_offset_seconds = begun.duration_since(start).as_secs_f64();
                                 #[cfg(debug_assertions)] { command.dispatch_work.source_inventories += 2; command.dispatch_work.build_requests += 1; }
                                 let before = source_key(root);
                                 let result = (|| {
                                     let missing = unit.missing(root, deadline)?;
                                     if !missing.is_empty() { return Err(format!("missing requirements: {}", missing.join(", "))); }
-                                    let output = guard.shell(prefix, deadline)?;
+                                    if let Some(prefix) = prefix {
+                                    let output = guard.prepare(prefix, deadline)?;
                                     command.processor_seconds += output.cpu_ms as f64 / 1000.0;
                                     if !output.success { command.exit_code = output.code; return Err(format!("build-prepare: {}", tail(&output.log, 8000))); }
+                                    }
                                     let target = root.join("target/hourly").join(crate::tree::digest([format!("{resource}:{i}").as_bytes()]));
-                                    if artifacts::Plan::key(&unit.check).is_some() {
+                                    if artifacts::Plan::key(&unit.check).is_some() && unit.prepare.is_none() {
                                         #[cfg(debug_assertions)] { command.dispatch_work.build_requests += 1; }
                                         let built = artifacts::Plan::build(root, &unit.check, &storage_path.join(format!("early-{i}")), deadline, is_early.then_some(target.as_path()))?;
                                         command.processor_seconds += built.build_cpu as f64 / 1000.0;
@@ -754,7 +759,7 @@ fn parallel(
                                     preparation_error = Some("working-tree-changed: build preparation changed source inputs".to_string());
                                 } else { match result { Ok(built) => { command.execution = if built.is_some() { "artifacts" } else { "declared-build" }.into(); plan = built; }, Err(reason) => preparation_error = Some(reason) } }
                                 command.build_seconds = begun.elapsed().as_secs_f64();
-                                prepared = true;
+                                prepared = unit.prepare.is_none();
                             }
                             let run_begun = Instant::now();
                             command.start_offset_seconds = run_begun.duration_since(start).as_secs_f64();

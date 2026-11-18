@@ -9,6 +9,8 @@
 //! target makes that the runner did not is a divergence. A program
 //! `exact-web-js` refuses is outside the JS target, not a failure.
 
+#[path = "../../../tools/browser/cargo.rs"]
+mod tools;
 use crate::oracle::Oracle;
 use crate::script::{Case, Event};
 use crate::{compile, observe};
@@ -44,21 +46,11 @@ pub enum JsVerdict {
 
 /// `exact-web-js`, built once (as `leanrun::build` builds the semantics).
 pub fn build() -> Result<PathBuf, String> {
-    let out = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .args(["build", "-q", "-p", "exact-web-js"])
-        .current_dir(repo())
-        .output()
-        .map_err(|e| format!("cargo build -p exact-web-js: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "cargo build -p exact-web-js failed:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| repo().join("target"));
-    Ok(target.join("debug/exact-web-js"))
+    tools::try_tool(
+        &repo(),
+        "exact-web-js",
+        &["-q", "-p", "exact-web-js", "--bin", "exact-web-js"],
+    )
 }
 
 fn repo() -> PathBuf {

@@ -1,3 +1,4 @@
+import { tool } from '../../tools/browser/paths.mjs';
 // The corpus in Chrome: the published page, each shape's geometry as the
 // browser reports it, and each svg's raster at a device scale and scheme.
 import { spawnSync } from 'node:child_process';
@@ -27,7 +28,7 @@ export function trial(...args) {
   const built = spawnSync('cargo', ['build', '-q', '--locked', '--manifest-path', resolve(here, 'Cargo.toml')],
     { env: { ...process.env, CARGO_TARGET_DIR: target }, stdio: ['ignore', 'inherit', 'inherit'] });
   if (built.status) throw Error('the trial did not build');
-  const run = spawnSync(resolve(target, 'debug/vectors-trial'), args, { cwd: here, maxBuffer: 1 << 28 });
+  const run = spawnSync(tool(here, 'vectors-trial', ['--locked', '--manifest-path', resolve(here, 'Cargo.toml'), '--target-dir', target]), args, { cwd: here, maxBuffer: 1 << 28 });
   if (run.status) throw Error(`vectors-trial ${args.join(' ')}: ${run.stderr}`);
   return String(run.stdout);
 }

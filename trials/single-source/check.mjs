@@ -1,3 +1,4 @@
+import { tool } from '../../tools/browser/paths.mjs';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { root, out, generate } from './compiler.mjs';
@@ -18,7 +19,7 @@ export async function check() {
   oracleSources();leanDrivers();
   await run(['cargo','build','-q','--workspace']);
   await buildLean();
-  const native=resolve(root,'target/debug/single-source-oracle');
+  const native=tool(root, 'single-source-oracle', ['-p','single-source-oracle','--bin','single-source-oracle']);
   const cases=await corpus(native), baseline=await batch([native],cases);
   const jsOracle=await import(resolve(out,'oracle/all.js'));
   const js=cases.map(c=>{try{return c.fn==='router'?jsOracle.router(c.args[0],c.args[1],c.location):jsOracle[c.fn](...c.args);}catch(e){return ['adapter-or-executor-error',e.name,e.message];}});
@@ -26,7 +27,7 @@ export async function check() {
   let definition;
   for(const form of ['A','B','C']) {
     console.log(`checking ${form}: ${cases.length} inputs on Rust, Bun and Lean`);
-    const rust=await batch([resolve(root,'target/debug/single-source-trial'),form],cases);
+    const rust=await batch([tool(root, 'single-source-trial', ['-p','single-source-trial','--bin','single-source-trial']),form],cases);
     const impl=await import(resolve(out,form,'all.js'));
     const generatedJS=cases.map(c=>impl[c.fn](...c.args));
     const lean=await batch(['elan','run',toolchain,'lean','-DmaxHeartbeats=800000','--run',resolve(out,form,'Main.lean')],cases,{cwd:root,env:{...process.env,LEAN_PATH:leanOut}});

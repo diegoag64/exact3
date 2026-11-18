@@ -1,4 +1,6 @@
 //! Native alert and sheet presentation, authored actions, and the resident session's input.
+#[path = "../../../tools/browser/cargo.rs"]
+mod tools;
 use exact_apple_tool::{
     build::{self, Options},
     root,
@@ -87,12 +89,16 @@ fn resident_alert_press_show_and_presented_wait() -> Result<()> {
     use serde_json::{json, Value};
     use std::{path::Path, process::Command};
     fn command(app: &Path, words: &[&str]) -> Value {
-        let output = Command::new(root().join("target/debug/exact"))
-            .args(words)
-            .arg("--json")
-            .current_dir(app)
-            .output()
-            .unwrap();
+        let output = Command::new(tools::tool(
+            &root(),
+            "exact",
+            &["-p", "exact-cli", "--bins"],
+        ))
+        .args(words)
+        .arg("--json")
+        .current_dir(app)
+        .output()
+        .unwrap();
         let value: Value = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|_| panic!("{words:?}: {}", String::from_utf8_lossy(&output.stderr)));
         eprintln!("{words:?}: {}", value["result"]);
@@ -106,11 +112,15 @@ fn resident_alert_press_show_and_presented_wait() -> Result<()> {
     impl Drop for Closing {
         fn drop(&mut self) {
             for words in [["close", "ios"].as_slice(), ["close"].as_slice()] {
-                let _ = Command::new(root().join("target/debug/exact"))
-                    .args(words)
-                    .arg("--json")
-                    .current_dir(&self.0)
-                    .output();
+                let _ = Command::new(tools::tool(
+                    &root(),
+                    "exact",
+                    &["-p", "exact-cli", "--bins"],
+                ))
+                .args(words)
+                .arg("--json")
+                .current_dir(&self.0)
+                .output();
             }
         }
     }
@@ -128,11 +138,7 @@ fn resident_alert_press_show_and_presented_wait() -> Result<()> {
         }
         None
     }
-    assert!(Command::new(env!("CARGO"))
-        .args(["build", "-p", "exact-cli", "--bins"])
-        .status()
-        .unwrap()
-        .success());
+    let _ = tools::tool(&root(), "exact", &["-p", "exact-cli", "--bins"]);
     let app = root().join(format!("target/afield2-alert-cli-{}", std::process::id()));
     fs::create_dir_all(&app).map_err(|e| e.to_string())?;
     for file in ["app.contract", "app.json"] {

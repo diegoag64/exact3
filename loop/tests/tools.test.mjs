@@ -1,0 +1,59 @@
+import { test, expect } from 'bun:test';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+test('tool paths name real Cargo artifacts and refuse stale declared tools', () => {
+  const root = mkdtempSync(join(tmpdir(), 'loop-tools-'));
+  try {
+    mkdirSync(join(root, 'src'));
+    writeFileSync(join(root, 'Cargo.toml'), '[package]\nname="fixture-tool"\nversion="0.0.0"\nedition="2021"\n[workspace]\n');
+    writeFileSync(join(root, 'src/main.rs'), 'fn main() { println!("tool works"); }\n');
+    const script = `import {tool} from ${JSON.stringify(import.meta.dir + '/../../tools/browser/paths.mjs')}; console.log(tool(${JSON.stringify(root)},'fixture-tool'));`;
+    const env = { ...process.env, CARGO_TARGET_DIR: join(root, 'private-build') };
+    delete env.EXACT_TEST_TOOLS;
+    const built = spawnSync(process.execPath, ['-e', script], { env, encoding: 'utf8' });
+    expect(built.status, built.stderr).toBe(0);
+    const path = built.stdout.trim();
+    expect(path.startsWith(env.CARGO_TARGET_DIR)).toBe(true);
+    expect(spawnSync(path, [], { encoding: 'utf8' }).stdout).toBe('tool works\n');
+    const supplied = spawnSync(process.execPath, ['-e', script], { env: { ...env, EXACT_TEST_TOOLS: JSON.stringify({ 'CARGO_BIN_EXE_fixture-tool': path }) }, encoding: 'utf8' });
+    const toolOutput = child => child.status === 0
+      ? spawnSync(child.stdout.trim(), [], { encoding: 'utf8' }).stdout
+      : null;
+    const accepts = child => toolOutput(child) === 'tool works\n';
+    expect(accepts(supplied), supplied.stderr).toBe(true);
+    const stale = spawnSync(process.execPath, ['-e', script], { env: { ...env, EXACT_TEST_TOOLS: JSON.stringify({ 'CARGO_BIN_EXE_fixture-tool': join(root, 'missing') }) }, encoding: 'utf8' });
+    expect(stale.status).not.toBe(0);
+    expect(stale.stderr).toContain('tool fixture-tool is missing; run cargo build -p fixture-tool --bin fixture-tool');
+
+    const old = join(root, 'old-web-compiler');
+    writeFileSync(old, '#!/bin/sh\nprintf "older compiler\\n"\n', { mode: 0o700 });
+    writeFileSync(old + '.d', `${old}: ${join(root, 'Cargo.toml')}\n`);
+    const wrong = spawnSync(process.execPath, ['-e', script], { env: { ...env, EXACT_TEST_TOOLS: JSON.stringify({ 'CARGO_BIN_EXE_fixture-tool': old }) }, encoding: 'utf8' });
+    expect(toolOutput(wrong)).toBe('older compiler\n');
+    expect(accepts(wrong)).toBe(false);
+    const compiler = `
+      import { spawnSync } from 'node:child_process';
+      import { compilerSet, freshCompiler, webCompiler } from ${JSON.stringify(import.meta.dir + '/../../host/web-js/module.mjs')};
+      if (process.env.EXACT_WEB_COMPILER && !freshCompiler(process.env.EXACT_WEB_COMPILER)) throw Error('old compiler fixture must be eligible');
+      const { cmd, pre, env } = webCompiler();
+      if (!process.env.EXACT_WEB_COMPILER) throw Error('missing map entry did not refuse');
+      const result = spawnSync(cmd, pre, { env, encoding: 'utf8' });
+      if (result.status !== 0) throw Error(result.stderr);
+      console.log(result.stdout.trim());
+      if (compilerSet() !== null) throw Error('declared compiler has no cache set');
+    `;
+    const runCompiler = (map, override) => {
+      const env = { ...process.env, CARGO_TARGET_DIR: join(root, 'compiler-cache'), EXACT_TOOLS_ORIGIN: 'none' };
+      delete env.EXACT_WEB_COMPILER;
+      if (override) env.EXACT_WEB_COMPILER = override;
+      env.EXACT_TEST_TOOLS = JSON.stringify(map);
+      return spawnSync(process.execPath, ['-e', compiler], { env, encoding: 'utf8' });
+    };
+    const direct = runCompiler({ 'CARGO_BIN_EXE_exact-web-js': path }, old);
+    const absent = runCompiler({});
+    expect([direct.status, direct.stdout.trim(), absent.stderr.includes('tool exact-web-js is not declared')]).toEqual([0, 'tool works', true]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

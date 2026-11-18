@@ -12,7 +12,7 @@ pub fn check(root: &Path) -> Result<serde_json::Value, String> {
 }
 
 pub(crate) fn check_runs(root: &Path, repetitions: usize) -> Result<serde_json::Value, String> {
-    let listing = Command::new("git")
+    let listing = command("git", root)
         .args([
             "ls-files",
             "--cached",
@@ -22,7 +22,6 @@ pub(crate) fn check_runs(root: &Path, repetitions: usize) -> Result<serde_json::
             "--",
             ":(glob)**/Cargo.lock",
         ])
-        .current_dir(root)
         .output()
         .map_err(|e| e.to_string())?;
     if !listing.status.success() {
@@ -43,7 +42,7 @@ pub(crate) fn check_runs(root: &Path, repetitions: usize) -> Result<serde_json::
         let args = ["tree", "--locked", "--offline", "--depth", "0", "--manifest-path", &manifest];
         let mut output = None;
         for _ in 0..repetitions {
-            output = Some(Command::new("cargo").args(args).current_dir(root).output());
+            output = Some(command("cargo", root).args(args).output());
             #[cfg(any(test, debug_assertions))]
             {
                 cargo_checks += 1;
@@ -78,4 +77,12 @@ pub(crate) fn check_runs(root: &Path, repetitions: usize) -> Result<serde_json::
         report
     };
     Ok(report)
+}
+
+fn command(program: &str, root: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.current_dir(root);
+    #[cfg(test)]
+    crate::test_environment::prepare(&mut command);
+    command
 }

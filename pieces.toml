@@ -624,6 +624,9 @@ grow = [
   [15, "derive shared Cargo ownership for opaque commands and preserve explicit quiet admission"],
   [52, "share command and resource projections with a measured replay, reserve compilation resources, and protect nested private Cargo outputs"],
   [5, "retain equals-separated package doctests and refuse unresolved artifact selections"],
+  [59, "build audited rows privately, export declared Cargo tools, and price only blocking budget selections"],
+  [5, "isolate fixture child environments while production commands retain caller exports"],
+  [6, "apply fixture environment preparation to in-process Cargo lock checks"],
 ]
 
 [[piece]]

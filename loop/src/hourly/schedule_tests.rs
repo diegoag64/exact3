@@ -176,7 +176,9 @@ paths = ["leaf"]
         assert!(record
             .commands
             .iter()
-            .filter(|c| c.command != warm.command)
+            .filter(
+                |c| c.command != warm.command && c.resources.iter().any(|r| r == "build-directory")
+            )
             .all(|c| c.start_offset_seconds >= warm.start_offset_seconds + warm.seconds));
         repo.write(
             "loop/tables/units.toml",

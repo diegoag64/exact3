@@ -104,15 +104,7 @@ fn real_rows_opening_fixed_target_products_keep_shared_ownership() {
         );
     }
     println!("FIXED_TARGET_ROWS {:?}", rows.iter().map(|u| &u.check).collect::<Vec<_>>());
-    let missing: Vec<_> = rows
-        .iter()
-        .filter(|u| !u.exclusive.iter().any(|r| r == "build-directory"))
-        .map(|u| &u.check)
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "fixed-target executable readers cannot use private builds: {missing:?}"
-    );
+    crate::units::table_checks::tool_paths::audit(root, &units);
 }
 
 #[test]
@@ -142,7 +134,12 @@ paths = ["leaf"]
 fn nested_explicit_target_directory_fallback_keeps_shared_ownership() {
     for target in ["--target-dir target", "--target-dir=target"] {
         let repo = Repo::new();
-        repo.write("nested.sh", &format!("cargo build --offline -p leaf {target}\n"));
+        repo.write(
+            "nested.sh",
+            &format!(
+                "cargo build --offline -p leaf {target} && printf '%s' \"$CARGO_HOME\" > target/cargo-home.used\n"
+            ),
+        );
         repo.write(
             "loop/tables/units.toml",
             "[[unit]]\ncheck = 'sh nested.sh'\ngate = false\npaths = ['leaf']\n",
@@ -158,7 +155,17 @@ fn nested_explicit_target_directory_fallback_keeps_shared_ownership() {
         )
         .unwrap();
         let row = record.commands.iter().find(|c| c.command == "sh nested.sh").unwrap();
-        assert_eq!(row.status, "passed", "{row:?}");
+        assert_eq!(
+            row.status,
+            "passed",
+            "{target} exited {:?}\n{}",
+            row.exit_code,
+            row.log_tail.as_deref().unwrap_or("No command output was recorded.")
+        );
+        let home =
+            std::fs::read_to_string(repo.directory.path().join("target/cargo-home.used")).unwrap();
+        let root = repo.directory.path().canonicalize().unwrap();
+        assert!(std::path::Path::new(&home).starts_with(root), "{home}");
         assert!(repo.directory.path().join("target/debug/libleaf.rlib").exists());
         assert!(row.resources.iter().any(|r| r == "build-directory"),
             "explicit target flags can override fallback isolation, so ownership stays shared: {row:?}");
@@ -329,4 +336,291 @@ paths = ["leaf"]
             assert!(row.log_tail.as_deref().unwrap().contains("a different executable"));
         }
     }
+}
+
+#[test]
+fn tools_use_real_cargo_artifacts_and_refuse_a_missing_declared_tool() {
+    let repo = crate::tests::Repo::new();
+    repo.write("leaf/src/main.rs", "fn main() { println!(\"tool works\"); }\n");
+    repo.write("leaf/tests/tool.rs", &format!(r#"
+#[path = {:?}] mod tools;
+#[test] fn tool() {{
+    let path = tools::tool(std::path::Path::new(env!("CARGO_MANIFEST_DIR")), "leaf", &["--offline", "-p", "leaf", "--bin", "leaf"]);
+    let output = std::process::Command::new(&path).output().unwrap();
+    assert_eq!(output.stdout, b"tool works\n");
+    assert_eq!(path, std::path::PathBuf::from(env!("CARGO_BIN_EXE_leaf")));
+}}
+"#, std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/browser/cargo.rs")));
+    // The helper's JSON reader is available in the fixture through the workspace dependency.
+    let manifest = std::fs::read_to_string(repo.directory.path().join("leaf/Cargo.toml")).unwrap();
+    repo.write("leaf/Cargo.toml", &format!("{manifest}\n[dependencies]\nserde_json = \"1\"\n"));
+    repo.write(
+        "leaf/src/bin/peer.rs",
+        &format!(
+            r#"
+#[path = {:?}] mod tools;
+fn main() {{
+    let name = std::env::args().nth(1).unwrap_or("leaf".into());
+    let path = tools::peer(&name, &["--offline", "-p", "leaf", "--bins"]);
+    assert_eq!(std::process::Command::new(path).output().unwrap().stdout, b"tool works\n");
+}}
+"#,
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/browser/cargo.rs")
+        ),
+    );
+    let mut command = crate::test_environment::command("cargo");
+    command
+        .current_dir(repo.directory.path())
+        .args(["test", "--offline", "-p", "leaf", "--test", "tool"])
+        .env("CARGO_TARGET_DIR", repo.directory.path().join("private"));
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let peer = repo.directory.path().join("private/debug/peer");
+    assert!(crate::test_environment::command(&peer).status().unwrap().success());
+    let missing = crate::test_environment::command(&peer).arg("absent").output().unwrap();
+    assert!(
+        !missing.status.success()
+            && String::from_utf8_lossy(&missing.stderr)
+                .contains("tool absent is missing beside the running Cargo product")
+    );
+    let output = command
+        .env("EXACT_TEST_TOOLS", r#"{"CARGO_BIN_EXE_leaf":"missing-tool"}"#)
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success()
+            && log.contains("tool leaf is missing")
+            && log.contains("cargo build --offline -p leaf --bin leaf"),
+        "{log}"
+    );
+}
+
+#[test]
+fn preparation_provides_the_cross_package_tool_from_its_private_artifact() {
+    let repo = Repo::new();
+    repo.write("app/src/main.rs", "fn main() { println!(\"prepared-tool\"); }\n");
+    repo.write(
+        "leaf/tests/prepared.rs",
+        r#"
+#[test] fn prepared() {
+    let tools = std::env::var("EXACT_TEST_TOOLS").expect("dispatcher provides tool paths");
+    let path = tools.split('"').nth(3).unwrap();
+    assert!(path.contains("target/hourly"), "tool was not built privately: {path}");
+    let output = std::process::Command::new(path).output().unwrap();
+    assert_eq!(output.stdout, b"prepared-tool\n");
+}
+"#,
+    );
+    repo.write(
+        "loop/tables/units.toml",
+        r#"
+[[unit]]
+check = "cargo test --offline -p leaf --test prepared"
+build_prepare = "cargo build --offline -p app --bin app"
+builds = "The row builds its tool privately."
+exclusive = ["private-tool"]
+gate = false
+paths = ["leaf"]
+"#,
+    );
+    repo.command(&["cargo", "fmt", "--all"]);
+    repo.commit();
+    let (record, _) =
+        super::hourly_run(repo.directory.path(), repo.cache.path(), 2, 1, |r, u, c, s| {
+            super::parallel(r, u, c, s, 2, 1)
+        })
+        .unwrap();
+    let row = record.commands.iter().find(|c| c.command.ends_with("--test prepared")).unwrap();
+    assert_eq!(row.status, "passed", "{row:?}");
+    assert!(
+        row.shared_resources.is_empty() && !row.resources.iter().any(|r| r == "build-directory")
+    );
+}
+
+#[test]
+fn private_rows_keep_only_declared_native_cache_outputs() {
+    let repo = Repo::new();
+    repo.write("apple/tool/release.toml", "[profile.dev]\nopt-level = 1\n");
+    let storage = tempfile::tempdir().unwrap();
+    let mut guard =
+        super::artifacts::Guard::new(repo.directory.path(), storage.path(), true, 1).unwrap();
+    guard.own_target(&repo.directory.path().join("target/private"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let native = "cargo build --offline -p leaf --target-dir target/skelios/fixture --config apple/tool/release.toml";
+    let refused = guard.shell(native, deadline).unwrap();
+    assert!(!refused.success && refused.log.contains("private-target-override"));
+    let target = repo.directory.path().join(".exact/carrier/target");
+    let carrier = format!(
+        "env -u CARGO_TARGET_DIR cargo build --offline -p leaf --target-dir '{}'",
+        target.display()
+    );
+    assert!(!guard.shell(&carrier, deadline).unwrap().success);
+    guard.native_cache = true;
+    assert!(guard.shell(&carrier, deadline).unwrap().success);
+    assert!(guard.shell(native, deadline).unwrap().success);
+    let refused =
+        guard.shell("cargo build --offline -p leaf --target-dir target", deadline).unwrap();
+    assert!(!refused.success && refused.log.contains("private-target-override"));
+    assert!(
+        guard
+            .shell("cargo build --offline -p leaf --config profile.dev.opt-level=1", deadline)
+            .unwrap()
+            .success
+    );
+}
+
+#[test]
+fn tool_maps_refuse_unknown_rows_and_opaque_builds() {
+    let repo = Repo::new();
+    let check = "cargo test --offline -p leaf --lib";
+    let table = format!(
+        r#"
+[settings.hourly_tools]
+{check:?} = "cargo build --offline -p app --bin app"
+[settings.hourly_builds]
+{check:?} = "The row builds its cross-package tool."
+[[unit]]
+check = {check:?}
+gate = false
+paths = ["leaf"]
+"#
+    );
+    repo.write("loop/tables/units.toml", &table);
+    let units = Units::load(repo.directory.path(), None).unwrap();
+    assert_eq!(
+        units.units[0].tool_build.as_deref(),
+        Some("cargo build --offline -p app --bin app")
+    );
+    repo.write(
+        "loop/tables/units.toml",
+        &table.replacen(check, "cargo test --offline -p absent --lib", 1),
+    );
+    assert!(Units::load(repo.directory.path(), None)
+        .err()
+        .unwrap()
+        .contains("name an existing command"));
+    repo.write(
+        "loop/tables/units.toml",
+        &table.replace("cargo build --offline -p app --bin app", "sh opaque.sh"),
+    );
+    assert!(Units::load(repo.directory.path(), None)
+        .err()
+        .unwrap()
+        .contains("tool_build requires"));
+}
+
+#[test]
+fn private_cargo_keeps_an_outside_fixture_in_its_own_target() {
+    let root = Repo::new();
+    let fixture = Repo::new();
+    let storage = tempfile::tempdir().unwrap();
+    let mut guard =
+        super::artifacts::Guard::new(root.directory.path(), storage.path(), true, 1).unwrap();
+    guard.own_target(&root.directory.path().join("target/private"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let cwd = fixture.directory.path().to_string_lossy().replace('\'', "'\\''");
+    let output =
+        guard.shell(&format!("cd '{cwd}' && cargo build --offline -p leaf"), deadline).unwrap();
+    assert!(output.success, "{}", output.log);
+    assert!(
+        fixture.directory.path().join("target/debug/libleaf.rlib").exists(),
+        "the outside fixture inherited the row's target"
+    );
+    let shared = root.directory.path().join("target").to_string_lossy().replace('\'', "'\\''");
+    let refused = guard
+        .shell(
+            &format!("cd '{cwd}' && cargo build --offline -p leaf --target-dir '{shared}'"),
+            deadline,
+        )
+        .unwrap();
+    assert!(
+        !refused.success && refused.log.contains("private-target-override"),
+        "an outside cwd must not bypass root ownership: {}",
+        refused.log
+    );
+}
+
+#[test]
+fn private_guards_keep_nested_fixture_domains_separate() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let storage = tempfile::tempdir_in(root.join("target")).unwrap();
+    let mut guard = super::artifacts::Guard::new(root, storage.path(), true, 1).unwrap();
+    guard.own_target(&root.join("target/loop20-guard-domain"));
+    let executable = std::env::current_exe().unwrap().to_string_lossy().replace('\'', "'\\''");
+    for test in [
+        "hourly::regressions_tests::early_private_target_cannot_be_overridden_by_nested_cargo",
+        "hourly::regressions_tests::fixed_tool_path_must_name_the_executable_this_row_built",
+        "hourly::regressions_tests::private_rows_keep_only_declared_native_cache_outputs",
+        "hourly::schedule::checks::resource_tests::an_independent_resource_starts_beside_real_compilation",
+    ] {
+        let output = guard.shell(&format!("'{executable}' --exact {test} --nocapture"), std::time::Instant::now() + std::time::Duration::from_secs(60)).unwrap();
+        assert!(output.success, "{test}: {}", output.log);
+    }
+}
+
+#[test]
+#[ignore = "runs selected real platform rows through the hourly dispatcher"]
+fn dispatch_real_rows() {
+    let filter = std::env::var("EXACT_LOOP_TEST_ROWS").expect("name the check(s), separated by |");
+    let names: Vec<_> = filter.split('|').collect();
+    assert!(dispatch_named_rows(&names).iter().all(|c| c.status == "passed"));
+}
+
+fn dispatch_named_rows(names: &[&str]) -> Vec<super::Command> {
+    use super::{commands_for, parallel, Instant};
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let units = Units::load(root, None).unwrap();
+    let mut commands: Vec<_> = commands_for(&units)
+        .into_iter()
+        .filter(|c| names.iter().any(|name| !name.is_empty() && c.command.contains(name)))
+        .collect();
+    assert_eq!(commands.len(), names.len(), "select each named row once");
+    for command in &mut commands {
+        command.status = "not_started".into();
+    }
+    assert!(!parallel(root, &units, &mut commands, Instant::now(), 3, 1));
+    for command in &commands {
+        println!("{}", serde_json::to_string(command).unwrap());
+    }
+    commands
+}
+
+#[test]
+#[ignore = "builds both optimized linking rows through the real dispatcher"]
+fn dispatch_linking_rows_own_their_outputs() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let paths = [
+        "core-host-stripped",
+        "shell-core-host-stripped",
+        "all-host-stripped",
+        "calls-host-stripped",
+        "shell-host-hello.plan",
+        "hostseam-hello.plan",
+        "hostseam-hello.sites",
+    ];
+    let modified = |name: &str| {
+        root.join("target").join(name).metadata().and_then(|file| file.modified()).ok()
+    };
+    let before = paths.map(modified);
+    let commands = dispatch_named_rows(&[
+        "-p exact-engine-shell --test linking",
+        "-p exact-engine-interim --test linking",
+    ]);
+    let written: Vec<_> = paths
+        .into_iter()
+        .zip(before)
+        .filter_map(|(name, time)| (modified(name) != time).then_some(name))
+        .collect();
+    assert!(written.is_empty(), "linking rows wrote shared files: {written:?}");
+    let [shell, interim] = commands.as_slice() else {
+        panic!("both linking rows must run");
+    };
+    assert!(shell.resources.is_empty() && interim.resources.is_empty());
+    assert!(shell.start_offset_seconds < interim.start_offset_seconds + interim.seconds);
+    assert!(interim.start_offset_seconds < shell.start_offset_seconds + shell.seconds);
+    assert_eq!(interim.status, "passed");
+    assert_eq!(shell.status, "awaited");
+    assert!(shell.log_tail.as_deref().unwrap().contains("copied code reached"));
 }

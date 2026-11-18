@@ -1,3 +1,5 @@
+#[path = "../../../tools/browser/cargo.rs"]
+mod tools;
 use exact_apple_tool::{
     build::{self, Options},
     ratchets, root, Result,
@@ -118,12 +120,35 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
 }
 
 #[path = "ratchet_inputs/check.rs"]
+#[allow(dead_code)]
 mod input_check;
 #[test]
 #[ignore = "the gate row prepares optimized host products before running this check"]
 fn hello_links_no_scroll_clock_collection_or_timer() {
     catalogue::check();
-    input_check::check();
+    let product = tools::tool(
+        &root(),
+        "input-check",
+        &[
+            "-p",
+            "exact-apple-tool",
+            "--release",
+            "--examples",
+            "--config",
+            "apple/tool/release.toml",
+        ],
+    );
+    let output = std::process::Command::new(product).output().unwrap();
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "prepared input check failed: {log}"
+    );
+    assert_eq!(
+        log.matches("unconditional image roots refused:").count(),
+        1,
+        "the prepared check must run exactly once: {log}"
+    );
 }
 
 fn unchanged_feature_free_product(

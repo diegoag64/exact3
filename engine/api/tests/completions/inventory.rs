@@ -147,7 +147,7 @@ pub fn verify(table: &Inventory) -> Vec<String> {
             );
         }
         require(
-            row.interim != "" && row.shell != "",
+            !row.interim.is_empty() && !row.shell.is_empty(),
             "name both engines' coverage",
         );
         require(

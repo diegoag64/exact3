@@ -1,9 +1,9 @@
+mod support;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = support::command("git")
         .args(args)
         .current_dir(root)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -19,6 +19,7 @@ fn the_queue_cli_reports_landing_cost_and_reuses_the_worktree_pass() {
     let repo = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let root = repo.path();
+    support::isolate_cargo(root);
     fs::create_dir_all(root.join("loop/tables")).unwrap();
     fs::create_dir(root.join("input")).unwrap();
     fs::write(root.join("input/value"), "original\n").unwrap();
@@ -51,13 +52,12 @@ fn the_queue_cli_reports_landing_cost_and_reuses_the_worktree_pass() {
     git(root, &["add", "."]);
     git(root, &["-c", "commit.gpgsign=false", "commit", "-qm", "The input changes."]);
     let run = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_exact-loop"))
+        let output = support::command_in(env!("CARGO_BIN_EXE_exact-loop"), root)
             .args(args)
             .arg("--cache")
             .arg(cache.path())
             .arg("--deny")
             .arg(&deny)
-            .current_dir(root)
             .output()
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));

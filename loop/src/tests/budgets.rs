@@ -151,7 +151,7 @@ fn sleep_and_a_processor_budget_under_contention_pass() {
     let verdict = crate::gate::gate_with(&repo.options(), |root, command, remaining| {
         invoked.set(true);
         use std::io::{BufRead, BufReader};
-        let mut competitor = Command::new("python3")
+        let mut competitor = crate::test_environment::command("python3")
             .args(["-c", "import os,time; os.write(1,b'ready\\n'); end=time.monotonic()+1\nwhile time.monotonic()<end: pass"])
             .stdout(std::process::Stdio::piped()).spawn().unwrap();
         let mut ready = String::new();

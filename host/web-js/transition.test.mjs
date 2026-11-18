@@ -1,3 +1,4 @@
+import { tool } from '../../tools/browser/paths.mjs';
 import { test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -55,7 +56,7 @@ for (const target of ['js']) (target === 'wasm' && !process.env.EXACT_MOTION_DIS
       expect(built.status, built.stdout + built.stderr).toBe(0);
     } else {
       const plan = resolve(dir, 'app.plan');
-      const built = spawnSync(resolve(root, 'target/debug/contract'), ['build', resolve(dir, 'app.contract'), '-o', plan], { cwd: root, encoding: 'utf8' });
+      const built = spawnSync(tool(root, "contract"), ['build', resolve(dir, 'app.contract'), '-o', plan], { cwd: root, encoding: 'utf8' });
       expect(built.status, built.stdout + built.stderr).toBe(0);
       cpSync(process.env.EXACT_MOTION_DIST, out, { recursive: true });
       function bootPlan(plan) {

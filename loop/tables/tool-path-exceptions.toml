@@ -1,0 +1,91 @@
+["apple/tool/src/build.rs"]
+reason = "Native catalogue archives remain governed by their declared Apple cache resources."
+hits = ["target/skelios/{catalogue}/{target}/release/libexact_apple_{piece}.a"]
+
+["apple/tool/tests/carrier.rs"]
+reason = "The test builds its simulator fixture and transport archive in a declared native cache."
+hits = ["target/carrier/host/aarch64-apple-ios-sim/release/libexact_apple_transport.a"]
+
+["apple/tool/tests/ratchet_inputs/catalogue.rs"]
+reason = "Static archives are prepared by the device catalogue row, not executable tools."
+hits = ["target/release/libexact_apple_{name}.a"]
+
+["apple/tool/tests/ratchets.rs"]
+reason = "The ratchet reads the declared device catalogue archives."
+hits = ["target/skelios/rust/aarch64-apple-ios/release/libexact_apple_{archive}.a"]
+
+["engine/carrier/src/build.rs"]
+reason = "Cargo builds exact-carrier in the app-owned target. The carrier builder copies it into the digest-named directory before installing it."
+hits = ["\"debug/exact-carrier"]
+
+["host/web-js/compiler-fresh.test.mjs"]
+reason = "The freshness test constructs fixture compiler paths without opening a tool there."
+hits = ["'release/build"]
+
+["host/web-js/declared-source.test.mjs"]
+reason = "The test reads generated admission output inside its temporary publication."
+hits = ["'release/.gen"]
+
+["host/web-js/module.mjs"]
+reason = "Profile paths are freshness and capture inputs; executable launches use Cargo artifacts or immutable captures."
+hits = ["'release/build", "'release/build", "`debug/exact-web-js", "'debug/build"]
+
+["host/web-js/src/main.rs"]
+reason = "The path occurs only in a stale-plan diagnostic, not an executable lookup."
+hits = ["target/debug/contract:"]
+
+["loop/src/hourly/regressions_tests.rs"]
+reason = "Synthetic isolated-workspace paths exercise refusal and ownership."
+hits = ["target/debug/libleaf.rlib", "target/debug/libleaf.rlib", "target/debug/leaf", "target/debug/libleaf.rlib"]
+
+["loop/src/hourly/schedule_tests.rs"]
+reason = "Synthetic isolated-workspace paths exercise refusal and ownership."
+hits = ["target/debug/warm-tool"]
+
+["loop/src/tests/build_directory.rs"]
+reason = "Synthetic isolated-workspace paths exercise refusal and ownership."
+hits = ["target/debug/deps", "\"debug/deps", "\"debug/.cargo-build-lock"]
+
+["loop/src/tool_paths_tests.rs"]
+reason = "Synthetic isolated-workspace paths exercise refusal and ownership."
+hits = ["target/debug/tool", "target/{}/x", "['target', profile, 'x'].join('/')", "target/${profile}/x", ".join('release').join('x')", "'target/' + profile + '/", "target/$PROFILE/x", "target/$PROFILE/driver", "target/debug/owned", "target/debug/owned", "target/debug/extra\\", "target/debug/extra", "target/debug/owned"]
+
+["scripts/gate"]
+reason = "The entry point builds and invokes exact-loop under shared build-directory ownership."
+hits = ["target/debug/exact-loop"]
+shared = true
+
+["scripts/hourly"]
+reason = "The entry point builds and invokes exact-loop under shared build-directory ownership."
+hits = ["target/debug/exact-loop"]
+shared = true
+
+["scripts/queue"]
+reason = "The entry point builds and invokes exact-loop under shared build-directory ownership."
+hits = ["target/debug/exact-loop"]
+shared = true
+
+["toolchain/pack.py"]
+reason = "The pack explicitly builds and copies its target products under checkout-wide ownership."
+hits = ["target/release/exact", "target/x86_64-unknown-linux-musl/release/exact-bootstrap"]
+shared = true
+
+["tools/browser/filesystem.mjs"]
+reason = "The bootstrap builds and immutably captures its helper in a separately owned tooling cache."
+hits = ["`debug/exact-filesystem"]
+
+["trials/scene-comparison/measure.py"]
+reason = "The standalone native trial reads its generated source and archive from its declared build resource."
+hits = ["target/aarch64-apple-ios-sim/release/build"]
+
+["trials/scene-comparison/run.py"]
+reason = "The standalone native trial reads its generated source and archive from its declared build resource."
+hits = ["target/aarch64-apple-ios-sim/release/libscene_comparison.a", "target/aarch64-apple-ios-sim/release/build"]
+
+["web/tests/turn-browser.test.mjs"]
+reason = "The test reads its release publication from its temporary directory."
+hits = ["'release/index.html"]
+
+["web/tests/turn-shop-browser.test.mjs"]
+reason = "The test reads its release publication from its temporary directory."
+hits = ["'release/turn-shop"]

@@ -823,6 +823,7 @@ dependencies = [
  "exact-scene",
  "exact-scene-images",
  "serde_json",
+ "tempfile",
  "toml 0.8.23",
 ]
 
@@ -846,6 +847,7 @@ dependencies = [
  "exact-runner",
  "exact-scene",
  "serde_json",
+ "tempfile",
  "toml 0.8.23",
 ]
 

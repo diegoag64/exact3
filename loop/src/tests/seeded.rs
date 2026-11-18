@@ -168,7 +168,7 @@ fn seeded_failure_fails_every_cargo_unit() {
     let scratch = tempfile::tempdir().unwrap();
     let tree = scratch.path().join("tree");
     let git = |directory: &std::path::Path, args: &[&str]| {
-        let status = Command::new("git").args(args).current_dir(directory).status().unwrap();
+        let status = command("git").args(args).current_dir(directory).status().unwrap();
         assert!(status.success(), "git {args:?}");
     };
     git(&root, &["worktree", "add", "--detach", tree.to_str().unwrap(), "HEAD"]);

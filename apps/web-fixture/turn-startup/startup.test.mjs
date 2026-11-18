@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { brotliCompressSync, constants } from 'node:zlib';
 import { parseAst } from 'rolldown/parseAst';
 import { cdpBrowser, suiteBrowser } from '../../../tools/browser/launch.mjs';
+import { tool } from '../../../tools/browser/paths.mjs';
 
 const root = resolve(import.meta.dir, '../../..');
 const ids = size => Array.from({ length: size }, (_, i) => `activation-${i}`);
@@ -31,7 +32,7 @@ function site(html) {
 }
 
 function publish(app,mode,output) {
-  const publisher = process.env.EXACT_WEB_STARTUP_PUBLISHER || join(process.env.CARGO_TARGET_DIR || join(root,'target'), 'debug', 'exact');
+  const publisher = (process.env.EXACT_TEST_TOOLS === undefined && process.env.EXACT_WEB_STARTUP_PUBLISHER) || tool(root, 'exact', ['-p', 'exact-cli', '--bin', 'exact']);
   const args = ['--static-web', 'build', app, '--out', output];
   if (mode === 'development') args.push('--dev');
   const result = Bun.spawnSync([publisher,...args], {cwd:root});

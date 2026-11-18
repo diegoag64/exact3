@@ -1,4 +1,6 @@
 //! Product acceptance starts with the same app build that refuses SVG without its catalogue.
+#[path = "../../../tools/browser/cargo.rs"]
+mod tools;
 use exact_apple_tool::{
     build::{self, Options},
     root, Result,
@@ -119,18 +121,19 @@ fn vectors_match_native_views_and_refuse_mutations() -> Result<()> {
 #[test]
 #[ignore = "opens the real CLI session, observes a named native image and presses its icon-only button"]
 fn resident_show_and_icon_button_press() -> Result<()> {
-    exact_apple_tool::run(
-        "cargo",
-        &exact_apple_tool::strings(&["build", "-p", "exact-cli", "--bins"]),
-    )?;
+    let _ = tools::tool(&root(), "exact", &["-p", "exact-cli", "--bins"]);
     use std::{fs, path::Path, process::Command};
     fn exact(app: &Path, words: &[&str]) -> serde_json::Value {
-        let result = Command::new(root().join("target/debug/exact"))
-            .args(words)
-            .arg("--json")
-            .current_dir(app)
-            .output()
-            .unwrap();
+        let result = Command::new(tools::tool(
+            &root(),
+            "exact",
+            &["-p", "exact-cli", "--bins"],
+        ))
+        .args(words)
+        .arg("--json")
+        .current_dir(app)
+        .output()
+        .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         assert!(result.status.success(), "{words:?}: {value}");
         value
@@ -139,10 +142,14 @@ fn resident_show_and_icon_button_press() -> Result<()> {
     impl Drop for Closing {
         fn drop(&mut self) {
             for args in [vec!["close", "ios", "--json"], vec!["close", "--json"]] {
-                let _ = Command::new(root().join("target/debug/exact"))
-                    .args(args)
-                    .current_dir(&self.0)
-                    .output();
+                let _ = Command::new(tools::tool(
+                    &root(),
+                    "exact",
+                    &["-p", "exact-cli", "--bins"],
+                ))
+                .args(args)
+                .current_dir(&self.0)
+                .output();
             }
         }
     }

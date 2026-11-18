@@ -1,3 +1,5 @@
+#[path = "../../../tools/browser/cargo.rs"]
+mod tools;
 use std::{path::Path, process::Command};
 #[test]
 #[ignore = "builds and measures optimized host binaries"]
@@ -25,19 +27,20 @@ fn core_hello_links_no_copied_runner_or_optional_subsystem() {
             &format!("profile.release.package.{p}.opt-level=3"),
         ]);
     }
-    assert!(build.status().unwrap().success());
+    let binaries = tools::artifacts(&mut build);
     let plan = contract::compile_path(&root.join("apps/hello/app.contract")).unwrap();
-    let delivered = root.join("target/shell-host-hello.plan");
+    let output = tempfile::tempdir().unwrap();
+    let delivered = output.path().join("hello.plan");
     std::fs::write(&delivered, plan.encode()).unwrap();
     let mut failures = vec![];
     for name in ["shell-core-host", "core-host"] {
-        let binary = root.join(format!("target/release/examples/{name}"));
-        assert!(Command::new(&binary)
+        let binary = binaries.get(name).unwrap_or_else(|| panic!("tool {name} is missing; run cargo build --release -p exact-engine-shell --examples"));
+        assert!(Command::new(binary)
             .arg(&delivered)
             .status()
             .unwrap()
             .success());
-        let nm = Command::new("nm").arg(&binary).output().unwrap();
+        let nm = Command::new("nm").arg(binary).output().unwrap();
         assert!(nm.status.success());
         let symbols = String::from_utf8(nm.stdout).unwrap();
         let forbidden = [
@@ -52,8 +55,8 @@ fn core_hello_links_no_copied_runner_or_optional_subsystem() {
             .filter(|s| symbols.contains(**s))
             .copied()
             .collect();
-        let stripped = root.join(format!("target/{name}-stripped"));
-        std::fs::copy(&binary, &stripped).unwrap();
+        let stripped = output.path().join(format!("{name}-stripped"));
+        std::fs::copy(binary, &stripped).unwrap();
         assert!(Command::new("xcrun")
             .arg("strip")
             .arg(&stripped)
@@ -62,7 +65,7 @@ fn core_hello_links_no_copied_runner_or_optional_subsystem() {
             .success());
         println!(
             "{name}: {} unstripped bytes, {} stripped bytes; reached {reached:?}",
-            std::fs::metadata(&binary).unwrap().len(),
+            std::fs::metadata(binary).unwrap().len(),
             std::fs::metadata(&stripped).unwrap().len()
         );
         if name == "shell-core-host" && !reached.is_empty() {

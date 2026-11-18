@@ -72,7 +72,8 @@ fn states_every_fact(r: &Receipt) -> Result<(), String> {
 
 /// A walk that visited its whole budget was cut, and says tested, never exhaustive.
 fn cut_walk_says_tested(r: &Receipt, budget: u64) -> Result<(), String> {
-    for fact in [Fact::Controls] {
+    {
+        let fact = Fact::Controls;
         let kind = match r.claim(fact).outcome() {
             Outcome::Held { evidence } | Outcome::False { evidence, .. } => evidence.kind(),
             Outcome::Unknown { .. } => "unknown",

@@ -158,3 +158,31 @@ fn collect(value: &toml::Value, rows: &mut Vec<toml::Value>) {
         _ => {}
     }
 }
+
+#[test]
+#[ignore = "runs selected declared rows in the real working tree"]
+fn selected_real_rows() {
+    let selected: Vec<String> = serde_json::from_str(
+        &std::env::var("EXACT_LOOP_ROWS").expect("name the declared commands as JSON"),
+    )
+    .unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let directory = root.join("target/loop20-dispatch");
+    std::fs::create_dir_all(&directory).unwrap();
+    let units = Units::load(root, None).unwrap();
+    let mut commands: Vec<_> =
+        commands_for(&units).into_iter().filter(|c| selected.contains(&c.command)).collect();
+    assert_eq!(commands.len(), selected.len(), "every requested row is declared");
+    for c in &mut commands {
+        c.status = "not_started".into();
+    }
+    parallel(root, &units, &mut commands, Instant::now(), 2, 6);
+    crate::write_json(&directory.join("selected.json"), &commands).unwrap();
+    for row in commands {
+        println!(
+            "{}: {} builds={} admissions={:?}",
+            row.command, row.status, row.dispatch_work.build_requests, row.shared_resources
+        );
+        assert_eq!(row.status, "passed", "{row:?}");
+    }
+}

@@ -96,6 +96,7 @@
 //   checkpoint that differed (a failure or a known difference). Install
 //   the browsers outside this repo with:
 //     bunx playwright@1.64.1 install firefox webkit
+import { tool } from '../../tools/browser/paths.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer, request } from 'node:http';
@@ -872,7 +873,7 @@ if (planFixtures.length && engineReady) {
   // The compiler is built once, as `cargo run` builds it, and run directly
   // for each fixture: a `cargo run` per fixture repeats Cargo's freshness check.
   const compiler = spawnSync('cargo', ['build', '-q', '-p', 'contract', '--bin', 'contract'], { cwd: root, encoding: 'utf8' });
-  const contractBin = resolve(process.env.CARGO_TARGET_DIR ?? resolve(root, 'target'), 'debug', 'contract');
+  const contractBin = compiler.status === 0 ? tool(root, 'contract') : null;
   for (const { f, data } of planFixtures) {
     const name = 'synthetic-' + (f.endsWith('/app.contract') ? dirname(f) : basename(f, '.contract')), contract = resolve(sdir, f), plan = resolve(out, name + '.plan');
     if (dangling(f)) { report.failures.push({ target: name, step: 'fixture', what: `${f} links ${readlinkSync(contract)}, which this tree lacks` }); continue; }

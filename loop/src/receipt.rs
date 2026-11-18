@@ -331,9 +331,9 @@ impl Units {
                     if let Some(settings) =
                         global.get_mut("settings").and_then(toml::Value::as_table_mut)
                     {
-                        for key in ["hourly_builds", "hourly_resources", "simulator_limit"] {
-                            settings.remove(key);
-                        }
+                        settings.retain(|key, _| {
+                            key != "simulator_limit" && !key.starts_with("hourly_")
+                        });
                         if settings.is_empty() {
                             global.remove("settings");
                         }

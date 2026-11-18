@@ -273,7 +273,7 @@ fn assert_future_piece(fixture: Value) {
             "notes",
         )?;
         let mut device = Simulator::create()?;
-        install_cases(&mut device, &product, &[fixture.clone()])?;
+        install_cases(&mut device, &product, std::slice::from_ref(&fixture))?;
         let (record, pid) = device.launch(
             &product,
             "future-piece.json",

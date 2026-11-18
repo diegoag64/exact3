@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const UNITS: &str = "loop/tables/units.toml";
-pub(crate) const KEYS: &str = "whole_tables cargo_inputs check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms max_format_files exclusive quiet warm builds build_prepare hourly_seconds";
+pub(crate) const KEYS: &str = "whole_tables cargo_inputs check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms max_format_files exclusive quiet warm builds build_prepare hourly_seconds tool_build";
 
 /// The keys the gate reads; other keys of a copy table are measurements.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -27,6 +27,7 @@ pub struct Unit {
     pub prepare: Option<String>,
     /// Compilation completed before admission; never generates check inputs.
     pub build_prepare: Option<String>,
+    pub tool_build: Option<String>,
     pub hourly_seconds: Option<f64>,
     pub budget_ms: Option<u64>,
     pub measured_ms: Option<u64>,
@@ -144,14 +145,13 @@ impl BudgetException {
 /// A row every path selects may measure a tenth of the per-path bound: every change pays it.
 const EVERY_PATH_MS: u64 = 3000;
 #[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 struct Settings {
     selection_margin_ms: Option<u64>,
     loop_exception: Option<BudgetException>,
-    #[serde(default)]
     hourly_builds: BTreeMap<String, String>,
-    #[serde(default)]
     hourly_resources: BTreeMap<String, Vec<String>>,
+    hourly_tools: BTreeMap<String, String>,
     simulator_limit: Option<usize>,
 }
 
@@ -252,7 +252,7 @@ impl Units {
                 let keys = KEYS.replace(' ', ", ");
                 return Err(format!("{UNITS}#{at}: unknown key {key:?}; the keys are {keys}"));
             }
-            units.push(unit(UNITS, &at, row, measuring)?);
+            units.push(unit(UNITS, &at, row, measuring, &settings)?);
         }
         let mut copies = Vec::new();
         if let Ok(entries) = std::fs::read_dir(root.join("copied")) {
@@ -270,9 +270,12 @@ impl Units {
             let mut rows = Vec::new();
             visit("", &table, &mut rows);
             for (at, row) in &rows {
-                units.push(unit(&file, at, row, measuring)?);
+                units.push(unit(&file, at, row, measuring, &settings)?);
             }
             copy_rows.insert(file, rows);
+        }
+        if settings.hourly_tools.keys().any(|c| !units.iter().any(|u| &u.check == c)) {
+            return Err("settings.hourly_tools: name an existing command".into());
         }
         for (command, reason) in &settings.hourly_builds {
             if reason.trim().is_empty() || !units.iter().any(|u| &u.check == command) {
@@ -386,9 +389,8 @@ impl Units {
             .sum()
     }
 
-    pub(crate) fn path_selections(&self) -> Vec<(Selection, String)> {
-        let paths: BTreeSet<_> = self
-            .packages
+    pub(crate) fn path_selections(&self) -> Vec<(Vec<usize>, String)> {
+        self.packages
             .values()
             .map(|p| p.directory.clone())
             .chain(self.units.iter().flat_map(|u| u.paths.clone()))
@@ -396,13 +398,15 @@ impl Units {
                 ![".", "owners.toml", "pieces.toml"].contains(&p.as_str())
                     && !crate::receipt::partial(p)
             })
-            .collect();
-        let selections: Vec<_> = paths
+            .collect::<BTreeSet<_>>()
             .into_iter()
-            .map(|p| (self.select(&[p.clone()].into(), |_| false, false, None), p))
-            .filter(|(s, _)| s.widened.is_none())
-            .collect();
-        selections
+            .filter(|p| !control(p) && !self.undeclared(p, &|_| false))
+            .map(|p| {
+                let rows = self.units.iter().enumerate().filter(|(_, u)| u.gate());
+                let rows = rows.filter_map(|(i, u)| self.reads(u, &p, None).map(|_| i)).collect();
+                (rows, p)
+            })
+            .collect()
     }
 
     pub(crate) fn budget_report(&self) -> (BudgetDistribution, Vec<String>) {
@@ -423,7 +427,7 @@ impl Units {
         // The rows every path selects: by `"."`, by a package input or through dependencies.
         let everywhere = selections
             .iter()
-            .map(|(s, _)| s.gate.iter().copied().collect::<BTreeSet<_>>())
+            .map(|(s, _)| s.iter().copied().collect::<BTreeSet<_>>())
             .reduce(|a, b| &a & &b)
             .unwrap_or_default();
         for (u, ms) in everywhere
@@ -437,7 +441,7 @@ impl Units {
         for (selected, path) in selections {
             let rule = self.exception.as_ref().filter(|_| path == "loop");
             let (own, every): (Vec<usize>, Vec<usize>) =
-                selected.gate.iter().partition(|&i| rule.is_some() && !everywhere.contains(i));
+                selected.iter().partition(|&i| rule.is_some() && !everywhere.contains(i));
             let own_ms = self.budget_sum(&own);
             if let Some(e) = rule.filter(|e| own_ms > e.bound_ms()) {
                 errors.push(format!("loop: its own rows sum to {own_ms} ms; bound {} ms ({} ms + {}%); move a partition hourly, or restate measured_ms with a reason", e.bound_ms(), e.measured_ms, e.headroom_percent));
@@ -595,9 +599,16 @@ pub(crate) fn visit(at: &str, value: &toml::Value, rows: &mut Vec<(String, toml:
     }
 }
 
-fn unit(file: &str, at: &str, table: &toml::Value, measuring: bool) -> Result<Unit, String> {
+fn unit(
+    file: &str,
+    at: &str,
+    table: &toml::Value,
+    measuring: bool,
+    settings: &Settings,
+) -> Result<Unit, String> {
     let id = format!("{file}#{at}");
     let mut unit: Unit = table.clone().try_into().map_err(|e| format!("{id}: {e}"))?;
+    unit.tool_build = unit.tool_build.or_else(|| settings.hourly_tools.get(&unit.check).cloned());
     unit.id = id.clone();
     unit.source = file.starts_with("copied/").then(|| file.to_string());
     for path in unit.paths.iter_mut().filter(|p| *p != ".") {
@@ -605,6 +616,7 @@ fn unit(file: &str, at: &str, table: &toml::Value, measuring: bool) -> Result<Un
         *path = path.trim_end_matches('/').to_string();
     }
     let refusal = match (unit.gate, &unit.package) {
+        _ if unit.tool_build.as_ref().is_some_and(|t| !t.starts_with("cargo build ") || crate::hourly::artifacts::Plan::key(t).is_none() || unit.build_prepare.is_some() || unit.gate() || unit.builds.is_none() && !settings.hourly_builds.contains_key(&unit.check)) => Some("tool_build requires a parsed hourly cargo build, a builds reason and no build_prepare"),
         _ if unit.prepare.is_some() && unit.build_prepare.is_some() => Some("prepare and build_prepare cannot be combined; move the ordered preparation into one command"),
         _ if unit.hourly_seconds.is_some_and(|s| !s.is_finite() || s <= 0.0) => Some("hourly_seconds needs a positive finite scheduling estimate"),
         _ if unit.build_prepare.as_ref().is_some_and(|p| p.trim().is_empty() || unit.builds.is_none() || unit.gate()) => Some("hourly build_prepare needs a command and a builds reason"),
@@ -712,4 +724,4 @@ fn inherited(value: &toml::Value, keys: &mut BTreeSet<String>) {
 
 #[cfg(test)]
 #[path = "table_tests.rs"]
-mod table_checks;
+pub(crate) mod table_checks;

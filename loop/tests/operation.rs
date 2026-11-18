@@ -1,3 +1,4 @@
+mod support;
 #[test]
 fn operation_errors_start_with_their_kind() {
     for args in [
@@ -5,10 +6,8 @@ fn operation_errors_start_with_their_kind() {
         vec!["gate", "--unknown", "value"],
         vec!["check", "--root", "/nonexistent-exact-loop-fixture"],
     ] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_exact-loop"))
-            .args(args)
-            .output()
-            .unwrap();
+        let output =
+            support::command(env!("CARGO_BIN_EXE_exact-loop")).args(args).output().unwrap();
         assert!(!output.status.success());
         let verdict: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let reason = verdict["failures"][0]["reason"].as_str().unwrap();
@@ -19,14 +18,15 @@ fn operation_errors_start_with_their_kind() {
 #[test]
 fn measure_writes_five_readings_and_only_budget_values_and_failed_checks_write_nothing() {
     let root = tempfile::tempdir().unwrap();
+    support::isolate_cargo(root.path());
     std::fs::create_dir_all(root.path().join("loop/tables")).unwrap();
     std::fs::write(root.path().join("input"), "fixture").unwrap();
     let path = root.path().join("loop/tables/units.toml");
     let text = "# preserve bytes\n[[unit]]\ncheck = 'true' # unchanged\ngate = true\npaths = ['input']\nmeasured_ms  =  17 # reading\nbudget_ms = 100 # headroom\n\n[[unit]]\ncheck = 'exit 7'\ngate = true\npaths = ['input']\nmeasured_ms = 17\nbudget_ms = 100\n";
     std::fs::write(&path, text).unwrap();
     let run = |ids: &[&str], check: bool| {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_exact-loop"));
-        command.current_dir(root.path()).args(["gate", "measure"]).args(ids);
+        let mut command = support::command_in(env!("CARGO_BIN_EXE_exact-loop"), root.path());
+        command.args(["gate", "measure"]).args(ids);
         if check {
             command.arg("--check");
         }

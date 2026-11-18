@@ -1,3 +1,5 @@
+#[path = "../../../tools/browser/cargo.rs"]
+mod tools;
 use std::{path::Path, process::Command};
 fn symbols(path: &Path) -> String {
     let out = Command::new("nm").arg(path).output().unwrap();
@@ -84,7 +86,7 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
             &format!("profile.release.package.{p}.opt-level=3"),
         ]);
     }
-    assert!(build.status().unwrap().success());
+    let mut binaries = tools::artifacts(&mut build);
     let mut calls = Command::new("cargo");
     let args: Vec<_> = build
         .get_args()
@@ -94,35 +96,31 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
                 .replace("exact-engine-interim", "exact-engine-calls")
         })
         .collect();
-    assert!(calls
-        .current_dir(&root)
-        .args(args)
-        .status()
-        .unwrap()
-        .success());
+    binaries.extend(tools::artifacts(calls.current_dir(&root).args(args)));
     let app = root.join("apps/hello");
     let (plan, map) = contract::compile_path_mapped(&app.join("app.contract")).unwrap();
-    let sites = root.join("target/hostseam-hello.sites");
+    let output = tempfile::tempdir().unwrap();
+    let sites = output.path().join("hello.sites");
     std::fs::write(&sites, map.development_table(&plan.encode(), &app).unwrap()).unwrap();
-    let delivered = root.join("target/hostseam-hello.plan");
+    let delivered = output.path().join("hello.plan");
     std::fs::write(&delivered, plan.encode()).unwrap();
     let mut core = None;
     for name in ["core-host", "all-host", "calls-host"] {
-        let binary = root.join(format!("target/release/examples/{name}"));
-        assert!(Command::new(&binary)
+        let binary = binaries.get(name).unwrap_or_else(|| panic!("tool {name} is missing; run cargo build --release -p exact-engine-interim --examples"));
+        assert!(Command::new(binary)
             .arg(&delivered)
             .arg(&sites)
             .status()
             .unwrap()
             .success());
-        let seen = symbols(&binary);
-        let bytes = std::fs::metadata(&binary).unwrap().len();
+        let seen = symbols(binary);
+        let bytes = std::fs::metadata(binary).unwrap().len();
         println!(
             "{name}: {bytes} unstripped bytes, symbols: {:?}",
             absent(&seen)
         );
-        let stripped = root.join(format!("target/{name}-stripped"));
-        std::fs::copy(&binary, &stripped).unwrap();
+        let stripped = output.path().join(format!("{name}-stripped"));
+        std::fs::copy(binary, &stripped).unwrap();
         assert!(Command::new("xcrun")
             .arg("strip")
             .arg(&stripped)

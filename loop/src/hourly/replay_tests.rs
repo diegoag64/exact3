@@ -45,13 +45,17 @@ fn replay(jobs: &[schedule::Job], durations: &[f64], early: &[bool], compile: f6
     let mut active = vec![(compilation, compile)];
     let mut runs = vec![(compilation, 0.0, compile)];
     let mut now = 0.0;
+    let mut visits = 0_u64;
     while !pending.is_empty() || !active.is_empty() {
         while active.len() < 18 {
             let building = active.iter().any(|r| r.0 == compilation);
             let eligible: Vec<_> =
                 pending.iter().copied().filter(|&i| early[i] || !building).collect();
             let indices: Vec<_> = active.iter().map(|r| r.0).collect();
-            let Some(i) = schedule::next(jobs, &eligible, &indices) else { break };
+            let Some(i) = schedule::next_counted(jobs, &eligible, &indices, false, || visits += 1)
+            else {
+                break;
+            };
             pending.retain(|&j| j != i);
             let end = now + durations[i];
             runs.push((i, now, end));
@@ -60,6 +64,10 @@ fn replay(jobs: &[schedule::Job], durations: &[f64], early: &[bool], compile: f6
         now = active.iter().map(|r| r.1).min_by(f64::total_cmp).expect("schedule progresses");
         active.retain(|r| r.1 > now);
     }
+    let n = jobs.len() as u64;
+    let resources = jobs.iter().map(|j| j.exclusive.len() + j.reads.len()).max().unwrap() as u64;
+    assert!(visits <= 2 * n * n * 19 * (resources + 1).pow(2));
+    println!("REPLAY_WORK rows={n} visits={visits}");
     runs
 }
 
@@ -103,6 +111,60 @@ fn accepts(
 
 fn finish(runs: &[Run]) -> f64 {
     runs.iter().map(|r| r.2).max_by(f64::total_cmp).unwrap()
+}
+
+fn print_critical_paths(jobs: &[schedule::Job], runs: &[Run], durations: &[f64], cold: bool) {
+    let mut endpoints: Vec<_> = runs.iter().copied().filter(|r| durations[r.0] > 0.0).collect();
+    endpoints.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let mut reported = std::collections::BTreeSet::new();
+    let mut chains = 0;
+    for (last, start, stop) in endpoints {
+        if reported.contains(&last) {
+            continue;
+        }
+        let mut current = last;
+        let mut end = start;
+        let mut chain = vec![(start, stop, durations[last], jobs[last].command.as_str())];
+        reported.insert(last);
+        while let Some(&(i, start, stop)) = runs
+            .iter()
+            .filter(|r| (r.2 - end).abs() < 0.000001 && durations[r.0] > 0.0)
+            .max_by(|a, b| {
+                let blocks = |i: usize| {
+                    i == jobs.len() - 1
+                        || jobs[i].quiet
+                        || jobs[current].quiet
+                        || jobs[i].exclusive.iter().any(|resource| {
+                            jobs[current].exclusive.contains(resource)
+                                || jobs[current].reads.contains(resource)
+                        })
+                        || jobs[i]
+                            .reads
+                            .iter()
+                            .any(|resource| jobs[current].exclusive.contains(resource))
+                };
+                blocks(a.0)
+                    .cmp(&blocks(b.0))
+                    .then_with(|| durations[a.0].total_cmp(&durations[b.0]))
+            })
+        {
+            chain.push((start, stop, durations[i], jobs[i].command.as_str()));
+            end = start;
+            current = i;
+            reported.insert(i);
+        }
+        chain.reverse();
+        println!(
+            "CRITICAL_PATH {} {} {stop:.6} {}",
+            if cold { "cold" } else { "warm" },
+            chains + 1,
+            serde_json::to_string(&chain).unwrap()
+        );
+        chains += 1;
+        if chains == 3 {
+            break;
+        }
+    }
 }
 
 pub(super) fn acceptance() {
@@ -174,6 +236,7 @@ pub(super) fn acceptance() {
         .unwrap()
     );
     jobs.push(hourly::compilation_job(&units, &commands, &jobs, &early));
+    jobs.last_mut().unwrap().command = "shared Cargo compilation".into();
     for cold in [false, true] {
         let compile: f64 = if cold {
             rows.iter()
@@ -188,6 +251,7 @@ pub(super) fn acceptance() {
         } else {
             0.0
         };
+        // Tool path exports subdivide the tool work already inside these recorded commands.
         let mut durations: Vec<_> = rows
             .iter()
             .enumerate()
@@ -207,12 +271,49 @@ pub(super) fn acceptance() {
             .collect();
         durations.push(compile);
         let runs = replay(&jobs, &durations, &early, compile);
-        // With native navigation and routed turns, the replay measures
-        // 10708.378 s warm and 12204.762 s cold. Round up to whole seconds.
-        let ceiling = if cold { 12205.0 } else { 10709.0 };
-        let makespan = finish(&runs);
-        println!("OBSERVED_REPLAY cold={cold} makespan={makespan} ceiling={ceiling}");
+        // The replay with routed turns and simulator navigation rounds up to 6315 s.
+        let ceiling = 6315.0;
+        println!("REPLAY_MAKESPAN {} {:.6}", if cold { "cold" } else { "warm" }, finish(&runs));
         assert!(accepts(&jobs, &durations, &runs, &early, ceiling));
+        let makespan = finish(&runs);
+        assert!(
+            jobs.iter()
+                .take(rows.len())
+                .filter(|j| j.exclusive.iter().any(|r| r == "build-directory"))
+                .count()
+                <= 98
+        );
+        assert!(jobs
+            .iter()
+            .enumerate()
+            .all(|(i, j)| early.get(i) != Some(&true) || j.reads.is_empty()));
+        let navigation = jobs
+            .iter()
+            .position(|j| {
+                j.command
+                    == concat!(
+                        "cargo test -p exact-apple-tool --test navigation --test navigation_phase ",
+                        "--no-fail-fast -- --ignored --nocapture --test-threads=1"
+                    )
+            })
+            .unwrap();
+        assert!(early[navigation], "the ownership seed starts with a private row");
+        let mut restored = jobs.clone();
+        restored[navigation].exclusive.push("build-directory".into());
+        let mut deferred = early.clone();
+        deferred[navigation] = false;
+        let restored_runs = replay(&restored, &durations, &deferred, compile);
+        println!(
+            "RESTORED_SHARED_SEED {} {:.3}s",
+            if cold { "cold" } else { "warm" },
+            finish(&restored_runs)
+        );
+        assert!(
+            finish(&restored_runs) > ceiling
+                && !accepts(&restored, &durations, &restored_runs, &deferred, ceiling),
+            "restoring shared ownership must exceed the makespan bound"
+        );
+        print_critical_paths(&jobs, &runs, &durations, cold);
         println!("REAL_REPLAY {} rows={} readers={} shared-writers={} early={} compile={compile:.3}s makespan={makespan:.3}s",
             if cold { "cold" } else { "warm" }, rows.len(), jobs.iter().filter(|j| !j.reads.is_empty()).count(),
             jobs.iter().take(rows.len()).filter(|j| j.exclusive.iter().any(|r| r == "build-directory")).count(), early.iter().filter(|&&e| e).count());
@@ -263,8 +364,8 @@ pub(super) fn acceptance() {
             "reader overlaps writer seed"
         );
         let mut serial = jobs.clone();
-        for job in &mut serial {
-            if !job.exclusive.is_empty() {
+        for (i, job) in serial.iter_mut().enumerate() {
+            if early.get(i) == Some(&true) || !job.exclusive.is_empty() {
                 job.exclusive.push("all-builders".into());
             }
         }

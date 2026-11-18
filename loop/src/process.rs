@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct Output {
     pub(crate) success: bool,
     pub(crate) timed_out: bool,
@@ -50,6 +50,8 @@ fn run_until(
     mut expired: impl FnMut() -> bool,
     merged: bool,
 ) -> Result<Output, String> {
+    #[cfg(test)]
+    crate::test_environment::prepare(&mut command);
     #[cfg(unix)]
     let mut signals = signal_hook::iterator::Signals::new([libc::SIGINT, libc::SIGTERM])
         .map_err(|e| e.to_string())?;

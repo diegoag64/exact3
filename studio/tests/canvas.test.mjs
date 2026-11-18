@@ -1,3 +1,4 @@
+import { tool } from '../../tools/browser/paths.mjs';
 // The canvas's check (LLP 1172.020 E10; LLP 1177.010 W1), in a real browser.
 //
 // The canvas (`apps/studio`) is built by the web emitter and served by the Studio server
@@ -55,7 +56,7 @@ function site(dir, edit = s => s) {
   if (edit(source) === source && edit !== site.unchanged) throw new Error('the seed changes nothing');
   writeFileSync(join(app, 'app.contract'), edit(source));
   const out = join(dir, 'site');
-  const envelope = JSON.parse(run([join(target, 'debug/exact'), '--static-web', 'build', app, '--out', out, '--json']));
+  const envelope = JSON.parse(run([tool(root, 'exact', ['-p', 'exact-cli', '--bin', 'exact']), '--static-web', 'build', app, '--out', out, '--json']));
   if (envelope.exit_code !== 0) throw new Error(JSON.stringify(envelope.findings));
   return out;
 }
@@ -82,7 +83,7 @@ async function server(dir, siteDir) {
   const app = join(dir, 'app');
   cpSync(join(root, 'apps/notes'), app, { recursive: true });
   writeFileSync(join(dir, 'scenarios.json'), JSON.stringify(scenarios()));
-  const child = Bun.spawn([join(target, 'debug/exact-studio-server'), '--app', app, '--scenarios', join(dir, 'scenarios.json'),
+  const child = Bun.spawn([tool(root, 'exact-studio-server'), '--app', app, '--scenarios', join(dir, 'scenarios.json'),
     '--site', siteDir, '--scratch', join(dir, 'scratch'), '--live', '2'], { stdout: 'pipe', stderr: 'inherit' });
   const reader = child.stdout.getReader();
   const { value } = await reader.read();

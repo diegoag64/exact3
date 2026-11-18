@@ -1,3 +1,4 @@
+import { tool } from '../../tools/browser/paths.mjs';
 // A sheet the JS runtime removes slides down first (navigation.js `sheetLeaves`, LLP 1115.000 D4.8): a keyed row that
 // is a sheet the look draws stays, leaving, until its animation ends, whether the loop keeps a row beside it or
 // replaces all it holds (the runtime's fast path empties such a parent at once). It keeps its ids while it leaves, and
@@ -82,7 +83,7 @@ async function served(source, run) {
   let server, browser;
   try {
     writeFileSync(resolve(dir, 'app.contract'), source);
-    const compiled = spawnSync(resolve(target, `debug/exact-web-js${EXE}`), ['js', resolve(dir, 'app.contract'), '-o', dir], { encoding: 'utf8' });
+    const compiled = spawnSync(tool(root, "exact-web-js"), ['js', resolve(dir, 'app.contract'), '-o', dir], { encoding: 'utf8' });
     expect(compiled.status, compiled.stderr).toBe(0);
     server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(request) {
       const path = new URL(request.url).pathname.slice(1);

@@ -60,7 +60,6 @@ pub fn conform_inputs(host: &mut impl Host, reference: &mut impl Host) -> Vec<Fa
         step(Record::Requests);
     }
     // Reply capabilities belong to each host; each completion uses its own authority.
-    drop(step);
     for h in [
         &mut *host as &mut dyn Host,
         &mut *reference as &mut dyn Host,

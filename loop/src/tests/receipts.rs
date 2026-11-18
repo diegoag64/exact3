@@ -109,6 +109,7 @@ fn a_clone_reuses_identical_inputs_but_refuses_a_byte_change() {
         repo.directory.path().to_str().unwrap(),
         clone.path().to_str().unwrap(),
     ]);
+    crate::test_environment::isolate_cargo(clone.path());
     let mut options = repo.options();
     options.root = clone.path().into();
     options.all = true;
@@ -258,7 +259,7 @@ fn a_tool_version_change_invalidates_the_receipt() {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
     let run = || {
-        let output = Command::new(std::env::current_exe().unwrap())
+        let output = command(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "tests::signal_child_gate", "--nocapture"])
             .env("LOOP_SIGNAL_ROOT", repo.directory.path())
             .env("LOOP_SIGNAL_CACHE", repo.cache.path())

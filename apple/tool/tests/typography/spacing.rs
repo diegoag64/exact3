@@ -33,7 +33,8 @@ fn letter_spacing_admits_numeric_pixels_and_names_other_forms() {
 }
 #[test]
 fn spacing_frontend_refuses_normal_by_name() {
-    for value in ["normal"] {
+    {
+        let value = "normal";
         let error = contract::compile(&format!(
             "component App\n  view\n    text \"A\" letter-spacing=\"{value}\"\n"
         ))

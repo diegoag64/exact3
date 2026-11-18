@@ -1,6 +1,8 @@
 //! The compiler, run as an author runs it: `contract build app.contract`
 //! in the trial's directory, its diagnostics as it prints them.
 
+#[path = "../../../tools/browser/cargo.rs"]
+mod tools;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -19,12 +21,18 @@ pub struct Built {
     pub ids: Vec<String>,
 }
 
-/// The compiler binary: `DRAFT_TASKS_CONTRACT`, else the repository's
-/// release build.
+/// The declared compiler. Standalone runs may name a binary with
+/// `DRAFT_TASKS_CONTRACT` or build the repository's release compiler.
 pub fn binary() -> Result<PathBuf, String> {
-    let p = match std::env::var_os("DRAFT_TASKS_CONTRACT") {
+    let override_path = std::env::var_os("DRAFT_TASKS_CONTRACT")
+        .filter(|_| std::env::var_os("EXACT_TEST_TOOLS").is_none());
+    let p = match override_path {
         Some(p) => PathBuf::from(p),
-        None => draft_reads::population::root().join("target/release/contract"),
+        None => tools::try_tool(
+            &draft_reads::population::root(),
+            "contract",
+            &["--release", "-p", "contract", "--bin", "contract"],
+        )?,
     };
     if p.is_file() {
         Ok(p)
@@ -117,4 +125,47 @@ pub fn build_e(dir: &Path, text: &str) -> Result<Built, String> {
     let output = String::from_utf8_lossy(&out.stderr).into_owned();
     let ids = output.lines().filter(|l| l.starts_with("app.contract:")).filter_map(|l| Some(l.split_once('[')?.1.split_once(']')?.0.to_string())).collect();
     Ok(Built { ok: out.status.success(), output, ids })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declared_contract_tool_outranks_the_trial_override() {
+        let built = std::env::current_exe().unwrap();
+        if std::env::var_os("EXACT_TEST_TOOL_PROBE").is_some() {
+            assert_eq!(binary().unwrap(), built);
+            return;
+        }
+        let old = if cfg!(windows) {
+            std::env::var_os("ComSpec").unwrap()
+        } else {
+            "/bin/sh".into()
+        };
+        assert!(Path::new(&old).is_file());
+        let run = |map: serde_json::Value| {
+            Command::new(&built)
+                .args([
+                    "--exact",
+                    "compile::tests::declared_contract_tool_outranks_the_trial_override",
+                ])
+                .env("EXACT_TEST_TOOL_PROBE", "1")
+                .env("DRAFT_TASKS_CONTRACT", &old)
+                .env("EXACT_TEST_TOOLS", map.to_string())
+                .output()
+                .unwrap()
+        };
+        let supplied = run(serde_json::json!({"CARGO_BIN_EXE_contract": &built}));
+        let missing = run(serde_json::json!({}));
+        let supplied_log = String::from_utf8_lossy(&supplied.stdout);
+        let missing_log = String::from_utf8_lossy(&missing.stdout);
+        assert!(
+            supplied.status.success()
+                && supplied_log.contains("1 passed")
+                && !missing.status.success()
+                && missing_log.contains("tool contract is not declared"),
+            "supplied map:\n{supplied_log}\nmissing entry:\n{missing_log}"
+        );
+    }
 }

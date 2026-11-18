@@ -1,3 +1,4 @@
+import { tool } from '../../tools/browser/paths.mjs';
 // Build exact-web-js once before running this test (docs/testing.md).
 import { test, expect } from 'bun:test';
 import { EXE } from '../../tools/browser/paths.mjs';
@@ -14,7 +15,7 @@ test('dynamic SVG attribute lengths are refused before reaching the DOM', async 
   const dir = mkdtempSync(resolve(root, 'target/svg-lengths-'));
   let server, browser;
   try {
-    const compiled = spawnSync(resolve(root, `target/debug/exact-web-js${EXE}`), [
+    const compiled = spawnSync(tool(root, "exact-web-js"), [
       'js', resolve(root, 'runner/tests/fixtures/svg-lengths.contract'), '-o', dir,
     ], { encoding: 'utf8' });
     expect(compiled.status, compiled.stderr).toBe(0);
@@ -97,7 +98,7 @@ test('compiled SVG geometry bindings render, change, unset and preserve zero', a
   const sheet = readFileSync(resolve(root, 'host/web/index.html'), 'utf8').match(/<style>([\s\S]*?)<\/style>/)[1];
   let server, browser;
   try {
-    const compiled = spawnSync(resolve(target, `debug/exact-web-js${EXE}`), [
+    const compiled = spawnSync(tool(root, "exact-web-js"), [
       'js', resolve(import.meta.dir, 'conformance/svg-geometry.contract'), '-o', dir,
     ], { encoding: 'utf8' });
     expect(compiled.status, compiled.stderr).toBe(0);
@@ -300,7 +301,7 @@ test('font-relative SVG attributes follow root and inherited fonts', async () =>
   const sheet = readFileSync(resolve(root, 'host/web/index.html'), 'utf8').match(/<style>([\s\S]*?)<\/style>/)[1];
   let server, browser;
   try {
-    const compiled = spawnSync(resolve(root, `target/debug/exact-web-js${EXE}`), [
+    const compiled = spawnSync(tool(root, "exact-web-js"), [
       'js', resolve(import.meta.dir, 'conformance/svg-rem.contract'), '-o', dir,
     ], { encoding: 'utf8' });
     expect(compiled.status, compiled.stderr).toBe(0);

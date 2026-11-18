@@ -102,7 +102,10 @@ pub(super) fn completion_image_observations_compare_identity_and_keep_the_sessio
     let mut shown = Snapshot::default();
     present(&mut e, &mut shown);
     let value = report(&mut e, &shown);
-    assert_eq!(e.image_sizes(&[value.clone()]), Verdict::Accepted);
+    assert_eq!(
+        e.image_sizes(std::slice::from_ref(&value)),
+        Verdict::Accepted
+    );
     present(&mut e, &mut shown);
     let before = (
         e.turns(0).len(),

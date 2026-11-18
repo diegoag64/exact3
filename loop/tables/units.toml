@@ -1,5 +1,6 @@
 [settings]
-selection_margin_ms = 27000
+# The whole-source audit takes the largest ordinary selection to 29453 recorded ms.
+selection_margin_ms = 29500
 simulator_limit = 2
 
 [settings.loop_exception]
@@ -29,7 +30,53 @@ reason = "The loop path must run its own correctness partitions (receipts, selec
 "cargo test --manifest-path vendor/taffy/Cargo.toml --target-dir target/taffy --features parse && cargo test -p exact-kernel" = "The standalone workspace compiles its declared targets."
 "cargo test --manifest-path vendor/taffy/Cargo.toml --target-dir target/taffy --features parse" = "The standalone workspace compiles its declared targets."
 
+[settings.hourly_tools]
+"cargo run -p contract-difftest -- corpus --js" = "cargo build -p contract -p exact-web-js --bins"
+"(cd semantics && lake build) && sh semantics/vm-extract/check.sh && cargo test -p contract-difftest && cargo run -p contract-difftest -- quick && cargo run -p contract-difftest -- corpus && cargo run -p contract-difftest -- corpus --js" = "cargo build -p contract -p exact-web-js --bins"
+"bun host/web-js/conform.mjs --strict && cargo run -p contract-difftest --bin difftest -- corpus apps/hello/app.contract --js-only" = "cargo build -p contract -p exact-web-js --bins"
+"bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs ./tools/browser/test.test.mjs --timeout 15000" = "cargo build -p contract -p exact-web-js --bins"
+"bun test ./host/web-js/drag-bindings.test.mjs --timeout 15000" = "cargo build -p contract -p exact-web-js --bins"
+"bun test ./host/web-js/conform.test.mjs --timeout 15000" = "cargo build -p contract -p exact-web-js --bins"
+"bun test ./host/web-js/fonts-boot.test.mjs --timeout 15000" = "cargo build -p contract -p exact-web-js --bins"
+"bun test ./host/web-js/picture-in-picture.test.mjs --timeout 15000" = "cargo build -p contract -p exact-web-js --bins"
+"bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs --timeout 15000" = "cargo build -p contract -p exact-web-js --bins"
+"bun test ./host/web-js/answer-timers.test.mjs ./host/web-js/mapper-refusals.test.mjs ./host/web-js/canvas-capture.test.mjs --timeout 15000" = "cargo build -p contract -p exact-web-js --bins"
+"bun test ./host/web-js/build.test.mjs --timeout 15000" = "cargo build -p contract -p exact-web-js --bins"
+
 [settings.hourly_resources]
+"EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test calls_cli hourly_the_built_carrier_reaches_home -- --ignored --nocapture" = ["build-directory","cache:carrier"]
+"cargo test -p exact-engine-carrier --test built -- --ignored --nocapture" = ["build-directory","cache:carrier"]
+"EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --lib --test calls_cli -- --ignored caltrain_" = ["build-directory","cache:carrier"]
+"cargo test -p exact-session-verify -- --ignored hourly_" = ["cache:carrier"]
+"cargo test -p exact-apple-tool -- --skip schema_operations_cover_records_and_every_ordered_pair" = []
+"cargo test -p exact-engine-shell" = []
+"cargo test -p exact-engine-interim --test host --test regressions --test measurement" = []
+"cargo test -p exact-engine-interim --no-fail-fast" = []
+"cargo test -p exact-engine-interim --test list_and_time" = []
+"cargo test -p exact-apple-tool --test list -- --ignored" = ["cache:apple-simulator","simulator"]
+"cargo test -p exact-apple-tool --test accessibility -- --ignored" = ["cache:apple-device","cache:apple-simulator","simulator"]
+"cargo test -p exact-engine-shell --test linking -- --ignored --nocapture" = []
+"cargo test -p exact-engine-interim --test requirements --test presenter" = []
+"cargo test -p exact-engine-interim --test linking -- --ignored --nocapture" = []
+"cargo test -p exact-engine-shell -- --skip generated_ --skip commands_clock_boundary_and_early_then_mutations_fail_the_same_comparison --skip an_unrelated_snapshot_mutation_on_a_law_exempted_schedule_fails --skip ordinary_tree_update_at_ten_a_thousand_and_ten_thousand_rows --skip whole_tree_and_candidate_clone_work_at_ten_a_thousand_and_ten_thousand_rows" = []
+"cargo test -p exact-apple-tool --test simulator -- --ignored applier_fixtures" = ["cache:apple-simulator","simulator"]
+"cargo test -p exact-apple-tool --test simulator -- --ignored applier_schema_comparison" = ["cache:apple-simulator","simulator"]
+"cargo test -p exact-apple-tool --test carrier -- --ignored" = ["cache:apple-device","cache:apple-simulator","simulator"]
+"cargo test -p exact-session-ios --test notes -- --ignored" = ["cache:apple-simulator","simulator"]
+"cargo test -p exact-session-ios --test cli -- --ignored --test-threads=1" = ["cache:apple-simulator","simulator"]
+"cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --skip crash_holder_child" = ["cache:apple-simulator","simulator"]
+"cargo test -p exact-apple-tool --lib --test resident_sources prebuilt -- --ignored --test-threads=1" = ["cache:apple-simulator"]
+"cargo test -p exact-session-ios --test prebuilt -- --ignored --test-threads=1" = ["cache:apple-simulator","simulator"]
+"cargo test -p exact-apple-tool --test images image_product_compares -- --ignored --nocapture" = ["cache:apple-simulator"]
+"cargo test -p exact-apple-tool --test images feature_bytes_follow_the_image_plan -- --ignored --nocapture" = ["cache:apple-device"]
+"cargo test -p exact-session-ios --test pool -- --ignored --test-threads=1" = ["cache:apple-simulator","simulator"]
+"cargo test -p exact-apple-tool --test text_styles -- --ignored --nocapture --test-threads=1" = ["cache:apple-simulator","simulator"]
+"cargo test -p exact-apple-tool --test fields -- --ignored --nocapture" = ["cache:apple-device","cache:apple-simulator","simulator"]
+"cargo test -p exact-apple-tool --test alerts -- --ignored --nocapture" = ["cache:apple-device","cache:apple-simulator","simulator"]
+"cargo test -p exact-apple-tool --test appearance -- --ignored --nocapture" = ["cache:apple-device","cache:apple-simulator","simulator"]
+"cargo test -p exact-apple-tool --test navigation --test navigation_phase --no-fail-fast -- --ignored --nocapture --test-threads=1" = ["cache:apple-device","cache:apple-simulator","simulator"]
+"cargo test -p exact-apple-tool --test tab_observation -- --ignored --nocapture" = ["cache:apple-device","cache:apple-simulator","simulator"]
+"cargo test -p exact-session-ios --test cli routed_tabs_show_and_wait_follow_visible_content -- --ignored --nocapture" = ["cache:apple-device","cache:apple-simulator","simulator"]
 "cargo test -p exact-kernel" = []
 "bun host/web-js/conform.mjs --strict && cargo run -p contract-difftest --bin difftest -- corpus apps/hello/app.contract --js-only" = ["build-directory"]
 "bun test ./host/web-js/build.test.mjs ./host/web-js/module-seam.test.mjs ./host/web-js/files.test.js ./host/web-js/scroll-timelines.test.mjs ./host/web-js/rust-module-load.test.mjs ./host/web-js/watched-topics.test.mjs ./tools/browser/test.test.mjs --timeout 15000" = ["build-directory"]
@@ -48,7 +95,7 @@ reason = "The loop path must run its own correctness partitions (receipts, selec
 "cargo test -p exact-svg-filter && cargo test -p exact-kernel --test it svg" = ["build-directory"]
 "cargo test --manifest-path vendor/taffy/Cargo.toml --target-dir target/taffy --features parse && cargo test -p exact-kernel" = ["build:taffy"]
 "cargo test --manifest-path vendor/taffy/Cargo.toml --target-dir target/taffy --features parse" = ["build:taffy"]
-"cargo test -p exact-web-js --no-fail-fast" = ["build-directory","bun-install"]
+"cargo test -p exact-web-js --no-fail-fast" = ["bun-install"]
 "bun host/web/build.mjs caltrain --out target/caltrain-web-pass2" = ["build-directory","bun-install"]
 "bun test ./host/web-js/conform.test.mjs --timeout 15000" = ["build-directory","browser","bun-install"]
 "bun test ./host/web-js/picture-in-picture.test.mjs --timeout 15000" = ["build-directory","bun-install"]
@@ -117,13 +164,14 @@ quiet = true
 prepare = "cargo build -p exact-cli --bins && cargo test -p exact-session-verify --no-run"
 gate = true
 package = "exact-session-verify"
-paths = ["session/verify", "cli/tests/support", "apps/hello", "apps/web-fixture/routes", "apps/caltrain", "apple/src/links.rs", "apple/link_table.rs"]
+paths = ["tools/browser/cargo.rs", "session/verify", "cli/tests/support", "apps/hello", "apps/web-fixture/routes", "apps/caltrain", "apple/src/links.rs", "apple/link_table.rs"]
 reason = "The hostless verify's acceptance blocks: the receipts of hello, notes, the routed fixture at depth 2, a list whose edge action removes it and Caltrain over its data crate in process, the same walks over the engine a device host builds with its registry's links, every seed, and `exact verify` through the built binary. The routed fixture at the default bound and to depth 12 on the device host's engine, Caltrain through its built carrier and a release session's walk surviving a panic run hourly."
 measured_ms = 2050
 budget_ms = 4100
 # Processor readings_ms = [2040, 2050, 2040, 2050, 2040]
 
 [[unit]]
+tool_build = "cargo build --release -p exact-cli --bin exact"
 builds = "The verifier opens real CLI products and may compile their host tools."
 exclusive = ["build-directory"]
 check = "cargo test -p exact-session-verify -- --ignored hourly_"
@@ -319,8 +367,10 @@ gate = true
 budget_ms = 900
 measured_ms = 414
 # Processor readings_ms = [413, 406, 405, 405, 414]
+# Existing-harness profile: 109 tests use 3022 processor ms without a build.
+# Both images and image_resident run the same two network tests: 1894 ms combined.
 package = "exact-apple-tool"
-paths = ["apple", "session", "cli", "apps/notes", "apps/apple-text", "kernel/tables/schema.json", "scene/tables/scene.json", "engine/images", "engine/api/images", "engine/api/src/images.rs", "engine/interim/src/images.rs", "engine/interim/src/image_access.rs", "scene/images", "vector/tests/arguments"]
+paths = ["tools/browser/cargo.rs", "apple", "session", "cli", "apps/notes", "apps/apple-text", "kernel/tables/schema.json", "scene/tables/scene.json", "engine/images", "engine/api/images", "engine/api/src/images.rs", "engine/interim/src/images.rs", "engine/interim/src/image_access.rs", "scene/images", "vector/tests/arguments"]
 reason = "The complete tool suite blocks in two partitions. Cold iOS workspace creation and named filesystem refusals run without the SDK or a simulator, also on session and CLI changes. Link selection and field audits read the scene and kernel tables; the exhaustive row-reader product separately selects the Apple and scene paths it executes."
 
 
@@ -351,7 +401,7 @@ exclusive = ["build-directory"]
 check = "cargo test -p exact-engine-shell"
 gate = false
 package = "exact-engine-shell"
-paths = ["engine/shell", "engine/host", "engine/slice", "engine/interim", "engine/api", "apps/notes", "apps/web-fixture", "apps/hello", "explore-runner", "runner", "semantics/corpus/shell"]
+paths = ["tools/browser/cargo.rs", "engine/shell", "engine/host", "engine/slice", "engine/interim", "engine/api", "apps/notes", "apps/web-fixture", "apps/hello", "explore-runner", "runner", "semantics/corpus/shell"]
 reason = "Full copied-runner comparisons, 2,338 asynchronous and 36 instance schedules with four ownership mutations run hourly; bounded door, demand, refusal and delivered-slice comparisons block."
 
 [[unit]]
@@ -372,7 +422,7 @@ budget_ms = 900
 measured_ms = 435
 # Processor readings_ms = [435, 141, 141, 140, 140]
 package = "exact-engine-interim"
-paths = ["engine/api", "engine/interim", "engine/slice", "apps/notes"]
+paths = ["tools/browser/cargo.rs", "engine/api", "engine/interim", "engine/slice", "apps/notes"]
 reason = "The host, regression and measurement suites block; the requirements row already runs presenter on the same package inputs, so that harness runs once. The complete interim suite remains hourly."
 
 [[unit]]
@@ -757,8 +807,8 @@ budget_ms = 5300
 measured_ms = 2629
 # Processor readings_ms = [2422, 2444, 2593, 2629, 2469]
 whole_tables = true
-paths = ["loop"]
-reason = "Whole-table policy, correctness tiers, seed coverage and budget validation block every table change; expensive correctness partitions read only their own declarations."
+paths = ["."]
+reason = "Whole-table policy audits fixed tool lookups in every source path and checks declared correctness tiers, seed coverage and budgets."
 
 [[unit]]
 check = "cargo test -p caltrain-data"
@@ -935,7 +985,7 @@ budget_ms = 1100
 measured_ms = 520
 # Processor readings_ms = [520, 460, 460, 460, 460]
 package = "contract-difftest"
-paths = ["engine/shell", "engine/host", "location", "semantics/difftest", "semantics/corpus/routes", "runner", "plan", "contract"]
+paths = ["tools/browser/cargo.rs", "engine/shell", "engine/host", "location", "semantics/difftest", "semantics/corpus/routes", "runner", "plan", "contract"]
 reason = "The URL corpus and printed random seed 300 compare the shell with the copied runner under typed admission, including retained refusal mutations; the two tests take 0.32 s after compilation. Lean remains hourly."
 
 [[unit]]
@@ -1030,7 +1080,7 @@ builds = "The integration test builds native host or carrier products."
 exclusive = ["build-directory","cache:apple-simulator","simulator"]
 gate = false
 package = "exact-session-ios"
-paths = ["apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/notes"]
+paths = ["tools/browser/cargo.rs", "apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/notes"]
 reason = "The resident iOS host conformance check creates and deletes a simulator."
 requires = ["xcrun --find simctl"]
 measured_ms = 32918
@@ -1070,6 +1120,7 @@ measured_ms = 858
 budget_ms = 1800
 
 [[unit]]
+tool_build = "cargo build -p exact-cli --bins"
 builds = "The platform oracle builds native products through Cargo."
 check = "cargo test -p exact-session-ios --test cli -- --ignored --test-threads=1"
 exclusive = ["build-directory","cache:apple-simulator","simulator"]
@@ -1119,6 +1170,7 @@ budget_ms = 900
 
 [[unit]]
 builds = "The script can compile generated app or oracle products through Cargo."
+tool_build = "cargo build -p exact-studio-server -p exact-cli --bins"
 check = "bun test studio/tests/canvas.test.mjs"
 exclusive = ["build-directory","browser","bun-install"]
 prepare = "bun install --frozen-lockfile && cargo build -p exact-studio-server -p exact-cli"
@@ -1376,6 +1428,7 @@ requires = ["xcrun --find swiftc"]
 reason = "The content-keyed development host rebuilds changed Swift inputs, refuses corrupted cache code and stamps distinct current app plans over shared code. Stage and native-input refusal seeds remain in the blocking Apple tool suite."
 
 [[unit]]
+tool_build = "cargo build -p exact-cli --bins"
 check = "cargo test -p exact-session-ios --test prebuilt -- --ignored --test-threads=1"
 builds = "The integration test builds native host or carrier products."
 exclusive = ["build-directory","cache:apple-simulator","simulator"]
@@ -1534,6 +1587,7 @@ paths = ["toolchain", "tools/browser/app.schema.json"]
 reason = "The app manifest's real validator admits lowercase content pins and refuses retained malformed-pin seeds."
 
 [[unit]]
+tool_build = "cargo build -p exact-cli --bins"
 builds = "The platform oracle builds native products and release archives."
 check = "cargo test -p exact-apple-tool --test image_resident -- --ignored --nocapture --test-threads=1"
 exclusive = ["build-directory", "cache:apple-simulator","simulator"]
@@ -1639,6 +1693,7 @@ paths = ["scene", "apps/apple-fields", "apps/apple-alerts"]
 reason = "The optional native catalogue carries field hints, resolves autofill qualifiers, restores defaults, names tokens UIKit cannot present and refuses popover commands by name."
 
 [[unit]]
+tool_build = "cargo build -p exact-cli --bins"
 builds = "The platform oracle builds native products and release archives."
 check = "cargo test -p exact-apple-tool --test alerts -- --ignored --nocapture"
 exclusive = ["build-directory", "cache:apple-device","cache:apple-simulator","simulator"]
@@ -1761,6 +1816,7 @@ paths = [
 reason = "Bounded records and fold differentials run on every host. The macOS leg compares optimized and unoptimized Swift catalogue and path decoders with the engine scene, including alias and selection seeds. Chrome and presented pixels run hourly."
 
 [[unit]]
+tool_build = "cargo build -p exact-cli --bins"
 check = "cargo test -p exact-apple-tool --test vectors -- --ignored --nocapture"
 builds = "The shell command and its preparation retain Cargo build ownership."
 prepare = "cargo run -p exact-apple-tool -- prebuild simulator && cargo run -p exact-apple-tool -- prebuild device && cargo build -p exact-cli --bins"
@@ -1796,7 +1852,7 @@ exclusive = ["browser", "build-directory"]
 builds = "Preparation supplies the static publisher used by the fixture."
 gate = false
 package = "exact-static-web"
-paths = ["apps/web-fixture/turn-startup", "apps/web-fixture/turn", "web", "cli/src/static_web.rs", "tools/browser/launch.mjs", "package.json", "bun.lock"]
+paths = ["apps/web-fixture/turn-startup", "apps/web-fixture/turn", "web", "cli/src/static_web.rs", "tools/browser/launch.mjs", "tools/browser/paths.mjs", "package.json", "bun.lock"]
 requires = ["command -v bun"]
 reason = "The release source law and observer-only cold task bar are awaited while the emitter repeats explicit row bodies. Native presses and refused turns pass in both publication modes."
 
@@ -1818,8 +1874,7 @@ paths = ["."]
 [[unit]]
 check = "cargo test -p exact-loop --lib hourly::artifact_tests"
 gate = true
-package = "exact-loop"
-paths = ["loop"]
+paths = ["loop", "tools/browser/cargo.rs"]
 measured_ms = 14281
 budget_ms = 28600
 reason = "Direct artifacts, build ownership and guards, counted dispatch work, quiet processor budgets and host worker settings retain their failure seeds in the blocking loop selection."
@@ -1869,6 +1924,7 @@ requires = ["xcrun --find simctl"]
 reason = "The resident socket reads visible resource content through tab switches, a retained detail and Back on its own simulator."
 
 [[unit]]
+tool_build = "cargo build -p exact-cli --bins"
 builds = "The platform oracle builds native products through Cargo."
 check = "cargo test -p exact-session-ios --test cli routed_tabs_show_and_wait_follow_visible_content -- --ignored --nocapture"
 exclusive = ["build-directory","cache:apple-device","cache:apple-simulator","simulator"]
@@ -1930,6 +1986,15 @@ package = "exact-static-web"
 paths = ["web/tests/control-differential-browser.test.mjs", "web/tests/control-differential", "web/tests/control_differential.rs", "web/tests/support/differential.mjs", "web/tests/support/differential.rs", "web/src", "kernel/src/control.rs", "runner/src/runner/control.rs", "runner/src/runner/event.rs", "tools/browser/launch.mjs", "package.json", "bun.lock"]
 requires = ["command -v bun"]
 reason = "Generated release and development pages replay native browser observations through the runner, check rebuilt projections and retain seeds for control conversion, cancellation and unread repair."
+
+[[unit]]
+check = "bun test ./loop/tests/tools.test.mjs"
+builds = "The tool helper fixture compiles a disposable Cargo executable."
+exclusive = ["build-directory"]
+gate = false
+paths = ["loop", "tools/browser/paths.mjs", "host/web-js/module.mjs", "tools/browser/tools.mjs"]
+requires = ["command -v bun"]
+reason = "Tool lookup follows real Cargo artifacts and refuses absent declarations, and the fixture detects an existing wrong executable by running it."
 
 [[unit]]
 check = "CARGO_INCREMENTAL=0 bun test web/tests/routed-turn-differential-browser.test.mjs"

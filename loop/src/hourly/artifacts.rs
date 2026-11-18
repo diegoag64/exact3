@@ -7,12 +7,13 @@ use std::time::Instant;
 
 type Env = BTreeMap<String, String>;
 #[derive(Clone, Default)]
-pub(super) struct Plan {
+pub(crate) struct Plan {
     pub runs: Vec<(PathBuf, PathBuf, Env)>,
     args: Vec<String>,
     snapshots: Vec<std::sync::Arc<tempfile::TempPath>>,
     documentation: Option<Output>,
     pub build_cpu: u64,
+    binaries: Env,
 }
 struct Cargo {
     words: Vec<String>,
@@ -104,7 +105,10 @@ pub(crate) fn undeclared(unit: &crate::units::Unit) -> bool {
         return false;
     }
     match &unit.builds {
-        Some(reason) => reason.trim().is_empty() || unit.exclusive.is_empty(),
+        Some(reason) => {
+            reason.trim().is_empty()
+                || unit.exclusive.is_empty() && Plan::key(&unit.check).is_none()
+        }
         None => {
             unit.prepare.is_some()
                 || Plan::key(&unit.check).is_none()
@@ -406,6 +410,7 @@ impl Plan {
             result.snapshots.push(std::sync::Arc::new(snapshot));
             result.runs.push((path, if cargo.run { root.into() } else { cwd }, env));
         }
+        result.binaries = binaries.clone();
         for (_, _, env) in &mut result.runs {
             env.extend(binaries.clone());
         }
@@ -414,7 +419,7 @@ impl Plan {
         }
         Ok(result)
     }
-    pub fn execute(
+    pub(super) fn execute(
         &self,
         guard: &Guard,
         deadline: Instant,
@@ -465,6 +470,8 @@ pub(super) struct Guard {
     test_threads: usize,
     root: PathBuf,
     target: Option<PathBuf>,
+    tools: Option<String>,
+    pub native_cache: bool,
     #[cfg(debug_assertions)]
     audit: PathBuf,
 }
@@ -475,6 +482,7 @@ impl Guard {
         declared: bool,
         test_threads: usize,
     ) -> Result<Self, String> {
+        let physical = root.canonicalize().map_err(|e| e.to_string())?;
         let directory = tempfile::tempdir_in(directory).map_err(|e| e.to_string())?;
         let real = capture(root, &["sh", "-c", "command -v cargo"], &[], None)?;
         let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
@@ -489,13 +497,21 @@ impl Guard {
  if [ "${CARGO_TARGET_DIR-}" != "$EXACT_HOURLY_PRIVATE_TARGET" ]; then
   echo 'private-target-override: retain the runner target or declare shared-directory ownership' >&2; exit 125
  fi
- for arg in "$@"; do
-  case "$arg" in --target-dir|--target-dir=*|--config|--config=*)
-   echo 'private-target-override: remove the Cargo output override or declare shared-directory ownership' >&2; exit 125;; esac
+ validate_private() {
+ while [ "$#" -gt 0 ]; do
+  case "$1" in --config) shift; case "${1-}" in profile.*) ;; apple/tool/release.toml|build.rustflags=*) [ "${EXACT_HOURLY_NATIVE_CACHE-}" = 1 ] || return 1;; *) return 1;; esac;;
+   --config=profile.*) ;;
+   --target-dir) shift; case "${1-}" in target/skelios/*|target/carrier/host|*/.exact/carrier/target) [ "${EXACT_HOURLY_NATIVE_CACHE-}" = 1 ] || return 1;; *) return 1;; esac;;
+   --target-dir=*|--config=*) return 1;; esac
+  shift
  done
+ }
+ if ! validate_private "$@"; then
+  echo 'private-target-override: remove the Cargo output override or declare shared-directory ownership' >&2; exit 125
+ fi
 fi
 "#;
-        let script = format!("#!/bin/sh\n{private}case \"$PWD/\" in {}/*) shared=1;; *) shared=0;; esac\nfor arg in \"$@\" \"${{CARGO_TARGET_DIR-}}\"; do case \"$arg\" in {}/*|--target-dir={}/*|--manifest-path={}/*) shared=1;; esac; done\ncase \"$1\" in --version|-V|metadata|fmt|locate-project) shared=0;; esac\nif [ \"$shared\" = 1 ]; then\n event=build\n if [ {} != 1 ]; then event=denied; fi\n {}\n if [ \"$event\" = denied ] && [ -z \"${{EXACT_HOURLY_PRIVATE_TARGET-}}\" ]; then\n export CARGO_TARGET_DIR={}\n fi\nfi\nexec {} \"$@\"\n", quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), u8::from(declared), log, quote(&directory.path().join("target").to_string_lossy()), quote(real.trim()));
+        let script = format!("#!/bin/sh\ninherited_private=${{EXACT_HOURLY_PRIVATE_TARGET-}}\nguard_root={}\ncase \"$PWD/\" in \"$guard_root\"/*) shared=1;; *) shared=0;; esac\nif [ \"$shared\" = 0 ] && [ -n \"$inherited_private\" ] && [ \"${{EXACT_HOURLY_GUARD_ROOT-}}\" = \"$guard_root\" ]; then\n if [ \"${{CARGO_TARGET_DIR-}}\" = \"$inherited_private\" ]; then unset CARGO_TARGET_DIR; fi\n unset EXACT_HOURLY_PRIVATE_TARGET\nfi\nfor arg in \"$@\" \"${{CARGO_TARGET_DIR-}}\"; do case \"$arg\" in {}/*|--target-dir={}/*|--manifest-path={}/*) shared=1;; esac; done\nif [ \"$shared\" = 1 ] && [ -n \"$inherited_private\" ]; then\n export EXACT_HOURLY_PRIVATE_TARGET=\"$inherited_private\"\n if [ -z \"${{CARGO_TARGET_DIR-}}\" ]; then export CARGO_TARGET_DIR=\"$inherited_private\"; fi\nfi\n{private}case \"$1\" in --version|-V|metadata|fmt|locate-project) shared=0;; esac\nif [ \"$shared\" = 1 ]; then\n event=build\n if [ {} != 1 ]; then event=denied; fi\n {}\n if [ \"$event\" = denied ] && [ -z \"${{EXACT_HOURLY_PRIVATE_TARGET-}}\" ]; then\n export CARGO_TARGET_DIR={}\n fi\nfi\nexec {} \"$@\"\n", quote(&physical.to_string_lossy()), quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), u8::from(declared), log, quote(&directory.path().join("target").to_string_lossy()), quote(real.trim()));
         let cargo = directory.path().join("cargo");
         std::fs::write(&cargo, script).map_err(|e| e.to_string())?;
         #[cfg(unix)]
@@ -512,8 +528,10 @@ fi
             path,
             declared,
             test_threads,
-            root: root.into(),
+            root: physical,
             target: None,
+            tools: None,
+            native_cache: false,
             #[cfg(debug_assertions)]
             audit,
         })
@@ -521,7 +539,31 @@ fi
     pub fn own_target(&mut self, target: &Path) {
         self.target = Some(target.into());
     }
+    pub fn prepare(&mut self, text: &str, deadline: Instant) -> Result<Output, String> {
+        if parse(text).is_some_and(|c| c.words[1] == "build") {
+            let start = Instant::now();
+            let target = self.target.as_deref();
+            let plan = Plan::build(&self.root, text, self.directory.path(), deadline, target)?;
+            self.tools = Some(serde_json::to_string(&plan.binaries).map_err(|e| e.to_string())?);
+            Ok(Output {
+                success: true,
+                code: Some(0),
+                elapsed_ms: start.elapsed().as_millis() as u64,
+                cpu_ms: plan.build_cpu,
+                ..Output::default()
+            })
+        } else {
+            self.shell(text, deadline)
+        }
+    }
     fn environment(&self, command: &mut Command) {
+        command.env("EXACT_HOURLY_GUARD_ROOT", &self.root);
+        if self.target.is_none() && std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET").is_some() {
+            command.env_remove("CARGO_TARGET_DIR").env_remove("EXACT_HOURLY_PRIVATE_TARGET");
+        }
+        command.env("EXACT_HOURLY_NATIVE_CACHE", u8::from(self.native_cache).to_string());
+        command.env_remove("EXACT_TEST_TOOLS");
+        command.envs(self.tools.as_ref().map(|tools| ("EXACT_TEST_TOOLS", tools)));
         if let Some(target) = &self.target {
             command.env("CARGO_TARGET_DIR", target).env("EXACT_HOURLY_PRIVATE_TARGET", target);
         }

@@ -79,6 +79,7 @@ fn declared_relinker_excludes_its_readers_and_missing_ownership_falls_back() {
         r#"
 [[unit]]
 check = "cargo run --offline -p leaf --bin leaf"
+exclusive = ["build-directory"]
 gate = false
 paths = ["leaf"]
 [[unit]]
@@ -122,7 +123,7 @@ exclusive = ["build-directory"]
 
 fn bounded(record: &hourly::Record) -> bool {
     let n = record.commands.len() as u64;
-    record.dispatch_work.build_requests <= 4
+    record.dispatch_work.build_requests <= 2 * n
         && record.dispatch_work.source_inventories <= 4 * n
         && record.dispatch_work.scheduler_visits <= 2 * n * n * (record.workers as u64 + 1)
         && record.dispatch_work.artifact_write_overlaps == 0
@@ -135,65 +136,86 @@ fn bounded(record: &hourly::Record) -> bool {
 
 #[test]
 fn dispatcher_law_counts_commands_and_artifacts_at_eightfold_sizes() {
-    for size in [8, 64] {
-        let repo = fixture();
-        let mut table = String::new();
-        let mut source = String::new();
-        for i in 0..size {
-            table.push_str(&format!("[[unit]]\ncheck = 'cargo test --offline -p leaf --lib case_{i} -- --exact'\ngate = false\npaths = ['leaf']\n"));
-            source.push_str(&format!("#[test] fn case_{i}() {{ assert_eq!(2 + 2, 4); }}\n"));
-            repo.write(&format!("leaf/retained/{i}.txt"), "retained\n");
-        }
-        repo.write("leaf/src/lib.rs", &source);
-        repo.write("loop/tables/units.toml", &table);
-        repo.command(&["cargo", "fmt", "--all"]);
-        repo.commit();
-        let (record, _) = hourly::hourly_run(
-            repo.directory.path(),
-            repo.cache.path(),
-            2,
-            1,
-            |root, units, commands, start| hourly::parallel(root, units, commands, start, 2, 1),
-        )
-        .unwrap();
-        println!(
-            "dispatcher N={} retained={size} {:?} wall={:.6}",
-            record.commands.len(),
-            record.dispatch_work,
-            record.makespan_seconds
-        );
-        assert!(record.passed, "{record:?}");
-        assert!(bounded(&record));
-        assert_eq!(record.dispatch_work.artifact_runs, size + 2);
-        for row in record.commands.iter().filter(|c| c.command.contains("case_")) {
-            assert_eq!(row.test_cases, 1, "{row:?}");
-        }
-        let jobs: Vec<hourly::schedule::Job> = record
-            .commands
-            .iter()
-            .map(|c| hourly::schedule::Job { command: c.command.clone(), ..Default::default() })
-            .collect();
-        let visits = |seed| {
-            let mut count = 0;
-            let mut pending: Vec<_> = (0..jobs.len()).collect();
-            while let Some(i) =
-                hourly::schedule::next_counted(&jobs, &pending, &[], seed, || count += 1)
-            {
-                pending.retain(|&j| j != i);
+    for tools in [false, true] {
+        for size in [8, 64] {
+            let repo = fixture();
+            let mut table = String::new();
+            let mut source = String::new();
+            for i in 0..size {
+                table.push_str(&format!("[[unit]]\ncheck = 'cargo test --offline -p leaf --lib case_{i} -- --exact'\ngate = false\npaths = ['leaf']\n"));
+                source.push_str(&format!("#[test] fn case_{i}() {{ assert_eq!(2 + 2, 4); }}\n"));
+                repo.write(&format!("leaf/retained/{i}.txt"), "retained\n");
             }
-            count
-        };
-        assert_eq!(visits(false), record.dispatch_work.scheduler_visits);
-        let seed_start = std::time::Instant::now();
-        let seeded = visits(true);
-        println!("excess admission seed: {seeded} visits, {:?}", seed_start.elapsed());
-        let mut excess = record;
+            if tools {
+                repo.write("leaf/src/main.rs", "fn main() {}\n");
+                let manifest =
+                    std::fs::read_to_string(repo.directory.path().join("leaf/Cargo.toml")).unwrap();
+                repo.write(
+                    "leaf/Cargo.toml",
+                    &format!("{manifest}\n[[bin]]\nname='leaf'\npath='src/main.rs'\ntest=false\n"),
+                );
+                table = table.replace("check = 'cargo test", "check = 'TOOL_REQUIRED=1 cargo test");
+                table = table.replace("gate = false", "tool_build = 'cargo build --offline -p leaf --bin leaf'\nbuilds = 'The row builds its tool privately.'\ngate = false");
+                source = source.replace(
+                    "assert_eq!(2 + 2, 4);",
+                    "assert_eq!(2 + 2, 4); if std::env::var(\"TOOL_REQUIRED\").is_ok() { assert!(std::env::var(\"EXACT_TEST_TOOLS\").is_ok()); }",
+                );
+            }
+            repo.write("leaf/src/lib.rs", &source);
+            repo.write("loop/tables/units.toml", &table);
+            repo.command(&["cargo", "fmt", "--all"]);
+            repo.commit();
+            let (record, _) = hourly::hourly_run(
+                repo.directory.path(),
+                repo.cache.path(),
+                2,
+                1,
+                |root, units, commands, start| hourly::parallel(root, units, commands, start, 2, 1),
+            )
+            .unwrap();
+            println!(
+                "dispatcher helpers={tools} N={} retained={size} {:?} wall={:.6}",
+                record.commands.len(),
+                record.dispatch_work,
+                record.makespan_seconds
+            );
+            assert!(record.passed, "{record:?}");
+            assert!(bounded(&record));
+            assert_eq!(record.dispatch_work.artifact_runs, size + 2);
+            for row in record.commands.iter().filter(|c| c.command.contains("case_")) {
+                assert_eq!(row.test_cases, 1, "{row:?}");
+                assert!(
+                    row.shared_resources.is_empty(),
+                    "a private row admits no shared directory"
+                );
+            }
+            let jobs: Vec<hourly::schedule::Job> = record
+                .commands
+                .iter()
+                .map(|c| hourly::schedule::Job { command: c.command.clone(), ..Default::default() })
+                .collect();
+            let visits = |seed| {
+                let mut count = 0;
+                let mut pending: Vec<_> = (0..jobs.len()).collect();
+                while let Some(i) =
+                    hourly::schedule::next_counted(&jobs, &pending, &[], seed, || count += 1)
+                {
+                    pending.retain(|&j| j != i);
+                }
+                count
+            };
+            assert!(visits(false) <= 2 * (jobs.len() as u64).pow(2) * (record.workers as u64 + 1));
+            let seed_start = std::time::Instant::now();
+            let seeded = visits(true);
+            println!("excess admission seed: {seeded} visits, {:?}", seed_start.elapsed());
+            let mut excess = record;
 
-        excess.dispatch_work.scheduler_visits = seeded;
-        assert!(!bounded(&excess), "excess admission scans seed");
-        excess.dispatch_work.scheduler_visits = 0;
-        excess.dispatch_work.artifact_write_overlaps = 1;
-        assert!(!bounded(&excess), "relink a running reader seed");
+            excess.dispatch_work.scheduler_visits = seeded;
+            assert!(!bounded(&excess), "excess admission scans seed");
+            excess.dispatch_work.scheduler_visits = 0;
+            excess.dispatch_work.artifact_write_overlaps = 1;
+            assert!(!bounded(&excess), "relink a running reader seed");
+        }
     }
 }
 
@@ -258,7 +280,7 @@ fn worker_and_test_thread_settings_reach_the_real_record() {
         assert_eq!(record.simulator_limit, 2);
         return;
     }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = crate::test_environment::command(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "hourly::artifact_tests::worker_and_test_thread_settings_reach_the_real_record",
@@ -270,7 +292,7 @@ fn worker_and_test_thread_settings_reach_the_real_record() {
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
     for value in ["0", "wrong"] {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = crate::test_environment::command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "hourly::artifact_tests::worker_and_test_thread_settings_reach_the_real_record",
@@ -366,7 +388,7 @@ fn artifacts_restore_toolchain_selection_without_parent_rustup() {
         assert_eq!(row.status, "passed", "{row:?}");
         return;
     }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = crate::test_environment::command(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "hourly::artifact_tests::artifacts_restore_toolchain_selection_without_parent_rustup",
@@ -466,7 +488,7 @@ fn dynamic_library_products_keep_shared_directory_ownership() {
     let manifest = "[package]\nname='leaf'\nversion='0.1.0'\nedition='2021'\n[lib]\ncrate-type=['rlib','dylib']\n";
     repo.write("leaf/Cargo.toml", manifest);
     repo.write("leaf/tests/library.rs", "#[test] fn library() { assert_eq!(leaf::value(), 1); }\n");
-    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'cargo test --offline -p leaf --test library'\ngate = false\npaths = ['leaf']\n");
+    repo.write("loop/tables/units.toml", "[[unit]]\ncheck = 'cargo test --offline -p leaf --test library'\nexclusive = ['build-directory']\ngate = false\npaths = ['leaf']\n");
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
     let run = || {

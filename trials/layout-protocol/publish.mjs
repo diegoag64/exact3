@@ -1,3 +1,4 @@
+import { tool } from '../../tools/browser/paths.mjs';
 // Contributor-side fixture assembly; an author's toolchain does not run this file.
 import {readFileSync,writeFileSync,mkdirSync,cpSync,existsSync} from 'node:fs';
 import {resolve,join} from 'node:path';
@@ -22,7 +23,7 @@ export function publish(task,arm,content,out,{broken=false}={}){
   for(const path of ['assets','app.forma'])if(existsSync(join(references,path)))cpSync(join(references,path),join(app,path),{recursive:true});
   writeFileSync(join(app,'app.contract'),source);
   writeFileSync(join(app,'app.json'),JSON.stringify({name:'Screen',app:{id:'dev.exact.layout.screen',name:'Screen'},layoutDefaults:arm}));
-  const built=spawnSync(join(repo,'target/layout-protocol/debug/layout-protocol'),['build',app,join(out,'site')],{cwd:repo,encoding:'utf8',maxBuffer:1<<22});
+  const built=spawnSync(tool(here,'layout-protocol',['--locked','--bin','layout-protocol']),['build',app,join(out,'site')],{cwd:repo,encoding:'utf8',maxBuffer:1<<22});
   if(built.status!==0)throw Error(`publication refused: ${built.stdout}\n${built.stderr}`);
   return join(out,'site');
 }

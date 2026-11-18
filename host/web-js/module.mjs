@@ -18,7 +18,7 @@ import { withHostDeployment } from '../../tools/browser/filesystem.mjs';
 import { replaceBuild } from '../web/serve.mjs';
 import { keptProducts } from '../../tools/browser/kept.mjs';
 import { RustMissing, fromSet, fromSets, fetchedAllowed, launch, rustMissing } from '../../tools/browser/tools.mjs';
-import { EXE } from '../../tools/browser/paths.mjs';
+import { EXE, tool } from '../../tools/browser/paths.mjs';
 export { EXE };
 import { BINARYEN_DOWNLOAD } from '../web/stages.mjs';
 
@@ -522,13 +522,14 @@ export function freshCompiler(product) {
   } catch { return false; }
 }
 export function webCompiler() {
+  if (process.env.EXACT_TEST_TOOLS !== undefined) return launch(tool(root, 'exact-web-js'));
   // The optimised compiler (`host-dev`) the JS dev loop built for its design
   // reader: a copy it makes for one build while that build is done and
   // fresh (dev.mjs), the same output, about ten times faster on a large app
   // (the feed app: 1.2 s, not 11.8).
   const fast = process.env.EXACT_WEB_COMPILER;
   if (fast && freshCompiler(fast)) return launch(fast);
-  if (freshCompiler(COMPILER)) return launch(COMPILER);
+  if (freshCompiler(COMPILER)) return launch(tool(root, 'exact-web-js'));
   const built = fromSet('exact-web-js', 'built');
   if (built) return launch(built.path);
   const missing = rustMissing(), at = compilerKept();
@@ -543,6 +544,10 @@ export function webCompiler() {
 /** The tool set `webCompiler` takes the compiler from, when it would take it from one (null when this checkout's
  * own build is fresh, or no set matches): the web build then reads the set's record in place of Cargo's (LLP 1174 D5). */
 export function compilerSet() {
+  if (process.env.EXACT_TEST_TOOLS !== undefined) {
+    tool(root, 'exact-web-js');
+    return null;
+  }
   const fast = process.env.EXACT_WEB_COMPILER;
   if ((fast && freshCompiler(fast)) || freshCompiler(COMPILER)) return null;
   return fromSets('exact-web-js')?.set ?? null;

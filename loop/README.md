@@ -76,7 +76,7 @@ target declared the same way, including includes written across lines. Both are 
 (`undeclared-input`).
 
 `[settings].selection_margin_ms` holds ordinary selections below a declared margin,
-within the unchanged 30000 ms ceiling. It is 27000 ms: 3000 ms of headroom.
+within the unchanged 30000 ms ceiling. The 29500 ms margin leaves 500 ms of headroom.
 `gate selections` prints every declared package and non-control path prefix,
 sorted by decreasing command-deduplicated measured processor time, with its rows.
 An optional `--margin-ms` probes another margin without changing the table. The
@@ -156,10 +156,9 @@ nothing is retried and the run changes no budget. A hard bound still fails:
 processor time greater than ten times `measured_ms` and greater than 5 s, or
 execution wall time over 120 s. These bounds catch runaway work. Separately charged
 Cargo preparation retains its build allowance; prepare/check execution shares
-the unit's 120 s wall limit. Later units still run within the whole-run allowance. The table check applies `Units::select`
-to every package and non-package unit path, without widening, and refuses each
-selection whose unique prepare/check measurements sum above 30000 ms, naming the path,
-sum and units. A blocking row every path selects (by `"."`, a package input or
+the unit's 120 s wall limit. Later units still run within the whole-run allowance. The table check prices every declared package and non-package path through the
+blocking selection projection. It refuses selections over the declared margin
+and names the path, sum and commands. A blocking row every path selects (by `"."`, a package input or
 a dependency) is paid by every change, so it may measure at most 3000 ms, a
 tenth of that bound; past it the check names the row, to be declared hourly
 with a blocking subset.
@@ -207,38 +206,15 @@ plan and Markdown packages have separate `--doc` rows; their other rows use
 `--tests`. Each doctest row measures its compilation and execution together,
 so no test-harness measurement silently includes documentation compilation.
 
-A cold-target reading at `e9e56b42` used a fresh worktree and receipt cache with
-`nice -n 10 scripts/gate --all --remeasure all --budget-ms 3600000`.
-All 81 rows passed: 78 commands ran and three rows shared an executed command.
-It recorded zero processor-budget misses, with 795.179 s of build preparation,
-196.818 s of charged command wall time and 1071.656 s total. The invocation
-reached niceness 20 from inherited niceness 15. The seventeen overruns it did
-not reproduce were read in long-lived worktrees: a reading rises with the
-entries of the dependency directory (next section), and a fresh worktree's
-holds about 10,000.
-
 ### The build directory
 
-Every compiler a check starts, such as each documentation example's, lists its
-whole `-L dependency` directory (`<build directory>/<profile>/deps`): about
-2 µs of processor per entry, files it never opens included. The plan's doctest
-row reads 0.62 s beside 400 entries, 1.0 s beside 40,000 and 6.1 s beside
-340,000, past its hard bound. A unit is charged for what its check reads, so
-before units run, the gate (and `measure` and hourly) removes each dependency
-directory holding more than 40,000 entries (`BUILD_FILES`, four times a fresh
-workspace build), holding Cargo's build lock. Preparation rebuilds what the
-selected units link, charged as build; the readings return to a fresh
-directory's. Counting costs at most one listing of 40,000 names, reported in
-`overhead_seconds.build_directory`. A workspace whose fresh build nears the
-limit must raise it. The ignored test
-`unread_dependency_files_leave_a_doctest_verdict_unchanged` fills a fixture's
-directory with 200,000 unread files: without removal a twenty-example doctest
-row rises from about 0.9 s to 8.9 s and is refused; with it, it reads 0.9 s.
-
-A verbose replay of the plan check after `--no-run` invoked `rustdoc` and
-passed seven doctests; preparation listed four ordinary harnesses. In the
-cold gate its unsplit row used 1510 processor ms within its 3400 ms budget.
-The separate doctest rows expose that compilation cost in their own readings.
+Compilers list the entries in their `-L dependency` directory, including
+files they never open. Before a run, the gate, measure and hourly remove
+dependency directories above the `BUILD_FILES` limit under Cargo's build lock.
+Build preparation restores the objects selected commands link. The ignored
+`unread_dependency_files_leave_a_doctest_verdict_unchanged` test adds 200,000
+unread files to a twenty-example doctest fixture. Keeping those files trips
+the hard bound, and pruning restores the passing verdict.
 
 A failed
 build reports its command and output and does not start its test. Builds share a total 20-minute bound (`--build-budget-ms`),
@@ -506,10 +482,12 @@ reads them, and blocking budget settings retain their global effect. The develop
 Named resources exclude only overlapping users. Artifact snapshots, package binaries and
 dynamic-library paths remain under the shared build directory, so their readers exclude
 its writers through execution. Private output directories remain independently owned.
-Only parsed Cargo commands with private outputs start beside the shared compiler phase.
-The runner sets their target directory; nested output overrides and command configurations
-that can replace that directory are refused. Opaque shells, compound commands and every
-script they name retain shared-directory ownership, regardless of resource settings.
+Cargo rows using a private output directory can start beside shared compilation.
+The runner sets their target directory and refuses an inherited target override.
+Opaque build commands and scripts keep shared-directory ownership where the
+dispatcher cannot establish private outputs. The device checkout-path comparison holds the shared build directory
+through both captures and takes the device cache resource. Each linking check
+owns the directory for its plan, sites and stripped executables.
 An explicit `quiet` survives later settings. Shared compilation reserves the union of its
 preparations' exclusive resources, so an early row cannot overlap a conflicting preparation. `simulator` has the table's
 `settings.simulator_limit` capacity (default two); each row owns its devices. Product
@@ -544,28 +522,28 @@ Both settings appear in the record. No hourly receipt is reused.
 
 For N distinct commands, A selected executable/filter pairs, W workers and at most R resources
 per command, the dispatcher admits each command once, launches at most 3A executables,
-and inspects at most 2N²(W+1)(R+1)² scheduling candidates. Source verification takes at most four inventories per command. Compilation requests
-are at most twice the number of commands, including distinct build preparations. Retained artifact bytes do
-not add run-phase Cargo calls. Artifact-phase undeclared calls use private directories
+and inspects at most 2N²(W+1)(R+1)² scheduling candidates. Source verification takes at most four inventories per command. The build-request count has two slots per distinct command, one for preparation
+and one for obtaining the test artifacts. The dispatcher can reuse an identical
+compilation request. Retained artifact bytes add zero run-phase Cargo calls. Artifact-phase undeclared calls use private directories
 and refuse output overrides; opaque fallback rows retain exclusive shared ownership.
 Overlapping shared writers are zero. Development records carry these counts. The acceptance check runs 8
 and 64 generated cases, checks that every filter accepts a test, and refuses excess
 admission scans, undeclared builds and a writer overlapping readers.
 
-The replay reads current command grouping, resources, readers, quiet admission and
-simulator capacity from the same projection as execution. `recorded.json` contains
-255 recorded command names and phase durations only. Timing identity includes the
-command and its `build_prepare` text. Missing identities refuse the replay by command
-until fresh phase durations are recorded. `recorded-additions.json` records eight
-subsequently measured identities; two original root-suite commands and three native
-rows without preparation identity are retired, leaving 258 current commands.
-The warm and cold replays are 7062.195 s and 8555.753 s, with 1493.557 s of shared
-preparation in the cold replay. These are replay readings, not a prediction that every
-row passed. The acceptance refuses a third simulator holder, a reader overlapping a
-writer and omitted rows. It also refuses global builder serialization by asserting that
-the real table's independent early rows can be admitted beside shared compilation;
-the serialization seed is refused even when its makespan is unchanged. Its time bounds
-retain the measured readings with less than one second of rounding allowance.
+The replay uses current command grouping, resource ownership, quiet admission
+and simulator capacity. `recorded.json` and `recorded-additions.json` supply
+the recorded phase durations keyed by command and its `build_prepare` text.
+A missing timing identity refuses the replay and names the command to capture.
+
+The recorded replay has 264 commands and 98 shared writers. It includes the
+expanded simulator navigation row (3233.54 s run, 0.57 s build) and the
+routed-turn browser row (153.24 s run, 0 s build). Warm and cold completion
+are each 6314.434 s, with an acceptance ceiling of 6315 s for each.
+The navigation row's restored-shared seed takes the shared build directory
+and exceeds both ceilings at 7503.925 s warm and 7543.074 s cold.
+The test also refuses an omitted row, a third simulator holder, a reader
+overlapping a writer and serialization that prevents independent builders from
+starting beside the shared compiler phase.
 
 ### Lock freshness
 
@@ -584,3 +562,25 @@ independent of retained source and build-product sizes; JSON prints both counts.
 The acceptance tests check 1 and 8 locks and refuse an implementation that
 runs Cargo twice per lock. Cargo's internal resolution work also depends on
 the manifest closures; the command count does not bound that internal work.
+
+The blocking tool-path audit reads tracked and unignored source paths across
+the repository, including extensionless scripts with a shebang. A fixed lookup
+in another package selects the audit and changes its receipt. An exception names
+its occurrences and the reason they can remain. The first table has a ceiling
+of 44 occurrences, and comparisons with `main` enforce shrinkage from the
+entries it holds. An exception can require a shared owner. Native cache resources
+permit specific Apple catalogue target arguments, with the row's private
+`CARGO_TARGET_DIR` still enforced.
+
+A simple Cargo `build_prepare` or `tool_build` exports JSON executable artifacts
+through `EXACT_TEST_TOOLS`. For the test tool locators, a supplied map is
+the only source of tool paths and a missing entry names the tool and its build
+command. The session, draft compiler and web compiler consult their standalone
+overrides only when the map is absent. A standalone test can obtain the Cargo
+artifact through `tools/browser/cargo.rs` or `tools/browser/paths.mjs`.
+Same-package tests can use Cargo's executable variables directly.
+
+Budget reports enumerate blocking readers. The policy compares the projection
+with complete dispatcher selections on the real table and with eightfold
+fixture sizes. Seeds omit a path and move a path to a different row. Per-path
+work examines at most the unit count.

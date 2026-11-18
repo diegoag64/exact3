@@ -1274,18 +1274,6 @@ pub fn check_action_arguments(
     Ok(())
 }
 
-#[cfg(test)]
-mod shared_rule_tests {
-    use super::*;
-    #[test]
-    fn failed_or_refused_answers_never_arm_then() {
-        let action = Some(ActionsId(0));
-        assert_eq!(mutation_then(true, true, action), action);
-        assert_eq!(mutation_then(true, false, action), None);
-        assert_eq!(mutation_then(false, true, action), None);
-    }
-}
-
 impl<D: DataSource> Runner<D> {
     /// Lend a mounted node's committed evaluation frame to an optional reader.
     /// The generic call has no release instantiation unless a host selects it.
@@ -1296,5 +1284,17 @@ impl<D: DataSource> Runner<D> {
     ) -> Option<T> {
         let (_, frames) = self.find(view)?;
         Some(read(&self.env(&[], &frames)))
+    }
+}
+
+#[cfg(test)]
+mod shared_rule_tests {
+    use super::*;
+    #[test]
+    fn failed_or_refused_answers_never_arm_then() {
+        let action = Some(ActionsId(0));
+        assert_eq!(mutation_then(true, true, action), action);
+        assert_eq!(mutation_then(true, false, action), None);
+        assert_eq!(mutation_then(false, true, action), None);
     }
 }

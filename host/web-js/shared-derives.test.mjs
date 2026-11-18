@@ -1,3 +1,4 @@
+import { tool } from '../../tools/browser/paths.mjs';
 // Build contract and exact-web-js before this suite (docs/testing.md).
 import { test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -20,8 +21,8 @@ async function pageFor(source, check) {
   let server, browser;
   try {
     writeFileSync(resolve(dir, 'app.contract'), source);
-    command(resolve(target, 'debug/contract'), ['build', resolve(dir, 'app.contract'), '-o', resolve(dir, 'app.plan')]);
-    command(resolve(target, 'debug/exact-web-js'), ['js', resolve(dir, 'app.plan'), '-o', dir]);
+    command(tool(root, "contract"), ['build', resolve(dir, 'app.contract'), '-o', resolve(dir, 'app.plan')]);
+    command(tool(root, "exact-web-js"), ['js', resolve(dir, 'app.plan'), '-o', dir]);
     const js = readFileSync(resolve(dir, 'app.js'), 'utf8');
     server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(request) {
       const path = new URL(request.url).pathname.slice(1);

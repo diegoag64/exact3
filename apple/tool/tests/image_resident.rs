@@ -1,3 +1,5 @@
+#[path = "../../../tools/browser/cargo.rs"]
+mod tools;
 use exact_apple_tool::{root, Result};
 use serde_json::{json, Value};
 use std::{
@@ -10,12 +12,16 @@ use std::{
 mod network;
 
 fn exact(app: &Path, words: &[&str]) -> Value {
-    let output = Command::new(root().join("target/debug/exact"))
-        .args(words)
-        .arg("--json")
-        .current_dir(app)
-        .output()
-        .unwrap();
+    let output = Command::new(tools::tool(
+        &root(),
+        "exact",
+        &["-p", "exact-cli", "--bins"],
+    ))
+    .args(words)
+    .arg("--json")
+    .current_dir(app)
+    .output()
+    .unwrap();
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(output.status.success(), "{words:?}: {value}");
     value
@@ -23,10 +29,14 @@ fn exact(app: &Path, words: &[&str]) -> Value {
 struct Closing(PathBuf);
 impl Drop for Closing {
     fn drop(&mut self) {
-        let _ = Command::new(root().join("target/debug/exact"))
-            .args(["close", "--json"])
-            .current_dir(&self.0)
-            .output();
+        let _ = Command::new(tools::tool(
+            &root(),
+            "exact",
+            &["-p", "exact-cli", "--bins"],
+        ))
+        .args(["close", "--json"])
+        .current_dir(&self.0)
+        .output();
     }
 }
 fn find(dir: &Path, name: &str) -> Option<PathBuf> {

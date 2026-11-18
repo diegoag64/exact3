@@ -1,3 +1,4 @@
+import { tool } from '../../tools/browser/paths.mjs';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { root,out } from './compiler.mjs';
@@ -19,7 +20,7 @@ export async function bench() {
   ];
   const result={scope:'pure record calls; copied Rust resource includes runner reconstruction, copied JavaScript resource includes memo and owner substitutes',rust:{},javascript:{}};
   for(const form of ['A','B','C','oracle']) {
-    const command=form==='oracle'?[resolve(root,'target/release/single-source-oracle')]:[resolve(root,'target/release/single-source-trial'),form];
+    const command=form==='oracle'?[tool(root, 'single-source-oracle', ['--release','-p','single-source-oracle','--bin','single-source-oracle'])]:[tool(root, 'single-source-trial', ['--release','-p','single-source-trial','--bin','single-source-trial']),form];
     result.rust[form]=Object.fromEntries((await batch(command,functions)).map((v,i)=>[functions[i].fn,v]));
     const impl=form==='oracle'?oracle:await import(resolve(out,form,'all.js'));
     result.javascript[form]={};

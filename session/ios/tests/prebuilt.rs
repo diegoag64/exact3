@@ -1,4 +1,6 @@
 //! Handle measurements read stage boundaries and the UIKit text exposed by the resident.
+#[path = "../../../tools/browser/cargo.rs"]
+mod tools;
 use serde_json::{json, Value};
 #[path = "support/load.rs"]
 mod load;
@@ -13,12 +15,16 @@ use std::{
 };
 
 fn exact(app: &Path, words: &[&str]) -> Value {
-    let output = Command::new(exact_apple_tool::root().join("target/debug/exact"))
-        .args(words)
-        .arg("--json")
-        .current_dir(app)
-        .output()
-        .unwrap();
+    let output = Command::new(tools::tool(
+        &exact_apple_tool::root(),
+        "exact",
+        &["-p", "exact-cli", "--bins"],
+    ))
+    .args(words)
+    .arg("--json")
+    .current_dir(app)
+    .output()
+    .unwrap();
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(output.status.success(), "{words:?}: {value}");
     value
@@ -26,10 +32,14 @@ fn exact(app: &Path, words: &[&str]) -> Value {
 struct Closing(PathBuf);
 impl Drop for Closing {
     fn drop(&mut self) {
-        let _ = Command::new(exact_apple_tool::root().join("target/debug/exact"))
-            .args(["close", "--json"])
-            .current_dir(&self.0)
-            .output();
+        let _ = Command::new(tools::tool(
+            &exact_apple_tool::root(),
+            "exact",
+            &["-p", "exact-cli", "--bins"],
+        ))
+        .args(["close", "--json"])
+        .current_dir(&self.0)
+        .output();
     }
 }
 fn open(app: &Path, warm: bool) -> Value {
@@ -88,11 +98,11 @@ fn open(app: &Path, warm: bool) -> Value {
 #[test]
 #[ignore = "builds the CLI and creates and deletes dedicated simulator devices"]
 fn warm_handle_opens_have_no_compile_and_show_the_current_app() {
-    assert!(Command::new(env!("CARGO"))
-        .args(["build", "-p", "exact-cli", "--bins"])
-        .status()
-        .unwrap()
-        .success());
+    let _ = tools::tool(
+        &exact_apple_tool::root(),
+        "exact",
+        &["-p", "exact-cli", "--bins"],
+    );
     let root = exact_apple_tool::root();
     let out = root.join(format!("target/prebuilt-handles-{}", std::process::id()));
     fs::create_dir_all(&out).unwrap();

@@ -1,8 +1,8 @@
 use super::*;
+use crate::test_environment::{command, command_in, isolate_cargo};
 use crate::units::Units;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// A temporary repository with three small crates; `app` depends on `leaf`.
@@ -22,6 +22,8 @@ impl Repo {
             Self { directory: tempfile::tempdir().unwrap(), cache: tempfile::tempdir().unwrap() };
         fs::write(repo.cache.path().join("deny.txt"), "# fixture categories\n").unwrap();
         repo.write(".gitignore", "target/\n");
+        isolate_cargo(repo.directory.path());
+        isolate_cargo(repo.cache.path());
         repo.write(
             "Cargo.toml",
             "[workspace]\nmembers = [\"leaf\", \"app\", \"spare\"]\nresolver = \"2\"\n",
@@ -70,9 +72,8 @@ impl Repo {
     }
 
     pub(crate) fn command(&self, args: &[&str]) {
-        let output = Command::new(args[0])
+        let output = command_in(args[0], self.directory.path())
             .args(&args[1..])
-            .current_dir(self.directory.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("CARGO_NET_OFFLINE", "true")
@@ -643,7 +644,7 @@ fn interrupt_and_terminate_reap_the_active_group_without_receipts() {
             }
             repo.commit();
             repo.write("leaf/edit.txt", "edit\n");
-            let mut child = Command::new(std::env::current_exe().unwrap())
+            let mut child = command(std::env::current_exe().unwrap())
                 .args(["--ignored", "--exact", "tests::signal_child_gate", "--nocapture"])
                 .env("LOOP_SIGNAL_ROOT", repo.directory.path())
                 .env("LOOP_SIGNAL_CACHE", repo.cache.path())
@@ -709,3 +710,5 @@ mod build_directory;
 
 #[cfg(debug_assertions)]
 mod work_law;
+
+mod environment;

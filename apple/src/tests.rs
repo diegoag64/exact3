@@ -741,5 +741,5 @@ fn a_kind_or_role_uikit_does_not_present_is_refused_by_name() {
         !ok && error.contains("does not present feed (node 1)"),
         "{error}"
     );
-    assert_eq!(applied(&revision(Kind::Box, Some(Role::Heading))).0, true);
+    assert!(applied(&revision(Kind::Box, Some(Role::Heading))).0);
 }

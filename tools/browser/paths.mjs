@@ -18,3 +18,24 @@ export const slashRelative = (from, to, path = nodePath) => path.relative(from, 
 
 /** A Cargo binary's file name: `.exe` on Windows. */
 export const EXE = process.platform === 'win32' ? '.exe' : '';
+
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+
+export function tool(root, name, args = ['-p', name, '--bin', name]) {
+  const fix = `cargo build ${args.join(' ')}`;
+  let path;
+  if (process.env.EXACT_TEST_TOOLS !== undefined) {
+    path = JSON.parse(process.env.EXACT_TEST_TOOLS)[`CARGO_BIN_EXE_${name}`];
+    if (!path) throw Error(`tool ${name} is not declared; add ${fix} to this row's build preparation`);
+  } else {
+    const output = spawnSync('cargo', ['build', ...args, '--message-format=json'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 25 });
+    if (output.error || output.status !== 0) throw Error(`tool ${name} did not build: ${output.error ?? output.stderr}; run ${fix}`);
+    for (const line of output.stdout.split('\n')) {
+      let artifact; try { artifact = JSON.parse(line); } catch { continue; }
+      if (artifact.reason === 'compiler-artifact' && artifact.target.name === name && !artifact.profile.test && artifact.executable) path = artifact.executable;
+    }
+  }
+  if (!path || !existsSync(path)) throw Error(`tool ${name} is missing; run ${fix}`);
+  return path;
+}

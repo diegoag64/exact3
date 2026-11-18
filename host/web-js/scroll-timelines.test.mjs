@@ -1,3 +1,4 @@
+import { tool } from '../../tools/browser/paths.mjs';
 // LLP 1057.003 D5 on the JS target: the timelines fixture (host/web/tests/fixtures/timelines.contract) built by this
 // target runs every scroll and view timeline as the browser's own, and each consumer shows what the browser recorded
 // for the wasm target's build of the same app (browser-timelines.json, `parity.mjs --timelines`), which the engine is
@@ -28,7 +29,7 @@ async function open(source, engine, ready) {
   const dir = mkdtempSync(resolve(target, 'scroll-timelines-'));
   const style = withLook(readFileSync(resolve(root, 'host/web/index.html'), 'utf8')).match(/<style>([\s\S]*?)<\/style>/)[1];
   writeFileSync(resolve(dir, 'app.contract'), source);
-  const compiled = spawnSync(resolve(target, `debug/exact-web-js${EXE}`), ['js', resolve(dir, 'app.contract'), '-o', dir], { encoding: 'utf8' });
+  const compiled = spawnSync(tool(root, "exact-web-js"), ['js', resolve(dir, 'app.contract'), '-o', dir], { encoding: 'utf8' });
   expect(compiled.status, compiled.stderr).toBe(0);
   const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(request) {
     const path = new URL(request.url).pathname.slice(1);

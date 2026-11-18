@@ -48,7 +48,7 @@ fn missing_list_is_explicit_and_invalid_pattern_is_not_echoed() {
 #[test]
 fn commit_trailers_exempt_authorship_only_in_the_final_block() {
     let repo = Repo::new();
-    let base = std::process::Command::new("git")
+    let base = crate::test_environment::command("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(repo.directory.path())
         .output()

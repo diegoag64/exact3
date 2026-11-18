@@ -1,4 +1,6 @@
 //! The shared notes walk, through the built command and the real iOS carrier.
+#[path = "../../../tools/browser/cargo.rs"]
+mod tools;
 use serde_json::Value;
 use std::{path::Path, process::Command, time::Instant};
 #[path = "../../tests/support/walk.rs"]
@@ -15,12 +17,16 @@ impl Drop for Closing {
     }
 }
 fn exact(app: &Path, words: &[&str]) -> Result<Value, String> {
-    let output = Command::new(exact_apple_tool::root().join("target/debug/exact"))
-        .args(words)
-        .arg("--json")
-        .current_dir(app)
-        .output()
-        .map_err(|e| e.to_string())?;
+    let output = Command::new(tools::tool(
+        &exact_apple_tool::root(),
+        "exact",
+        &["-p", "exact-cli", "--bins"],
+    ))
+    .args(words)
+    .arg("--json")
+    .current_dir(app)
+    .output()
+    .map_err(|e| e.to_string())?;
     let answer: Value = serde_json::from_slice(&output.stdout)
         .map_err(|e| format!("{e}: {}", String::from_utf8_lossy(&output.stderr)))?;
     use std::io::Write;
@@ -35,11 +41,11 @@ fn exact(app: &Path, words: &[&str]) -> Result<Value, String> {
 #[test]
 #[ignore = "creates and deletes its own iOS simulator"]
 fn notes_cli_ios() {
-    let built = Command::new(env!("CARGO"))
-        .args(["build", "-p", "exact-cli", "--bins"])
-        .status()
-        .unwrap();
-    assert!(built.success());
+    let _ = tools::tool(
+        &exact_apple_tool::root(),
+        "exact",
+        &["-p", "exact-cli", "--bins"],
+    );
     let app = exact_apple_tool::root().join("apps/notes");
     let dir = exact_session::default_dir(&app).unwrap();
     assert!(
@@ -126,11 +132,11 @@ fn stale_transport_does_not_block_a_fresh_launch() {
 #[test]
 #[ignore = "creates and deletes its own iOS simulator"]
 fn notes_cli_token_colour() {
-    let built = Command::new(env!("CARGO"))
-        .args(["build", "-p", "exact-cli", "--bins"])
-        .status()
-        .unwrap();
-    assert!(built.success());
+    let _ = tools::tool(
+        &exact_apple_tool::root(),
+        "exact",
+        &["-p", "exact-cli", "--bins"],
+    );
     let app = exact_apple_tool::root().join("apps/notes");
     let dir = exact_session::default_dir(&app).unwrap();
     assert!(!exact_session::socket(&dir).exists());
@@ -187,10 +193,11 @@ fn notes_cli_token_colour() {
 #[test]
 #[ignore = "leases an iOS simulator and runs the list fixture"]
 fn list_scroll_and_clock_cli_ios() {
-    let built = Command::new(env!("CARGO"))
-        .args(["build", "-p", "exact-cli", "--bins"])
-        .status();
-    assert!(built.unwrap().success());
+    let _ = tools::tool(
+        &exact_apple_tool::root(),
+        "exact",
+        &["-p", "exact-cli", "--bins"],
+    );
     let app = exact_apple_tool::root().join("apps/apple-list");
     let dir = exact_session::default_dir(&app).unwrap();
     assert!(
@@ -361,11 +368,11 @@ fn state_and_presented_wait_rows_ios() {
 #[test]
 #[ignore = "walks routed tabs and visible-text waits through the real iOS session"]
 fn routed_tabs_show_and_wait_follow_visible_content() {
-    assert!(Command::new(env!("CARGO"))
-        .args(["build", "-p", "exact-cli", "--bins"])
-        .status()
-        .unwrap()
-        .success());
+    let _ = tools::tool(
+        &exact_apple_tool::root(),
+        "exact",
+        &["-p", "exact-cli", "--bins"],
+    );
     let app = exact_apple_tool::root().join("apps/apple-tabs");
     let dir = exact_session::default_dir(&app).unwrap();
     assert!(

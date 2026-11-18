@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[path = "../../../cli/tests/support/mod.rs"]
-#[allow(dead_code)]
 mod schema;
 
 fn exact() -> PathBuf {

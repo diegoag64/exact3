@@ -1,3 +1,4 @@
+import { tool } from '../../tools/browser/paths.mjs';
 import { test, expect } from 'bun:test';
 import { EXE } from '../../tools/browser/paths.mjs';
 import { spawnSync } from 'node:child_process';
@@ -57,7 +58,7 @@ test.each(['chromium', 'webkit'])('list items keep links, layout and identity on
   const style = withLook(readFileSync(resolve(root, 'host/web/index.html'), 'utf8')).match(/<style>([\s\S]*?)<\/style>/)[1];
   let server, browser;
   try {
-    const compiled = spawnSync(resolve(root, `target/debug/exact-web-js${EXE}`), ['js', resolve(import.meta.dir, 'conformance/list-items.contract'), '-o', dir], { encoding: 'utf8' });
+    const compiled = spawnSync(tool(root, "exact-web-js"), ['js', resolve(import.meta.dir, 'conformance/list-items.contract'), '-o', dir], { encoding: 'utf8' });
     expect(compiled.status, compiled.stderr).toBe(0);
     server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
       const path = new URL(request.url).pathname.slice(1);

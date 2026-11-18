@@ -116,7 +116,7 @@ fn blocks_are_aligned_reused_by_class_and_grown_in_place_within_a_class() {
     for (size, align) in [(1, 1), (24, 8), (100, 64), (5000, 16), (70_000, 4096)] {
         let l = Layout::from_size_align(size, align).unwrap();
         let a = unsafe { r.alloc(l) };
-        assert_eq!(a as usize % align.max(16).min(PAGE), 0, "{size} {align}");
+        assert_eq!(a as usize % align.clamp(16, PAGE), 0, "{size} {align}");
         unsafe { r.dealloc(a, l) };
         assert_eq!(
             unsafe { r.alloc(l) },

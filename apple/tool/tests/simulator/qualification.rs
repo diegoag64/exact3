@@ -79,7 +79,7 @@ fn expected_failure_cannot_hide_an_unrelated_failure_or_missing_case() {
         json!({"case":"entry","step":1,"observation":"accessibility","diagnostic":"names differ"}),
     ];
     let row = json!({"name":"entry","failures":[error]});
-    assert!(qualify_with(&cases, &[row.clone()], &awaited).is_empty());
+    assert!(qualify_with(&cases, std::slice::from_ref(&row), &awaited).is_empty());
     for rows in [
         vec![],
         vec![row.clone(), row.clone()],
