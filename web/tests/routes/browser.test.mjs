@@ -1,3 +1,4 @@
+import {tabStopTests} from "./tab-stops.mjs";
 import {historyCommitTests} from './history-commits.mjs';
 import {historyTests} from './history.mjs';
 import {linksTests} from './links.mjs';
@@ -52,6 +53,7 @@ async function tab({cache=false,viewport=false}={}) {
 historyCommitTests({test,tab,afterAll});
 historyTests({test,tab});linksTests({test,tab});emittedTests({test,tab});keyboardTests({test,tab});
 coldStackTests({test,tab,afterAll});
+tabStopTests({test,tab,afterAll});
 for (const mode of ['release','development']) {
   test(`routed browser reload opens a fresh app with visit history/${mode}`,async()=>{
     const {browserReload} = await import('../routed-turn-differential/run.mjs');

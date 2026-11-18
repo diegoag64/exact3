@@ -254,6 +254,9 @@ grow = [
   [118, "Typed tab frames and mount lifecycle indexing preserve continuously owned scrollers without a retained row scan. The merged web piece has 14996 counted source lines."],
   [4, "Compose the focus landing and retained-scroller session builders. The merged web piece has 15115 counted source lines."],
   [12, "Cold route frames share parameter binding and pathname construction with URL matching. The merged web piece has 15127 counted source lines."],
+  [228, "Cold tab stops use the shared role order and the browser preserves manual tab focus with a selected list handler."],
+  [-67, "Tab stops project after activation and on accepted selection writes, removing cold indices and mutation discovery. The web piece has 15288 counted source lines."],
+  [-161, "Remove the tab stop and selection projection after the smaller arrow helper exceeds its delivery ceiling."],
   [94, "Scalar browser visits project sensitive control writes out of kept state and restore those slots from their initial values, with development-only index counts."],
   [345, "Build the sensitive write dependency graph once per publication, keep dense visit records and admit routed text and password type switches."],
 ]

@@ -8,6 +8,7 @@ mod product;
 mod recorded;
 #[path = "../support/routes.rs"]
 mod routes;
+mod tab_stops;
 mod tabs;
 use serde_json::{json, Value};
 #[path = "awaited.rs"]
@@ -361,6 +362,8 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/generate.rs",
         "web/tests/routes/product.rs",
         "web/tests/routes/tabs.rs",
+        "web/tests/routes/tab_stops.rs",
+        "web/tests/routes/tab-stops.mjs",
         "web/tests/support/routes.rs",
         "web/tests/routes-browser.mjs",
         "web/tests/routes-publication.mjs",
@@ -412,7 +415,8 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The delivery case and seed cover a retained tab in both publication modes.
 // The released Notes page checks the absent PATCH and the titles sent after a load or an edit.
 // Rollback, write-graph seeds and awaited destinations extend the browser matrix.
-const ROUTES_CHECK_CEILING: usize = 8402;
+// Tab keyboard journeys check native reachability in cold HTML and both publication modes.
+const ROUTES_CHECK_CEILING: usize = 8911;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,
