@@ -159,6 +159,7 @@ fn resource_multiple_handlers_require_live_projection() {
             &[],
             &mut recorded,
             live,
+            false,
         );
         if live {
             assert!(!d

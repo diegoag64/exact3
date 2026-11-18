@@ -14,10 +14,22 @@ pub(crate) fn script(
     census: &mut Census,
     development: bool,
 ) -> Checked<()> {
+    let local = !development
+        && (crate::projection::nodes::controlled(plan) || plan.facts.live_shadow)
+        && plan.fetches.is_empty()
+        && plan.resources.is_empty()
+        && plan.mutations.is_empty()
+        && plan.timers.is_empty()
+        && plan.facts.cold_region.is_none()
+        && !crate::commands::enabled(plan)
+        && plan.router.is_none_or(|router| {
+            plan.facts.live_shadow && !crate::routes::enabled(plan) && unread_router(plan, router)
+        });
     if !development
         && plan.router.is_some()
         && !crate::routes::stateful(plan)
         && !crate::resource::sources::platforms(plan)
+        && !local
     {
         return Err("mutation routes".into());
     }
@@ -202,19 +214,10 @@ pub(crate) fn script(
     } else {
         String::new()
     };
-    let local_controls = !development
-        && crate::projection::nodes::controlled(plan)
-        && plan.fetches.is_empty()
-        && plan.resources.is_empty()
-        && plan.mutations.is_empty()
-        && plan.router.is_none()
-        && plan.timers.is_empty()
-        && plan.facts.cold_region.is_none()
-        && !crate::commands::enabled(plan);
     let runtime = if plan.facts.cold_region.is_some() {
         include_str!("region-turn.js").to_owned()
-    } else if local_controls {
-        trim_local_controls(include_str!("mutation.js"))?
+    } else if local {
+        trim_local_transaction(include_str!("mutation.js"))?
     } else {
         include_str!("mutation.js").to_owned()
     }
@@ -271,7 +274,7 @@ pub(crate) fn script(
     let runtime = crate::number_rows::wire(plan, runtime, true)?;
     let runtime = crate::commands::wire(plan, runtime)?;
     let runtime = crate::admission::clock::wire(plan, runtime)?;
-    let runtime = if plan.facts.cold_region.is_none() && !local_controls {
+    let runtime = if plan.facts.cold_region.is_none() && !local {
         crate::resource::sources::wire(plan, runtime)?
     } else {
         runtime
@@ -420,6 +423,10 @@ pub(crate) fn script(
                 .unwrap()
                 .replace('<', "\\u003c")
         ));
+        let uses_shadow = plan
+            .bindings
+            .iter()
+            .any(|b| crate::resource::shadow_binding(&b));
         js.push_str(&format!(
             "let hostStyles={};const hostProperties={};",
             serde_json::to_string(&census.styles)
@@ -427,6 +434,7 @@ pub(crate) fn script(
                 .replace('<', "\\u003c"),
             serde_json::json!(crate::projection::STYLES
                 .iter()
+                .filter(|(id, ..)| uses_shadow || *id != exact_kernel::StyleId::BoxShadow)
                 .map(|(id, css, _)| (id.name(), *css))
                 .collect::<std::collections::BTreeMap<_, _>>())
         ));
@@ -522,6 +530,26 @@ fn seeded_member_target_hooks_refuse_absent_and_duplicate_anchors() {
     }
 }
 
+fn unread_router(plan: &Plan, router: exact_plan::SlotsId) -> bool {
+    let mut codes = crate::regions::codes(plan);
+    codes.extend(
+        plan.slots
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != router.0 as usize)
+            .map(|(_, slot)| slot.init),
+    );
+    codes.extend(
+        plan.derives
+            .iter()
+            .filter(|derive| derive.owner.is_none())
+            .map(|derive| derive.body),
+    );
+    !crate::active::walk(plan, codes).iter().any(|i| {
+        matches!(i.op, Opcode::LoadSlot | Opcode::StoreSlot) && i.args[0] == u64::from(router.0)
+    })
+}
+
 // Local pages omit delivery definitions and helpers over empty tables.
 // The empty-table helpers' turn calls are removed with their definitions.
 const LOCAL_UNUSED: &[&str] = &[
@@ -557,7 +585,7 @@ const LOCAL_HOOKS: &[(&str, &str)] = &[
     ("scan(false);", ""),
     ("schedule();return verdict;", "return verdict;"),
 ];
-fn trim_local_controls(source: &str) -> Checked<String> {
+fn trim_local_transaction(source: &str) -> Checked<String> {
     let mut source = source.to_owned();
     for prefix in LOCAL_UNUSED
         .iter()
@@ -570,7 +598,7 @@ fn trim_local_controls(source: &str) -> Checked<String> {
             .collect::<Vec<_>>();
         if rows.len() != 1 {
             return Err(format!(
-                "Local controls need one {prefix} declaration; restore its runtime row"
+                "Local transactions need one {prefix} declaration; restore its runtime row"
             ));
         }
         let replacement = if prefix.starts_with("addEventListener") {
@@ -590,7 +618,7 @@ fn trim_local_controls(source: &str) -> Checked<String> {
 #[test]
 fn seeded_local_control_selection_requires_each_declared_row_and_hook() {
     let source = include_str!("mutation.js");
-    let selected = trim_local_controls(source).unwrap();
+    let selected = trim_local_transaction(source).unwrap();
     for prefix in LOCAL_UNUSED {
         assert!(!selected.lines().any(|line| line.starts_with(prefix)));
         let row = source
@@ -598,14 +626,14 @@ fn seeded_local_control_selection_requires_each_declared_row_and_hook() {
             .find(|line| line.starts_with(prefix))
             .unwrap();
         for replacement in [String::new(), format!("{row}\n{row}")] {
-            let error = trim_local_controls(&source.replace(row, &replacement)).unwrap_err();
+            let error = trim_local_transaction(&source.replace(row, &replacement)).unwrap_err();
             assert!(error.contains(prefix), "{error}");
         }
     }
     for &(hook, _) in LOCAL_HOOKS {
         for replacement in [String::new(), hook.repeat(2)] {
             assert!(
-                trim_local_controls(&source.replace(hook, &replacement)).is_err(),
+                trim_local_transaction(&source.replace(hook, &replacement)).is_err(),
                 "{hook}"
             );
         }

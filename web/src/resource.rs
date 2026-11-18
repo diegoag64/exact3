@@ -19,8 +19,7 @@ pub(crate) fn link_color(plan: &Plan, b: &exact_plan::BindingsRow, tag: &str) ->
 }
 pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
     !snapshot
-        && (live_shadow(plan)
-            || props::live(plan)
+        && (props::live(plan)
             || crate::projection::nodes::controlled(plan)
             || crate::commands::enabled(plan)
             || crate::active::events::multiple(plan)
@@ -42,15 +41,17 @@ pub(crate) fn transactional(plan: &Plan) -> bool {
         .transactional
         .get_or_init(|| transactional_fact(plan))
 }
-fn live_shadow(plan: &Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == BindingKind::Style
-            && b.id == exact_kernel::StyleId::BoxShadow as u16
-            && crate::active::reads_state(plan, b.expr)
-    })
+pub(crate) fn shadow_binding(b: &exact_plan::BindingsRow) -> bool {
+    b.kind == BindingKind::Style && b.id == exact_kernel::StyleId::BoxShadow as u16
+}
+pub(crate) fn live_shadow_binding(plan: &Plan, b: &exact_plan::BindingsRow) -> bool {
+    shadow_binding(b) && crate::active::reads_state(plan, b.expr)
+}
+pub(crate) fn has_live_shadow(plan: &Plan) -> bool {
+    plan.bindings.iter().any(|b| live_shadow_binding(plan, &b))
 }
 fn transactional_fact(plan: &Plan) -> bool {
-    live_shadow(plan)
+    plan.facts.live_shadow
         || sources::platforms(plan)
         || props::live(plan)
         || crate::projection::nodes::controlled(plan)
@@ -306,7 +307,16 @@ fn nested(
                         crate::projection::styles::declaration(&style, id, plan)
                             .map(|css| quote(&css))
                     })?;
-                    if serde_json::from_str::<String>(&css).is_ok() {
+                    let literal = serde_json::from_str::<String>(&css).is_ok();
+                    if let Some(edit) = &mut census.shadow_edit {
+                        if shadow_binding(&b) {
+                            edit.used = true;
+                            if !literal {
+                                edit.alternatives.insert(id.0, css.clone());
+                            }
+                        }
+                    }
+                    if literal {
                         styles.push(css);
                     } else {
                         live_styles.push(crate::bindings::value(

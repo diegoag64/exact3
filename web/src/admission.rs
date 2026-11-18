@@ -20,6 +20,7 @@ pub(crate) fn admit(
     map: &contract::SourceMap,
     app: &Path,
     snapshot: bool,
+    shadow_candidate: bool,
     census: &mut crate::census::Census,
 ) -> Result<(), Box<Diagnostic>> {
     if let Err((name, why)) = crate::resource::sources::viewport_admit(plan, !census.document) {
@@ -28,51 +29,8 @@ pub(crate) fn admit(
         return Err(diagnostic.into());
     }
     let live = crate::resource::live(plan, snapshot);
-    for (site, node) in plan.nodes.iter().enumerate() {
-        let active = !node.handlers.is_empty()
-            || node
-                .bindings
-                .iter()
-                .any(|id| crate::active::reads_state(plan, plan.binding(id).expr));
-        if !live && active && repeated(plan, node.parent, node.arm) {
-            let d = refusal(
-                crate::diagnostic::REPEATED,
-                format!("Node {site} is an active site inside a repeated region"),
-                "Move the active site outside the loop, or add per-instance active lowering",
-            )
-            .range(provenance::range(map, site, app).map_err(|e| reject(&e, None, map, app))?);
-            census
-                .refusals
-                .insert((format!("node:{site}"), d.message.clone()), d);
-        }
-    }
-    for region in &plan.regions {
-        if !live
-            && [region.subject, region.key]
-                .iter()
-                .any(|code| crate::active::reads_state(plan, *code))
-        {
-            let d = reject("mutable region structure", None, map, app);
-            census
-                .refusals
-                .insert(("plan:region".into(), d.message.clone()), d);
-        }
-    }
-    for resource in &plan.resources {
-        if !live
-            && crate::active::resource_inputs(plan, resource)
-                .any(|code| crate::active::depends(plan, code))
-        {
-            let d = reject(
-                "a resource with writable inputs",
-                Some(Source::Declaration(plan.str(resource.name))),
-                map,
-                app,
-            );
-            census
-                .refusals
-                .insert(("plan:resource".into(), d.message.clone()), d);
-        }
+    if !live && (snapshot || !shadow_candidate) {
+        admit_static(plan, map, app, census)?;
     }
     let requirements = [
         (
@@ -123,6 +81,59 @@ pub(crate) fn admit(
     } else {
         crate::url_inputs::admit(plan, map, app, snapshot)
     }
+}
+
+pub(crate) fn admit_static(
+    plan: &Plan,
+    map: &contract::SourceMap,
+    app: &Path,
+    census: &mut crate::census::Census,
+) -> Result<(), Box<Diagnostic>> {
+    for (site, node) in plan.nodes.iter().enumerate() {
+        let active = !node.handlers.is_empty()
+            || node
+                .bindings
+                .iter()
+                .any(|id| crate::active::reads_state(plan, plan.binding(id).expr));
+        if active && repeated(plan, node.parent, node.arm) {
+            let d = refusal(
+                crate::diagnostic::REPEATED,
+                format!("Node {site} is an active site inside a repeated region"),
+                "Move the active site outside the loop, or add per-instance active lowering",
+            )
+            .range(provenance::range(map, site, app).map_err(|e| reject(&e, None, map, app))?);
+            census
+                .refusals
+                .insert((format!("node:{site}"), d.message.clone()), d);
+        }
+    }
+    for region in &plan.regions {
+        if [region.subject, region.key]
+            .iter()
+            .any(|code| crate::active::reads_state(plan, *code))
+        {
+            let d = reject("mutable region structure", None, map, app);
+            census
+                .refusals
+                .insert(("plan:region".into(), d.message.clone()), d);
+        }
+    }
+    for resource in &plan.resources {
+        if crate::active::resource_inputs(plan, resource)
+            .any(|code| crate::active::depends(plan, code))
+        {
+            let d = reject(
+                "a resource with writable inputs",
+                Some(Source::Declaration(plan.str(resource.name))),
+                map,
+                app,
+            );
+            census
+                .refusals
+                .insert(("plan:resource".into(), d.message.clone()), d);
+        }
+    }
+    Ok(())
 }
 
 fn reject(

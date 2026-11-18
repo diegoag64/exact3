@@ -231,6 +231,7 @@ grow = [
   [16, "Numeric range readers capture their observed bounds and perform the complete runner sanitization, with a final clamp and 49-case oracle comparison; 13321 measured source lines"],
   [50, "One validated outer box shadow uses the shared typed CSS printer; state-bound shadows select existing transactional style bindings and shadow documents declare automatic light and dark schemes. Shadow-free publications retain their bytes."],
   [3, "Hostless publications run without a style observer and unsupported provenance reads name the browser requirement"],
+  [154, "Mounted shadow and scheme selection, local transactions, and in-place edit checks over document schemes and live alternatives; 13525 measured source lines."],
 ]
 
 [[piece]]

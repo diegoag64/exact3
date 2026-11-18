@@ -84,24 +84,31 @@ impl Design {
     }
 }
 
-/// The development page of `source` on `design`, written to no file: its styles and sites,
-/// and every document's scripts with those tables taken out.
-fn rebuilt(app: &Path, design: &str, source: &str) -> Result<(serde_json::Value, String), String> {
-    let app = app.canonicalize().map_err(|e| e.to_string())?;
-    let mut census = crate::census::Census::default();
+fn prepare_design(
+    app: &Path,
+    design: &str,
+    source: &str,
+    census: &mut crate::census::Census,
+) -> Result<crate::Prepared, Vec<exact_diag::Diagnostic>> {
     let build = crate::Build {
-        app: app.clone(),
+        app: app.into(),
         out: Default::default(),
         development: true,
         fragment: None,
     };
-    let texts = vec![(app.join("app.contract"), source.to_string())];
-    let prepared = contract::with_contract_texts(texts, || {
+    contract::with_contract_texts(vec![(app.join("app.contract"), source.into())], || {
         contract::with_design_text(&app.join("app.forma"), design.into(), || {
-            crate::prepare_recorded(&build, &mut census)
+            crate::prepare_recorded(&build, census)
         })
     })
-    .map_err(|e| {
+}
+
+/// The development page of `source` on `design`, written to no file: its styles and sites,
+/// and every document's scripts with those tables taken out.
+fn rebuilt(app: &Path, design: &str, source: &str) -> Result<(serde_json::Value, String), String> {
+    let app = app.canonicalize().map_err(|e| e.to_string())?;
+    let mut census = crate::census::Census::design();
+    let prepared = prepare_design(&app, design, source, &mut census).map_err(|e| {
         format!(
             "{}; repair the source before editing",
             e.iter()
@@ -110,7 +117,11 @@ fn rebuilt(app: &Path, design: &str, source: &str) -> Result<(serde_json::Value,
                 .join("; ")
         )
     })?;
-    let mut shape = String::new();
+    let shadow = census
+        .shadow_edit
+        .take()
+        .expect("design emission records shadow schemes");
+    let mut shape = format!("Paired shadow documents {:?}\n", shadow.paired_documents);
     for (name, bytes) in prepared.files.iter().filter(|(n, _)| n.ends_with(".html")) {
         // The script renders the live page from its tables; the markup is the first paint.
         let text = String::from_utf8_lossy(bytes);
@@ -167,19 +178,8 @@ fn edit_tokens(
         &params.folds(&path.to_string_lossy()),
     )
     .map_err(|e| format!("{name}: {e:?}; use a known token and its declared kind"))?;
-    let mut census = crate::census::Census::default();
-    let build = crate::Build {
-        app,
-        out: Default::default(),
-        development: true,
-        fragment: None,
-    };
-    let prepared = contract::with_contract_texts(texts(), || {
-        contract::with_design_text(&path, edit.text.clone(), || {
-            crate::prepare_recorded(&build, &mut census)
-        })
-    })
-    .map_err(|e| {
+    let mut census = crate::census::Census::design();
+    let prepared = prepare_design(&app, &edit.text, source, &mut census).map_err(|e| {
         format!(
             "{name}: {}; repair the design before editing",
             e.iter()
@@ -188,6 +188,28 @@ fn edit_tokens(
                 .join("; ")
         )
     })?;
+    let edited = census
+        .shadow_edit
+        .take()
+        .expect("design emission records shadows");
+    if edited.used {
+        let mut original = crate::census::Census::design();
+        prepare_design(&app, before, source, &mut original)
+            .map_err(|_| format!("{name}: rebuild the launched page before editing tokens"))?;
+        let original = original
+            .shadow_edit
+            .expect("design emission records shadows");
+        if original.paired_documents != edited.paired_documents {
+            return Err(format!(
+                "{name}: editing this token changes the document scheme for a paired box-shadow; rebuild the page"
+            ));
+        }
+        if original.alternatives != edited.alternatives {
+            return Err(format!(
+                "{name}: editing this token changes a live box-shadow; rebuild the page"
+            ));
+        }
+    }
     Ok((
         edit.text,
         serde_json::json!({"styles":census.styles,"sites":census.sites,"inputs_sha256":prepared.inputs_sha256}),

@@ -750,13 +750,23 @@ removed. Numeric pixel offsets, nonnegative blur, signed spread, and fixed or
 name. Invalid lengths keep the runner's grammar refusal. Filter, backdrop and
 clip rows keep their named publication refusals.
 
-A constant shadow ships CSS and no script. A state-bound shadow selects the
-existing transactional style binding; it adds no runtime helper. Shadow
-documents declare `html{color-scheme:light dark}`, allowing the browser to
-resolve paired colours while authored subtree schemes still take precedence.
-Selection reads the plan's style rows for live documents and the typed
-snapshot for static routes. A shadow confined to another static route adds
-no bytes to the home document. Shadow-free publications retain their bytes.
+A constant shadow ships CSS and no script in release. A state-bound shadow
+selects a transaction when its site is in the document's settled tree. A local
+shadow toggle uses the transport-free transaction runtime, including in
+literal build routes whose activated view and actions leave the router unread.
+The development property map includes `box_shadow` when the plan uses it.
+
+A mounted paired shadow, including a finite alternative of a mounted live
+binding, enables `color-scheme` on the document or the fragment mount. The
+automatic scheme declares `light dark`; the manifest's `userInterfaceStyle`
+declares just `light` or `dark` when pinned. An authored subtree scheme takes
+precedence. Fixed and empty shadows leave the page's scheme alone.
+
+Development can apply edits to the fixed style table. A token edit that
+changes a live shadow alternative requires a rebuild. Source and token edits
+that change which documents declare a paired shadow scheme also require a
+rebuild. The edit checks the emitted scheme and alternatives before returning
+a style table.
 
 `tests/shadow-browser.test.mjs`, included by the style browser check, compares
 all shadow fields with the runner in light and dark, before activation, after
@@ -780,7 +790,7 @@ Complete release document and script bytes are recorded independently in
 EXACT_SHADOW_RECORD=1 cargo test -p exact-static-web --test shadow shadow_bytes_and_helpers -- --nocapture
 ```
 
-The acceptance holds these as ceilings and retains one-byte growth seeds.
-The helper census compares a shadow with a paired-colour binding under the
-same existing event selection. The all-app artifact comparison checks every
-previously published app in both development and release.
+The acceptance holds each raw and Brotli ceiling independently with a one-byte
+boundary and a changed publication. The runtime comparison uses one event on
+a shadow and one event on a native checkbox. The complete home route and
+hello documents have byte checks in development and release.

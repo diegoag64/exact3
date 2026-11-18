@@ -1,13 +1,28 @@
 use exact_kernel::{Kernel, RowValue, StyleId};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 const SOURCE: &str = include_str!("../../apps/web-fixture/shadow/app.contract");
 const FIRST: &str = "0px 2px 4px light-dark(#555555, #aaaaaa)";
 fn publish(name: &str, source: &str, development: bool) -> (tempfile::TempDir, exact_op::Envelope) {
+    publish_options(name, source, development, None, None)
+}
+fn publish_options(
+    name: &str,
+    source: &str,
+    development: bool,
+    scheme: Option<&str>,
+    fragment: Option<&str>,
+) -> (tempfile::TempDir, exact_op::Envelope) {
     let temp = tempfile::tempdir().unwrap();
+    let manifest = include_str!("../../apps/web-fixture/shadow/app.json");
+    let mut manifest: serde_json::Value = serde_json::from_str(manifest).unwrap();
+    if let Some(scheme) = scheme {
+        manifest["userInterfaceStyle"] = json!(scheme);
+    }
     fs::write(
         temp.path().join("app.json"),
-        include_str!("../../apps/web-fixture/shadow/app.json"),
+        serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
     fs::write(temp.path().join("app.contract"), source).unwrap();
@@ -15,29 +30,92 @@ fn publish(name: &str, source: &str, development: bool) -> (tempfile::TempDir, e
         app: temp.path().into(),
         out: temp.path().join("site"),
         development,
-        fragment: None,
+        fragment: fragment.map(str::to_owned),
     });
     if result.exit_code == 0 {
-        if let Some(out) = std::env::var_os("EXACT_SHADOW_OUTPUT") {
-            fs::create_dir_all(&out).unwrap();
-            fs::copy(
-                temp.path().join("site/index.html"),
-                Path::new(&out).join(format!(
-                    "{name}-{}.html",
-                    if development {
-                        "development"
-                    } else {
-                        "release"
-                    }
-                )),
-            )
-            .unwrap();
-        }
+        record_html(temp.path(), "index.html", name, development);
     }
     (temp, result)
 }
+fn record_html(app: &Path, file: &str, name: &str, development: bool) {
+    if let Some(out) = std::env::var_os("EXACT_SHADOW_OUTPUT") {
+        fs::create_dir_all(&out).unwrap();
+        let mode = if development {
+            "development"
+        } else {
+            "release"
+        };
+        fs::copy(
+            app.join("site").join(file),
+            Path::new(&out).join(format!("{name}-{mode}.html")),
+        )
+        .unwrap();
+    }
+}
+
 fn constant(value: &str) -> String {
     format!("component Shadow\n  view\n    button box-shadow=\"{value}\" testId=\"shadow\"\n      text \"Shadow\"\n")
+}
+const DEAD_SHADOW: &str = r#"component Shadow
+  state changed = false
+  view
+    column
+      if false
+        button box-shadow=(changed ? "0px 2px 4px #555555" : "0px 2px 4px #aaaaaa")
+          text "Hidden"
+      text "Visible"
+"#;
+
+#[test]
+fn never_mounted_shadow_keeps_static_document_bytes() {
+    let (site, result) = publish("dead", DEAD_SHADOW, false);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = fs::read(site.path().join("site/index.html")).unwrap();
+    assert!(
+        html == include_bytes!("shadow-before/dead-shadow.html").as_slice(),
+        "a shadow on an uncreated node changes the complete release document ({} bytes)",
+        html.len()
+    );
+}
+#[test]
+fn unmounted_shadow_does_not_admit_unrelated_mutable_regions() {
+    let source = DEAD_SHADOW
+        .replace("  view\n", "  action change\n    changed = true\n  view\n")
+        .replace("      text \"Visible\"", "      button press=change\n        text \"Change\"\n      if changed\n        text \"Visible\"");
+    let (temp, result) = publish("dead-with-mutable-region", &source, false);
+    assert!(!temp.path().join("site").exists());
+    assert!(
+        result.findings.iter().any(|d| d.id == "web.static-required"
+            && d.actual.as_deref() == Some("mutable region structure")),
+        "{:?}",
+        result.findings
+    );
+}
+
+#[test]
+fn shadow_free_hello_keeps_release_and_development_bytes() {
+    let baseline: serde_json::Value =
+        serde_json::from_str(include_str!("shadow-before/hello.json")).unwrap();
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
+    for (mode, development) in [("release", false), ("development", true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("site");
+        let result = exact_static_web::build(&exact_static_web::Build {
+            app: app.clone(),
+            out: out.clone(),
+            development,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = fs::read(out.join("index.html")).unwrap();
+        let digest = format!("{:x}", Sha256::digest(&html));
+        assert_eq!(
+            Some(digest.as_str()),
+            baseline["hello"][mode].as_str(),
+            "{mode} hello differs from the complete pre-shadow HTML ({} raw bytes)",
+            html.len()
+        );
+    }
 }
 #[test]
 fn shadow_publication() {
@@ -86,6 +164,150 @@ fn shadow_publication() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+#[test]
+fn shadow_scheme_publications() {
+    let paired = constant(FIRST);
+    let mixed = SOURCE.replace(FIRST, "0px 2px 4px #555555");
+    for development in [false, true] {
+        for (name, source, scheme, fragment) in [
+            ("fixed", constant("0px 2px 4px #555555"), None, None),
+            ("none", constant("none"), None, None),
+            ("manifest-light", paired.clone(), Some("light"), None),
+            ("manifest-dark", paired.clone(), Some("dark"), None),
+            ("fragment", paired.clone(), None, Some("mount")),
+            ("fragment-dark", paired.clone(), Some("dark"), Some("mount")),
+            ("mixed", mixed.clone(), None, None),
+            ("routes-home", shadow_routes(), None, None),
+        ] {
+            let source = if name == "fixed" || name == "none" {
+                source.replace(
+                    "button ",
+                    "button background-color=\"light-dark(#dddddd, #222222)\" ",
+                )
+            } else {
+                source
+            };
+            let (_, result) = publish_options(name, &source, development, scheme, fragment);
+            assert_eq!(result.exit_code, 0, "{name}: {:?}", result.findings);
+        }
+    }
+}
+
+fn shadow_routes() -> String {
+    format!("routes nav\n  home \"/\" render=build\n  shadow \"/shadow\" render=build\ncomponent App\n  view\n    column\n      if top(nav).name == \"shadow\"\n        button box-shadow=\"{FIRST}\"\n          text \"Shadow\"\n      else\n        text \"Plain\"\n")
+}
+
+#[test]
+fn shadow_edits_preserve_the_document_scheme() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        include_str!("../../apps/web-fixture/shadow/app.json"),
+    )
+    .unwrap();
+    let design =
+        "forma shadows\n\ntheme\n  ink = #555555\n  shadow.rest: box-shadow = 0 2px 4px ink\n";
+    fs::write(app.path().join("app.forma"), design).unwrap();
+    let source = constant("shadow.rest");
+    fs::write(app.path().join("app.contract"), &source).unwrap();
+    let mut host = exact_static_web::Design::read(app.path()).unwrap();
+    assert!(host.prepare("ink", "#224466").is_ok());
+
+    let token = host.prepare("ink", "light-dark(#555555, #aaaaaa)").err();
+    let source_edit = host.prepare_source(&constant(FIRST)).err();
+    assert_eq!(token.as_deref(), Some("ink: editing this token changes the document scheme for a paired box-shadow; rebuild the page"));
+    assert!(source_edit
+        .as_deref()
+        .is_some_and(|why| why.contains("differs beyond its styles")));
+    assert_eq!(host.source(), source);
+    assert_eq!(
+        fs::read_to_string(app.path().join("app.forma")).unwrap(),
+        design
+    );
+
+    fs::write(app.path().join("app.contract"), constant(FIRST)).unwrap();
+    for development in [false, true] {
+        let out = app.path().join(if development { "dev" } else { "release" });
+        let result = exact_static_web::build(&exact_static_web::Build {
+            app: app.path().into(),
+            out: out.clone(),
+            development,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        assert!(fs::read_to_string(out.join("index.html"))
+            .unwrap()
+            .contains("html{color-scheme:light dark}"));
+    }
+}
+
+#[test]
+fn token_edit_that_changes_live_shadow_alternatives_requires_rebuild() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        include_str!("../../apps/web-fixture/shadow/app.json"),
+    )
+    .unwrap();
+    let design = "forma shadows\n\ntheme\n  ink = #555555\n  spare = #111111\n  shadow.rest: box-shadow = 0 2px 4px ink\n  shadow.raised: box-shadow = 3px -1px 4px 2px ink\n";
+    fs::write(app.path().join("app.forma"), design).unwrap();
+    let source = SOURCE.replace(FIRST, "shadow.rest").replace(
+        "3px -1px 4px 2px light-dark(#224466, #aaccee)",
+        "shadow.raised",
+    );
+    fs::write(app.path().join("app.contract"), source).unwrap();
+    let mut host = exact_static_web::Design::read(app.path()).unwrap();
+    let (draft, _) = host.prepare("spare", "#222222").unwrap();
+    assert!(draft.contains("spare = #222222"));
+    assert!(host.accept(None).is_err());
+    drop(draft);
+    let reason = host.prepare("ink", "#224466").unwrap_err();
+    assert_eq!(
+        reason,
+        "ink: editing this token changes a live box-shadow; rebuild the page"
+    );
+    assert_eq!(
+        fs::read_to_string(app.path().join("app.forma")).unwrap(),
+        design
+    );
+    let (accepted, _) = host.prepare("ink", "#555555").unwrap();
+    assert!(accepted.contains("spare = #111111"));
+}
+
+fn build_routes(source: &str) -> String {
+    format!("routes nav\n  home \"/\" render=build\n  other \"/other\" render=build\n{source}")
+}
+
+#[test]
+fn two_build_routes_publish_the_same_local_shadow_region() {
+    let source = build_routes(SOURCE);
+    for development in [true, false] {
+        let (temp, result) = publish("build-routes", &source, development);
+        assert_eq!(
+            result.exit_code, 0,
+            "development={development}: {:?}",
+            result.findings
+        );
+        let other = "other/index.html";
+        assert_eq!(
+            fs::read(temp.path().join("site/index.html")).unwrap(),
+            fs::read(temp.path().join("site").join(other)).unwrap(),
+            "both literal routes publish the same shadow"
+        );
+        record_html(temp.path(), other, "build-routes-other", development);
+    }
+    let reads_router = source.replace("text \"Change shadow\"", "text top(nav).name");
+    let (temp, result) = publish("reads-router", &reads_router, false);
+    assert!(!temp.path().join("site").exists());
+    assert!(
+        result
+            .findings
+            .iter()
+            .any(|d| d.message == "mutation routes"),
+        "{:?}",
+        result.findings
+    );
 }
 #[test]
 fn shadow_runner_values() {
@@ -139,23 +361,40 @@ fn shadow_lists_are_refused_by_name() {
 }
 #[test]
 fn shadow_non_numeric_lengths_are_refused() {
-    for value in [
-        "1em 2px 4px #555555",
-        "0px 2px -1px #555555",
-        "NaNpx 2px 4px #555555",
+    let unrecognized = "a word is neither a length in px (unitless zero) nor a colour";
+    for (value, reason) in [
+        ("1em 2px 4px #555555", unrecognized),
+        ("0px 2px -1px #555555", "a blur radius is never negative"),
+        ("NaNpx 2px 4px #555555", unrecognized),
     ] {
         for development in [false, true] {
-            let (_, result) = publish("invalid", &constant(value), development);
+            let (temp, result) = publish("invalid", &constant(value), development);
             assert_ne!(result.exit_code, 0, "{value} must refuse");
-            let reason = format!("{:?}", result.findings);
+            assert!(!temp.path().join("site").exists());
+            let expected =
+                format!("`box-shadow=\"{value}\"` is not a valid `box-shadow`: {reason}");
+            let matches = |findings: &[exact_diag::Diagnostic]| match findings {
+                [d] => {
+                    d.id == "web.input-invalid"
+                        && d.message == expected
+                        && d.range
+                            .as_ref()
+                            .is_some_and(|r| r.line == 3 && r.column == 12)
+                        && !d.fixes.is_empty()
+                }
+                _ => false,
+            };
+            assert!(matches(&result.findings), "{:?}", result.findings);
+            let mut seed = result.findings;
+            seed[0].message = "box-shadow".to_owned();
             assert!(
-                reason.contains("box-shadow") || reason.contains("box_shadow"),
-                "{reason}"
+                !matches(&seed),
+                "a property name alone is not the length diagnostic"
             );
-            println!("SHADOW_LENGTH_REFUSAL {value}: {reason}");
         }
     }
 }
+
 fn refused_shadow(value: &str, reason: &str) {
     for development in [false, true] {
         let (temp, result) = publish("refused", &constant(value), development);
@@ -200,6 +439,18 @@ fn shadow_cost_publications() {
         for development in [false, true] {
             let (_, result) = publish(&format!("rows-{size}"), &source, development);
             assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            let (temp, result) = publish(
+                &format!("build-routes-rows-{size}"),
+                &build_routes(&source),
+                development,
+            );
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            record_html(
+                temp.path(),
+                "other/index.html",
+                &format!("build-routes-other-rows-{size}"),
+                development,
+            );
         }
     }
 }
@@ -227,105 +478,103 @@ fn scripts(html: &str) -> String {
         .map(|s| s.split("</script>").next().unwrap())
         .collect()
 }
+const BYTE_KEYS: [&str; 4] = ["raw", "brotli", "script_raw", "script_brotli"];
+
+fn shadow_bytes(name: &str, source: &str) -> [usize; 4] {
+    let (temp, result) = publish(name, source, false);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+    let script = scripts(&html);
+    [
+        html.len(),
+        compressed(html.as_bytes()),
+        script.len(),
+        compressed(script.as_bytes()),
+    ]
+}
+fn byte_failures(name: &str, counts: [usize; 4], ceilings: [usize; 4]) -> Vec<String> {
+    BYTE_KEYS
+        .into_iter()
+        .zip(counts)
+        .zip(ceilings)
+        .filter(|&((_, count), ceiling)| count > ceiling)
+        .map(|((key, count), ceiling)| format!("shadow_{name}.{key}: {count} > {ceiling}"))
+        .collect()
+}
+
 #[test]
 fn shadow_bytes_and_helpers() {
-    let mut measurements = vec![];
+    let mut failures = vec![];
+    let limits = recorded::ratchets();
+    // A real changed publication establishes growth in each dimension.
+    let label = "Change shadow";
+    assert_eq!(SOURCE.matches(label).count(), 1);
+    let seed = SOURCE.replacen(
+        label,
+        "Toggle between the compact and raised shadow treatments",
+        1,
+    );
+    let grown = shadow_bytes("byte-seed", &seed);
     for (name, source) in [("constant", constant(FIRST)), ("live", SOURCE.to_string())] {
-        let (temp, result) = publish(name, &source, false);
-        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-        let html = fs::read_to_string(temp.path().join("site/index.html")).unwrap();
-        let script = scripts(&html);
-        let counts = [
-            html.len(),
-            compressed(html.as_bytes()),
-            script.len(),
-            compressed(script.as_bytes()),
-        ];
+        let counts = shadow_bytes(name, &source);
         println!(
             "SHADOW_BYTES {name}: document={}/{} script={}/{} raw/Brotli",
             counts[0], counts[1], counts[2], counts[3]
         );
         if std::env::var("EXACT_SHADOW_RECORD").as_deref() == Ok("1") {
             fs::write(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("ratchets/shadow_{name}.toml")), format!("# One outer shadow, including automatic light/dark CSS; no shadow-specific script helper.\n[shadow_{name}]\nraw = {}\nbrotli = {}\nscript_raw = {}\nscript_brotli = {}\n", counts[0], counts[1], counts[2], counts[3])).unwrap();
+        } else {
+            let ceilings = BYTE_KEYS
+                .map(|key| limits[format!("shadow_{name}")][key].as_integer().unwrap() as usize);
+            failures.extend(byte_failures(name, counts, ceilings));
         }
-        measurements.push((name, counts, html, script));
-    }
-    let limits = recorded::ratchets();
-    for (name, counts, html, script) in measurements {
-        for (key, count) in ["raw", "brotli", "script_raw", "script_brotli"]
-            .into_iter()
-            .zip(counts)
-        {
-            let ceiling = limits[format!("shadow_{name}")][key].as_integer().unwrap() as usize;
-            let original = if key.starts_with("script_") {
-                script.as_bytes()
-            } else {
-                html.as_bytes()
-            };
-            let measure = |bytes: &[u8]| {
-                if key.ends_with("brotli") {
-                    compressed(bytes)
-                } else {
-                    bytes.len()
-                }
-            };
-            let refuses = |bytes: &[u8]| measure(bytes) > ceiling;
-            assert!(
-                !refuses(original),
-                "shadow_{name}.{key} grew to {count}; record its reason and bytes"
-            );
-            let seed = if key.ends_with("brotli") {
-                let mut random = 0x12345678_u32;
-                (0..4 * (ceiling + 1) + 64)
-                    .map(|_| {
-                        random ^= random << 13;
-                        random ^= random >> 17;
-                        random ^= random << 5;
-                        random as u8
-                    })
-                    .collect::<Vec<_>>()
-            } else {
-                let mut bytes = original.to_vec();
-                bytes.resize(ceiling + 1, b' ');
-                bytes
-            };
-            assert!(refuses(&seed), "mutated bytes must fail the same ceiling");
-            println!(
-                "SHADOW_BYTE_SEED {name}.{key}: {} > {ceiling}, refused",
-                measure(&seed)
-            );
+
+        // Publish a real changed page. Test each dimension with the other three
+        // open, so a raw byte refusal cannot stand in for a Brotli refusal.
+        assert!(byte_failures(name, counts, counts).is_empty());
+        for (index, key) in BYTE_KEYS.iter().enumerate() {
+            let mut ceiling = [usize::MAX; 4];
+            ceiling[index] = counts[index];
+            let mut one_over = counts;
+            one_over[index] += 1;
+            for changed in [one_over, grown] {
+                let refusal = format!(
+                    "shadow_{name}.{key}: {} > {}",
+                    changed[index], counts[index]
+                );
+                assert_eq!(byte_failures(name, changed, ceiling), [refusal.clone()]);
+                println!("SHADOW_BYTE_SEED {refusal}");
+            }
         }
     }
-    // Two existing event readers select transactional style publication on both
-    // pages. The new style adds no function to that existing closure.
-    let shadow = SOURCE
-        .replace("press=change", "press=change key=keyChange")
-        .replace(
-            "  view\n",
-            "  action keyChange(key: string)\n    changed = true\n  view\n",
-        );
-    let plain = shadow
-        .replace("box-shadow", "background-color")
-        .replace(
-            "3px -1px 4px 2px light-dark(#224466, #aaccee)",
-            "light-dark(#224466, #aaccee)",
-        )
-        .replace(FIRST, "light-dark(#555555, #aaaaaa)");
-    let helpers = |source: &str| {
-        let (temp, result) = publish("helpers", source, false);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn shadow_only_selects_local_transaction() {
+    let plain = include_str!("fixtures/one-checkbox.contract");
+    for (name, source) in [("plain-local", plain), ("shadow-local", SOURCE)] {
+        assert_eq!(contract::compile(source).unwrap().handlers.len(), 1);
+        let (temp, result) = publish(name, source, false);
         assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-        let html = fs::read_to_string(temp.path().join("site/index.html")).unwrap();
-        scripts(&html)
-            .split("function ")
-            .skip(1)
-            .map(|s| s.split('(').next().unwrap().to_owned())
-            .collect::<std::collections::BTreeSet<_>>()
-    };
-    assert_eq!(
-        helpers(&shadow),
-        helpers(&plain),
-        "a state-bound shadow selects no new helper"
-    );
+        let script = scripts(&fs::read_to_string(temp.path().join("site/index.html")).unwrap());
+        assert!(!script.is_empty(), "{name}: a local update needs a handler");
+        assert!(
+            script.contains("function turn(body){"),
+            "{name}: local updates use a turn"
+        );
+        for transport in [
+            "crypto.randomUUID",
+            "requestFor=",
+            "function deliver(",
+            "function decodeReply(",
+        ] {
+            assert!(
+                !script.contains(transport),
+                "{name}: local script includes {transport}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -357,22 +606,35 @@ fn shadow_refused_turn_keeps_the_accepted_style() {
 
 #[test]
 fn shadow_free_static_route_keeps_its_bytes() {
-    let source = format!("routes nav\n  home \"/\" render=build\n  shadow \"/shadow\" render=build\ncomponent App\n  view\n    column\n      if top(nav).name == \"shadow\"\n        button box-shadow=\"{FIRST}\"\n          text \"Shadow\"\n      else\n        text \"Plain\"\n");
-    let (shadow, result) = publish("routes", &source, false);
-    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-    let plain = source.replace(&format!(" box-shadow=\"{FIRST}\""), "");
-    let (control, result) = publish("routes-control", &plain, false);
-    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-    let before = fs::read(control.path().join("site/index.html")).unwrap();
-    let after = fs::read(shadow.path().join("site/index.html")).unwrap();
-    assert_eq!(
-        before, after,
-        "an unused shadow changes no bytes on the static home route"
-    );
-    let mut seed = after;
-    seed.extend_from_slice(b"<style>html{color-scheme:light dark}</style>");
-    assert_ne!(
-        before, seed,
-        "the same byte comparison refuses leaked scheme CSS"
-    );
+    let source = shadow_routes();
+    let baseline: serde_json::Value =
+        serde_json::from_str(include_str!("shadow-before/routes-home.json")).unwrap();
+    for (mode, development) in [("release", false), ("development", true)] {
+        let (shadow, result) = publish("routes", &source, development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = fs::read_to_string(shadow.path().join("site/index.html")).unwrap();
+        let expected = baseline["routes-home"][mode].as_str().unwrap();
+        let matches_home = |html: &str| format!("{:x}", Sha256::digest(html)) == expected;
+        assert!(
+            matches_home(&html),
+            "{mode} home route changed: {} raw bytes",
+            html.len()
+        );
+        if !development {
+            let plain = source.replace(&format!(" box-shadow=\"{FIRST}\""), "");
+            let (control, result) = publish("routes-control", &plain, false);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            assert_eq!(
+                html,
+                fs::read_to_string(control.path().join("site/index.html")).unwrap()
+            );
+        }
+        let anchor = "<style>body{";
+        assert_eq!(html.matches(anchor).count(), 1);
+        let seed = html.replacen(anchor, "<style>html{color-scheme:light dark}body{", 1);
+        assert!(
+            !matches_home(&seed),
+            "{mode} home identity refuses a leaked scheme"
+        );
+    }
 }

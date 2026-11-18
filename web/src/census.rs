@@ -12,12 +12,14 @@ pub(crate) struct Census {
     pub regions: Option<serde_json::Value>,
     pub development: bool,
     pub emitted_live: bool,
+    pub live_shadow: bool,
     pub refusals: BTreeMap<(String, String), exact_diag::Diagnostic>,
     pub native: bool,
     pub document: bool,
     pub title: String,
     pub sites: Vec<serde_json::Value>,
     pub styles: BTreeMap<usize, String>,
+    pub shadow_edit: Option<ShadowEdit>,
     /// Some documents of this publication are static and others live, so an item may be markup in one and script in another.
     pub mixed: bool,
     expected: BTreeSet<String>,
@@ -28,7 +30,20 @@ pub(crate) struct Census {
     #[cfg(test)]
     pub first_expression_refusal: bool,
 }
+#[derive(Default)]
+pub(crate) struct ShadowEdit {
+    pub used: bool,
+    pub paired_documents: BTreeSet<String>,
+    pub alternatives: BTreeMap<u32, String>,
+}
+
 impl Census {
+    pub fn design() -> Self {
+        Self {
+            shadow_edit: Some(ShadowEdit::default()),
+            ..Self::default()
+        }
+    }
     pub fn refuse(&mut self, site: impl Into<String>, message: impl Into<String>) {
         let (site, message) = (site.into(), message.into());
         self.refusals

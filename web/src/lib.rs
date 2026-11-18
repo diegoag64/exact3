@@ -284,7 +284,16 @@ fn prepare_inner(
     })?;
     inputs.extend(assets.clone());
     let snapshot = snapshot::Snapshot::read(manifest.get("web"), &app, &mut inputs)?;
-    admission::admit(&plan, &map, &app, snapshot.is_some(), census)?;
+    let base_live = resource::live(&plan, snapshot.is_some());
+    let shadow_candidate = resource::has_live_shadow(&plan);
+    admission::admit(
+        &plan,
+        &map,
+        &app,
+        snapshot.is_some(),
+        shadow_candidate,
+        census,
+    )?;
     census.plan(&plan);
     let mut digest = Sha256::new();
     digest.update(b"exact-static-web-v1\0");
@@ -380,18 +389,18 @@ fn prepare_inner(
                 if let Some(snapshot) = &snapshot {
                     snapshot.settle(&mut runner, census)?;
                 }
+                let activates = !census.native
+                    && (!routed
+                        || routes::varies(&plan, url)
+                        || resource::sources::platforms(&plan));
                 projection::project(
                     &runner,
                     &map,
                     &app,
                     &routes,
                     census,
-                    options.development
-                        || !census.native
-                            && resource::live(&plan, snapshot.is_some())
-                            && (!routed
-                                || routes::varies(&plan, url)
-                                || resource::sources::platforms(&plan)),
+                    options.development || activates && base_live,
+                    shadow_candidate && (options.development || activates && snapshot.is_none()),
                 )
             })
             .map_err(|mut d| {
@@ -417,32 +426,49 @@ fn prepare_inner(
         } else {
             ""
         };
-        let root_css = format!(
-            "{}{}",
-            root_css,
-            if page.shadow {
-                "html{color-scheme:light dark}"
-            } else {
-                ""
+        if let Some(edit) = &mut census.shadow_edit {
+            if page.paired_shadow {
+                edit.paired_documents.insert(file.clone());
             }
-        );
+        }
+        let scheme = page.paired_shadow.then(|| {
+            match manifest
+                .get("userInterfaceStyle")
+                .and_then(|style| style.as_str())
+            {
+                Some("light") => "light",
+                Some("dark") => "dark",
+                _ => "light dark",
+            }
+        });
         let html = match &options.fragment {
-            None => head::document(
-                output::document(title, lang, &page.html, &root_css),
-                &page.head,
-            )
-            .and_then(|html| projection::props::document(&plan, html))
-            .map_err(|why| {
-                refusal(
-                    diagnostic::STATIC,
-                    why,
-                    "Give the standalone document one constant viewport-fit",
+            None => {
+                let root_css = scheme.map_or_else(
+                    || root_css.to_owned(),
+                    |scheme| format!("{root_css}html{{color-scheme:{scheme}}}"),
+                );
+                head::document(
+                    output::document(title, lang, &page.html, &root_css),
+                    &page.head,
                 )
-            })?,
-            Some(root) => format!(
-                "<style>@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif}}}}</style>{}",
-                page.html
-            ),
+                .and_then(|html| projection::props::document(&plan, html))
+                .map_err(|why| {
+                    refusal(
+                        diagnostic::STATIC,
+                        why,
+                        "Give the standalone document one constant viewport-fit",
+                    )
+                })?
+            }
+            Some(root) => {
+                let scheme = scheme
+                    .map(|scheme| format!(";color-scheme:{scheme}"))
+                    .unwrap_or_default();
+                format!(
+                    "<style>@scope (#{root}){{:scope{{font:1rem system-ui,sans-serif{scheme}}}}}</style>{}",
+                    page.html
+                )
+            }
         };
         let html = expr::helpers(html, options.development);
         let html = resource::sources::paint_guard(
@@ -508,8 +534,11 @@ fn prepare_inner(
                 .map_err(|e| refusal(diagnostic::IO, e.to_string(), "Rebuild the site"))?,
         );
     }
+    if shadow_candidate && snapshot.is_none() && !base_live && !census.live_shadow {
+        admission::admit_static(&plan, &map, &app, census)?;
+    }
     if census.refusals.is_empty() {
-        census.finish(&plan, resource::live(&plan, snapshot.is_some()))?;
+        census.finish(&plan, base_live || census.live_shadow)?;
     }
     Ok(Prepared {
         regions: census.regions.clone(),

@@ -49,6 +49,42 @@ pub(crate) fn root_height(plan: &crate::plan::Plan) -> bool {
     needed
 }
 
+pub(crate) fn paired_shadow(style: &StyleProps) -> bool {
+    matches!(style.get(StyleId::BoxShadow), RowValue::BoxShadow(shadows)
+        if shadows.shadows().iter().any(|s| matches!(s.color, exact_kernel::ColorValue::LightDark(..))))
+}
+
+pub(crate) fn paired_shadow_alternative(
+    plan: &crate::plan::Plan,
+    site: exact_plan::NodesId,
+) -> bool {
+    let node = plan.node(site);
+    let Some(binding) = node
+        .bindings
+        .iter()
+        .map(|id| plan.binding(id))
+        .find(crate::resource::shadow_binding)
+    else {
+        return false;
+    };
+    let mut scope = node.arm.map_or_else(crate::expr::Scope::default, |arm| {
+        crate::expr::Scope::at_arm(plan, arm)
+    });
+    scope.turns = true;
+    let mut paired = false;
+    // The live style emitter reports invalid alternatives through its usual diagnostic.
+    let _ = crate::expr::finite(plan, binding.expr, &scope, &mut |value| {
+        let mut style = StyleProps::default();
+        if !exact_runner::bridge::unsets(binding.id, value) {
+            exact_runner::bridge::set_binding_style(&mut style, &binding, value, plan)
+                .map_err(|e| format!("{e:?}"))?;
+            paired |= paired_shadow(&style);
+        }
+        Ok(String::new())
+    });
+    paired
+}
+
 /// How a printed row's value becomes CSS text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Printer {

@@ -1,6 +1,6 @@
 # One outer shadow, including automatic light/dark CSS; no shadow-specific script helper.
 [shadow_live]
-raw = 11586
-brotli = 3702
-script_raw = 11010
-script_brotli = 3576
+raw = 4444
+brotli = 1600
+script_raw = 3868
+script_brotli = 1464

@@ -45,8 +45,16 @@ fn projection(kind: N, property: Option<(P, &str)>, svg: bool) -> (String, Strin
         let (plan, map) =
             contract::compile_path_source_mapped(&app.join("app.contract"), &source).unwrap();
         let runner = super::boot(plan.clone(), "/").unwrap();
-        let page =
-            super::project(&runner, &map, &app, &[], &mut Default::default(), false).unwrap();
+        let page = super::project(
+            &runner,
+            &map,
+            &app,
+            &[],
+            &mut Default::default(),
+            false,
+            false,
+        )
+        .unwrap();
         let plan = crate::plan::Plan::new(&plan);
         let live = crate::resource::children(&plan, None, None, &mut Default::default()).unwrap();
         return (page.html, live);
@@ -106,7 +114,16 @@ fn projection(kind: N, property: Option<(P, &str)>, svg: bool) -> (String, Strin
     }
     let runner =
         super::boot(plan.clone(), "/").unwrap_or_else(|e| panic!("{kind:?} {property:?}: {e:?}"));
-    let page = super::project(&runner, &map, &app, &[], &mut Default::default(), false).unwrap();
+    let page = super::project(
+        &runner,
+        &map,
+        &app,
+        &[],
+        &mut Default::default(),
+        false,
+        false,
+    )
+    .unwrap();
     let plan = crate::plan::Plan::new(&plan);
     let live = crate::resource::children(&plan, None, None, &mut Default::default()).unwrap();
     (page.html, live)

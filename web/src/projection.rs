@@ -31,7 +31,7 @@ pub(crate) struct Page {
     pub html: String,
     pub viewport_reads: Option<exact_runner::viewport_reads::Reads>,
     pub root_height: bool,
-    pub shadow: bool,
+    pub paired_shadow: bool,
     pub head: exact_runner::head::Head,
     pub elements: BTreeMap<String, Range>,
     active: crate::active::Active,
@@ -54,6 +54,7 @@ pub(crate) fn project(
     routes: &[(String, String)],
     census: &mut crate::census::Census,
     live: bool,
+    shadow_candidate: bool,
 ) -> Result<Page, Box<Diagnostic>> {
     let mut plan = crate::plan::Plan::new(runner.plan());
     plan.facts.development = census.development;
@@ -73,16 +74,20 @@ pub(crate) fn project(
             })
         })
         .collect();
+    plan.facts.live_shadow = shadow_candidate
+        && runner
+            .kernel()
+            .roots()
+            .iter()
+            .any(|id| mounted_live_shadow(runner.kernel().node(*id).unwrap(), runner, &plan));
+    census.live_shadow |= plan.facts.live_shadow;
+    let live = live || plan.facts.live_shadow;
     let plan = &plan;
     if census.development {
         census.sites = provenance::sites(plan, map, app).map_err(unsupported)?;
     }
     let mut page = Page {
         root_height: live && styles::root_height(plan),
-        shadow: live
-            && plan.bindings.iter().any(|b| {
-                b.kind == exact_plan::BindingKind::Style && b.id == StyleId::BoxShadow as u16
-            }),
         head: runner.head(),
         ..Page::default()
     };
@@ -155,6 +160,23 @@ pub(crate) fn project(
     Ok(page)
 }
 
+fn mounted_live_shadow(node: NodeRef<'_>, runner: &Runner<()>, plan: &crate::plan::Plan) -> bool {
+    if node.node_type == NodeType::Head
+        || node.node_type == NodeType::List && node.props.bool(PropId::Virtualized) == Some(true)
+    {
+        // The live projection omits head nodes and substitutes a window mount for the list.
+        return false;
+    }
+    runner.site_of(node.id).is_some_and(|(site, _)| {
+        plan.node(site)
+            .bindings
+            .iter()
+            .any(|id| crate::resource::live_shadow_binding(plan, &plan.binding(id)))
+    }) || node
+        .child_nodes()
+        .any(|child| mounted_live_shadow(child, runner, plan))
+}
+
 fn emit(
     node: NodeRef<'_>,
     path: &str,
@@ -199,7 +221,6 @@ fn emit_checked(
         .site_of(node.id)
         .ok_or_else(|| unsupported("A node lacks its plan site"))?
         .0;
-    page.shadow |= node.style.mask.has(StyleId::BoxShadow);
     if node.is_root {
         page.root_height |= styles::root_value(node.style);
     }
@@ -263,6 +284,10 @@ fn emit_checked(
     let css = styles(&node, site.0, plan, census)
         .map(|css| format!("{reset}{css}"))
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
+    if !page.paired_shadow {
+        page.paired_shadow = styles::paired_shadow(node.style)
+            || *live && styles::paired_shadow_alternative(plan, site);
+    }
     let mut attrs = if *live {
         format!(" data-k=\"n{}\"", site.0)
     } else {

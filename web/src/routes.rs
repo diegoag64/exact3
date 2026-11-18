@@ -391,6 +391,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         }
         let mut selected = Plan::new(&lowered);
         selected.facts.development = census.development;
+        selected.facts.live_shadow = plan.facts.live_shadow;
         selected.facts.viewport_bake = plan.facts.viewport_bake.clone();
         selected.facts.route_arms = plan.facts.route_arms.clone();
         selected.facts.cold_region = plan.facts.cold_region.clone();

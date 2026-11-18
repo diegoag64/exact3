@@ -8,4 +8,5 @@
 # Cache scopes and publication depth compose with retained visit state (LLP 1172.011 E16).
 # +1 formats the timer guard: a timer input already owns its transaction.
 # +1: the helper-ceiling test binds its two plans to the facts each lowering reads once.
-lines = 1085 # Formatted declared dependency versions and checked instance-lifetime wiring.
+# +1 carries the document’s mounted shadow selection into routed lowering.
+lines = 1086
