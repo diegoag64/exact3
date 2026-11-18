@@ -33,3 +33,5 @@ pub mod draw;
 pub mod isolation;
 
 pub mod rewrite;
+
+pub mod model;

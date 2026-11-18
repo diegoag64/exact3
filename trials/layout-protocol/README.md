@@ -80,3 +80,51 @@ for a repair, that default set's broken source. It copies no conditions, held-ou
 content, grader, reference solution or repository. The installed tools and guide
 remain read-only. Native simulator captures and the Mac confinement adapter
 remain pending; there are no pilot or study results.
+
+## Track B reference solver
+
+LLP 1177.021 fixes the trial's interface. The standalone workspace exposes it
+in `src/model/interface.rs`. The solver takes the kernel's `TextMeasurer` by
+mutable reference. Its source ceiling is 3,000 lines, excluding the fixture
+instrument, grid algorithm, text service and grid bridge.
+
+- `Offer` assigns one axis and gives the other an inclusive lower/upper range.
+  The upper bound can be infinite. Percentage bases and quantum are separate.
+- `Question` carries an axis, minimum/ideal/maximum kind, optional cross size
+  and snapshot context. `Answer` returns a size and provisional status.
+- `Evaluate` asks at a definite inline width under a block kind or range, with
+  intrinsic or offered selection. It returns size and metrics without placement.
+- `Fragment` returns a border-box size, independent first and last metrics,
+  signed overflow and optional scroll extent. The parent writes each child's
+  logical offset in a `Placement`.
+- `Node`, the subtree stamp and the supplied context identify the input.
+  A pass uses one tree snapshot. Tick arithmetic uses its declared quantum.
+
+LLP 1177.018 §2 has fixed and available sizes but no cross-range lower bound.
+Its min/max-content query has no axis, cross size, provisional result or
+separate metric evaluation. Its fragment carries one optional baseline and
+an overflow size. This model needs two tagged baselines and signed overflow
+starts and ends as well as the separate scrollable extent. Grid will need
+callback roles, and the kernel's current text metrics supply only a first
+baseline. These differences are a finding for LLP 1172.004 E5.
+
+The debug counter records requests, memo hits, distinct keys, computed scalar
+answers, dry allocations and final measurements per node. A layout starts with
+one root measurement and zero root requests. Each selected node is measured once,
+and each requested key computes once. The following bounds apply to each child
+per parent computation. A cold pass can visit the entire tree. A pass-local memo
+serves one layout or intrinsic question, and there are no automatic retries.
+
+| Parent | Requests per scalar answer | Requests per final measurement |
+| --- | ---: | ---: |
+| Padding | 1 | 0 |
+| Frame | 9 | 9 |
+| Spacer and fixed input box | 0 | 0 |
+| Row | 5 | 6 |
+| Column | 3 | 6 |
+
+`cargo test --locked --lib model::acceptance -- --nocapture` compares the model
+fixtures in development and release modes and prints the pass counts and times.
+`model/pending.txt` lists cases that still require an unimplemented rule.
+`cargo test --locked --lib model::acceptance::every_closed_fixture -- --ignored
+--nocapture` reports every outstanding case as a failure.
