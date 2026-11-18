@@ -166,7 +166,7 @@ pub(crate) fn arguments(row: Lowered, count: usize) -> Result<Vec<&'static str>,
         Carried::Location => &["e.location"],
         Carried::Text => &["e.target.value"],
         Carried::Checked => &["e.target.checked"],
-        Carried::Number => &["controlNumber(e.target.value,e.target.step)"],
+        Carried::Number => &["controlNumber(e.target.value,e.target.step,e.target.min,e.target.max)"],
         Carried::Control => &[
             "e.target.type==='checkbox'?e.target.checked:e.target.type==='range'?Number(e.target.value):e.target.value",
         ],

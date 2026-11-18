@@ -30,7 +30,11 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
                 let slot = &plan.slots[*id as usize];
                 slot.owner.is_none()
                     && (plan.type_(slot.ty).kind == TypeKind::String
-                        || flat && plan.type_(slot.ty).kind == TypeKind::Bool)
+                        || flat
+                            && matches!(
+                                plan.type_(slot.ty).kind,
+                                TypeKind::Bool | TypeKind::Number
+                            ))
             })
             .collect::<BTreeSet<_>>();
         let mut observed = BTreeSet::new();
@@ -62,14 +66,25 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
                     observed.extend(reads.iter().copied());
                 } else if flat {
                     observed.extend(reads.iter().copied().filter(|id| {
-                        plan.type_(plan.slots[*id as usize].ty).kind == TypeKind::Bool
+                        matches!(
+                            plan.type_(plan.slots[*id as usize].ty).kind,
+                            TypeKind::Bool | TypeKind::Number
+                        )
                     }));
                 }
                 let ops = exact_runner::vm::instructions(plan.code(binding.expr))
                     .map(Result::unwrap)
                     .collect::<Vec<_>>();
-                let direct = ops.iter().filter(|i| i.op != Opcode::Return).count() == 1
-                    && ops[0].op == Opcode::LoadSlot;
+                let body = ops
+                    .iter()
+                    .filter(|i| i.op != Opcode::Return)
+                    .collect::<Vec<_>>();
+                let direct = body.first().is_some_and(|i| i.op == Opcode::LoadSlot)
+                    && (body.len() == 1
+                        || flat
+                            && body.len() == 2
+                            && body[1].op == Opcode::Call
+                            && body[1].args[0] == exact_plan::Stdlib::ToString as u64);
                 let plain = binding.kind == BindingKind::Prop
                     && [
                         exact_kernel::PropId::Text as u16,

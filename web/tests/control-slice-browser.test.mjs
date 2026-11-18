@@ -37,7 +37,7 @@ for(const mode of ['release','development']){
 for(const mode of ['release','development']){
  test(`${mode} rereading the repaired select fails its observation check`,async()=>{await expect(page('observation',mode,observation,s=>once(s,"const event=n._observed&&(kind==='input'||kind==='change')?{target:n._observed,stopPropagation:()=>e.stopPropagation()}:e;","const event=e;"))).rejects.toThrow()});
  test(`${mode} missing blur cleanup fails the next change reading`,async()=>{await expect(page('observation-lifetime',mode,async e=>{await e(`(()=>{const n=document.querySelector('select');n.focus();n.value='c';n.dispatchEvent(new Event('input'));n.blur();n.value='b';n.dispatchEvent(new Event('change'))})()`);expect(await e(`document.querySelector('[data-testid=seen]').textContent`)).toBe('b')},s=>once(s,"n.addEventListener('blur',()=>n._observed=null)","n.addEventListener('blur',()=>{})"))).rejects.toThrow()});
- test(`${mode} missing enabled door fails the real input then change gesture`,async()=>{await expect(page('observation-disabled',mode,async(e,send)=>{await e(`document.querySelector('select').focus()`);await key(send,'End','End',35);expect(await e(`document.querySelector('[data-testid=seen]').textContent`)).toBe('none')},s=>once(s,"||n.disabled||n.closest('[inert]')",''))).rejects.toThrow()});
+ test(`${mode} missing enabled door fails the real input then change gesture`,async()=>{await expect(page('observation-disabled',mode,async(e,send)=>{await e(`document.querySelector('select').focus()`);await key(send,'End','End',35);expect(await e(`document.querySelector('[data-testid=seen]').textContent`)).toBe('none')},s=>once(s,"||n.matches(':disabled')||n.closest('[inert]')",''))).rejects.toThrow()});
 }
 for(const mode of ['release','development']){
  test(`${mode} normalization causes zero turns at load`,()=>page('load-normalization',mode,async e=>{expect(await e(`document.querySelector('[data-testid=count]').textContent`)).toBe('0')}));
@@ -70,7 +70,8 @@ function workProbe(s,seed=''){
  s=once(s,'function turn(body){','function turn(body){controlWork.turns++;');
  s=once(s,'let cursor=parent.firstElementChild;for(const row of rows){','let cursor=parent.firstElementChild;for(const row of rows){controlWork.rows++;');
  if(s.includes('function controlRead(n){')){
-  const read="n.type==='checkbox'?{checked:n.checked}:{value:n.value,step:n.step}";
+  const bounds=s.includes('step:n.step,min:n.min,max:n.max')?',min:n.min,max:n.max':'';
+  const read="n.type==='checkbox'?{checked:n.checked}:{value:n.value,step:n.step"+bounds+"}";
   let body=read;if(seed==='read')body=`(n.type==='checkbox'?n.checked:n.value,${read})`;
   s=once(s,'function controlRead(n){return '+read+'}', 'function controlRead(n){controlWork.snapshots++;controlWork.reading=true;try{return '+body+'}finally{controlWork.reading=false}}');
  }

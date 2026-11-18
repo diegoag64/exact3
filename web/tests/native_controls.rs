@@ -1,3 +1,4 @@
+const _: &str = include_str!("../ratchets/native_dirty.toml");
 const _: &str = include_str!("../ratchets/native_checkbox_page.toml");
 const _: &str = include_str!("../ratchets/native_checkbox.toml");
 const _: &str = include_str!("../ratchets/native_choices.toml");
@@ -176,6 +177,10 @@ fn native_control_helper_bytes_are_selected_and_bounded() {
     let observation = include_str!("../src/controls.js");
     assert_eq!(html.matches(observation).count(), 1);
     check_helper("native_observation", observation.as_bytes());
+    check_helper(
+        "native_dirty",
+        include_str!("../src/control-dirty.js").as_bytes(),
+    );
     let snapshot = include_str!("../src/control-snapshot.js");
     assert_eq!(html.matches(snapshot).count(), 1);
     check_helper("native_snapshot", snapshot.as_bytes());

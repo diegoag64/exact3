@@ -260,6 +260,28 @@ pub(crate) fn runtime(
             .iter()
             .any(|n| n.node_type == NodeType::TextInput as u8);
         control_runtime(html, checked, readers, range, text)?;
+        if controls.iter().any(|(_, node)| {
+            !node.handlers.iter().any(|id| {
+                matches!(
+                    plan.handler(id).event,
+                    exact_plan::EventKind::Input | exact_plan::EventKind::Change
+                )
+            })
+        }) {
+            hook(
+                html,
+                "<script>(()=>{",
+                &format!("<script>(()=>{{{}", include_str!("control-dirty.js")),
+                "unread controlled input observation",
+            )?;
+            hook(
+                html,
+                "patch(r,prepared);",
+                "patch(r,prepared);controlFlush();",
+                "dirty controlled input publication",
+            )?;
+        }
+
         if uses("select") {
             hook(
                 html,
@@ -296,11 +318,17 @@ pub(crate) fn runtime(
                 })
         });
         if numeric {
+            hook(
+                html,
+                "step:n.step",
+                "step:n.step,min:n.min,max:n.max",
+                "range observation bounds",
+            )?;
             let anchor = "<script>(()=>{";
             hook(
                 html,
                 anchor,
-                &format!("{anchor}function controlNumber(value,step){{const n=Number(value);return step?.toLowerCase()==='any'?n:Math.round(Math.abs(n)*1e9)/1e9*Math.sign(n)}}"),
+                &format!("{anchor}{}", include_str!("range-number.js")),
                 "range numeric input",
             )?;
         }
@@ -655,6 +683,32 @@ fn seeded_control_hooks_require_each_anchor_exactly_once() {
                     "{anchor}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn seeded_dirty_control_hooks_require_each_anchor_once() {
+    let compiled = contract::compile(
+        &include_str!("../tests/fixtures/native-checkbox.contract").replace("input=keep", ""),
+    )
+    .unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let dom = crate::active::events::wire(
+        &plan,
+        include_str!("mutation-dom.js"),
+        "if(row.tag!=='input')node.onclick=row.press?node._door:null;",
+    )
+    .unwrap();
+    let dom = crate::bindings::dom(&dom).unwrap();
+    let base = format!("<script>(()=>{{{}{dom}", include_str!("mutation.js"));
+    runtime(&plan, &mut base.clone(), false).unwrap();
+    for anchor in ["<script>(()=>{", "patch(r,prepared);"] {
+        for replacement in [String::new(), format!("{anchor}{anchor}")] {
+            assert!(
+                runtime(&plan, &mut base.replacen(anchor, &replacement, 1), false).is_err(),
+                "{anchor}"
+            );
         }
     }
 }

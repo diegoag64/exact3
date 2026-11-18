@@ -1,4 +1,4 @@
 [native_checkbox_page]
-# The complete release script of one state-bound checkbox, with no source, mutation, route or timer.
-raw = 7218
-brotli = 2322
+why = "The checkbox script carries the shared native reader door, including click fallback repair, effective disabled state and cancellation of late change deliveries."
+raw = 7706
+brotli = 2420

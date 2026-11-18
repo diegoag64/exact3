@@ -1,4 +1,4 @@
 [native_range]
-# Only numeric control events link this conversion helper.
-raw = 139
-brotli = 97
+why = "The numeric reader clamps each observation to the range. Stepped values snap, round and clamp again. With step any the first clamp preserves full precision."
+raw = 540
+brotli = 287
