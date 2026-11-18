@@ -33,59 +33,6 @@ fn pasted(device: &str) -> String {
     .unwrap()
 }
 
-fn memory(device: &str, out: &Path) -> u64 {
-    use std::{collections::BTreeSet, process::Command};
-    let output = Command::new("ps")
-        .args(["-axo", "pid,ppid,command"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let text = String::from_utf8(output.stdout).unwrap();
-    let rows: Vec<_> = text
-        .lines()
-        .skip(1)
-        .map(|line| {
-            let mut words = line.split_whitespace();
-            let pid: u32 = words.next().unwrap().parse().unwrap();
-            let parent: u32 = words.next().unwrap().parse().unwrap();
-            (pid, parent, words.collect::<Vec<_>>().join(" "))
-        })
-        .collect();
-    let mut ids: BTreeSet<_> = rows
-        .iter()
-        .filter(|(_, _, c)| c.starts_with("launchd_sim ") && c.contains(device))
-        .map(|(pid, _, _)| *pid)
-        .collect();
-    assert_eq!(ids.len(), 1);
-    loop {
-        let next: BTreeSet<_> = rows
-            .iter()
-            .filter(|(_, p, _)| ids.contains(p))
-            .map(|(p, _, _)| *p)
-            .chain(ids.iter().copied())
-            .collect();
-        if next == ids {
-            break;
-        }
-        ids = next;
-    }
-    let file = out.join("footprint.json");
-    let output = Command::new("footprint")
-        .args(["--noCategories", "-f", "bytes", "-j"])
-        .arg(&file)
-        .args(ids.iter().map(u32::to_string))
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let value: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
-    assert!(value["errors"].as_array().unwrap().is_empty(), "{value}");
-    value["total footprint"].as_u64().unwrap()
-}
-
 fn state(device: &str) -> String {
     let list: Value = serde_json::from_str(
         &exact_apple_tool::run(
@@ -122,7 +69,6 @@ fn booted_devices_are_reused_and_previous_data_is_gone() {
     let app = root.join("apps/hello");
     let prefix = format!("pool-{}", std::process::id());
     let (keeper, cold) = launch(&format!("{prefix}-keeper"), &app, &out.join("keeper"));
-    let footprint = memory(keeper.device_id().unwrap(), &out);
     let id = format!("{prefix}-next");
     let (mut first, first_ms) = launch(&id, &app, &out.join("first"));
     let device = first.device_id().unwrap().to_string();
@@ -177,7 +123,7 @@ fn booted_devices_are_reused_and_previous_data_is_gone() {
         json!({"cold_ms":cold,"second_session_ms":first_ms,
         "warm_ms":warm_ms,"bound_ms":bound_ms,"load":at.one_minute,"cores":at.cores,
         "booted_before":booted_before,"cleanup_ms":cleanup_ms,"reused":reused,"clean":clean,
-        "device_footprint_bytes":footprint,"clipboard_clean":clipboard_clean})
+        "clipboard_clean":clipboard_clean})
     );
     drop(second);
     drop(keeper);

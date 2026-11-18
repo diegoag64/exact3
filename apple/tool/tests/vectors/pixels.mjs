@@ -5,6 +5,9 @@ import { resolve } from 'node:path';
 import { openCorpus, raster, trial } from '../../../../trials/vectors/browser.mjs';
 import { build, simulator, pixelTolerance } from '../../../../trials/vectors/simulator.mjs';
 import { decodePng } from '../../../../tools/browser/png.mjs';
+import { platformRuntime, pixelDevices } from './runtime.mjs';
+const runtime = platformRuntime();
+if (process.env.VECTORS_RUNTIME !== runtime) throw Error(`vectors pixels requires ${runtime}; select it with VECTORS_RUNTIME=${runtime} bun apple/tool/tests/vectors/pixels.mjs`);
 const root = resolve(import.meta.dir, '../../../..');
 const product = JSON.parse(readFileSync(resolve(root, 'target/skelios/simulator-apple-vectors-development/product.json')));
 const records = JSON.parse(trial('corpus', '../../apps/apple-vectors')).records;
@@ -32,8 +35,8 @@ build();
 const page=await openCorpus();
 const report=[];
 try {
-  for(const [scale,type] of [[2,'iPhone-SE-3rd-generation'],[3,'iPhone-17']]) {
-    await simulator(`com.apple.CoreSimulator.SimDeviceType.${type}`,`avec1-pixels-${scale}`,async udid=>{
+  for(const [scale,type] of pixelDevices) {
+    await simulator(type,`avec1-pixels-${scale}`,async udid=>{
       run(['install',udid,product.bundle]);
       for(const dark of [false,true]) {
         await page.scale(scale,dark);

@@ -16,5 +16,6 @@
 {"command":"prepare: bun install --frozen-lockfile\ncheck: CARGO_INCREMENTAL=0 bun test web/tests/control-differential-browser.test.mjs","seconds":365.96,"build_seconds":0.0},
 {"command":"bun test ./loop/tests/tools.test.mjs","build_seconds":0.122522084,"seconds":0.734985958},
 {"command":"cargo test -p exact-apple-tool --test navigation --test navigation_phase --no-fail-fast -- --ignored --nocapture --test-threads=1","seconds":3233.54,"build_seconds":0.57},
-{"command":"prepare: bun install --frozen-lockfile\ncheck: CARGO_INCREMENTAL=0 bun test web/tests/routed-turn-differential-browser.test.mjs","seconds":153.24,"build_seconds":0.0}
+{"command":"prepare: bun install --frozen-lockfile\ncheck: CARGO_INCREMENTAL=0 bun test web/tests/routed-turn-differential-browser.test.mjs","seconds":153.24,"build_seconds":0.0},
+{"command":"prepare: bun install --frozen-lockfile && bun test apple/tool/tests/vectors/runtime.test.mjs && cargo run -p exact-apple-tool -- prebuild simulator && cargo test -p exact-apple-tool --test vectors vector_fixture_builds_without_apple_findings -- --ignored\ncheck: VECTORS_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-5 bun apple/tool/tests/vectors/pixels.mjs","seconds":126.0,"build_seconds":0.0}
 ]

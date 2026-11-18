@@ -1830,12 +1830,12 @@ reason = "The selected vector archive is held by the presented fixture, native a
 [[unit]]
 check = "VECTORS_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-5 bun apple/tool/tests/vectors/pixels.mjs"
 builds = "The shell and its fixture hooks retain Cargo build ownership."
-prepare = "bun install --frozen-lockfile && cargo run -p exact-apple-tool -- prebuild simulator && cargo test -p exact-apple-tool --test vectors vector_fixture_builds_without_apple_findings -- --ignored"
+prepare = "bun install --frozen-lockfile && bun test apple/tool/tests/vectors/runtime.test.mjs && cargo run -p exact-apple-tool -- prebuild simulator && cargo test -p exact-apple-tool --test vectors vector_fixture_builds_without_apple_findings -- --ignored"
 gate = false
 paths = ["apple/vectors", "apple/tool/tests/vectors", "apps/apple-vectors", "vector", "trials/vectors", "tools/browser"]
-requires = ["command -v xcrun", "command -v bun"]
+requires = ["command -v xcrun", "command -v bun", "bun apple/tool/tests/vectors/runtime.mjs"]
 exclusive = ["bun-install","cache:apple-simulator","simulator","browser"]
-reason = "The presented product's twelve icon cells compare with Chrome at 2x and 3x in light and dark. Every record and cell is accepted; the trial retains the geometry and drawing mutations."
+reason = "The presented product's twelve icon cells compare with Chrome at 2x and 3x in light and dark on the calibrated iOS 26.5 runtime; an absent runtime is skipped by name with its installation command. Every record and cell is accepted; the trial retains the geometry and drawing mutations."
 [[unit]]
 check = "CHROME_NO_SANDBOX=1 CARGO_INCREMENTAL=0 bun test web/tests/turn-browser.test.mjs"
 exclusive = ["build-directory"]
