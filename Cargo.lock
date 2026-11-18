@@ -1292,6 +1292,7 @@ dependencies = [
  "exact-session",
  "exact-session-verify-api",
  "exact-style-api",
+ "serde",
  "serde_json",
 ]
 

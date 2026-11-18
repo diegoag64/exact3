@@ -424,6 +424,16 @@ fn step_json(step: &Step, s: &mut String) {
                 if *at_most { "<=" } else { "==" }
             ));
         }
+        Step::ExpectRequest {
+            method, url, body, ..
+        } => {
+            s.push_str("{\"op\":\"expect-request\",\"method\":");
+            q(method, s);
+            s.push_str(",\"url\":");
+            q(url, s);
+            s.push_str(",\"body\":");
+            q(body, s);
+        }
         Step::ExpectNoRequests { .. } => s.push_str("{\"op\":\"expect-no-requests\""),
         Step::ExpectNoFailures { .. } => s.push_str("{\"op\":\"expect-no-failures\""),
     }

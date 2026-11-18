@@ -9,6 +9,10 @@ use exact_engine_interim::{Compiled, Interim};
 use exact_session::api::{Answer, Handler, Input, Op, Range};
 use exact_session::client::Client;
 use exact_session::{Hosts, Started};
+#[path = "authored_json.rs"]
+mod json;
+use json::Body;
+use serde_json::value::RawValue;
 use std::path::Path;
 use std::time::Instant;
 
@@ -22,7 +26,7 @@ pub fn read(app: &Path) -> Result<Vec<TestDecl>, String> {
     let tests = contract::tests(&text).map_err(|e| format!("app.test.contract: {e}"))?;
     fn asserts(steps: &[Step]) -> bool {
         steps.iter().any(|s| match s {
-            Step::ExpectNoRequests { .. } => true,
+            Step::ExpectNoRequests { .. } | Step::ExpectRequest { .. } => true,
             Step::Perf { steps, .. } => asserts(steps),
             _ => false,
         })
@@ -30,46 +34,91 @@ pub fn read(app: &Path) -> Result<Vec<TestDecl>, String> {
     Ok(tests.into_iter().filter(|t| asserts(&t.steps)).collect())
 }
 
+type Request = (String, String, Vec<u8>);
+
+struct Expected<'a> {
+    method: &'a str,
+    url: &'a str,
+    body: &'a str,
+    value: Body,
+}
+
+impl Expected<'_> {
+    fn matches(&self, issued: &[Request]) -> Result<bool, String> {
+        let [(method, url, body)] = issued else { return Ok(false) };
+        if method != self.method || url != self.url {
+            return Ok(false);
+        }
+        let Ok(raw) = serde_json::from_slice::<&RawValue>(body) else { return Ok(false) };
+        match Body::read(raw, 0) {
+            Ok(value) => Ok(value == self.value),
+            Err(json::Error::Invalid(_)) => Ok(false),
+            Err(other) => Err(other.to_string()),
+        }
+    }
+}
+
 struct Schedule<'a> {
     url: &'a str,
-    taps: Vec<&'a str>,
+    inputs: Vec<Input>,
+    request: Option<Expected<'a>>,
 }
 
 impl<'a> Schedule<'a> {
     fn from(test: &'a TestDecl) -> Result<Self, String> {
-        let (mut url, mut before_data, mut taps) = ("/", false, vec![]);
-        let Some((Step::ExpectNoRequests { .. }, prefix)) = test.steps.split_last() else {
-            return Err("place the request assertion immediately after the last tap".into());
+        let Some((last, prefix)) = test.steps.split_last() else {
+            return Err("the test has no request assertion".into());
         };
+        let request = match last {
+            Step::ExpectNoRequests { .. } => None,
+            Step::ExpectRequest { method, url, body, .. } => Some(Expected {
+                method,
+                url,
+                body,
+                value: Body::read(
+                    serde_json::from_str(body).map_err(|e| format!("expected JSON body: {e}"))?,
+                    0,
+                )
+                .map_err(|e| format!("expected JSON body: {e}"))?,
+            }),
+            _ => return Err("place the request assertion immediately after the last tap".into()),
+        };
+        let (mut url, mut before_data, mut inputs) = (None, false, vec![]);
         for step in prefix {
             match step {
-                Step::At { location, .. } if taps.is_empty() => url = location,
-                Step::BeforeData { .. } if taps.is_empty() => before_data = true,
+                Step::At { location, .. } if inputs.is_empty() && url.is_none() => {
+                    url = Some(location.as_str());
+                }
+                Step::BeforeData { .. } if inputs.is_empty() && !before_data => before_data = true,
                 Step::Tap { form: TapForm::Press, target, modifiers, .. }
                     if modifiers.is_empty() =>
                 {
-                    taps.push(target.as_str());
+                    inputs.push(Input::Press { target: target.clone() });
+                }
+                Step::Type { target, text, append: false, .. } => {
+                    inputs.push(Input::Type { target: target.clone(), text: text.clone() });
                 }
                 _ => {
                     return Err(format!(
-                        "the hostless request check cannot execute {}",
+                        "the hostless request check cannot execute {} in this schedule",
                         step.kind()
                     ))
                 }
             }
         }
-        if !before_data || taps.is_empty() {
-            return Err("the request check needs `before data` and a tap".into());
+        if !before_data || !matches!(inputs.last(), Some(Input::Press { .. })) {
+            return Err(
+                "the request check needs `before data` and a tap immediately before its assertion"
+                    .into(),
+            );
         }
-        Ok(Self { url, taps })
+        Ok(Self { url: url.unwrap_or("/"), inputs, request })
     }
 }
 
-type Requests = Vec<(String, String, Vec<u8>)>;
-
 struct Observation {
     inputs: Vec<String>,
-    issued: Requests,
+    issued: Vec<Request>,
     checkpoint: String,
 }
 
@@ -79,18 +128,26 @@ fn drive(client: &Client, schedule: &Schedule) -> Result<Observation, String> {
         Answer::Opened(Ok(_)) => {}
         other => return Err(format!("open {}: {other:?}", schedule.url)),
     }
-    for &id in &schedule.taps {
+    let find = |id: &str| {
+        let question = Question::Find { test_id: id.into() };
+        match call(Op::Sync(question))? {
+            Answer::Answered(Answered::Node(Some(node))) => Ok(node),
+            _ => Err(format!("no control with test ID {id:?} at this step")),
+        }
+    };
+    for input in &schedule.inputs {
         // Drain the preceding input's releases, including any subsequently cancelled.
         if !matches!(call(Op::TakeWork)?, Answer::Work(_)) {
             return Err("the session did not return its released work".into());
         }
-        let find = Question::Find { test_id: id.into() };
-        let Answer::Answered(Answered::Node(Some(node))) = call(Op::Sync(find))? else {
-            return Err(format!("no control with test ID {id:?} at this step"));
+        let event = match input {
+            Input::Press { target } => Event::Press { node: find(target)? },
+            Input::Type { target, text } => Event::Text { node: find(target)?, text: text.clone() },
+            _ => return Err(format!("unsupported request check input: {input}")),
         };
-        match call(Op::Input(Event::Press { node }))? {
+        match call(Op::Input(event))? {
             Answer::Verdict(Verdict::Accepted) => {}
-            other => return Err(format!("press {id}: {other:?}")),
+            other => return Err(format!("{input}: {other:?}")),
         }
     }
     let Answer::Work(work) = call(Op::TakeWork)? else {
@@ -100,15 +157,14 @@ fn drive(client: &Client, schedule: &Schedule) -> Result<Observation, String> {
     let Answer::Record(turns) = call(Op::Record(Range::Since(None)))? else {
         return Err("the session did not return the inputs it recorded".into());
     };
-    let recorded: Vec<_> = turns
-        .iter()
-        .filter_map(|turn| match (&turn.input, &turn.handler) {
-            (Input::Press { target }, Handler::Action { .. }) => Some(target.as_str()),
-            _ => None,
-        })
-        .collect();
-    if recorded != schedule.taps {
-        return Err("the recorded turns did not run a press handler at each named control".into());
+    let Some((open, rest)) = turns.split_first() else {
+        return Err("the session recorded no inputs".into());
+    };
+    if !matches!(&open.input, Input::Open { url } if url == schedule.url)
+        || !rest.iter().map(|t| &t.input).eq(&schedule.inputs)
+        || !rest.iter().all(|t| matches!(t.handler, Handler::Action { .. }))
+    {
+        return Err("the recorded turns did not run each named control's input handler".into());
     }
     let inputs = turns.iter().map(|t| t.input.to_string()).collect();
     Ok(Observation { inputs, issued, checkpoint: client.checkpoint() })
@@ -156,7 +212,7 @@ pub fn check(
             return Err("this check needs a hostless test without external app calls".into());
         }
         let schedule = Schedule::from(test)?;
-        let depth = schedule.taps.len() as u32;
+        let depth = schedule.inputs.len() as u32;
         let states = u64::from(depth) + 1;
         if depth > options.depth || states > options.budget {
             return Err(format!("the authored schedule needs depth {depth} and {states} states"));
@@ -177,21 +233,32 @@ pub fn check(
             fixed: first.inputs.clone(),
             elapsed_ms: start.elapsed().as_millis() as u64,
         });
-        if first.issued.is_empty() {
-            return Ok((
-                Outcome::Held { evidence },
-                "the final tap ran once and released no HTTP requests".into(),
-            ));
+        let actual = if first.issued.is_empty() {
+            "no HTTP requests".into()
+        } else {
+            first
+                .issued
+                .iter()
+                .map(|(method, url, body)| {
+                    format!("{method} {url} {}", String::from_utf8_lossy(body))
+                        .trim_end()
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let held = match &schedule.request {
+            Some(r) => r.matches(&first.issued)?,
+            None => first.issued.is_empty(),
+        };
+        if held {
+            return Ok((Outcome::Held { evidence }, format!("the final tap released {actual}")));
         }
+        let wanted = match schedule.request {
+            Some(ref r) => format!("exactly one {} {} {}", r.method, r.url, r.body),
+            None => "no HTTP requests".into(),
+        };
         let again = run(app, &bytes, options.built, &schedule)?;
-        let detail = first
-            .issued
-            .iter()
-            .map(|(method, url, body)| {
-                format!("{method} {url} {}", String::from_utf8_lossy(body)).trim_end().to_string()
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
         let counterexample = Replayed::observed(
             (&first.inputs, &first.issued),
             (again.inputs, again.issued),
@@ -199,7 +266,7 @@ pub fn check(
         )?;
         Ok((
             Outcome::False { evidence, counterexample },
-            format!("the final tap released {detail}"),
+            format!("expected {wanted}, the final tap released {actual}"),
         ))
     };
     let fork = format!("app.test.contract line {}", test.span.line);
@@ -217,3 +284,7 @@ pub fn check(
     });
     Claim::authored(test.name.clone(), outcome, detail)
 }
+
+#[cfg(test)]
+#[path = "authored_tests.rs"]
+mod tests;

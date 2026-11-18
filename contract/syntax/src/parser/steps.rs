@@ -329,25 +329,28 @@ impl Parser {
         }
     }
 
+    fn request_method(&mut self) -> R<String> {
+        match self.peek_kind().clone() {
+            TokenKind::Ident(m)
+                if matches!(m.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") =>
+            {
+                self.next();
+                Ok(m)
+            }
+            other => self.err(
+                "syntax-expected-step",
+                format!(
+                    "a request takes a method (GET, POST, PUT, PATCH or DELETE), found {}",
+                    describe(&other)
+                ),
+            ),
+        }
+    }
+
     /// `request METHOD "/path" [json] [as persona]` (LLP 1116.006 D8): a
     /// write through the app's server as another person, by the driver.
     fn request_step(&mut self, span: Span) -> R<Step> {
-        const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
-        let method = match self.peek_kind().clone() {
-            TokenKind::Ident(m) if METHODS.contains(&m.as_str()) => {
-                self.next();
-                m
-            }
-            other => {
-                return self.err(
-                    "syntax-expected-step",
-                    format!(
-                        "`request` takes a method (GET, POST, PUT, PATCH or DELETE), then a path in quotes, as `request POST \"/items\" {{\"title\": \"Bread\"}} as grace`, then optionally `expect 409`; found {}",
-                        describe(&other)
-                    ),
-                )
-            }
-        };
+        let method = self.request_method()?;
         let path = self.launch_str("request", "a path under the app's server, as \"/items\",")?;
         if !(path.starts_with('/') || path.starts_with("http://") || path.starts_with("https://")) {
             return Err(SyntaxError {
@@ -360,10 +363,10 @@ impl Parser {
         // path, are not JSON.
         let body = match self.peek_kind() {
             TokenKind::Punct("{" | "[" | "-") | TokenKind::Str(_) | TokenKind::Number(_) => {
-                Some(self.json_value()?)
+                Some(self.json_value(false)?)
             }
             TokenKind::Ident(w) if matches!(w.as_str(), "true" | "false" | "null") => {
-                Some(self.json_value()?)
+                Some(self.json_value(false)?)
             }
             _ => None,
         };
@@ -499,7 +502,7 @@ impl Parser {
 
     /// A JSON value from its tokens, as JSON text: a request's body. Its
     /// brackets may span lines.
-    fn json_value(&mut self) -> R<String> {
+    fn json_value(&mut self, expected: bool) -> R<String> {
         let token = self.next();
         Ok(match token.kind {
             TokenKind::Punct(open @ ("{" | "[")) => {
@@ -515,15 +518,16 @@ impl Parser {
                         self.expect_punct(":")?;
                         out.push(':');
                     }
-                    out.push_str(&self.json_value()?);
+                    out.push_str(&self.json_value(expected)?);
                 }
                 out.push_str(close);
                 out
             }
             TokenKind::Str(s) => json_string(&s),
+            TokenKind::Number(_) if expected => self.number_spellings[&token.span].clone(),
             TokenKind::Number(n) => format!("{n}"),
             TokenKind::Punct("-") if matches!(self.peek_kind(), TokenKind::Number(_)) => {
-                format!("-{}", self.step_number("a number")?)
+                format!("-{}", self.json_value(expected)?)
             }
             TokenKind::Ident(w) if w == "true" || w == "false" || w == "null" => w,
             other => {
@@ -1186,6 +1190,12 @@ impl Parser {
                     "midi" => self.expect_midi(span)?,
                     "mediasession" => self.expect_media_session(span)?,
                     "perf" => self.expect_perf(span)?,
+                    "request" => {
+                        let method = self.request_method()?;
+                        let url = self.str_lit("the full request URL")?;
+                        let body = self.json_value(true)?;
+                        Step::ExpectRequest { method, url, body, span }
+                    }
                     "no" if self.at_ident("requests") => {
                         self.next();
                         Step::ExpectNoRequests { span }
@@ -1235,7 +1245,7 @@ impl Parser {
                         };
                         return self.err(
                             "syntax-expected-step",
-                            format!("`expect` reads `tree`, `text`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, or `no failures`, not `{other}`{hint}"),
+                            format!("`expect` reads `tree`, `text`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, `request`, `no requests`, or `no failures`, not `{other}`{hint}"),
                         );
                     }
                 }

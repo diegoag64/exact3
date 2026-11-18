@@ -187,3 +187,94 @@ fn seeded_notes_save_reports_the_wire_body_and_replays_the_two_inputs() {
         .contains(r#"PATCH https://notes.example/notes/1 {"id":"1","title":""}"#));
     assert_eq!(envelope["next"][1]["argv"], serde_json::json!(["exact", "press", "save"]));
 }
+
+/// Rejecting empty titles loses an explicit clear while leaving an untouched note alone.
+#[test]
+fn seeded_lost_clear_replays_each_edit_and_reports_the_missing_patch() {
+    let app = Copy::of("../../apps/notes", "lost-clear");
+    let good = run(&app.0, &["verify"]);
+    assert_eq!(
+        good["result"]["verdict"], "verified (hostless): 6 held, 0 false, 4 unknown",
+        "{good:#}"
+    );
+
+    let bounded = run(&app.0, &["verify", "--depth", "2"]);
+    let bounded = &bounded["result"]["properties"];
+    assert_eq!(bounded[1]["verdict"], "held");
+    assert_eq!(bounded[2]["verdict"], "unknown");
+    assert!(bounded[2]["obligation"].as_str().unwrap().contains("depth 3 and 4 states"));
+
+    let source = app.0.join("app.contract");
+    let good = std::fs::read_to_string(&source).unwrap();
+    let guard = "if openId != \"\" and (draftOf == openId or loaded)";
+    assert!(good.contains(guard));
+    std::fs::write(source, good.replace(guard, &format!("{guard} and title != \"\""))).unwrap();
+    let envelope = run(&app.0, &["verify"]);
+    let properties = envelope["result"]["properties"].as_array().unwrap();
+    let verdicts: Vec<_> = properties.iter().map(|p| p["verdict"].as_str().unwrap()).collect();
+    assert_eq!(verdicts, ["held", "held", "false"], "{envelope:#}");
+    assert_eq!(envelope["exit_code"], 1);
+    assert_eq!(envelope["findings"][0]["id"], "verify.false");
+    let failed = &properties[2];
+    let detail = failed["detail"].as_str().unwrap();
+    assert!(
+        detail.contains(r#"PATCH https://notes.example/notes/1 {"id":"1","title":""}"#),
+        "{detail}"
+    );
+    assert!(detail.contains("released no HTTP requests"), "{detail}");
+    assert_eq!(
+        failed["counterexample"]["inputs"],
+        serde_json::json!([
+            "open /notes/1",
+            "type title \"New title\"",
+            "type title \"\"",
+            "press save"
+        ])
+    );
+    let argv: Vec<_> = envelope["next"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|cmd| cmd["argv"].clone())
+        .take(4)
+        .collect();
+    assert_eq!(
+        serde_json::Value::Array(argv),
+        serde_json::json!([
+            ["exact", "open", "/notes/1"],
+            ["exact", "type", "title", "--text=New title"],
+            ["exact", "type", "title", "--text="],
+            ["exact", "press", "save"]
+        ])
+    );
+}
+
+/// A suggested command must send the author's text even when the CLI declares it as an option.
+#[test]
+fn an_option_like_edit_replays_as_a_value() {
+    let app = Copy::of("../../apps/notes", "option-text");
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "observe the write"
+  at "/notes/1"
+  before data
+  type "title" "--text"
+  tap "save"
+  expect no requests
+"#,
+    )
+    .unwrap();
+    let receipt = run(&app.0, &["verify"]);
+    assert_eq!(receipt["result"]["properties"][0]["verdict"], "false");
+    let commands = receipt["next"].as_array().unwrap();
+    assert_eq!(commands[1]["argv"], serde_json::json!(["exact", "type", "title", "--text=--text"]));
+    let mut last = Value::Null;
+    for cmd in &commands[..3] {
+        let args = cmd["argv"].as_array().unwrap().iter().skip(1).map(|v| v.as_str().unwrap());
+        let out =
+            Command::new(exact()).args(args).arg("--json").current_dir(&app.0).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        last = serde_json::from_slice(&out.stdout).unwrap();
+    }
+    assert_eq!(last["result"]["released"][0]["body"], r#"{"id":"1","title":"--text"}"#);
+}

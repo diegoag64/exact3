@@ -444,6 +444,17 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// The final tap released exactly this HTTP request and JSON body.
+    ExpectRequest {
+        /// HTTP method.
+        method: String,
+        /// Complete request URL.
+        url: String,
+        /// Expected JSON value.
+        body: String,
+        /// Where.
+        span: Span,
+    },
     /// `expect no requests`: the preceding input released no HTTP work.
     ExpectNoRequests {
         /// Where.

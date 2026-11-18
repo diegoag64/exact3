@@ -110,13 +110,17 @@ pub fn parse_source_partial(src: &str, source_id: u32) -> Result<File, Partial> 
 }
 
 /// Parse lexer output and return its unchanged tokens for source-preserving tools.
-pub(crate) fn parse_tokens(tokens: Vec<Token>) -> Result<(File, Vec<Token>), SyntaxError> {
-    let mut p = Parser::new(tokens);
+pub(crate) fn parse_tokens(
+    src: &str,
+    tokens: Vec<Token>,
+) -> Result<(File, Vec<Token>), SyntaxError> {
+    let mut p = Parser::for_file(tokens, src);
     let file = p.file()?;
     Ok((file, p.tokens))
 }
 
 struct Parser {
+    number_spellings: std::collections::BTreeMap<Span, String>,
     tokens: Vec<Token>,
     pos: usize,
     names: NameSpans,

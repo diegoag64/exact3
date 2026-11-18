@@ -900,43 +900,6 @@ pub fn verify(request: &Request) -> Outcome {
     })
 }
 
-/// The commands that replay each false claim of a receipt from launch: each input its
-/// counterexample names by test id is a command; one named by node is not, and stops them.
-fn replays(result: &Value) -> Vec<exact_op::Next> {
-    let claims = ["claims", "properties"]
-        .into_iter()
-        .flat_map(|k| result[k].as_array().into_iter().flatten());
-    let mut next = vec![];
-    for claim in claims.filter(|c| c["verdict"] == "false") {
-        let inputs = claim["counterexample"]["inputs"]
-            .as_array()
-            .into_iter()
-            .flatten();
-        let commands: Option<Vec<Vec<String>>> = (inputs.filter_map(Value::as_str))
-            .map(|i| match i.split_whitespace().collect::<Vec<_>>()[..] {
-                ["open", url] => Some(vec!["exact".into(), "open".into(), url.into()]),
-                ["press", "node", _] => None,
-                ["press", id] => Some(vec!["exact".into(), "press".into(), id.into()]),
-                ["back"] => Some(vec!["exact".into(), "back".into()]),
-                _ => None,
-            })
-            .collect();
-        let fact = claim["fact"].as_str().unwrap_or_default();
-        let why = format!(
-            "replays the {fact} counterexample from launch, in a session with no other journal"
-        );
-        for argv in commands.into_iter().flatten() {
-            let why = why.clone();
-            next.push(exact_op::Next {
-                argv,
-                why,
-                applicability: Applicability::None,
-            });
-        }
-    }
-    next
-}
-
 fn handle_outcome(info: crate::api::WorkHandle, checkpoint: String) -> Outcome {
     let text = format!(
         "{}: {} {} {} ({} ms)\n",
@@ -957,7 +920,6 @@ fn wait_handle(client: &Client, handle: String, within_ms: u64) -> Done {
         false => done.result,
     };
     Ok(Outcome {
-        next: replays(&result),
         result,
         text: done.text,
         findings: done.findings,

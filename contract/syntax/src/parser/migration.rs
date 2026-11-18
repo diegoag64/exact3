@@ -6,6 +6,7 @@ use crate::migrate::Edit;
 impl Parser {
     pub(super) fn new(tokens: Vec<Token>) -> Self {
         Self {
+            number_spellings: Default::default(),
             tokens,
             pos: 0,
             names: NameSpans::default(),
@@ -22,6 +23,24 @@ impl Parser {
             hidden: Vec::new(),
             first_refused: false,
         }
+    }
+
+    /// A request assertion compares wire JSON, whose numbers can exceed Contract's precision.
+    pub(super) fn for_file(tokens: Vec<Token>, src: &str) -> Self {
+        let mut parser = Self::new(tokens);
+        if src.contains("expect") && parser.tokens.windows(2).any(|pair| {
+            matches!((&pair[0].kind, &pair[1].kind), (TokenKind::Ident(a), TokenKind::Ident(b)) if a == "expect" && b == "request")
+        }) {
+            let lines: Vec<_> = src.lines().collect();
+            for token in &parser.tokens {
+                if let TokenKind::Number(_) = token.kind {
+                    let s = token.span;
+                    let literal = &lines[s.line as usize - 1][s.col as usize - 1..s.end_col as usize - 1];
+                    parser.number_spellings.insert(s, literal.into());
+                }
+            }
+        }
+        parser
     }
 
     pub(super) fn retired_view(&mut self, span: Span, replacement: &str) {
@@ -89,7 +108,7 @@ pub(crate) fn parsed_with_edits(
             ..Span::point(1, 1)
         },
     );
-    let mut p = Parser::new(tokens);
+    let mut p = Parser::for_file(tokens, src);
     let parsed = p.file_all();
     if lexed.is_empty() {
         return (parsed, p.edits);

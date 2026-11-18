@@ -274,7 +274,7 @@ interface = "cli/op/src/lib.rs"
 # +4 refuses invalid UTF-8 before selecting parts.
 # +7 prepares the launch alias for explicit session mode and verifier children.
 ceiling = 5788 # +13 routes explicit sessions through their alias for release child walks and prepares first verify.
-grow = []
+grow = [[47, "The CLI encodes typed counterexamples as runnable arguments and qualifies positional targets against its operation table."]]
 # +29: table-driven board commands and shared carrier registration; measured below the +220 budget.
 
 [[piece]]
@@ -448,6 +448,7 @@ grow = [
   [14, "Print the omitted binding, alias and dial before the independently resolved reader default"],
   [3, "Local closure lint scopes retain complete protocol replies for diagnostics without changing the boundary types"],
   [136, "The session stages checked source against its preimage, preserves literal spellings for exact inverses, refuses ambiguous targets, and keeps the checkpoint on refusal"],
+  [-35, "Counterexample command rendering moved to the CLI that owns its argument grammar."],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -490,6 +491,7 @@ ceiling = 1535
 grow = [
   [262, "Run authored tap schedules on fresh sessions, compare released HTTP work on replay, and report each assertion with its evidence."],
   [7, "Forwards the development style reader"],
+  [158, "Directed tests verify recorded text inputs and compare the final tap’s release count, method, URL and JSON body, preserving decimal precision and detecting duplicate fields."],
 ]
 
 [[piece]]

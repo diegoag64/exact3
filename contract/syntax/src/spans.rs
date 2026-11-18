@@ -181,7 +181,7 @@ record_variants! {
         ExpectSound { src, present, at, gain, ends, playback_rate, pan, by, span },
         ExpectMediaSession { field, value, span }, ExpectMediaSessionAction { action, present, span },
         Midi { step, span }, ExpectWakelock { held, span },
-        Perf { steps, span }, ExpectPerf { subject, target, at_most, value, span }, ExpectNoRequests { span }, ExpectNoFailures { span },
+        Perf { steps, span }, ExpectPerf { subject, target, at_most, value, span }, ExpectRequest { method, url, body, span }, ExpectNoRequests { span }, ExpectNoFailures { span },
     }
 }
 // MIDI's test steps carry no spans of their own.
@@ -338,6 +338,7 @@ impl Step {
             | Step::ExpectMediaSessionAction { span, .. }
             | Step::Perf { span, .. }
             | Step::ExpectPerf { span, .. }
+            | Step::ExpectRequest { span, .. }
             | Step::ExpectNoRequests { span }
             | Step::ExpectNoFailures { span } => *span,
         }

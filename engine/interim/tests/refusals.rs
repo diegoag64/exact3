@@ -64,6 +64,116 @@ fn a_pushed_url_the_location_table_refuses_is_a_refused_turn() {
     assert_eq!(engine.url(), "/items/b?q=second");
 }
 
+/// A structural binding refuses after the action has staged a write, a send and a new
+/// resource key. The host holds the original read across the refusal.
+#[test]
+fn a_refused_edit_preserves_the_next_edits_state_and_requests() {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/refused_edit.contract");
+    let compiled = exact_engine_interim::Compiled::new(&fixture).unwrap();
+    let run = |attempt_refused: bool| {
+        let mut engine = Interim::compiled(&compiled, 7).unwrap();
+        engine.open("/").unwrap();
+        let [old] = engine.take_work().try_into().expect("one initial read");
+        assert_eq!(old.method, "GET");
+        assert_eq!(old.url, "https://edits.example/rows/0");
+        assert!(engine.take_cancelled().is_empty());
+        let initial = engine.take_revision().unwrap().unwrap().header;
+        assert_eq!(
+            engine.acknowledge(Acknowledgement::new(
+                7,
+                initial.revision,
+                initial.generation
+            )),
+            Verdict::Accepted
+        );
+        let scene = engine.walk().unwrap().unwrap();
+        if attempt_refused {
+            assert_eq!(press(&mut engine, "refuse"), Verdict::CommitRefused);
+            let turn = engine.turns(0).pop().unwrap();
+            let cause = engine
+                .detail(turn.index)
+                .unwrap()
+                .refusal
+                .as_deref()
+                .unwrap();
+            assert!(cause.contains("RangeCount"), "{cause}");
+            assert!(turn.writes.is_empty(), "{:?}", turn.writes);
+            assert_eq!(engine.walk().unwrap().unwrap(), scene);
+            assert!(engine.take_revision().unwrap().is_none());
+            let leaked = engine.take_work();
+            assert!(
+                leaked.is_empty(),
+                "a refused edit released HTTP work: {leaked:?}"
+            );
+            assert!(
+                engine.take_cancelled().is_empty(),
+                "a refused edit cancelled a live request"
+            );
+        }
+        assert_eq!(press(&mut engine, "edit"), Verdict::Accepted);
+        assert_eq!(texts(&mut engine, "version"), ["1"]);
+        let edited = engine.walk().unwrap().unwrap();
+        let turn = engine.turns(0).pop().unwrap();
+        let [write] = turn.writes.as_slice() else {
+            panic!("expected one write: {:?}", turn.writes)
+        };
+        assert_eq!(
+            (write.slot.as_str(), write.value.as_str()),
+            ("version", "1")
+        );
+        assert_eq!(
+            engine.take_cancelled(),
+            [Interim::info(&old.capability).ticket]
+        );
+        let work = engine.take_work();
+        assert_eq!(work.len(), 2);
+        let find_work = |target| work.iter().find(|w| w.target == target).unwrap();
+        let (read, save) = (find_work("row"), find_work("saved"));
+        for (request, method) in [(read, "GET"), (save, "PATCH")] {
+            assert_eq!(request.method, method);
+            assert_eq!(request.url, "https://edits.example/rows/1");
+        }
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&save.body).unwrap(),
+            serde_json::json!({"version": 1})
+        );
+        let reply = |title| Reply::Response {
+            status: 200,
+            headers: vec![],
+            body: serde_json::to_vec(&serde_json::json!({"title": title})).unwrap(),
+        };
+        assert_eq!(
+            engine.deliver(&read.capability, reply("New")),
+            Verdict::Accepted
+        );
+        assert_eq!(
+            engine.deliver(&old.capability, reply("Old")),
+            Verdict::Cancelled
+        );
+        assert_eq!(
+            engine.deliver(&read.capability, reply("Duplicate")),
+            Verdict::Consumed
+        );
+        assert_eq!(texts(&mut engine, "title"), ["New"]);
+        assert!(engine.take_work().is_empty());
+        assert!(engine.take_cancelled().is_empty());
+        // A refused attempt may consume an internal ticket number. Compare the requests
+        // in release order and exercise each capability against its own session.
+        let requests = work
+            .into_iter()
+            .map(|w| (w.target, w.method, w.url, w.headers, w.body, w.forced))
+            .collect::<Vec<_>>();
+        (
+            turn.writes,
+            requests,
+            edited,
+            engine.walk().unwrap().unwrap(),
+        )
+    };
+    assert_eq!(run(true), run(false));
+}
+
 /// A host's scroll observation resolves to a scroll, run inside the observation's own turn:
 /// the container stands at the reported offset, and the turn records the observation.
 #[test]

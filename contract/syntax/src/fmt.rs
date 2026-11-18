@@ -17,7 +17,7 @@ pub const WIDTH: usize = 100;
 /// Format valid Contract source without changing literal spelling or order.
 /// Formatting is explicit: no compiler or development loop calls this.
 pub fn format(src: &str) -> Result<String, SyntaxError> {
-    let (file, tokens) = parse_tokens(Lexer::tokenize(src, 1)?)?;
+    let (file, tokens) = parse_tokens(src, Lexer::tokenize(src, 1)?)?;
     let lines: Vec<&str> = src.lines().collect();
     let mut layout = Layout::new(&tokens, &lines);
     layout.file(&file);
@@ -44,7 +44,7 @@ pub fn format(src: &str) -> Result<String, SyntaxError> {
     // Nor may a break change what a line means: a moved line that does not
     // begin `name=` would become a child. The tree, spans
     // aside, must be the one that was read.
-    let (formatted_file, _) = parse_tokens(after)?;
+    let (formatted_file, _) = parse_tokens(&out, after)?;
     if erase_spans(file) != erase_spans(formatted_file) {
         return Err(SyntaxError {
             id: "fmt-tree-change",

@@ -3055,10 +3055,12 @@ goes Back within the given bounds. It checks runtime errors, control roles
 and names, and reachability. The receipt names the evidence for each fact
 and what would decide each unknown. A walk is exhaustive within its depth
 only if it merged no paths and cut none.
-In app.test.contract, use `at`, `before data`, one or more taps and
-`expect no requests` to check what the final tap released with HTTP replies
-withheld. Each authored test has its own bounds and verdict. A fresh session
-replays a counterexample and records its inputs and checkpoint. A long walk
+In app.test.contract, use `at`, `before data`, and taps or text inputs.
+After the final tap, `expect no requests` checks for zero releases.
+`expect request PATCH "https://example.org/notes/1" {"title":""}` checks
+for one release matching the method, full URL and JSON. Each test has its
+own bounds and verdict. A fresh session replays a counterexample and
+records its inputs and checkpoint. A long walk
 returns a handle for exact wait.
 
 Hosts: none; it takes no host.
