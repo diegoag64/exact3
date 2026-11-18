@@ -109,6 +109,38 @@ pub(super) fn synthetic(block: Length) -> Baseline {
     }
 }
 
+pub(super) fn tagged_baselines(metrics: [Option<Length>; 2], height: Length) -> [Baseline; 2] {
+    metrics.map(|distance| {
+        distance.map_or(synthetic(height), |distance| Baseline {
+            distance,
+            source: BaselineSource::Real,
+        })
+    })
+}
+
+pub(super) fn donor_baselines(
+    node: &Node,
+    block: Length,
+    row: bool,
+    children: impl IntoIterator<Item = (Length, [Baseline; 2])>,
+) -> Result<[Baseline; 2], Diagnostic> {
+    let mut real: [Option<Length>; 2] = [None, None];
+    for (offset, baselines) in children {
+        for (i, baseline) in baselines.into_iter().enumerate() {
+            if baseline.source == BaselineSource::Real {
+                let distance = add(node, offset, baseline.distance)?;
+                real[i] = Some(match (i, real[i], row) {
+                    (0, Some(previous), true) => distance.min(previous),
+                    (0, Some(previous), false) => previous,
+                    (1, Some(previous), true) => distance.max(previous),
+                    _ => distance,
+                });
+            }
+        }
+    }
+    Ok(tagged_baselines(real, block))
+}
+
 impl Pass<'_, '_> {
     pub(super) fn mark_minimum(
         &self,
@@ -134,20 +166,20 @@ impl Pass<'_, '_> {
     pub(super) fn finish(
         &self,
         node: &Node,
-        offer: Offer,
+        phase: Phase,
         size: Size,
-        children: Vec<Placement>,
+        children: Vec<Child<'_>>,
         end_edges: Size,
-        mut diagnostics: Vec<Diagnostic>,
-    ) -> Result<Fragment, Diagnostic> {
+        diagnostics: Vec<Diagnostic>,
+    ) -> Result<Layout, Diagnostic> {
         let mut visible_overflow = Rect {
             start: [0; 2],
             end: size,
         };
         for child in &children {
-            let mut ink = child.fragment.visible_overflow;
-            if child.fragment.direction != node.direction {
-                let width = i128::from(child.fragment.size[0]);
+            let mut ink = child.layout.visible_overflow;
+            if child.node.direction != node.direction {
+                let width = i128::from(child.layout.size[0]);
                 let start = length(node, width - i128::from(ink.end[0]))?;
                 let end = length(node, width - i128::from(ink.start[0]))?;
                 ink.start[0] = start;
@@ -159,12 +191,43 @@ impl Pass<'_, '_> {
                 let ink_end = add(node, child.offset[i], ink.end[i])?;
                 let edge_end = add(
                     node,
-                    add(node, child.offset[i], child.fragment.size[i])?,
+                    add(node, child.offset[i], child.layout.size[i])?,
                     end_edges[i],
                 )?;
                 visible_overflow.end[i] = visible_overflow.end[i].max(ink_end).max(edge_end);
             }
         }
+        let [first, last] = donor_baselines(
+            node,
+            size[1],
+            matches!(node.builtin, Builtin::Row(_)),
+            children
+                .iter()
+                .map(|child| (child.offset[1], child.layout.baselines)),
+        )?;
+        let mut layout = Layout {
+            size,
+            baselines: [first, last],
+            provisional: children.iter().any(|child| child.layout.provisional),
+            children: if phase == Phase::Final {
+                children.into_iter().map(Child::publish).collect()
+            } else {
+                Vec::new()
+            },
+            visible_overflow,
+            diagnostics,
+        };
+        self.mark_overflow(node, &mut layout);
+        Ok(layout)
+    }
+
+    pub(super) fn mark_overflow(&self, node: &Node, layout: &mut Layout) {
+        let Layout {
+            size,
+            visible_overflow,
+            diagnostics,
+            ..
+        } = layout;
         if self.mode == Mode::Development {
             for (i, code) in ["inline-overflow", "block-overflow"]
                 .into_iter()
@@ -179,19 +242,5 @@ impl Pass<'_, '_> {
                 }
             }
         }
-        let baseline = synthetic(size[1]);
-        Ok(Fragment {
-            node: node.id.clone(),
-            offer,
-            direction: node.direction,
-            size,
-            first: baseline,
-            last: baseline,
-            provisional: children.iter().any(|child| child.fragment.provisional),
-            children,
-            visible_overflow,
-            scrollable: None,
-            diagnostics,
-        })
     }
 }

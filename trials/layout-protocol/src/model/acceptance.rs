@@ -4,6 +4,10 @@ use std::{collections::BTreeSet, fs, path::Path, time::Instant};
 
 type Check = Result<(), String>;
 
+mod baselines;
+mod text;
+mod wrap;
+
 fn fixtures() -> Vec<Value> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("model/fixtures");
     let mut paths: Vec<_> = fs::read_dir(dir)
@@ -99,6 +103,10 @@ fn limits(value: &Value, maximum: bool) -> [Option<Sizing>; 2] {
 }
 
 fn decode(node: &Value, inherited: Direction) -> Node {
+    decode_scaled(node, inherited, 1.0)
+}
+
+fn decode_scaled(node: &Value, inherited: Direction, scale: f32) -> Node {
     let props = &node["props"];
     let direction = props.get("direction").map_or(inherited, direction);
     let stack = || Stack {
@@ -137,9 +145,22 @@ fn decode(node: &Value, inherited: Direction) -> Node {
                 align(props.get("align_block").unwrap_or(&props["align"])),
             ],
         }),
+        "text" => decode_text(props, direction, scale),
         "spacer" => Builtin::Spacer,
         "row" => Builtin::Row(stack()),
         "column" => Builtin::Column(stack()),
+        "wrap" => Builtin::Wrap(Wrap {
+            line: stack(),
+            line_gap: props.get("line_gap").map_or(0, integer),
+            last_align: align(&props["last_align"]),
+        }),
+        "control" => Builtin::Control {
+            size: [integer(&props["size"][0]), integer(&props["size"][1])],
+            baselines: [
+                props["baselines"][0].as_i64(),
+                props["baselines"][1].as_i64(),
+            ],
+        },
         "image" => Builtin::FixedBox([integer(&props["size"][0]), integer(&props["size"][1])]),
         name => Builtin::Pending(name.into()),
     };
@@ -149,13 +170,81 @@ fn decode(node: &Value, inherited: Direction) -> Node {
         source: node["source"].as_str().map(str::to_owned),
         direction,
         grow: props.get("grow").map(ratio),
+        align_self: props.get("align_self").map(align),
         builtin,
         children: node["children"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|n| decode(n, direction))
+            .map(|n| {
+                let mut child = decode_scaled(n, direction, scale);
+                if matches!(string(&node["kind"]), "row" | "wrap")
+                    && matches!(
+                        align(&props["align"]),
+                        Align::FirstBaseline | Align::LastBaseline
+                    )
+                    && n["props"]["align"] == "stretch"
+                {
+                    child.align_self = Some(Align::Stretch);
+                }
+                child
+            })
             .collect(),
+    }
+}
+
+fn decode_text(props: &Value, direction: Direction, scale: f32) -> Builtin {
+    use exact_kernel::{
+        text::Paragraph, Hyphens, OverflowWrap, StyleProps, TextOverflow, WhiteSpace,
+    };
+    assert_eq!(props["face"], "mono-10");
+    let mut paragraph = Paragraph::from_style(&StyleProps::default());
+    paragraph.strut.font_size = 10.0 * scale;
+    paragraph.direction = match direction {
+        Direction::Ltr => exact_kernel::Direction::Ltr,
+        Direction::Rtl => exact_kernel::Direction::Rtl,
+    };
+    paragraph.white_space = match props["white_space"].as_str() {
+        None | Some("normal") => WhiteSpace::Normal,
+        Some("nowrap") => WhiteSpace::Nowrap,
+        Some("pre-wrap") => WhiteSpace::PreWrap,
+        Some("pre-line") => WhiteSpace::PreLine,
+        Some("pre") => WhiteSpace::Pre,
+        other => panic!("unknown white space {other:?}"),
+    };
+    paragraph.overflow_wrap = match props["overflow_wrap"].as_str() {
+        None | Some("normal") => OverflowWrap::Normal,
+        Some("break-word") => OverflowWrap::BreakWord,
+        Some("anywhere") => OverflowWrap::Anywhere,
+        other => panic!("unknown overflow-wrap {other:?}"),
+    };
+    paragraph.hyphens = match props["hyphens"].as_str() {
+        None | Some("manual") => Hyphens::Manual,
+        Some("none") => Hyphens::None,
+        Some("auto") => Hyphens::Auto,
+        other => panic!("unknown hyphens {other:?}"),
+    };
+    paragraph.line_clamp = props["lines"].as_u64().map_or(0, |count| {
+        assert!(count > 0, "lines must be positive");
+        count.try_into().unwrap()
+    });
+    paragraph.text_overflow = match props["truncate"].as_str() {
+        None | Some("clip") => TextOverflow::Clip,
+        Some("ellipsis") => TextOverflow::Ellipsis,
+        other => panic!("unknown truncate {other:?}"),
+    };
+    Builtin::Text(Text {
+        content: string(&props["text"]).into(),
+        paragraph,
+        clip: props.get("truncate").is_some(),
+    })
+}
+
+fn fixture_measurer() -> exact_kernel::MonospaceMeasurer {
+    exact_kernel::MonospaceMeasurer {
+        advance_em: 1.0,
+        line_height_em: 1.0,
+        baseline_frac: 0.8,
     }
 }
 
@@ -215,6 +304,15 @@ fn metric(baseline: Baseline) -> &'static str {
     }
 }
 
+fn baseline_pair(first: Baseline, last: Baseline) -> Value {
+    let sources = if first.source == last.source {
+        json!(metric(first))
+    } else {
+        json!([metric(first), metric(last)])
+    };
+    json!([first.distance, last.distance, sources])
+}
+
 fn rectangle(rect: Rect) -> Value {
     json!([rect.start[0], rect.start[1], rect.end[0], rect.end[1]])
 }
@@ -236,10 +334,8 @@ impl Observed {
         let Fragment {
             first, last, offer, ..
         } = *fragment;
-        self.baselines.insert(
-            id.clone(),
-            json!([first.distance, last.distance, metric(first)]),
-        );
+        self.baselines
+            .insert(id.clone(), baseline_pair(first, last));
         self.baseline_metrics.insert(
             id.clone(),
             json!({
@@ -346,7 +442,14 @@ fn compare(case: &Value, seen: &Observed, mode: Mode) -> Vec<String> {
     );
     if mode == Mode::Development {
         for mark in case["marks"].as_array().into_iter().flatten() {
-            if !seen.marks.contains(string(mark)) {
+            let mark_matches = if mark == "minimum-overflow" {
+                seen.marks.iter().any(|mark| {
+                    mark.ends_with(":inline-minimum") || mark.ends_with(":block-minimum")
+                })
+            } else {
+                seen.marks.contains(string(mark))
+            };
+            if !mark_matches {
                 failures.push(format!("expected mark {mark}, got {:?}", seen.marks));
             }
         }
@@ -374,18 +477,25 @@ fn check_work(node: &Node, work: &Work, parent: Option<&Node>, max_requests: usi
             node.id, count.measurements
         ));
     }
-    let allowed = parent.map_or(0, |parent| {
+    let allowed = parent.map_or(usize::from(count.measurements == 0), |parent| {
         let (question, measure) = match parent.builtin {
             Builtin::Padding(_) => (1, 0),
             Builtin::Frame(_) => (9, 9),
-            Builtin::Row(_) => (5, 6),
+            Builtin::Row(_) | Builtin::Wrap(_) => (5, 6),
             Builtin::Column(_) => (3, 6),
             _ => (0, 0),
         };
         let p = work.at(parent);
-        question.min(max_requests) * p.computed + measure.min(max_requests) * p.measurements
+        question.min(max_requests) * (p.computed - p.computed_evaluations)
+            + measure.min(max_requests) * p.measurements
+            + 9 * p.computed_evaluations
     });
-    if count.requests > allowed
+    let evaluation_limit = parent.map_or(1, |parent| {
+        let p = work.at(parent);
+        3 * (p.computed + p.measurements)
+    });
+    if count.evaluations > evaluation_limit
+        || count.requests > allowed
         || count.computed + count.hits != count.requests
         || count.computed != count.distinct_keys
         || count.dry_allocations > count.computed
@@ -399,7 +509,7 @@ fn check_work(node: &Node, work: &Work, parent: Option<&Node>, max_requests: usi
 }
 
 fn check_case(case: &Value, root: &Node, mode: Mode) -> Check {
-    let mut text = exact_kernel::MonospaceMeasurer::default();
+    let mut text = fixture_measurer();
     let mut pass = Pass::new(root, &mut text, mode);
     let start = Instant::now();
     let result = pass.measure(offer(case));
@@ -493,8 +603,20 @@ fn check_case(case: &Value, root: &Node, mode: Mode) -> Check {
             }
         }
     }
+    for query in case["queries"].as_array().into_iter().flatten() {
+        let node = lookup(root, string(&query["node"])).unwrap();
+        let mut pass = Pass::new(root, &mut text, mode);
+        if let Err(error) = baselines::check_query(&mut pass, node, query) {
+            failures.push(error);
+        }
+    }
+    if fragment.offer.axis == Axis::Inline {
+        let mut pass = Pass::new(root, &mut text, mode);
+        if let Err(error) = baselines::check_range(&mut pass, root, &fragment) {
+            failures.push(error);
+        }
+    }
     for field in [
-        "queries",
         "cache_sequence",
         "selected",
         "unmeasured",
@@ -541,7 +663,8 @@ fn corpus(strict: bool) {
             .entry(string(&case["builtin"]).to_owned())
             .or_default();
         count.1 += 1;
-        let root = decode(&case["tree"], direction(&case["direction"]));
+        let scale = case["environment"]["font_scale"].as_f64().unwrap_or(1.0) as f32;
+        let root = decode_scaled(&case["tree"], direction(&case["direction"]), scale);
         let result = [Mode::Development, Mode::Release]
             .into_iter()
             .map(|mode| check_case(&case, &root, mode))
@@ -554,7 +677,10 @@ fn corpus(strict: bool) {
             }
         } else if strict
             || !pending.contains(id)
-            || errors.iter().any(|e| !e.starts_with("pending-builtin at "))
+            || errors.iter().any(|e| {
+                !e.starts_with("pending-builtin at ")
+                    && !matches!(e.as_str(), "pending-observation: cache_sequence")
+            })
         {
             failures.push(format!("{id}: {}", errors.join(" / ")));
         }
@@ -595,7 +721,7 @@ fn fixture_check_refuses_a_lost_start_edge() {
 
 fn check_box_seed(case: &Value, expected: &str, mutate: impl FnOnce(&mut Fragment)) {
     let root = decode(&case["tree"], Direction::Ltr);
-    let mut text = exact_kernel::MonospaceMeasurer::default();
+    let mut text = fixture_measurer();
     let mut fragment = Pass::new(&root, &mut text, Mode::Development)
         .measure(offer(&case))
         .unwrap();
@@ -629,7 +755,7 @@ fn fixture_check_refuses_a_percentage_used_as_the_whole_base() {
 fn spacer_uses_only_a_definite_assignment_or_cross_lower_bound() {
     let case = fixture("spacer-zero");
     let root = decode(&case["tree"], Direction::Ltr);
-    let mut text = exact_kernel::MonospaceMeasurer::default();
+    let mut text = fixture_measurer();
     let mut offer = offer(&case);
     let question = Question {
         axis: Axis::Block,
@@ -707,7 +833,7 @@ fn column_places_center_and_end_in_logical_coordinates() {
     for (align, offsets) in [("center", [10, 5]), ("end", [21, 11])] {
         case["tree"]["props"]["align"] = json!(align);
         let root = decode(&case["tree"], Direction::Rtl);
-        let mut text = exact_kernel::MonospaceMeasurer::default();
+        let mut text = fixture_measurer();
         for mode in [Mode::Development, Mode::Release] {
             let fragment = Pass::new(&root, &mut text, mode)
                 .measure(offer(&case))
@@ -725,7 +851,7 @@ fn a_clamped_fixed_frame_gives_its_used_size_as_the_percentage_base() {
     case["offer"]["definite"] = json!(10);
     case["offer"]["cross"]["upper"] = json!(60);
     let root = decode(&case["tree"], Direction::Ltr);
-    let mut text = exact_kernel::MonospaceMeasurer::default();
+    let mut text = fixture_measurer();
     for mode in [Mode::Development, Mode::Release] {
         let fragment = Pass::new(&root, &mut text, mode)
             .measure(offer(&case))
@@ -742,7 +868,7 @@ fn a_clamped_fixed_frame_gives_its_used_size_as_the_percentage_base() {
 fn a_refused_or_aborted_pass_can_be_retried_cold() {
     let case = fixture("unbounded-grow");
     let root = decode(&case["tree"], Direction::Ltr);
-    let mut text = exact_kernel::MonospaceMeasurer::default();
+    let mut text = fixture_measurer();
     let mut pass = Pass::new(&root, &mut text, Mode::Development);
     let mut input = offer(&case);
     assert_eq!(pass.measure(input).unwrap_err().code, "unbounded-grow");
@@ -779,7 +905,7 @@ fn a_refused_or_aborted_pass_can_be_retried_cold() {
 fn block_cross_zero_is_distinct_and_inline_cross_is_ignored() {
     let case = fixture("spacer-zero");
     let root = decode(&case["tree"], Direction::Ltr);
-    let mut text = exact_kernel::MonospaceMeasurer::default();
+    let mut text = fixture_measurer();
     let mut pass = Pass::new(&root, &mut text, Mode::Development);
     for axis in Axis::ALL {
         for cross in [None, Some(0)] {
@@ -812,7 +938,7 @@ fn column_work_at_two_child_counts() {
             for stretch in [false, true] {
                 let case = stack_case(Axis::Block, count, grow, stretch);
                 let root = decode(&case["tree"], Direction::Ltr);
-                let mut text = exact_kernel::MonospaceMeasurer::default();
+                let mut text = fixture_measurer();
                 let mut pass = Pass::new(&root, &mut text, Mode::Development);
                 let start = Instant::now();
                 let fragment = pass.measure(offer(&case)).unwrap();
@@ -830,7 +956,7 @@ fn column_work_at_two_child_counts() {
         }
         let case = stack_case(Axis::Block, count, 0, false);
         let root = decode(&case["tree"], Direction::Ltr);
-        let mut text = exact_kernel::MonospaceMeasurer::default();
+        let mut text = fixture_measurer();
         let mut pass = Pass::new(&root, &mut text, Mode::Development);
         let start = Instant::now();
         let question = Question {
@@ -860,7 +986,7 @@ fn row_work_at_two_child_counts() {
             for stretch in [false, true] {
                 let case = stack_case(Axis::Inline, count, grow, stretch);
                 let root = decode(&case["tree"], Direction::Ltr);
-                let mut text = exact_kernel::MonospaceMeasurer::default();
+                let mut text = fixture_measurer();
                 let mut pass = Pass::new(&root, &mut text, Mode::Development);
                 let start = Instant::now();
                 let fragment = pass.measure(offer(&case)).unwrap();
@@ -877,7 +1003,7 @@ fn row_work_at_two_child_counts() {
         }
         let case = stack_case(Axis::Inline, count, 1, false);
         let root = decode(&case["tree"], Direction::Ltr);
-        let mut text = exact_kernel::MonospaceMeasurer::default();
+        let mut text = fixture_measurer();
         let mut pass = Pass::new(&root, &mut text, Mode::Development);
         let start = Instant::now();
         let offer = offer(&case);
@@ -946,7 +1072,7 @@ fn fixed_frame_work_at_two_depths() {
                 "props": {"min": [12, 10], "ideal": [12, 10], "max": [12, 10]}, "children": [tree]});
         }
         let root = decode(&tree, Direction::Ltr);
-        let mut text = exact_kernel::MonospaceMeasurer::default();
+        let mut text = fixture_measurer();
         let mut pass = Pass::new(&root, &mut text, Mode::Development);
         let start = Instant::now();
         pass.measure(offer(&case)).unwrap();
@@ -982,7 +1108,7 @@ fn padding_work_and_doubled_measurement_seed() {
                 "props": {"edges": [0, 0, 0, 0]}, "children": [tree]});
         }
         let root = decode(&tree, Direction::Ltr);
-        let mut text = exact_kernel::MonospaceMeasurer::default();
+        let mut text = fixture_measurer();
         let mut pass = Pass::new(&root, &mut text, Mode::Development);
         let start = Instant::now();
         pass.measure(offer(&case)).unwrap();
@@ -999,7 +1125,7 @@ fn padding_work_and_doubled_measurement_seed() {
     }
 
     let root = decode(&case["tree"], Direction::Ltr);
-    let mut text = exact_kernel::MonospaceMeasurer::default();
+    let mut text = fixture_measurer();
     let mut pass = Pass::new(&root, &mut text, Mode::Development);
     pass.double_child_measurement = true;
     pass.measure(offer(&case)).unwrap();
@@ -1012,7 +1138,45 @@ fn padding_work_and_doubled_measurement_seed() {
 }
 
 #[test]
-fn first_slice_matches_fixtures() {
+fn fixture_check_refuses_ignored_line_clamp() {
+    check_box_seed(
+        &fixture("text-lines"),
+        "box r: actual [0,0,20,30], expected [0,0,20,20]",
+        |fragment| fragment.size[1] = 30,
+    );
+}
+
+#[test]
+fn text_visible_ink_is_independent_of_the_box_and_minimum() {
+    for (id, width, block, ink) in [
+        ("text-nowrap", 5, 5, [10, 10]),
+        ("text-wrap", 10, 5, [20, 20]),
+        ("text-break-word", 10, 40, [10, 40]),
+    ] {
+        let mut case = fixture(id);
+        case["offer"]["definite"] = json!(width);
+        case["offer"]["cross"]["upper"] = json!(block);
+        let root = decode(&case["tree"], Direction::Ltr);
+        let mut text = fixture_measurer();
+        for mode in [Mode::Development, Mode::Release] {
+            let f = Pass::new(&root, &mut text, mode)
+                .measure(offer(&case))
+                .unwrap();
+            assert_eq!(f.size, [width, block], "{id}");
+            assert_eq!(f.visible_overflow.end, ink, "{id}");
+            assert_eq!(
+                f.diagnostics
+                    .iter()
+                    .any(|mark| mark.code == "inline-minimum"),
+                mode == Mode::Development,
+                "{id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn implemented_rules_match_fixtures() {
     corpus(false);
 }
 

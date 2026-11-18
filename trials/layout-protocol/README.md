@@ -128,3 +128,47 @@ fixtures in development and release modes and prints the pass counts and times.
 `model/pending.txt` lists cases that still require an unimplemented rule.
 `cargo test --locked --lib model::acceptance::every_closed_fixture -- --ignored
 --nocapture` reports every outstanding case as a failure.
+
+The text fixtures use the kernel's `MonospaceMeasurer` with one advance and
+one line height per em, a 0.8 baseline fraction, and a 10 px resolved font
+size (20 px in the scale fixture). These give 10 px advances, 10 px line
+heights and an 8 px first baseline. The kernel chooses the breaks.
+The adapter asks for an alphabetic end trim to read the last baseline
+from the trimmed height. That requires a measurer that supplies the trim;
+the bare `TextMetrics` contract still lacks an explicit last baseline.
+
+The text service memo shares queries across intrinsic kinds at the same
+width. For one text node and one environment and quantum in a pass, the
+bound is `3 + 4W` service calls for `W` distinct definite widths. The
+two intrinsic inline widths and the ellipsis glyph are shared across
+widths. Block, alphabetic trim, unclamped and prefix probes are keyed by
+width. A selected
+text node has one final measurement. An intrinsic pass has none.
+
+For a final row or column computation, each immediate text child receives
+at most six scalar requests, including memo hits. A dry scalar block
+computation may use five in a row or three in a column when no inline
+size is given. The counted width-20 workload runs at 8 and 64 children,
+with start and stretch alignment in both modes. It also injects a seventh
+column request and a second final measurement, which the same check
+refuses.
+
+A metric evaluation shares the final box-planning code for block ranges.
+It records its own memo keys and produces no fragments. A block Kind uses
+the scalar rule and carries its selected baselines through temporary
+offsets. Baseline rows keep first and last groups separate. In the measured
+row workload, a baseline participant receives two metric questions in a
+final computation and a third in an offered-range evaluation. The broader
+bound is six scalar and three metric questions per child per computation.
+
+Wrap partitions by inline ideals, then shares the row allocator and
+baseline placement per line. A bounded partition visits each child once
+per computation. The 8- and 64-child test checks equal-width line fits,
+offered-range agreement and one final measurement per child, with and
+without baseline alignment. A second partition exceeds the visit limit.
+
+A frame can reuse a text child's inline triple after choosing its own
+width, because the text answers are independent of percentage bases.
+The 8- and 64-frame workloads count six scalar questions per text child
+in final measurement and in a dry block query without a width. Repeating
+the inline triple makes nine and fails the same count check.

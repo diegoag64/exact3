@@ -9,6 +9,10 @@ pub struct Counts {
     pub computed: usize,
     pub dry_allocations: usize,
     pub measurements: usize,
+    pub text_calls: usize,
+    pub evaluations: usize,
+    pub computed_evaluations: usize,
+    pub wrap_visits: usize,
 }
 
 #[derive(Debug, Default)]

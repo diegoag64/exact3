@@ -1,12 +1,15 @@
 //! Track B's reference protocol and solver.
 mod allocation;
+mod evaluation;
 mod frame;
 mod geometry;
 mod interface;
 mod padding;
 mod stack;
+mod text;
 pub use interface::*;
 
+use evaluation::{Child, Dry, EvaluationKey, Layout, Phase};
 use geometry::*;
 use std::collections::HashMap;
 
@@ -23,15 +26,24 @@ mod acceptance;
 /// One immutable tree snapshot and its pass-local answers.
 pub struct Pass<'tree, 'text> {
     root: &'tree Node,
-    _text: &'text mut dyn TextMeasurer,
+    text: &'text mut dyn TextMeasurer,
     mode: Mode,
     answers: HashMap<AnswerKey, Answer>,
+    evaluations: HashMap<EvaluationKey, Dry>,
+    text_metrics: HashMap<text::MetricKey, exact_kernel::TextMetrics>,
+    provisional: bool,
     #[cfg(debug_assertions)]
     work: Work,
     #[cfg(debug_assertions)]
     requested_keys: HashSet<AnswerKey>,
+    #[cfg(debug_assertions)]
+    requested_evaluations: HashSet<EvaluationKey>,
     #[cfg(all(test, debug_assertions))]
     double_child_measurement: bool,
+    #[cfg(all(test, debug_assertions))]
+    repeat_text_question: bool,
+    #[cfg(all(test, debug_assertions))]
+    repartition_wrap: bool,
 }
 
 type AnswerKey = (*const Node, u64, Question);
@@ -40,15 +52,24 @@ impl<'tree, 'text> Pass<'tree, 'text> {
     pub fn new(root: &'tree Node, text: &'text mut dyn TextMeasurer, mode: Mode) -> Self {
         Self {
             root,
-            _text: text,
+            text,
             mode,
             answers: HashMap::new(),
+            evaluations: HashMap::new(),
+            text_metrics: HashMap::new(),
+            provisional: false,
             #[cfg(debug_assertions)]
             work: Work::default(),
             #[cfg(debug_assertions)]
             requested_keys: HashSet::new(),
+            #[cfg(debug_assertions)]
+            requested_evaluations: HashSet::new(),
             #[cfg(all(test, debug_assertions))]
             double_child_measurement: false,
+            #[cfg(all(test, debug_assertions))]
+            repeat_text_question: false,
+            #[cfg(all(test, debug_assertions))]
+            repartition_wrap: false,
         }
     }
 
@@ -60,8 +81,10 @@ impl<'tree, 'text> Pass<'tree, 'text> {
     pub fn measure(&mut self, offer: Offer) -> Result<Fragment, Diagnostic> {
         #[cfg(debug_assertions)]
         self.reset_work();
-        let result = self.measure_node(self.root, offer);
-        self.answers.clear();
+        let result = self
+            .measure_node(self.root, offer)
+            .map(|layout| layout.publish(self.root, offer));
+        self.clear_memos();
         result
     }
 
@@ -73,7 +96,30 @@ impl<'tree, 'text> Pass<'tree, 'text> {
         #[cfg(debug_assertions)]
         self.reset_work();
         let result = self.ask(node, question);
+        self.clear_memos();
+        result
+    }
+
+    fn clear_memos(&mut self) {
         self.answers.clear();
+        self.evaluations.clear();
+        self.text_metrics.clear();
+        self.provisional = false;
+    }
+
+    fn with_provisional<T>(
+        &mut self,
+        compute: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
+        flag: impl FnOnce(&mut T) -> &mut bool,
+    ) -> Result<T, Diagnostic> {
+        let outer = std::mem::take(&mut self.provisional);
+        let mut result = compute(self);
+        let pending = std::mem::replace(&mut self.provisional, outer);
+        if let Ok(value) = &mut result {
+            let flag = flag(value);
+            *flag |= pending;
+            self.provisional |= *flag;
+        }
         result
     }
 
@@ -84,14 +130,16 @@ impl<'tree, 'text> Pass<'tree, 'text> {
     ) -> Result<Evaluation, Diagnostic> {
         #[cfg(debug_assertions)]
         self.reset_work();
-        let _ = request;
-        Err(pending(node))
+        let result = self.eval(node, request).map(|dry| dry.value);
+        self.clear_memos();
+        result
     }
 
     #[cfg(debug_assertions)]
     fn reset_work(&mut self) {
         self.work.0.clear();
         self.requested_keys.clear();
+        self.requested_evaluations.clear();
     }
 
     fn ask(&mut self, node: &'tree Node, mut question: Question) -> Result<Answer, Diagnostic> {
@@ -118,29 +166,41 @@ impl<'tree, 'text> Pass<'tree, 'text> {
             {
                 self.work.node(node).hits += 1;
             }
+            self.provisional |= answer.provisional;
             return Ok(answer);
         }
         #[cfg(debug_assertions)]
         {
             self.work.node(node).computed += 1;
         }
-        let answer = match &node.builtin {
-            Builtin::FixedBox(size) => Answer {
-                size: Some(fixed_box(node, *size)?[question.axis.index()]),
-                provisional: false,
+        let answer = self.with_provisional(
+            |pass| {
+                let size = pass.answer_size(node, question)?;
+                Ok(Answer {
+                    size,
+                    provisional: false,
+                })
             },
-            Builtin::Padding(edges) => self.padding_answer(node, *edges, question)?,
-            Builtin::Frame(frame) => self.frame_answer(node, frame, question)?,
-            Builtin::Spacer => Answer {
-                size: spacer(node)?.get(question.kind),
-                provisional: false,
-            },
-            Builtin::Row(style) => self.row_answer(node, style, question)?,
-            Builtin::Column(style) => self.column_answer(node, style, question)?,
-            _ => return Err(pending(node)),
-        };
+            |answer| &mut answer.provisional,
+        )?;
         self.answers.insert(key, answer);
         Ok(answer)
+    }
+
+    fn answer_size(&mut self, node: &'tree Node, q: Question) -> Result<Extent, Diagnostic> {
+        match &node.builtin {
+            Builtin::FixedBox(size) | Builtin::Control { size, .. } => {
+                Ok(Some(fixed_box(node, *size)?[q.axis.index()]))
+            }
+            Builtin::Padding(edges) => self.padding_answer(node, *edges, q),
+            Builtin::Frame(frame) => self.frame_answer(node, frame, q),
+            Builtin::Spacer => Ok(spacer(node)?.get(q.kind)),
+            Builtin::Row(style) => self.stack_answer(node, style, q, Axis::Inline),
+            Builtin::Column(style) => self.stack_answer(node, style, q, Axis::Block),
+            Builtin::Wrap(style) => self.wrap_answer(node, style, q),
+            Builtin::Text(text) => self.text_answer(node, text, q),
+            _ => Err(pending(node)),
+        }
     }
 
     fn triple(
@@ -171,22 +231,44 @@ impl<'tree, 'text> Pass<'tree, 'text> {
         })
     }
 
-    fn measure_node(&mut self, node: &'tree Node, offer: Offer) -> Result<Fragment, Diagnostic> {
+    fn measure_node(&mut self, node: &'tree Node, offer: Offer) -> Result<Layout, Diagnostic> {
         offer.validate(node)?;
         #[cfg(debug_assertions)]
         {
             self.work.node(node).measurements += 1;
         }
+        self.with_provisional(
+            |pass| pass.arrange(node, offer, Phase::Final),
+            |f| &mut f.provisional,
+        )
+    }
+
+    fn arrange(
+        &mut self,
+        node: &'tree Node,
+        offer: Offer,
+        phase: Phase,
+    ) -> Result<Layout, Diagnostic> {
         match &node.builtin {
-            Builtin::Padding(edges) => self.measure_padding(node, *edges, offer),
-            Builtin::Frame(frame) => self.measure_frame(node, frame, offer),
+            Builtin::Padding(edges) => self.measure_padding(node, *edges, offer, phase),
+            Builtin::Frame(frame) => self.measure_frame(node, frame, offer, phase),
             Builtin::Spacer => {
                 spacer(node)?;
-                self.measure_fixed_box(node, offer, [0; 2])
+                self.measure_fixed_box(node, offer, phase, [0; 2])
             }
-            Builtin::Row(style) => self.measure_row(node, style, offer),
-            Builtin::Column(style) => self.measure_column(node, style, offer),
-            Builtin::FixedBox(size) => self.measure_fixed_box(node, offer, fixed_box(node, *size)?),
+            Builtin::Row(style) => self.measure_row(node, style, offer, phase),
+            Builtin::Column(style) => self.measure_column(node, style, offer, phase),
+            Builtin::Wrap(style) => self.measure_wrap(node, style, offer, phase),
+            Builtin::FixedBox(size) => {
+                self.measure_fixed_box(node, offer, phase, fixed_box(node, *size)?)
+            }
+            Builtin::Control { size, baselines } => {
+                let mut layout =
+                    self.measure_fixed_box(node, offer, phase, fixed_box(node, *size)?)?;
+                layout.baselines = tagged_baselines(*baselines, layout.size[1]);
+                Ok(layout)
+            }
+            Builtin::Text(text) => self.measure_text(node, text, offer, phase),
             _ => Err(pending(node)),
         }
     }
@@ -195,8 +277,9 @@ impl<'tree, 'text> Pass<'tree, 'text> {
         &self,
         node: &Node,
         offer: Offer,
+        phase: Phase,
         natural: Size,
-    ) -> Result<Fragment, Diagnostic> {
+    ) -> Result<Layout, Diagnostic> {
         let size = Axis::ALL.map(|axis| offer.bounds(axis).clamp(natural[axis.index()]));
         let mut diagnostics = Vec::new();
         for axis in Axis::ALL {
@@ -208,7 +291,7 @@ impl<'tree, 'text> Pass<'tree, 'text> {
                 &mut diagnostics,
             );
         }
-        self.finish(node, offer, size, Vec::new(), [0; 2], diagnostics)
+        self.finish(node, phase, size, Vec::new(), [0; 2], diagnostics)
     }
 
     fn place(
@@ -216,13 +299,34 @@ impl<'tree, 'text> Pass<'tree, 'text> {
         node: &'tree Node,
         offer: Offer,
         offset: Size,
-    ) -> Result<Placement, Diagnostic> {
-        let fragment = self.measure_node(node, offer)?;
+        phase: Phase,
+    ) -> Result<Child<'tree>, Diagnostic> {
+        let layout = match phase {
+            Phase::Final => self.measure_node(node, offer)?,
+            Phase::Dry(selection) => {
+                debug_assert_eq!(offer.axis, Axis::Inline);
+                self.eval(
+                    node,
+                    Evaluate {
+                        inline: offer.definite,
+                        block: BlockQuestion::Range(offer.cross),
+                        selection,
+                        context: offer.context,
+                    },
+                )?
+                .into_layout()
+            }
+        };
         #[cfg(all(test, debug_assertions))]
-        if self.double_child_measurement {
+        if phase == Phase::Final && self.double_child_measurement {
             self.measure_node(node, offer)?;
         }
-        Ok(Placement { offset, fragment })
+        Ok(Child {
+            node,
+            offer,
+            offset,
+            layout,
+        })
     }
 }
 

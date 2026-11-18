@@ -124,7 +124,7 @@ pub struct Baseline {
     pub source: BaselineSource,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Evaluation {
     pub size: [Extent; 2],
     pub first: Option<Baseline>,
@@ -205,11 +205,25 @@ pub struct Edges {
     pub end: Size,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Stack {
     pub gap: Length,
     pub align: Align,
     pub justify: Align,
+}
+
+#[derive(Debug)]
+pub struct Wrap {
+    pub line: Stack,
+    pub line_gap: Length,
+    pub last_align: Align,
+}
+
+#[derive(Debug)]
+pub struct Text {
+    pub content: String,
+    pub paragraph: exact_kernel::text::Paragraph,
+    pub clip: bool,
 }
 
 #[derive(Debug)]
@@ -219,7 +233,13 @@ pub enum Builtin {
     Spacer,
     Row(Stack),
     Column(Stack),
+    Wrap(Wrap),
     FixedBox(Size),
+    Control {
+        size: Size,
+        baselines: [Option<Length>; 2],
+    },
+    Text(Text),
     Pending(String),
 }
 
@@ -230,6 +250,7 @@ pub struct Node {
     pub source: Option<String>,
     pub direction: Direction,
     pub grow: Option<Ratio>,
+    pub align_self: Option<Align>,
     pub builtin: Builtin,
     pub children: Vec<Node>,
 }

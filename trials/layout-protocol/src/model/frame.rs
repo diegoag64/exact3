@@ -194,7 +194,7 @@ impl<'tree> Pass<'tree, '_> {
         node: &'tree Node,
         frame: &Frame,
         q: Question,
-    ) -> Result<Answer, Diagnostic> {
+    ) -> Result<Extent, Diagnostic> {
         let child = child(node)?;
         let rules = self.frame_limits(node, frame, q.context)?;
         let target = rules[q.axis.index()];
@@ -205,26 +205,123 @@ impl<'tree> Pass<'tree, '_> {
         } else if q.axis == Axis::Inline {
             self.frame_child_triple(child, q.axis, None, intrinsic)?
         } else {
-            let width = match (q.cross, fixed[0]) {
-                (Some(width), _) | (None, Some(width)) => width,
-                (None, None) => {
-                    let natural = if rules[0].needs_child() {
-                        self.frame_child_triple(child, Axis::Inline, None, intrinsic)?
-                    } else {
-                        Triple::ZERO
-                    };
-                    rules[0].apply(node, natural)?.ideal
-                }
-            };
-            let block_context = q.context.with_percent([Some(width), fixed[1]]);
-            let inline = self.frame_child_triple(child, Axis::Inline, None, block_context)?;
-            let width = inline_assignment(frame.align[0], width, inline);
+            let (width, block_context) =
+                self.frame_dry_width(node, frame, child, rules, q.cross, q.context)?;
             self.frame_child_triple(child, Axis::Block, Some(width), block_context)?
         };
-        Ok(Answer {
-            size: target.apply(node, child_triple)?.get(q.kind),
-            provisional: false,
-        })
+        Ok(target.apply(node, child_triple)?.get(q.kind))
+    }
+
+    fn frame_dry_width(
+        &mut self,
+        node: &'tree Node,
+        frame: &Frame,
+        child: Option<&'tree Node>,
+        rules: [Limits; 2],
+        cross: Option<Length>,
+        context: Context,
+    ) -> Result<(Length, Context), Diagnostic> {
+        let fixed = rules.map(Limits::fixed);
+        let definitive = cross.or(fixed[0]);
+        let sizing =
+            self.frame_inline_sizing(child, definitive, rules[0], context.with_percent(fixed))?;
+        let width = match definitive {
+            Some(width) => width,
+            None => rules[0].apply(node, sizing.unwrap_or(Triple::ZERO))?.ideal,
+        };
+        let context = context.with_percent([Some(width), fixed[1]]);
+        let inline = self.frame_inline_at(child, context, sizing)?;
+        Ok((inline_assignment(frame.align[0], width, inline), context))
+    }
+
+    fn frame_inline_sizing(
+        &mut self,
+        child: Option<&'tree Node>,
+        definite: Extent,
+        limits: Limits,
+        context: Context,
+    ) -> Result<Option<Triple>, Diagnostic> {
+        if definite.is_none() && limits.needs_child() {
+            self.frame_child_triple(child, Axis::Inline, None, context)
+                .map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn frame_inline_at(
+        &mut self,
+        child: Option<&'tree Node>,
+        context: Context,
+        sizing: Option<Triple>,
+    ) -> Result<Triple, Diagnostic> {
+        #[cfg(all(test, debug_assertions))]
+        let sizing = sizing.filter(|_| !self.repeat_text_question);
+        // The text face and paragraph are resolved independently of percentage bases.
+        if let (Some(child), Some(sizing)) = (child, sizing) {
+            if matches!(child.builtin, Builtin::Text(_)) {
+                return Ok(sizing);
+            }
+        }
+        self.frame_child_triple(child, Axis::Inline, None, context)
+    }
+
+    pub(super) fn frame_kind(
+        &mut self,
+        node: &'tree Node,
+        frame: &Frame,
+        q: Evaluate,
+        kind: Kind,
+    ) -> Result<(Extent, Option<[Baseline; 2]>), Diagnostic> {
+        let child = child(node)?;
+        let rules = self.frame_limits(node, frame, q.context)?;
+        let block = rules[1];
+        let (width, context) =
+            self.frame_dry_width(node, frame, child, rules, Some(q.inline), q.context)?;
+        let stretch = frame.align[1] == Align::Stretch;
+        let natural = if block.needs_child() || stretch {
+            Some(self.frame_child_triple(child, Axis::Block, Some(width), context)?)
+        } else {
+            None
+        };
+        let answer = block
+            .apply(node, natural.unwrap_or(Triple::ZERO))?
+            .get(kind);
+        let Some(height) = answer else {
+            return Ok((None, None));
+        };
+        let Some(child) = child else {
+            return Ok((answer, Some([synthetic(height); 2])));
+        };
+        let child_block = if stretch {
+            let capped = height.min(natural.and_then(|triple| triple.maximum).unwrap_or(height));
+            BlockQuestion::Range(Range::exact(capped))
+        } else if natural
+            .and_then(|triple| triple.get(kind))
+            .is_some_and(|size| size <= height)
+        {
+            BlockQuestion::Kind(kind)
+        } else {
+            BlockQuestion::Range(Range::up_to(Some(height)))
+        };
+        let dry = self.eval(
+            child,
+            Evaluate {
+                inline: width,
+                block: child_block,
+                context,
+                ..q
+            },
+        )?;
+        let child_height = finite(child, dry.value.size[1])?;
+        let metrics = dry
+            .baselines()
+            .expect("finite child evaluation has baselines");
+        let shift = offset(frame.align[1], height, child_height);
+        Ok((
+            answer,
+            Some(donor_baselines(node, height, false, [(shift, metrics)])?),
+        ))
     }
 
     pub(super) fn measure_frame(
@@ -232,7 +329,8 @@ impl<'tree> Pass<'tree, '_> {
         node: &'tree Node,
         frame: &Frame,
         offer: Offer,
-    ) -> Result<Fragment, Diagnostic> {
+        phase: Phase,
+    ) -> Result<Layout, Diagnostic> {
         let child = child(node)?;
         let [inline, block] = self.frame_limits(node, frame, offer.context)?;
         let fixed = [inline.fixed(), block.fixed()];
@@ -247,27 +345,22 @@ impl<'tree> Pass<'tree, '_> {
                 .or_else(|| fixed[1].map(|fixed| block_range.clamp(fixed))),
         ]);
 
+        let sizing = self.frame_inline_sizing(
+            child,
+            inline_range.singleton(),
+            inline,
+            offer.context.with_percent(fixed),
+        )?;
         let (width, inline_limits) = if let Some(width) = inline_range.singleton() {
             (width, None)
         } else {
-            let natural = if inline.needs_child() {
-                self.frame_child_triple(
-                    child,
-                    Axis::Inline,
-                    None,
-                    offer.context.with_percent(fixed),
-                )?
-            } else {
-                Triple::ZERO
-            };
-            let limits = inline.apply(node, natural)?;
+            let limits = inline.apply(node, sizing.unwrap_or(Triple::ZERO))?;
             (
                 inline.choose(node, inline_range, limits, self.mode)?,
                 Some(limits),
             )
         };
-
-        let natural_inline = self.frame_child_triple(child, Axis::Inline, None, child_context)?;
+        let natural_inline = self.frame_inline_at(child, child_context, sizing)?;
         let inline_limits = match inline_limits {
             Some(limits) => limits,
             None => inline.apply(node, natural_inline)?,
@@ -300,13 +393,14 @@ impl<'tree> Pass<'tree, '_> {
                     context: child_context,
                 },
                 [offset(frame.align[0], width, child_width), 0],
+                phase,
             )?;
-            placed.offset[1] = offset(frame.align[1], height, placed.fragment.size[1]);
+            placed.offset[1] = offset(frame.align[1], height, placed.layout.size[1]);
             children.push(placed);
         }
         let mut marks = Vec::new();
         self.mark_minimum(node, Axis::Inline, width, inline_limits.minimum, &mut marks);
         self.mark_minimum(node, Axis::Block, height, block_limits.minimum, &mut marks);
-        self.finish(node, offer, [width, height], children, [0; 2], marks)
+        self.finish(node, phase, [width, height], children, [0; 2], marks)
     }
 }

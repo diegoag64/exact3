@@ -33,7 +33,7 @@ impl<'tree> Pass<'tree, '_> {
         node: &'tree Node,
         edges: Edges,
         q: Question,
-    ) -> Result<Answer, Diagnostic> {
+    ) -> Result<Extent, Diagnostic> {
         let totals = edges.totals(node)?;
         let child = Edges::child(node)?;
         let cross = q.cross.map(|width| (width - totals[0]).max(0));
@@ -45,13 +45,45 @@ impl<'tree> Pass<'tree, '_> {
                 ..q
             },
         )?;
-        Ok(Answer {
-            size: answer
-                .size
-                .map(|size| add(node, size, totals[q.axis.index()]))
-                .transpose()?,
-            provisional: answer.provisional,
-        })
+        answer
+            .size
+            .map(|size| add(node, size, totals[q.axis.index()]))
+            .transpose()
+    }
+
+    pub(super) fn padding_kind(
+        &mut self,
+        node: &'tree Node,
+        edges: Edges,
+        q: Evaluate,
+    ) -> Result<(Extent, Option<[Baseline; 2]>), Diagnostic> {
+        let totals = edges.totals(node)?;
+        let child = Edges::child(node)?;
+        let width = (q.inline - totals[0]).max(0);
+        let child = self.eval(
+            child,
+            Evaluate {
+                inline: width,
+                context: q.context.with_percent([Some(width), None]),
+                ..q
+            },
+        )?;
+        let Some(child_block) = child.value.size[1] else {
+            return Ok((None, None));
+        };
+        let block = add(node, child_block, totals[1])?;
+        let metrics = child
+            .baselines()
+            .expect("finite child evaluation has baselines");
+        Ok((
+            Some(block),
+            Some(donor_baselines(
+                node,
+                block,
+                false,
+                [(edges.start[1], metrics)],
+            )?),
+        ))
     }
 
     pub(super) fn measure_padding(
@@ -59,7 +91,8 @@ impl<'tree> Pass<'tree, '_> {
         node: &'tree Node,
         edges: Edges,
         offer: Offer,
-    ) -> Result<Fragment, Diagnostic> {
+        phase: Phase,
+    ) -> Result<Layout, Diagnostic> {
         let totals = edges.totals(node)?;
         let child = Edges::child(node)?;
         let axis = offer.axis.index();
@@ -75,12 +108,12 @@ impl<'tree> Pass<'tree, '_> {
             })),
             ..offer
         };
-        let child = self.place(child, child_offer, edges.start)?;
+        let child = self.place(child, child_offer, edges.start, phase)?;
         let mut size = [0; 2];
         size[axis] = offer.definite;
         size[cross] = offer
             .cross
-            .clamp(add(node, child.fragment.size[cross], totals[cross])?);
+            .clamp(add(node, child.layout.size[cross], totals[cross])?);
         let mut marks = Vec::new();
         for (i, (axis, code)) in Axis::ALL
             .into_iter()
@@ -88,7 +121,7 @@ impl<'tree> Pass<'tree, '_> {
             .enumerate()
         {
             if child
-                .fragment
+                .layout
                 .diagnostics
                 .iter()
                 .any(|mark| mark.code == code)
@@ -102,6 +135,6 @@ impl<'tree> Pass<'tree, '_> {
                 self.mark_minimum(node, axis, size[i], totals[i], &mut marks);
             }
         }
-        self.finish(node, offer, size, vec![child], edges.end, marks)
+        self.finish(node, phase, size, vec![child], edges.end, marks)
     }
 }
