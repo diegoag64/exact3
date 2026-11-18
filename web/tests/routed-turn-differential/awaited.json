@@ -15,32 +15,6 @@
       ["covered visit is visible before activation","tabs-3-rows-64-covered","release","cold:/",0],
       ["covered visit is visible before activation","tabs-3-rows-8-covered","development","cold:/",0],
       ["covered visit is visible before activation","tabs-3-rows-8-covered","release","cold:/",0]
-    ],
-    "reload discards accepted state": [
-      ["reload discards accepted state","tabs-0-rows-64-covered","development","seed:7",2],
-      ["reload discards accepted state","tabs-0-rows-64-covered","release","seed:7",2],
-      ["reload discards accepted state","tabs-0-rows-64-retired","development","late",5],
-      ["reload discards accepted state","tabs-0-rows-64-retired","release","late",5],
-      ["reload discards accepted state","tabs-0-rows-8-covered","development","seed:7",2],
-      ["reload discards accepted state","tabs-0-rows-8-covered","release","seed:7",2],
-      ["reload discards accepted state","tabs-0-rows-8-retired","development","late",5],
-      ["reload discards accepted state","tabs-0-rows-8-retired","release","late",5],
-      ["reload discards accepted state","tabs-2-rows-64-covered","development","seed:6",2],
-      ["reload discards accepted state","tabs-2-rows-64-covered","release","seed:6",2],
-      ["reload discards accepted state","tabs-2-rows-64-retired","development","late",5],
-      ["reload discards accepted state","tabs-2-rows-64-retired","release","late",5],
-      ["reload discards accepted state","tabs-2-rows-8-covered","development","seed:6",2],
-      ["reload discards accepted state","tabs-2-rows-8-covered","release","seed:6",2],
-      ["reload discards accepted state","tabs-2-rows-8-retired","development","late",5],
-      ["reload discards accepted state","tabs-2-rows-8-retired","release","late",5],
-      ["reload discards accepted state","tabs-3-rows-64-covered","development","seed:7",4],
-      ["reload discards accepted state","tabs-3-rows-64-covered","release","seed:7",4],
-      ["reload discards accepted state","tabs-3-rows-64-retired","development","seed:7",4],
-      ["reload discards accepted state","tabs-3-rows-64-retired","release","seed:7",4],
-      ["reload discards accepted state","tabs-3-rows-8-covered","development","seed:7",4],
-      ["reload discards accepted state","tabs-3-rows-8-covered","release","seed:7",4],
-      ["reload discards accepted state","tabs-3-rows-8-retired","development","seed:7",4],
-      ["reload discards accepted state","tabs-3-rows-8-retired","release","seed:7",4]
     ]
   },
   "UNDECIDED": {

@@ -52,6 +52,12 @@ async function tab({cache=false,viewport=false}={}) {
 historyCommitTests({test,tab,afterAll});
 historyTests({test,tab});linksTests({test,tab});emittedTests({test,tab});keyboardTests({test,tab});
 coldStackTests({test,tab,afterAll});
+for (const mode of ['release','development']) {
+  test(`routed browser reload opens a fresh app with visit history/${mode}`,async()=>{
+    const {browserReload} = await import('../routed-turn-differential/run.mjs');
+    await browserReload(mode);
+  }, 120_000);
+}
 if(process.env.EXACT_ROUTES_SHELL)test('routes shell binds the requested URL before activation',async()=>{
   const {publication}=await import('../routes-publication.mjs'),{siteFor}=await import('../routes-browser.mjs');
   const server=publication(process.env.EXACT_ROUTES_SHELL);

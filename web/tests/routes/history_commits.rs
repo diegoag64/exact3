@@ -127,6 +127,10 @@ component Stack
         ),
         ("scalar-pop", scalar),
         ("scalar-marker", &marker),
+        (
+            "scalar-password",
+            include_str!("history-commits-scalar-password.contract"),
+        ),
     ] {
         fs::write(app.join("app.contract"), source).unwrap();
         for (mode, development) in [("dev", true), ("release", false)] {

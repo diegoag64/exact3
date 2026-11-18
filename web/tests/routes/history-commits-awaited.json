@@ -1,4 +1,6 @@
 {
+  "scalar-password-history/dev": "a scalar history entry excludes the typed password",
+  "scalar-password-history/release": "a scalar history entry excludes the typed password",
   "mounted-visit/dev/pane/ready": null,
   "mounted-visit/dev/pane/many": null,
   "mounted-visit/dev/window/window": null,

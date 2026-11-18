@@ -536,6 +536,11 @@ path serializer. A stateless routed document ships script only where its URL
 can differ from the one the build settled. A resource holds its declared
 placeholder until its reply. A link in a routed page is refused at its href.
 
+A browser reload opens the current URL in a fresh app session because the new
+document initializes transient app state and starts its resource requests
+(LLP 1172.011 E15). Compatible visit history comes from the browser's entries,
+including visit slots on scalar routes (LLP 1172.007 E3 and E4).
+
 ## Pressables and the keyboard
 
 A pressable is the platform's button (LLP 1172.023.000 §1: Pressable, role

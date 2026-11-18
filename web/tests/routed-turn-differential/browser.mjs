@@ -68,6 +68,9 @@ export function site(root) {
       return {
         url:`http://${name}.turn.localhost:${server.port}${job.entry}`,
         work,
+        publish(fixture) {
+          pages.set(name, {...job,fixture,work});
+        },
         close() {
           for (const request of work) request.release();
           pages.delete(name);
@@ -78,14 +81,29 @@ export function site(root) {
   };
 }
 
-function initialize() {
+function initialize(historyAudit) {
+  if (historyAudit) {
+    window.appHistoryBytes = 0;
+    const encoder = new TextEncoder();
+    const presentation = new Set(['scope','router','scroll','focus','focusVisit','focusFrame']);
+    const updateCurrentEntry = navigation.updateCurrentEntry;
+    navigation.updateCurrentEntry = function(options) {
+      const result = updateCurrentEntry.call(this,options);
+      for (const [key,value] of Object.entries(options.state)) {
+        if (presentation.has(key)) continue;
+        const bytes = encoder.encode(typeof value === 'string' ? value : JSON.stringify(value));
+        window.appHistoryBytes += encoder.encode(key).length + bytes.length;
+      }
+      return result;
+    };
+  }
   window.turnCaught = [];
   window.turnVisible = node => !node.closest('[inert],[hidden]') && getComputedStyle(node).visibility === 'visible'
     && (node.getClientRects().length > 0 || getComputedStyle(node).display === 'contents');
   window.turnNode = id => [...document.querySelectorAll(`[data-testid="${CSS.escape(id)}"]`)].find(window.turnVisible);
 }
 
-function snapshot(extraRead) {
+function snapshot({extraRead,historyAudit}) {
   const state = {}, nodes = {}, lists = {}, sections = {}, mounted = [], visibleVisits = [];
   const sorted = object => Object.fromEntries(Object.keys(object).sort().map(key => [key,object[key]]));
   const rows = document.querySelectorAll('[data-testid]');
@@ -130,6 +148,7 @@ function snapshot(extraRead) {
     tabs:raw.tabs ? raw.tabs.map(([name,stack]) => [name,stack.map(shape)])
       : [[raw.stack[0]?.[3],raw.stack.map(shape)]],
   };
+  const field = historyAudit ? window.turnNode('search') : null;
   return {
     url:location.pathname + location.search + location.hash, router,
     nodes:sorted(nodes), state:sorted(state), lists:sorted(lists), sections:sorted(sections),
@@ -137,6 +156,10 @@ function snapshot(extraRead) {
     focus:document.activeElement?.dataset.testid ?? null,
     exceptions:window.turnCaught.length, error:window.turnCaught.at(-1),
     verdict:document.body.exact?.verdict, turns:document.body.turnWork?.turns,
+    ...(historyAudit ? {
+      appBytes:window.appHistoryBytes,
+      field:field && {type:field.type,autocomplete:field.autocomplete},
+    } : {}),
   };
 }
 
@@ -157,7 +180,7 @@ export async function drive(browser, host, jobs) {
     try {
       const page = await context.newPage();
       const cdp = await context.newCDPSession(page);
-      await page.addInitScript(initialize);
+      await page.addInitScript(initialize,jobs.some(job=>job.historyAudit));
       let errors = [], requests = [];
       page.on('pageerror', e => errors.push(e.message));
       page.on('request', request => {
@@ -176,13 +199,13 @@ export async function drive(browser, host, jobs) {
           if (response?.status() !== 200) throw Error(`Publication returned HTTP ${response?.status()}`);
           await cdp.send('Page.resetNavigationHistory');
           const read = async () => {
-            const frame = await page.evaluate(snapshot,job.mutateRead ?? false);
+            const frame = await page.evaluate(snapshot,{extraRead:job.mutateRead,historyAudit:job.historyAudit});
             return {...frame,work:requests.length};
           };
           let finished = 0;
           trace.frames.push(await read());
           for (const step of job.steps) {
-            const before = trace.frames.at(-1);
+            const before = trace.frames.at(-1), stepStart = performance.now();
             let sent = step, dispatched = false;
             if (step.op === 'press') {
               if (job.seed.startsWith('member:') && (step.id.startsWith('add-') || job.fixture === 'back-members')) {
@@ -222,6 +245,14 @@ export async function drive(browser, host, jobs) {
                 },delta);
               }
             } else if (step.op === 'reload') {
+              if (step.foreign) {
+                const stored = await page.evaluate(accepted => {
+                  navigation.updateCurrentEntry({state:{...navigation.currentEntry.getState(),accepted}});
+                  return navigation.currentEntry.getState().accepted;
+                },step.foreign);
+                if (stored !== step.foreign) throw Error('The foreign history field was not installed');
+              }
+              if (step.deploy) served.publish(step.deploy);
               await page.reload({waitUntil:'domcontentloaded',timeout:10000});
               finished = before.work;
             } else if (step.op === 'finish') {
@@ -238,6 +269,7 @@ export async function drive(browser, host, jobs) {
               }
             } else throw Error(`Unknown generated step ${step.op}`);
             const after = await read();
+            if(job.historyAudit)after.ms = performance.now() - stepStart;
             if (step.id === 'start' && after.work > before.work) {
               await waitFor(() => served.work.length >= after.work,
                 'The server did not receive the started resource request');

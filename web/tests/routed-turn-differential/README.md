@@ -82,10 +82,20 @@ and sixty-four rows. The same check refuses both doubled observations.
 | Class | Cause | Default prefixes | Expanded prefixes |
 | --- | --- | ---: | ---: |
 | PRODUCT | A covered visit's content is visible before activation | 14 | 14 |
-| PRODUCT | Reload drops accepted cart, query, option or resource state | 24 | 24 |
 | UNDECIDED | The static viewport binding shows the baked default until Chromium measures the window | 12 | 12 |
 
 The accepted Back property has 290 witnesses across both publication modes.
 The expanded schedules also exercise Back from a parameterised leaf, then
 reload the parent. The canonical parent URL keeps the visit sequence readable
 from its browser entry.
+
+## Reload
+
+A browser reload starts a fresh app session because the document initializes
+transient app state and starts its resource requests again. The differential
+reboots its expanded routes with the router value as the sole carry.
+
+`bun test web/tests/routes/browser.test.mjs -t 'routed browser reload'` checks
+release and development. Expanded routes write zero app snapshot bytes when
+typing into password, one-time-code, payment and opted-out fields, ignore a
+foreign `accepted` field, and request the resource again after a logic change.

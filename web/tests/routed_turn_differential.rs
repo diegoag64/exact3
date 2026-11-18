@@ -278,7 +278,11 @@ fn replay(
                 ))
             }
             Some(Step::Reload) => {
-                runner = boot(plan, viewport, &top.location(), Some(&runner.carry()));
+                let carried = exact_runner::Carried {
+                    router: runner.carry().router,
+                    ..Default::default()
+                };
+                runner = boot(plan, viewport, &top.location(), Some(&carried));
                 requests.clear();
                 reload = true;
                 None

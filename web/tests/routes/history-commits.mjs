@@ -343,7 +343,16 @@ const checks = {
     await click(page, 'increment');
     assert.equal(await page.evaluate("matrix.text('value')"), '1', 'the published page activates');
   },
-
+  async 'scalar-password-history'({page}) {
+    const text = 'test-draft';
+    assert.equal(await page.evaluate("matrix.node('password').type"),'password');
+    await page.evaluate("void matrix.node('password').focus()");
+    await page.call('Input.insertText',{text});
+    assert.equal(await page.evaluate("matrix.node('password').value"),text,'the field accepts the typed value');
+    assert.deepEqual(page.errors(),[],'the field reports no page errors');
+    const stored = await page.evaluate(`navigation.currentEntry.getState()?.visitState?.includes(${JSON.stringify(text)}) === true`);
+    assert.equal(stored,false,'a scalar history entry excludes the typed password');
+  },
   async 'scalar-duplicate-reload'({page}) {
     await click(page, 'next');
     await increment(page, 2);
@@ -1111,6 +1120,7 @@ const specs = [
   ['scalar-forward', {fixture:'scalar-pop', path:'/items/a'}],
   ['scalar-duplicate-reload', {fixture:'scalar-pop'}],
   ['scalar-marker', {fixture:'scalar-marker'}],
+  ['scalar-password-history', {fixture:'scalar-password', path:'/items/a'}],
   ['input-during-held-back'],
   ['synchronous-history-failure'],
   ['asynchronous-refusal'],
