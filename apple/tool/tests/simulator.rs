@@ -1,6 +1,8 @@
 //! Device qualification stays outside the host gate. One command runs every named case.
 #[path = "simulator/geometry.rs"]
 mod geometry;
+#[path = "hourly/mod.rs"]
+mod hourly;
 #[path = "simulator/url.rs"]
 mod url;
 use exact_apple_tool::{

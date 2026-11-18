@@ -14,7 +14,7 @@ fn notes_transport() -> Result<()> {
             row["delivery"] = json!("Ignored");
         }
     }
-    build::prebuild(true)?;
+    crate::hourly::catalogue(true)?;
     let product = build::build_app(
         Options {
             reference: false,

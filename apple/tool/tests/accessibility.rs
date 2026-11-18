@@ -1,5 +1,7 @@
 //! The product screen's roles and states, read through UIKit's accessibility on a simulator,
 //! equal a hand-built UIKit screen of the same content before and after each state change.
+#[path = "hourly/mod.rs"]
+mod hourly;
 use exact_apple_tool::{
     build::{self, Options},
     root,
@@ -11,7 +13,7 @@ use std::fs;
 #[test]
 #[ignore = "builds the product screen and presents it on a dedicated simulator"]
 fn the_product_screen_reads_as_a_hand_built_uikit_screen_through_each_state_change() -> Result<()> {
-    build::prebuild(true)?;
+    hourly::catalogue(true)?;
     let options = Options {
         simulator: true,
         development: true,
@@ -105,7 +107,7 @@ fn the_product_screen_reads_as_a_hand_built_uikit_screen_through_each_state_chan
 #[test]
 #[ignore = "links the product screen's device product from the prepared catalogue"]
 fn the_product_screen_links_the_reader_of_state_and_hello_does_not() -> Result<()> {
-    build::prebuild(false)?;
+    hourly::catalogue(false)?;
     let live = |map: &str, symbol: &str| {
         map.lines()
             .any(|l| l.ends_with(symbol) && !l.starts_with("<<dead>>"))
@@ -188,7 +190,7 @@ fn open_resident(_pid: i32, fixture: &str) -> Result<std::os::unix::net::UnixStr
 #[test]
 #[ignore = "presents an image inside a tab panel in release and in the shared development host"]
 fn images_and_accessibility_share_the_published_state() -> Result<()> {
-    build::prebuild(true)?;
+    hourly::catalogue(true)?;
     let source = mixed_source()?;
     let release = build::build_app_from(
         Options {

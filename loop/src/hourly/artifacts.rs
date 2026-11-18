@@ -22,6 +22,80 @@ struct Cargo {
     build_only: bool,
     run: bool,
 }
+const CARGO_VALUE_FLAGS: &[&str] = &[
+    "-p",
+    "--manifest-path",
+    "--target-dir",
+    "--message-format",
+    "--artifact-dir",
+    "--out-dir",
+    "--package",
+    "--exclude",
+    "--test",
+    "--bench",
+    "--bin",
+    "--example",
+    "--features",
+    "-F",
+    "--target",
+    "--profile",
+    "--config",
+    "-j",
+    "--jobs",
+    "--color",
+];
+const LIBTEST_VALUE_FLAGS: &[&str] =
+    &["--skip", "--test-threads", "--format", "--logfile", "--shuffle-seed", "--color", "-Z"];
+
+fn has_positional(words: &[String], options: &[&str]) -> bool {
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        if options.contains(&word.as_str()) {
+            words.next();
+        } else if !word.starts_with('-') {
+            return true;
+        }
+    }
+    false
+}
+
+fn names_tests(text: &str) -> bool {
+    let Some(words) = shlex::split(text) else { return false };
+    words.split(|word| matches!(word.as_str(), "&&" | "||" | ";" | "|")).any(|command| {
+        let Some(i) = command.windows(2).position(|pair| pair == ["cargo", "test"]) else {
+            return false;
+        };
+        let args = &command[i + 2..];
+        if args.iter().any(|w| matches!(w.as_str(), "--no-run" | "--list" | "--help" | "-h")) {
+            return false;
+        }
+        let separator = args.iter().position(|w| w == "--").unwrap_or(args.len());
+        has_positional(&args[..separator], CARGO_VALUE_FLAGS)
+            || has_positional(args.get(separator + 1..).unwrap_or_default(), LIBTEST_VALUE_FLAGS)
+    })
+}
+
+pub(crate) fn libtest_count(log: &str) -> u64 {
+    log.lines()
+        .filter_map(|line| {
+            let (number, kind) = line.strip_prefix("running ")?.split_once(' ')?;
+            matches!(kind.trim_end(), "test" | "tests")
+                .then(|| number.parse::<u64>().ok())
+                .flatten()
+        })
+        .sum()
+}
+
+pub(crate) fn refuse_empty_tests(text: &str, output: &mut Output) {
+    if output.success && names_tests(text) && libtest_count(&output.log) == 0 {
+        output.success = false;
+        output.code = Some(1);
+        output.log.push_str(
+            "\ntest-filter-empty: no named test ran; update the row to match a test in its harness",
+        );
+    }
+}
+
 fn parse(text: &str) -> Option<Cargo> {
     if text.contains(['$', '\n', '\r', ';', '|', '&', '<', '>', '`']) {
         return None;
@@ -63,28 +137,11 @@ fn parse(text: &str) -> Option<Cargo> {
     let build_only = !matches!(words[1].as_str(), "test" | "run")
         || words.iter().any(|w| matches!(w.as_str(), "--no-run" | "--doc"));
     // Positional filters belong to libtest, not the compilation request.
-    let values = [
-        "-p",
-        "--package",
-        "--exclude",
-        "--test",
-        "--bench",
-        "--bin",
-        "--example",
-        "--features",
-        "-F",
-        "--target",
-        "--profile",
-        "--config",
-        "-j",
-        "--jobs",
-        "--color",
-    ];
     let mut i = 2;
     let mut args = args;
     let mut filters = 0;
     while i < words.len() {
-        if values.contains(&words[i].as_str()) {
+        if CARGO_VALUE_FLAGS.contains(&words[i].as_str()) {
             i += 2;
         } else if words[i].starts_with('-') {
             i += 1;
@@ -472,6 +529,10 @@ pub(super) struct Guard {
     target: Option<PathBuf>,
     tools: Option<String>,
     pub native_cache: bool,
+    pub prebuilt: Vec<String>,
+    pub publishes: Option<String>,
+    pub shared_products: Vec<String>,
+    pub simulator: bool,
     #[cfg(debug_assertions)]
     audit: PathBuf,
 }
@@ -520,6 +581,30 @@ fi
             std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755))
                 .map_err(|e| e.to_string())?;
         }
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let xcrun = directory.path().join("xcrun");
+            let path = quote(&std::env::var("PATH").map_err(|e| e.to_string())?);
+            let script = format!(
+                r#"#!/bin/sh
+case "${{1-}}:${{2-}}" in
+ simctl:create|simctl:boot)
+  if [ "${{EXACT_HOURLY_SIMULATOR-}}" != 1 ]; then
+   echo "simulator-unreserved: declare simulator for this row before calling simctl $2" >&2
+   exit 125
+  fi ;;
+esac
+export PATH={path}
+exec xcrun "$@"
+"#
+            );
+            std::fs::write(&xcrun, script)
+                .and_then(|()| {
+                    std::fs::set_permissions(&xcrun, std::fs::Permissions::from_mode(0o755))
+                })
+                .map_err(|e| e.to_string())?;
+        }
         let mut paths = vec![directory.path().to_path_buf()];
         paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
         let path = std::env::join_paths(paths).map_err(|e| e.to_string())?;
@@ -532,6 +617,10 @@ fi
             target: None,
             tools: None,
             native_cache: false,
+            prebuilt: vec![],
+            publishes: None,
+            shared_products: vec![],
+            simulator: false,
             #[cfg(debug_assertions)]
             audit,
         })
@@ -562,6 +651,12 @@ fi
             command.env_remove("CARGO_TARGET_DIR").env_remove("EXACT_HOURLY_PRIVATE_TARGET");
         }
         command.env("EXACT_HOURLY_NATIVE_CACHE", u8::from(self.native_cache).to_string());
+        command.env("EXACT_HOURLY_PREBUILT", self.prebuilt.join(" "));
+        command.env("EXACT_HOURLY_PUBLISHES", self.publishes.as_deref().unwrap_or(""));
+        command.env("EXACT_HOURLY_SIMULATOR", if self.simulator { "1" } else { "0" });
+        command.env("EXACT_HOURLY_SWIFT_CACHE", self.directory.path().join("swift-cache"));
+        command.env("EXACT_HOURLY_PRODUCTS", self.directory.path().join("products"));
+        command.env("EXACT_HOURLY_SHARED_PRODUCTS", self.shared_products.join(" "));
         command.env_remove("EXACT_TEST_TOOLS");
         command.envs(self.tools.as_ref().map(|tools| ("EXACT_TEST_TOOLS", tools)));
         if let Some(target) = &self.target {

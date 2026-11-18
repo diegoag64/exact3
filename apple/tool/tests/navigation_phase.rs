@@ -15,38 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 fn prepare_native() -> Result<()> {
-    prepare_catalogues(&[
-        "exact-apple-session",
-        "exact-apple-inputs",
-        "exact-apple-transport",
-        "exact-apple-images",
-    ])
-}
-fn prepare_catalogues(packages: &[&str]) -> Result<()> {
-    for &package in packages {
-        exact_apple_tool::run(
-            "cargo",
-            &exact_apple_tool::strings(&[
-                "rustc",
-                "--locked",
-                "-p",
-                package,
-                "--release",
-                "--lib",
-                "--target",
-                "aarch64-apple-ios-sim",
-                "--crate-type",
-                "staticlib",
-                "--target-dir",
-                "target/skelios/rust-native",
-                "--config",
-                "apple/tool/release.toml",
-                "--config",
-                "build.rustflags=['--cfg','exact_typography','--cfg','exact_native']",
-            ]),
-        )?;
-    }
-    Ok(())
+    build::prebuild(true)
 }
 struct Measure;
 impl Platform for Measure {
@@ -594,7 +563,7 @@ fn finish(case: &str, failures: &[Checkpoint]) {
 #[test]
 #[ignore = "compares three cold URLs and six live ordered pairs on an owned simulator"]
 fn live_and_cold_tab_urls_match_the_hostless_engine() -> Result<()> {
-    prepare_catalogues(&["exact-apple-session", "exact-apple-inputs"])?;
+    prepare_native()?;
     let source = source("urls", "", false, false);
     let mut device = Simulator::named(&format!("phase-url-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
@@ -720,12 +689,7 @@ fn auto_chrome_matches_at_each_tab_root() -> Result<()> {
         false,
     );
     let plan = contract::compile_path(&source).unwrap();
-    let catalogue = if exact_apple_tool::selection::native(&plan, "Image") {
-        "exact-apple-images"
-    } else {
-        "exact-apple-session"
-    };
-    prepare_catalogues(&[catalogue])?;
+    prepare_native()?;
     let mut device = Simulator::named(&format!("phase-auto-{}", std::process::id()))?;
     let mut findings = Vec::new();
     for development in [true, false] {
@@ -792,7 +756,7 @@ fn check_dialog(row: &Value, expected: [bool; 5]) -> Result<()> {
 #[test]
 #[ignore = "reads visit and session sheet presentation during live tab navigation"]
 fn visit_dialog_follows_its_tab_and_session_dialog_stays_presented() -> Result<()> {
-    prepare_catalogues(&["exact-apple-session"])?;
+    prepare_native()?;
     let source = source_with(
         include_str!("navigation/visit_dialog.contract"),
         "visit-dialog",
@@ -897,7 +861,7 @@ fn check_sibling_hits(walk: &Value) -> Result<()> {
 #[test]
 #[ignore = "checks hit order around a stationary navigation view on UIKit"]
 fn two_sibling_reorders_preserve_a_stationary_navigation_view() -> Result<()> {
-    prepare_catalogues(&["exact-apple-session"])?;
+    prepare_native()?;
     let source = source_with(
         include_str!("navigation/stationary_siblings.contract"),
         "stationary-siblings",
@@ -951,7 +915,7 @@ fn two_sibling_reorders_preserve_a_stationary_navigation_view() -> Result<()> {
 #[test]
 #[ignore = "compiles development and release route-free viewport products with the iOS SDK"]
 fn route_free_viewport_products_compile() -> Result<()> {
-    prepare_catalogues(&["exact-apple-session"])?;
+    prepare_native()?;
     let source = source_with(
         include_str!("navigation/route_free_viewport.contract"),
         "route-free-viewport",
@@ -1044,7 +1008,7 @@ fn work_misses(counts: [u64; 4], depth: usize) -> Vec<&'static str> {
 #[test]
 #[ignore = "counts UIKit work across retained tab sizes and compares development and release screens"]
 fn tab_selection_touches_only_the_departed_and_entered_tabs() -> Result<()> {
-    prepare_catalogues(&["exact-apple-inputs"])?;
+    prepare_native()?;
     let mut device = Simulator::named(&format!("phase-law-{}", std::process::id()))?;
     let mut failures = Vec::new();
     let mut readings = Vec::new();
@@ -1232,4 +1196,16 @@ fn cost_fixtures_accept_every_generated_route() {
         }
     }
     assert_eq!(accepted, 20);
+}
+
+#[path = "../../../session/ios/tests/support/shard_list.rs"]
+mod shard_list;
+
+#[test]
+fn ignored_painted_navigation_shards_cover_the_harness() {
+    shard_list::assert_ignored_shards(
+        &root(),
+        "cargo test -p exact-apple-tool --test navigation_phase",
+        &[],
+    );
 }

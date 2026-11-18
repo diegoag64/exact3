@@ -6,6 +6,7 @@ use crate::process::{capture, shell, tail, Output};
 use crate::units::Units;
 use crate::write_json;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,10 @@ pub struct Record {
     pub passed_count: usize,
     pub failed_count: usize,
     pub skipped_count: usize,
+    #[serde(default)]
+    pub refused_count: usize,
+    #[serde(default)]
+    pub refused_by_publisher: BTreeMap<String, usize>,
     /// Red rows awaiting a named event, counted neither passed nor failed.
     #[serde(default)]
     pub awaited_count: usize,
@@ -88,6 +93,8 @@ pub struct Command {
     #[serde(default)]
     pub processor_seconds: f64,
     pub log_tail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_by: Option<String>,
     pub readings_ms: Vec<u64>,
     #[serde(default)]
     pub budget_judged: bool,
@@ -97,6 +104,8 @@ pub struct Command {
     pub resources: Vec<String>,
     #[serde(default)]
     pub shared_resources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simulator_slots: Option<usize>,
     #[serde(default)]
     pub build_seconds: f64,
     #[serde(default)]
@@ -187,6 +196,10 @@ fn hourly_run(
             Some(AwaitedRow { command: c.command.clone(), awaited })
         })
         .collect();
+    let mut refused_by_publisher = BTreeMap::new();
+    for publisher in commands.iter().filter_map(|c| c.refused_by.as_ref()) {
+        *refused_by_publisher.entry(publisher.clone()).or_insert(0) += 1;
+    }
     let record = Record {
         #[cfg(debug_assertions)]
         dispatch_work: commands.iter().fold(DispatchWork::default(), |mut total, c| {
@@ -222,6 +235,8 @@ fn hourly_run(
         passed_count: commands.iter().filter(|c| c.status == "passed").count(),
         failed_count: commands.iter().filter(|c| c.status == "failed").count(),
         skipped_count: commands.iter().filter(|c| c.status == "skipped").count(),
+        refused_count: refused_by_publisher.values().sum(),
+        refused_by_publisher,
         awaited_count: awaited_rows.len(),
         awaited: awaited_rows,
         revision,
@@ -234,7 +249,10 @@ fn hourly_run(
     std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
     let path = directory.join(format!("{}.json", record.revision));
     write_json(&path, &record)?;
-    eprintln!("hourly: {} passed, {} failed, {} skipped; makespan {:.3} s; processor {:.3} s; quiet {:.3} s", record.passed_count, record.failed_count, record.skipped_count, record.makespan_seconds, record.processor_seconds, record.quiet_seconds);
+    eprintln!("hourly: {} passed, {} failed, {} refused, {} skipped; makespan {:.3} s; processor {:.3} s; quiet {:.3} s", record.passed_count, record.failed_count, record.refused_count, record.skipped_count, record.makespan_seconds, record.processor_seconds, record.quiet_seconds);
+    for (publisher, count) in &record.refused_by_publisher {
+        eprintln!("hourly: {count} readers refused by publisher {publisher}");
+    }
     Ok((record, path))
 }
 
@@ -260,6 +278,8 @@ fn commands_for(units: &Units) -> Vec<Command> {
                         p.requires == unit.requires
                             && p.build_prepare == unit.build_prepare
                             && p.tool_build == unit.tool_build
+                            && p.publishes == unit.publishes
+                            && p.prebuilt == unit.prebuilt
                             && p.unavailable_exit == unit.unavailable_exit
                             && p.awaited == unit.awaited
                     },
@@ -322,19 +342,15 @@ fn run_one(
                 }
             };
             if prepared {
+                let check = unit.map_or(command.command.as_str(), |u| u.check.as_str());
+                artifacts::refuse_empty_tests(check, &mut output);
                 if let Some(ceiling) = unit.and_then(|u| u.max_format_files) {
                     crate::measure::format_drift(&mut output, ceiling);
                 }
             }
             #[cfg(debug_assertions)]
             {
-                command.test_cases += output
-                    .log
-                    .lines()
-                    .filter_map(|l| {
-                        l.strip_prefix("running ")?.split_once(' ')?.0.parse::<u64>().ok()
-                    })
-                    .sum::<u64>();
+                command.test_cases += artifacts::libtest_count(&output.log);
             }
             command.seconds += output.elapsed_ms as f64 / 1000.0;
 
@@ -418,7 +434,7 @@ fn prepare_shared(
 ) -> (Vec<Option<artifacts::Plan>>, bool) {
     let deadline = start + Duration::from_secs(365 * 24 * 3600);
     let mut plans = Vec::new();
-    let mut compiled = std::collections::BTreeMap::<String, artifacts::Plan>::new();
+    let mut compiled = std::collections::BTreeMap::<(bool, String), artifacts::Plan>::new();
     for (i, command) in commands.iter_mut().enumerate() {
         let unit = unit_for(units, command);
         // Preparation belongs to the row's admitted execution, not compilation.
@@ -444,6 +460,8 @@ fn prepare_shared(
                 }
             }
             if let Some(key) = artifact_key(unit, check) {
+                let separate = unit.is_some_and(product_phase);
+                let key = (separate, key);
                 command.execution = "artifacts".into();
                 if let Some(plan) = compiled.get(&key) {
                     return Ok(Some(plan.for_command(check)));
@@ -452,12 +470,13 @@ fn prepare_shared(
                 {
                     command.dispatch_work.build_requests += 1;
                 }
+                let native_artifacts = root.join("target/hourly/prebuilt-artifacts");
                 let plan = artifacts::Plan::build(
                     root,
                     check,
                     &storage.join(i.to_string()),
                     deadline,
-                    None,
+                    separate.then_some(native_artifacts.as_path()),
                 )?;
                 command.processor_seconds += plan.build_cpu as f64 / 1000.0;
                 if plan.cacheable() {
@@ -525,6 +544,11 @@ fn jobs_for(units: &Units, commands: &[Command]) -> Vec<schedule::Job> {
         serde_json::from_str::<Vec<schedule::Job>>(include_str!("hourly/recorded-additions.json"))
             .expect("supplemental scheduling fixture"),
     );
+    let publishers: std::collections::BTreeMap<_, _> = commands
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| Some((unit_for(units, c)?.publishes.as_deref()?, i)))
+        .collect();
     commands
         .iter()
         .map(|c| {
@@ -532,9 +556,16 @@ fn jobs_for(units: &Units, commands: &[Command]) -> Vec<schedule::Job> {
             schedule::Job {
                 command: c.command.clone(),
                 simulator_limit: units.simulator_limit,
-                reads: vec![],
+                reads: unit.map_or_else(Vec::new, |u| u.prebuilt.clone()),
+                publishes: unit.is_some_and(|u| u.publishes.is_some()),
+                after: unit
+                    .into_iter()
+                    .flat_map(|u| &u.prebuilt)
+                    .map(|name| publishers[name.as_str()])
+                    .collect(),
+                simulator_slots: unit.and_then(|u| u.simulator_slots).unwrap_or(1),
                 seconds: unit.and_then(|u| u.hourly_seconds).unwrap_or_else(|| {
-                    recorded.iter().find(|j| j.command == c.command).map_or_else(
+                    recorded.iter().rev().find(|j| j.command == c.command).map_or_else(
                         || unit.and_then(|u| u.measured_ms).unwrap_or(0) as f64 / 1000.0,
                         |j| j.seconds,
                     )
@@ -558,8 +589,13 @@ fn jobs_for(units: &Units, commands: &[Command]) -> Vec<schedule::Job> {
 fn early_row(units: &Units, c: &Command, j: &schedule::Job) -> bool {
     !j.quiet
         && !j.exclusive.iter().any(|r| r == "build-directory")
-        && unit_for(units, c)
-            .is_some_and(|u| u.builds.is_some() || artifact_key(Some(u), &u.check).is_some())
+        && unit_for(units, c).is_some_and(|u| {
+            !product_phase(u) && (u.builds.is_some() || artifact_key(Some(u), &u.check).is_some())
+        })
+}
+
+fn product_phase(unit: &crate::units::Unit) -> bool {
+    unit.publishes.is_some() || !unit.prebuilt.is_empty()
 }
 
 fn artifact_key(unit: Option<&crate::units::Unit>, check: &str) -> Option<String> {
@@ -567,7 +603,10 @@ fn artifact_key(unit: Option<&crate::units::Unit>, check: &str) -> Option<String
         unit.is_none_or(|u| {
             u.prepare.is_none()
                 && !artifacts::undeclared(u)
-                && (u.builds.is_none() || u.build_prepare.is_some() || u.tool_build.is_some())
+                && (u.builds.is_none()
+                    || u.build_prepare.is_some()
+                    || u.tool_build.is_some()
+                    || product_phase(u))
         })
     })
 }
@@ -586,8 +625,11 @@ fn compilation_job(
                     .filter(|(i, _)| {
                         let unit = unit_for(units, &commands[*i]);
                         !early[*i]
-                            && unit
-                                .is_none_or(|u| u.build_prepare.is_none() && u.tool_build.is_none())
+                            && unit.is_none_or(|u| {
+                                !product_phase(u)
+                                    && u.build_prepare.is_none()
+                                    && u.tool_build.is_none()
+                            })
                             && artifact_key(
                                 unit,
                                 unit.map_or(commands[*i].command.as_str(), |u| &u.check),
@@ -632,6 +674,9 @@ fn parallel(
         jobs.iter().zip(commands.iter()).map(|(j, c)| early_row(units, c, j)).collect();
     for (command, job) in commands.iter_mut().zip(&jobs) {
         command.resources = job.exclusive.clone();
+        command.shared_resources = job.reads.clone();
+        command.simulator_slots =
+            job.exclusive.iter().any(|r| r == "simulator").then_some(job.simulator_slots);
     }
     let compilation = jobs.len();
     jobs.push(compilation_job(units, commands, &jobs, &early));
@@ -660,13 +705,46 @@ fn parallel(
             let _ = build_send.send(Done::Built(building, plans, stopped));
         });
         let mut plans: Vec<Option<artifacts::Plan>> = vec![None; commands.len()];
+        let mut completed = vec![false; commands.len()];
         let mut built = false;
         loop {
+            if built {
+                pending.retain(|&i| {
+                    #[cfg(debug_assertions)]
+                    {
+                        visits += 1;
+                    }
+                    let failed = jobs[i]
+                        .after
+                        .iter()
+                        .copied()
+                        .find(|&p| completed[p] && commands[p].status != "passed");
+                    if let Some(p) = failed {
+                        let publisher = commands[p].command.clone();
+                        let reason = format!(
+                            "refused: publisher {publisher} failed; fix it and rerun hourly"
+                        );
+                        commands[i].status = "refused".into();
+                        commands[i].refused_by = Some(publisher);
+                        commands[i].log_tail = Some(reason);
+                    }
+                    failed.is_none()
+                });
+            }
             while !interrupted && active.len() + usize::from(!built) < workers {
                 let indices: Vec<_> =
                     active.iter().map(|r| r.0).chain((!built).then_some(compilation)).collect();
-                let eligible: Vec<_> =
-                    pending.iter().copied().filter(|&i| early[i] || built).collect();
+                let eligible: Vec<_> = pending
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        #[cfg(debug_assertions)]
+                        {
+                            visits += 1;
+                        }
+                        (early[i] || built) && jobs[i].after.iter().all(|&p| completed[p])
+                    })
+                    .collect();
                 let Some(i) = schedule::next_counted(&jobs, &eligible, &indices, false, || {
                     #[cfg(debug_assertions)]
                     {
@@ -694,6 +772,8 @@ fn parallel(
                 let send = send.clone();
                 let mut plan = plans[i].clone();
                 let is_early = early[i];
+                let simulator = jobs[i].exclusive.iter().any(|r| r == "simulator");
+                let test_threads = if simulator { 1 } else { test_threads };
                 let resource = jobs[i]
                     .exclusive
                     .iter()
@@ -701,6 +781,12 @@ fn parallel(
                     .or_else(|| jobs[i].exclusive.first())
                     .cloned()
                     .unwrap_or_else(|| "private".into());
+                let shared_products = jobs[i]
+                    .exclusive
+                    .iter()
+                    .filter(|r| r.starts_with("target/skelios/"))
+                    .cloned()
+                    .collect();
                 let storage_path = storage.path();
                 let alone = jobs[i].quiet
                     || jobs[i].exclusive.iter().any(|r| r == "checkout")
@@ -723,8 +809,13 @@ fn parallel(
                     );
                     let interrupted = match result {
                         Ok(mut guard) => {
+                            guard.shared_products = shared_products;
+                            guard.simulator = simulator;
                             guard.native_cache = unit.is_some_and(|u| u.exclusive.iter().any(|r| r.starts_with("cache:apple-") || r == "cache:carrier"));
-                            if is_early && unit.is_some_and(|u| artifacts::Plan::key(&u.check).is_some())
+                            guard.prebuilt = unit.map_or_else(Vec::new, |u| u.prebuilt.clone());
+                            guard.publishes = unit.and_then(|u| u.publishes.clone());
+                            if unit.is_some_and(|u| product_phase(u) && u.prepare.is_none())
+                                || is_early && unit.is_some_and(|u| artifacts::Plan::key(&u.check).is_some())
                                 || plan.is_some() && !unit.is_some_and(|u| u.builds.is_some() && !artifacts::undeclared(u))
                             {
                                 guard.own_target(
@@ -827,17 +918,23 @@ fn parallel(
                     }
                     plans = ready;
                     for (i, plan) in plans.iter().enumerate().filter(|(i, _)| !early[*i]) {
-                        if plan.is_some() {
+                        if plan.is_some()
+                            && !unit_for(units, &commands[i]).is_some_and(product_phase)
+                        {
                             jobs[i].reads.push("build-directory".into());
                             commands[i].shared_resources = jobs[i].reads.clone();
                         }
                     }
                     built = true;
                     interrupted |= stopped;
+                    for &i in &pending {
+                        completed[i] = commands[i].status != "not_started";
+                    }
                     pending.retain(|&i| commands[i].status == "not_started");
                 }
                 Done::Ran(i, command, stopped) => {
                     commands[i] = *command;
+                    completed[i] = true;
                     interrupted |= stopped;
                     active.retain(|r| r.0 != i);
                 }
@@ -889,3 +986,6 @@ mod measurements;
 
 #[cfg(test)]
 mod regressions_tests;
+
+#[cfg(test)]
+pub(crate) mod apple_trace_tests;

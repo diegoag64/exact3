@@ -2,6 +2,14 @@ use super::super::super::{self as hourly, schedule, Command};
 use crate::units::Units;
 use serde::Deserialize;
 
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Evidence {
+    #[default]
+    Measured,
+    Apportioned,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Timing {
@@ -10,6 +18,8 @@ struct Timing {
     build_prepare: Option<String>,
     seconds: f64,
     build_seconds: f64,
+    #[serde(default)]
+    evidence: Evidence,
 }
 
 fn recorded_duration<'a>(
@@ -17,7 +27,7 @@ fn recorded_duration<'a>(
     command: &str,
     build_prepare: Option<&str>,
 ) -> Result<&'a Timing, String> {
-    timings.iter().find(|t| t.command == command && t.build_prepare.as_deref() == build_prepare)
+    timings.iter().rev().find(|t| t.command == command && t.build_prepare.as_deref() == build_prepare)
         .ok_or_else(|| format!("recorded duration missing for {command}; build_prepare={build_prepare:?}; record fresh phase durations"))
 }
 
@@ -28,6 +38,7 @@ fn changed_preparation_requires_a_fresh_recorded_duration() {
         build_prepare: Some("true".into()),
         seconds: 1.0,
         build_seconds: 2.0,
+        evidence: Evidence::Measured,
     }];
     assert!(recorded_duration(&timings, "true", Some("true")).is_ok());
     let refusal = recorded_duration(&timings, "true", Some("false")).err();
@@ -44,13 +55,17 @@ fn replay(jobs: &[schedule::Job], durations: &[f64], early: &[bool], compile: f6
     let mut pending: Vec<_> = (0..compilation).collect();
     let mut active = vec![(compilation, compile)];
     let mut runs = vec![(compilation, 0.0, compile)];
+    let mut completed = vec![false; jobs.len()];
     let mut now = 0.0;
     let mut visits = 0_u64;
     while !pending.is_empty() || !active.is_empty() {
         while active.len() < 18 {
             let building = active.iter().any(|r| r.0 == compilation);
-            let eligible: Vec<_> =
-                pending.iter().copied().filter(|&i| early[i] || !building).collect();
+            let eligible: Vec<_> = pending
+                .iter()
+                .copied()
+                .filter(|&i| (early[i] || !building) && jobs[i].after.iter().all(|&p| completed[p]))
+                .collect();
             let indices: Vec<_> = active.iter().map(|r| r.0).collect();
             let Some(i) = schedule::next_counted(jobs, &eligible, &indices, false, || visits += 1)
             else {
@@ -62,6 +77,9 @@ fn replay(jobs: &[schedule::Job], durations: &[f64], early: &[bool], compile: f6
             active.push((i, end));
         }
         now = active.iter().map(|r| r.1).min_by(f64::total_cmp).expect("schedule progresses");
+        for &(i, end) in &active {
+            completed[i] |= end <= now;
+        }
         active.retain(|r| r.1 > now);
     }
     let n = jobs.len() as u64;
@@ -87,6 +105,7 @@ fn accepts(
             end <= ceiling
                 && (end - start - durations[i]).abs() < 0.000001
                 && end >= start
+                && jobs[i].after.iter().all(|p| runs.iter().any(|r| r.0 == *p && r.2 <= start))
                 && runs.iter().all(|&(j, a, b)| {
                     i == j
                         || start >= b
@@ -103,7 +122,16 @@ fn accepts(
                         .filter(|&&(j, a, b)| {
                             a <= start && start < b && jobs[j].exclusive.contains(resource)
                         })
-                        .count()
+                        .map(
+                            |&(j, _, _)| {
+                                if resource == "simulator" {
+                                    jobs[j].simulator_slots
+                                } else {
+                                    1
+                                }
+                            },
+                        )
+                        .sum::<usize>()
                         <= if resource == "simulator" { jobs[i].simulator_limit } else { 1 }
                 })
         })
@@ -111,6 +139,34 @@ fn accepts(
 
 fn finish(runs: &[Run]) -> f64 {
     runs.iter().map(|r| r.2).max_by(f64::total_cmp).unwrap()
+}
+
+fn simulator_chain(jobs: &[schedule::Job], durations: &[f64]) -> (f64, f64) {
+    let (mut jobs, mut durations): (Vec<_>, Vec<_>) = jobs
+        .iter()
+        .zip(durations)
+        .filter(|(job, _)| job.exclusive.iter().any(|r| r == "simulator"))
+        .map(|(job, &duration)| {
+            let mut job = job.clone();
+            job.after.clear();
+            (job, duration)
+        })
+        .unzip();
+    let sum = durations.iter().sum();
+    jobs.push(schedule::Job::default());
+    durations.push(0.0);
+    let runs = replay(&jobs, &durations, &vec![true; jobs.len()], 0.0);
+    (finish(&runs), sum)
+}
+
+fn accepts_simulator_chain(jobs: &[schedule::Job], durations: &[f64]) -> Result<(), String> {
+    let (chain, sum) = simulator_chain(jobs, durations);
+    println!("SIMULATOR_CHAIN chain={chain:.3}s sum={sum:.3}s share={:.2}%", 100.0 * chain / sum);
+    if sum > 0.0 && chain <= 0.55 * sum {
+        Ok(())
+    } else {
+        Err(format!("simulator chain {chain:.3}s exceeds 55% of {sum:.3}s"))
+    }
 }
 
 fn print_critical_paths(jobs: &[schedule::Job], runs: &[Run], durations: &[f64], cold: bool) {
@@ -198,18 +254,28 @@ pub(super) fn acceptance() {
                 .iter()
                 .any(|c| c.command == t.command && preparation(c) == t.build_prepare.as_deref())
         })
-        .map(|t| &t.command)
+        .map(|t| (&t.command, &t.build_prepare))
         .collect();
-    assert_eq!(rows.len() + retired.len(), timings.len());
+    let superseded = timings
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| {
+            timings[i + 1..]
+                .iter()
+                .any(|later| later.command == t.command && later.build_prepare == t.build_prepare)
+        })
+        .count();
+    let retired = retired.into_iter().collect::<std::collections::BTreeSet<_>>().len();
+    assert_eq!(rows.len() + retired + superseded, timings.len());
     println!(
-        "REPLAY_COVERAGE original=255 supplemental={} retired={} current={}",
+        "REPLAY_COVERAGE original=255 supplemental={} retired={retired} superseded={superseded} current={}",
         timings.len() - 255,
-        retired.len(),
         rows.len()
     );
     for (i, (command, job)) in commands.iter().zip(&mut jobs).enumerate() {
         let unit = hourly::unit_for(&units, command);
         if !early[i]
+            && !unit.is_some_and(hourly::product_phase)
             && hourly::artifact_key(unit, unit.map_or(command.command.as_str(), |u| &u.check))
                 .is_some()
         {
@@ -238,19 +304,22 @@ pub(super) fn acceptance() {
     jobs.push(hourly::compilation_job(&units, &commands, &jobs, &early));
     jobs.last_mut().unwrap().command = "shared Cargo compilation".into();
     for cold in [false, true] {
-        let compile: f64 = if cold {
+        let compile_for = |estimates| {
+            if !cold {
+                return 0.0;
+            }
             rows.iter()
                 .enumerate()
-                .filter(|(i, _)| {
-                    !early[*i]
+                .filter(|(i, timing)| {
+                    (estimates || timing.evidence == Evidence::Measured)
+                        && !early[*i]
                         && hourly::unit_for(&units, &commands[*i])
                             .is_none_or(|u| u.build_prepare.is_none())
                 })
                 .map(|(_, t)| t.build_seconds)
-                .sum()
-        } else {
-            0.0
+                .sum::<f64>()
         };
+        let compile = compile_for(true);
         // Tool path exports subdivide the tool work already inside these recorded commands.
         let mut durations: Vec<_> = rows
             .iter()
@@ -271,10 +340,31 @@ pub(super) fn acceptance() {
             .collect();
         durations.push(compile);
         let runs = replay(&jobs, &durations, &early, compile);
-        // The calibrated vectors row is on the critical path even with an independent matrix.
-        let ceiling = 7629.0;
-        println!("REPLAY_MAKESPAN {} {:.6}", if cold { "cold" } else { "warm" }, finish(&runs));
+        let temperature = if cold { "cold" } else { "warm" };
+        let measured_compile = compile_for(false);
+        let mut measured_jobs = jobs.clone();
+        let mut measured = durations.clone();
+        let mut apportioned = 0;
+        for (i, t) in rows.iter().enumerate() {
+            if t.evidence == Evidence::Apportioned {
+                measured_jobs[i].seconds = 0.0;
+                measured[i] = 0.0;
+                apportioned += 1;
+            }
+        }
+        *measured.last_mut().unwrap() = measured_compile;
+        let measured_runs = replay(&measured_jobs, &measured, &early, measured_compile);
+        // Both ceilings round up the cold replay of the merged table.
+        let measured_ceiling = 4015.0;
+        let ceiling = 6292.0;
+        println!("REPLAY_MAKESPAN {temperature} {:.6}", finish(&runs));
+        println!(
+            "MEASURED_REPLAY {temperature} {:.6} apportioned={apportioned}",
+            finish(&measured_runs)
+        );
         assert!(accepts(&jobs, &durations, &runs, &early, ceiling));
+        assert!(accepts(&measured_jobs, &measured, &measured_runs, &early, measured_ceiling));
+        accepts_simulator_chain(&measured_jobs, &measured).unwrap();
         let makespan = finish(&runs);
         assert!(
             jobs.iter()
@@ -287,32 +377,12 @@ pub(super) fn acceptance() {
             .iter()
             .enumerate()
             .all(|(i, j)| early.get(i) != Some(&true) || j.reads.is_empty()));
-        let navigation = jobs
-            .iter()
-            .position(|j| {
-                j.command
-                    == concat!(
-                        "cargo test -p exact-apple-tool --test navigation --test navigation_phase ",
-                        "--no-fail-fast -- --ignored --nocapture --test-threads=1"
-                    )
-            })
-            .unwrap();
-        assert!(early[navigation], "the ownership seed starts with a private row");
-        let mut restored = jobs.clone();
-        restored[navigation].exclusive.push("build-directory".into());
-        let mut deferred = early.clone();
-        deferred[navigation] = false;
-        let restored_runs = replay(&restored, &durations, &deferred, compile);
-        println!(
-            "RESTORED_SHARED_SEED {} {:.3}s",
-            if cold { "cold" } else { "warm" },
-            finish(&restored_runs)
-        );
-        assert!(
-            finish(&restored_runs) > ceiling
-                && !accepts(&restored, &durations, &restored_runs, &deferred, ceiling),
-            "restoring shared ownership must exceed the makespan bound"
-        );
+        let mut restored = measured_jobs.clone();
+        for job in restored.iter_mut().filter(|j| j.exclusive.iter().any(|r| r == "simulator")) {
+            job.exclusive.push("serial-simulator-builds".into());
+        }
+        let refusal = accepts_simulator_chain(&restored, &measured).unwrap_err();
+        assert!(refusal.contains("exceeds 55%"), "restoring serial build ownership: {refusal}");
         print_critical_paths(&jobs, &runs, &durations, cold);
         println!("REAL_REPLAY {} rows={} readers={} shared-writers={} early={} compile={compile:.3}s makespan={makespan:.3}s",
             if cold { "cold" } else { "warm" }, rows.len(), jobs.iter().filter(|j| !j.reads.is_empty()).count(),
@@ -336,6 +406,30 @@ pub(super) fn acceptance() {
         assert!(
             !accepts(&jobs, &durations, &third, &early, ceiling),
             "third simulator holder seed"
+        );
+        let writers: Vec<_> = jobs
+            .iter()
+            .enumerate()
+            .filter(|(i, job)| {
+                durations[*i] > 0.0
+                    && job.exclusive.iter().any(|r| r == "build-directory")
+                    && job.reads.is_empty()
+                    && !job.quiet
+            })
+            .take(2)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(writers.len(), 2);
+        let mut concurrent_writers = runs.clone();
+        for row in &mut concurrent_writers {
+            if writers.contains(&row.0) {
+                row.1 = 0.0;
+                row.2 = durations[row.0];
+            }
+        }
+        assert!(
+            !accepts(&jobs, &durations, &concurrent_writers, &early, ceiling),
+            "two writers of build-directory must be refused"
         );
         let reader = jobs
             .iter()

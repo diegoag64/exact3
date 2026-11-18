@@ -321,7 +321,7 @@ fn programs() -> Vec<Value> {
 #[test]
 #[ignore = "creates and deletes its own simulator"]
 fn applier_fixtures() -> Result<()> {
-    build::prebuild(true)?;
+    crate::hourly::catalogue(true)?;
     let product = build::build_app(
         Options {
             reference: false,

@@ -49,6 +49,16 @@ pub fn run(program: &str, args: &[String]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().into())
 }
 
+/// Pass one module cache to every Swift compiler invocation in this build row.
+pub fn run_swift(args: &[String], out: &Path) -> Result<String> {
+    let cache = std::env::var_os("EXACT_HOURLY_SWIFT_CACHE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| out.join("swift-cache"));
+    let mut args = args.to_vec();
+    args.extend(["-module-cache-path".into(), cache.display().to_string()]);
+    run("xcrun", &args)
+}
+
 /// Runs an SDK or simulator query whose refusal means the machine lacks what it names.
 pub fn sdk_tool(program: &str, args: &[String]) -> Result<String> {
     run(program, args).map_err(|failure| match failure {

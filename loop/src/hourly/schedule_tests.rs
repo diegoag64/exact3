@@ -206,6 +206,172 @@ mod resource_tests {
         let mut seed = jobs.clone();
         seed[1].simulator_limit = 1;
         assert_eq!(next(&seed, &[1], &[0]), None, "single-device seed changes admission");
+        seed[1].simulator_limit = 2;
+        seed[1].simulator_slots = 2;
+        assert_eq!(next(&seed, &[1], &[0]), None, "a two-device check owns both slots");
+        assert_eq!(next(&seed, &[1], &[]), Some(1));
+    }
+
+    #[test]
+    fn a_ready_publisher_precedes_a_reader_of_its_write_resource() {
+        let repo = Repo::new();
+        repo.write(
+            "loop/tables/units.toml",
+            r#"
+[[unit]]
+check = "cargo test --offline -p leaf --lib -- --exact archive"
+gate = false
+paths = ["leaf"]
+publishes = "cache:archive"
+exclusive = ["cache:archive"]
+[[unit]]
+check = "cargo test --offline -p leaf --lib -- --exact resident"
+gate = false
+paths = ["leaf"]
+publishes = "cache:resident"
+exclusive = ["cache:archive", "cache:resident"]
+[[unit]]
+check = "cargo test --offline -p leaf --lib -- --exact use_archive"
+gate = false
+paths = ["leaf"]
+prebuilt = ["cache:archive"]
+hourly_seconds = 100.0
+"#,
+        );
+        let units = crate::units::Units::load(repo.directory.path(), None).unwrap();
+        let commands = hourly::commands_for(&units);
+        let indices = ["--exact resident", "--exact use_archive"]
+            .map(|suffix| commands.iter().position(|c| c.command.ends_with(suffix)).unwrap());
+        let jobs = hourly::jobs_for(&units, &commands);
+        assert_eq!(
+            next(&jobs, &indices, &[]),
+            Some(indices[0]),
+            "ready publication precedes the conflicting archive reader"
+        );
+        let mut seed = jobs;
+        seed[indices[0]].publishes = false;
+        assert_eq!(
+            next(&seed, &indices, &[]),
+            Some(indices[1]),
+            "the duration-only seed holds the write resource away from the publisher"
+        );
+    }
+
+    #[test]
+    fn a_prebuilt_cache_is_published_once_and_failure_refuses_its_readers() {
+        let repo = Repo::new();
+        repo.write(
+            "leaf/src/lib.rs",
+            r#"
+#[test]
+#[ignore]
+fn publish() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
+    std::fs::write(out.join("product"), "ready").unwrap();
+    if out.join("refuse-publisher").exists() { panic!("seeded publication failure"); }
+}
+#[test]
+#[ignore]
+fn read() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
+    assert_eq!(std::fs::read_to_string(out.join("product")).unwrap(), "ready");
+    assert_eq!(std::env::var("EXACT_HOURLY_PREBUILT").unwrap(), "cache:fixture");
+    std::fs::write(out.join("read"), "done").unwrap();
+}
+#[test]
+#[ignore]
+fn read_again() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
+    assert_eq!(std::fs::read_to_string(out.join("product")).unwrap(), "ready");
+    assert_eq!(std::env::var("EXACT_HOURLY_PREBUILT").unwrap(), "cache:fixture");
+}
+"#,
+        );
+        repo.write(
+            "loop/tables/units.toml",
+            r#"
+[[unit]]
+check = "cargo test --offline -p leaf --lib -- --ignored --exact publish"
+gate = false
+paths = ["leaf"]
+exclusive = ["cache:fixture"]
+publishes = "cache:fixture"
+[[unit]]
+check = "cargo test --offline -p leaf --lib -- --ignored --exact read"
+gate = false
+paths = ["leaf"]
+prebuilt = ["cache:fixture"]
+[[unit]]
+check = "cargo test --offline -p leaf --lib -- --ignored --exact read_again"
+gate = false
+paths = ["leaf"]
+prebuilt = ["cache:fixture"]
+"#,
+        );
+        repo.command(&["cargo", "fmt", "--all"]);
+        repo.commit();
+        let run = || {
+            hourly::hourly_run(
+                repo.directory.path(),
+                repo.cache.path(),
+                3,
+                1,
+                |root, units, commands, start| hourly::parallel(root, units, commands, start, 3, 1),
+            )
+            .unwrap()
+            .0
+        };
+        let record = run();
+        assert!(record.passed, "{record:?}");
+        let root = repo.directory.path();
+        assert!(root.join("target/read").exists());
+        let publisher =
+            record.commands.iter().find(|c| c.command.ends_with("--exact publish")).unwrap();
+        #[cfg(debug_assertions)]
+        assert_eq!(publisher.test_cases, 1);
+        for reader in record.commands.iter().filter(|c| {
+            c.command.ends_with("--exact read") || c.command.ends_with("--exact read_again")
+        }) {
+            assert_eq!(reader.shared_resources, ["cache:fixture"]);
+            assert!(
+                publisher.start_offset_seconds + publisher.seconds <= reader.start_offset_seconds
+            );
+        }
+        std::fs::remove_file(root.join("target/read")).unwrap();
+        std::fs::write(root.join("target/refuse-publisher"), "").unwrap();
+        let record = run();
+        assert!(record.commands.iter().any(|c| c
+            .log_tail
+            .as_deref()
+            .is_some_and(|log| log.contains("seeded publication failure"))));
+        assert_eq!(record.failed_count, 1, "only the publisher failed");
+        assert_eq!(record.refused_count, 2);
+        assert!(record.not_started.is_empty(), "refused readers have a verdict");
+        let publisher = "cargo test --offline -p leaf --lib -- --ignored --exact publish";
+        assert_eq!(
+            record.refused_by_publisher,
+            std::collections::BTreeMap::from([(publisher.into(), 2)])
+        );
+        for reader in record.commands.iter().filter(|c| c.status == "refused") {
+            assert_eq!(reader.refused_by.as_deref(), Some(publisher));
+            let expected = format!("refused: publisher {publisher} failed");
+            assert!(reader.log_tail.as_deref().unwrap().starts_with(&expected));
+            assert!(reader.exit_code.is_none(), "a refused reader ran");
+        }
+        assert!(!root.join("target/read").exists(), "stale product used after publication failed");
+
+        let leaf = std::fs::read_to_string(root.join("leaf/src/lib.rs")).unwrap();
+        assert_eq!(leaf.matches("fn publish()").count(), 1);
+        repo.write("leaf/src/lib.rs", &leaf.replace("fn publish()", "fn renamed_publish()"));
+        repo.commit();
+        let no_tests = run();
+        let publisher =
+            no_tests.commands.iter().find(|c| c.command.ends_with("--exact publish")).unwrap();
+        assert_eq!(publisher.status, "failed", "{publisher:?}");
+        assert_eq!(no_tests.failed_count, 1);
+        assert_eq!(no_tests.refused_count, 2);
+        assert!(publisher.log_tail.as_deref().is_some_and(|log| log.contains("test-filter-empty")));
+        assert!(!root.join("target/read").exists(), "a zero-test publisher admitted its reader");
     }
 
     #[test]

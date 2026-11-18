@@ -1,7 +1,3 @@
-["apple/tool/src/build.rs"]
-reason = "Native catalogue archives remain governed by their declared Apple cache resources."
-hits = ["target/skelios/{catalogue}/{target}/release/libexact_apple_{piece}.a"]
-
 ["apple/tool/tests/carrier.rs"]
 reason = "The test builds its simulator fixture and transport archive in a declared native cache."
 hits = ["target/carrier/host/aarch64-apple-ios-sim/release/libexact_apple_transport.a"]
@@ -9,10 +5,6 @@ hits = ["target/carrier/host/aarch64-apple-ios-sim/release/libexact_apple_transp
 ["apple/tool/tests/ratchet_inputs/catalogue.rs"]
 reason = "Static archives are prepared by the device catalogue row, not executable tools."
 hits = ["target/release/libexact_apple_{name}.a"]
-
-["apple/tool/tests/ratchets.rs"]
-reason = "The ratchet reads the declared device catalogue archives."
-hits = ["target/skelios/rust/aarch64-apple-ios/release/libexact_apple_{archive}.a"]
 
 ["engine/carrier/src/build.rs"]
 reason = "Cargo builds exact-carrier in the app-owned target. The carrier builder copies it into the digest-named directory before installing it."

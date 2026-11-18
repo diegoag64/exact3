@@ -9,7 +9,7 @@ import { platformRuntime, pixelDevices } from './runtime.mjs';
 const runtime = platformRuntime();
 if (process.env.VECTORS_RUNTIME !== runtime) throw Error(`vectors pixels requires ${runtime}; select it with VECTORS_RUNTIME=${runtime} bun apple/tool/tests/vectors/pixels.mjs`);
 const root = resolve(import.meta.dir, '../../../..');
-const product = JSON.parse(readFileSync(resolve(root, 'target/skelios/simulator-apple-vectors-development/product.json')));
+const product = JSON.parse(readFileSync(resolve(process.env.EXACT_HOURLY_PRODUCTS ?? resolve(root, 'target/skelios'), 'simulator-apple-vectors-development/product.json')));
 const records = JSON.parse(trial('corpus', '../../apps/apple-vectors')).records;
 if (records.length !== 5) throw Error(`expected five records, got ${records.length}`);
 const references = ['icon-search', 'icon-plus', 'tree-next', 'icon-chevron', 'tree-square'];

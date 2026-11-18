@@ -284,7 +284,7 @@ fn notes_control() -> Result<()> {
 fn notes_with(control_only: bool) -> Result<()> {
     let (steps, plan) = prepare()?;
     let expected = oracle(&steps, &plan);
-    build::prebuild(false)?;
+    crate::hourly::catalogue(false)?;
     {
         build::build_app(
             Options {
@@ -295,7 +295,7 @@ fn notes_with(control_only: bool) -> Result<()> {
             "notes",
         )?;
     }
-    build::prebuild(true)?;
+    crate::hourly::catalogue(true)?;
     let product = build::build_app(
         Options {
             reference: false,

@@ -28,57 +28,89 @@ fn digest(bytes: &[u8]) -> String {
 
 /// Content, toolchain and SDK identity; app plans and worktree locations are absent.
 pub fn key() -> Result<String> {
+    key_with(|file| fs::read(file))
+}
+
+fn key_with(read: impl Fn(&Path) -> std::io::Result<Vec<u8>>) -> Result<String> {
+    input_key(
+        &["exact-apple-development", "exact-apple-tool"],
+        "iphonesimulator",
+        "arm64-apple-ios16.0-simulator;resident-all-v1",
+        read,
+    )
+}
+
+pub(super) fn input_key(
+    names: &[&str],
+    sdk_name: &str,
+    recipe: &str,
+    read: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
+) -> Result<String> {
+    let workspace = root();
     let metadata: serde_json::Value = serde_json::from_str(&run(
         "cargo",
-        &strings(&[
-            "metadata",
-            "--locked",
-            "--offline",
-            "--no-deps",
-            "--format-version",
-            "1",
-        ]),
+        &strings(&["metadata", "--locked", "--offline", "--format-version", "1"]),
     )?)
     .map_err(|e| e.to_string())?;
     let packages = metadata["packages"]
         .as_array()
         .ok_or("cargo metadata lacks packages")?;
-    let mut pending = vec![
-        "exact-apple-development".to_string(),
-        "exact-apple-tool".into(),
-    ];
+    let nodes = metadata["resolve"]["nodes"]
+        .as_array()
+        .ok_or("cargo metadata lacks resolved dependencies")?;
+    let mut pending = names
+        .iter()
+        .map(|name| {
+            packages
+                .iter()
+                .find(|p| p["name"] == *name && p["source"].is_null())
+                .and_then(|p| p["id"].as_str())
+                .ok_or_else(|| format!("missing workspace package {name}"))
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut selected = BTreeSet::new();
     let mut roots = BTreeSet::new();
-    while let Some(name) = pending.pop() {
-        if !selected.insert(name.clone()) {
+    while let Some(id) = pending.pop() {
+        if !selected.insert(id) {
             continue;
         }
-        let Some(package) = packages.iter().find(|p| p["name"] == name) else {
-            continue;
-        };
-        let manifest = Path::new(
-            package["manifest_path"]
-                .as_str()
-                .ok_or("package lacks manifest")?,
-        );
-        roots.insert(
-            manifest
-                .parent()
-                .ok_or("manifest lacks directory")?
-                .strip_prefix(root())
-                .map_err(|e| e.to_string())?
-                .to_path_buf(),
-        );
-        for dependency in package["dependencies"]
+        let package = packages
+            .iter()
+            .find(|p| p["id"] == id)
+            .ok_or("resolved package is missing")?;
+        if package["source"].is_null() {
+            let manifest = Path::new(
+                package["manifest_path"]
+                    .as_str()
+                    .ok_or("package lacks manifest")?,
+            );
+            roots.insert(
+                manifest
+                    .parent()
+                    .ok_or("manifest lacks directory")?
+                    .strip_prefix(&workspace)
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        let node = nodes
+            .iter()
+            .find(|n| n["id"] == id)
+            .ok_or("resolved dependency node is missing")?;
+        for dependency in node["deps"]
             .as_array()
-            .ok_or("package lacks dependencies")?
+            .ok_or("resolved dependency list is missing")?
         {
-            if dependency["kind"].as_str() != Some("dev") {
+            let kinds = dependency["dep_kinds"]
+                .as_array()
+                .ok_or("resolved dependency lacks kind")?;
+            if kinds
+                .iter()
+                .any(|kind| kind["kind"].as_str() != Some("dev"))
+            {
                 pending.push(
-                    dependency["name"]
+                    dependency["pkg"]
                         .as_str()
-                        .ok_or("dependency lacks name")?
-                        .into(),
+                        .ok_or("resolved dependency lacks package id")?,
                 );
             }
         }
@@ -88,6 +120,7 @@ pub fn key() -> Result<String> {
         "--cached",
         "--others",
         "--exclude-standard",
+        "-z",
         "--",
     ]);
     args.extend(roots.iter().map(|p| p.display().to_string()));
@@ -95,10 +128,12 @@ pub fn key() -> Result<String> {
         "Cargo.toml",
         "Cargo.lock",
         "rust-toolchain.toml",
+        ".cargo/config",
+        ".cargo/config.toml",
     ]));
     let files = run("git", &args)?;
     let mut hash = Sha256::new();
-    for file in files.lines().collect::<BTreeSet<_>>() {
+    for file in files.split_terminator('\0').collect::<BTreeSet<_>>() {
         let path = Path::new(file);
         if path
             .components()
@@ -113,29 +148,37 @@ pub fn key() -> Result<String> {
         }
         hash.update((file.len() as u64).to_le_bytes());
         hash.update(file.as_bytes());
-        let bytes = fs::read(root().join(path))
+        let bytes = read(&workspace.join(path))
             .map_err(|e| format!("host input {file}: {e}; restore the input before rebuilding"))?;
         hash.update((bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     }
-    for name in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"] {
+    for name in [
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "RUSTC",
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "CARGO_BUILD_RUSTFLAGS",
+        "IPHONEOS_DEPLOYMENT_TARGET",
+        "CARGO_TARGET_AARCH64_APPLE_IOS_RUSTFLAGS",
+        "CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUSTFLAGS",
+    ] {
         hash.update(name.as_bytes());
         hash.update(std::env::var(name).unwrap_or_default().as_bytes());
         hash.update([0]);
     }
-    let sdk = sdk_tool(
-        "xcrun",
-        &strings(&["--sdk", "iphonesimulator", "--show-sdk-path"]),
-    )?;
+    let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
     for identity in [
+        run("cargo", &strings(&["-V"]))?,
         run("rustc", &strings(&["-vV"]))?,
-        run(
-            "xcrun",
-            &strings(&["--sdk", "iphonesimulator", "swiftc", "--version"]),
+        run_swift(
+            &strings(&["--sdk", sdk_name, "swiftc", "--version"]),
+            &workspace.join("target/skelios"),
         )?,
         sdk.clone(),
         fs::read_to_string(Path::new(&sdk).join("SDKSettings.json")).map_err(|e| e.to_string())?,
-        "arm64-apple-ios16.0-simulator;resident-all-v1".into(),
+        recipe.into(),
     ] {
         hash.update((identity.len() as u64).to_le_bytes());
         hash.update(identity.as_bytes());
@@ -150,7 +193,7 @@ fn cache() -> Result<PathBuf> {
     .join(".cache/exact3/ios-development"))
 }
 
-struct Building(PathBuf);
+pub(super) struct Building(pub(super) PathBuf);
 impl Drop for Building {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -175,6 +218,11 @@ pub fn prepare(mut stage: impl FnMut(&str) -> Result<()>) -> Result<PathBuf> {
     if host.exists() {
         validate(&host, &key)?;
         return Ok(host);
+    }
+    if super::catalogue::declared("cache:apple-resident") {
+        return Err(Failure::environment(format!(
+            "resident simulator host {key} was not published; rerun the resident_host publisher"
+        )));
     }
     let pending = cache.join(format!("{key}.building"));
     fs::create_dir(&pending).map_err(|e| format!("prebuilt host {key} rebuild unavailable: {e}; wait for its builder or remove an abandoned .building entry"))?;

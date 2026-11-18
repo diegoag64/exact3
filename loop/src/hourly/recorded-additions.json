@@ -32,5 +32,131 @@
 {"command":"cargo test -p exact-loop --test queue_receipts -- blocking_queue_","seconds":0.89,"build_seconds":0.10},
 {"command":"cargo test -p exact-loop --test queue_receipts -- --skip blocking_queue_","seconds":8.01,"build_seconds":0.11},
 {"command":"cargo test -p exact-loop --lib hourly::artifact_tests -- --skip hourly::artifact_tests::dispatcher_law_counts_commands_and_artifacts_at_eightfold_sizes","seconds":4.56,"build_seconds":7.24},
-{"command":"cargo test -p exact-loop --lib hourly::artifact_tests::dispatcher_law_counts_commands_and_artifacts_at_eightfold_sizes -- --exact --nocapture","seconds":40.98,"build_seconds":0.11}
+{"command":"cargo test -p exact-loop --lib hourly::artifact_tests::dispatcher_law_counts_commands_and_artifacts_at_eightfold_sizes -- --exact --nocapture","seconds":40.98,"build_seconds":0.11},
+  {
+    "command": "cargo test -p exact-apple-tool --test simulator -- --ignored applier_schema_comparison",
+    "build_seconds": 0.09,
+    "seconds": 429.40017825,
+    "evidence": "measured"
+  },
+  {
+    "command": "cargo test -p exact-apple-tool --test product_paths device_products_ignore_checkout_path -- --ignored --exact --nocapture",
+    "build_seconds": 0.09,
+    "seconds": 993.161922333,
+    "evidence": "measured"
+  },
+  {
+    "command": "cargo test -p exact-apple-tool --test simulator -- --ignored notes --test-threads=1",
+    "build_seconds": 0.09,
+    "seconds": 313.14290975,
+    "evidence": "measured"
+  },
+  {
+    "command": "cargo test -p exact-apple-tool --test hourly_prebuild -- --ignored --exact simulator_catalogue",
+    "seconds": 4.13120945899982,
+    "build_seconds": 1.322044458,
+    "evidence": "measured"
+  },
+  {
+    "command": "cargo test -p exact-apple-tool --test hourly_prebuild -- --ignored --exact device_catalogue",
+    "seconds": 5.35580045900042,
+    "build_seconds": 0.371212958,
+    "evidence": "measured"
+  },
+  {
+    "command": "cargo test -p exact-apple-tool --test hourly_prebuild -- --ignored --exact resident_host",
+    "seconds": 1.99,
+    "build_seconds": 0.1,
+    "evidence": "measured"
+  },
+  {
+    "command": "cargo test -p exact-apple-tool --test navigation -- --ignored --nocapture --test-threads=1",
+    "seconds": 241.50708625,
+    "build_seconds": 0.0,
+    "evidence": "measured"
+  },
+  {
+    "command": "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 --exact painted_tab_roots_match_the_hostless_engine",
+    "seconds": 1257.4284141164,
+    "build_seconds": 0.57,
+    "evidence": "apportioned"
+  },
+  {
+    "command": "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 --exact live_and_cold_tab_urls_match_the_hostless_engine tab_selection_touches_only_the_departed_and_entered_tabs",
+    "seconds": 817.3284691756601,
+    "build_seconds": 0,
+    "evidence": "apportioned"
+  },
+  {
+    "command": "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 --exact painted_repairs::painted_back_transition::back_starts_with_an_opaque_entering_controller painted_repairs::painted_backing::only_an_opaque_fill_clears_the_current_screen_backing painted_repairs::painted_focus::installing_entries_preserves_the_focused_stack painted_repairs::painted_margins::the_navigation_view_shows_the_root_fill_in_its_margins painted_repairs::painted_root_keeps_the_outlet_in_its_scroll_view",
+    "seconds": 597.27849670529,
+    "build_seconds": 0,
+    "evidence": "apportioned"
+  },
+  {
+    "command": "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 --exact painted_repairs::painted_sheet::a_painted_stack_stays_inside_its_sheet painted_repairs::painted_updates::a_refused_route_preserves_the_painted_outlet painted_repairs::painted_updates::live_and_cold_paint_states_have_the_same_native_result painted_repairs::painted_updates::paint_only_changes_reconcile_the_affected_outlet",
+    "seconds": 471.53565529365,
+    "build_seconds": 0,
+    "evidence": "apportioned"
+  },
+  {
+    "command": "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact resident_tests::dead_holder_reopens_the_same_session",
+    "seconds": 181.05337125000005,
+    "build_seconds": 6.601945208,
+    "evidence": "measured"
+  },
+  {
+    "command": "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact resident_tests::failed_launch_releases_device_and_lease resident_tests::resident_apps_and_three_launcher_seeds resident_tests::resident_routed_fixture_and_three_launcher_seeds resident_tests::seeded_failed_reset_leaves_the_live_app_and_journal",
+    "seconds": 420,
+    "build_seconds": 0,
+    "evidence": "apportioned"
+  },
+  {
+    "command": "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact typed_tests::seeded_horizontal_children_do_not_supply_a_vertical_gap typed_tests::seeded_replay_refuses_changed_reply_request_url_and_work typed_tests::seeded_typed_replay_abort_preserves_the_live_session typed_tests::seeded_typed_replay_does_not_restore_an_unreachable_handle typed_tests::seeded_unrecorded_field_value_refuses_replacement typed_tests::typed_replay_work_reports_awaited_binding_bound",
+    "seconds": 489.35954274999995,
+    "build_seconds": 0.363024458,
+    "evidence": "measured"
+  },
+  {
+    "command": "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact list_tests::the_list_walk_agrees_on_the_engine_and_ios_and_a_live_development_clock_is_refused tests::carrier_lifecycle_control_and_four_seeds tests::tokens::token_product_round_trip_and_three_seeds",
+    "seconds": 523.0570682090001,
+    "build_seconds": 0.458101333,
+    "evidence": "measured"
+  },
+  {
+    "command": "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 --exact painted_tab_roots_match_the_hostless_engine route_free_viewport_products_compile",
+    "seconds": 1257.4284141164,
+    "build_seconds": 0.57,
+    "evidence": "apportioned"
+  },
+  {
+    "command": "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 --exact live_and_cold_tab_urls_match_the_hostless_engine tab_selection_touches_only_the_departed_and_entered_tabs auto_chrome_matches_at_each_tab_root",
+    "seconds": 817.3284691756601,
+    "build_seconds": 0,
+    "evidence": "apportioned"
+  },
+  {
+    "command": "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 --exact painted_repairs::painted_back_transition::back_starts_with_an_opaque_entering_controller painted_repairs::painted_backing::only_an_opaque_fill_clears_the_current_screen_backing painted_repairs::painted_focus::installing_entries_preserves_the_focused_stack painted_repairs::painted_margins::the_navigation_view_shows_the_root_fill_in_its_margins painted_repairs::painted_root_keeps_the_outlet_in_its_scroll_view two_sibling_reorders_preserve_a_stationary_navigation_view",
+    "seconds": 597.27849670529,
+    "build_seconds": 0,
+    "evidence": "apportioned"
+  },
+  {
+    "command": "cargo test -p exact-apple-tool --test navigation_phase -- --ignored --nocapture --test-threads=1 --exact painted_repairs::painted_sheet::a_painted_stack_stays_inside_its_sheet painted_repairs::painted_updates::a_refused_route_preserves_the_painted_outlet painted_repairs::painted_updates::live_and_cold_paint_states_have_the_same_native_result painted_repairs::painted_updates::paint_only_changes_reconcile_the_affected_outlet visit_dialog_follows_its_tab_and_session_dialog_stays_presented",
+    "seconds": 542.176061333,
+    "build_seconds": 0.0,
+    "evidence": "measured"
+  },
+  {
+    "command": "cargo test -p exact-apple-tool --test images image_product_compares -- --ignored --nocapture",
+    "seconds": 82.38604133300001,
+    "build_seconds": 0.0,
+    "evidence": "measured"
+  },
+  {
+    "command": "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --exact resident_tests::a_refused_open_keeps_the_accepted_url resident_tests::dialog_input_uses_the_presented_control_and_its_delivery resident_tests::open_answers_for_its_own_frame resident_tests::seeded_frame_refusal_is_not_an_open_success resident_tests::seeded_missing_press_is_not_a_journal_event resident_tests::seeded_wrong_input_kind_is_not_an_absent_id resident_tests::targeted_native_input_rejects_a_lost_hit",
+    "seconds": 835.4289875463,
+    "build_seconds": 0.0,
+    "evidence": "apportioned"
+  }
 ]

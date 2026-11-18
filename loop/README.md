@@ -284,7 +284,7 @@ inputs, its package and blocking dependency closure, its copy source, and every
 workspace control file and undeclared non-prose input, together with `prepare`,
 `check`, the unit budget, `rustc -V`, `bun --version`, OS name and version, architecture and, on
 macOS, both lines of `xcodebuild -version` or `absent`; `"."` includes the whole tree.
-The gate's key component is the compatibility version `unit-inputs-v8`.
+The gate's key component is the compatibility version `unit-inputs-v9`.
 The blocking compatibility check fingerprints the named key, projection,
 command execution, admission and limit source items. Bump the version and
 record the new digest when a passing receipt changes meaning. Restate the
@@ -550,21 +550,46 @@ reads them, and blocking budget settings retain their global effect. The develop
 
 Named resources exclude only overlapping users. Artifact snapshots, package binaries and
 dynamic-library paths remain under the shared build directory, so their readers exclude
-its writers through execution. Private output directories remain independently owned.
+its writers through execution. The shared compiler prepares executable artifacts for
+product publishers and readers in `target/hourly/prebuilt-artifacts`, which no check
+rebuilds. Private output directories remain independently owned.
 Cargo rows using a private output directory can start beside shared compilation.
 The runner sets their target directory and refuses an inherited target override.
 Opaque build commands and scripts keep shared-directory ownership where the
-dispatcher cannot establish private outputs. The device checkout-path comparison holds the shared build directory
-through both captures and takes the device cache resource. Each linking check
+dispatcher cannot establish private outputs. The device checkout-path comparison reads
+the prepared device catalogue for the first capture and compiles the second
+checkout in its own directory. Each linking check
 owns the directory for its plan, sites and stripped executables.
 An explicit `quiet` survives later settings. Shared compilation reserves the union of its
 preparations' exclusive resources, so an early row cannot overlap a conflicting preparation. `simulator` has the table's
-`settings.simulator_limit` capacity (default two); each row owns its devices. Product
+`settings.simulator_limit` capacity (default two). A row owns one slot unless it
+declares a higher `simulator_slots`, and its default test thread count is one. Product
 and catalogue output resources still exclude conflicting Apple writers, independently
 of the device capacity. `quiet` reserves the whole machine for a judged budget.
 A build declaration does not imply quiet admission. Each command records its requested
 `resources` and shared binary-path `shared_resources`; the record also retains the
 configured simulator limit.
+
+An hourly Cargo row declares one cache with `publishes` and holds it exclusively.
+Rows name that cache in `prebuilt` to run as shared readers after its publisher
+passes. A ready publisher has priority over other checks that could keep its
+cache occupied. The record marks blocked readers `refused`, names their
+publisher and counts their verdicts separately from failures and unstarted rows.
+
+The Apple archive publishers snapshot the simulator or device catalogues under
+`target/skelios/published`. The input key covers the resolved local sources,
+including patched dependencies, the recipe, compiler flags, toolchain and SDK.
+The publisher writes the stamp after copying the archives and moves the complete
+directory into place atomically. Readers supplied with `EXACT_HOURLY_PREBUILT`
+recompute that key before staging or linking. Missing or stale publications
+name the catalogue to rebuild.
+
+Each row has a private product staging directory and Swift module cache. A row
+that stages a product under a fixed shared path declares that exact directory as
+an exclusive resource. The recorded Apple writes check runs against the current
+table and refuses overlapping writers admitted by the scheduler. Refresh the
+record when a row adds a fixed write. The hourly simulator guard refuses
+`simctl create` and `simctl boot` without a simulator reservation.
 
 An hourly row may declare `build_prepare` for compilation that produces no source
 inputs for its check. Preparation and the check hold the row's resources through one
@@ -591,36 +616,32 @@ Both settings appear in the record. No hourly receipt is reused.
 
 For N distinct commands, A selected executable/filter pairs, W workers and at most R resources
 per command, the dispatcher admits each command once, launches at most 3A executables,
-and inspects at most 2N²(W+1)(R+1)² scheduling candidates. Source verification takes at most four inventories per command. The build-request count has two slots per distinct command, one for preparation
+and inspects at most 4N²(W+1)(R+1)² scheduling candidates, including prerequisites.
+Source verification takes at most four inventories per command. The build-request count has two slots per distinct command, one for preparation
 and one for obtaining the test artifacts. The dispatcher can reuse an identical
 compilation request. Retained artifact bytes add zero run-phase Cargo calls. Artifact-phase undeclared calls use private directories
 and refuse output overrides; opaque fallback rows retain exclusive shared ownership.
-Overlapping shared writers are zero. Development records carry these counts. The acceptance check runs 8
-and 64 generated cases, checks that every filter accepts a test, and refuses excess
-admission scans, undeclared builds and a writer overlapping readers.
+Overlapping shared writers are zero. Development records carry these counts.
+The blocking artifact tests run one dispatch case. The hourly artifact test
+runs 8 and 64 generated cases with and without a declared tool, and with
+readers of one published cache. Each filter accepts a test. Seeds exercise
+excess admission scans, undeclared builds, overlapping writers and a reader
+overlapping a writer.
 
-The replay uses current command grouping, resource ownership, quiet admission
-and simulator capacity. `recorded.json` and `recorded-additions.json` supply
-the recorded phase durations keyed by command and its `build_prepare` text.
-A missing timing identity refuses the replay and names the command to capture.
+The replay uses current command grouping, prerequisite order, resource ownership,
+quiet admission and simulator capacity. `recorded.json` holds measured phases.
+`recorded-additions.json` holds one supplemental reading per command and
+`build_prepare` pair. A supplemental row can replace the original reading
+for that pair. Readings are measured unless marked apportioned. A missing key
+names the command to capture.
 
-The recorded replay has 271 commands and 100 shared writers. It includes the
-expanded simulator navigation row (3233.54 s run, 0.57 s build), the
-routed-turn browser row (153.24 s run, 0 s build), the calibrated vector
-row (126 s for preparation and check), and the typed simulator row (905.91 s
-run, 3.45 s build). Native scene navigation has a blocking pair (0.2912 s
-run, 0.3527 s build) and an hourly remainder (1.6024 s run, 0.174 s build).
-The table checks have a blocking row (0.392401 s run, 0.173749 s build) and an
-hourly row (15.627728 s run, 0.159472 s build).
-The queue receipt rows record 0.89 s blocking and 8.01 s hourly run time.
-The artifact rows record 4.56 s blocking and 40.98 s hourly run time.
-Warm and cold completion are each 7628.594 s, with an acceptance ceiling of
-7629 s for each.
-The navigation row's restored-shared seed takes the shared build directory
-and exceeds both ceilings at 8850.346 s warm and 8893.008 s cold.
-The test also refuses an omitted row, a third simulator holder, a reader
-overlapping a writer and serialization that prevents independent builders from
-starting beside the shared compiler phase.
+The replay prints the warm and cold completion times, measured-only projections,
+simulator share and critical paths. It refuses omitted rows, a third simulator
+holder, an early reader, overlapping readers and writers, and serialization that
+prevents independent builders from starting beside shared compilation.
+
+The table pricing and tier fixtures block. The exhaustive table policy and
+schedule replay run in the hourly table-check partition.
 
 ### Lock freshness
 

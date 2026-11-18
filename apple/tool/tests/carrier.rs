@@ -8,6 +8,8 @@ use std::{
     process::{Child, ChildStdin, Command, Stdio},
     time::{Duration, Instant},
 };
+#[path = "hourly/mod.rs"]
+mod hourly;
 #[path = "carrier/schedules.rs"]
 mod schedules;
 #[path = "carrier/server.rs"]
@@ -112,8 +114,7 @@ fn build() {
     )
     .unwrap();
     let sdk = exact_apple_tool::sdk_tool("xcrun", &strings(&["--sdk", "iphonesimulator", "--show-sdk-path"])).unwrap();
-    run(
-        "xcrun",
+    exact_apple_tool::run_swift(
         &strings(&[
             "swiftc",
             "-sdk",
@@ -139,6 +140,7 @@ fn build() {
             "-o",
             "target/carrier/compare",
         ]),
+        &root().join("target/carrier"),
     )
     .unwrap();
 }
@@ -267,7 +269,7 @@ fn carrier_device_bytes() {
     let _build_lock = byte_build_lock();
     fs::create_dir_all(root().join("target/carrier")).unwrap();
     use exact_apple_tool::build::{self, Options};
-    build::prebuild(false).unwrap();
+    hourly::catalogue(false).unwrap();
     let options = Options {
         simulator: false,
         development: false,

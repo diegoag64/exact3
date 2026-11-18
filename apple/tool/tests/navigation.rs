@@ -1,4 +1,6 @@
 //! Route input, native navigation chrome and safe-area viewport selection.
+#[path = "hourly/mod.rs"]
+mod hourly;
 use exact_apple_tool::{
     build::{self, Options},
     root,
@@ -14,7 +16,7 @@ fn navigation_fixture_selects_native_links_chrome_and_viewport() {
 #[test]
 #[ignore = "compares native navigation and viewport on an owned simulator"]
 fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
-    build::prebuild(true)?;
+    hourly::catalogue(true)?;
     let product = build::build_app(
         Options {
             simulator: true,
@@ -62,7 +64,7 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
 #[test]
 #[ignore = "compares tab stacks and resource content on an owned simulator"]
 fn selected_tab_content_matches_independent_uikit_stacks() -> Result<()> {
-    build::prebuild(true)?;
+    hourly::catalogue(true)?;
     let product = build::build_app(
         Options {
             simulator: true,
@@ -118,4 +120,16 @@ fn routed_tabs_fixture_has_independent_stacks_and_a_resource() {
     let p = contract::compile_path(&root().join("apps/apple-tabs/app.contract")).unwrap();
     assert_eq!(p.routes.iter().filter(|r| r.tab).count(), 3);
     assert_eq!(p.resources.len(), 1);
+}
+
+#[path = "../../../session/ios/tests/support/shard_list.rs"]
+mod shard_list;
+
+#[test]
+fn ignored_navigation_shards_cover_the_harness() {
+    shard_list::assert_ignored_shards(
+        &root(),
+        "cargo test -p exact-apple-tool --test navigation",
+        &[],
+    );
 }

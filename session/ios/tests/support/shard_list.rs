@@ -1,0 +1,55 @@
+use std::{fs, path::Path, process::Command};
+
+pub fn assert_ignored_shards(root: &Path, prefix: &str, except: &[&str]) {
+    let started = std::time::Instant::now();
+    let table = fs::read_to_string(root.join("loop/tables/units.toml")).unwrap();
+    let prefix = format!("check = \"{prefix} -- ");
+    let list = |args: &[&str]| -> Vec<String> {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(args)
+            .args(["--list", "--format", "terse"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_suffix(": test").map(str::to_owned))
+            .collect()
+    };
+    let mut expected = list(&["--ignored"]);
+    expected.retain(|name| !except.contains(&name.as_str()));
+    assert!(!expected.is_empty(), "{prefix}: no ignored tests to cover");
+    let mut actual = Vec::new();
+    let mut shards = 0;
+    for check in table.lines().filter_map(|line| line.strip_prefix(&prefix)) {
+        let check = check
+            .strip_suffix('"')
+            .expect("expected a single-line test row");
+        let args: Vec<_> = check.split_whitespace().collect();
+        if !args.contains(&"--ignored") {
+            continue;
+        }
+        let names = list(&args);
+        assert!(!names.is_empty(), "{prefix}{check}: test-filter-empty");
+        actual.extend(names);
+        shards += 1;
+    }
+    expected.sort();
+    actual.sort();
+    assert_eq!(actual, expected, "{prefix}: ignored test coverage");
+    println!(
+        "SHARD_COVERAGE {prefix} tests={} shards={shards} wall={:?}",
+        actual.len(),
+        started.elapsed()
+    );
+    actual.pop();
+    assert_ne!(actual, expected, "{prefix}: a removed test escaped");
+    actual.push(actual.first().cloned().unwrap_or_default());
+    actual.sort();
+    assert_ne!(actual, expected, "{prefix}: a duplicate test escaped");
+}

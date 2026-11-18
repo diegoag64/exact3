@@ -378,6 +378,10 @@ grow = [
   [23, "Typing and scrolling check the native hit at dispatch, and typing checks it again after acquiring focus."],
   [9, "Distinguish absent iOS input targets from present targets of the wrong kind."],
   [29, "Native tabs select their catalogue, scope dialogs and sibling order, and carry an excess-work seed only in development."],
+  [9, "Use the row-owned staging directory unless the row names a shared product"],
+  [172, "Publish immutable native archive snapshots keyed by resolved inputs and refuse stale readers"],
+  [13, "Format the changed catalogue recipes and transport compiler call"],
+  [-6, "Move the measured transport formatting lines to the separately counted transport piece"],
   [-2, "The native constructors pass the plan pointer and length as one argument."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
@@ -401,7 +405,9 @@ interface = "apple/transport/Carrier.h"
 # The draft counts 221 lines (128 Swift, 70 Rust, 23 header), rounded to 250.
 # Buys bounded URLSession streaming, cancellation, posted delivery and selected linking.
 ceiling = 250
-grow = [[100, "Table-selected request and sequence exports and the required formatting of their carrier"]]
+grow = [[100, "Table-selected request and sequence exports and the required formatting of their carrier"],
+  [6, "Format the changed transport compiler arguments and retain the row-owned cache call"],
+]
 
 [[piece]]
 path = "session"
@@ -686,6 +692,15 @@ grow = [
   [6, "apply fixture environment preparation to in-process Cargo lock checks"],
   [473, "price gate paths with an indexed range sweep, memoise one closure walk per blocking package in budget discovery, diagnose build timeouts, and retain failed qualification verdicts"],
   [-12, "share pricing and copied-row projection helpers and emit both selection reports from one sweep"],
+  [154, "Prioritize ready Apple catalogue publishers, dispatch their shared readers after acceptance, and count simulator slots and prerequisite scans"],
+  [12, "Pass private and explicitly shared staging directories to each hourly row"],
+  [21, "Refuse device creation or boot before a row with no simulator reservation reaches the platform"],
+  [2, "Distinguish Apple cache publishers from readers and admit readers with their existing preparation"],
+  [49, "Refuse successful Cargo commands that ran none of the named tests"],
+  [1, "Give every compiler invocation the same private Swift module cache for its row"],
+  [7, "Format the row staging and simulator guard declarations checked by the gate"],
+  [16, "Count publisher refusals by row using one line of existing ceiling room"],
+  [4, "Format the named publisher refusals in the merged dispatcher"],
   [343, "report qualification key differences and main commit paths for misses, and skip build directory work on reuse"],
   [-16, "keep explanation state outside the verdict and retain only receipt keys and tool digests in provenance"],
   [-4, "share blocking input paths with receipt projection and remove repeated index conversions"],

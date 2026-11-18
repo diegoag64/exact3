@@ -1,4 +1,6 @@
 //! Authored alpha, inherited pointer gates, disabled ink and content-position snapping.
+#[path = "hourly/mod.rs"]
+mod hourly;
 use exact_apple_tool::{
     build::{self, Options},
     root,
@@ -15,7 +17,7 @@ fn appearance_fixture_retires_the_four_style_refusals() {
 #[test]
 #[ignore = "compares UIKit appearance and snap delegates on an owned simulator"]
 fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result<()> {
-    build::prebuild(true)?;
+    hourly::catalogue(true)?;
     let cases = [
         ("control", ""),
         ("css-alpha", "stage 0 alpha"),

@@ -1,4 +1,4 @@
-use crate::{artifact, ledger, root, run, sdk_tool, strings, Failure, Result};
+use crate::{artifact, ledger, root, run, run_swift, sdk_tool, strings, Failure, Result};
 use exact_engine_interim::Interim;
 use exact_op::Outcome;
 use serde::{Deserialize, Serialize};
@@ -26,20 +26,26 @@ pub struct Product {
 }
 
 pub fn prebuild(simulator: bool) -> Result<()> {
-    prebuild_piece(simulator, false)
+    catalogue::prepare(simulator)
 }
 pub fn prebuild_resident() -> Result<()> {
     prebuilt::prepare(|_| Ok(())).map(|_| ())
 }
-fn prebuild_piece(simulator: bool, resident: bool) -> Result<()> {
-    if !resident {
-        vectors::prebuild(simulator)?;
-    }
-    let target = if simulator {
-        "aarch64-apple-ios-sim"
+pub fn catalogue_archive(simulator: bool, directory: &str, piece: &str) -> Result<PathBuf> {
+    Ok(catalogue::read(simulator)?
+        .join(directory)
+        .join(catalogue::target(simulator))
+        .join("release")
+        .join(format!("libexact_apple_{piece}.a")))
+}
+
+fn prebuild_piece(simulator: bool, resident: bool) -> Result<Vec<PathBuf>> {
+    let mut archives = if resident {
+        vec![]
     } else {
-        "aarch64-apple-ios"
+        vectors::prebuild(simulator)?
     };
+    let target = catalogue::target(simulator);
     let mut args = strings(&[
         "rustc",
         "--locked",
@@ -74,11 +80,10 @@ fn prebuild_piece(simulator: bool, resident: bool) -> Result<()> {
     *native_args.last_mut().unwrap() =
         "build.rustflags=['--cfg','exact_typography','--cfg','exact_native']".into();
     if !resident {
-        transport::prebuild(native_args.clone())?;
-        native_args[3] = "exact-apple-images".into();
-        run("cargo", &native_args)?;
-        native_args[3] = "exact-apple-inputs".into();
-        run("cargo", &native_args)?;
+        for package in ["transport", "session", "images", "inputs"] {
+            native_args[3] = format!("exact-apple-{package}");
+            archives.push(catalogue::compile(&native_args)?);
+        }
     }
     if resident {
         args = native_args;
@@ -88,22 +93,21 @@ fn prebuild_piece(simulator: bool, resident: bool) -> Result<()> {
             .unwrap() = "target/skelios/rust-vectors-native".into();
         *args.last_mut().unwrap() = "build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_vectors','--cfg','exact_vector_images']".into();
     } else {
-        run("cargo", &typography_args)?;
-        typography_args[3] = "exact-apple-images".into();
-        run("cargo", &typography_args)?;
+        for package in ["session", "images"] {
+            typography_args[3] = format!("exact-apple-{package}");
+            archives.push(catalogue::compile(&typography_args)?);
+        }
     }
-    if resident {
-        args[3] = "exact-apple-development".into();
-        run("cargo", &args)?;
+    let packages = if resident {
+        &["development"][..]
     } else {
-        let mut images = args.clone();
-        images[3] = "exact-apple-images".into();
-        run("cargo", &images)?;
-        images[3] = "exact-apple-inputs".into();
-        run("cargo", &images)?;
-        transport::prebuild(args)?;
+        &["images", "inputs", "transport", "session"][..]
+    };
+    for package in packages {
+        args[3] = format!("exact-apple-{package}");
+        archives.push(catalogue::compile(&args)?);
     }
-    Ok(())
+    Ok(archives)
 }
 
 /// The archive is prebuilt separately. This operation runs only the compiler and SDK tools.
@@ -114,6 +118,7 @@ pub fn build(options: Options) -> Result<Product> {
 pub fn build_app(options: Options, app: &str) -> Result<Product> {
     app_product(options, app, true, false)
 }
+mod catalogue;
 mod images;
 mod paths;
 use paths::source_paths;
@@ -133,6 +138,15 @@ fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Re
 /// Build an app source and the manifest beside it with the same selected archives.
 pub fn build_app_from(options: Options, app: &str, source: &Path) -> Result<Product> {
     app_product_at(options, app, true, false, None, source)
+}
+fn product_directory(name: &str) -> PathBuf {
+    let shared = format!("target/skelios/{name}");
+    let declared = std::env::var("EXACT_HOURLY_SHARED_PRODUCTS")
+        .is_ok_and(|names| names.split_whitespace().any(|path| path == shared));
+    if let Some(private) = std::env::var_os("EXACT_HOURLY_PRODUCTS").filter(|_| !declared) {
+        return PathBuf::from(private).join(name);
+    }
+    root().join(shared)
 }
 fn app_product_at(
     options: Options,
@@ -179,16 +193,20 @@ fn build_at(
         "release"
     };
     let app = if reference { "reference" } else { app };
+    let archive_root = if compile_only || reference || resident.is_some() {
+        root().join("target/skelios")
+    } else {
+        catalogue::read(simulator)?
+    };
     let appearance_acceptance = (development || simulator) && app == "apple-appearance";
     let notes_checks = development && app == "notes" && resident.is_none();
-    let build_root = root().join(if compile_only {
-        "target/skelios/compile-only"
-    } else {
-        "target/skelios"
-    });
+    let name = format!("{platform}-{app}-{flavor}");
+    let matrix = compile_only.then(|| product_directory("compile-only"));
     let out = resident
         .map(|(_, out)| out.to_path_buf())
-        .unwrap_or_else(|| build_root.join(format!("{platform}-{app}-{flavor}")));
+        .or_else(|| matrix.as_ref().map(|root| root.join(&name)))
+        .unwrap_or_else(|| product_directory(&name));
+    let swift_cache_root = matrix.as_deref().unwrap_or(&out);
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let bundle = out.join("Hello.app");
     fs::create_dir_all(&bundle).map_err(|e| e.to_string())?;
@@ -619,20 +637,12 @@ fn build_at(
     for directory in [out.clone(), root().join("apple/include")] {
         args.extend(["-I".into(), directory.display().to_string()]);
     }
-    args.extend([
-        "-module-cache-path".into(),
-        resident
-            .map(|(_, out)| out.join("swift-cache"))
-            .unwrap_or_else(|| build_root.join("swift-cache"))
-            .display()
-            .to_string(),
-    ]);
     if images {
         args.extend(strings(&["-Xcc", "-DIMAGES"]));
     }
     if vectors {
         args.extend(strings(&["-Xcc", "-DVECTORS"]));
-        let archive = vectors::swift(&out, &sdk, triple, development)?;
+        let archive = vectors::swift(&out, &sdk, triple, development, swift_cache_root)?;
         if !compile_only {
             args.push(archive.display().to_string());
         }
@@ -763,24 +773,15 @@ fn build_at(
             args.push(out.join("Clock.o").display().to_string());
         }
     }
-    args.extend(
-        sources
-            .iter()
-            .filter(|path| !(compile_only && path.extension().is_some_and(|ext| ext == "a")))
-            .map(|path| path.display().to_string()),
-    );
+    args.extend(sources.iter().map(|path| path.display().to_string()));
     if compile_only {
         args.extend(strings(&["-emit-object", "-o"]));
         args.push(out.join("ExactHello.o").display().to_string());
-        run("xcrun", &args)?;
+        run_swift(&args, swift_cache_root)?;
         return Ok(None);
     }
     if !reference {
-        let target = if simulator {
-            "aarch64-apple-ios-sim"
-        } else {
-            "aarch64-apple-ios"
-        };
+        let target = catalogue::target(simulator);
         let piece = if resident.is_some() {
             "development"
         } else if vectors {
@@ -814,8 +815,8 @@ fn build_at(
         } else {
             catalogue.into()
         };
-        let archive = root().join(format!(
-            "target/skelios/{catalogue}/{target}/release/libexact_apple_{piece}.a"
+        let archive = archive_root.join(format!(
+            "{catalogue}/{target}/release/libexact_apple_{piece}.a"
         ));
         if !archive.is_file() {
             return Err(Failure::environment(format!(
@@ -864,7 +865,7 @@ fn build_at(
     // dyld refuses to launch an executable without LC_UUID, on a phone and in the simulator.
     args.push(out.join("link.map").display().to_string());
     args.extend(["-o".into(), executable.display().to_string()]);
-    run("xcrun", &args)?;
+    run_swift(&args, &out)?;
     let symbols = run("xcrun", &["nm".into(), executable.display().to_string()])?;
     fs::write(out.join("symbols.txt"), &symbols).map_err(|e| e.to_string())?;
     let binary = fs::read(&executable).map_err(|e| e.to_string())?;

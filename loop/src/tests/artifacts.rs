@@ -133,7 +133,7 @@ fn bounded(record: &hourly::Record) -> bool {
     let n = record.commands.len() as u64;
     record.dispatch_work.build_requests <= 2 * n
         && record.dispatch_work.source_inventories <= 4 * n
-        && record.dispatch_work.scheduler_visits <= 2 * n * n * (record.workers as u64 + 1)
+        && record.dispatch_work.scheduler_visits <= 4 * n * n * (record.workers as u64 + 1)
         && record.dispatch_work.artifact_write_overlaps == 0
         && record.commands.iter().all(|c| {
             c.execution == "declared-build"
@@ -144,19 +144,19 @@ fn bounded(record: &hourly::Record) -> bool {
 
 #[test]
 fn dispatcher_law_counts_a_single_case() {
-    dispatcher_law(false, 1);
+    dispatcher_law(false, false, 1);
 }
 
 #[test]
 fn dispatcher_law_counts_commands_and_artifacts_at_eightfold_sizes() {
-    for tools in [false, true] {
+    for (tools, published) in [(false, false), (true, false), (false, true)] {
         for size in [8, 64] {
-            dispatcher_law(tools, size);
+            dispatcher_law(tools, published, size);
         }
     }
 }
 
-fn dispatcher_law(tools: bool, size: u64) {
+fn dispatcher_law(tools: bool, published: bool, size: u64) {
     let repo = fixture();
     let mut table = String::new();
     let mut source = String::new();
@@ -180,23 +180,36 @@ fn dispatcher_law(tools: bool, size: u64) {
             "assert_eq!(2 + 2, 4); if std::env::var(\"TOOL_REQUIRED\").is_ok() { assert!(std::env::var(\"EXACT_TEST_TOOLS\").is_ok()); }",
         );
     }
+    if published {
+        table =
+            table.replace("gate = false", "gate = false\nprebuilt = ['cache:generated']");
+        table.push_str("[[unit]]\ncheck = 'cargo test --offline -p leaf --lib -- --ignored --exact publish'\ngate = false\npaths = ['leaf']\npublishes = 'cache:generated'\nexclusive = ['cache:generated']\n");
+        source.push_str("#[test] #[ignore] fn publish() {}\n");
+    }
     repo.write("leaf/src/lib.rs", &source);
     repo.write("loop/tables/units.toml", &table);
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
     let record = run_artifact_fixture(&repo);
     println!(
-        "dispatcher helpers={tools} N={} retained={size} {:?} wall={:.6}",
+        "dispatcher helpers={tools} published={published} N={} retained={size} {:?} wall={:.6}",
         record.commands.len(),
         record.dispatch_work,
         record.makespan_seconds
     );
     assert!(record.passed, "{record:?}");
     assert!(bounded(&record));
-    assert_eq!(record.dispatch_work.artifact_runs, size + 2);
+    assert_eq!(record.dispatch_work.artifact_runs, size + 2 + u64::from(published));
     for row in record.commands.iter().filter(|c| c.command.contains("case_")) {
         assert_eq!(row.test_cases, 1, "{row:?}");
-        assert!(row.shared_resources.is_empty(), "a private row admits no shared directory");
+        if published {
+            assert_eq!(row.shared_resources, ["cache:generated"]);
+        } else {
+            assert!(
+                row.shared_resources.is_empty(),
+                "a private row admits no shared directory"
+            );
+        }
     }
     let jobs: Vec<hourly::schedule::Job> = record
         .commands

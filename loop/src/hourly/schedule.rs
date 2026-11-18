@@ -9,6 +9,12 @@ pub(super) struct Job {
     pub quiet: bool,
     #[serde(default)]
     pub reads: Vec<String>,
+    #[serde(skip)]
+    pub after: Vec<usize>,
+    #[serde(skip)]
+    pub publishes: bool,
+    #[serde(skip, default = "one_simulator")]
+    pub simulator_slots: usize,
     #[serde(default = "default_simulators")]
     pub simulator_limit: usize,
 }
@@ -20,6 +26,9 @@ impl Default for Job {
             seconds: 0.0,
             exclusive: vec![],
             reads: vec![],
+            after: vec![],
+            publishes: false,
+            simulator_slots: one_simulator(),
             quiet: false,
             simulator_limit: default_simulators(),
         }
@@ -27,6 +36,10 @@ impl Default for Job {
 }
 pub(crate) fn default_simulators() -> usize {
     2
+}
+
+fn one_simulator() -> usize {
+    1
 }
 
 #[cfg(test)]
@@ -64,11 +77,23 @@ pub(super) fn next_counted(
                         && !jobs[j].exclusive.iter().any(|r| jobs[i].reads.contains(r))
                 })
                 && jobs[i].exclusive.iter().all(|r| {
-                    active.iter().filter(|&&j| jobs[j].exclusive.contains(r)).count()
-                        < if r == "simulator" { jobs[i].simulator_limit.max(1) } else { 1 }
+                    let holders = active.iter().filter(|&&j| jobs[j].exclusive.contains(r));
+                    if r == "simulator" {
+                        jobs[i].simulator_slots
+                            + holders.map(|&j| jobs[j].simulator_slots).sum::<usize>()
+                            <= jobs[i].simulator_limit
+                    } else {
+                        holders.count() == 0
+                    }
                 })
         })
-        .max_by(|&a, &b| jobs[a].seconds.total_cmp(&jobs[b].seconds).then_with(|| b.cmp(&a)))
+        .max_by(|&a, &b| {
+            jobs[a]
+                .publishes
+                .cmp(&jobs[b].publishes)
+                .then_with(|| jobs[a].seconds.total_cmp(&jobs[b].seconds))
+                .then_with(|| b.cmp(&a))
+        })
 }
 
 #[cfg(test)]

@@ -1,3 +1,5 @@
+#[path = "hourly/mod.rs"]
+mod hourly;
 use exact_apple_tool::{
     build::{self, Options, Product},
     root, Result,
@@ -54,7 +56,12 @@ fn capture_device_products() -> Result<()> {
     let Some(destination) = std::env::var_os("EXACT_PATH_PRODUCTS") else {
         return Ok(());
     };
+    // The second checkout builds its own archives regardless of the caller's cache.
     build::prebuild(false)?;
+    write_device_products(Path::new(&destination)).map(drop)
+}
+
+fn write_device_products(destination: &Path) -> Result<serde_json::Value> {
     let mut products = serde_json::json!({});
     for app in ["hello", "notes"] {
         let product: Product = build::build_app(
@@ -67,7 +74,7 @@ fn capture_device_products() -> Result<()> {
         )?;
         fs::copy(
             &product.executable,
-            Path::new(&destination).with_extension(format!("{app}.bin")),
+            destination.with_extension(format!("{app}.bin")),
         )
         .unwrap();
         let mut hashes = BTreeMap::new();
@@ -75,7 +82,7 @@ fn capture_device_products() -> Result<()> {
         products[app] = serde_json::json!({"product":product,"files":hashes});
     }
     fs::write(destination, serde_json::to_vec_pretty(&products).unwrap()).unwrap();
-    Ok(())
+    Ok(products)
 }
 fn command(dir: &Path, program: &str, args: &[&str]) {
     let output = Command::new(program)
@@ -105,7 +112,13 @@ fn capture(dir: &Path, destination: &Path) -> serde_json::Value {
             "--nocapture",
         ])
         .env("EXACT_PATH_PRODUCTS", destination)
+        .env_remove("EXACT_HOURLY_PRODUCTS")
+        .env_remove("EXACT_HOURLY_SHARED_PRODUCTS")
+        .env_remove("EXACT_HOURLY_PREBUILT")
+        .env_remove("EXACT_HOURLY_PUBLISHES")
         .env("CARGO_TARGET_DIR", dir.join("target"))
+        .env("EXACT_HOURLY_PRIVATE_TARGET", dir.join("target"))
+        .env("EXACT_HOURLY_NATIVE_CACHE", "1")
         .current_dir(dir)
         .output()
         .unwrap();
@@ -129,17 +142,19 @@ impl Drop for Checkout {
 }
 #[test]
 #[ignore = "hourly: builds device products in two checkout paths and compares every bundle file"]
-fn device_products_ignore_checkout_path() {
+fn device_products_ignore_checkout_path() -> Result<()> {
     let root = root();
     let reference = std::env::var("EXACT_PATH_REFERENCE").ok();
-    let out = root.join(if reference.is_some() {
-        "target/path-reference-products"
+    let output_root = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
+        .map_or_else(|| root.join("target"), std::path::PathBuf::from);
+    let out = output_root.join(if reference.is_some() {
+        "path-reference-products"
     } else {
-        "target/path-products"
+        "path-products"
     });
     fs::create_dir_all(&out).unwrap();
-    let checkout = Checkout(root.join(format!(
-        "target/device-path-check-with-a-longer-worktree-name-{}",
+    let checkout = Checkout(output_root.join(format!(
+        "device-path-check-with-a-longer-worktree-name-{}",
         std::process::id()
     )));
     command(
@@ -170,7 +185,8 @@ fn device_products_ignore_checkout_path() {
         checkout.0.join("apple/tool/tests/product_paths.rs"),
     )
     .unwrap();
-    let left = capture(&root, &out.join("original.json"));
+    hourly::catalogue(false)?;
+    let left = write_device_products(&out.join("original.json"))?;
     let right = capture(&checkout.0, &out.join("longer.json"));
     for app in ["hello", "notes"] {
         eprintln!(
@@ -180,4 +196,5 @@ fn device_products_ignore_checkout_path() {
     }
     let errors = compare(&left, &right);
     assert!(errors.is_empty(), "{}", errors.join("\n"));
+    Ok(())
 }

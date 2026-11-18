@@ -18,7 +18,7 @@ mod budget;
 mod legacy;
 
 const UNITS: &str = "loop/tables/units.toml";
-pub(crate) const KEYS: &str = "whole_tables cargo_inputs check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms max_format_files exclusive quiet warm builds build_prepare hourly_seconds tool_build";
+pub(crate) const KEYS: &str = "whole_tables cargo_inputs check gate paths package block_on_dependency_change prepare reason requires unavailable_exit awaited budget_ms measured_ms max_format_files exclusive quiet warm builds build_prepare hourly_seconds tool_build publishes prebuilt simulator_slots";
 
 type Command<'a> = (Option<&'a str>, &'a str);
 type CopySignature<'a> = [Option<&'a str>; 3];
@@ -49,6 +49,13 @@ pub struct Unit {
     /// Hourly names held exclusively; `checkout` excludes every other command.
     #[serde(default)]
     pub exclusive: Vec<String>,
+    /// A successful check publishes this cache for dependent hourly rows.
+    pub publishes: Option<String>,
+    /// Published caches held for reading during the check.
+    #[serde(default)]
+    pub prebuilt: Vec<String>,
+    /// The peak number of devices owned by a simulator check (one by default).
+    pub simulator_slots: Option<usize>,
     /// Hourly admission with no other command running.
     #[serde(default)]
     pub quiet: bool,
@@ -341,6 +348,7 @@ impl Units {
                 u.exclusive.push("build-directory".into());
             }
         }
+        validate_product_resources(&units, simulator_limit)?;
         let named: BTreeSet<_> = units.iter().filter_map(|u| u.package.clone()).collect();
         for (name, _) in packages.iter().filter(|(n, p)| p.member && !named.contains(*n)) {
             units.push(Unit {
@@ -542,6 +550,55 @@ impl Units {
         }
         selection
     }
+}
+
+fn validate_product_resources(units: &[Unit], simulator_limit: usize) -> Result<(), String> {
+    let mut publishers = BTreeSet::new();
+    for unit in units {
+        if let Some(slots) = unit.simulator_slots {
+            if !(1..=simulator_limit).contains(&slots)
+                || !unit.exclusive.iter().any(|r| r == "simulator")
+            {
+                return Err(format!(
+                    "{}: simulator_slots requires simulator ownership within the configured limit",
+                    unit.id
+                ));
+            }
+        }
+        if unit.publishes.is_none() && unit.prebuilt.is_empty() {
+            continue;
+        }
+        if unit.gate() {
+            return Err(format!("{}: prebuilt caches require an hourly row", unit.id));
+        }
+        if let Some(name) = &unit.publishes {
+            if unit.prepare.is_some()
+                || unit.build_prepare.is_some()
+                || unit.tool_build.is_some()
+                || crate::hourly::artifacts::Plan::key(&unit.check).is_none()
+                || !name.starts_with("cache:")
+                || !unit.exclusive.contains(name)
+                || !unit.prebuilt.is_empty()
+                || !publishers.insert(name)
+            {
+                return Err(format!(
+                    "{}: publish {name} with one exclusive builder and no prebuilt inputs",
+                    unit.id
+                ));
+            }
+        }
+    }
+    for unit in units {
+        for name in &unit.prebuilt {
+            if !publishers.contains(name) || unit.exclusive.contains(name) {
+                return Err(format!(
+                    "{}: prebuilt cache {name} needs one publisher and shared ownership",
+                    unit.id
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn read(root: &Path, file: &str) -> Result<Option<String>, String> {

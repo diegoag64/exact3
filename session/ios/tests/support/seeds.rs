@@ -9,20 +9,25 @@ enum Seed {
     EngineInput,
     SceneTexts,
     KeepsContainer,
-    LeavesDevice,
+    LeavesLease,
 }
 struct Audited {
     host: Ios,
     seed: Seed,
+    session: String,
     marker: PathBuf,
     faults: Vec<&'static str>,
 }
-fn devices() -> String {
-    checked(exact_apple_tool::run(
-        "xcrun",
-        &exact_apple_tool::strings(&["simctl", "list", "devices", "-j"]),
-    ))
-    .unwrap()
+fn owns_lease(lease: &Path, session: &str) -> bool {
+    lease.exists()
+        || exact_session_host::lease::Registry::machine()
+            .unwrap()
+            .list()
+            .unwrap()
+            .iter()
+            .any(|lease| {
+                lease.resource.starts_with("simulator:pool:") && lease.holder.session == session
+            })
 }
 impl Host for Audited {
     fn about(&self) -> &About {
@@ -44,7 +49,6 @@ impl Host for Audited {
             self.marker = documents.join("container-sentinel");
             fs::write(&self.marker, "the launched container").unwrap();
         }
-        let id = self.host.device_id().unwrap_or("").to_string();
         let answer = if self.seed == Seed::KeepsContainer && restarting {
             let device = self.host.device.as_mut().unwrap();
             device.stop(self.host.pid).unwrap();
@@ -57,7 +61,7 @@ impl Host for Audited {
                 at: self.host.at,
                 result: Ok(Answered::Relaunched),
             }
-        } else if self.seed == Seed::LeavesDevice && closing {
+        } else if self.seed == Seed::LeavesLease && closing {
             Answer {
                 at: self.host.at,
                 result: Ok(Answered::Closed),
@@ -76,8 +80,8 @@ impl Host for Audited {
         if restarting && self.marker.exists() {
             self.faults.push("container survives relaunch")
         }
-        if closing && devices().contains(&id) {
-            self.faults.push("device survives close")
+        if closing && owns_lease(&self.host.lease, &self.session) {
+            self.faults.push("lease survives close")
         }
         answer
     }
@@ -118,6 +122,7 @@ fn qualify(seed: Seed) -> (Vec<String>, Vec<&'static str>) {
     let mut audited = Audited {
         host,
         seed,
+        session: session.clone(),
         marker,
         faults: vec![],
     };
@@ -134,14 +139,12 @@ fn qualify(seed: Seed) -> (Vec<String>, Vec<&'static str>) {
         .map(|f| format!("{}: {}: {}", f.step, f.what, f.host))
         .collect();
     let faults = audited.faults.clone();
-    let id = audited.host.device_id().map(str::to_owned);
+    let lease = audited.host.lease.clone();
     drop(audited);
-    if let Some(id) = id {
-        assert!(
-            !devices().contains(&id),
-            "drop must remove even a seeded device"
-        )
-    }
+    assert!(
+        !owns_lease(&lease, &session),
+        "drop must release even a seeded lease"
+    );
     fs::remove_dir_all(root).unwrap();
     (failures, faults)
 }
@@ -154,7 +157,7 @@ fn carrier_lifecycle_control_and_four_seeds() {
         Seed::EngineInput,
         Seed::SceneTexts,
         Seed::KeepsContainer,
-        Seed::LeavesDevice,
+        Seed::LeavesLease,
     ] {
         let (failures, faults) = qualify(seed);
         eprintln!(
@@ -172,7 +175,7 @@ fn carrier_lifecycle_control_and_four_seeds() {
                 "{failures:?}"
             ),
             Seed::KeepsContainer => assert!(faults.contains(&"container survives relaunch")),
-            Seed::LeavesDevice => assert!(faults.contains(&"device survives close")),
+            Seed::LeavesLease => assert!(faults.contains(&"lease survives close")),
         }
     }
     let (failures, faults) = control.unwrap();

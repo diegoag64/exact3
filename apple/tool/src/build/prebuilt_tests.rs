@@ -184,3 +184,95 @@ fn prebuilt_key_uses_resolved_tools_and_compiler_flags() {
         );
     }
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "hashes the real toolchain, SDK and resolved package inputs"]
+fn patched_layout_source_changes_the_host_key() {
+    let control = key().unwrap();
+    let changed = key_with(|path| {
+        let mut bytes = fs::read(path)?;
+        if path.ends_with("vendor/taffy/src/lib.rs") {
+            bytes.extend_from_slice(b"\n// patched dependency seed\n");
+        }
+        Ok(bytes)
+    })
+    .unwrap();
+    assert_ne!(
+        control, changed,
+        "vendored layout source is missing from the resident host key"
+    );
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "traces the real SDK Swift compiler with separate row module caches"]
+fn swift_tool_calls_use_the_rows_module_cache() {
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+
+    if std::env::var_os("EXACT_TEST_SWIFT_CACHE_CHILD").is_some() {
+        key().unwrap();
+        return;
+    }
+    let out = root()
+        .join("target")
+        .join(format!("swift-cache-test-{}", std::process::id()));
+    fs::create_dir_all(&out).unwrap();
+    let _cleanup = Building(out.clone());
+    let xcrun = out.join("xcrun");
+    fs::write(
+        &xcrun,
+        r#"#!/bin/sh
+if [ "$3" = swiftc ]; then
+ if [ -n "$EXACT_TEST_DROP_SWIFT_CACHE" ]; then
+  set -- --sdk iphonesimulator swiftc --version
+ fi
+ printf '%s\n' "$@" > "$EXACT_TEST_SWIFT_TRACE"
+fi
+exec /usr/bin/xcrun "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&xcrun, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(out.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    for (name, seed) in [("row-a", false), ("row-b", false), ("seed", true)] {
+        let cache = out.join(name);
+        let trace = cache.with_extension("args");
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "build::prebuilt::tests::swift_tool_calls_use_the_rows_module_cache",
+            ])
+            .env("EXACT_TEST_SWIFT_CACHE_CHILD", "1")
+            .env("EXACT_TEST_SWIFT_TRACE", &trace)
+            .env("EXACT_TEST_DROP_SWIFT_CACHE", if seed { "1" } else { "" })
+            .env("EXACT_HOURLY_SWIFT_CACHE", &cache)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let args = fs::read_to_string(&trace).unwrap();
+        let args: Vec<_> = args.lines().collect();
+        let expected = ["-module-cache-path", cache.to_str().unwrap()];
+        assert_eq!(
+            args.windows(2)
+                .filter(|pair| pair[0] == "-module-cache-path")
+                .collect::<Vec<_>>(),
+            if seed {
+                vec![]
+            } else {
+                vec![expected.as_slice()]
+            },
+            "{name}: SDK compiler invocations must receive only the row's module cache"
+        );
+    }
+}

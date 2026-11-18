@@ -288,16 +288,32 @@ fn recorded_replay_fixture_contains_only_row_names_and_durations() {
     let mut rows: Vec<serde_json::Value> =
         serde_json::from_str(include_str!("recorded.json")).unwrap();
     assert_eq!(rows.len(), 255, "the recorded run has 255 commands");
-    rows.extend(
-        serde_json::from_str::<Vec<serde_json::Value>>(include_str!("recorded-additions.json"))
-            .unwrap(),
+    let supplemental: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("recorded-additions.json")).unwrap();
+    let has_evidence = |row: &serde_json::Value| {
+        row.get("evidence")
+            .is_none_or(|value| matches!(value.as_str(), Some("measured" | "apportioned")))
+    };
+    assert!(
+        supplemental.iter().all(has_evidence),
+        "evidence defaults to measured and accepts only measured or apportioned"
     );
+    let mut unknown_evidence = supplemental[0].clone();
+    unknown_evidence["evidence"] = "unknown".into();
+    assert!(!has_evidence(&unknown_evidence));
+    let mut identities = std::collections::BTreeSet::new();
+    for row in &supplemental {
+        let identity = (row["command"].as_str().unwrap(), row["build_prepare"].as_str());
+        assert!(identities.insert(identity), "duplicate supplemental timing for {identity:?}");
+    }
+    rows.extend(supplemental);
     assert!(
         rows.iter().all(|r| r.as_object().unwrap().keys().all(|k| [
             "command",
             "build_prepare",
             "seconds",
-            "build_seconds"
+            "build_seconds",
+            "evidence"
         ]
         .contains(&k.as_str()))),
         "resource ownership comes from the current table, never the duration fixture"

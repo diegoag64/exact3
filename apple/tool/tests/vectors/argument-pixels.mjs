@@ -22,7 +22,7 @@ async function evaluate(expression) {
   if(r.exceptionDetails) throw Error(JSON.stringify(r.exceptionDetails));
   return r.result.value;
 }
-const products = ['development','release'].map(flavor=>JSON.parse(readFileSync(resolve(root,`target/skelios/simulator-apple-vectors-argument-pixels-8-${flavor}/product.json`))));
+const products = ['development','release'].map(flavor=>JSON.parse(readFileSync(resolve(process.env.EXACT_HOURLY_PRODUCTS ?? resolve(root, 'target/skelios'),`simulator-apple-vectors-argument-pixels-8-${flavor}/product.json`))));
 function crop(image,frame,scale) {
   const [x,y,w,h] = frame.map(n=>Math.round(n*scale));
   if(x<0||y<0||x+w>image.width||y+h>image.height) throw Error(`cell outside screen: ${frame}`);

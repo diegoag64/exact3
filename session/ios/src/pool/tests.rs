@@ -328,3 +328,15 @@ fn last_close_recovers_an_interrupted_device_id_record() {
     assert!(f.pool.rows().unwrap().is_empty());
     assert!(f.pool.registry.list().unwrap().is_empty());
 }
+
+#[path = "../../tests/support/shard_list.rs"]
+mod shard_list;
+
+#[test]
+fn ignored_ios_library_shards_cover_the_harness() {
+    shard_list::assert_ignored_shards(
+        &exact_apple_tool::root(),
+        "cargo test -p exact-session-ios --lib",
+        &["resident_tests::crash_holder_child"],
+    );
+}

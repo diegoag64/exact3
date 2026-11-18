@@ -2,7 +2,7 @@ use super::*;
 #[test]
 #[ignore = "builds and presents the image product on a dedicated simulator"]
 fn image_product_compares_uikit_data_replacement_retirement_and_cached_revision() -> Result<()> {
-    build::prebuild(true)?;
+    crate::hourly::catalogue(true)?;
     let server = network::Server::start();
     let source = root().join("target/aimg1-product-source");
     fs::create_dir_all(source.join("assets")).unwrap();

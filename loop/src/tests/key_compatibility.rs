@@ -35,7 +35,7 @@ fn optimized_keys_equal_existing_receipts_for_every_fixture_unit() {
                 for unit in units.units.iter().filter(|u| u.gate()) {
                     let prose = |p: &str| p.ends_with(".md");
                     let mut parts = vec![
-                        "unit-inputs-v8".into(),
+                        GATE_VERSION.into(),
                         "command".into(),
                         "tools".into(),
                         unit.budget_ms.unwrap().to_string(),

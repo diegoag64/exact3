@@ -1,11 +1,8 @@
 //! Vector data is baked before linking; only a reached SVG selects either archive.
 use super::*;
-pub(super) fn prebuild(simulator: bool) -> Result<()> {
-    let target = if simulator {
-        "aarch64-apple-ios-sim"
-    } else {
-        "aarch64-apple-ios"
-    };
+pub(super) fn prebuild(simulator: bool) -> Result<Vec<PathBuf>> {
+    let target = catalogue::target(simulator);
+    let mut archives = Vec::new();
     for (suffix, extra) in [
         ("", ""),
         ("-typography", ",'--cfg','exact_typography'"),
@@ -25,32 +22,35 @@ pub(super) fn prebuild(simulator: bool) -> Result<()> {
                 ""
             };
             let flags = format!("build.rustflags=['--cfg','exact_vectors'{extra}{combined}]");
-            run(
-                "cargo",
-                &strings(&[
-                    "rustc",
-                    "--locked",
-                    "-p",
-                    "exact-apple-vectors",
-                    "--release",
-                    "--lib",
-                    "--target",
-                    target,
-                    "--crate-type",
-                    "staticlib",
-                    "--target-dir",
-                    &directory,
-                    "--config",
-                    "apple/tool/release.toml",
-                    "--config",
-                    &flags,
-                ]),
-            )?;
+            archives.push(catalogue::compile(&strings(&[
+                "rustc",
+                "--locked",
+                "-p",
+                "exact-apple-vectors",
+                "--release",
+                "--lib",
+                "--target",
+                target,
+                "--crate-type",
+                "staticlib",
+                "--target-dir",
+                &directory,
+                "--config",
+                "apple/tool/release.toml",
+                "--config",
+                &flags,
+            ]))?);
         }
     }
-    Ok(())
+    Ok(archives)
 }
-pub(super) fn swift(out: &Path, sdk: &str, triple: &str, development: bool) -> Result<PathBuf> {
+pub(super) fn swift(
+    out: &Path,
+    sdk: &str,
+    triple: &str,
+    development: bool,
+    cache: &Path,
+) -> Result<PathBuf> {
     let archive = out.join("libExactVectors.a");
     let mut args = strings(&[
         "swiftc",
@@ -84,7 +84,7 @@ pub(super) fn swift(out: &Path, sdk: &str, triple: &str, development: bool) -> R
             .to_string()
     }));
     args.extend(["-o".into(), archive.display().to_string()]);
-    run("xcrun", &args)?;
+    run_swift(&args, cache)?;
     Ok(archive)
 }
 pub(super) fn bake(plan: &exact_plan::Plan, bundle: &Path) -> Result<()> {

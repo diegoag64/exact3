@@ -1,4 +1,6 @@
 //! Field hints are compared with independently configured UIKit controls.
+#[path = "hourly/mod.rs"]
+mod hourly;
 use exact_apple_tool::{
     build::{self, Options},
     root,
@@ -19,7 +21,7 @@ fn field_fixture_compiles_and_selects_hints() {
 #[test]
 #[ignore = "presents fields and independent UIKit controls on an owned simulator"]
 fn fields_match_uikit_and_refuse_trait_mutations() -> Result<()> {
-    build::prebuild(true)?;
+    hourly::catalogue(true)?;
     let product = build::build_app(
         Options {
             simulator: true,

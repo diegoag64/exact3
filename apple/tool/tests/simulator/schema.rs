@@ -756,7 +756,7 @@ pub fn simulator_cases() -> Vec<Value> {
 #[test]
 #[ignore = "creates and deletes its own simulator; all singles and a fixed pair/triple sample"]
 fn applier_schema_comparison() -> Result<()> {
-    build::prebuild(true)?;
+    crate::hourly::catalogue(true)?;
     let product = build::build_app(
         Options {
             reference: false,

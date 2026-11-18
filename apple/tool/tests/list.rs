@@ -2,6 +2,8 @@
 //! page at the offset a hand-built UITableView asks at, over a scripted drag and fling, and
 //! neither asks twice; the debounce's one wake asks once on the machine's clock; closing the
 //! search disarms it; an idle app arms no timer and wakes nothing for five seconds.
+#[path = "hourly/mod.rs"]
+mod hourly;
 use exact_apple_tool::{
     build::{self, Options},
     root,
@@ -13,7 +15,7 @@ use std::fs;
 #[test]
 #[ignore = "builds the list fixture and runs it on a dedicated simulator"]
 fn the_list_asks_where_a_hand_built_table_asks_and_the_wake_is_one_timer() -> Result<()> {
-    build::prebuild(true)?;
+    hourly::catalogue(true)?;
     let options = Options {
         simulator: true,
         development: true,

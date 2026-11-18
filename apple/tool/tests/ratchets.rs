@@ -202,9 +202,7 @@ const INPUT_ENTRIES: [&str; 6] = [
     "_exact_session_wake",
 ];
 fn input_entries(archive: &str) -> Vec<&'static str> {
-    let path = root().join(format!(
-        "target/skelios/rust/aarch64-apple-ios/release/libexact_apple_{archive}.a"
-    ));
+    let path = build::catalogue_archive(false, "rust", archive).unwrap();
     let output = std::process::Command::new("nm")
         .args(["-gjU"])
         .arg(&path)

@@ -23,6 +23,7 @@ pub(crate) fn reading(
         .chain((build.as_deref() != Some(&unit.check)).then_some(check))
     {
         let mut output = command_output(execute(step, building))?;
+        crate::hourly::artifacts::refuse_empty_tests(step, &mut output);
         elapsed += output.elapsed_ms;
         if !building {
             cpu += output.cpu_ms;

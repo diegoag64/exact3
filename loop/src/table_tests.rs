@@ -762,3 +762,15 @@ budget_ms = 10000
     assert!(seed.1.iter().all(|e| !e.contains("copied declaration selects")), "{seed:?}");
     assert_ne!(seed, expected, "the oracle must reject a missing copied ancestor");
 }
+
+#[test]
+fn recorded_apple_writers_respect_the_real_schedule() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    crate::hourly::apple_trace_tests::shared_products(root);
+}
+
+#[test]
+fn apple_simulator_calls_hold_a_slot() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    crate::hourly::apple_trace_tests::simulator_resources(root);
+}

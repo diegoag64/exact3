@@ -64,7 +64,7 @@ fn launch_link_products() -> Result<()> {
     let mut failures = Vec::new();
     let mut readings = Vec::new();
     for simulator in [false, true] {
-        build::prebuild(simulator)?;
+        crate::hourly::catalogue(simulator)?;
         for app in ["hello", "notes"] {
             let options = Options {
                 simulator,

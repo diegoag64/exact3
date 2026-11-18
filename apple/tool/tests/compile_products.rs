@@ -86,9 +86,10 @@ fixture!(product_tabs, "product-tabs");
 fn notes_device_development_refuses_simulator_only_observation() {
     use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
 
-    let tools = exact_apple_tool::root()
-        .join("target/skelios")
-        .join(format!("observation-seed-{}", std::process::id()));
+    let products = env::var_os("EXACT_HOURLY_PRODUCTS")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| exact_apple_tool::root().join("target/skelios"));
+    let tools = products.join(format!("observation-seed-{}", std::process::id()));
     fs::create_dir_all(&tools).unwrap();
     let xcrun = tools.join("xcrun");
     fs::write(
