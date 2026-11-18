@@ -100,7 +100,7 @@
 "linker-synthesized" = 39070 # A reordered byte-slice copy adds a four-byte compact-unwind entry and four alignment bytes.
 "resource:Info.plist" = 1312
 "resource:fixtures.json" = 2
-"resource:hello.plan" = 4527
+"resource:hello.plan" = 4669 # The save guard checks resource status, note identity and draft ownership before sending a rename.
 "rust-unnamed-data" = 560512
 "rust:___rust" = 464
 "rust:addr2line" = 10620
