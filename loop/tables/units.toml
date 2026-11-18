@@ -1771,6 +1771,17 @@ package = "exact-static-web"
 paths = ["web", "apps/web-fixture/turn", "engine", "runner", "plan", "tools/browser/launch.mjs"]
 reason = "Real Chrome inputs count derive evaluations, binding visits, DOM mutations, number parses and turns across 0, 64, 256 and 1024 retained rows, with timing beside counts and retained behavioral seeds."
 
+[[unit]]
+check = "CHROME_NO_SANDBOX=1 bun test apps/web-fixture/turn-startup/startup.test.mjs"
+build_prepare = "bun install --frozen-lockfile && CARGO_INCREMENTAL=0 cargo build --locked -p exact-cli --bin exact"
+exclusive = ["browser", "build-directory"]
+builds = "Preparation supplies the static publisher used by the fixture."
+gate = false
+package = "exact-static-web"
+paths = ["apps/web-fixture/turn-startup", "apps/web-fixture/turn", "web", "cli/src/static_web.rs", "tools/browser/launch.mjs", "package.json", "bun.lock"]
+requires = ["command -v bun"]
+reason = "The release source law and observer-only cold task bar are awaited while the emitter repeats explicit row bodies. Native presses and refused turns pass in both publication modes."
+
 # Compiler outputs exist before browser hooks and CLI walks start.
 [[unit]]
 check = "cargo build --workspace --bins --tests"
