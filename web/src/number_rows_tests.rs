@@ -3,7 +3,7 @@ use super::*;
 fn seeded_retained_decode_hooks_require_one_anchor() {
     let compiled=contract::compile("shape Row\n  price: string\nsource load() as shape Row[]\n  url \"https://numbers.example/rows\"\ncomponent App\n  resource rows = load() as shape Row[] else empty()\n  view\n    text `${rows.length}`\n").unwrap();
     let plan = Plan::new(&compiled);
-    plan.facts.row_numbers.set(true);
+    crate::expr::Helper::Parsed.require(&plan);
     for (source, transaction) in [
         (include_str!("mutation.js"), true),
         (include_str!("resource.js"), false),
@@ -23,11 +23,7 @@ fn seeded_retained_decode_hooks_require_one_anchor() {
 #[test]
 #[ignore = "hourly: parsed record fields follow decoded changes without retaining retired rows"]
 fn parsed_record_fields_follow_decoded_changes_without_retaining_retired_rows() {
-    let parse = crate::expr::HELPERS
-        .iter()
-        .find(|(name, _)| *name == "$num")
-        .unwrap()
-        .1;
+    let parse = crate::expr::Helper::Number.source();
     let parse = crate::turn_work::number(parse).unwrap();
     for n in [0, 64, 256, 1024] {
         let helpers = format!(

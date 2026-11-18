@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default)]
 pub(crate) struct Census {
     pub input: bool,
+    pub(crate) view_functions: crate::shapes::ViewFunctions,
     pub events_multiple: bool,
     pub regions: Option<serde_json::Value>,
     pub development: bool,
@@ -81,7 +82,7 @@ impl Census {
             }
         }
     }
-    pub fn lower(
+    pub(crate) fn expression(
         &mut self,
         plan: &Plan,
         code: exact_plan::Code,
@@ -98,18 +99,9 @@ impl Census {
         for why in errors {
             self.refuse(site, why);
         }
-        if site.starts_with("binding:") {
-            match crate::bindings::value(plan, code, scope, site, value, self.development) {
-                Ok(value) => value,
-                Err(why) => {
-                    self.refuse(site, why);
-                    "undefined".into()
-                }
-            }
-        } else {
-            value
-        }
+        value
     }
+
     pub fn diagnostics(
         &self,
         plan: &Plan,

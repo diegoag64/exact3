@@ -583,18 +583,33 @@ fn seeded_wrong_lowerings_and_an_unused_helper_are_refused() {
         assert!(refused, "{seed}: refused; found {found:?}");
     }
     // Every helper emitted into a page that calls none.
-    let every: String = super::expr::HELPERS.iter().map(|(_, s)| *s).collect();
+    let every: String = helper_rows().iter().map(|(_, s)| *s).collect();
     let page = format!("<script>(()=>{{{every}}})()</script>");
     assert_eq!(
         unused(&page).len(),
-        super::expr::HELPERS.len(),
+        helper_rows().len(),
         "a helper a page does not call is refused"
     );
 }
 
+fn helper_rows() -> [(&'static str, &'static str); 8] {
+    use super::expr::Helper::*;
+    [
+        ("equal", Equal),
+        ("$slice", Slice),
+        ("$num", Number),
+        ("$parsed", Parsed),
+        ("$fixed", Fixed),
+        ("$range", Range),
+        ("$time", Time),
+        ("$sort", Sort),
+    ]
+    .map(|(name, helper)| (name, helper.source()))
+}
+
 /// The helpers a page defines and never calls outside their definitions.
 fn unused(html: &str) -> Vec<&'static str> {
-    let helpers = super::expr::HELPERS;
+    let helpers = helper_rows();
     let bare = helpers
         .iter()
         .fold(html.to_owned(), |h, (_, s)| h.replace(s, ""));
@@ -605,9 +620,9 @@ fn unused(html: &str) -> Vec<&'static str> {
         .collect::<std::collections::BTreeSet<_>>();
     loop {
         let before = read.len();
-        for (name, source) in helpers {
+        for (name, source) in &helpers {
             if read.contains(name) {
-                for (child, _) in helpers {
+                for (child, _) in &helpers {
                     if source.contains(&format!("{child}(")) {
                         read.insert(child);
                     }
@@ -626,7 +641,7 @@ fn unused(html: &str) -> Vec<&'static str> {
 }
 #[test]
 fn helper_uses_include_reachable_helper_dependencies_only() {
-    let helpers = super::expr::HELPERS;
+    let helpers = helper_rows();
     let page = helpers
         .iter()
         .filter(|(name, _)| ["$num", "$parsed"].contains(name))

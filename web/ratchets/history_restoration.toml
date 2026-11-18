@@ -1,4 +1,8 @@
-# A window already at its saved pair needs no write. The restore frame resets an authored route.
+# Route snapshots use declared visit frames; unrelated actions capture no scrollers.
+# Scroll retry observes later content only while an entry cannot reach its offsets.
+# Public fixture script marginals are measured with native window reset in history and keyed presentation identity in focus.
+# Named view functions reduce repeated source traversal during activation.
 [history_restoration]
-raw = 48003
-brotli = 10825
+# Merged field-path declarations and kept arguments add 15 raw and 26 Brotli bytes.
+raw = 50722
+brotli = 11187

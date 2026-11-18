@@ -31,6 +31,7 @@ pub(crate) struct Page {
     pub html: String,
     pub activation: String,
     pub shape_data: String,
+    pub(crate) view_helpers: crate::expr::Helpers,
     pub viewport_reads: Option<exact_runner::viewport_reads::Reads>,
     pub root_height: bool,
     pub paired_shadow: bool,
@@ -161,7 +162,6 @@ pub(crate) fn project(
         page.activation = page.active.script(plan, context.census);
     }
     if !page.shape_data.is_empty() {
-        page.activation = crate::expr::helpers(page.activation, context.census.development);
         page.html.push_str(&page.shape_data);
     }
     page.html.push_str(&page.activation);

@@ -125,6 +125,7 @@ preserving early drafts and active composition across activation and delivery.
 The publication ledger pins the complete artifact set of each generated fixture
 without an unread text binding. It also pins the text, select and checkbox
 input-only pages and the direct cold route, with raw and quality-11 Brotli
-measurements. The app census check compares every artifact of all accepted apps
-in both publication modes against a build of main. The fixtures and app census
-use the publisher entry point used by the CLI.
+measurements. The app census check compares every artifact in both publication
+modes with its recorded publication. The slots fixture records the keyed
+non-routed lowering in both modes. The fixture and app census checks use the
+same publisher as the CLI.

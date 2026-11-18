@@ -141,7 +141,6 @@ pub(crate) fn indices(plan: &Plan, codes: &[exact_plan::Code]) -> Vec<usize> {
 }
 const HOOKS: &[(&str,&str)] = &[
     ("bindingCache.set(identity,{inputs,value,scope:captured.scope});", "bindingCache.set(identity,{inputs,value,scope:captured.scope});leafLinks('b|'+identity,value);"),
-    ("regionCache.set(identity,{inputs,value,scope:captured.scope,memberInputs:inputs,members:members?members():[]});", "regionCache.set(identity,{inputs,value,scope:captured.scope,memberInputs:inputs,members:members?members():[]});leafLinks('r|'+identity,value);"),
     ("function commitView(){patch(r,prepared);", "function commitView(){leafCommit();patch(r,prepared);"),
     ("node._row=row;", "node._row=row;leafAttach(node,row);"),
     ("function cacheRefuse(){", "function cacheRefuse(){leafClear();"),
@@ -185,6 +184,10 @@ fn instrument(source: &str) -> Result<String, String> {
     }
     Ok(source)
 }
+fn region_store(flat: bool) -> String {
+    let args = if flat { "site,key" } else { "" };
+    format!("regionCache.set(identity,{{inputs,value,scope:captured.scope,memberInputs:inputs,members:members?members({args}):[]}});")
+}
 pub(crate) fn wire(plan: &Plan, mut script: String) -> Result<String, String> {
     if !enabled(plan) {
         return Ok(script);
@@ -192,6 +195,12 @@ pub(crate) fn wire(plan: &Plan, mut script: String) -> Result<String, String> {
     for (from, to) in HOOKS {
         script = crate::active::events::replace_once(&script, from, to)?;
     }
+    let region = region_store(plan.facts.flat_view.get());
+    script = crate::active::events::replace_once(
+        &script,
+        &region,
+        &format!("{region}leafLinks('r|'+identity,value);"),
+    )?;
     let inputs = slots(plan)
         .iter()
         .map(|id| {
@@ -209,6 +218,22 @@ pub(crate) fn wire(plan: &Plan, mut script: String) -> Result<String, String> {
         helper.into()
     };
     let helper = crate::shapes::arguments(plan, helper, crate::shapes::LEAF)?;
+    let helper = if plan.facts.flat_view.get() {
+        let hook = crate::active::events::replace_once;
+        let helper = hook(&helper, "version(site)", "version(site,key)")?;
+        let helper = hook(
+            &helper,
+            "cached=site&&bindingCache.get(identity)",
+            "cached=bindingCache.get(identity)",
+        )?;
+        hook(
+            &helper,
+            "if(site&&old?.value===value&&cached",
+            "if(old?.value===value&&cached",
+        )?
+    } else {
+        helper
+    };
     crate::active::events::replace_once(
         &script,
         "const bindingCache=new Map(),regionCache=new Map();",

@@ -64,8 +64,8 @@ test('navigation dependencies cross enclosing tab containers in both directions'
 });
 
 test('omitting the enclosing container navigation input fails the same tab check',async()=>{
- const from="kept('n6',k,[hostStyles,items[0],s0,nav]";
- expect(await page('enclosed',enclosed,s=>once(s,from,"kept('n6',k,[hostStyles,items[0],s0]"))).not.toEqual(wantedEnclosed);
+ const from="kept('n6',k,[hostStyles,s0,nav,items]";
+ expect(await page('enclosed',enclosed,s=>once(s,from,"kept('n6',k,[hostStyles,s0,items]"))).not.toEqual(wantedEnclosed);
 });
 
 async function refusal(evaluate){return evaluate(`(()=>{const states=[[get('count').textContent,document.body.exact.verdict]];click('refuse');states.push([get('count').textContent,document.body.exact.verdict]);click('accept');states.push([get('count').textContent,document.body.exact.verdict]);return states;})()`)}
@@ -82,7 +82,7 @@ test('covered removal retires only the removed owner before equal reinsertion',a
  expect(await page('covered',covered)).toEqual(['','edited1']);
 });
 test('ignoring covered membership is refused by the same retirement check',async()=>{
- expect(await page('covered',covered,s=>once(s,'function scopeCovered(identity,old,version,members){','function scopeCovered(identity,old,version,members){return old;'))).not.toEqual(['','edited1']);
+ expect(await page('covered',covered,s=>once(s,'function scopeCovered(identity,old,version,members,site,key){','function scopeCovered(identity,old,version,members,site,key){return old;'))).not.toEqual(['','edited1']);
 });
 
 test('covered conditional removal retires local state without removing its row key',async()=>{

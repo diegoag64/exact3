@@ -13,7 +13,7 @@ beforeAll(async()=>{
   const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','turn'],{env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_TURN_OUTPUT:temp},stdout:'inherit',stderr:'inherit'});
   expect(await child.exited).toBe(0);
   html=readFileSync(resolve(temp,'dev/index.html'),'utf8');releaseHTML=readFileSync(resolve(temp,'release/index.html'),'utf8');
-  html=once(html,'function kept(id,key,inputs,compute){','function kept(id,key,inputs,compute){$work.cacheReads++;');
+  html=once(html,'function kept(id,key,inputs,compute,site){','function kept(id,key,inputs,compute,site){$work.cacheReads++;');
   html=once(html,'const cacheEqual=(a,b)=>Object.is(a,b)||','const cacheEqual=(a,b)=>(($work.compares++),Object.is(a,b))||');
   html=once(html,'let cursor=parent.firstElementChild;for(const row of rows){','let cursor=parent.firstElementChild;for(const row of rows){$work.patchRows++;');
   server=Bun.serve({port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
@@ -96,8 +96,8 @@ test('actual runtime mutations refuse repeated work, redundant writes and a stal
   for(const [name,from,to,law] of [
     ['unrelated bindings',"old=bindingCache.get(identity);if(old&&","old=bindingCache.get(identity);if(false&&old&&",'bindings'],
     ['redundant inert write','if(node.inert!==!!row.inert)node.inert=!!row.inert;','node.inert=!!row.inert;','writes'],
-    ['hidden region walk','if(!visible){const covered=members?scopeCovered(identity,old,version,members):old;scopeKeep(identity,covered?.scope);return covered?.value||[];}','','bindings'],
-    ['stale on show','const inputs=version();if(old&&!old.invalid&&','const inputs=version();if(old||false&&','show'],
+    ['hidden region walk','if(!visible){const covered=members?scopeCovered(identity,old,version,members,site,key):old;scopeKeep(identity,covered?.scope);return covered?.value||[];}','','bindings'],
+    ['stale on show','const inputs=version(site,key);if(old&&!old.invalid&&','const inputs=version(site,key);if(old||false&&','show'],
   ]){
     const mutated=once(html,from,to);let refused=false;
     try{const rows=await run(64,()=>mutated);refused=turnFailures(rows,[64]).some(r=>r.law===law);}catch{refused=true;}
@@ -139,8 +139,8 @@ test('development style publication is an explicit input to the kept view',async
 },30000);
 
 test('ignoring the development style input refuses the same presented color check',async()=>{
-  const from='old=bindingCache.get(identity);if(old&&inputs.length===old.inputs.length&&inputs.every((v,i)=>cacheEqual(v,old.inputs[i])))';
-  const mutated=once(html,from,'old=bindingCache.get(identity);if(old&&inputs.length===old.inputs.length&&inputs.every((v,i)=>v===hostStyles||cacheEqual(v,old.inputs[i])))');
+  const from='old=bindingCache.get(identity);if(old&&shapeSameInputs(inputs,old.inputs))';
+  const mutated=once(html,from,'old=bindingCache.get(identity);if(old&&shapeSameInputs(inputs.map((v,i)=>v===hostStyles?old.inputs[i]:v),old.inputs))');
   const rows=await run(0,()=>mutated,{styles:true});
   expect(rows.styleChanged).toBe(false);console.info('TURN_SEED_REFUSED=development style input');
 },30000);

@@ -6,7 +6,13 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
     crate::resource::sources::platforms(plan)
         && plan.regions.iter().any(|r| r.kind == RegionKind::Each)
 }
-pub(crate) fn region(plan: &Plan, id: usize, scope: &Scope, value: String) -> Checked<String> {
+pub(crate) fn region(
+    plan: &Plan,
+    id: usize,
+    scope: &Scope,
+    value: String,
+    census: &mut crate::census::Census,
+) -> Checked<String> {
     if !enabled(plan) || plan.regions[id].kind != RegionKind::Each {
         return Ok(value);
     }
@@ -15,7 +21,7 @@ pub(crate) fn region(plan: &Plan, id: usize, scope: &Scope, value: String) -> Ch
     for arm in r.arms.iter() {
         codes.extend(crate::bindings::region_codes(plan, arm));
     }
-    let inputs = crate::bindings::inputs(plan, codes, scope)?;
+    let inputs = crate::shapes::inputs(plan, scope, crate::bindings::inputs(plan, codes, scope)?);
     let rows = value
         .strip_prefix("...")
         .ok_or("viewport list needs its declared spread")?;
@@ -24,7 +30,13 @@ pub(crate) fn region(plan: &Plan, id: usize, scope: &Scope, value: String) -> Ch
     } else {
         "row.inert===true"
     };
-    Ok(format!("viewportList({id},k,{inputs},()=>{{const children={rows};return {{group:true,key:'viewport-list:{id}'+k,inert:children.every(row=>{inert}),children}};}})"))
+    let compute = format!("const children={rows};return {{group:true,key:'viewport-list:{id}'+k,inert:children.every(row=>{inert}),children}};");
+    if scope.flat {
+        let name = census.view_functions.compute(plan, scope, &compute);
+        Ok(format!("viewportList({id},k,{inputs},{name})"))
+    } else {
+        Ok(format!("viewportList({id},k,{inputs},()=>{{{compute}}})"))
+    }
 }
 const DOM_HOOKS:&[(&str,&str)]=&[
         ("const old=new Map();for(const n of parent.children)old.set(old.has(n.dataset.k)?Symbol():n.dataset.k,n);", "const old=viewportOld(parent),next=new Map();parent._slots=next;"),
@@ -46,7 +58,11 @@ pub(crate) fn dom(plan: &Plan, mut source: String) -> Checked<String> {
         return Err("viewport list needs both DOM cursor advances".into());
     }
     source = source.replace(anchor, "cursor=viewportCursor(parent,cursor.nextSibling)");
-    let mut runtime = RUNTIME.to_owned();
+    let mut runtime = if plan.facts.flat_view.get() {
+        hook(RUNTIME, "inputs.length===old.inputs.length&&inputs.every((value,i)=>cacheEqual(value,old.inputs[i]))", "shapeSameInputs(inputs,old.inputs)")?
+    } else {
+        RUNTIME.to_owned()
+    };
     for (from, to) in [
         ("/*viewport.copy*/", "$work.domScans+=parent._slots.size;"),
         ("/*viewport.foreign*/", "$work.domScans++;"),

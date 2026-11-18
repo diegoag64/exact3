@@ -391,6 +391,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     if census.development || stateful(plan) {
         let mut lowered = exact_plan::Plan::clone(plan);
         // Input is installed by the DOM node; the event wrapper below supplies its scalar.
+        let mut route_inputs = std::collections::BTreeSet::new();
         if !census.development && expanded(plan) && plan.mutations.is_empty() {
             for (i, h) in lowered.handlers.iter_mut().enumerate() {
                 if h.event == exact_plan::EventKind::Input
@@ -400,11 +401,13 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
                         .any(|n| n.handlers.len > 1 && n.handlers.iter().any(|h| h.0 as usize == i))
                 {
                     h.event = exact_plan::EventKind::Press;
+                    route_inputs.insert(i);
                 }
             }
         }
         let mut selected = Plan::new(&lowered);
         selected.facts.development = census.development;
+        selected.facts.route_inputs = route_inputs;
         selected.facts.live_shadow = plan.facts.live_shadow;
         selected.facts.viewport_bake = plan.facts.viewport_bake.clone();
         selected.facts.route_arms = plan.facts.route_arms.clone();
@@ -427,7 +430,8 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         return Ok(());
     }
     let mut js = format!(
-        "<script>(()=>{{const r=document.currentScript.parentElement;{}",
+        "{}const r=document.currentScript.parentElement;{}",
+        crate::expr::SCRIPT_START,
         prelude(plan)
     );
     js.push_str("let nav;const routeTop=()=>nav;try{const d=routeURL(location.pathname+location.search,true);let depth=0,row=d.row;while(row.parent!==null){depth++;row=routeRows[row.parent];}nav=[d.row.notfound?1:depth,d.row.name,d.url,routeRows.find(r=>!r.notfound&&r.parent===null).name,paramNames.map(n=>d.params[n]),location.hash.slice(1)];if(location.pathname+location.search!==d.url)history.replaceState(history.state,'',d.url+location.hash);}catch(refusal){r.textContent=JSON.stringify(refusal);return;}const k='';");
@@ -445,19 +449,19 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     } else {
         "function patch("
     };
-    let runtime = include_str!("resource.js")
+    let runtime = crate::resource::RUNTIME
         .split_once(helper)
         .unwrap()
         .1
         .split_once("r.exact=")
         .unwrap()
         .0;
-    js.push_str(helper);
-    js.push_str(&runtime.replace("node.onclick=row.press||null;", ""));
+    let runtime = format!("{helper}{runtime}").replace("node.onclick=row.press||null;", "");
+    js.push_str(&crate::resource::each_runtime(plan, &runtime, false)?);
     js.push_str("const view=()=>");
     js.push_str(&crate::resource::children(plan, None, None, census)?);
     js.push_str(";patch(r,view());addEventListener('hashchange',()=>{nav[5]=location.hash.slice(1);patch(r,view());});})();</script>");
-    page.activation = js;
+    page.activation = crate::expr::script(plan, js, false)?;
     Ok(())
 }
 pub(crate) fn call(
@@ -601,6 +605,25 @@ fn seeded_route_retirement_requires_one_confirmation_hook() {
         }
     }
 }
+pub(crate) fn wrap_direct_handlers(plan: &Plan, development: bool) -> bool {
+    plan.router.is_some()
+        && !development
+        && !crate::resource::transactional(plan)
+        && plan.mutations.is_empty()
+        && plan.timers.is_empty()
+        && !crate::active::events::multiple(plan)
+        && !crate::resource::guarded(plan, None)
+}
+
+pub(crate) fn entry_frame(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    node.bindings.iter().map(|b| plan.binding(b)).any(|b| {
+        b.kind == exact_plan::BindingKind::Prop
+            && b.id == exact_kernel::PropId::NavigationKey as u16
+            && exact_runner::vm::instructions(plan.code(b.expr))
+                .any(|i| i.is_ok_and(|i| i.op == exact_plan::Opcode::LoadItem && i.args[0] == 0))
+    })
+}
+
 pub(crate) fn instances(
     plan: &Plan,
     authored: &Plan,
@@ -611,82 +634,72 @@ pub(crate) fn instances(
 ) -> Result<String, String> {
     let reached = crate::resource::slots(plan);
     let mut depths = vec![0; reached.len()];
-    let mut instrument = Census::default();
-    instrument.development = census.development;
-    instrument.sites = census.sites.clone();
     for (i, id) in reached.iter().enumerate() {
-        if let Some(owner) = plan.slots[*id as usize].owner {
-            let mut arm = Some(owner);
-            while let Some(a) = arm {
-                let region = plan.region(plan.arm(a).region);
-                depths[i] += usize::from(region.kind == exact_plan::RegionKind::Each);
-                arm = region.arm;
+        let mut arm = plan.slots[*id as usize].owner;
+        while let Some(a) = arm {
+            let region = plan.region(plan.arm(a).region);
+            depths[i] += usize::from(region.kind == exact_plan::RegionKind::Each);
+            arm = region.arm;
+        }
+    }
+    if !plan.facts.flat_view.get() {
+        let mut instrument = Census::default();
+        instrument.development = census.development;
+        instrument.sites = census.sites.clone();
+        for (i, id) in reached.iter().enumerate() {
+            if let Some(owner) = plan.slots[*id as usize].owner {
+                if !plan
+                    .slots
+                    .iter()
+                    .any(|s| s.owner == Some(owner) && crate::resource::sources::delayed(plan, s))
+                {
+                    let body = crate::resource::children(plan, None, Some(owner), &mut instrument)?;
+                    view = code_replace(&view, &body, &format!("(routeLocal({i},k),{body})"));
+                }
             }
-            if !plan
-                .slots
-                .iter()
-                .any(|s| s.owner == Some(owner) && crate::resource::sources::delayed(plan, s))
-            {
-                let body = crate::resource::children(plan, None, Some(owner), &mut instrument)?;
-                view = code_replace(&view, &body, &format!("(routeLocal({i},k),{body})"));
+        }
+        if wrap_direct_handlers(plan, census.development) {
+            view = view
+                .replace(
+                    "e=>{e.stopPropagation();",
+                    "e=>{e.stopPropagation();turn(()=>{",
+                )
+                .replace("gates();render()}", "})}");
+        }
+        if !census.development && plan.mutations.is_empty() {
+            for (_i, h) in authored.handlers.iter().enumerate().filter(|(i, h)| {
+                h.event == exact_plan::EventKind::Input
+                    && plan.handlers[*i].event != exact_plan::EventKind::Input
+            }) {
+                let body = crate::resource::expr(plan, plan.action(h.action).body)?;
+                view = code_replace(
+                    &view,
+                    &body,
+                    &format!("{{const p{}=e.target.value;{body}}}", h.args.len),
+                );
             }
         }
-    }
-    if plan.router.is_some()
-        && !census.development
-        && !crate::resource::transactional(plan)
-        && plan.mutations.is_empty()
-        && plan.timers.is_empty()
-        && !crate::active::events::multiple(plan)
-        && !crate::resource::guarded(plan, None)
-    {
-        view = view
-            .replace(
-                "e=>{e.stopPropagation();",
-                "e=>{e.stopPropagation();turn(()=>{",
-            )
-            .replace("gates();render()}", "})}");
-    }
-    if !census.development && plan.mutations.is_empty() {
-        for (_i, h) in authored.handlers.iter().enumerate().filter(|(i, h)| {
-            h.event == exact_plan::EventKind::Input
-                && plan.handlers[*i].event != exact_plan::EventKind::Input
-        }) {
-            let body = crate::resource::expr(plan, plan.action(h.action).body)?;
-            view = code_replace(
-                &view,
-                &body,
-                &format!("{{const p{}=e.target.value;{body}}}", h.args.len),
-            );
+        for (i, id) in reached.iter().enumerate().rev() {
+            if plan.slots[*id as usize].owner.is_none() {
+                continue;
+            }
+            view = code_replace(&view, &format!("s{i}"), &format!("routeLocal({i},k).value"));
+            view = code_replace(&view, &format!("write({i},"), &format!("routeWrite({i},k,"));
         }
-    }
-    for (i, id) in reached.iter().enumerate().rev() {
-        if plan.slots[*id as usize].owner.is_none() {
-            continue;
+        // Each nested key carries the parent identity, including a retained tab's name.
+        for (id, region) in plan.regions.iter().enumerate() {
+            if region.kind == exact_plan::RegionKind::Each {
+                view=view.replace(&format!("(items)=>{{const k='r{id}:'+key;"),&format!("(items,parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);"));
+            }
         }
-        view = code_replace(&view, &format!("s{i}"), &format!("routeLocal({i},k).value"));
-        view = code_replace(&view, &format!("write({i},"), &format!("routeWrite({i},k,"));
+        view = view.replace("})([v,...items]))", "})([v,...items],k))");
     }
-    // Each nested key carries the parent identity, including a retained tab's name.
-    for (id, region) in plan.regions.iter().enumerate() {
-        if region.kind == exact_plan::RegionKind::Each {
-            view=view.replace(&format!("(items)=>{{const k='r{id}:'+key;"),&format!("(items,parentKey)=>{{const k=JSON.stringify([...JSON.parse(parentKey||'[]'),[{id},key]]);"));
-        }
-    }
-    view = view.replace("})([v,...items]))", "})([v,...items],k))");
     if plan.facts.cold_region.is_some() {
         return Ok(view);
     }
-    if plan.router.is_some() {
+    if plan.router.is_some() && !plan.facts.flat_view.get() {
         for (id, node) in plan.nodes.iter().enumerate() {
-            let entry_key = node.bindings.iter().map(|b| plan.binding(b)).any(|b| {
-                b.kind == exact_plan::BindingKind::Prop
-                    && b.id == exact_kernel::PropId::NavigationKey as u16
-                    && exact_runner::vm::instructions(plan.code(b.expr)).any(|i| {
-                        i.is_ok_and(|i| i.op == exact_plan::Opcode::LoadItem && i.args[0] == 0)
-                    })
-            });
-            if entry_key {
+            if entry_frame(plan, &node) {
                 view = route_frame(view, id)?;
             }
         }

@@ -44,7 +44,7 @@ pub(crate) fn value(
     scope: &Scope,
     site: &str,
     value: String,
-    development: bool,
+    census: &mut crate::census::Census,
 ) -> Result<String, String> {
     let dynamic = crate::active::walk(plan, vec![code]).iter().any(|i| {
         matches!(
@@ -66,7 +66,7 @@ pub(crate) fn value(
     if !dynamic {
         return Ok(value);
     }
-    let value = if development {
+    let value = if census.development {
         format!("($work.bindings++,{value})")
     } else {
         value
@@ -75,13 +75,17 @@ pub(crate) fn value(
         return Ok(value);
     }
     let inputs = crate::derive::inputs(plan, code, scope)?;
-    Ok(format!(
-        "kept({},k,{inputs},()=>{value})",
-        crate::resource::quote(site)
+    Ok(keep(
+        plan,
+        scope,
+        &crate::resource::quote(site),
+        inputs,
+        &value,
+        census,
     ))
 }
 
-pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<String, String> {
+pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec<String>, String> {
     let mut values = BTreeSet::new();
     let mut pending = codes;
     let mut seen = BTreeSet::new();
@@ -136,14 +140,13 @@ pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Str
             values.insert(value);
         }
     }
-    values.extend(scope.values(plan));
+    if !scope.flat {
+        values.extend(scope.values(plan));
+    }
     if plan.facts.development {
         values.insert("hostStyles".into());
     }
-    Ok(format!(
-        "[{}]",
-        values.into_iter().collect::<Vec<_>>().join(",")
-    ))
+    Ok(values.into_iter().collect())
 }
 pub(crate) fn codes(
     plan: &Plan,
@@ -182,16 +185,30 @@ pub(crate) fn codes(
 pub(crate) fn region_codes(plan: &Plan, arm: ArmsId) -> Vec<Code> {
     codes(plan, None, Some(arm)).0
 }
-fn append_input(mut deps: String, value: &str) -> String {
-    deps.pop();
-    if deps.len() > 1 {
-        deps.push(',');
+fn keep(
+    plan: &Plan,
+    scope: &Scope,
+    id: &str,
+    deps: Vec<String>,
+    body: &str,
+    census: &mut crate::census::Census,
+) -> String {
+    let deps = crate::shapes::inputs(plan, scope, deps);
+    if scope.flat {
+        let compute = census.view_functions.callback(plan, scope, body);
+        format!("kept({id},k,{deps},{compute})")
+    } else {
+        format!("kept({id},k,{deps},()=>{body})")
     }
-    deps.push_str(value);
-    deps.push(']');
-    deps
 }
-pub(crate) fn row(plan: &Plan, id: usize, scope: &Scope, row: String) -> Result<String, String> {
+
+pub(crate) fn row(
+    plan: &Plan,
+    id: usize,
+    scope: &Scope,
+    row: String,
+    census: &mut crate::census::Census,
+) -> Result<String, String> {
     if !plan.facts.binding_graph.get() {
         return Ok(row);
     }
@@ -209,7 +226,7 @@ pub(crate) fn row(plan: &Plan, id: usize, scope: &Scope, row: String) -> Result<
     let fast = crate::leaf_updates::indices(plan, if select { &all } else { &own });
     let mut deps = inputs(plan, all, scope)?;
     for slot in &fast {
-        deps = append_input(deps, &format!("s{slot}"));
+        deps.push(format!("s{slot}"));
     }
     if plan.router.is_some()
         && (navigation
@@ -219,18 +236,26 @@ pub(crate) fn row(plan: &Plan, id: usize, scope: &Scope, row: String) -> Result<
                     && b.id == exact_kernel::PropId::NavigationKey as u16
             }))
     {
-        deps = append_input(deps, "nav");
+        deps.push("nav".into());
     }
-    Ok(if fast.is_empty() {
-        format!("kept('n{id}',k,{deps},()=>({row}))")
+    let id = format!("'n{id}'");
+    if fast.is_empty() {
+        let body = if scope.flat { row } else { format!("({row})") };
+        return Ok(keep(plan, scope, &id, deps, &body, census));
+    }
+    let slots = fast
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let deps = crate::shapes::inputs(plan, scope, deps);
+    Ok(if scope.flat {
+        let version = census.view_functions.read(plan, scope, &deps);
+        let compute = census.view_functions.callback(plan, scope, &row);
+        let env = crate::shapes::capture(plan, scope);
+        format!("leaf({id},k,{version},{compute},[{slots}]{env})")
     } else {
-        format!(
-            "leaf('n{id}',k,()=>{deps},()=>({row}),[{}])",
-            fast.iter()
-                .map(usize::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
-        )
+        format!("leaf({id},k,()=>{deps},()=>({row}),[{slots}])")
     })
 }
 pub(crate) fn options(
@@ -238,6 +263,7 @@ pub(crate) fn options(
     id: usize,
     scope: &Scope,
     children: String,
+    census: &mut crate::census::Census,
 ) -> Result<String, String> {
     if !plan.facts.binding_graph.get() {
         return Ok(children);
@@ -247,9 +273,14 @@ pub(crate) fn options(
     let fast = crate::leaf_updates::indices(plan, &all);
     let mut deps = inputs(plan, all, scope)?;
     for slot in fast {
-        deps = append_input(deps, &format!("s{slot}"));
+        deps.push(format!("s{slot}"));
     }
-    Ok(format!("kept('o{id}',k,{deps},()=>({children}))"))
+    let body = if scope.flat {
+        children
+    } else {
+        format!("({children})")
+    };
+    Ok(keep(plan, scope, &format!("'o{id}'"), deps, &body, census))
 }
 pub(crate) fn hidden(
     plan: &Plan,
@@ -257,6 +288,7 @@ pub(crate) fn hidden(
     scope: &Scope,
     inert: &str,
     body: String,
+    census: &mut crate::census::Census,
 ) -> Result<String, String> {
     if !plan.facts.binding_graph.get() || inert.is_empty() {
         return Ok(body);
@@ -265,27 +297,38 @@ pub(crate) fn hidden(
     let (codes, navigation) = codes(plan, Some(NodesId(id as u32)), node.arm);
     let mut deps = inputs(plan, codes, scope)?;
     if plan.router.is_some() && navigation {
-        deps = append_input(deps, "nav");
+        deps.push("nav".into());
     }
     let inert = inert
         .strip_prefix(",inert:")
         .ok_or("hidden region needs its declared inert expression")?;
-    let members = if scoped(plan) && plan.router.is_some() {
-        format!(
-            ",()=>{}",
-            members::tree(plan, Some(NodesId(id as u32)), node.arm, scope)?
-        )
-    } else {
-        String::new()
-    };
+    let members = (scoped(plan) && plan.router.is_some())
+        .then(|| members::tree(plan, Some(NodesId(id as u32)), node.arm, scope))
+        .transpose()?;
     let region = if plan.facts.development {
-        format!("({})", crate::viewport_list::retained(plan)?)
+        let runtime = crate::viewport_list::retained(plan)?;
+        if scope.flat {
+            census.view_functions.retained(&runtime)?.into()
+        } else {
+            format!("({runtime})")
+        }
     } else {
         "region".into()
     };
-    Ok(format!(
-        "{region}({id},k,!({inert}),()=>{deps},()=>{body}{members})"
-    ))
+    let deps = crate::shapes::inputs(plan, scope, deps);
+    Ok(if scope.flat {
+        let version = census.view_functions.read(plan, scope, &deps);
+        let compute = census.view_functions.callback(plan, scope, &body);
+        let members = members.map_or_else(
+            || "null".into(),
+            |body| census.view_functions.read(plan, scope, &body),
+        );
+        let env = crate::shapes::capture(plan, scope);
+        format!("{region}({id},k,!({inert}),{version},{compute},{members}{env})")
+    } else {
+        let members = members.map_or_else(String::new, |body| format!(",()=>{body}"));
+        format!("{region}({id},k,!({inert}),()=>{deps},()=>{body}{members})")
+    })
 }
 pub(crate) fn rollback(source: &str, cold: bool) -> Result<String, String> {
     let anchor = if cold {
@@ -341,6 +384,7 @@ mod tests {
             &Scope::default(),
             ",inert:covered",
             "sample()".into(),
+            &mut Default::default(),
         )
         .unwrap();
         for seed in ["", "stale", "excess", "cold-empty", "cold-unfilled"] {
@@ -352,6 +396,7 @@ mod tests {
                     &Scope::default(),
                     ",inert:covered",
                     "sample()".into(),
+                    &mut Default::default(),
                 )
                 .unwrap();
                 plan.facts.development = true;
@@ -421,6 +466,7 @@ for(const size of [8,64])for(const phase of ['warm','cold','delayed']){{bindingC
             &Scope::default(),
             ",inert:covered",
             "sample()".into(),
+            &mut Default::default(),
         )
         .unwrap();
         for seed in ["", "stale-read", "excess"] {
@@ -579,6 +625,18 @@ pub(crate) fn scope_runtime(
     slots: usize,
     covered: bool,
 ) -> Result<String, String> {
+    let membership = if !covered {
+        String::new()
+    } else if plan.facts.flat_view.get() {
+        hooks(include_str!("binding-members.js"), &[
+            ("scopeCovered(identity,old,version,members)", "scopeCovered(identity,old,version,members,site,key)"),
+            ("version()", "version(site,key)"),
+            ("members()", "members(site,key)"),
+            ("inputs.length===old.memberInputs.length&&inputs.every((v,i)=>cacheEqual(v,old.memberInputs[i]))", "shapeSameInputs(inputs,old.memberInputs)"),
+        ])?
+    } else {
+        include_str!("binding-members.js").into()
+    };
     Ok(format!(
         "{}{}let bindingVersions=Array({slots}).fill(0);{}",
         crate::shapes::arguments(
@@ -586,11 +644,7 @@ pub(crate) fn scope_runtime(
             include_str!("binding-scopes.js").into(),
             crate::shapes::SCOPE
         )?,
-        if covered {
-            include_str!("binding-members.js")
-        } else {
-            ""
-        },
+        membership,
         hooks(runtime, SCOPE_INSTANCE_HOOKS)?
     ))
 }

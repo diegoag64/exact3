@@ -733,6 +733,27 @@ The DOM scan bound is 2S + F per turn: S owned sibling slots in changed parents
 and F foreign siblings, with an unchanged list counted as one slot. S is five
 in the resize fixture and seven beside the scalar editor; F is zero or one.
 
+## Lexical span during activation
+
+An inline activation keeps a session's declarations together. The routed view,
+keyed rows, conditional and match arms, and retained record factories call named
+siblings. A record factory receives the shared shape environment: the values
+that determine cache validity, followed by the lexical items and indices. The
+instance key is passed separately. Slot and resource reads still happen when
+their body runs. A cache hit has the named factory available without creating a
+callback. Keyed lists use this lowering on transactional non-routed pages as
+well. Expression lowering records the helper dependencies for the publication.
+
+For S UTF-8 bytes in the release activation script, the sum of all parsed function
+body spans is at most 2.25S on the public start-up and routed fixtures. Counting
+each span includes repeated traversal of descendant source. The start-up script
+has equal executable bytes, body count and exposure at 8 and 64 authored rows.
+The parser also reports each body's bytes exclusive of nested bodies. A seeded
+additional pair of enclosing calls in the activation script of a guarded route
+is refused by the same bound. A paired cold
+reading uses the existing mobile profile and reports both the activation's
+evaluation and the main-thread task that contains it.
+
 ## Independent records
 
 Independent records live in directories with one file per fixture, app or mechanism.

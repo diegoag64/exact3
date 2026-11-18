@@ -16,7 +16,10 @@ const strict = process.env.EXACT_WEB_STARTUP_STRICT === '1';
 const bodyLaws = ['function-body-count', 'executable-body-bytes'];
 const taskLaw = 'cold-task-over-50ms';
 const pages = new Map();
-let browser, temp;
+const standalone = process.env.EXACT_TEST_TOOLS === undefined;
+const explicitPublisher = standalone ? process.env.EXACT_WEB_STARTUP_PUBLISHER : undefined;
+const controlPublisher = standalone ? process.env.EXACT_WEB_STARTUP_MAIN : undefined;
+let browser, temp, testPublisher;
 
 function site(html) {
   const body = brotliCompressSync(html, { params: {
@@ -31,8 +34,8 @@ function site(html) {
   });
 }
 
-function publish(app,mode,output) {
-  const publisher = (process.env.EXACT_TEST_TOOLS === undefined && process.env.EXACT_WEB_STARTUP_PUBLISHER) || tool(root, 'exact', ['-p', 'exact-cli', '--bin', 'exact']);
+function publish(app, mode, output, publisher = explicitPublisher ||
+    (testPublisher ??= tool(root, 'exact', ['-p', 'exact-cli', '--bin', 'exact']))) {
   const args = ['--static-web', 'build', app, '--out', output];
   if (mode === 'development') args.push('--dev');
   const result = Bun.spawnSync([publisher,...args], {cwd:root});
@@ -46,18 +49,33 @@ beforeAll(async () => {
     const output = join(temp, `${size}-${mode}`);
     pages.set(`/${size}/${mode}/`, publish(join(import.meta.dir,String(size)),mode,output));
   }
-}, 30000);
+}, 90000);
 
 afterAll(async () => {
   try { await browser?.close(); }
   finally { if (temp) rmSync(temp, { recursive: true, force: true }); }
 });
 
+function classicScripts(html) {
+  return [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)].map(match => [match.index, match[0], match[1]]);
+}
+
+function activation(html) {
+  const scripts = classicScripts(html).filter(([, , source]) =>
+    [...syntax(parseAst(source))].some(({ type, id, init }) =>
+      type === 'VariableDeclarator' && id.name === 'r' && init?.property?.name === 'parentElement' &&
+      init.object?.object?.name === 'document' && init.object.property?.name === 'currentScript'));
+  expect(scripts, 'one mount activation script').toHaveLength(1);
+  return scripts[0];
+}
+
 function executableScript(html) {
-  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
-  const first = scripts.find(([, attrs]) => !/\btype\s*=\s*["']application\/json["']/i.test(attrs));
-  if (!first || first[1].trim() !== '') throw Error('Expected a first inline classic script');
-  return first[2];
+  return activation(html)[2];
+}
+
+function editActivation(html, edit) {
+  const [at, tag, source] = activation(html);
+  return html.slice(0, at) + '<script>' + edit(source) + '</script>' + html.slice(at + tag.length);
 }
 
 function* syntax(node) {
@@ -70,7 +88,7 @@ function* syntax(node) {
   }
 }
 
-function measure(source) {
+function measureBodies(source) {
   const tree = parseAst(source);
   const bodies = [...syntax(tree)]
     .filter(node => ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type))
@@ -96,18 +114,146 @@ function bodyFailures(small, large) {
 }
 
 function checkAwaited(laws, failures, readings) {
-  for (const law of awaited) expect([...bodyLaws, taskLaw]).toContain(law);
-  expect(failures, JSON.stringify(readings)).toEqual(strict ? [] : laws.filter(law => awaited.includes(law)));
+  for (const law of awaited.laws) expect([...bodyLaws, taskLaw]).toContain(law);
+  expect(failures, JSON.stringify(readings)).toEqual(strict ? [] : laws.filter(law => awaited.laws.includes(law)));
 }
 
 test('release function-body count and executable-body bytes are equal at 8 and 64 rows', () => {
   const readings = sizes.map(size => {
     const source = executableScript(pages.get(`/${size}/release/`));
-    return { rows: size, ...measure(source), scriptBytes: Buffer.byteLength(source) };
+    return { rows: size, ...measureBodies(source), scriptBytes: Buffer.byteLength(source) };
   });
   console.info('TURN_STARTUP_SOURCE=' + JSON.stringify(readings));
   checkAwaited(bodyLaws, bodyFailures(...readings), readings);
+  for (const reading of readings) {
+    expect(reading.functions).toBeLessThanOrEqual(327);
+    expect(reading.bytes).toBeLessThanOrEqual(45500);
+  }
 });
+
+// The outer activation function accounts for up to one copy of the script.
+// Its sibling bodies account for another, with a quarter left for small local callbacks.
+const exposureLimit = 2.25;
+
+function exposure(source) {
+  const stack = [], bodies = [];
+  const bytes = (start, end) => Buffer.byteLength(source.slice(start, end));
+  function walk(node) {
+    if (!node || typeof node !== 'object') return;
+    const functionNode = ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type);
+    for (const [key, child] of Object.entries(node)) {
+      if (functionNode && key === 'body') continue;
+      if (Array.isArray(child)) child.forEach(walk);
+      else walk(child);
+    }
+    if (functionNode) {
+      const { start, end } = node.body;
+      const span = bytes(start, end);
+      const parent = stack.at(-1);
+      if (parent) parent.own -= span;
+      const body = { start, end, span, own: span, depth: stack.length, name: node.id?.name };
+      stack.push(body);
+      bodies.push(body);
+      walk(node.body);
+      stack.pop();
+    }
+  }
+  walk(parseAst(source));
+  const scriptBytes = Buffer.byteLength(source);
+  const fullSpan = bodies.reduce((sum, body) => sum + body.span, 0);
+  return { scriptBytes, fullSpan, ratio: fullSpan / scriptBytes, bodies };
+}
+
+function exposureReading(fixture, source) {
+  const started = performance.now();
+  const { bodies, ...reading } = exposure(source);
+  expect(bodies.length).toBeGreaterThan(0);
+  expect(bodies.every(body => body.own >= 0)).toBe(true);
+  const deepest = Math.max(...bodies.map(body => body.depth));
+  const largest = (depth, count) => bodies.filter(body => body.depth >= depth)
+    .sort((a, b) => b.span - a.span).slice(0, count)
+    .map(({ start, span, own, depth, name }) => ({ span, own, depth, name, source: source.slice(start, start + 42) }));
+  return { fixture, ...reading, bodies: bodies.length, deepest, largest: largest(1, 8),
+    nested: largest(2, 3), ms: performance.now() - started };
+}
+
+function exposureFailures(readings) {
+  return readings.filter(reading => reading.ratio > exposureLimit).map(reading => reading.fixture);
+}
+
+test('release activation bounds total lexical span on both row counts and routed pages', () => {
+  const readings = sizes.map(size => exposureReading(size, executableScript(pages.get(`/${size}/release/`))));
+  readings.push(exposureReading('paint-navigate', executableScript(guardedPage('release'))));
+  for (const fixture of ['turn', 'tabs', 'routes', 'turn-startup/slots']) {
+    const html = publish(join(import.meta.dir, '..', fixture), 'release', join(temp, `exposure-${fixture.replaceAll('/', '-')}`));
+    readings.push(exposureReading(fixture, executableScript(html)));
+  }
+  console.info('TURN_STARTUP_EXPOSURE=' + JSON.stringify(readings));
+  expect(readings[0].fullSpan).toBe(readings[1].fullSpan);
+  expect(exposureFailures(readings)).toEqual([]);
+}, 45000);
+
+test('nesting guarded routed activation under additional first calls exceeds the lexical span bound', () => {
+  const html = guardedPage('release');
+  const scripts = classicScripts(html);
+  expect(scripts).toHaveLength(2);
+  const source = executableScript(html);
+  expect(source).toBe(scripts[1][2]);
+  const outer = exposure(source).bodies.filter(body => body.depth === 0 && body.span > source.length / 2);
+  expect(outer).toHaveLength(1);
+  const [{ start, end }] = outer;
+  expect(source[start] + source[end - 1]).toBe('{}');
+  const nested = editActivation(html, script => script.slice(0, start + 1) + '(()=>{(()=>{' +
+    script.slice(start + 1, end - 1) + '})();})();' + script.slice(end - 1));
+  expect(classicScripts(nested)[0][2]).toBe(scripts[0][2]);
+  const control = exposureReading('control', source);
+  const seed = exposureReading('nested activation', executableScript(nested));
+  expect(seed.bodies).toBe(control.bodies + 2);
+  expect(seed.fullSpan).toBeGreaterThan(control.fullSpan + source.length);
+  expect(exposureFailures([seed])).toEqual(['nested activation']);
+  console.info('TURN_STARTUP_EXPOSURE_SEED=' + JSON.stringify({ ratio: seed.ratio, fullSpan: seed.fullSpan }));
+});
+
+function guardedPage(mode) {
+  const fixture = join(root, 'web/tests/fixtures/viewport');
+  const source = 'routes nav\n  home "/" render=build\n  away "/away" render=build\n' +
+    readFileSync(join(fixture, 'paint-navigate.contract'), 'utf8');
+  return variant('guarded', source, mode, fixture);
+}
+
+function markerPage(mode, suffix) {
+  const fixture = join(import.meta.dir, '8');
+  const base = readFileSync(join(fixture, 'app.contract'), 'utf8');
+  const main = '    main navigationKey=`${top(nav).id}`';
+  return variant('authored-marker', hook(base, main, main + suffix), mode, fixture);
+}
+
+for (const mode of ['release', 'development']) {
+  test(`${mode} omits inert Back factories`, () => {
+    const unused = ' const $num= published=nav; inert Back';
+    const html = markerPage(mode, ` navigationBack=(count < 0 ? "${unused}" : "")`);
+    expect(executableScript(html).includes(unused)).toBe(false);
+  });
+
+  test(`${mode} preserves authored runtime spellings through publication and a turn`, async () => {
+    const marker = 'const $num= published=nav; $slice(';
+    const html = markerPage(mode, `\n      text (count >= 0 ? "${marker}" : "") testId="marker"`);
+    const declarations = [...syntax(parseAst(executableScript(html)))].filter(node =>
+      node.type === 'VariableDeclarator').map(node => node.id.name);
+    expect(declarations.filter(name => name === '$num')).toHaveLength(1);
+    expect(declarations).not.toContain('$slice');
+    await inPage('markers', mode, {}, async (page, url) => {
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      expect((await page.goto(url)).ok()).toBe(true);
+      expect(await page.getByTestId('marker').textContent()).toBe(marker);
+      await page.getByTestId('load-64').click();
+      expect(await page.getByTestId('rows').textContent()).toContain('0.50');
+      expect(await page.getByTestId('rows').textContent()).toContain('64');
+      expect(errors).toEqual([]);
+    }, html);
+  }, 30000);
+}
 
 function siteRecords(html) {
   const tables = [...html.matchAll(/<script type="application\/json">([\s\S]*?)<\/script>/g)];
@@ -124,7 +270,7 @@ test('both publications keep distinct sites in inert records and share the node 
       expect(new Set(group.flatMap(row => row.slice(0,3))).size).toBe(3*size);
       expect(new Set(group.map(row => row[3])).size).toBe(size);
       const nodes = [...syntax(parseAst(executableScript(html)))];
-      return nodes.filter(n => n.type === 'FunctionDeclaration' && n.body.body.some(stmt =>
+      return nodes.filter(n => n.type === 'FunctionDeclaration' && n.id?.name.startsWith('shape') && n.body.body.some(stmt =>
         stmt.type === 'ReturnStatement' && stmt.argument?.type === 'ObjectExpression' &&
         stmt.argument.properties.some(prop => prop.key?.name === 'tag'))).length;
     });
@@ -154,7 +300,7 @@ test('emitting another copy of the increment action fails both source bounds', (
   const original = source.slice(action.start, action.end);
   const replacement = `(${original},${original})`;
   const seed = source.slice(0, action.start) + replacement + source.slice(action.end);
-  const control = measure(source), mutated = measure(seed);
+  const control = measureBodies(source), mutated = measureBodies(seed);
   expect(mutated).toEqual({ functions: control.functions + 1, bytes: control.bytes + Buffer.byteLength(original) + 3 });
   expect(bodyFailures(control, control)).toEqual([]);
   expect(bodyFailures(control, mutated)).toEqual(bodyLaws);
@@ -174,6 +320,106 @@ async function inPage(size, mode, options, run, html = pages.get(`/${size}/${mod
     server.stop(true);
     await context.close();
   }
+}
+
+const viewMarker = 'function j0(_,k,env){return';
+function captureApp(mode, label = 'First', showing = true) {
+  const app = mkdtempSync(join(temp, 'capture-'));
+  writeFileSync(join(app, 'app.json'), '{"name":"Captured row","app":{"id":"dev.exact.web.captured-row","name":"Captured row"}}');
+  writeFileSync(join(app, 'app.contract'), `shape Row
+  id: number
+  label: string
+component App
+  state label = ${JSON.stringify(label)}
+  state showing = ${showing}
+  state selected = ""
+  state version = 0
+  derive rows = [Row(id=1, label=label)]
+  action rename
+    label = "Second"
+  action edit(value: string)
+    label = value
+  action toggle
+    showing = not showing
+  action advance
+    version = version + 1
+  action choose(value: string)
+    selected = \`\${value}:\${version}:${viewMarker}\`
+  view
+    column
+      button press=rename testId="rename"
+        text "Rename"
+      button press=toggle testId="toggle"
+        text "Toggle"
+      button press=advance testId="advance"
+        text "Advance"
+      input value=label input=edit change=edit aria-label="Label"
+      text selected testId="selected"
+      for item in rows key=item.id
+        column testId="row"
+          button press=choose(item.label) testId="choose"
+            text item.label
+          if showing
+            text "Shown" testId="conditional"
+          else
+            text "Hidden" testId="conditional"
+`);
+  return publish(app, mode, join(app, 'out'));
+}
+
+function staleItem(html) {
+  const source = executableScript(html), nodes = [...syntax(parseAst(source))];
+  const attrs = nodes.filter(node => node.type === 'ObjectExpression' && node.properties.some(property =>
+    property.key?.value === 'data-testid' && property.value?.value === 'choose'));
+  expect(attrs).toHaveLength(1);
+  const rows = nodes.filter(node => node.type === 'ObjectExpression' && node.properties.some(property =>
+    property.value === attrs[0]));
+  expect(rows).toHaveLength(1);
+  const press = rows[0].properties.find(property => property.key?.name === 'press').value;
+  const calls = [...syntax(press)].filter(node => node.type === 'CallExpression' &&
+    node.callee.type === 'ArrowFunctionExpression' && node.callee.params[0]?.name === 'p0');
+  expect(calls).toHaveLength(1);
+  const [{start, end}] = calls[0].arguments;
+  const seeded = source.slice(0, start) + '"First"' + source.slice(end);
+  expect(parseAst(seeded).body.length).toBeGreaterThan(0);
+  return hook(html, '<script>' + source + '</script>', '<script>' + seeded + '</script>');
+}
+
+for (const mode of ['release', 'development']) {
+  test(`${mode} keyed callbacks retain identity and read the current item and slot`, async () => {
+    const read = async page => Promise.all(['choose','conditional'].map(id => page.getByTestId(id).textContent()));
+    const cold = async (label, showing) => {
+      const html = captureApp(mode, label, showing);
+      const readings = [];
+      for (const javaScriptEnabled of [false,true]) {
+        await inPage('capture', mode, { javaScriptEnabled }, async (page, url) => {
+          await page.goto(url);
+          readings.push(await read(page));
+        }, html);
+      }
+      expect(readings[0]).toEqual(readings[1]);
+      return readings[0];
+    };
+
+    const before = await cold('First', true), after = await cold('Second', false);
+    const html = captureApp(mode);
+    const outcomes = [];
+    for (const seed of [false, true]) {
+      await inPage('capture', mode, {}, async (page, url) => {
+        await page.goto(url);
+        const row = page.getByTestId('row');
+        await row.evaluate(node => { window.retainedRow = node; });
+        expect(await read(page)).toEqual(before);
+        for (const id of ['rename','advance','toggle']) await page.getByTestId(id).click();
+        expect(await row.evaluate(node => node === window.retainedRow)).toBe(true);
+        expect(await read(page)).toEqual(after);
+        await page.getByTestId('choose').click();
+        outcomes.push(await page.getByTestId('selected').textContent());
+      }, seed ? staleItem(html) : html);
+    }
+    expect(outcomes).toEqual(['Second:1:' + viewMarker, 'First:1:' + viewMarker]);
+    console.info('TURN_STARTUP_CAPTURE_SEED=' + mode + ' kept the stale item while the live slot advanced');
+  }, 30000);
 }
 
 const buttons = page => page.locator('button[data-testid^=activation-]');
@@ -260,10 +506,10 @@ function hook(source, anchor, replacement) {
   return source.replace(anchor, () => replacement);
 }
 
-function variant(name, program, mode) {
+function variant(name, program, mode, fixture = independent) {
   const app = mkdtempSync(join(temp, name + '-'));
   writeFileSync(join(app, 'app.contract'), program);
-  writeFileSync(join(app, 'app.json'), readFileSync(join(independent, 'app.json')));
+  writeFileSync(join(app, 'app.json'), readFileSync(join(fixture, 'app.json')));
   return publish(app, mode, join(app, 'out'));
 }
 
@@ -406,7 +652,7 @@ for (const mode of ['release', 'development']) {
     const sourceReadings = [];
     for (const size of sizes) {
       const html = independentPage(size, mode);
-      sourceReadings.push(measure(executableScript(html)));
+      sourceReadings.push(measureBodies(executableScript(html)));
       const sites = siteRecords(html);
       expect(sites.map(row => row[4])).toEqual(Array.from({ length: size }, (_, i) => selectedId(i)));
       await changeOne(mode, size, html);
@@ -466,21 +712,56 @@ function observeStartup() {
     const end = performance.now();
     const buttons = [...document.querySelectorAll('button[data-testid^=activation-]')];
     const live = buttons.filter(button => typeof button.onclick === 'function').length;
-    // Let paint timing and the observer report the final overlapping task.
-    requestAnimationFrame(() => requestAnimationFrame(() => {
+    // Paint entries can arrive after the first two animation frames.
+    let frames = 0;
+    function report() {
+      const paint = performance.getEntriesByName('first-paint')[0]?.startTime;
+      if (paint === undefined && frames++ < 30) {
+        requestAnimationFrame(report);
+        return;
+      }
       collect(observer.takeRecords());
       observer.disconnect();
-      const paint = performance.getEntriesByName('first-paint')[0]?.startTime;
       const finish = Math.max(end, paint);
+      const slots = ['north', 'south'].map(id => document.querySelector(`[data-testid="${id}"]`));
       window.startupReading = {
-        start, paint, end, live, errors, counts: buttons.map(button => button.textContent),
+        start, paint, end, live, errors,
+        slots: slots.filter(button => typeof button?.onclick === 'function').map(button => button.textContent),
+        counts: buttons.map(button => button.textContent),
         tasks: tasks.filter(task => task.startTime <= finish && task.startTime + task.duration >= start),
       };
-    }));
+    }
+    requestAnimationFrame(() => requestAnimationFrame(report));
   }, { once: true });
 }
 
-async function coldSample(url) {
+async function readScriptTask(chrome, url) {
+  const entries = [];
+  let finish;
+  const finished = new Promise(resolve => { finish = resolve; });
+  chrome.cdp.listeners.push(event => {
+    if (event.method === 'Tracing.dataCollected') entries.push(...event.params.value);
+    if (event.method === 'Tracing.tracingComplete') finish();
+  });
+  await chrome.cdp.send('Tracing.start', {
+    categories: 'devtools.timeline,v8,disabled-by-default-devtools.timeline',
+    transferMode: 'ReportEvents',
+  });
+  return async () => {
+    await chrome.cdp.send('Tracing.end');
+    await finished;
+    const scripts = entries.filter(e => e.name === 'EvaluateScript' && e.ph === 'X' && e.args?.data?.url === url);
+    expect(scripts).toHaveLength(1);
+    const [script] = scripts;
+    const task = entries.filter(e => e.name === 'RunTask' && e.ph === 'X' && e.pid === script.pid &&
+      e.tid === script.tid && e.ts <= script.ts && e.ts + e.dur >= script.ts + script.dur)
+      .sort((a,b) => a.dur - b.dur)[0];
+    expect(task).toBeDefined();
+    return { script_ms: script.dur / 1000, task_ms: task.dur / 1000 };
+  };
+}
+
+async function coldSample(url, trace = false) {
   const chrome = await cdpBrowser({ needs: ['perf'] });
   try {
     const { sessionId } = await chrome.page();
@@ -494,6 +775,7 @@ async function coldSample(url) {
       connectionType: 'cellular3g',
     });
     await send('Page.addScriptToEvaluateOnNewDocument', { source: `(${observeStartup})()` });
+    const scriptTask = trace ? await readScriptTask(chrome, url) : null;
     const navigation = await send('Page.navigate', { url });
     expect(navigation.errorText).toBeUndefined();
     const deadline = Date.now() + 10000;
@@ -502,7 +784,7 @@ async function coldSample(url) {
         expression: 'window.startupReading', returnByValue: true,
       });
       if (exceptionDetails) throw Error(JSON.stringify(exceptionDetails));
-      if (result.value) return result.value;
+      if (result.value) return scriptTask ? { ...result.value, ...await scriptTask() } : result.value;
       await Bun.sleep(20);
     }
     throw Error('The cold publication did not reach first paint and activation');
@@ -523,8 +805,57 @@ test('release activation overlaps no task over 50 ms in five cold eight-row load
   }
   const over = readings.flatMap(row => row.tasks).filter(task => task.duration > 50);
   // A five-load sample can meet an awaited timing bound on a shared machine.
-  expect(over.length === 0 || (!strict && awaited.includes(taskLaw)), JSON.stringify(readings)).toBe(true);
+  expect(over.length === 0 || (!strict && awaited.laws.includes(taskLaw)), JSON.stringify(readings)).toBe(true);
 }, 60000);
+
+for (const fixture of ['64', 'slots']) {
+  test.skipIf(!controlPublisher)(`interleaved cold activation script tasks for ${fixture}`, async () => {
+    const slots = fixture === 'slots';
+    const size = 64;
+    const old = publish(join(import.meta.dir, fixture), 'release', join(temp,`main-${fixture}`), controlPublisher);
+    const current = slots ? publish(join(import.meta.dir, fixture), 'release', join(temp, 'slots-cold'))
+      : pages.get(`/${size}/release/`);
+    const measure = html => {
+      const source = executableScript(html);
+      return {
+        ...exposureReading(fixture, source),
+        executableBytes: measureBodies(source).bytes,
+        brotliBytes: brotliCompressSync(source, { params: {
+          [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_LGWIN]: 22,
+        } }).length,
+      };
+    };
+    const bytes = { main: measure(old), lane: measure(current) };
+    if (slots) {
+      expect(bytes.lane.fullSpan).toBeLessThan(bytes.main.fullSpan);
+    } else {
+      expect(bytes.lane.bodies).toBeLessThanOrEqual(Math.ceil(1.08 * bytes.main.bodies));
+      expect(bytes.lane.executableBytes).toBeLessThanOrEqual(Math.ceil(1.08 * bytes.main.executableBytes));
+    }
+    const readings = { main: [], lane: [] };
+    const servers = { main: site(old), lane: site(current) };
+    try {
+      for (let pair = 0; pair < 11; pair++) {
+        for (const which of pair % 2 ? ['lane','main'] : ['main','lane']) {
+          const reading = await coldSample(servers[which].url.href, true);
+          expect(reading.errors).toEqual([]);
+          if (slots) expect(reading.slots).toEqual(['First', 'Other']);
+          else {
+            expect(reading.live).toBe(size);
+            expect(reading.counts).toEqual(ids(size).map(() => '0'));
+          }
+          readings[which].push({ script_ms: reading.script_ms, task_ms: reading.task_ms });
+        }
+      }
+    } finally {
+      for (const server of Object.values(servers)) server.stop(true);
+    }
+    const median = (rows, key) => rows.map(row => row[key]).sort((a,b) => a-b)[5];
+    const medians = Object.fromEntries(Object.entries(readings).map(([name,rows]) =>
+      [name, { script_ms: median(rows,'script_ms'), task_ms: median(rows,'task_ms') }]));
+    console.info('TURN_STARTUP_COMPARISON=' + JSON.stringify({ fixture, bytes, medians, readings }));
+  }, 180000);
+}
 
 function counted(html, seed) {
   const script = executableScript(html), nodes = [...syntax(parseAst(script))];
@@ -563,24 +894,49 @@ function callbackCreations(body) {
     || (n.type === 'CallExpression' && n.callee.property?.name === 'bind'));
 }
 
-function countCacheHits(html, seed) {
-  const source = executableScript(html), body = keptBody(source);
-  const hits = [...syntax(body)].filter(n => n.type === 'ReturnStatement' && source.slice(n.argument.start, n.argument.end) === 'old.value');
-  expect(hits).toHaveLength(1);
-  const edits = [
-    [body.start + 1, 'const reading=globalThis.cacheReading,start=reading?.created;'],
-    [hits[0].argument.start, '(site&&reading&&(reading.hits++,reading.callbacks+=reading.created-start),'],
-    [hits[0].argument.end, ')'],
-  ];
-  for (const node of callbackCreations(body)) {
-    edits.push([node.start, '(reading&&reading.created++,'], [node.end, ')']);
-  }
-  if (seed) edits[0][1] += 'if(site)compute=(reading&&reading.created++,compute.bind(null,site,key,inputs));';
-  let instrumented = source;
-  for (const [at, text] of edits.sort(([a], [b]) => b - a)) {
-    instrumented = instrumented.slice(0, at) + text + instrumented.slice(at);
-  }
-  return hook(html, '<script>' + source + '</script>', '<script>' + instrumented + '</script>');
+function factoryArguments(source) {
+  return [...syntax(parseAst(source))].flatMap(node => {
+    if (node.type !== 'CallExpression' || !['kept', 'leaf'].includes(node.callee.name)) return [];
+    const factory = node.arguments[3];
+    const target = factory?.type === 'CallExpression' && factory.callee.property?.name === 'bind'
+      ? factory.callee.object : factory;
+    return /^(j|shape)[0-9]+$/.test(target?.name) ? [factory] : [];
+  });
+}
+
+function seedBoundFactory(html) {
+  return editActivation(html, source => {
+    // The home button is mounted under the refreshed root and its inputs
+    // stay equal when the first independent row changes.
+    const sites = [...syntax(parseAst(source))].filter(node => node.type === 'CallExpression' &&
+      node.callee.name === 'kept' && node.arguments[0]?.value === 'n1' &&
+      /^j[0-9]+$/.test(node.arguments[3]?.name));
+    expect(sites, 'retained home button factory').toHaveLength(1);
+    const factory = sites[0].arguments[3];
+    return source.slice(0, factory.end) + '.bind(null)' + source.slice(factory.end);
+  });
+}
+
+function countCacheHits(html) {
+  return editActivation(html, source => {
+    const body = keptBody(source);
+    const hits = [...syntax(body)].filter(n => n.type === 'ReturnStatement' &&
+      source.slice(n.argument.start, n.argument.end) === 'old.value');
+    expect(hits).toHaveLength(1);
+    const edits = [
+      [body.start + 1, 'const reading=globalThis.cacheReading,allocated=reading?.argument;if(reading)delete reading.argument;'],
+      [hits[0].argument.start, '(allocated!==undefined&&(reading.hits++,reading.callbacks+=allocated),'],
+      [hits[0].argument.end, ')'],
+    ];
+    for (const factory of factoryArguments(source)) {
+      const count = callbackCreations(factory).length;
+      edits.push([factory.start, `(globalThis.cacheReading&&(cacheReading.argument=${count}),`], [factory.end, ')']);
+    }
+    for (const [at, text] of edits.sort(([a], [b]) => b - a)) {
+      source = source.slice(0, at) + text + source.slice(at);
+    }
+    return source;
+  });
 }
 
 for (const mode of ['release', 'development']) {
@@ -589,31 +945,34 @@ for (const mode of ['release', 'development']) {
     for (const selection of ['flat', 'leaf', 'routed']) for (const size of sizes) {
       const routed = selection === 'routed';
       const html = routed ? independentPage(size, mode, true) : slotPage(size, selection === 'leaf', mode, 'First', false, true);
-      if (mode === 'release') {
-        readings.push({ selection, size, callbacks: callbackCreations(keptBody(executableScript(html))).length });
-      }
-      for (const seed of mode === 'development' ? [false, true] : [false]) {
+      for (const seed of routed ? [false, true] : [false]) {
+        const variant = seed ? seedBoundFactory(html) : html;
+        const source = executableScript(variant);
+        const factories = factoryArguments(source);
+        expect(factories.length).toBeGreaterThan(0);
+        if (mode === 'release') {
+          readings.push({ selection, size, seed, callbacks:
+            [...factories, keptBody(source)].flatMap(callbackCreations).length });
+        }
         await inPage('cache', mode, {}, async (page, url) => {
           expect((await page.goto(url)).ok()).toBe(true);
           const reading = await page.getByTestId(routed ? selectedId(0) : 'south').evaluate((button, dev) => {
-            if (dev) globalThis.cacheReading = { hits: 0, created: 0, callbacks: 0 };
+            if (dev) globalThis.cacheReading = { hits: 0, callbacks: 0 };
             const start = performance.now();
             button.click();
             return { ...globalThis.cacheReading, ms: performance.now() - start };
           }, mode === 'development');
           expect(await page.getByTestId(routed ? selectedId(0) : 'north').textContent()).toBe(routed ? 'Changed' : 'South');
           if (mode === 'development') readings.push({ selection, size, seed, ...reading });
-        }, mode === 'development' ? countCacheHits(html, seed) : html);
+        }, mode === 'development' ? countCacheHits(variant) : variant);
       }
     }
     console.info('TURN_SHAPE_CACHE=' + JSON.stringify(readings));
-    const failures = readings.filter(reading => reading.callbacks > 0);
-    expect(failures, 'callbacks created on retained hits').toEqual(readings.filter(reading => reading.seed));
-    if (mode === 'development') {
-      for (const { hits, callbacks, seed } of readings) {
-        expect(hits).toBeGreaterThan(0);
-        expect(callbacks).toBe(seed ? hits : 0);
-      }
+    expect(readings.filter(reading => reading.callbacks !== 0), 'callbacks created on retained hits')
+      .toEqual(readings.filter(reading => reading.seed));
+    for (const { hits, callbacks, seed } of readings) {
+      if (hits !== undefined) expect(hits).toBeGreaterThan(0);
+      expect(callbacks).toBe(seed ? 1 : 0);
     }
   }, 30000);
 }
@@ -644,12 +1003,40 @@ function slotPage(size, leaf, mode, title, oneSlot = false, changeVersion = fals
   return publish(app,mode,join(app,'out'));
 }
 
+test('the scoped leaf ID discrepancy matches its awaited sequence', async () => {
+  const entry = awaited['scoped-leaf-id'];
+  const fixture = join(import.meta.dir, entry.fixture);
+  const source = hook(readFileSync(join(fixture, 'app.contract'), 'utf8'),
+    '      for item in [1] key=item\n        text title',
+    '      for item in [1, 2] key=item\n        text title id="label" testId="scoped-label"');
+  expect(entry.sequence).toEqual([
+    'publish with keys 1 and 2 and id=label on the title leaf', 'open /', 'press South',
+  ]);
+  for (const mode of entry.modes) {
+    const html = variant('scoped-leaf-id', source, mode, fixture);
+    await inPage('scoped-leaf-id', mode, {}, async (page, url) => {
+      expect((await page.goto(url)).ok()).toBe(true);
+      const rows = page.getByTestId('scoped-label');
+      const ids = () => rows.evaluateAll(nodes => nodes.map(node => node.id));
+      expect(await rows.allTextContents()).toEqual(['First', 'First']);
+      const initial = await ids();
+      expect(initial.every(Boolean)).toBe(true);
+      expect(new Set(initial).size).toBe(entry.beforeUnique);
+      await page.getByTestId('south').click();
+      expect(await rows.allTextContents()).toEqual(['South', 'South']);
+      const refreshed = await ids();
+      expect(refreshed.every(Boolean)).toBe(true);
+      expect(new Set(refreshed).size).toBe(strict ? entry.expectedUnique : entry.afterUnique);
+    }, html);
+  }
+}, 30000);
+
 test('a site can read another compatible declared slot without adding executable source', () => {
   const small = slotPage(8,true,'release','First',true);
   const large = slotPage(64,true,'release','First');
   expect(new Set(siteRecords(small).map(row=>row[5])).size).toBe(1);
   expect(new Set(siteRecords(large).map(row=>row[5])).size).toBe(2);
-  expect(measure(executableScript(large))).toEqual(measure(executableScript(small)));
+  expect(measureBodies(executableScript(large))).toEqual(measureBodies(executableScript(small)));
 });
 
 for (const mode of ['release','development']) {

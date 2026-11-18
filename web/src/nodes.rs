@@ -244,6 +244,19 @@ pub(crate) fn unread_control(plan: &crate::plan::Plan, site: usize, node: &Nodes
     !reads_control(plan, node) && needs_control(plan, site, node)
 }
 
+pub(crate) fn scoped_ids(plan: &crate::plan::Plan) -> bool {
+    plan.nodes.iter().enumerate().any(|(site, n)| {
+        crate::admission::repeated(plan, n.parent, n.arm)
+            && n.bindings.iter().any(|b| {
+                let b = plan.binding(b);
+                b.kind == exact_plan::BindingKind::Prop
+                    && (b.id == PropId::AlertPart as u16
+                        || (b.id == PropId::Id as u16
+                            && super::props::literal(plan, site, PropId::Id).is_some()))
+            })
+    })
+}
+
 const CONTROL_MOUNT: &str = "const r=document.currentScript.parentElement;";
 const DIRTY_CONTROL_HOOKS: [(&str, &str); 2] = [
     (CONTROL_MOUNT, "unread controlled input observation"),
@@ -367,36 +380,6 @@ pub(crate) fn runtime(
             &format!("{anchor}{helper}"),
             "image source activation",
         )?;
-    }
-    let scoped_ids = plan.nodes.iter().enumerate().any(|(site, n)| {
-        crate::admission::repeated(plan, n.parent, n.arm)
-            && n.bindings.iter().any(|b| {
-                let b = plan.binding(b);
-                b.kind == exact_plan::BindingKind::Prop
-                    && (b.id == PropId::AlertPart as u16
-                        || (b.id == PropId::Id as u16
-                            && super::props::literal(plan, site, PropId::Id).is_some()))
-            })
-    });
-    if scoped_ids {
-        let anchor = include_str!("resource.js")
-            .lines()
-            .find(|s| s.starts_with("function each("))
-            .unwrap();
-        let mut helper = anchor.to_string();
-        hook(
-            &mut helper,
-            "function each(",
-            "const $ids=[];function each(",
-            "instance id scope",
-        )?;
-        hook(
-            &mut helper,
-            "return emit(v,id+':'+ordinal);",
-            "$ids.push(id+':'+ordinal);try{return emit(v,id+':'+ordinal);}finally{$ids.pop();}",
-            "instance id key",
-        )?;
-        hook(html, anchor, &helper, "instance id rows")?;
     }
     if html.contains("'data-symbol':") {
         hook(

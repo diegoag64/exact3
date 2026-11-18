@@ -124,40 +124,92 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
     }
 }
 
-/// The helpers a `Lowered` form may name. Each is emitted once, into a page
-/// whose script calls it (`helpers`). `equal` is the mutation runtime's own.
-pub(crate) const HELPERS: &[(&str, &str)] = &[
-    ("equal", "const equal=(a,b)=>a===b||(Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>equal(v,b[i])));"),
-    ("$slice", "const $slice=(v,a,b)=>typeof v=='string'?v.slice(a,b).toWellFormed():v.slice(a,b);"),
-    ("$num", "const $num=s=>{s=s.trim();if(!/^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?$/.test(s))return null;const n=+s;return isFinite(n)&&(n||!/[1-9]/.test(s.split(/e/i)[0]))?n:null};"),
-    ("$parsed", include_str!("number-rows.js")),
-    ("$fixed", "const $fixed=(n,d)=>isFinite(n)?n.toFixed(d):'';"),
-    ("$range", "const $range=n=>{if(!(n>=0&&n%1===0))throw Error('RangeCount');return Array.from({length:n},(_,i)=>i)};"),
-    ("$time", "const $time=(t,o,s)=>{const w=Math.trunc(t)+o*6e4;if(!isFinite(w)||Math.abs(o)>1080||w<-621355968e5||w>2534023007999.99e2)return'';const m=Math.floor((w%864e5+864e5)%864e5/6e4),h=m/60|0,d=h%12||12;return(s=='2-digit'&&d<10?'0':'')+d+':'+String(m%60).padStart(2,'0')+(h<12?' AM':' PM')};"),
-    ("$sort", "const $sort=(a,k,d)=>{const c=(x,y)=>(x=x!==x?0:x,y=y!==y?0:y,x<y?-1:x>y?1:0);return a.map((_,i)=>i).sort((i,j)=>d?c(k[j],k[i]):c(k[i],k[j])).map(i=>a[i])};"),
-];
+#[derive(Clone, Copy)]
+pub(crate) enum Helper {
+    Equal,
+    Slice,
+    Number,
+    Parsed,
+    Fixed,
+    Range,
+    Time,
+    Sort,
+}
 
-/// `html` with each helper its script calls defined at the top of its first
-/// script, once; a page that calls none is returned unchanged.
-pub(crate) fn helpers(html: String, development: bool) -> String {
-    let needed: String = HELPERS
-        .iter()
-        .filter(|(name, source)| {
-            (html.contains(&format!("{name}(")) || *name == "$num" && html.contains("$parsed("))
-                && !html.contains(&source[..source.find('=').unwrap() + 1])
-        })
-        .map(|(name, source)| {
-            if *name == "$num" && development {
-                crate::turn_work::number(source).expect("development number counter hook")
-            } else {
-                (*source).to_owned()
-            }
-        })
-        .collect();
-    if needed.is_empty() {
-        return html;
+impl Helper {
+    pub(crate) fn require(self, plan: &Plan) {
+        let bits = &plan.facts.expr_helpers;
+        bits.set(bits.get().with(self));
     }
-    html.replacen("<script>(()=>{", &format!("<script>(()=>{{{needed}"), 1)
+
+    pub(crate) fn needed(self, plan: &Plan) -> bool {
+        plan.facts.expr_helpers.get().has(self)
+    }
+
+    pub(crate) fn source(self) -> &'static str {
+        match self {
+            Self::Equal => "const equal=(a,b)=>a===b||(Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>equal(v,b[i])));",
+            Self::Slice => "const $slice=(v,a,b)=>typeof v=='string'?v.slice(a,b).toWellFormed():v.slice(a,b);",
+            Self::Number => "const $num=s=>{s=s.trim();if(!/^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?$/.test(s))return null;const n=+s;return isFinite(n)&&(n||!/[1-9]/.test(s.split(/e/i)[0]))?n:null};",
+            Self::Parsed => include_str!("number-rows.js"),
+            Self::Fixed => "const $fixed=(n,d)=>isFinite(n)?n.toFixed(d):'';",
+            Self::Range => "const $range=n=>{if(!(n>=0&&n%1===0))throw Error('RangeCount');return Array.from({length:n},(_,i)=>i)};",
+            Self::Time => "const $time=(t,o,s)=>{const w=Math.trunc(t)+o*6e4;if(!isFinite(w)||Math.abs(o)>1080||w<-621355968e5||w>2534023007999.99e2)return'';const m=Math.floor((w%864e5+864e5)%864e5/6e4),h=m/60|0,d=h%12||12;return(s=='2-digit'&&d<10?'0':'')+d+':'+String(m%60).padStart(2,'0')+(h<12?' AM':' PM')};",
+            Self::Sort => "const $sort=(a,k,d)=>{const c=(x,y)=>(x=x!==x?0:x,y=y!==y?0:y,x<y?-1:x>y?1:0);return a.map((_,i)=>i).sort((i,j)=>d?c(k[j],k[i]):c(k[i],k[j])).map(i=>a[i])};",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Helpers(u8);
+
+impl Helpers {
+    fn with(self, helper: Helper) -> Self {
+        Self(self.0 | 1 << helper as u8)
+    }
+
+    fn has(self, helper: Helper) -> bool {
+        self.0 & (1 << helper as u8) != 0
+    }
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub(crate) fn definitions(self, development: bool, has_equality: bool) -> Checked<String> {
+        use Helper::*;
+        let selected = if self.has(Parsed) {
+            self.with(Number)
+        } else {
+            self
+        };
+        let mut definitions = String::new();
+        for helper in [Equal, Slice, Number, Parsed, Fixed, Range, Time, Sort] {
+            if !selected.has(helper) {
+                continue;
+            }
+            match helper {
+                Equal if has_equality => (),
+                Number if development => {
+                    definitions.push_str(&crate::turn_work::number(Number.source())?)
+                }
+                _ => definitions.push_str(helper.source()),
+            }
+        }
+        Ok(definitions)
+    }
+}
+
+pub(crate) const SCRIPT_START: &str = "<script>(()=>{";
+
+pub(crate) fn script(plan: &Plan, mut script: String, has_equality: bool) -> Checked<String> {
+    let definitions = plan
+        .facts
+        .expr_helpers
+        .get()
+        .definitions(plan.facts.development, has_equality)?;
+    script.insert_str(SCRIPT_START.len(), &definitions);
+    Ok(script)
 }
 
 /// Each region is a frame, including branches that bind no row index.
@@ -191,6 +243,8 @@ type Frame = (Option<String>, Option<String>, bool, Option<u32>);
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     pub turns: bool,
+    pub(crate) flat: bool,
+    pub(crate) instances: bool,
     pub alternatives: bool,
     frames: Vec<Frame>,
     shift: u32,
@@ -256,7 +310,16 @@ impl Scope {
             shift: self.shift + (self.frames.len() - frames.len()) as u32,
             turns: self.turns,
             alternatives: self.alternatives,
+            flat: self.flat,
+            instances: self.instances,
         })
+    }
+    pub(crate) fn slot(&self, plan: &Plan, id: u32, index: usize) -> String {
+        if self.instances && plan.slots[id as usize].owner.is_some() {
+            format!("(routeLocal({index},k).value)")
+        } else {
+            format!("s{index}")
+        }
     }
     pub(crate) fn shift(&self) -> u32 {
         self.shift
@@ -625,7 +688,7 @@ fn lower_checked(
                     let option = typed(plan.slots.get(id as usize).map(|s| s.ty));
                     Some(Entry {
                         option,
-                        ..entry(format!("s{}", state()?), false)
+                        ..entry(scope.slot(plan, id, state()?), false)
                     })
                 }
                 Opcode::LoadDerive if plan.facts.derive_cache.get() && !scope.alternatives => {
@@ -733,7 +796,7 @@ fn lower_checked(
                     Some(Entry {
                         failure: *failure,
                         ..entry(
-                            if joined && (scope.shift > 0 || id > 0) {
+                            if joined && (scope.flat || scope.shift > 0 || id > 0) {
                                 format!("items[{}]", id + scope.shift)
                             } else {
                                 name.clone().unwrap()
@@ -750,6 +813,7 @@ fn lower_checked(
                             let op = if i.op == Opcode::Ne { "!==" } else { "===" };
                             format!("({}{op}{})", a.js, b.js)
                         } else {
+                            Helper::Equal.require(plan);
                             format!("({not}equal({},{}))", a.js, b.js)
                         },
                         true,
@@ -821,6 +885,9 @@ fn lower_checked(
                         return Err("resource action has several writes".into());
                     }
                     statements.push_str(&match transactional {
+                        _ if scope.instances && plan.slots[id as usize].owner.is_some() => {
+                            format!("routeWrite({},k,{value});", state()?)
+                        }
                         false => format!("s{}={value};", state()?),
                         true => format!("write({},{value});", state()?),
                     });
@@ -922,7 +989,7 @@ fn call(plan: &Plan, stack: &mut Vec<Entry>, id: u32) -> Checked<Entry> {
     }
     if f == Stdlib::ParseNumber {
         if let Some((row, index)) = &args[0].projection {
-            plan.facts.row_numbers.set(true);
+            Helper::Parsed.require(plan);
             return Ok(Entry {
                 option: true,
                 ..entry(format!("$parsed({row},{index})"), false)
@@ -950,6 +1017,18 @@ fn call(plan: &Plan, stack: &mut Vec<Entry>, id: u32) -> Checked<Entry> {
             Err("resource text needs a scalar projection".into())
         }
         Disposition::Lowered(form) => {
+            let helper = match f {
+                Stdlib::Slice => Some(Helper::Slice),
+                Stdlib::ParseNumber => Some(Helper::Number),
+                Stdlib::ToFixed => Some(Helper::Fixed),
+                Stdlib::Range => Some(Helper::Range),
+                Stdlib::FormatTime => Some(Helper::Time),
+                Stdlib::SortBy => Some(Helper::Sort),
+                _ => None,
+            };
+            if let Some(helper) = helper {
+                helper.require(plan);
+            }
             let option = optional_result(f);
             Ok(Entry {
                 option,

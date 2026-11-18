@@ -3,7 +3,7 @@ use crate::plan::Plan;
 use crate::{
     census::Census,
     projection::Page,
-    resource::{children, decode, expr, quote, slots},
+    resource::{decode, expr, quote, slots, view},
 };
 use exact_plan::{Opcode, TypeKind};
 use exact_runner::vm::instructions;
@@ -55,9 +55,28 @@ pub(crate) fn script(
     plan.facts
         .binding_graph
         .set(bindings || crate::resource::sources::platforms(plan));
+    let instances = crate::bindings::scoped(plan)
+        || authored.map_or_else(
+            || {
+                plan.slots
+                    .iter()
+                    .any(|s| s.owner.is_some() && crate::resource::sources::delayed(plan, s))
+            },
+            crate::routes::expanded,
+        );
+    let flat = plan.facts.cold_region.is_none()
+        && !crate::regions::eligible(plan)
+        && plan.regions.iter().any(|r| {
+            crate::regions::included(plan, r.parent, r.arm)
+                && (r.kind != exact_plan::RegionKind::When
+                    || crate::routes::joined(plan)
+                    || plan.facts.binding_graph.get())
+        });
+    plan.facts.flat_view.set(flat);
     let reached = slots(plan);
     let emitted_start = census.emitted_handlers;
-    let mut js = "<script>(()=>{const r=document.currentScript.parentElement;".to_owned();
+    let mut js = crate::expr::SCRIPT_START.to_owned();
+    js.push_str("const r=document.currentScript.parentElement;");
     let shape_start = js.len();
     let shapes = plan
         .facts
@@ -193,7 +212,7 @@ pub(crate) fn script(
             .map_err(|_| "mutation slot")?;
         let refresh = &plan.mutation_refreshes
             [row.refreshes.start as usize..(row.refreshes.start + row.refreshes.len) as usize];
-        js.push_str(&format!("{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{},pending:false,failure:null,active:[],waiting:[],then:{},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{}],decode:v=>{}}},",quote(match row.mode {exact_plan::MutationMode::Newest=>"newest",exact_plan::MutationMode::Queue=>"queue",_=>"parallel"}),row.then.map(|id| { let body=census.lower(plan,plan.action(id).body,&crate::expr::Scope::default(),&format!("mutation:{mutation_id}")); format!("()=>{{{body}}}") }).unwrap_or("null".into()),refresh.iter().map(|r|r.resource.0.to_string()).collect::<Vec<_>>().join(","),decode(plan,row.ty,"v")?));
+        js.push_str(&format!("{{get value(){{return s{slot}}},set value(v){{s{slot}=v}},mode:{},pending:false,failure:null,active:[],waiting:[],then:{},due:Infinity,next:Infinity,stalled:null,concluded:0,refresh:[{}],decode:v=>{}}},",quote(match row.mode {exact_plan::MutationMode::Newest=>"newest",exact_plan::MutationMode::Queue=>"queue",_=>"parallel"}),row.then.map(|id| { let body=census.expression(plan,plan.action(id).body,&crate::expr::Scope::default(),&format!("mutation:{mutation_id}")); format!("()=>{{{body}}}") }).unwrap_or("null".into()),refresh.iter().map(|r|r.resource.0.to_string()).collect::<Vec<_>>().join(","),decode(plan,row.ty,"v")?));
     }
     if crate::routes::joined(plan) {
         js.push_str(if crate::expr::indexed(plan) {
@@ -205,7 +224,14 @@ pub(crate) fn script(
         js.push_str("];const k='';");
     }
     plan.facts.view_each.set(false);
-    let mut view = children(plan, None, None, census)?;
+    let head_helpers = plan.facts.expr_helpers.take();
+    let view = view(plan, None, None, census, flat && instances);
+    page.view_helpers = plan.facts.expr_helpers.get();
+    plan.facts
+        .expr_helpers
+        .set(head_helpers.union(page.view_helpers));
+    let view_functions = census.view_functions.take();
+    let mut view = view?;
     let mut head = std::mem::take(&mut js);
     js.push_str(&format!(
         "const sourceNames=[{}],origins=[{}];",
@@ -300,7 +326,11 @@ pub(crate) fn script(
         )
     };
     if plan.facts.binding_graph.get() {
-        js.push_str(crate::bindings::EQUALITY);
+        if flat {
+            js.push_str("const cacheEqual=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&shapeSameInputs(a,b));");
+        } else {
+            js.push_str(crate::bindings::EQUALITY);
+        }
         let scoped = crate::bindings::scoped(plan);
         js.push_str(&crate::shapes::kept(
             plan,
@@ -313,16 +343,14 @@ pub(crate) fn script(
     } else {
         runtime
     });
-    let each = include_str!("resource.js")
-        .split_once("function each(")
-        .unwrap()
-        .1
-        .split_once("function patch(")
-        .unwrap()
-        .0;
     if plan.facts.cold_region.is_none() || plan.facts.view_each.get() {
-        js.push_str("function each(");
-        js.push_str(each);
+        let each = crate::resource::RUNTIME
+            .lines()
+            .find(|s| s.starts_with("function each("))
+            .ok_or("Restore the keyed row runtime")?;
+        let named = flat && (plan.facts.view_each.get() || crate::viewport_list::enabled(plan));
+        js.push_str(&crate::resource::each_runtime(plan, each, named)?);
+        js.push('\n');
     }
     let anchor = "if(row.tag!=='input')node.onclick=row.press?node._door:null;";
     let dom = if plan.facts.cold_region.is_some() {
@@ -475,17 +503,7 @@ pub(crate) fn script(
         js.push_str("adopt(r,view());turn(()=>{});})();</script>");
     }
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
-    if census.refusals.is_empty()
-        && (crate::bindings::scoped(plan)
-            || authored.map_or_else(
-                || {
-                    plan.slots
-                        .iter()
-                        .any(|s| s.owner.is_some() && crate::resource::sources::delayed(plan, s))
-                },
-                crate::routes::expanded,
-            ))
-    {
+    if census.refusals.is_empty() && instances {
         view = crate::routes::instances(
             plan,
             authored.unwrap_or(plan),
@@ -495,12 +513,18 @@ pub(crate) fn script(
             census,
         )?;
     }
-    head.insert_str(shape_start, &(definitions + &shapes.runtime(reached.len())));
+    head.insert_str(
+        shape_start,
+        &(definitions + &shapes.runtime(reached.len()) + &view_functions),
+    );
     head.push_str("const view=()=>");
     head.push_str(&view);
     head.push(';');
     head.push_str(&js);
-    page.activation = crate::resource::sources::before_paint(plan, head)?;
+    let equality =
+        plan.facts.cold_region.is_none() || !plan.facts.derive_functions.borrow().is_empty();
+    page.activation =
+        crate::resource::sources::before_paint(plan, crate::expr::script(plan, head, equality)?)?;
     page.shape_data = shapes.data();
     Ok(())
 }

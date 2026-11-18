@@ -18,6 +18,10 @@ afterAll(async()=>{await browser?.close();server?.stop(true);if(temp)rmSync(temp
 async function page(name,width,check,seed=s=>s,options={}){
  const results=[];for(const variant of [name,name+'-two'])results.push(await onePage(variant,width,check,seed,options));return results;
 }
+
+// Keep the initial environment so the seed exercises a stale range after activation.
+const staleRange = s => once(s, 'function viewportList(id,key,inputs,compute){',
+ 'function viewportList(id,key,inputs,compute){inputs=viewportRegions.get("viewport-list:"+id+"|"+key)?.inputs??inputs;');
 async function onePage(name,width,check,seed=s=>s,options={}){
  html=seed(readFileSync(resolve(temp,name+'.html'),'utf8'));
  if(options.door)html=exposeDoor(html);
@@ -172,7 +176,7 @@ async function leafAcceptance(seed=s=>s){
 }
 test('scalar leaf edits compose with retained ranges and a foreign preceding node',async()=>{await leafAcceptance();},60000);
 test('dropping a retained range input fails the same scalar edit acceptance',async()=>{
- await refuses(leafAcceptance,s=>once(s,"function viewportList(id,key,inputs,compute){", "function viewportList(id,key,inputs,compute){inputs=[];"));
+ await refuses(leafAcceptance,staleRange);
 },60000);
 
 async function paintAcceptance(kind,seed=s=>s){
@@ -227,7 +231,7 @@ test('paint, reveal, fallback, print and guard-removal seeds fail their unchange
 const primitiveProbe=`globalThis.primitiveWork={turns:0,bindings:0,rows:0,samples:0,writes:0};for(const [proto,name]of [[CharacterData.prototype,'data'],[Node.prototype,'textContent']]){const descriptor=Object.getOwnPropertyDescriptor(proto,name);Object.defineProperty(proto,name,{...descriptor,set(value){if(this.isConnected&&document.body?.contains(this))primitiveWork.writes++;return descriptor.set.call(this,value);}});}for(const [proto,name]of [[Element.prototype,'setAttribute'],[Node.prototype,'insertBefore'],[Element.prototype,'remove'],[CharacterData.prototype,'remove']]){const original=proto[name];proto[name]=function(...args){if(this.isConnected&&document.body?.contains(this))primitiveWork.writes++;return original.apply(this,args);};}`;
 function countPrimitives(s){
  s=once(s,'function turn(body){','function turn(body){primitiveWork.turns++;');
- s=once(s,'function kept(id,key,inputs,compute){','function kept(id,key,inputs,compute){const uncounted=compute;compute=()=>{if(id.startsWith("binding:"))primitiveWork.bindings++;return uncounted();};');
+ s=once(s,'function kept(id,key,inputs,compute,site){','function kept(id,key,inputs,compute,site){const uncounted=compute;compute=(...args)=>{if(id.startsWith("binding:"))primitiveWork.bindings++;return uncounted(...args);};');
  s=once(s,'rows.flatMap(v=>{','rows.flatMap(v=>{primitiveWork.rows++;');
  return once(s,'function platformRead(row){','function platformRead(row){primitiveWork.samples++;');
 }
@@ -409,7 +413,7 @@ async function refusedLeafAcceptance(seed=s=>s){
 }
 test('a refused crossing leaves retained rows responsive to the repairing scalar action',async()=>{await refusedLeafAcceptance();},60000);
 test('stale retained range inputs fail the same refused-crossing repair acceptance',async()=>{
- await refuses(refusedLeafAcceptance,s=>once(s,'function viewportList(id,key,inputs,compute){','function viewportList(id,key,inputs,compute){inputs=[];'));
+ await refuses(refusedLeafAcceptance,staleRange);
 },60000);
 
 test('nested initial ranges preserve draft and focus with zero moves at both sizes',async()=>{await rowAdoptionAcceptance(s=>s,true,true);},60000);

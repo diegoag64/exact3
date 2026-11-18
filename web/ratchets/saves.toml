@@ -7,9 +7,10 @@
 # Synchronous default continuation delivery returns its refusal; unchanged scalar wording
 # and checks selected by numeric arguments/keys keep raw bytes flat; document -2 Brotli, script +4.
 # Refused continuations rearm queued sends: +23 raw/+14 Brotli document, +23 raw script.
+# Named view functions reduce repeated source traversal during activation.
 [saves]
 # Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
-raw = 27545
-brotli = 6545
-script = 24444
-script_brotli = 6058
+raw = 30242
+brotli = 6886
+script = 27141
+script_brotli = 6442

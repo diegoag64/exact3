@@ -27,12 +27,12 @@ describe('routed source turn costs',()=>{
  function instrument(s){
   if(s.includes('function $retain(old,next){'))s=once(s,'function $retain(old,next){','function $retain(old,next){$work.replyVisits++;');
   s=once(s,'let cursor=parent.firstElementChild;for(const row of rows){','let cursor=parent.firstElementChild;for(const row of rows){$work.patchRows++;');
-  s=once(s,'function kept(id,key,inputs,compute){','function kept(id,key,inputs,compute){$work.cacheVisits++;');
+  s=once(s,'function kept(id,key,inputs,compute,site){','function kept(id,key,inputs,compute,site){$work.cacheVisits++;');
   s=once(s,'const scopeNew=()=>({','const scopeNew=()=>($work.scopeOps++,{');
   s=once(s,'function scopeUse(kind,identity){','function scopeUse(kind,identity){$work.scopeOps++;');
   s=once(s,'function scopeKeep(identity,scope){','function scopeKeep(identity,scope){$work.scopeOps++;');
   s=once(s,'function walk(a,b){','function walk(a,b){$work.scopeOps++;');
-  s=once(s,'function scopeCapture(identity,compute){','function scopeCapture(identity,compute){$work.scopes++;');
+  s=once(s,'function scopeCapture(identity,compute,site,key,inputs){','function scopeCapture(identity,compute,site,key,inputs){$work.scopes++;');
   const mapping=s.includes('$parsed(')?cardMapping:cardMapping.replaceAll('$parsed(a0,1)','$num(a0[1])');
   const counted=mapping.slice(0,-1).replace('=>[','=>($work.calls++,[')+'))';
   if(s.split(mapping).length===2)s=once(s,mapping,counted);
@@ -101,7 +101,7 @@ describe('routed source turn costs',()=>{
   expect(shopFailures([row],[64],['append']).some(f=>f.law==='numbers')).toBe(true);
  });
  test('restoring whole-record subtree inputs refuses the scope and visit bound',async()=>{
-  const row=await run(256,'other',{seed:s=>once(s,"[d0(''),hostStyles]",'[d0(\'\'),nav,hostStyles]')});
+  const row=await run(256,'other',{seed:s=>once(s,"[d0(''),hostStyles,items,indices]",'[d0(\'\'),nav,hostStyles,items,indices]')});
   expect(shopFailures([row],[256],['other']).some(f=>f.law==='scopes')).toBe(true);
  });
  test('dropping scalar leaf preparation leaves an old quantity and is refused',async()=>{

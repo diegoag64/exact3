@@ -1,6 +1,41 @@
+import { parseAst } from 'rolldown/parseAst';
 import { identical, once, shortest } from '../support/differential.mjs';
 import { compare } from './compare.mjs';
 import { modes, schedules } from './generate.mjs';
+
+function* syntax(node) {
+  if (!node || typeof node !== 'object') return;
+  if (node.type) yield node;
+  for (const child of Object.values(node)) {
+    if (Array.isArray(child)) for (const entry of child) yield* syntax(entry);
+    else yield* syntax(child);
+  }
+}
+
+function exactlyOne(items, subject) {
+  if (items.length !== 1) throw Error(`Expected one ${subject}, found ${items.length}`);
+  return items[0];
+}
+
+function omitInput(html, testId, chooseKept, chooseInput) {
+  const script = exactlyOne([...html.matchAll(/<script>([\s\S]*?)<\/script>/g)], 'activation script');
+  const source = script[1];
+  const nodes = [...syntax(parseAst(source))];
+  const property = (record, name) => record.properties?.find(p => p.key?.name === name || p.key?.value === name)?.value;
+  const rows = nodes.filter(node => node.type === 'ObjectExpression' &&
+    property(property(node,'attrs') ?? {}, 'data-testid')?.value === testId);
+  const row = exactlyOne(rows, testId + ' row');
+  const call = chooseKept(nodes, row, property);
+  if (call?.callee?.name !== 'kept' || call.arguments[2].type !== 'ArrayExpression') {
+    throw Error(`Expected a declared input array for ${testId}`);
+  }
+  const inputs = call.arguments[2];
+  const dropped = exactlyOne(inputs.elements.filter(chooseInput), testId + ' input');
+  const replacement = '[' + inputs.elements.filter(node => node !== dropped)
+    .map(node => source.slice(node.start,node.end)).join(',') + ']';
+  const at = script.index + '<script>'.length;
+  return html.slice(0, at + inputs.start) + replacement + html.slice(at + inputs.end);
+}
 
 const faults = [
   {
@@ -14,16 +49,21 @@ const faults = [
   },
   {
     name:'section cache omits the query slot',
-    mutate: html => once(html,
-      /kept\('n\d+',k,\[(?:(?:items\[\d+\]|s\d+|hostStyles),)*s1\],\(\)=>\(\{tag:'section',key:'n\d+'\+k,attrs:\{'data-testid':"section-search"/,
-      match => once(match, ',s1]', ']')),
+    mutate: html => omitInput(html, 'section-search', (nodes,row) => {
+      const render = exactlyOne(nodes.filter(node => node.type === 'FunctionDeclaration' &&
+        node.body.body.some(statement => statement.type === 'ReturnStatement' && statement.argument === row)), 'section factory');
+      return exactlyOne(nodes.filter(node => node.type === 'CallExpression' &&
+        node.callee.name === 'kept' && node.arguments[3]?.name === render.id.name), 'section kept call');
+    }, node => node.name === 's1'),
     cause:'search section membership',
     matches:(row,before) => row.expected.length === 4 && row.actual.length === 8
       && identical(row.actual,before.sections['section-search']),
   },
   {
     name:'navigation frame cache omits the selected route',
-    mutate: html => once(html, /('aria-label':kept\("binding:\d+",k,)\[routeTop\(\)\?\.\[1\]\]/,'$1[]'),
+    mutate: html => omitInput(html, 'frame',
+      (_nodes,row,property) => property(property(row,'attrs'),'aria-label'),
+      node => [...syntax(node)].some(part => part.type === 'CallExpression' && part.callee.name === 'routeTop')),
     cause:'navigation frame binding',
     matches:row => row.expected.frame?.['aria-label'] === 'other' && row.actual.frame?.['aria-label'] === 'home',
   },

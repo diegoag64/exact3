@@ -1,7 +1,7 @@
 //! Decoded immutable records retain their identity and their parsed fields.
 use crate::{active::events::replace_once, plan::Plan};
 pub(crate) fn wire(plan: &Plan, source: String, transaction: bool) -> Result<String, String> {
-    if !plan.facts.row_numbers.get() || plan.resources.is_empty() {
+    if !crate::expr::Helper::Parsed.needed(plan) || plan.resources.is_empty() {
         return Ok(source);
     }
     let (from, to) = if transaction {

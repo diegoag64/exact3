@@ -5,11 +5,7 @@ use exact_runner::vm::instructions;
 use std::collections::BTreeSet;
 
 pub(crate) fn equality() -> &'static str {
-    crate::expr::HELPERS
-        .iter()
-        .find(|(name, _)| *name == "equal")
-        .unwrap()
-        .1
+    crate::expr::Helper::Equal.source()
 }
 
 pub(crate) const RUNTIME: &str = include_str!("derive.js");
@@ -25,7 +21,7 @@ pub(crate) fn runtime(scoped: bool) -> Result<String, String> {
     )
 }
 
-pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<String, String> {
+pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<String>, String> {
     let mut inputs = BTreeSet::new();
     let conditional = instructions(plan.code(code))
         .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
@@ -44,9 +40,10 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<String, S
             let id = i.args[0] as u32;
             let value = match i.op {
                 Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
-                Opcode::LoadSlot => format!(
-                    "s{}",
-                    slots(plan).binary_search(&id).map_err(|_| "derive slot")?
+                Opcode::LoadSlot => scope.slot(
+                    plan,
+                    id,
+                    slots(plan).binary_search(&id).map_err(|_| "derive slot")?,
                 ),
                 Opcode::LoadDerive if !conditional => call(plan, id, scope)?,
                 Opcode::LoadDerive => {
@@ -67,11 +64,10 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<String, S
         }
     }
     // A lexical frame is an explicit input, including a row and its index.
-    inputs.extend(scope.values(plan));
-    Ok(format!(
-        "[{}]",
-        inputs.into_iter().collect::<Vec<_>>().join(",")
-    ))
+    if !scope.flat {
+        inputs.extend(scope.values(plan));
+    }
+    Ok(inputs.into_iter().collect())
 }
 
 // A direct projection carries exactly the value read. Aliases and dynamic
@@ -128,7 +124,7 @@ pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String
         } else {
             body
         };
-        let deps = inputs(plan, d.body, &declared)?;
+        let deps = crate::shapes::inputs(plan, &declared, inputs(plan, d.body, &declared)?);
         let params = if d.owner.is_none() {
             String::new()
         } else if crate::routes::joined(plan) {

@@ -11,4 +11,5 @@
 # +1 carries the document’s mounted shadow selection into routed lowering.
 # The guarded history lookup and confirmation-only retirement add 65 lines.
 # The forward snapshot lookup, scalar template selection and retained seed add 51 lines.
-lines = 1202
+# Plan-selected route frames and handler arguments enter the view writer directly.
+lines = 1214

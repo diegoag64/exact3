@@ -490,11 +490,6 @@ fn prepare_inner(
                 )
             }
         };
-        let html = if page.shape_data.is_empty() {
-            expr::helpers(html, options.development)
-        } else {
-            html
-        };
         let html = resource::sources::paint_guard(
             &plan,
             html,

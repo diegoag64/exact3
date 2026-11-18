@@ -631,6 +631,7 @@ pub(crate) fn expression_scoped(
     tag: &str,
     ns: &str,
     scope: &crate::expr::Scope,
+    retained: impl FnOnce() -> Result<String, String>,
 ) -> Result<String, String> {
     if id == PropId::ImageSource {
         if let Ok(source) = serde_json::from_str::<String>(value) {
@@ -707,7 +708,7 @@ pub(crate) fn expression_scoped(
                     if matches != 1 {
                         return Err("id references need finite targets or one matching keyed-row id; replace the unbounded target with literal alternatives".into());
                     }
-                    value.into()
+                    retained()?
                 }
             }
         };
@@ -742,6 +743,15 @@ pub(crate) fn expression_scoped(
     {
         return Ok("...{}".into());
     }
+    let value = if matches!(
+        disposition(id),
+        Disposition::Elsewhere(_) | Disposition::Inert(_)
+    ) {
+        value.to_owned()
+    } else {
+        retained()?
+    };
+    let value = value.as_str();
     let mut out = expression(plan, id, value, tag, ns)?;
     if id == PropId::AccessibilityRole && value == "\"alertdialog\"" {
         for (attr, target) in alert_targets(plan, site)? {

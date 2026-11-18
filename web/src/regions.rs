@@ -107,11 +107,7 @@ pub(crate) fn split(
             .split_once(";const sourceNames=")
             .ok_or("selected route view end")?
             .0;
-        let helpers = crate::expr::HELPERS
-            .iter()
-            .filter(|(n, _)| view.contains(&format!("{n}(")))
-            .map(|(_, s)| *s)
-            .collect::<String>();
+        let helpers = page.view_helpers.definitions(false, false)?;
         let view = format!("(()=>{{{helpers}return ({view});}})()");
         templates.insert(name.clone(), chunk(files, &view));
         selections.insert(name, selected);
@@ -395,8 +391,8 @@ fn dynamic(
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
     page.activation = crate::head::wire(&cold_plan, page.activation, &local)?;
     let observe_unread = projection::nodes::runtime(&cold_plan, &mut page.activation, false)?;
-    let html = crate::expr::helpers(page.activation, false);
-    let body = html
+    let body = page
+        .activation
         .strip_prefix("<script>(()=>{")
         .and_then(|s| s.strip_suffix("})();</script>"))
         .ok_or("cold region wrapper")?;

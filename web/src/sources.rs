@@ -601,7 +601,7 @@ pub(crate) fn initial(plan: &Plan, id: u32, census: &mut crate::census::Census) 
             "null".into()
         }
         Ok(()) if delayed(plan, slot) => "null".into(),
-        Ok(()) => census.lower(plan, slot.init, &crate::expr::Scope::default(), &site),
+        Ok(()) => census.expression(plan, slot.init, &crate::expr::Scope::default(), &site),
     }
 }
 pub(crate) fn root_initializers(plan: &Plan, census: &mut crate::census::Census) -> String {
@@ -611,7 +611,7 @@ pub(crate) fn root_initializers(plan: &Plan, census: &mut crate::census::Census)
         .filter_map(|(i, id)| {
             let slot = &plan.slots[*id as usize];
             (slot.owner.is_none() && delayed(plan, slot)).then(|| {
-                let value = census.lower(
+                let value = census.expression(
                     plan,
                     slot.init,
                     &crate::expr::Scope::default(),

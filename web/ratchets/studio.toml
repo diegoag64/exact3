@@ -7,7 +7,8 @@
 # The operation outcome and message/fix views carry refusals over successful transport.
 # Grid cards replace the wrapping row: page 20626 -> 20719 raw, 5549 -> 5579 Brotli;
 # its grid declarations and live row template add 39 raw / 32 Brotli script bytes.
-raw = 27165
-brotli = 6944
-script = 26063
-script_brotli = 6684
+# Named view functions reduce parsed body exposure from 95577 to 67676 bytes.
+raw = 33229
+brotli = 7609
+script = 32127
+script_brotli = 7389

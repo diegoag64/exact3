@@ -1,9 +1,10 @@
 # Vertical list edge geometry, re-entry/growth rearming and browser row containment.
 # Pages without these list rows retain all publication bytes.
 # DOM row identity and count rearm growth; exit rearms success and failure alike.
+# Named view functions reduce repeated source traversal during activation.
 [reach]
 # Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
-raw = 19765
-brotli = 6045
-script = 19336
-script_brotli = 5909
+raw = 20070
+brotli = 6108
+script = 19641
+script_brotli = 5977

@@ -264,8 +264,8 @@
     "automatic": false,
     "edits": [
       {
-        "to": "return emit(v,id)",
-        "from": "return emit(v,id+':'+ordinal)"
+        "to": "return emit(v,id,site)",
+        "from": "return emit(v,id+':'+ordinal,site)"
       }
     ]
   },

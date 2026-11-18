@@ -12,11 +12,7 @@ fn run(source: &str, seed: bool) -> bool {
         .values()
         .cloned()
         .collect::<String>();
-    let equal = crate::expr::HELPERS
-        .iter()
-        .find(|(name, _)| *name == "equal")
-        .unwrap()
-        .1;
+    let equal = equality();
     let runtime = if seed {
         assert_eq!(RUNTIME.matches("if(old&&").count(), 1);
         RUNTIME.replace("if(old&&", "if(false&&old&&")
@@ -67,11 +63,7 @@ fn conditional_dependencies_do_not_pull_an_unread_trap() {
         .values()
         .cloned()
         .collect::<String>();
-    let equal = crate::expr::HELPERS
-        .iter()
-        .find(|(name, _)| *name == "equal")
-        .unwrap()
-        .1;
+    let equal = equality();
     let finite = include_str!("finite.js");
     let script=format!("{}{equal}{finite}let s0=false,s1=0;{RUNTIME}{definitions}if({expr}!==1)process.exit(1);s0=true;let trapped=false;try{{{expr}}}catch{{trapped=true}}if(!trapped)process.exit(1);",crate::bindings::EQUALITY);
     assert!(std::process::Command::new("bun")
@@ -104,11 +96,7 @@ fn unread_root_refusals_keep_the_copied_runners_turn_boundary() {
         .values()
         .cloned()
         .collect::<String>();
-    let equal = crate::expr::HELPERS
-        .iter()
-        .find(|(name, _)| *name == "equal")
-        .unwrap()
-        .1;
+    let equal = equality();
     let finite = include_str!("finite.js");
     for (seed, check) in [(false, checks.as_str()), (true, "")] {
         let script=format!("{}{equal}{finite}let s0=1;{RUNTIME}{definitions}{checks}s0=0;let trapped=false;try{{{check}}}catch{{trapped=true;s0=1}}if(!trapped||s0!==1)process.exit(1);",crate::bindings::EQUALITY);

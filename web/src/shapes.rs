@@ -21,6 +21,99 @@ pub(crate) struct Shapes {
     bodies: RefCell<BTreeMap<(Option<exact_plan::ActionsId>, String), usize>>,
 }
 
+/// The environment keeps version inputs first and the lexical frame at the end.
+/// Slots in the session stay live. Items, indices and the instance key keep
+/// the values they had when the view prepared the record.
+#[derive(Default)]
+pub(crate) struct ViewFunctions {
+    bodies: Vec<String>,
+    retained: bool,
+}
+
+impl ViewFunctions {
+    pub fn declare(&mut self, params: &str, body: &str) -> String {
+        let name = format!("j{}", self.bodies.len());
+        self.bodies
+            .push(format!("function {name}({params}){{{body}}}"));
+        name
+    }
+
+    pub fn callback(&mut self, plan: &Plan, scope: &crate::expr::Scope, expr: &str) -> String {
+        self.compute(plan, scope, &format!("return {expr}"))
+    }
+
+    pub fn compute(&mut self, plan: &Plan, scope: &crate::expr::Scope, body: &str) -> String {
+        let env = environment(plan, scope);
+        let locals = env
+            .iter()
+            .enumerate()
+            .map(|(at, name)| format!("const {name}=env.at(-{});", env.len() - at))
+            .collect::<String>();
+        self.declare("_,k,env", &format!("{locals}{body}"))
+    }
+
+    pub fn read(&mut self, plan: &Plan, scope: &crate::expr::Scope, expr: &str) -> String {
+        let env = environment(plan, scope);
+        let params = match env.as_slice() {
+            [] => "_,k".into(),
+            [one] => format!("{one},k"),
+            _ => format!("[{}],k", env.join(",")),
+        };
+        self.declare(&params, &format!("return {expr}"))
+    }
+
+    pub fn retained(&mut self, source: &str) -> Result<&'static str, String> {
+        if !self.retained {
+            self.bodies.push(hooks(
+                source.into(),
+                &[
+                    (
+                        "function(id,key,visible,version,compute,members)",
+                        "function retainedRegion(id,key,visible,version,compute,members,site)",
+                    ),
+                    (
+                        "version,compute,members),current",
+                        "version,compute,members,site),current",
+                    ),
+                ],
+            )?);
+            self.retained = true;
+        }
+        Ok("retainedRegion")
+    }
+
+    pub fn take(&mut self) -> String {
+        std::mem::take(self).bodies.concat()
+    }
+}
+
+pub(crate) fn environment(plan: &Plan, scope: &crate::expr::Scope) -> Vec<String> {
+    if crate::routes::joined(plan) {
+        if crate::expr::indexed(plan) {
+            vec!["items".into(), "indices".into()]
+        } else {
+            vec!["items".into()]
+        }
+    } else {
+        scope.values(plan)
+    }
+}
+
+pub(crate) fn inputs(plan: &Plan, scope: &crate::expr::Scope, mut deps: Vec<String>) -> String {
+    if scope.flat {
+        deps.extend(environment(plan, scope));
+    }
+    format!("[{}]", deps.join(","))
+}
+
+pub(crate) fn capture(plan: &Plan, scope: &crate::expr::Scope) -> String {
+    match environment(plan, scope).as_slice() {
+        [] => String::new(),
+        [one] => format!(",{one}"),
+        many => format!(",[{}]", many.join(",")),
+    }
+}
+
 struct Column {
     nodes: [usize; 3],
     record: Value,
@@ -423,7 +516,7 @@ const REGION: &str = "\nfunction region(";
 const SHAPE_SAME_INPUTS: &str = "function shapeSameInputs(a,b){if(a.length!==b.length)return false;for(let i=0;i<a.length;i++)if(!cacheEqual(a[i],b[i]))return false;return true;}";
 
 pub(crate) fn kept(plan: &Plan, runtime: String, scoped: bool) -> Result<String, String> {
-    if !selected(plan) {
+    if !selected(plan) && !plan.facts.flat_view.get() {
         return Ok(runtime);
     }
     let (kept, region) = runtime
@@ -432,6 +525,32 @@ pub(crate) fn kept(plan: &Plan, runtime: String, scoped: bool) -> Result<String,
         .ok_or("Expected one region boundary after kept")?;
     let compute = if scoped { COMPUTE_SCOPED } else { COMPUTE };
     let kept = hooks(kept.to_owned(), &[KEPT, SAME_INPUTS, compute])?;
+    let region = if plan.facts.flat_view.get() {
+        let mut region = hooks(
+            region.into(),
+            &[
+                ("compute,members){", "compute,members,site){"),
+                SAME_INPUTS,
+                ("version()", "version(site,key)"),
+                compute,
+            ],
+        )?;
+        if scoped {
+            region = hooks(
+                region,
+                &[
+                    (
+                        "scopeCovered(identity,old,version,members)",
+                        "scopeCovered(identity,old,version,members,site,key)",
+                    ),
+                    ("members()", "members(site,key)"),
+                ],
+            )?;
+        }
+        region
+    } else {
+        region.into()
+    };
     Ok(format!("{SHAPE_SAME_INPUTS}{kept}{REGION}{region}"))
 }
 
@@ -444,7 +563,7 @@ pub(crate) fn arguments(
     runtime: String,
     rows: &[(&str, &str)],
 ) -> Result<String, String> {
-    if selected(plan) {
+    if selected(plan) || plan.facts.flat_view.get() {
         hooks(runtime, rows)
     } else {
         Ok(runtime)

@@ -508,18 +508,29 @@ fn seeded_property_hooks_refuse_missing_and_duplicate_anchors() {
         include_str!("resource.js")
     );
     nodes::runtime(&plan, &mut html.clone(), false).unwrap();
-    for anchor in [
-        "<script>(()=>{",
-        include_str!("resource.js")
-            .lines()
-            .find(|s| s.starts_with("function each("))
-            .unwrap(),
-    ] {
-        assert_eq!(html.matches(anchor).count(), 1);
-        for replacement in [String::new(), format!("{anchor}{anchor}")] {
-            assert!(
-                nodes::runtime(&plan, &mut html.replacen(anchor, &replacement, 1), false).is_err()
-            );
+    let anchor = "<script>(()=>{";
+    assert_eq!(html.matches(anchor).count(), 1);
+    for replacement in [String::new(), anchor.repeat(2)] {
+        assert!(nodes::runtime(&plan, &mut html.replacen(anchor, &replacement, 1), false).is_err());
+    }
+    let each = crate::resource::RUNTIME
+        .lines()
+        .find(|s| s.starts_with("function each("))
+        .unwrap();
+    assert!(nodes::scoped_ids(&plan));
+    for flat in [false, true] {
+        assert!(crate::resource::each_runtime(&plan, each, flat)
+            .unwrap()
+            .contains("finally{$ids.pop();}"));
+        for anchor in ["function each(", "return emit(v,id+':'+ordinal);"] {
+            for replacement in [String::new(), anchor.repeat(2)] {
+                assert!(crate::resource::each_runtime(
+                    &plan,
+                    &each.replace(anchor, &replacement),
+                    flat
+                )
+                .is_err());
+            }
         }
     }
 }
