@@ -1,0 +1,341 @@
+use exact_kernel::{Kernel, NodeRef, PropId};
+use exact_runner::{ControlValue, Event, Runner, RunnerLinks};
+use exact_static_web::{build, Build};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, fs, path::Path, thread};
+
+#[derive(Deserialize)]
+struct Fixture {
+    id: String,
+    kind: String,
+    gate: String,
+    reader: String,
+    routed: bool,
+    siblings: usize,
+    source: String,
+}
+
+#[derive(Deserialize)]
+struct Observation {
+    kind: String,
+    value: Option<String>,
+    checked: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct Step {
+    op: String,
+    events: Vec<Observation>,
+}
+
+#[derive(Deserialize)]
+struct Trace {
+    fixture: String,
+    events: Vec<Step>,
+}
+
+#[test]
+#[ignore = "The hourly browser check supplies fixture sources and captured observations"]
+fn control_differential_exchange() {
+    let path = std::env::var_os("EXACT_CONTROL_DIFFERENTIAL_DIR").unwrap();
+    let root = Path::new(&path);
+    let fixtures: Vec<Fixture> =
+        serde_json::from_slice(&fs::read(root.join("fixtures.json")).unwrap()).unwrap();
+    if root.join("rebuild.json").exists() {
+        let rebuilt: Vec<Fixture> =
+            serde_json::from_slice(&fs::read(root.join("rebuild.json")).unwrap()).unwrap();
+        publish(root, &rebuilt);
+    } else if root.join("traces.json").exists() {
+        let plans: BTreeMap<_, _> = fixtures
+            .iter()
+            .map(|f| (f.id.as_str(), contract::compile(&f.source).unwrap()))
+            .collect();
+        let by_id: BTreeMap<_, _> = fixtures.iter().map(|f| (f.id.as_str(), f)).collect();
+        let traces: Vec<Trace> =
+            serde_json::from_slice(&fs::read(root.join("traces.json")).unwrap()).unwrap();
+        let answers = fixture_jobs(&traces, |t| {
+            let f = by_id[t.fixture.as_str()];
+            let mut model = Model::new(f, plans[t.fixture.as_str()].clone());
+            let mut frames = vec![model.snapshot()];
+            for step in &t.events {
+                model.step(step);
+                frames.push(model.snapshot());
+            }
+            frames
+        });
+        fs::write(
+            root.join("answers.json"),
+            serde_json::to_vec(&answers).unwrap(),
+        )
+        .unwrap();
+    } else {
+        publish(root, &fixtures);
+    }
+}
+
+fn fixture_jobs<T, U>(items: &[T], run: impl Fn(&T) -> U + Sync) -> Vec<U>
+where
+    T: Sync,
+    U: Send,
+{
+    let workers = thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 8));
+    thread::scope(|scope| {
+        let jobs: Vec<_> = items
+            .chunks(items.len().div_ceil(workers).max(1))
+            .map(|chunk| scope.spawn(|| chunk.iter().map(&run).collect::<Vec<_>>()))
+            .collect();
+        jobs.into_iter()
+            .flat_map(|job| job.join().unwrap())
+            .collect()
+    })
+}
+
+fn publish(root: &Path, fixtures: &[Fixture]) {
+    let results = fixture_jobs(fixtures, |f| {
+        let app = root.join("apps").join(&f.id);
+        fs::create_dir_all(&app).unwrap();
+        fs::write(
+            app.join("app.json"),
+            include_str!("../../apps/hello/app.json"),
+        )
+        .unwrap();
+        fs::write(app.join("app.contract"), &f.source).unwrap();
+        ["release", "development"].map(|mode| {
+            let out = root.join("sites").join(&f.id).join(mode);
+            let result = build(&Build {
+                app: app.clone(),
+                out,
+                development: mode == "development",
+                fragment: None,
+            });
+            if result.exit_code == 0 {
+                None
+            } else {
+                Some(format!("{}/{}: {:?}", f.id, mode, result.findings))
+            }
+        })
+    });
+    let refused: Vec<_> = results.into_iter().flatten().flatten().collect();
+    let total = fixtures.len() * 2;
+    println!(
+        "{}/{total} fixture publications accepted",
+        total - refused.len()
+    );
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+}
+
+fn node<'a>(kernel: &'a Kernel, test_id: &str) -> Option<NodeRef<'a>> {
+    kernel.node_by_key(kernel.find_first_by_test_id(test_id)?)
+}
+
+struct Model<'a> {
+    fixture: &'a Fixture,
+    runner: Runner<()>,
+    observation: Option<ControlValue>,
+    native: Option<ControlValue>,
+    turns: usize,
+    reads: usize,
+    url: String,
+    visit: u64,
+}
+
+impl<'a> Model<'a> {
+    fn new(fixture: &'a Fixture, plan: exact_plan::Plan) -> Self {
+        let links = RunnerLinks {
+            router: Some(exact_engine_interim::checked_router),
+            ..RunnerLinks::ALL
+        };
+        let runner = Runner::boot_with_delivery_linked(
+            links,
+            plan,
+            (),
+            Kernel::with_monospace(),
+            None,
+            vec![],
+            Default::default(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        let mut model = Self {
+            fixture,
+            runner,
+            observation: None,
+            native: None,
+            turns: 0,
+            reads: 0,
+            url: "/".into(),
+            visit: 0,
+        };
+        model.read_route();
+        model
+    }
+
+    fn read_route(&mut self) {
+        if let Some(route) = self.runner.take_router_change() {
+            self.visit = route.top;
+            self.url = route.location();
+        }
+    }
+
+    fn step(&mut self, step: &Step) {
+        let mut cancelled = false;
+        for e in &step.events {
+            match e.kind.as_str() {
+                "blur" => self.observation = None,
+                "abort" => {
+                    cancelled = self.observation.take().is_some() || step.op == "cancel";
+                    if self.fixture.reader != "none" {
+                        self.native = None;
+                    }
+                }
+                "input" | "change" => self.observe(e, cancelled),
+                "write" | "bump" | "refuse" | "toggle" if e.kind != step.op => self.press(&e.kind),
+                "write" | "bump" | "refuse" | "toggle" | "away" => {}
+                other => panic!("unknown observation {other}"),
+            }
+        }
+        match step.op.as_str() {
+            "write" | "bump" | "refuse" | "toggle" => self.press(&step.op),
+            "away" if self.fixture.routed && self.url == "/" => {
+                self.runner.host_go("/away").unwrap().unwrap();
+                self.route_commit();
+            }
+            "back" if self.fixture.routed && self.url == "/away" => {
+                self.runner.host_back(self.visit).unwrap().unwrap();
+                self.route_commit();
+            }
+            _ => {}
+        }
+    }
+
+    fn route_commit(&mut self) {
+        self.read_route();
+        self.observation = None;
+        self.native = None;
+    }
+
+    fn press(&mut self, kind: &str) {
+        let id = node(self.runner.kernel(), kind).unwrap().id;
+        self.turns += 1;
+        let accepted = self.runner.dispatch(id, Event::Press).is_ok();
+        assert_eq!(accepted, kind != "refuse", "{kind}");
+        if accepted {
+            self.native = None;
+        }
+        if node(self.runner.kernel(), "target").is_none() {
+            self.observation = None;
+        }
+    }
+
+    fn observe(&mut self, e: &Observation, cancelled: bool) {
+        let input = e.kind == "input";
+        let f = self.fixture;
+        let Some(target) = node(self.runner.kernel(), "target") else {
+            return;
+        };
+        if f.gate != "open" || (!input && cancelled) {
+            return;
+        }
+        let raw = if let Some(checked) = e.checked {
+            ControlValue::Checked(checked)
+        } else {
+            ControlValue::Text(e.value.clone().unwrap())
+        };
+        if f.reader == "none" {
+            // Without a reader the platform owns the edit until the next
+            // accepted turn reconciles it. An action refusal preserves it.
+            if input {
+                self.native = Some(raw);
+            }
+            return;
+        }
+        let id = target.id;
+        let discrete = f.kind != "text";
+        let handler = f.reader == "both" || f.reader == e.kind;
+        if discrete {
+            if input || (handler && self.observation.is_none()) {
+                self.reads += 1;
+                self.observation = Some(raw.clone());
+            }
+        } else if handler {
+            self.reads += 1;
+        }
+        if handler {
+            let raw = self.observation.as_ref().unwrap_or(&raw).clone();
+            let event = if input {
+                Event::Input(raw)
+            } else {
+                Event::Change(raw)
+            };
+            // The runner validates and sanitizes the payload before dispatch.
+            // An invalid choice never enters an action.
+            let result = self.runner.dispatch(id, event);
+            if !matches!(result, Err(exact_runner::RunnerError::InvalidValue { .. })) {
+                self.turns += 1;
+            }
+            self.native = None;
+        } else if input {
+            self.native = Some(raw);
+        }
+        if !input {
+            self.observation = None;
+        }
+    }
+
+    fn slot(&self, name: &str) -> Value {
+        match self.runner.slot(name).unwrap() {
+            exact_plan::Value::Bool(v) => json!(v),
+            exact_plan::Value::Number(v) => json!(v),
+            value if value.as_str().is_some() => json!(value.as_str()),
+            value => panic!("fixture slot {name} is not scalar: {value:?}"),
+        }
+    }
+
+    fn snapshot(&self) -> Value {
+        let kernel = self.runner.kernel();
+        let target = node(kernel, "target");
+        let (mut value, mut checked) = (Value::Null, Value::Null);
+        if let Some(n) = target.as_ref() {
+            match self.fixture.kind.as_str() {
+                "checkbox" | "switch" => {
+                    value = json!("on");
+                    checked = json!(n.props.bool(PropId::Checked).unwrap());
+                }
+                "range" => value = json!(n.props.str(PropId::Value).unwrap()),
+                "select" => {
+                    value = json!(kernel
+                        .select_chosen(n.id)
+                        .map_or_else(String::new, |c| c.value));
+                }
+                "text" => value = json!(n.props.str(PropId::Value).unwrap_or("")),
+                other => panic!("unknown control {other}"),
+            }
+            match &self.native {
+                Some(ControlValue::Checked(v)) => checked = json!(v),
+                Some(ControlValue::Text(v)) if self.fixture.kind == "range" => {
+                    value = json!(v.parse::<f64>().unwrap());
+                }
+                Some(ControlValue::Text(v)) => value = json!(v),
+                _ => {}
+            }
+        }
+        let text = |id| node(kernel, id).and_then(|n| n.props.str(PropId::Text));
+        let accepted = self.slot("value");
+        let siblings: Vec<_> = (0..self.fixture.siblings)
+            .filter_map(|i| node(kernel, &format!("constant-{i}")))
+            .map(|n| n.props.bool(PropId::Checked).unwrap())
+            .collect();
+        json!({
+            "accepted": accepted, "accepted text": text("accepted"), "bound text": text("bound"),
+            "count text": text("count"), "seen text": text("seen"), "constant siblings": siblings,
+            "checked": checked, "value": value, "route": self.url,
+            "turns": self.turns, "reads": self.reads,
+            "rebuild": self.native.is_none().then(|| json!({
+                "value": self.slot("value"), "seen": self.slot("seen"),
+                "count": self.slot("count"), "shown": self.slot("shown"),
+            })),
+        })
+    }
+}
