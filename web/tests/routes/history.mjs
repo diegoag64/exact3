@@ -94,17 +94,36 @@ export function historyTests({test,tab}){
  test('routed history refuses a missing document navigation reset',async()=>{
   try{await assert.rejects(()=>run(windowScroll,s=>once(s,"if(published&&changed&&!traversing&&!target)scrollTo({left:0,top:0,behavior:'instant'});",''),'window'),e=>e.code==='ERR_ASSERTION')}finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}
  },120000);
- acceptance('late-scroll',async p=>{
+ async function lateScroll(p){
   await p.evaluate(`document.querySelector('[data-testid=scroller]').scrollTop=230`);await click(p,'push-product');await click(p,'shrink');await traverse(p,-1);
   assert.equal((await offsets(p)).own[1],0,'short pending content cannot reach saved offset');
   await click(p,'expand');await settle(p);assert.equal((await offsets(p)).own[1],230,'restore once later content has its extent');
- });
+ }
+ acceptance('late-scroll',lateScroll);
+ acceptance('late-scroll-release',lateScroll,'release');
  test('routed history scroll restoration rejects lost offsets and late stale restores',async()=>{
   try{
-   await assert.rejects(()=>run(scroll,s=>once(s,'function routeScrollRestore(restore){', 'function routeScrollRestore(restore){return;')),e=>e.code==='ERR_ASSERTION');
+   await assert.rejects(()=>run(lateScroll,s=>once(s,'function routeScrollRestore(restore){','function routeScrollRestore(restore){return;')),
+    e=>e.code==='ERR_ASSERTION'&&e.message.split('\n',1)[0]==='restore once later content has its extent');
    await run(scroll,s=>s,'release');
-   await run(async p=>{await p.evaluate(`scrollTo(0,420)`);await click(p,'push-product');await p.evaluate(`const after=e=>{if(e.navigationType==='traverse'){navigation.removeEventListener('currententrychange',after);document.body.routeCheck.move('select','cart')}};navigation.addEventListener('currententrychange',after);history.back();`);await settle(p);assert.equal(await p.evaluate('scrollY'),0,'a later navigation cancels the old restoration')});
-   console.info('HISTORY_SEED_REFUSED=scroll restoration');
+   async function supersedingTab(p){
+    await p.evaluate('scrollTo(0,420)');await click(p,'push-product');
+    await p.evaluate(`const native=window.scrollTo;window.resetWrites=[];window.scrollTo=options=>{resetWrites.push([options.left,options.top]);native.call(window,options);};
+      const after=e=>{if(e.navigationType==='traverse'){navigation.removeEventListener('currententrychange',after);document.querySelector('[data-testid=tab-cart]').click()}};
+      navigation.addEventListener('currententrychange',after);history.back();`);
+    await settle(p);
+    assert.equal(await p.evaluate('location.pathname'),'/cart','the authored tab supersedes the traversal');
+    assert.equal(await p.evaluate('scrollY'),0,'the superseding tab settles at the top');
+    assert.deepEqual(await p.evaluate('[location.pathname,resetWrites]'),['/cart',[[0,0]]],
+      'only the later navigation writes the window while the browser restores the traversal');
+   }
+   for(const mode of ['dev','release']){
+    await run(supersedingTab,s=>s,mode);
+    await assert.rejects(()=>run(supersedingTab,s=>once(s,'if(changed&&!traversing&&!target)routeScrollRestore(!published);',
+     "if(changed&&!traversing&&!target){if(published)scrollTo({left:0,top:0,behavior:'instant'});else routeScrollRestore(true);}"),mode),
+     e=>e.code==='ERR_ASSERTION'&&e.message.split('\n',1)[0]==='the superseding tab settles at the top');
+   }
+   console.info('HISTORY_SEED_REFUSED=scroll restoration and superseding tab');
   }finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}
  },120000);
  // R is retained rows on another tab. One traversal has one turn, at most 64 binding
@@ -116,7 +135,7 @@ export function historyTests({test,tab}){
   await click(p,'tab-search');await click(p,'push-product');
   assert.equal(await p.evaluate(`document.querySelectorAll('[data-testid=retained]').length`),n,'retained rows are mounted');
   assert.equal(await p.evaluate(`document.body.historyVisits=0;document.querySelector('[data-testid=expand]').click();document.body.historyVisits`),0,'an unrelated action never captures route scrollers');
-  await p.evaluate(`(()=>{globalThis.historyDOM=0;new MutationObserver(rows=>historyDOM+=rows.length).observe(document.body,{subtree:true,attributes:true,childList:true,characterData:true});for(const key of ['scrollTop','scrollLeft']){const d=Object.getOwnPropertyDescriptor(Element.prototype,key);Object.defineProperty(Element.prototype,key,{...d,set(v){historyDOM++;d.set.call(this,v)}})}const scroll=scrollTo;globalThis.scrollTo=(...args)=>{historyDOM++;scroll(...args)};})()`);
+  await p.evaluate(`(()=>{globalThis.historyDOM=0;new MutationObserver(rows=>historyDOM+=rows.length).observe(document.body,{subtree:true,attributes:true,childList:true,characterData:true});for(const key of ['scrollTop','scrollLeft']){const d=Object.getOwnPropertyDescriptor(Element.prototype,key);Object.defineProperty(Element.prototype,key,{...d,set(v){historyDOM++;d.set.call(this,v)}})}const elementScroll=Element.prototype.scrollTo;Element.prototype.scrollTo=function(...args){historyDOM++;elementScroll.apply(this,args)};const scroll=scrollTo;globalThis.scrollTo=(...args)=>{historyDOM++;scroll(...args)};})()`);
   const start=performance.now();
   await p.evaluate(`document.body.turnWork.turns=0;document.body.turnWork.bindings=0;document.body.historyVisits=0;historyDOM=0;history.back()`);await settle(p);
   return {...await p.evaluate(`({turns:document.body.turnWork.turns,bindings:document.body.turnWork.bindings,writes:historyDOM,visits:document.body.historyVisits})`),rows:n,ms:performance.now()-start};

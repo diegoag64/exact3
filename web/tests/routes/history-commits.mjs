@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {documentFor} from '../routes-publication.mjs';
 import awaited from './history-commits-awaited.json';
+import {recoveryNames, scrollRecovery} from './scroll-recovery.mjs';
 
 const deadline = 120_000;
 const outside = '<!doctype html><title>Outside</title><p>Outside</p>';
@@ -12,7 +13,7 @@ const click = (page, id) => page.evaluate(`void matrix.node(${JSON.stringify(id)
 const read = page => page.evaluate('matrix.read()');
 const edit = (page, value) => page.evaluate(`matrix.edit(${JSON.stringify(value)})`);
 
-function initialize({strip, noApi, seed}) {
+function initialize({strip, noApi, seed, countWindow, countRetry}) {
   const api = window.navigation;
   const intercept = NavigateEvent.prototype.intercept;
   const entries = api.entries.bind(api);
@@ -111,6 +112,53 @@ function initialize({strip, noApi, seed}) {
       };
     },
   };
+  if (countWindow) {
+    const scrollTo = window.scrollTo;
+    matrix.windowWrites = 0;
+    window.scrollTo = function(...args) {
+      matrix.windowWrites++;
+      return scrollTo.apply(this, args);
+    };
+    matrix.elementWrites = [];
+    const elementScroll = Element.prototype.scrollTo;
+    const note = (node, key) => {
+      if (node.dataset.testid?.startsWith('scroll')) matrix.elementWrites.push([node.dataset.testid, key]);
+    };
+    Element.prototype.scrollTo = function(...args) {
+      note(this, 'pair');
+      return elementScroll.apply(this, args);
+    };
+    for (const key of ['scrollTop', 'scrollLeft']) {
+      const property = Object.getOwnPropertyDescriptor(Element.prototype, key);
+      Object.defineProperty(Element.prototype, key, {...property, set(value) {
+        note(this, key);
+        property.set.call(this, value);
+      }});
+    }
+  }
+  if (countRetry) {
+    const work = matrix.retry = {attempts:0, batches:0};
+    const schedule = window.requestAnimationFrame;
+    window.requestAnimationFrame = function(callback) {
+      if (!String(callback).includes('routeScrollEpoch')) return schedule.call(this,callback);
+      return schedule.call(this,time=>{
+        work.attempts++;
+        callback(time);
+        if (seed === 'double-retry') {
+          work.attempts++;
+          callback(time);
+        }
+      });
+    };
+    const Observer = window.MutationObserver;
+    window.MutationObserver = class extends Observer {
+      constructor(callback) {
+        const tracked = String(callback).includes('routeScrollWaiting');
+        super(tracked ? (...args)=>{work.batches++;callback(...args);} : callback);
+      }
+    };
+  }
+  if (seed === 'manual-window') history.scrollRestoration = 'manual';
   if (noApi) Object.defineProperty(window, 'navigation', {value: undefined});
   NavigateEvent.prototype.intercept = function(options) {
     matrix.options.push([this.navigationType, Object.hasOwn(options, 'precommitHandler')]);
@@ -170,6 +218,7 @@ function initialize({strip, noApi, seed}) {
   });
   api.addEventListener('currententrychange', event => {
     if (!event.navigationType) return;
+    if (seed === 'extra-window-write' && event.navigationType === 'traverse') scrollTo(scrollX, scrollY);
     if (matrix.inlineReplace) {
       event.stopImmediatePropagation();
       return;
@@ -185,8 +234,12 @@ function initialize({strip, noApi, seed}) {
   if (seed === 'drop-held-input') {
     window.addEventListener('input', event=>event.stopImmediatePropagation(), true);
   }
-  window.addEventListener('pagehide', event => matrix.departures.push(event.persisted));
-  window.addEventListener('pageshow', event => matrix.returns.push(event.persisted));
+  window.addEventListener('pagehide', event => {
+    matrix.departures.push(event.persisted);
+  });
+  window.addEventListener('pageshow', event => {
+    matrix.returns.push(event.persisted);
+  });
   window.addEventListener('error', event => matrix.errors.push(event.message));
   window.addEventListener('unhandledrejection', event => matrix.errors.push(String(event.reason)));
 }
@@ -269,6 +322,14 @@ const rowsAre = (size, count) => Array.from({length:size}, (_, index) => `${inde
 const rows = page => page.evaluate(`[...document.querySelectorAll('[data-testid=retained]')].map(node=>node.textContent)`);
 
 const checks = {
+  async 'scroll-marker'({page}) {
+    const marker = await page.evaluate(`fetch(location.href).then(r=>r.text()).then(html=>
+      new DOMParser().parseFromString(html,'text/html').querySelector('[data-testid=scroll-marker]').textContent)`);
+    assert.equal(marker,'if(!published||traversing||publishing)return;const focus= /*restore-scroll*/');
+    assert.equal(await page.evaluate("matrix.text('scroll-marker')"),marker,'activation preserves the authored marker');
+    await click(page,'rows');
+    assert.equal(await page.evaluate("matrix.node('scroll').innerText"),'Short pane extent','the page with the marker processes input');
+  },
   async 'scalar-forward'({page, mode}) {
     await forwardScalar(page, mode);
   },
@@ -491,15 +552,17 @@ const checks = {
   },
 
   async 'cold-window-restoration'({open}) {
-    const extent = "({view:matrix.text('route'), extent:matrix.text('extent'), height:document.documentElement.scrollHeight})";
+    const extent = "({view:matrix.text('route'), extent:matrix.text('extent'), height:document.documentElement.scrollHeight, width:document.documentElement.scrollWidth})";
     const cold = await open(page=>page.evaluate(extent), {path:'/other'});
     assert.equal(cold.extent, 'Other content', 'the cold destination publishes its full extent');
     const readings = [];
-    for (const userScroll of [false,true]) {
+    for (const scenario of ['restore','horizontal','user-scroll','depart']) {
       await open(async (page, origin, server) => {
         assert.deepEqual(await page.evaluate(extent),cold,'the older entry starts as the cold publication');
-        const saved = await page.evaluate('scrollTo(0,900);scrollY');
-        assert.equal(saved, 900, 'the older entry starts at the intended offset');
+        const horizontal = scenario === 'horizontal';
+        const saved = horizontal ? [900,0] : [0,900];
+        assert.deepEqual(await page.evaluate(`scrollTo(...${JSON.stringify(saved)});[scrollX,scrollY]`),
+          saved,'the older entry starts at the intended offset');
         await page.evaluate("navigation.navigate('/detail',{history:'push'}).finished.then(()=>{})");
         await frame(page);
         assertFrame('the short detail cannot retain the older window offset', await read(page),
@@ -507,6 +570,17 @@ const checks = {
 
         assert.equal(await page.evaluate("matrix.evictRegion('other')"),true,'the older region becomes cold');
         server.hold = true;
+        if (scenario === 'depart') {
+          const records = await page.evaluate('matrix.records()');
+          await page.evaluate("matrix.holdBack(); void navigation.traverseTo(navigation.entries()[navigation.currentEntry.index-1].key)");
+          assert.equal(await wait(page,'matrix.held?.started'),true,'the browser holds the unconfirmed cold traversal');
+          await page.evaluate("matrix.held.release('cold traversal refused')");
+          assert.equal(await wait(page,"matrix.rejections.some(row=>row[1]==='cold traversal refused')"),true,
+            'the browser refuses the cold traversal');
+          assertFrame('the refused traversal keeps the source screen',await read(page),{url:'/detail',view:'Detail',window:[0,0]});
+          assert.deepEqual(await page.evaluate('matrix.records()'),records,'the refused traversal keeps the entry records');
+          assert.deepEqual(server.requests,[],'the refused traversal starts no destination load');
+        }
         await toolbar(page,-1);
         assert.equal((await read(page)).url, '/other', 'the browser confirms the cold destination');
         for (let i=0; i<100 && !server.requests.length; i++) await Bun.sleep(10);
@@ -515,6 +589,18 @@ const checks = {
         assert.equal(await page.evaluate("!!matrix.node('extent')"), false,
           'the destination extent is absent while its region is held');
         assert.deepEqual((await read(page)).window,[0,0],'the window cannot yet reach the saved offset');
+        if (scenario === 'depart') {
+          const resource = JSON.stringify(origin+server.destination);
+          const earlier = await page.evaluate(`performance.getEntriesByName(${resource}).length`);
+          await toolbar(page,1);
+          server.release();
+          assert.equal(await wait(page,`performance.getEntriesByName(${resource}).length>${earlier}`),true,
+            'the abandoned destination download still finishes');
+          await frame(page);
+          assertFrame('a released region cannot restore over the newer entry',await read(page),{url:'/detail',view:'Detail',window:[0,0]});
+          return;
+        }
+        const userScroll = scenario === 'user-scroll';
         let expected = saved;
         if (userScroll) {
           // Give the loading document a smaller scroll range for real user input.
@@ -522,17 +608,32 @@ const checks = {
           await page.call('Input.dispatchMouseEvent',{type:'mouseWheel',x:180,y:300,deltaX:0,deltaY:180});
           assert.equal(await wait(page,'scrollY>0 && scrollY<900'),true,'the user scrolls before the region mounts');
           await frame(page);
-          expected = await page.evaluate('scrollY');
+          expected = await page.evaluate('[scrollX,scrollY]');
+        } else {
+          const limited = horizontal ? 'width:600px!important' : 'height:1px!important;min-height:0!important';
+          await page.evaluate(`matrix.shortExtent=document.head.appendChild(document.createElement('style'));
+            matrix.shortExtent.textContent='[data-testid=extent]{${limited}}'`);
         }
         server.release();
         assert.equal(await wait(page,"matrix.text('extent')==='Other content'"),true,'the released region mounts');
         await frame(page);
+        if (!userScroll) {
+          assert.deepEqual(await page.evaluate('[scrollX,scrollY]'),[0,0],
+            'an insufficient mounted extent does not consume the held offset');
+          await page.evaluate('matrix.shortExtent.remove()');
+          await frame(page);
+        }
         assert.deepEqual(await page.evaluate(extent),cold,'the mounted region matches its cold publication');
-        readings.push({userScroll, expected, actual:await page.evaluate('scrollY')});
+        readings.push({userScroll, expected, actual:await page.evaluate('[scrollX,scrollY]')});
+        if (scenario === 'restore') {
+          await page.evaluate("scrollTo(0,500); matrix.node('extent').style.height='2800px'");
+          await frame(page);
+          assert.equal(await page.evaluate('scrollY'),500,'a later content batch does not reapply the offset');
+        }
       }, {path:'/other', evict:true});
     }
     for (const {userScroll, expected, actual} of readings) {
-      assert.equal(actual,expected,userScroll
+      assert.deepEqual(actual,expected,userScroll
         ? 'late content preserves the newer user scroll'
         : 'late content restores the confirmed window offset once it can reach it');
     }
@@ -793,6 +894,187 @@ const checks = {
   },
 };
 
+// Each shape makes a real repeat visit. Content changes use the fixture's own actions.
+function* restoreVariants() {
+  for (const mode of ['dev', 'release']) for (const split of [false, true]) {
+    if (split && mode === 'dev') continue;
+    for (const panes of [0, 1, 2]) for (const target of panes ? ['window', 'element'] : ['window']) {
+      for (const late of panes ? ['ready', 'rows', 'pane'] : ['ready', 'rows']) {
+        if (late === 'pane' && target === 'window') continue;
+        for (const freeze of [false, true]) {
+          yield {mode, split, panes, target, late, freeze};
+        }
+      }
+    }
+    yield {mode, split, panes:2, target:'element', late:'rows', freeze:false, move:true};
+  }
+}
+
+function clampContent(late) {
+  return late === 'pane' ? '[data-testid^=scroll]{display:none!important}' :
+    '[data-testid=extent-row]{display:none!important}' +
+    '[data-testid=pane-extent]{height:450px!important;min-height:450px!important}';
+}
+
+async function reloadRestore(open, {panes,target,late}) {
+  const ids = ['scroll','scroll-2'].slice(0,panes);
+  const goal = target === 'window' ? [900,...ids.map(()=>0)] : [0,...ids.map((_,i)=>500+175*i)];
+  const position = page=>page.evaluate(`[scrollY,...${JSON.stringify(ids)}.map(id=>matrix.node(id)?.scrollTop??null)]`);
+  return open(async (page, _origin, server) => {
+    await page.evaluate(`(() => {
+      const [windowY,...paneY]=${JSON.stringify(goal)};
+      scrollTo(0,windowY);
+      ${JSON.stringify(ids)}.forEach((id,i)=>matrix.node(id).scrollTop=paneY[i]);
+    })()`);
+    await frame(page);
+    assert.deepEqual(await position(page),goal,'reload starts from the sampled position');
+    server.clamp=clampContent(late);
+    await page.reload();
+    const beforeSupply = await position(page);
+    assert.notDeepEqual(beforeSupply,goal,'the reloaded extent cannot yet reach its sampled position');
+    await page.evaluate(`new Promise(resolve=>requestAnimationFrame(()=>{
+      document.querySelector('#late-reload-content').remove();
+      resolve();
+    }))`);
+    await frame(page);
+    const actual = await position(page);
+    const writes = await page.evaluate('({window:matrix.windowWrites,panes:matrix.elementWrites})');
+    console.info('HISTORY_LATE_RELOAD',JSON.stringify({panes,target,late,beforeSupply,actual,goal,writes}));
+    assert.deepEqual(actual,goal,'the reloaded page settles its late offsets');
+    assert.deepEqual(await page.evaluate('matrix.errors'),[],'late reload reports no browser errors');
+    assert.equal(writes.window,target === 'window' ? 1 : 0,'late reload writes only its held window');
+    assert.deepEqual(writes.panes,target === 'window' ? [] : ids.map(id=>[id,'pair']),
+      'late reload writes each held pane once');
+  },{fixture:`restore-0-${panes}-24`,countWindow:true});
+}
+
+async function repeatRestore(open, {mode, split, panes, target, late, freeze, move, size=24, seed,
+  countRetry=false}) {
+  const fixture = `restore-${+split}-${panes}-${size}`;
+  const ids = panes === 2 ? ['scroll', 'scroll-2'] : panes === 1 ? ['scroll'] : [];
+  const position = page => page.evaluate(`[scrollY,...${JSON.stringify(ids)}.map(id=>matrix.node(id)?.scrollTop??null)]`);
+  const extents = page => page.evaluate(`[document.querySelectorAll('[data-testid=extent-row]').length,
+    ...${JSON.stringify(ids)}.map(id=>matrix.node(id)?.scrollHeight??null)]`);
+  const writes = page => page.evaluate('({window:matrix.windowWrites,elements:matrix.elementWrites})');
+  return open(async (page, origin, server) => {
+    const initial = await position(page), cold = await extents(page);
+    assert.equal(cold[0],size,'the cold publication renders every generated row');
+    assert.deepEqual(initial, [0,...ids.map(()=>0)], 'cold publication starts at the top');
+    const token = await page.evaluate('matrix.token');
+    await page.evaluate("navigation.navigate('/other',{history:'push'}).finished.then(()=>{})");
+    assert.equal(await wait(page, "matrix.text('route')==='/other'"), true, 'first live destination publishes');
+    await frame(page);
+    const goal = target === 'window' ? [900,...ids.map(()=>0)] : [0,...ids.map((_, i)=>500+i*175)];
+    const positions = goal.slice(1);
+    await page.evaluate(`scrollTo(0,${goal[0]}); ${JSON.stringify(ids)}.forEach((id,i)=>matrix.node(id).scrollTop=${JSON.stringify(positions)}[i]);`);
+    await frame(page);
+    assert.deepEqual(await position(page),goal,'the sampled entry reaches the intended offset');
+    await page.evaluate("navigation.navigate('/detail',{history:'push'}).finished.then(()=>{})");
+    assert.equal(await wait(page, "matrix.text('route')==='/detail'"), true, 'short destination publishes');
+    if (late !== 'ready') {
+      if (split) {
+        const rules = clampContent(late);
+        await page.evaluate(`matrix.clamp=document.head.appendChild(document.createElement('style'));
+          matrix.clamp.textContent=${JSON.stringify(rules)};
+          matrix.supply=()=>matrix.clamp.remove();
+          if(${late === 'pane'})matrix.detachPanes=()=>{
+            const saved=${JSON.stringify(ids)}.map(id=>{
+              const pane=matrix.node(id),anchor=document.createComment(id);
+              pane.replaceWith(anchor);
+              return [pane,anchor];
+            });
+            matrix.supply=()=>{
+              for(const [pane,anchor] of saved)anchor.replaceWith(pane);
+              matrix.clamp.remove();
+            };
+          };`);
+      } else {
+        await click(page, late);
+        await page.evaluate(`matrix.supply=()=>matrix.node(${JSON.stringify(late)}).click();void 0`);
+      }
+    }
+    await frame(page);
+    if (countRetry) await page.evaluate("Object.assign(matrix.retry,{attempts:0,batches:0})");
+    await page.evaluate(`matrix.windowWrites=0;matrix.elementWrites=[];
+      navigation.addEventListener('currententrychange',function receive(event) {
+        if(event.navigationType!=='traverse')return;
+        navigation.removeEventListener('currententrychange',receive);
+        matrix.receipt=performance.now();
+        requestAnimationFrame(()=>{
+          matrix.detachPanes?.();
+          if(${late !== 'ready' && !freeze && !move})requestAnimationFrame(matrix.supply);
+        });
+      });`);
+    if (seed === 'drop-window') await page.evaluate('window.scrollTo=()=>{}');
+    if (seed === 'drop-element') await page.evaluate(`(() => {
+      for(const key of ['scrollLeft','scrollTop']){
+        const property=Object.getOwnPropertyDescriptor(Element.prototype,key);
+        Object.defineProperty(Element.prototype,key,{...property,set(){}});
+      }
+    })()`);
+    server.hold=true;
+    await toolbar(page,-1);
+    const published = await wait(page, "matrix.text('route')==='/other'");
+    if (!published) console.info('HISTORY_REPEAT_PUBLICATION',JSON.stringify({mode,split,panes,target,late,freeze,
+      frame:await read(page), errors:await page.evaluate('matrix.errors'), requests:server.requests}));
+    assert.equal(published, true, 'cached traversal publishes the destination');
+    assert.deepEqual(server.requests, [], 'the repeat traversal makes no template request');
+    let frozen;
+    if (freeze) {
+      const before = await position(page), beforeWrites = await writes(page);
+      await page.navigate(origin+'/__outside');
+      await toolbar(page,-1);
+      assert.equal(await wait(page,`matrix.token===${JSON.stringify(token)}&&matrix.returns.includes(true)`),true,'the same document resumes from cache');
+      frozen = {before, beforeWrites, returned:await position(page), returnWrites:await writes(page)};
+      if (late !== 'ready') await page.evaluate('matrix.supply()');
+    }
+    if (move) {
+      const point = await page.evaluate(`(() => {const b=matrix.node('scroll').getBoundingClientRect();return {x:b.x+20,y:b.y+20}})()`);
+      const before = (await position(page))[1];
+      await page.call('Input.dispatchMouseEvent',{type:'mouseWheel',...point,deltaX:0,deltaY:before > 0 ? -120 : 120});
+      assert.equal(await wait(page,`matrix.node('scroll').scrollTop!==${before}`),true,'the user moves just the first pane');
+      goal[1]=(await position(page))[1];
+      await frame(page);
+      await page.evaluate('matrix.supply()');
+    }
+    await frame(page);
+    const actual = await position(page);
+    const counts = await writes(page);
+    const ms = await page.evaluate('performance.now()-matrix.receipt');
+    const observed = {mode,split,panes,target,late,freeze,move,size,actual,expected:goal,counts,ms,frozen};
+    console.info('HISTORY_LATE_WORK',JSON.stringify(observed));
+    // Removing the split fixture's clamp changes CSS outside the observed root.
+    // Record the positions reached by the live continuation on that selection.
+    const settled = countRetry && split && late === 'rows'
+      ? target === 'element' ? [0,...ids.map(()=>300)] : goal.map(()=>0)
+      : goal;
+    assert.deepEqual(actual,settled,'repeat restore settles every owned offset');
+    assert.deepEqual(await extents(page),cold,'the settled repeat matches cold row and pane extents');
+    assert.deepEqual(await page.evaluate('matrix.errors'),[],'repeat restore reports no browser errors');
+    if (countRetry) {
+      const work = await page.evaluate('matrix.retry');
+      console.info('HISTORY_RETRY_WORK',JSON.stringify({...observed,...work,seed}));
+      if (panes) {
+        assert.ok(work.attempts>=1,'selected restoration makes a real attempt');
+        assert.ok(work.attempts<=work.batches+1,'retry uses at most one attempt per batch after confirmation');
+      } else {
+        assert.deepEqual(work,{attempts:0,batches:0},'a page without scrollers runs no restoration');
+      }
+      assert.ok(counts.window<=work.attempts,'each attempt writes the window at most once');
+      if (target==='element') assert.equal(counts.window,0,'an unchanged window incurs no writes during pane retries');
+      return;
+    }
+    if (frozen) {
+      assert.deepEqual(frozen.returned,frozen.before,'persisted return sends no position before new content');
+      assert.deepEqual(frozen.returnWrites,frozen.beforeWrites,'persisted return sends no scroll writes');
+    }
+    const expectedWindow = target === 'window' && late !== 'ready' ? 1 : 0;
+    assert.equal(counts.window,expectedWindow,'repeat restore writes the window only for a late held offset');
+    const expectedElements = target === 'window' ? [] : ids.slice(move ? 1 : 0);
+    assert.deepEqual(counts.elements,expectedElements.map(id=>[id,'pair']),'repeat restore writes each pending pane once');
+  }, {fixture,cache:freeze,countWindow:true,countRetry,seed});
+}
+
 const specs = [
   ['toolbar-back-twice'],
   ['back-and-input'],
@@ -805,7 +1087,7 @@ const specs = [
   ['authored-back-receipt'],
   ['in-call-receipt'],
   ['window-reload'],
-  ['cold-window-restoration', {fixture:'split', releaseOnly:true}],
+  ['cold-window-restoration', {fixture:'split-scroll', releaseOnly:true}],
   ['frozen-return', {cache:true}],
   ['held-release-chunk', {fixture:'split'}],
   ['blur-navigates'],
@@ -833,6 +1115,12 @@ const evictionAnchor = 'regionViews=new Map(),regionLoads=new Map();';
 const retirementAnchor = 'if(target){pending=target.key;';
 const retirementWorkAnchor = 'function routeRetire(value){';
 const scalarLookupAnchor = 'const back=e.index<at&&e.url===url;';
+
+function reloadClamp(html,css) {
+  const parts = html.split('</head>');
+  assert.equal(parts.length,2,'late reload needs exactly one head boundary');
+  return parts.join(`<style id="late-reload-content">${css}</style></head>`);
+}
 
 function serve(site, regions, seed, fixture) {
   const table = JSON.parse(readFileSync(join(site,'routes.json'), 'utf8'));
@@ -862,6 +1150,7 @@ function serve(site, regions, seed, fixture) {
     } else {
       const row = documentFor(table,pathname+search);
       let html = readFileSync(join(site,row.document), 'utf8');
+      if (state.clamp) html = reloadClamp(html,state.clamp);
       if (seed === 'eager-retirement' && fixture === undefined) html = attachProbe(html, retirementAnchor, 'routeRetire(nav);');
       if (seed === 'retirement-overwork' && fixture === undefined) html = attachProbe(html, retirementWorkAnchor,
         'if(confirmed&&confirmed!==value)for(const [,stack] of value.tabs)for(const visit of stack)$work.retirementVisits++;');
@@ -933,6 +1222,7 @@ export function historyCommitTests({test, tab, afterAll}) {
     if (directory) rmSync(directory,{recursive:true,force:true});
   });
   async function publications() {
+    if (process.env.EXACT_HISTORY_COMMIT_CASES) return process.env.EXACT_HISTORY_COMMIT_CASES;
     return ready ??= (async () => {
       directory = mkdtempSync(join(tmpdir(),'exact-history-commits-'));
       const child = Bun.spawn(['cargo','test','-q','-p','exact-web-routes-check','publish_history_commit_matrix','--','--ignored'],{
@@ -948,7 +1238,7 @@ export function historyCommitTests({test, tab, afterAll}) {
       const config = {...options,...overrides,mode};
       const site = join(root,mode,config.fixture??'ready');
       assert.ok(existsSync(join(site,'index.html')), `missing ${mode} publication for ${name}`);
-      const regions = config.evict ? JSON.parse(readFileSync(join(root,'split-regions.json'),'utf8')) : undefined;
+      const regions = config.evict ? JSON.parse(readFileSync(join(site,'matrix-regions.json'),'utf8')) : undefined;
       const server = serve(site,regions,config.seed,config.fixture);
       const page = await tab({cache:config.cache,viewport:true});
       try {
@@ -961,6 +1251,9 @@ export function historyCommitTests({test, tab, afterAll}) {
         server.stop();
       }
     };
+    if (name === 'reload-restore') return reloadRestore(open,options.variant);
+    if (name === 'repeat-restore') return repeatRestore(open,options.variant);
+    if (recoveryNames.includes(name)) return scrollRecovery(open,name,{frame,wait,toolbar,click});
     if (['retained-back-write','held-release-chunk','supersession','synchronous-history-failure',
       'no-precommit-options','cold-window-restoration'].includes(name)) {
       await checks[name]({open,mode});
@@ -981,6 +1274,10 @@ export function historyCommitTests({test, tab, afterAll}) {
   }
   const keys = new Set();
   for (const mode of ['dev','release']) {
+    test(`history commits authored scroll marker/${mode}`,()=>run('scroll-marker',mode,{fixture:'scroll-recovery'}),deadline);
+    for (const name of recoveryNames) {
+      test(`history commits scroll recovery/${mode}/${name}`,()=>run(name,mode),deadline);
+    }
     for (const [name, options] of specs) {
       if (options?.releaseOnly && mode!=='release') continue;
       const key = `${name}/${mode}`;
@@ -991,6 +1288,53 @@ export function historyCommitTests({test, tab, afterAll}) {
         keys.add(compatibleKey);
         record(name, mode, {...options,strip:true},compatibleKey);
       }
+    }
+  }
+  for (const mode of ['dev','release']) for (const panes of [1,2]) {
+    for (const [target,late] of [['window','rows'],['element','rows'],['element','pane']]) {
+      const key = `late reload/${mode}/${panes}/${target}/${late}`;
+      keys.add(key);
+      record('reload-restore',mode,{variant:{panes,target,late}},key);
+    }
+  }
+  test('history commits late reload probe refuses missing and duplicate heads',()=>{
+    assert.match(reloadClamp('</head>','x'),/late-reload-content/);
+    for (const html of ['', '</head></head>']) assert.throws(()=>reloadClamp(html,'x'),/exactly one head boundary/);
+  });
+  for (const variant of restoreVariants()) {
+    const {mode,split,panes,target,late,freeze,move} = variant;
+    const key = `repeat/${mode}/${split ? 'split' : 'single'}/${panes}/${target}/${late}/${move ? 'move' : freeze ? 'freeze' : 'live'}`;
+    keys.add(key);
+    test('history commits '+key, async()=>{
+      let failure;
+      try {
+        await run('repeat-restore',mode,{variant});
+      } catch (error) { failure=error; }
+      console.info('HISTORY_MATRIX',JSON.stringify({key,status:failure?'fail':'pass', assertion:failure?.message.split('\n',1)[0]}));
+      assertOutcome(key,failure,awaited[key]);
+    },deadline);
+  }
+  for (const variant of restoreVariants()) {
+    const {mode,split,panes,target,late,freeze,move} = variant;
+    if (freeze || move || late !== (panes ? 'rows' : 'ready')) continue;
+    for (const size of [24,192]) {
+      test(`history commits retry law/${mode}/${split ? 'split' : 'single'}/${panes}/${target}/${size}`,
+        ()=>run('repeat-restore',mode,{variant:{...variant,size,countRetry:true}}),deadline);
+    }
+  }
+  for (const mode of ['dev','release']) {
+    const variant={mode,split:false,panes:1,target:'element',late:'rows',countRetry:true};
+    for (const [seed,label] of [
+      ['double-retry','retry uses at most one attempt per batch after confirmation'],
+      ['drop-element','repeat restore settles every owned offset'],
+      ['drop-window','repeat restore settles every owned offset'],
+    ]) {
+      test(`history commits retry seed ${seed}/${mode}`,async()=>{
+        await assert.rejects(()=>run('repeat-restore',mode,
+          {variant:{...variant,seed,target:seed==='drop-window'?'window':'element'}}),
+          error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===label);
+        console.info('HISTORY_SEED',JSON.stringify({seed,mode,assertion:label}));
+      },deadline);
     }
   }
   test('history commits rule 7 window trial', async () => {
@@ -1004,9 +1348,68 @@ export function historyCommitTests({test, tab, afterAll}) {
     const seeded=await windowTrial(tab,{delay:false,seed:true});
     assert.throws(()=>restoredWindow(seeded),error=>error.code==='ERR_ASSERTION'&&error.actual===0&&error.expected===900);
   },deadline);
+  async function windowWork(mode, size, scrollers, seed) {
+    const root = await publications();
+    const fixture = scrollers ? (size===24?'ready':'many') : (size===24?'window':'window-many');
+    const server = serve(join(root,mode,fixture));
+    const page = await tab({cache:true,viewport:true});
+    try {
+      await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`(${initialize})(${JSON.stringify({countWindow:true,seed})})`});
+      await page.navigate(server.origin+'/');
+      await frame(page);
+      assert.equal((await rows(page)).length,size,'the window work fixture mounts its retained rows');
+      const count = () => page.evaluate('matrix.windowWrites');
+      const restoration = await page.evaluate('history.scrollRestoration');
+      const results = {};
+      async function measure(kind, action, url, position, reload=false) {
+        const before = reload ? 0 : await count();
+        const start = performance.now();
+        await action();
+        await frame(page);
+        const actual = await read(page);
+        results[kind] = {pair:actual.window,writes:await count()-before,ms:performance.now()-start};
+        console.info('HISTORY_WINDOW_WORK',JSON.stringify({mode,rows:size,scrollers,restoration,kind,seed,...results[kind]}));
+        assertFrame(kind+' settles its window and view',actual,{window:position,url,view:url});
+      }
+      const a = [90,330], b = [56,367];
+      await page.evaluate(`scrollTo(...${JSON.stringify(a)})`);
+      await measure('push',()=>openDetail(page),'/detail',[0,0]);
+      await page.evaluate(`scrollTo(...${JSON.stringify(a)})`);
+      await measure('back-already-positioned',()=>toolbar(page,-1),'/',a);
+      await page.evaluate(`scrollTo(...${JSON.stringify(b)})`);
+      await measure('forward',()=>toolbar(page,1),'/detail',a);
+      await measure('reload',()=>page.reload(),'/detail',a,true);
+      const token = await page.evaluate('matrix.token');
+      await measure('persisted-return',async()=>{
+        await page.navigate(server.origin+'/__outside');
+        await toolbar(page,-1);
+        assert.equal(await wait(page,`matrix.token===${JSON.stringify(token)}&&matrix.returns.includes(true)`),true,
+          'window work returns to the frozen document');
+      },'/detail',a);
+      const manual = Number(restoration==='manual');
+      const bounds = {push:1,'back-already-positioned':0,forward:manual,reload:manual,'persisted-return':0};
+      for (const [kind, result] of Object.entries(results)) {
+        assert.ok(result.writes<=bounds[kind],`${kind} bounds window writes`);
+      }
+    } finally {
+      await page.close();
+      server.stop();
+    }
+  }
+  for (const mode of ['dev','release']) {
+    for (const size of [24,192]) for (const scrollers of [true,false]) {
+      test(`history commits window write law/${mode}/${size}/${Number(scrollers)}`,
+        ()=>windowWork(mode,size,scrollers),deadline);
+    }
+    test(`history commits window write law refuses an extra traversal write/${mode}`,async()=>{
+      await assert.rejects(()=>windowWork(mode,24,true,'extra-window-write'),error=>
+        error.code==='ERR_ASSERTION'&&error.message==='back-already-positioned bounds window writes');
+    },deadline);
+  }
   const seeds = [
     ['authored-back-receipt','abort-back','authored Back commits URL view and write',['dev','release']],
     ['held-release-chunk','drop-held-input','real input and each held chunk both accept',['dev','release']],
+    ['window-reload','manual-window','declared element scroller leaves document reload to Chromium',['dev','release']],
     ['supersession','history-scan','push and tab change enumerate no history',['dev','release']],
     ['supersession','eager-retirement','held Back retires no visit',['dev']],
     ['supersession','retirement-overwork','retirement examines at most the prior and next visits',['dev']],

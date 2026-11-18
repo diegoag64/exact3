@@ -235,10 +235,13 @@ grow = [
   [154, "Mounted shadow and scheme selection, local transactions, and in-place edit checks over document schemes and live alternatives; 13525 measured source lines."],
   [449, "Shared explicit column, press and slot-text functions, inert site records and per-instance caches; 14016 source lines on the combined publisher"],
   [10, "Copied list rows use ordinary binding invalidation, native readers restrict cancellation and range attributes, and cold route retirement reuses the observer selection; the repairs add 10 source lines on the merged tree, at 13577 measured."],
+  [151, "Owned element checkpoints and cold continuation restoration replace manual window ownership. The browser handles ready entries and cold retries coalesce layout and overflow changes, at 13728 measured source lines."],
+  [30, "Owned goals survive short content, pane mounting and freeze, with target-local cancellation and no idle input listeners. A superseding tab resets after browser positioning."],
   [71, "A single guarded history lookup supplies scalar pop preparation and commit, and development counts retirement against confirmed membership; 13577 to 13648 source lines."],
   [70, "Structured view specialization and allocation-free shared cache hits with mounted press validation; 14026 to 14096 counted source lines including 36 for pinned formatting."],
   [88, "A single scalar pop lookup supplies state from forward history and a backward traversal key, template commit wiring ignores authored strings, and retirement counts visits directly; 14255 counted source lines with pinned formatting."],
   [-2, "The omitted-style reader and scalar visit commit share the keyed host template selection; 14334 counted source lines on the merged tree."],
+  [-199, "Restore the shared pane retry loop, remove the separate scroll runtime and emit the window guards in route template parts, at 14316 counted source lines."],
   [5, "Structural activation assembly and explicit shared-row environments through kept and leaf, with 14339 counted web source lines."],
 ]
 

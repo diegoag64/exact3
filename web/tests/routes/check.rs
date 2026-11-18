@@ -313,6 +313,8 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/history-commits.contract",
         "web/tests/routes/history-commits-scalar.contract",
         "web/tests/routes/history-commits-split.contract",
+        "web/tests/routes/history-restore.contract",
+        "web/tests/routes/scroll-recovery.mjs",
         "web/tests/routes/history.contract",
         "web/tests/routes/history-awaited.json",
         "web/tests/routes/history-table.json",
@@ -373,7 +375,8 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The routed browser history table, retained context and acceptance seeds state their combined measured ceiling.
 // Native 8- and 64-entry cost trials, alternate selections and retirement seeds add 95 lines.
 // Scalar pop, duplicate visits, reload, authored markers and held input extend the same browser matrix.
-const ROUTES_CHECK_CEILING: usize = 5832;
+// Repeat restoration, recovery legs and seeded window counts extend the same matrix.
+const ROUTES_CHECK_CEILING: usize = 6618;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

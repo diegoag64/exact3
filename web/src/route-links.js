@@ -6,5 +6,3 @@ navigation.addEventListener('navigate',event=>{
   /*owner*/
   const url=new URL(event.destination.url);if(url.origin!==location.origin)return;
   let destination;try{destination=routeURL(url.pathname+url.search).url;}catch(error){event.preventDefault();routeInput(url.pathname+url.search,owner);return;}
-  event.intercept({handler(){traversing=true;try{routeInput(destination,owner);}finally{traversing=false;}}});
-});

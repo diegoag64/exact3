@@ -360,6 +360,8 @@ fn routes_tabs_script_cost() {
     let source: usize = [
         "routes.rs",
         "route-session.js",
+        "route-commit.js",
+        "route-receipt.js",
         "route-url.js",
         "route-instances.js",
         "route-dev.js",

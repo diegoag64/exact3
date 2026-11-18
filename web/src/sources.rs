@@ -1196,8 +1196,8 @@ mod viewport_tests {
         let compiled =
             contract::compile(include_str!("../tests/fixtures/viewport/data.contract")).unwrap();
         let plan = Plan::new(&compiled);
-        let runtime = include_str!("route-session.js");
-        assert!(routed_platforms(&plan, runtime.into()).is_ok());
+        let runtime = crate::routes::session(&plan, false).unwrap();
+        assert!(routed_platforms(&plan, runtime.clone()).is_ok());
         for anchor in [
             "function routeGates(){for(const [index,row]of resources.entries()){".to_owned(),
             "if(before?.[0]!==focused[0]||before?.[2]!==focused[2])routeFocus();".into(),
