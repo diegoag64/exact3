@@ -1,5 +1,7 @@
 use super::*;
 use exact_session_host_conformance::conform_with;
+#[path = "witness.rs"]
+mod witnesses;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Seed {
@@ -30,12 +32,13 @@ impl Host for Audited {
         let closing = record == Record::Close;
         let restarting = record == Record::Relaunch;
         if restarting {
+            let active = self.host.active.as_ref().unwrap_or(&self.host.product);
             let documents = self
                 .host
                 .device
                 .as_ref()
                 .unwrap()
-                .documents(&self.host.product)
+                .documents(active)
                 .unwrap();
             fs::create_dir_all(&documents).unwrap();
             self.marker = documents.join("container-sentinel");
@@ -110,12 +113,8 @@ fn qualify(seed: Seed) -> (Vec<String>, Vec<&'static str>) {
     fs::create_dir_all(&documents).unwrap();
     let marker = documents.join("container-sentinel");
     fs::write(&marker, "must not survive").unwrap();
-    let witness_path = host.lease.with_file_name("witness");
-    let mut witness = || {
-        fs::read_to_string(&witness_path)
-            .map(|s| s.parse::<u64>().unwrap())
-            .unwrap_or(0)
-    };
+    let witness_dir = host.lease.parent().unwrap().to_path_buf();
+    let mut witness = || witnesses::total(&witness_dir);
     let mut audited = Audited {
         host,
         seed,

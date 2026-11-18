@@ -2005,3 +2005,13 @@ gate = false
 paths = ["web/tests/routed-turn-differential-browser.test.mjs", "web/tests/routed-turn-differential", "web/tests/routed_turn_differential.rs", "web/tests/support/differential.mjs", "web/tests/support/differential.rs", "web/tests/routes-publication.mjs", "apps/web-fixture/turn-shop/back-members", "apps/hello/app.json", "web/src", "runner/src", "route/src", "kernel/src", "engine/interim/src", "contract", "tools/browser/launch.mjs", "package.json", "bun.lock"]
 requires = ["command -v bun"]
 reason = "Generated release and development journeys compare the router, accepted state and visible bindings with the runner and cold publications. Seeded faults validate refusal, section membership and navigation frame findings."
+
+[[unit]]
+check = "cargo test -p exact-session-ios --test typed -- --ignored --test-threads=1"
+builds = "The typed-edit checks build resident candidates and use one simulator at a time."
+exclusive = ["build-directory", "cache:apple-simulator", "simulator"]
+gate = false
+package = "exact-session-ios"
+paths = ["apple", "session/ios", "session/host", "session/src", "apps/notes"]
+requires = ["xcrun --find simctl"]
+reason = "Numeric paint, spacing and type edits agree with UIKit and the authored source after checkpoint reopen and file undo. Refused source writes and stale capabilities preserve the checkpoint."

@@ -264,7 +264,7 @@ fn resident_caltrain_names_the_first_refusal_and_site() {
 #[test]
 fn resident_missing_design_names_the_operation_token_and_fix() {
     let source = exact_apple_tool::root().join("apps/hello/app.contract");
-    let error = design::prepare(Path::new("unused"), &source, "ink", "#ffffff").unwrap_err();
+    let error = design::prepare(Path::new("unused"), &source, None, "ink", "#ffffff").unwrap_err();
     assert!(
         error.contains("set-token ink")
             && error.contains("app.forma")
@@ -384,4 +384,47 @@ fn dead_holder_reopens_the_same_session() {
             .as_deref(),
         ready["process"].as_str()
     );
+}
+
+#[test]
+#[ignore = "seeds a real file reset failure on the simulator"]
+fn seeded_failed_reset_leaves_the_live_app_and_journal() {
+    let name = format!("reset-{}", std::process::id());
+    let root = std::env::temp_dir().join(format!("ex-ios-{name}"));
+    let mut host = Ios::launch(&name, &exact_apple_tool::root().join("apps/notes"), &root).unwrap();
+    assert!(matches!(
+        host.send(Record::Open("/nowhere".into())).result,
+        Ok(Answered::Opened(Ok(_)))
+    ));
+    let before = host.send(Record::Url);
+    let pid = host.pid;
+    let journal = host.journal.clone();
+    let design = host.lease.with_file_name("source").join("app.forma");
+    let saved = design.with_extension("saved");
+    fs::rename(&design, &saved).unwrap();
+    fs::create_dir(&design).unwrap();
+
+    let refused = host.send(Record::Relaunch);
+    fs::remove_dir(&design).unwrap();
+    fs::rename(&saved, &design).unwrap();
+    assert!(refused.result.is_err(), "{refused:?}");
+    assert_eq!(host.journal, journal);
+    assert_eq!(host.pid, pid, "failed reset replaced the live process");
+    assert_eq!(
+        serde_json::to_value(host.send(Record::Url)).unwrap(),
+        serde_json::to_value(before).unwrap()
+    );
+    fs::remove_file(&host.socket).unwrap();
+    fs::create_dir(&host.socket).unwrap();
+    let refused = host.send(Record::Relaunch);
+    fs::remove_dir(&host.socket).unwrap();
+    assert!(refused.result.is_err(), "{refused:?}");
+    assert_eq!(refused.at, Revisions::default());
+    assert!(host.journal.is_empty());
+    assert_eq!(host.pid, 0);
+    assert!(host.stream.is_none());
+    assert!(host.send(Record::Relaunch).result.is_ok());
+    assert!(host.send(Record::Open("/".into())).result.is_ok());
+    host.send(Record::Close).result.unwrap();
+    fs::remove_dir_all(root).unwrap();
 }

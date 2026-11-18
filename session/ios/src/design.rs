@@ -5,13 +5,17 @@ use std::{fs, path::Path};
 pub fn prepare(
     bundle: &Path,
     source: &Path,
+    current: Option<&str>,
     name: &str,
     value: &str,
-) -> Result<Option<(String, Vec<u8>)>, String> {
+) -> Result<(String, Option<Vec<u8>>), String> {
     let design = source.with_extension("forma");
-    let before = fs::read_to_string(&design).map_err(|e| {
-        format!("set-token {name}: app.forma: {e}; add app.forma beside app.contract before editing tokens")
-    })?;
+    let before = match current {
+        Some(text) => text.to_owned(),
+        None => fs::read_to_string(&design).map_err(|e| {
+            format!("set-token {name}: app.forma: {e}; add app.forma beside app.contract before editing tokens")
+        })?,
+    };
     let params = contract::forma_params::params_of(source);
     if params.failed {
         return Err("restore the launched source before editing its design".into());
@@ -42,7 +46,7 @@ pub fn prepare(
     let previous = fold(&before)?;
     let fold = fold(&edited.text)?;
     if fold.tokens == previous.tokens {
-        return Ok(None);
+        return Ok((edited.text, None));
     }
     let original = Plan::decode(&fs::read(bundle.join("hello.plan")).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
@@ -59,7 +63,7 @@ pub fn prepare(
                 })
         })
     {
-        return Ok(None);
+        return Ok((edited.text, None));
     }
     let mut plan = original.clone();
     let mut values = std::collections::BTreeMap::new();
@@ -80,19 +84,19 @@ pub fn prepare(
             .insert(row.value.0, value.clone())
             .is_some_and(|old| old != value)
         {
-            return Ok(None);
+            return Ok((edited.text, None));
         }
     }
     if !moved {
-        return Ok(None);
+        return Ok((edited.text, None));
     }
     for (id, value) in values {
         plan.strings.set(id as usize, value);
     }
     if plan.structure() != original.structure() {
-        return Ok(None);
+        return Ok((edited.text, None));
     }
-    Ok(Some((edited.text, plan.encode())))
+    Ok((edited.text, Some(plan.encode())))
 }
 
 #[cfg(test)]

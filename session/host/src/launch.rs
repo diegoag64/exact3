@@ -1,5 +1,5 @@
 //! Carriers shared by the resident session and its board (LLP 1172.025 A2a).
-use crate::Host;
+use crate::{About, Answer, Applied, CapabilityInfo, Diagnostic, Host, Record, Revisions, Work};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 pub type Copy = Box<dyn Host>;
@@ -7,11 +7,61 @@ pub type BoundLaunch = Box<dyn Fn(&Path) -> Result<Copy, String> + Send>;
 /// Launch on the app's current files, holding resources under the given directory.
 pub type Launch = Arc<dyn Fn(&Path, &Path) -> Result<Copy, String> + Send + Sync>;
 
+/// A local carrier can validate its candidate and let the source owner commit before adoption.
+pub trait StagedStyle: Host {
+    fn staged_style(
+        &mut self,
+        record: Record,
+        source_digest: &str,
+        commit: Box<dyn FnOnce() -> Result<(), String> + '_>,
+    ) -> Result<StyleAccepted, (Revisions, Box<Diagnostic>)>;
+}
+
+pub struct StyleAccepted {
+    pub at: Revisions,
+    pub applied: Applied,
+    pub url: String,
+    pub work: Vec<Work<CapabilityInfo>>,
+}
+
+type StagedLaunch = Arc<dyn Fn(&Path, &Path) -> Result<Box<dyn StagedStyle>, String> + Send + Sync>;
+
+#[derive(Clone)]
+enum Carrier {
+    Plain(Launch),
+    Staged(StagedLaunch),
+}
+
+pub enum Launched {
+    Plain(Copy),
+    Staged(Box<dyn StagedStyle>),
+}
+
+impl Host for Launched {
+    fn about(&self) -> &About {
+        match self {
+            Self::Plain(host) => host.about(),
+            Self::Staged(host) => host.about(),
+        }
+    }
+
+    fn send(&mut self, record: Record) -> Answer {
+        match self {
+            Self::Plain(host) => host.send(record),
+            Self::Staged(host) => host.send(record),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
-pub struct Hosts(BTreeMap<String, Launch>);
+pub struct Hosts(BTreeMap<String, Carrier>);
 impl Hosts {
     pub fn carrier(mut self, name: &str, launch: Launch) -> Self {
-        self.0.insert(name.into(), launch);
+        self.0.insert(name.into(), Carrier::Plain(launch));
+        self
+    }
+    pub fn carrier_with_staged_style(mut self, name: &str, launch: StagedLaunch) -> Self {
+        self.0.insert(name.into(), Carrier::Staged(launch));
         self
     }
     /// A carrier already bound to its app, for callers holding one session's files.
@@ -27,11 +77,20 @@ impl Hosts {
     }
     /// `name` is independent of the carrier, so `web#detail` can run beside `web#list`.
     pub fn launch(&self, host: &str, app: &Path, dir: &Path) -> Result<Copy, String> {
+        Ok(match self.launch_resident(host, app, dir)? {
+            Launched::Plain(host) => host,
+            Launched::Staged(host) => host,
+        })
+    }
+    pub fn launch_resident(&self, host: &str, app: &Path, dir: &Path) -> Result<Launched, String> {
         let launch = self
             .0
             .get(host)
             .ok_or_else(|| format!("no carrier `{host}`; register it before launching"))?;
-        let copy = launch(app, dir)?;
+        let copy = match launch {
+            Carrier::Plain(launch) => Launched::Plain(launch(app, dir)?),
+            Carrier::Staged(launch) => Launched::Staged(launch(app, dir)?),
+        };
         if copy.about().host != host {
             return Err(format!("`{host}` states it is `{}`", copy.about().host));
         }

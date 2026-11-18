@@ -27,7 +27,7 @@ pub fn main() {
                 Ok(Box::new(exact_session_web::Web::launch_at(app, dir)?))
             }),
         )
-        .carrier(
+        .carrier_with_staged_style(
             "ios",
             std::sync::Arc::new(|app, dir| {
                 Ok(Box::new(exact_session_ios::Ios::launch_at(app, dir)?))

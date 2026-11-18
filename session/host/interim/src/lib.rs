@@ -249,6 +249,12 @@ impl Interim {
                 value,
             } => self.styled(&test_id, &property, &value)?,
             Record::Revisions => Answered::Revisions,
+            Record::ReplayDrafts => {
+                return Err(explained(
+                    ids::SESSION_REFUSED,
+                    "replay drafts need an iOS development host",
+                ))
+            }
             Record::Relaunch => {
                 self.write(&self.source.clone())?;
                 self.relaunch()?;

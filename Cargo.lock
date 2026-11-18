@@ -524,6 +524,7 @@ dependencies = [
  "exact-apple-session",
  "exact-engine-api",
  "exact-engine-interim",
+ "exact-kernel",
  "exact-loader",
  "exact-plan",
  "exact-session-host",

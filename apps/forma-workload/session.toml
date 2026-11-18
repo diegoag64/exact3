@@ -1,5 +1,5 @@
 version = 1
-status = "defined, not timed; the compiler admits both apps, but iOS refuses set-style, which the typed edits require"
+status = "Sampled once on an iOS simulator. Forma Starter's typed padding edit replays. Paint edits and Duo Lab's iOS launch are blocked."
 apps = ["forma-starter", "duo-lab"]
 canvas = "web"
 companions = ["iOS simulator: a real native filled control, then the same source revision on web"]
@@ -31,6 +31,32 @@ p95_ms = "not specified by E4 for observations and session operations"
 status = "record elapsed time without inventing a design budget"
 final_value = "the final value is always delivered"
 
+[ios_reading]
+date = "2026-11-18"
+device = "iPhone 17 Pro simulator, iOS 26.5"
+build = "resident iOS development host with the debug CLI"
+method = "Wall time from command start to the answer after UIKit acknowledges presentation. For observations, time to the answer. The 95th percentile uses the nearest rank."
+
+[ios_reading.classes.paint]
+count = 0
+status = "No paint edit reached presentation."
+
+[ios_reading.classes.layout_or_type]
+count = 1
+median_ms = 2115.12
+p95_ms = 2115.12
+steps = ["typed-spacing"]
+
+[ios_reading.classes.none]
+count = 2
+median_ms = 19.72
+p95_ms = 29.31
+steps = ["inspect-starter", "explain-accent"]
+
+[ios_reading.duo_lab]
+status = "Launch refused on /arrangement. The development host has no iOS carrier for the arrangementSupport app source at app.contract:103:3."
+steps = ["inspect-lab", "explain-pane", "tint-pane", "select-panes", "lab-spacing", "undo-spacing", "save-session", "reopen-session"]
+
 [[step]]
 id = "select-starter"
 operation = "select"
@@ -43,6 +69,7 @@ p50_ms = "not specified by E4 for observations and session operations"
 p95_ms = "not specified by E4 for observations and session operations"
 final_value = "the final value is always delivered"
 expected = "The presented control is selected on the web canvas. Its source revision is shown."
+ios = "The app opened. The native text observation reported starter-primary absent, so this control selection did not qualify."
 
 [[step]]
 id = "inspect-starter"
@@ -55,6 +82,7 @@ p50_ms = "not specified by E4 for observations and session operations"
 p95_ms = "not specified by E4 for observations and session operations"
 final_value = "the final value is always delivered"
 expected = "Hit test returns the presented starter-primary identity and rows without mutating source."
+ios = "The iOS inspect record resolved starter-primary to its source. The native hit was not verified."
 
 [[step]]
 id = "explain-accent"
@@ -68,6 +96,7 @@ p50_ms = "not specified by E4 for observations and session operations"
 p95_ms = "not specified by E4 for observations and session operations"
 final_value = "the final value is always delivered"
 expected = "Explain resolves control.accent through accent to the platform, with source spans and no literal override."
+ios = "The origin named control.accent and the inherited accent with source spans. It reported CanvasText with a CSS default origin."
 
 [[step]]
 id = "author-accent"
@@ -83,6 +112,7 @@ p95_ms = 50
 final_value = "the final value is always delivered"
 expected_diff = "accent: color = inherit -> accent: color = light-dark(#245f93, #8ec8fa)"
 expected = "All three starter controls read the new accent in both schemes; no layout work. Paired authored colour values pass the isolated Forma check."
+ios = "Set-token refused accent because the file declares it as a dial and the operation requires a token."
 
 [[step]]
 id = "typed-spacing"
@@ -98,6 +128,7 @@ p95_ms = 200
 final_value = "the final value is always delivered"
 expected_diff = "main testId=\"starter\" padding=12 -> main testId=\"starter\" padding=16"
 expected = "One checked source edit, one atomic geometry revision, no unrelated row changes."
+ios = "Set-style wrote one padding diff, replayed the app and remounted unchanged rows."
 
 [[step]]
 id = "drag-roundness"
@@ -113,6 +144,7 @@ p95_ms = 200
 final_value = "the final value is always delivered"
 expected_diff = "roundness: length = inherit -> roundness: length = 12px in 0px..24px step=1px"
 expected = "Superseded values may coalesce; the final 12px reaches every reader and the saved source."
+ios = "All six values were refused because roundness is a dial. The iOS session has no drag operation."
 
 [[step]]
 id = "drag-opacity"
@@ -128,6 +160,7 @@ p95_ms = 50
 final_value = "the final value is always delivered"
 expected_diff = "Add opacity=0.8 to starter-primary; preserve every other row."
 expected = "The final opacity is presented without layout; the native copy states any platform refusal."
+ios = "Set-style refused the final value because starter-primary has no authored opacity."
 
 [[step]]
 id = "add-shadow"
@@ -143,6 +176,7 @@ p95_ms = 50
 final_value = "the final value is always delivered"
 expected_diff = "Add the authored box-shadow to starter-primary as one checked row."
 expected = "Only paint readers invalidate; any unsupported native row gives an explicit platform reason."
+ios = "Set-style refused box-shadow because its typed record takes a numeric value on an existing property."
 
 [[step]]
 id = "type-size"
@@ -158,6 +192,7 @@ p95_ms = 200
 final_value = "the final value is always delivered"
 expected_diff = "Add font-size=\"20px\" to starter-count."
 expected = "A fixed type size is represented in source; unaffected controls keep platform type."
+ios = "Set-style refused 20px because the input must be a bare number. Adding the font-size property requires a source edit."
 
 [[step]]
 id = "inspect-lab"

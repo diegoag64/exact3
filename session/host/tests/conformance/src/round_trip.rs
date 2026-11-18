@@ -142,28 +142,22 @@ impl<H: Host> Run<'_, '_, H> {
         Ok(())
     }
 
-    /// A replayed edit must retire old authority, reproduce a fresh replay, and take a
-    /// completion with new authority. The reference still supplies the app's semantics.
-    fn replayed(&mut self, journal: &[Act], held: Option<&[Work<Cap>]>) {
+    pub(crate) fn refuse_old_capabilities<'a>(
+        &mut self,
+        previous: impl IntoIterator<Item = &'a Cap>,
+        completion: &Completion,
+    ) {
         let edited = (self.seen(), self.at);
         let fresh = self.requests();
-        let completion = Completion::Failed {
-            kind: FailureKind::Network,
-            message: "token edit completion".into(),
-        };
-        for old in held.into_iter().flatten() {
+        for old in previous {
             if fresh
                 .as_ref()
-                .is_some_and(|ws| ws.iter().any(|w| w.capability == old.capability))
+                .is_some_and(|ws| ws.iter().any(|w| w.capability == *old))
             {
-                self.fail(
-                    "new capability",
-                    &old.capability,
-                    "newly minted after replay",
-                );
+                self.fail("new capability", old, "newly minted after replay");
             }
             let verdict = self.send(Record::Reply {
-                capability: old.capability.clone(),
+                capability: old.clone(),
                 reply: completion.clone(),
             });
             if !matches!(
@@ -183,6 +177,20 @@ impl<H: Host> Run<'_, '_, H> {
             let after = (self.seen(), self.at);
             self.fail("old capability changed state", after, &edited);
         }
+    }
+
+    /// Verify a replayed token edit on its fresh launch and after a new completion.
+    fn replayed(&mut self, journal: &[Act], held: Option<&[Work<Cap>]>) {
+        let edited = (self.seen(), self.at);
+        let completion = Completion::Failed {
+            kind: FailureKind::Network,
+            message: "token edit completion".into(),
+        };
+        let previous = held
+            .into_iter()
+            .flatten()
+            .map(|request| &request.capability);
+        self.refuse_old_capabilities(previous, &completion);
         self.step = "round trip: new capability".into();
         let Said::Work(reference) = self.said(Op::Outstanding) else {
             unreachable!()

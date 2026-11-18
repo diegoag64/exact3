@@ -151,16 +151,17 @@ fn token_product_round_trip_and_three_seeds() {
                 assert_eq!(publication::presented(&mut host), presented);
             }
             // Rebuild independently and replay exactly the journal taken before the edit.
-            let product = build::build_resident_from(
-                &name,
-                &root.join("comparison"),
-                &root.join(&name).join("source/app.contract"),
+            let source = root.join(&name).join("source/app.contract");
+            let product = contract::with_design_text(
+                &source.with_extension("forma"),
+                host.design.clone().unwrap(),
+                || build::build_resident_from(&name, &root.join("comparison"), &source),
             )
             .unwrap();
-            let mut journal = host.product.journal.clone();
+            let mut journal = host.journal.clone();
             journal.pop(); // The completion proved above follows the comparison checkpoint.
             host.restart(Some(product)).unwrap();
-            replay(&journal, |r| host.exchange(r)).unwrap();
+            host.play(&journal, |_, _, _| Ok(())).unwrap();
             assert_eq!(publication::presented(&mut host), presented);
             assert_eq!(state(&mut host), held);
             expected = Some(presented);

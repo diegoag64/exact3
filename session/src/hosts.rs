@@ -15,7 +15,10 @@
 //! it fresh. The host's directory, which the session keyed, goes once the host has closed.
 use crate::api::{self, Answer as Said, Code, Refused, Until};
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
-use exact_session_host::{Answer, Answered, CapabilityInfo, Completion, Host, Record, Revisions};
+use exact_session_host::{
+    Answer, Answered, CapabilityInfo, Completion, Host, Launched, Record, Revisions, StyleAccepted,
+    Verdict, Work,
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -33,7 +36,7 @@ enum Sent {
 type Reached = (String, Vec<(String, String, String, bool)>);
 
 pub(crate) struct Held {
-    host: Box<dyn Host>,
+    host: Launched,
     at: Revisions,
     /// Each event sent since launch.
     journal: Vec<Sent>,
@@ -61,14 +64,19 @@ impl Held {
         let answer = self.host.send(record);
         self.at = answer.at;
         if let Ok(Answered::Requests(work)) = &answer.result {
-            let fresh = work.iter().map(|w| &w.capability);
-            let fresh: Vec<_> = fresh
-                .filter(|c| !self.released.contains(c))
-                .cloned()
-                .collect();
-            self.released.extend(fresh);
+            self.remember(work);
         }
         answer
+    }
+
+    fn remember(&mut self, work: &[Work<CapabilityInfo>]) {
+        let fresh: Vec<_> = work
+            .iter()
+            .map(|w| &w.capability)
+            .filter(|c| !self.released.contains(c))
+            .cloned()
+            .collect();
+        self.released.extend(fresh);
     }
 
     fn reached(&mut self) -> Result<Reached, String> {
@@ -77,11 +85,26 @@ impl Held {
         else {
             return Err("the host did not answer its URL and requests".into());
         };
-        let body = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-        let one = |w: &exact_session_host::Work<CapabilityInfo>| {
-            (w.method.clone(), w.url.clone(), body(&w.body), w.forced)
+        Ok(Self::reached_by(url, &work))
+    }
+
+    fn reached_by(url: String, work: &[Work<CapabilityInfo>]) -> Reached {
+        let request = |w: &Work<CapabilityInfo>| {
+            (
+                w.method.clone(),
+                w.url.clone(),
+                String::from_utf8_lossy(&w.body).into_owned(),
+                w.forced,
+            )
         };
-        Ok((url, work.iter().map(one).collect()))
+        (url, work.iter().map(request).collect())
+    }
+
+    fn publish(&mut self, sent: Sent, reached: Reached) {
+        let at = self.points[self.journal.len()].0;
+        self.points
+            .push((crate::digest(at, format!("{sent:?}").as_bytes()), reached));
+        self.journal.push(sent);
     }
 
     /// Send an event and, unless it was refused, journal it with what it reached.
@@ -96,14 +119,13 @@ impl Held {
             }
         };
         let answer = self.send(record);
-        if answer.result.is_ok() {
-            let at = self.points[self.journal.len()].0;
-            let point = (
-                crate::digest(at, format!("{sent:?}").as_bytes()),
-                self.reached()?,
-            );
-            self.points.push(point);
-            self.journal.push(sent);
+        let accepted = match &answer.result {
+            Ok(Answered::Replied(verdict)) => *verdict == Verdict::Accepted,
+            result => result.is_ok(),
+        };
+        if accepted {
+            let reached = self.reached()?;
+            self.publish(sent, reached);
         }
         Ok(answer)
     }
@@ -201,12 +223,43 @@ impl Held {
             }
         };
         let malformed = |e: String| Refused::new(Code::Malformed, e);
-        let taken = self.event(Sent::Record(record)).map_err(malformed)?;
+        let taken = if let Launched::Staged(carrier) = &mut self.host {
+            let digest = exact_session_host::revision_of(&[], edit.before.as_bytes());
+            let commit = Box::new(|| crate::edit::commit(&edit));
+            match carrier.staged_style(record.clone(), &digest, commit) {
+                Ok(StyleAccepted {
+                    at,
+                    applied,
+                    url,
+                    work,
+                }) => {
+                    self.at = at;
+                    self.remember(&work);
+                    self.publish(Sent::Record(record), Self::reached_by(url, &work));
+                    Answer {
+                        at,
+                        result: Ok(Answered::StyleSet(applied)),
+                    }
+                }
+                Err((at, diagnostic)) => {
+                    self.at = at;
+                    Answer {
+                        at,
+                        result: Err(diagnostic),
+                    }
+                }
+            }
+        } else {
+            let taken = self.event(Sent::Record(record)).map_err(malformed)?;
+            if taken.result.is_ok() {
+                let written = std::fs::write(&edit.path, &edit.after);
+                written.map_err(|e| malformed(format!("{}: {e}", edit.path.display())))?;
+            }
+            taken
+        };
         if taken.result.is_err() {
             return json(taken).map(Said::Host);
         }
-        let written = std::fs::write(&edit.path, &edit.after);
-        written.map_err(|e| malformed(format!("{}: {e}", edit.path.display())))?;
         let (diff, host) = (edit.diff, json(taken)?);
         Ok(Said::Edited {
             diff,
@@ -285,7 +338,7 @@ impl Running {
                 .unwrap_or(Path::new("."));
             let host = self
                 .hosts
-                .launch(carrier, app, &self.dir.join(name))
+                .launch_resident(carrier, app, &self.dir.join(name))
                 .map_err(failed)?;
             let (at, journal, released, reads) = (Revisions::default(), vec![], vec![], vec![]);
             let points = vec![(crate::digest(0, name.as_bytes()), Default::default())];
@@ -368,14 +421,14 @@ impl Running {
             .filter(|&n| n <= held.journal.len() && held.checkpoint(n) == id)
             .ok_or(Refused::new(Code::UnknownCheckpoint, message))?;
         let not = |message: String| Refused::new(Code::NotReproduced, message);
-        let (events, wanted) = (held.journal.split_off(0), held.points[n].1.clone());
-        held.points.truncate(1);
-        held.released.clear();
-        held.reads.retain(|r| r.0 <= n);
         let relaunched = held.send(Record::Relaunch).result;
         if !matches!(relaunched, Ok(Answered::Relaunched)) {
             return Err(not(format!("`{name}` did not relaunch: {relaunched:?}")));
         }
+        let (events, wanted) = (held.journal.split_off(0), held.points[n].1.clone());
+        held.points.truncate(1);
+        held.released.clear();
+        held.reads.retain(|r| r.0 <= n);
         for (i, sent) in events.into_iter().take(n).enumerate() {
             if let Err(d) = held.event(sent).map_err(not)?.result {
                 return Err(not(format!("event {i} replays refused: {}", d.message)));

@@ -3,7 +3,7 @@
 //! that shows it. Each runs on its own copy of the notes app, since a seed may write it.
 //! `hourly_` names the additional seeds and controls outside the blocking rule classes.
 use exact_session_host::Through;
-use exact_session_host::{About, Answer, Answered, Applied, CapabilityInfo, Host, Record};
+use exact_session_host::{About, Answer, Answered, Applied, CapabilityInfo, Host, Record, Verdict};
 use exact_session_host_conformance::{conform, conform_with, Refusal, Report, Unreached};
 use exact_session_host_interim::Interim;
 use std::collections::BTreeMap;
@@ -108,6 +108,7 @@ enum Seed {
     /// Takes a typed edit by relaunching and replaying every record but its typings, and
     /// says it kept its state.
     LosesTheDraftOnATypedEdit,
+    AcceptsAnOldCapabilityAfterATypedEdit,
     /// States it refuses `set-style`, and refuses it by name.
     RefusesSetStyle,
 }
@@ -125,6 +126,7 @@ struct Seeded {
     app: PathBuf,
     sent: Option<String>,
     relaunched: bool,
+    replayed_style: bool,
     /// Each record with an effect it was sent since launch.
     journal: Vec<Record>,
 }
@@ -170,6 +172,9 @@ impl Host for Seeded {
 
     fn send(&mut self, record: Record) -> Answer {
         self.relaunched |= record == Record::Relaunch;
+        if record == Record::Relaunch {
+            self.replayed_style = false;
+        }
         let stated = |verb: &str| self.about.refuses.iter().any(|r| r == verb);
         let refused = match record.verb() {
             Some("set-token") => self.seed == Seed::RefusesSetToken,
@@ -246,6 +251,24 @@ impl Host for Seeded {
             (_, record) => record,
         };
         let mut answer = self.host.send(record.clone());
+        if self.seed == Seed::AcceptsAnOldCapabilityAfterATypedEdit {
+            if matches!(answer.result, Ok(Answered::StyleSet(Applied::Replayed))) {
+                self.replayed_style = true;
+            }
+            if self.replayed_style
+                && matches!(record, Record::Reply { .. })
+                && matches!(
+                    answer.result,
+                    Ok(Answered::Replied(
+                        Verdict::WrongSession
+                            | Verdict::StaleGeneration
+                            | Verdict::UnknownCapability
+                    ))
+                )
+            {
+                answer.result = Ok(Answered::Replied(Verdict::Accepted));
+            }
+        }
         let edited = matches!(answer.result, Ok(Answered::TokenSet(_)));
         if self.seed == Seed::LosesTypedTextKeepingState && edited {
             let (test_id, text) = ("title".into(), String::new());
@@ -321,6 +344,7 @@ fn report(seed: Seed, name: &str, witness: Option<&mut dyn FnMut() -> u64>) -> R
         Seed::None,
         Seed::PresentsTheOldGap,
         Seed::LosesTheDraftOnATypedEdit,
+        Seed::AcceptsAnOldCapabilityAfterATypedEdit,
     ];
     let listed = [
         Seed::RefusesSetStyle,
@@ -331,6 +355,9 @@ fn report(seed: Seed, name: &str, witness: Option<&mut dyn FnMut() -> u64>) -> R
         about.refuses.push("set-style".into());
     }
     let read = BTreeMap::new();
+    if seed == Seed::AcceptsAnOldCapabilityAfterATypedEdit {
+        about.host = "ios".into();
+    }
     let (own, sent, relaunched) = (vec![], None, false);
     let mut seeded = Seeded {
         host,
@@ -341,6 +368,7 @@ fn report(seed: Seed, name: &str, witness: Option<&mut dyn FnMut() -> u64>) -> R
         app: app.clone(),
         sent,
         relaunched,
+        replayed_style: false,
         journal: vec![],
     };
     conform_with(&mut seeded, &app, &scratch.0, witness).expect("the check runs")
@@ -610,4 +638,14 @@ fn the_interim_answers_scroll_and_clock_records() {
     host.send(Record::Close).result.unwrap();
     reference.send(Record::Close).result.unwrap();
     assert_eq!(failed, []);
+}
+
+#[test]
+fn seeded_a_replayed_typed_edit_that_honours_the_old_capability() {
+    refused_first_at(
+        Seed::AcceptsAnOldCapabilityAfterATypedEdit,
+        "oldtypedcap",
+        "typed round trip: old capability",
+        &["new capability", "old capability"],
+    );
 }

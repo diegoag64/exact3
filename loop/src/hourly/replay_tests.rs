@@ -271,8 +271,8 @@ pub(super) fn acceptance() {
             .collect();
         durations.push(compile);
         let runs = replay(&jobs, &durations, &early, compile);
-        // The replay with calibrated vector preparation rounds up to 6440 s.
-        let ceiling = 6440.0;
+        // The replay with typed edits and calibrated vectors rounds up to 7346 s.
+        let ceiling = 7346.0;
         println!("REPLAY_MAKESPAN {} {:.6}", if cold { "cold" } else { "warm" }, finish(&runs));
         assert!(accepts(&jobs, &durations, &runs, &early, ceiling));
         let makespan = finish(&runs);
@@ -281,7 +281,7 @@ pub(super) fn acceptance() {
                 .take(rows.len())
                 .filter(|j| j.exclusive.iter().any(|r| r == "build-directory"))
                 .count()
-                <= 98
+                <= 99 // The typed simulator check is one additional shared writer.
         );
         assert!(jobs
             .iter()

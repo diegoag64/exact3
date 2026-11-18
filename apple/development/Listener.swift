@@ -66,6 +66,8 @@ final class HostListener {
             let action = try JSONSerialization.jsonObject(with: Data(actionText.utf8)) as! [String: Any]
             if let error = action["error"] as? String { throw NSError(domain: error, code: 1) }
             let opening = (try? JSONSerialization.jsonObject(with: record) as? [String: Any])?["open"] != nil
+            let startingRevision = host.snapshot?.header.revision ?? 0
+            let startingRefusals = host.refusedChanges
             if opening { host.hostStarted = true }
             var shown: Any = [String](), tree: [String] = [], platform = false, scrolled: UIScrollView?
             if let node = action["press"] as? NSNumber {
@@ -117,6 +119,18 @@ final class HostListener {
 #endif
                 if seed == "scene-texts" { shown = host.snapshot!.subtree([node.uint32Value]).map { host.snapshot!.text($0) }.filter { !$0.isEmpty } }
                 else { shown = tree }
+            } else if action["replayDrafts"] as? Bool == true {
+                var drafts: [String: String] = [:]
+                var uncommitted: UInt32?
+                for (id, view) in host.views {
+                    guard let field = view as? UITextField else { continue }
+                    let value = field.text ?? ""
+                    drafts[String(id)] = value
+                    if value != (host.snapshot?.text(id) ?? "") {
+                        uncommitted = min(id, uncommitted ?? id)
+                    }
+                }
+                shown = ["fields": drafts, "uncommitted": uncommitted.map { $0 as Any } ?? NSNull()]
             } else if action["screen"] as? Bool == true {
                 tree = platformTexts(host.window ?? host, host)
                 shown = tree
@@ -126,7 +140,7 @@ final class HostListener {
                 let colour: ExactSceneTextColour? = host.snapshot?.row(node.uint32Value, .textcolour)
                 shown = colour.map { String(format: "#%08x", host.traitCollection.userInterfaceStyle == .dark ? $0.dark : $0.light) }.map { $0 as Any } ?? NSNull()
             } else if action.keys.contains("style") {
-                shown = (action["style"] as? NSNumber).flatMap { platformColour(host.views[$0.uint32Value]) }.map { $0 as Any } ?? NSNull()
+                shown = style(action)
             }
             settled { [self] in
                 if let scroll = scrolled { let at = mainAxis(scroll); shown = ["offset": at.offset, "maximum": at.maximum] }
@@ -139,6 +153,17 @@ final class HostListener {
                         var value = try JSONSerialization.jsonObject(with: Data(answer.utf8)) as! [String: Any]
                         let revision = host.snapshot?.header.revision ?? 0
                         value["at"] = ["applied": revision, "presented": revision]
+                        if action["applicationState"] as? Bool == true {
+                            value["background"] = host.window?.windowScene?.activationState != .foregroundActive
+                        }
+                        if seed.hasPrefix("count-style-replay") {
+                            var work = host.operationWork
+                            host.operationWork.removeAll(keepingCapacity: true)
+                            let published = Int(revision - startingRevision)
+                            work["publications"] = published
+                            work["publication-attempts"] = published + host.refusedChanges - startingRefusals
+                            value["editWork"] = work
+                        }
                         value["platform"] = platform; value["platformTexts"] = tree
                         if seed == "engine-input", var result = value["result"] as? [String: Any], var ok = result["Ok"] as? [String: Any], var input = ok["input"] as? [String: Any] {
                             input["through"] = "platform"; ok["input"] = input; result["Ok"] = ok; value["result"] = result
@@ -153,7 +178,7 @@ final class HostListener {
                             let view = host.views[id]
                             return [id, host.snapshot!.parent(id), view.map { platformTexts($0, host) } ?? [], platformColour(view).map { $0 as Any } ?? NSNull()]
                         }
-                        if action.keys.contains("style") { value["platformStyle"] = (action["style"] as? NSNumber).flatMap { platformColour(host.views[$0.uint32Value]) }.map { $0 as Any } ?? NSNull() }
+                        if action.keys.contains("style") { value["platformStyle"] = style(action) }
                         if let path = argument("--text-reference"), let node = action["style"] as? NSNumber {
                             let reference = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as! [String: Any]
                             value["textStyle"] = try platformTextStyle(host, node.uint32Value, reference)
@@ -163,6 +188,32 @@ final class HostListener {
                 }
             }
         } catch { send(["error": String(describing: error)]) }
+    }
+    func style(_ action: [String: Any]) -> Any {
+        guard let id = (action["style"] as? NSNumber)?.uint32Value else { return NSNull() }
+        func frame(_ node: UInt32) -> CGRect? {
+            if let view = host.views[node] { return view.convert(view.bounds, to: host) }
+            if let layer = host.layers[node] { return layer.convert(layer.bounds, to: host.layer) }
+            return nil
+        }
+        func pixels(_ value: CGFloat) -> String { String(format: "%gpx", Double(value)) }
+        switch action["styleProbe"] as? String {
+        case "colour":
+            return platformColour(host.views[id]).map { $0 as Any } ?? NSNull()
+        case "gap":
+            guard let children = host.snapshot?.children(id), children.count >= 2,
+                  let first = frame(children[0]), let second = frame(children[1]),
+                  first.minY < second.minY, first.maxY <= second.minY,
+                  max(first.minX, second.minX) < min(first.maxX, second.maxX) else { return NSNull() }
+            return pixels(second.minY - first.maxY)
+        case "alpha":
+            if let view = host.views[id] { return String(format: "%g", Double(view.alpha)) }
+            if let layer = host.layers[id] { return String(format: "%g", Double(layer.opacity)) }
+        case "font":
+            if let label = host.views[id] as? UILabel { return pixels(label.font.pointSize) }
+        default: break
+        }
+        return NSNull()
     }
     // A navigation entry's node has no view of its own; its controller's view stands for it.
     func controllerView(_ node: UInt32) -> UIView? {

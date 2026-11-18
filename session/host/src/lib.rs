@@ -23,7 +23,9 @@ use serde::{Deserialize, Serialize};
 mod build;
 mod launch;
 pub use build::{BuildInput, BuildRecord, BuildStatus, BuildStep};
-pub use launch::{edit_token, revision, revision_of, Copy, Hosts, Launch};
+pub use launch::{
+    edit_token, revision, revision_of, Copy, Hosts, Launch, Launched, StagedStyle, StyleAccepted,
+};
 
 /// The session's own engine as a host: the one with no platform, named when none is.
 pub const ENGINE: &str = "engine";
@@ -97,6 +99,8 @@ pub enum Record {
     },
     /// Nothing but the revisions every answer states.
     Revisions,
+    /// Mounted native field values for the carrier's pre-commit replay comparison.
+    ReplayDrafts,
     /// End the app and start the one it launched with: nothing it held survives.
     Relaunch,
     /// End the app and release its lease; every later record is refused.
@@ -125,7 +129,11 @@ impl Record {
             Record::SetToken { .. } | Record::Style { .. } => "set-token",
             Record::SetStyle { .. } => "set-style",
             Record::Relaunch => "reopen",
-            Record::Url | Record::Cancelled | Record::Revisions | Record::Close => return None,
+            Record::Url
+            | Record::Cancelled
+            | Record::Revisions
+            | Record::ReplayDrafts
+            | Record::Close => return None,
         })
     }
 }
@@ -173,8 +181,16 @@ pub enum Answered {
     /// or it presents none.
     Style(Option<String>),
     Revisions,
+    /// Field text and any native value that differs from the applied scene.
+    ReplayDrafts(ReplayDrafts),
     Relaunched,
     Closed,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReplayDrafts {
+    pub fields: std::collections::BTreeMap<u32, String>,
+    pub uncommitted: Option<u32>,
 }
 
 /// How a host applied a token or typed edit, since a person watching sees the difference.
@@ -184,8 +200,11 @@ pub enum Applied {
     /// In place: state and outstanding capabilities stay; applied advances by at least
     /// one and by no more than the reference presenting every revision as each record ends.
     Kept,
-    /// Relaunch on the edited design and replay the journal: revisions restart, URL,
-    /// texts and drafts stay, and requests keep every field but newly minted capabilities.
+    /// Relaunch on the edited source and replay the journal. Revisions restart. Inputs
+    /// sent through the session reproduce their visible values, URL and outstanding work.
+    /// Direct platform edits, first responder and scroll position outside those records
+    /// are outside the journal. A carrier can refuse an observed mismatch before adoption.
+    /// Outstanding requests receive fresh capabilities.
     /// Old capabilities are refused; completions using the new capabilities can land.
     Replayed,
 }

@@ -340,6 +340,8 @@ grow = [
   [98, "Painted ancestors contain native stacks with transparent content backing. URL comparisons name awaited findings. Paint and excess-work seeds test counted ancestry lookup and retained paint."],
   [44, "Affected outlet invalidation, selected ancestor paint and synchronized UIKit view and controller containment."],
   [26, "The link table selects whole protocol entries outside the core catalogue, the build chooses their catalogue from typed requirements, and protocol entries preserve the scene publisher"],
+  [38, "The development listener reads typed style changes from UIKit and counts replay publications and updates"],
+  [-12, "The carrier owns the replay journal. The development listener reports foreground state, fields, unambiguous gap geometry and counted UIKit work."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its
@@ -432,6 +434,7 @@ grow = [
   [37, "Style and why print the selected declaration, current decision inputs and losing declarations"],
   [14, "Print the omitted binding, alias and dial before the independently resolved reader default"],
   [3, "Local closure lint scopes retain complete protocol replies for diagnostics without changing the boundary types"],
+  [136, "The session stages checked source against its preimage, preserves literal spellings for exact inverses, refuses ambiguous targets, and keeps the checkpoint on refusal"],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -499,6 +502,7 @@ ceiling = 795 # +228 measured: machine leases, ownership tokens, explicit livene
 grow = [
   [17, "Hosts answer style observations and refuse a source map from a different running plan"],
   [68, "The publication record carries its existing key, step dispositions and changed input ranges"],
+  [67, "Local carriers stage a typed edit against the checked source and can compare native field values before adoption"],
 ]
 # +113: shared launch registry, Send and host-owned design revisions.
 
@@ -904,13 +908,14 @@ check = "cargo test -p exact-session-ios --test pool -- --ignored"
 seeded = "cargo test -p exact-session-ios --lib seeded_"
 interface = "session/host/src/lib.rs"
 # +132 buys design-only folding over the launched plan, per-edit revision admission and retained capability seeds.
-# +5 states the iOS host refuses `set-style` and refuses each record it states by name.
 # +2 buys cache-miss-only compilation and an explicit simulator boot boundary.
 # +4 counted lines refuse an unavailable iOS screen-root observation with its fix.
 ceiling = 804 # +10 keeps a named endpoint hook so partial-launch cleanup is seeded after a real device lease.
 grow = [
   [9, "The carrier refuses build-target records with the why diagnostic and its help command; two existing spare lines cover the rest of the 11-line arm"],
   [5, "Native text observations report a named visibility refusal with a visible-content fix instead of an internal failure"],
+  [233, "Typed source edits share token replay, stage a replacement on the same simulator, and preserve the previous app and checkpoint until acceptance"],
+  [448, "Typed edits check their source preimage, outcomes, request identity and native fields. Each candidate has a private witness. Recovery verifies the saved listener. Development counts record replay work."],
 ]
 # +10: shared launch entry and launched design revision.
 

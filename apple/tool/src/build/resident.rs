@@ -1,12 +1,10 @@
-//! Stamp one cached host, then replay through the same development records.
+//! Stamp one cached host and retain its launch design.
 use super::*;
-use exact_session_host::{Answered, CapabilityInfo, Record, Verdict};
 pub struct Resident {
     launched: Product,
     source: PathBuf,
     design: Option<String>,
     session: String,
-    pub journal: Vec<Record>,
 }
 impl std::ops::Deref for Resident {
     type Target = Product;
@@ -55,14 +53,12 @@ impl Resident {
             source,
             design,
             session: session.into(),
-            journal: vec![],
         })
     }
     pub fn reset(&mut self) -> Result<()> {
         if let Some(design) = &self.design {
             fs::write(self.source.with_extension("forma"), design).map_err(|e| e.to_string())?;
         }
-        self.journal.clear();
         Ok(())
     }
     pub fn edit(&mut self, name: &str, value: &str) -> std::result::Result<Product, String> {
@@ -74,20 +70,6 @@ impl Resident {
             Ok(())
         })?;
         product.ok_or("the compiler published no product; rebuild the app".into())
-    }
-    pub fn record(&mut self, record: Record, answer: &Answered) {
-        if matches!(
-            (&record, answer),
-            (Record::Open(_), Answered::Opened(Ok(_)))
-                | (
-                    Record::Press(_) | Record::Type { .. } | Record::Back,
-                    Answered::Input { .. }
-                )
-                | (Record::Reply { .. }, Answered::Replied(Verdict::Accepted))
-                | (Record::Cancelled, Answered::Cancelled(_))
-        ) {
-            self.journal.push(record);
-        }
     }
 }
 fn product(session: &str, out: &Path, source: &Path) -> Result<Product> {
@@ -109,28 +91,6 @@ pub(super) fn copy(from: &Path, to: &Path) -> Result<()> {
     }
     Ok(())
 }
-pub fn replay<E>(
-    journal: &[Record],
-    mut send: impl FnMut(&Record) -> std::result::Result<Answered, E>,
-) -> std::result::Result<(), E> {
-    let mut issued: BTreeMap<_, CapabilityInfo> = BTreeMap::new();
-    for mut record in journal.iter().cloned() {
-        if let Record::Reply { capability, .. } = &mut record {
-            if let Some(now) = issued.get(&capability.ticket) {
-                *capability = now.clone();
-            }
-        }
-        send(&record)?;
-        if let Answered::Requests(work) = send(&Record::Requests)? {
-            issued.extend(
-                work.into_iter()
-                    .map(|w| (w.capability.ticket, w.capability)),
-            );
-        }
-    }
-    Ok(())
-}
-
 fn reject_swift(app: &Path, directory: &Path) -> Result<()> {
     for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();

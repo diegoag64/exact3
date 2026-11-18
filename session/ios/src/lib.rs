@@ -1,9 +1,6 @@
 //! One development app on an exclusively leased simulator (LLP 1172.025 A2a, A7).
 #![forbid(unsafe_code)]
-use exact_apple_tool::build::{
-    self,
-    resident::{replay, Resident as Product},
-};
+use exact_apple_tool::build::{self, resident::Resident as Product};
 use exact_diag::{ids, Applicability, Fix};
 use exact_session_host::{About, Answer, Answered, Diagnostic, Host, Record, Revisions};
 use serde_json::Value;
@@ -15,21 +12,33 @@ use std::{
     time::{Duration, Instant},
 };
 mod design;
+mod edit;
 mod pool;
+mod replay;
 #[cfg(test)]
 use exact_apple_tool::simulator::Simulator;
 pub struct Ios {
     about: About,
     device: Option<pool::Device>,
     product: Product,
+    active: Option<build::Product>,
+    retiring: Option<(String, i32)>,
+    journal: Vec<replay::Entry>,
+    source: Option<String>,
+    design: Option<String>,
     pid: i32,
     stream: Option<BufReader<UnixStream>>,
     socket: PathBuf,
     lease: PathBuf,
+    witness: PathBuf,
+    candidate_number: u64,
     at: Revisions,
     seed: String,
+    started_seed: String,
     #[cfg(test)]
     presentation: Value,
+    #[cfg(test)]
+    edit_work: std::collections::BTreeMap<String, u64>,
 }
 fn refused(message: impl ToString) -> Box<Diagnostic> {
     let fix = Fix::command("Check iOS", Applicability::None, ["exact", "help", "open"]);
@@ -96,7 +105,7 @@ impl Ios {
                 exact_session_host::stage::advance(root, name).map_err(Into::into)
             }))?;
             exact_session_host::stage::advance(root, "simulator lease")?;
-            let device = pool::Device::lease(holder, &product.identifier, |name| {
+            let mut device = pool::Device::lease(holder, &product.identifier, |name| {
                 exact_session_host::stage::advance(root, name)
             })?;
             exact_apple_tool::simulator::record_lease(&lease, session, Some(&device.id))?;
@@ -112,18 +121,28 @@ impl Ios {
                     design: exact_session_host::revision(app)?,
                     host: "ios".into(),
                     platform: Some("ios".into()),
-                    refuses: vec!["set-style".into()],
+                    refuses: vec![],
                 },
                 device: Some(device),
                 product,
+                active: None,
+                retiring: None,
+                journal: vec![],
+                source: None,
+                design: None,
                 pid: 0,
                 stream: None,
                 socket,
                 lease: lease.clone(),
+                witness: lease.with_file_name("witness"),
+                candidate_number: 0,
                 at: Revisions::default(),
                 seed: String::new(),
+                started_seed: String::new(),
                 #[cfg(test)]
                 presentation: Value::Null,
+                #[cfg(test)]
+                edit_work: Default::default(),
             };
             exact_session_host::stage::advance(root, "launch")?;
             host.start()?;
@@ -137,20 +156,47 @@ impl Ios {
     fn start(&mut self) -> Result<(), String> {
         self.start_with(&self.seed.clone())
     }
+    fn arguments<'a>(
+        seed: &'a str,
+        witness: &'a Path,
+        socket: &'a Path,
+    ) -> Result<[&'a str; 6], String> {
+        Ok([
+            "--host-seed",
+            seed,
+            "--host-witness",
+            witness.to_str().ok_or("witness path is not UTF-8")?,
+            "--host-socket",
+            socket.to_str().ok_or("socket is not UTF-8")?,
+        ])
+    }
+    #[cfg(test)]
+    fn count_edit_work(&mut self, kind: &str, count: u64) {
+        if self.seed.starts_with("count-style-replay") {
+            *self.edit_work.entry(kind.into()).or_default() += count;
+        }
+    }
     fn start_with(&mut self, seed: &str) -> Result<(), String> {
         self.seed = seed.into();
-        let witness = self.lease.with_file_name("witness");
-        self.pid = checked(self.device.as_mut().ok_or("device closed")?.start(
-            &self.product,
-            &[
-                "--host-seed",
-                seed,
-                "--host-witness",
-                witness.to_str().ok_or("witness path is not UTF-8")?,
-                "--host-socket",
-                self.socket.to_str().ok_or("socket is not UTF-8")?,
-            ],
-        ))?;
+        #[cfg(test)]
+        self.count_edit_work("starts", 1);
+        let product = self.active.as_ref().unwrap_or(&self.product);
+        let base = Self::arguments(seed, &self.witness, &self.socket)?;
+        #[cfg(test)]
+        let counted = [base.as_slice(), &["--navigation-walk", "count"]].concat();
+        let arguments = &base[..];
+        #[cfg(test)]
+        let arguments = if seed.starts_with("count-style-replay") {
+            &counted[..]
+        } else {
+            arguments
+        };
+        self.pid = checked(
+            self.device
+                .as_mut()
+                .ok_or("device closed")?
+                .start(product, arguments),
+        )?;
         let until = Instant::now() + Duration::from_secs(30);
         let stream = loop {
             match UnixStream::connect(&self.socket) {
@@ -164,12 +210,18 @@ impl Ios {
         checked(stream.set_read_timeout(Some(Duration::from_secs(15))))?;
         checked(stream.set_write_timeout(Some(Duration::from_secs(15))))?;
         self.stream = Some(BufReader::new(stream));
+        self.started_seed = seed.into();
         Ok(())
     }
     fn exchange(&mut self, record: &Record) -> Result<Answered, Box<Diagnostic>> {
         self.exchange_wire(serde_json::to_value(record).map_err(refused)?)
     }
     fn exchange_wire(&mut self, wire: Value) -> Result<Answered, Box<Diagnostic>> {
+        #[cfg(test)]
+        if self.seed.starts_with("count-style-replay") {
+            self.count_edit_work("records", 1);
+            self.count_edit_work("requests-bytes", wire.to_string().len() as u64 + 1);
+        }
         let stream = self
             .stream
             .as_mut()
@@ -177,10 +229,19 @@ impl Ios {
         writeln!(stream.get_mut(), "{wire}").map_err(refused)?;
         let mut line = String::new();
         stream.read_line(&mut line).map_err(refused)?;
-        let value: Value = serde_json::from_str(&line).map_err(refused)?;
+        #[cfg(test)]
+        self.count_edit_work("replies-bytes", line.len() as u64);
+        self.answer_wire(&wire, serde_json::from_str(&line).map_err(refused)?)
+    }
+    fn answer_wire(&mut self, wire: &Value, value: Value) -> Result<Answered, Box<Diagnostic>> {
         #[cfg(test)]
         {
             self.presentation = value["platformNodes"].clone();
+            if let Some(work) = value["editWork"].as_object() {
+                for (kind, count) in work {
+                    self.count_edit_work(kind, count.as_u64().unwrap());
+                }
+            }
         }
         if let Some(error) = value["error"].as_str() {
             if wire.get("texts").is_some() {
@@ -208,63 +269,102 @@ impl Ios {
         }
         Ok(answer)
     }
-    fn restart(&mut self, edited: Option<build::Product>) -> Result<Answered, String> {
-        let device = self.device.as_mut().ok_or("device closed")?;
-        checked(device.stop(self.pid))?;
+    fn verify_previous(&mut self, identifier: &str, pid: i32, at: Revisions) -> Result<(), String> {
+        let wire = serde_json::to_value(Record::Revisions).map_err(|e| e.to_string())?;
+        let stream = self
+            .stream
+            .as_mut()
+            .ok_or("the previous listener is closed")?;
+        writeln!(stream.get_mut(), "{wire}").map_err(|e| e.to_string())?;
+        let mut line = String::new();
+        stream
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .map_err(|e| e.to_string())?;
+        let probe = stream.read_line(&mut line);
+        stream
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .map_err(|e| e.to_string())?;
+        let foregrounded = match probe {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                // UIKit can suspend an app while the simulator presents the candidate.
+                let arguments = Self::arguments(&self.started_seed, &self.witness, &self.socket)?;
+                self.device
+                    .as_mut()
+                    .ok_or("device closed")?
+                    .foreground(identifier, pid, &arguments)?;
+                // Read the reply already requested on this stream.
+                stream.read_line(&mut line).map_err(|e| e.to_string())?;
+                true
+            }
+            result => {
+                result.map_err(|e| e.to_string())?;
+                false
+            }
+        };
+        let value: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        let background = value["background"]
+            .as_bool()
+            .ok_or("the previous listener did not report its application state")?;
+        let answer = self.answer_wire(&wire, value);
+        if matches!(answer, Ok(Answered::Revisions)) && background && !foregrounded {
+            // A background listener can answer briefly before UIKit suspends it.
+            let arguments = Self::arguments(&self.started_seed, &self.witness, &self.socket)?;
+            self.device
+                .as_mut()
+                .ok_or("device closed")?
+                .foreground(identifier, pid, &arguments)?;
+        }
+        match answer {
+            Ok(Answered::Revisions) if self.at == at => Ok(()),
+            Ok(answer) => Err(format!(
+                "listener reached {:?} and {answer:?}, expected {at:?}",
+                self.at
+            )),
+            Err(error) => Err(error.message),
+        }
+    }
+    fn stop(&mut self) -> Result<(), String> {
+        if self.pid != 0 {
+            self.device
+                .as_mut()
+                .ok_or("device closed")?
+                .stop(self.pid)?;
+        }
         self.pid = 0;
         self.stream = None;
-        fs::remove_file(&self.socket).map_err(|e| e.to_string())?;
-        checked(exact_apple_tool::run(
-            "xcrun",
-            &exact_apple_tool::strings(&[
-                "simctl",
-                "uninstall",
-                &device.id,
-                &self.product.identifier,
-            ]),
-        ))?;
-        checked(device.install(edited.as_ref().unwrap_or(&self.product)))?;
-        self.start()?;
         self.at = Revisions::default();
-        Ok(Answered::Relaunched)
+        Ok(())
     }
-    fn edit(&mut self, name: &str, value: &str) -> Result<Answered, Box<Diagnostic>> {
-        let source = self.lease.parent().unwrap().join("source/app.contract");
-        let prepared = design::prepare(&self.product.bundle, &source, name, value)
-            .map_err(|e| Box::new(Diagnostic::new(ids::SESSION_REFUSED, e)))?;
-        if let Some((text, publication)) = prepared {
-            let revision = self.at.applied;
-            if self.seed == "reload-kept" {
-                let product = self.product.edit(name, value).map_err(refused)?;
-                self.restart(Some(product)).map_err(refused)?;
-                let journal = self.product.journal.clone();
-                replay(&journal, |r| self.exchange(r))?;
-            }
-            let mut wire = serde_json::to_value(Record::SetToken {
-                name: name.into(),
-                value: value.into(),
-            })
-            .map_err(refused)?;
-            wire["set_token"]["publication"] = serde_json::json!(publication);
-            let answer = self.exchange_wire(wire)?;
-            if self.at.applied > revision || self.seed == "reload-kept" {
-                fs::write(source.with_extension("forma"), text).map_err(refused)?;
-                return Ok(answer);
-            }
+    #[cfg(test)]
+    fn restart(&mut self, edited: Option<build::Product>) -> Result<Answered, String> {
+        self.stop()?;
+        self.reinstall(edited)
+    }
+    fn reinstall(&mut self, edited: Option<build::Product>) -> Result<Answered, String> {
+        self.finish_retirement()?;
+        let device = self.device.as_mut().ok_or("device closed")?;
+        match fs::remove_file(&self.socket) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
         }
-        let product = self.product.edit(name, value).map_err(|e| {
-            Box::new(Diagnostic::new(
-                ids::SESSION_REFUSED,
-                format!("token `{name}`: {e}"),
-            ))
-        })?;
-        self.restart(Some(product)).map_err(refused)?;
-        let journal = self.product.journal.clone();
-        replay(&journal, |r| self.exchange(r))?;
-        self.exchange(&Record::SetToken {
-            name: name.into(),
-            value: value.into(),
-        })
+        let active = self.active.as_ref().unwrap_or(&self.product);
+        device.ensure_uninstalled(&active.identifier, 0)?;
+        self.active = edited;
+        let launch_witness = self.lease.with_file_name("witness");
+        if self.witness != launch_witness {
+            remove_witness(&std::mem::replace(&mut self.witness, launch_witness));
+        }
+        checked(device.install(self.active.as_ref().unwrap_or(&self.product)))?;
+        self.start()?;
+        Ok(Answered::Relaunched)
     }
     fn close(&mut self) -> Result<Answered, String> {
         self.stream = None;
@@ -279,18 +379,17 @@ impl Ios {
         self.device.as_ref().map(|d| d.id.as_str())
     }
 }
+fn remove_witness(path: &Path) {
+    let _ = fs::remove_file(path);
+    let _ = fs::remove_file(path.with_extension("images.json"));
+}
 impl Host for Ios {
     fn about(&self) -> &About {
         &self.about
     }
     fn send(&mut self, record: Record) -> Answer {
-        let stated = record
-            .verb()
-            .filter(|v| self.about.refuses.iter().any(|r| r == v));
         let result = if self.device.is_none() {
             Err(refused("iOS host is closed; launch a new host"))
-        } else if let Some(verb) = stated {
-            Err(Box::new(self.about.refusal(verb)))
         } else {
             match record {
                 Record::Build => Err(Box::new(
@@ -304,18 +403,14 @@ impl Host for Ios {
                         ["exact", "help", "why"],
                     )),
                 )),
-                Record::Relaunch => checked(self.product.reset())
-                    .and_then(|_| self.restart(None))
-                    .map_err(refused),
-                Record::SetToken { name, value } => self.edit(&name, &value),
-                Record::Close => self.close().map_err(refused),
-                _ => {
-                    let answer = self.exchange(&record);
-                    if let Ok(a) = &answer {
-                        self.product.record(record, a);
-                    }
-                    answer
+                Record::Relaunch => self.relaunch().map_err(refused),
+                Record::ReplayDrafts => {
+                    Err(refused("replay drafts are private to candidate validation"))
                 }
+                Record::SetToken { .. } => self.edit_token(record),
+                Record::SetStyle { .. } => self.edit_style(record, None, |_, answer, _| Ok(answer)),
+                Record::Close => self.close().map_err(refused),
+                _ => self.record_event(record),
             }
         };
         Answer {
@@ -339,3 +434,5 @@ mod resident_tests;
 #[cfg(test)]
 #[path = "../tests/support/seeds.rs"]
 mod tests;
+#[cfg(test)]
+mod typed_tests;

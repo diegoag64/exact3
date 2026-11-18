@@ -2,7 +2,11 @@
 //! a numeric property (a length such as `gap` in pixels, or a number such as `opacity`) on
 //! the element whose `testId` it writes as a literal, set to a finite number. It is checked here before any host is asked: the value's type, the target,
 //! and the whole app compiled with the edited source in memory. Nothing here writes a file.
-use std::path::{Path, PathBuf};
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
 
 /// Why an edit is refused, each as its own finding.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,7 +52,21 @@ fn typed(property: &str, value: &str) -> Result<String, Refusal> {
         return Err(Refusal::Type(format!("{kind}; {fix}")));
     }
     match value.trim().parse::<f64>() {
-        Ok(n) if n.is_finite() && value.trim() == value => Ok(format!("{n}")),
+        Ok(n) if n.is_finite() && value.trim() == value => {
+            let unsigned = value.strip_prefix('-').unwrap_or(value);
+            let literal = contract_syntax::Lexer::tokenize(unsigned, 1).is_ok_and(|tokens| {
+                tokens.first().is_some_and(|token| {
+                    matches!(token.kind, contract_syntax::TokenKind::Number(_))
+                        && token.span.col == 1
+                        && token.span.end_col as usize == unsigned.len() + 1
+                })
+            });
+            Ok(if literal {
+                value.to_owned()
+            } else {
+                format!("{n}")
+            })
+        }
         _ => Err(Refusal::Type(format!(
             "`{property}` takes a number, such as 16 for 16 pixels, not `{value}`"
         ))),
@@ -67,20 +85,25 @@ pub fn apply(
     let file = contract_syntax::parse(text)
         .map_err(|e| Refusal::Compile(format!("the source does not parse: {}", e.message)))?;
     let views = file.components.iter().chain(&file.members);
-    let mut elements = views.flat_map(|c| Node::walk(&c.view));
     let tested = |attrs: &[contract_syntax::Attr]| {
         let id = attrs.iter().find(|a| a.name == "testId");
         matches!(id.map(|a| &a.value), Some(Expr::Str(s, _)) if s == test_id)
     };
-    let attrs = elements
-        .find_map(|n| match n {
+    let mut matches = views
+        .flat_map(|c| Node::walk(&c.view))
+        .filter_map(|n| match n {
             Node::Element { attrs, .. } if tested(attrs) => Some(attrs),
             _ => None,
-        })
-        .ok_or_else(|| {
-            let none = format!("no element of the app's source writes testId \"{test_id}\"");
-            Refusal::Target(format!("{none}; name a test id written as a literal"))
-        })?;
+        });
+    let attrs = matches.next().ok_or_else(|| {
+        let none = format!("no element of the app's source writes testId \"{test_id}\"");
+        Refusal::Target(format!("{none}; name a test id written as a literal"))
+    })?;
+    if matches.next().is_some() {
+        return Err(Refusal::Target(format!(
+            "testId {test_id:?} is ambiguous. Use a literal written by one element."
+        )));
+    }
     let authored = attrs.iter().find(|a| a.name == property && a.written);
     let Some(Expr::Number(_, at)) = authored.map(|a| &a.value) else {
         let what = format!("`{test_id}` does not author `{property}` as a number");
@@ -113,4 +136,71 @@ pub fn check(app: &Path, test_id: &str, property: &str, value: &str) -> Result<E
         after,
         diff,
     })
+}
+
+/// Publish the checked bytes atomically. One writer can stage beside a source at a time.
+pub(crate) fn commit(edit: &Edit) -> Result<(), String> {
+    let path = &edit.path;
+    let failed = |error| {
+        format!(
+            "{}: {error}. Restore write access or read the current source and retry.",
+            path.display()
+        )
+    };
+    let metadata = fs::symlink_metadata(path).map_err(failed)?;
+    if !metadata.is_file() {
+        return Err(failed(io::Error::other(
+            "the source must be a regular file",
+        )));
+    }
+    OpenOptions::new().write(true).open(path).map_err(failed)?;
+    let temporary = path.with_extension("contract.edit");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(failed)?;
+    let result = (|| {
+        file.set_permissions(metadata.permissions())?;
+        file.write_all(edit.after.as_bytes())?;
+        file.sync_all()?;
+        if fs::read(path)? != edit.before.as_bytes() {
+            return Err(io::Error::other(
+                "the source changed since this edit was checked",
+            ));
+        }
+        fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result.map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeded_duplicate_literal_test_id_is_ambiguous() {
+        let text = "component App\n  view\n    column\n      text \"First\" testId=\"target\" opacity=1\n      text \"Second\" testId=\"target\" opacity=1\n";
+        let result = apply(text, "target", "opacity", "0.5");
+        assert!(
+            matches!(&result, Err(Refusal::Target(message)) if message.contains("ambiguous")),
+            "{result:?}"
+        );
+    }
+    #[test]
+    fn seeded_two_literal_inverses_restore_each_saved_preimage() {
+        let original = "component App\r\n  view\r\n    column testId=\"target\" gap=8.0\r\n      text \"A\"\r\n      text \"B\"\r\n";
+        let set = |text: &str, value: &str| apply(text, "target", "gap", value).unwrap().0;
+        let first = set(original, "16.00");
+        let second = set(&first, "24");
+        let undo_second = set(&second, "16.00");
+        let undo_first = set(&undo_second, "8.0");
+        assert_eq!(undo_second, first);
+        assert_eq!(undo_first, original);
+        assert!(first.contains("gap=16.00\r\n"));
+        assert!(set(original, "+.5").contains("gap=0.5\r\n"));
+    }
 }

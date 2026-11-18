@@ -46,7 +46,16 @@ fn notes_cli_ios() {
         "exact",
         &["-p", "exact-cli", "--bins"],
     );
-    let app = exact_apple_tool::root().join("apps/notes");
+    let fixture = std::env::temp_dir().join(format!("ex3-cli-notes-{}", std::process::id()));
+    let app = fixture.join("notes");
+    struct Remove(std::path::PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    let _remove = Remove(fixture);
+    exact_session::copy_app(&exact_apple_tool::root().join("apps/notes"), &app).unwrap();
     let dir = exact_session::default_dir(&app).unwrap();
     assert!(
         !exact_session::socket(&dir).exists(),
@@ -62,7 +71,7 @@ fn notes_cli_ios() {
     let started = Instant::now();
     let start = exact(&app, &["open", "/"]).unwrap();
     assert_eq!(start["verdict"], "pass");
-    let result = walk::expecting(&app, Some("ios"), "kept");
+    let result = walk::edits(&app, Some("ios"), "kept", "replayed");
     let leases = exact_apple_tool::simulator::leases(&dir.join("ios"))
         .expect("read the launched host lease");
     assert_eq!(leases.len(), 1, "one lease belongs to this host");

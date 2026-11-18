@@ -31,6 +31,8 @@ struct Row {
     name: String,
     id: String,
     app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alternate: Option<String>,
     container: Option<PathBuf>,
     idle: u64,
 }
@@ -123,7 +125,7 @@ impl<B: Simctl> Pool<B> {
         Ok(found)
     }
     fn clean(&self, row: &mut Row) -> Result<(), String> {
-        if let Some(app) = row.app.clone() {
+        for app in row.app.clone().into_iter().chain(row.alternate.clone()) {
             // A crash can precede install or follow uninstall. Only an absent app is benign.
             match self.sim.run(&["get_app_container", &row.id, &app, "data"]) {
                 Ok(path) => {
@@ -142,9 +144,12 @@ impl<B: Simctl> Pool<B> {
                     fs::remove_dir_all(path).map_err(|e| e.to_string())?;
                 }
             }
+        }
+        if row.app.is_some() {
             self.sim.run(&["keychain", &row.id, "reset"])?;
             self.sim.run(&["pbcopy", &row.id])?;
             row.app = None;
+            row.alternate = None;
             row.container = None;
             self.save(row)?;
         }
@@ -235,6 +240,7 @@ impl<B: Simctl> Pool<B> {
                 name: format!("{PREFIX}{}-{now}-{count}", std::process::id()),
                 id: String::new(),
                 app: None,
+                alternate: None,
                 container: None,
                 idle: 0,
             };
@@ -329,7 +335,19 @@ impl Device {
             closed: false,
         })
     }
-    pub fn install(&self, product: &Product) -> Result<(), String> {
+    pub fn install(&mut self, product: &Product) -> Result<(), String> {
+        if self.row.app.as_ref() != Some(&product.identifier)
+            && self.row.alternate.as_ref() != Some(&product.identifier)
+        {
+            if self.row.alternate.is_some() {
+                return Err(
+                    "the lease holds two bundle slots; retire the edit before installing".into(),
+                );
+            }
+            let _lock = self.pool.lock()?;
+            self.row.alternate = Some(product.identifier.clone());
+            self.pool.save(&self.row)?;
+        }
         self.pool
             .sim
             .run(&[
@@ -339,6 +357,46 @@ impl Device {
             ])
             .map(|_| ())
     }
+    pub fn uninstall(&mut self, identifier: &str, pid: i32) -> Result<(), String> {
+        if ![&self.row.app, &self.row.alternate]
+            .into_iter()
+            .any(|app| app.as_deref() == Some(identifier))
+        {
+            return Err(
+                "bundle is outside the leased simulator slots; inspect its ownership".into(),
+            );
+        }
+        self.pool.sim.run(&["uninstall", &self.id, identifier])?;
+        self.pids.retain(|&p| p != pid);
+        Ok(())
+    }
+    pub fn ensure_uninstalled(&mut self, identifier: &str, pid: i32) -> Result<(), String> {
+        match self.uninstall(identifier, pid) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                match self
+                    .pool
+                    .sim
+                    .run(&["get_app_container", &self.id, identifier, "data"])
+                {
+                    Err(absent) if absent.contains("No such file or directory") => {
+                        self.pids.retain(|&p| p != pid);
+                        Ok(())
+                    }
+                    _ => Err(error),
+                }
+            }
+        }
+    }
+    pub fn live(&self, pid: i32) -> Result<(), String> {
+        if self.pids.contains(&pid)
+            && exact_session_host::lease::process_identity(pid as u32)?.is_some()
+        {
+            Ok(())
+        } else {
+            Err("the recorded process has exited".into())
+        }
+    }
     #[cfg(test)]
     pub fn documents(&self, product: &Product) -> Result<PathBuf, String> {
         self.pool
@@ -346,20 +404,33 @@ impl Device {
             .run(&["get_app_container", &self.id, &product.identifier, "data"])
             .map(|p| PathBuf::from(p).join("Documents"))
     }
-    pub fn start(&mut self, product: &Product, args: &[&str]) -> Result<i32, String> {
+    fn launch(&self, identifier: &str, args: &[&str]) -> Result<i32, String> {
         let output = self
             .pool
             .sim
-            .run(&[&["launch", &self.id, &product.identifier], args].concat())?;
-        let pid = output
+            .run(&[&["launch", &self.id, identifier], args].concat())?;
+        output
             .rsplit(':')
             .next()
             .ok_or("launch returned no PID")?
             .trim()
             .parse()
-            .map_err(|_| "launch returned an invalid PID")?;
+            .map_err(|_| "launch returned an invalid PID".into())
+    }
+    pub fn start(&mut self, product: &Product, args: &[&str]) -> Result<i32, String> {
+        let pid = self.launch(&product.identifier, args)?;
         self.pids.push(pid);
         Ok(pid)
+    }
+    pub fn foreground(&mut self, identifier: &str, pid: i32, args: &[&str]) -> Result<(), String> {
+        self.live(pid)?;
+        let resumed = self.launch(identifier, args)?;
+        if resumed == pid {
+            return self.live(pid);
+        }
+        self.pids.push(resumed);
+        self.stop(resumed)?;
+        Err("the previous process exited before it could return to the foreground".into())
     }
     pub fn stop(&mut self, pid: i32) -> Result<(), String> {
         let index = self

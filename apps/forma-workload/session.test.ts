@@ -42,6 +42,14 @@ test("the Forma session binds every target, budget, edit class and brief baselin
 });
 
 
+test("the native sample identifies the simulator and the observed typed edit", () => {
+  expect(session.status).toContain("iOS simulator");
+  const spacing = session.step.find((step: any) => step.id === "typed-spacing");
+  expect(spacing.ios).toMatch(/padding diff.*replay.*remount/);
+  expect(spacing.ios).not.toContain("resolved sides");
+  expect(session.ios_reading.classes.layout_or_type.steps).toContain(spacing.id);
+});
+
 test("the spacing edit and its inverse keep the panes route selected", () => {
   let url = "/";
   for (const step of session.step) {

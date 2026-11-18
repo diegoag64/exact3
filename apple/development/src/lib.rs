@@ -1,6 +1,7 @@
 //! Development-only records; no network transport is installed on this link path.
 use exact_apple_session::Session;
 use exact_engine_api::{Answered as Asked, Cause, Engine, Event, Question};
+use exact_kernel::StyleId;
 use exact_loader::Exchange;
 use exact_session_host::{Answered, Applied, Record, Through, Ticket, Verdict, Work};
 use exact_style::StyleRead;
@@ -156,6 +157,9 @@ impl Listener {
             Record::State(paths) => Answered::State(s.engine()?.engine.state(&paths)),
             Record::Mounted(sites) => Answered::Mounted(s.engine()?.engine.mounted(&sites)),
             Record::Revisions => Answered::Revisions,
+            Record::ReplayDrafts => {
+                Answered::ReplayDrafts(serde_json::from_value(shown).map_err(|e| e.to_string())?)
+            }
             Record::Close => Answered::Closed,
             Record::SetToken { .. } => Answered::TokenSet(if self.kept {
                 Applied::Kept
@@ -166,7 +170,7 @@ impl Listener {
                 Answered::Style(serde_json::from_value(shown).map_err(|e| e.to_string())?)
             }
             Record::Relaunch => return Err("the carrier relaunches".into()),
-            Record::SetStyle { .. } => return Err("the iOS host refuses `set-style`".into()),
+            Record::SetStyle { .. } => Answered::StyleSet(Applied::Replayed),
             // UIKit moved its scroll view; its report entered through the session's queue.
             Record::Scroll { .. } => Answered::Scrolled {
                 position: serde_json::from_value(shown).map_err(|e| e.to_string())?,
@@ -243,11 +247,21 @@ pub unsafe extern "C" fn exact_host_begin(
             }
             Record::Back => json!({"back":true}),
             Record::SetToken { .. } => json!({"edited":true}),
-            Record::Style { test_id, property } if property == "text_color" => {
-                json!({"style": Listener::node(s, test_id.clone())?})
-            }
-            Record::Style { property, .. } => {
-                return Err(format!("no property `{property}`; read `text_color`"))
+            Record::Revisions => json!({"applicationState":true}),
+            Record::ReplayDrafts => json!({"replayDrafts":true}),
+            Record::Style { test_id, property } => {
+                let probe = match exact_style::style_property(property)? {
+                    StyleId::TextColor => "colour",
+                    StyleId::RowGap => "gap",
+                    StyleId::Opacity => "alpha",
+                    StyleId::FontSize => "font",
+                    _ => {
+                        return Err(format!(
+                            "UIKit does not observe `{property}`; read its origin with style"
+                        ))
+                    }
+                };
+                json!({"style": Listener::node(s, test_id.clone())?, "styleProbe": probe})
             }
             _ => json!({}),
         };

@@ -86,6 +86,7 @@ impl<H: Host> Run<'_, '_, H> {
         }
         self.gaps();
         let held = self.requests();
+        let previously_issued = self.hosted.last().cloned();
 
         self.step = format!("{STEP}: a value of the wrong type");
         let unchanged = self.at;
@@ -143,6 +144,24 @@ impl<H: Host> Run<'_, '_, H> {
         if applied == Some(Applied::Kept) && self.requests() != held {
             let host = self.requests();
             self.fail("kept", host, format!("kept, so still {held:?}"));
+        }
+
+        // The session's own engine deliberately keeps its capability identity across reopens.
+        if applied == Some(Applied::Replayed)
+            && self.host.about().host != exact_session_host::ENGINE
+        {
+            self.step = format!("{STEP}: old capability");
+            let mut previous: Vec<_> = held.iter().flatten().map(|work| &work.capability).collect();
+            if previous.is_empty() {
+                previous.extend(previously_issued.iter());
+            }
+            self.refuse_old_capabilities(
+                previous,
+                &Completion::Failed {
+                    kind: FailureKind::Network,
+                    message: "typed edit completion".into(),
+                },
+            );
         }
 
         self.step = format!("{STEP}: back to the draft");

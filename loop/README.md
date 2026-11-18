@@ -535,13 +535,14 @@ and simulator capacity. `recorded.json` and `recorded-additions.json` supply
 the recorded phase durations keyed by command and its `build_prepare` text.
 A missing timing identity refuses the replay and names the command to capture.
 
-The recorded replay has 264 commands and 98 shared writers. It includes the
+The recorded replay has 265 commands and 99 shared writers. It includes the
 expanded simulator navigation row (3233.54 s run, 0.57 s build), the
-routed-turn browser row (153.24 s run, 0 s build), and the calibrated vector
-row (126 s for preparation and check). Warm and cold completion are each
-6439.995 s, with an acceptance ceiling of 6440 s for each.
+routed-turn browser row (153.24 s run, 0 s build), the calibrated vector
+row (126 s for preparation and check), and the typed simulator row (905.91 s
+run, 3.45 s build). Warm and cold completion are each 7345.905 s, with an
+acceptance ceiling of 7346 s for each.
 The navigation row's restored-shared seed takes the shared build directory
-and exceeds both ceilings at 7629.486 s warm and 7668.527 s cold.
+and exceeds both ceilings at 8535.396 s warm and 8577.887 s cold.
 The test also refuses an omitted row, a third simulator holder, a reader
 overlapping a writer and serialization that prevents independent builders from
 starting beside the shared compiler phase.
