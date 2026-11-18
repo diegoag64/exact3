@@ -251,7 +251,7 @@ fn blocking_checks(name: &str) -> Vec<String> {
 fn blocking_loop_row_keeps_its_correctness_suites() {
     let checks = blocking_checks("exact-loop");
     for command in [
-        "cargo test -p exact-loop --lib tests:: -- --skip queue::tests --skip checks::tests --skip day_two:: --skip followup:: --skip receipts:: --skip interrupt_and_terminate_reap_the_active_group_without_receipts",
+        "cargo test -p exact-loop --lib tests:: -- --skip queue::tests --skip checks::tests --skip day_two:: --skip followup:: --skip receipts:: --skip hourly:: --skip tests::a_gate_that_never_publishes --skip interrupt_and_terminate_reap_the_active_group_without_receipts --test-threads=8",
         "cargo test -p exact-loop --lib tests::day_two",
         "cargo test -p exact-loop --lib tests::followup",
         "cargo test -p exact-loop --lib queue::tests -- --skip regressions::",
@@ -276,7 +276,7 @@ fn blocking_apple_row_keeps_its_full_library() {
 }
 
 #[test]
-fn selection_margin_refuses_a_seeded_overlap_and_deduplicates_commands() {
+fn blocking_selection_margin_refuses_a_seeded_overlap_and_deduplicates_commands() {
     let repo = crate::tests::Repo::new();
     let table = "[[unit]]\ncheck = 'true # own'\ngate = true\npackage = 'leaf'\nmeasured_ms = 16000\nbudget_ms = 32000\n[[unit]]\ncheck = 'true # dependent'\ngate = true\npackage = 'app'\npaths = ['leaf']\nmeasured_ms = 9000\nbudget_ms = 18000\n";
     repo.write("loop/tables/units.toml", table);

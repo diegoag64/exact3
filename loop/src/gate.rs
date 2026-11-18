@@ -248,6 +248,10 @@ pub(crate) fn gate_with_work(
     }
     verdict.wall_ms = start.elapsed().as_millis() as u64;
     for f in &mut verdict.failures {
+        if f.reason.starts_with(crate::process::MACHINE_LIMIT) {
+            f.unit = "machine".into();
+            continue;
+        }
         let kinds =
             "budget-exceeded: unit-budget-exceeded: unit-failed: check-failed: interrupted:";
         if !kinds.split_whitespace().any(|kind| f.reason.starts_with(kind)) {
@@ -376,7 +380,13 @@ fn run(
     let tools = tools(&root, Some(deadline))?;
     verdict.overhead_seconds.insert("tools".into(), start.elapsed().as_secs_f64());
     let start = Instant::now();
-    deps_files(&units.build, options.build_files)?;
+    if let Err(reason) = deps_files(&units.build, options.build_files, deadline) {
+        verdict.skipped.push(Finding {
+            unit: "build-directory".into(),
+            command: "scripts/gate".into(),
+            reason,
+        });
+    }
     verdict.overhead_seconds.insert("build_directory".into(), start.elapsed().as_secs_f64());
     let mut outcomes = BTreeMap::<String, (String, String)>::new();
     let mut completed = BTreeMap::new();
@@ -414,13 +424,15 @@ fn run(
                 .push(Finding { command: command.clone(), ..finding(unit, reason.clone()) });
             continue;
         }
-        verdict.cost.units_run += 1;
         let (build_before, test_before) = (verdict.cost.build_seconds, verdict.cost.test_seconds);
         let (mut unit_ms, mut unit_wall_ms) = (0, 0);
         let mut step = unit.check.clone();
         let mut build_stop = None;
+        let mut ran_step = false;
+        let mut phase = "test";
         let output = crate::measure::reading(unit, |command, building| {
             step = command.into();
+            phase = if building { "build" } else { "test" };
             let (limit, charged) = if building {
                 (options.build_budget, &mut verdict.cost.build_seconds)
             } else {
@@ -440,6 +452,7 @@ fn run(
                 remaining.min(Duration::from_millis(120000_u64.saturating_sub(unit_wall_ms)))
             };
             let mut output = crate::process::command_output(execute(&root, command, allowance))?;
+            ran_step = true;
             *charged += output.elapsed_ms as f64 / 1000.0;
             if building {
                 output.timed_out |=
@@ -458,15 +471,29 @@ fn run(
         verdict.build_budget_exceeded |= build_stop.is_some();
         let build_seconds = verdict.cost.build_seconds - build_before;
         let test_seconds = verdict.cost.test_seconds - test_before;
-        verdict.unit_times.push(UnitTime {
-            unit: unit.id.clone(),
-            build_seconds,
-            test_seconds,
-            measured_ms: unit_ms,
-        });
+        let machine_stop =
+            output.as_ref().is_err_and(|reason| reason.starts_with(crate::process::MACHINE_LIMIT));
+        if ran_step || !machine_stop {
+            verdict.cost.units_run += 1;
+            verdict.unit_times.push(UnitTime {
+                unit: unit.id.clone(),
+                build_seconds,
+                test_seconds,
+                measured_ms: unit_ms,
+            });
+        }
         let wall_ms = ((build_seconds + test_seconds) * 1000.0) as u64;
         let output = match output {
             Ok(output) => output,
+            Err(reason) if machine_stop => {
+                let unstarted = if ran_step {
+                    format!("{phase} step unstarted: {reason}")
+                } else {
+                    reason.clone()
+                };
+                verdict.not_started.push(Finding { command: step, ..finding(unit, unstarted) });
+                return Err(reason);
+            }
             Err(reason) => {
                 verdict
                     .failures
@@ -481,11 +508,11 @@ fn run(
                 observed_ms: unit_ms,
                 measured_ms: unit.measured_ms.unwrap_or(unit.budget_ms.unwrap()),
                 budget_ms: unit.budget_ms.unwrap(),
-                deps_files: deps_files(&units.build, usize::MAX)?,
+                deps_files: deps_files(&units.build, usize::MAX, deadline)?,
             });
         }
         let failure = if unit.hard_over(unit_ms, unit_wall_ms) {
-            let files = deps_files(&units.build, usize::MAX)?;
+            let files = deps_files(&units.build, usize::MAX, deadline)?;
             Some(format!("unit-budget-exceeded: observed {unit_ms} ms processor, {unit_wall_ms} ms wall, beside {files} files in the fullest dependency directory; hard bound is ten times measured and over 5000 ms processor, or over 120000 ms wall; reduce this unit"))
         } else if output.timed_out {
             let reason = if let Some(activity) = build_stop {
@@ -560,20 +587,47 @@ fn unchanged(
 /// Entries of the fullest `<build>/<profile>/deps`. Each past `limit` is removed first, under
 /// Cargo's build lock; the next preparation rebuilds what the selected units link.
 const LOCK: &str = ".cargo-build-lock";
-pub(crate) fn deps_files(build: &Path, limit: usize) -> Result<usize, String> {
+pub(crate) fn deps_files(build: &Path, limit: usize, deadline: Instant) -> Result<usize, String> {
     let mut fullest = 0;
     for profile in std::fs::read_dir(build).into_iter().flatten().flatten().map(|p| p.path()) {
         let deps = profile.join("deps");
         let count = std::fs::read_dir(&deps).map_or(0, |d| d.take(limit.saturating_add(1)).count());
         if count > limit {
-            let error = |e: std::io::Error| format!("{}: {e}; remove it", deps.display());
-            let lock = std::fs::File::options().append(true).create(true).open(profile.join(LOCK));
-            let _held = lock.and_then(|l| l.lock().map(|()| l)).map_err(error)?;
-            std::fs::remove_dir_all(&deps).map_err(error)?;
+            let name = profile.file_name().unwrap().to_string_lossy();
+            let refusal = |reason| {
+                format!("prune-refused: {name}/{LOCK}: {reason}; retry when Cargo is idle")
+            };
+            let lock = fs::File::options()
+                .append(true)
+                .create(true)
+                .open(profile.join(LOCK))
+                .map_err(|e| refusal(e.to_string()))?;
+            lock_until(&lock, deadline).map_err(|e| refusal(e.to_string()))?;
+            fs::remove_dir_all(&deps)
+                .map_err(|e| refusal(format!("cannot remove {name}/deps: {e}")))?;
         }
         fullest = fullest.max(count);
     }
     Ok(fullest)
+}
+
+fn lock_until(file: &fs::File, deadline: Instant) -> std::io::Result<()> {
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+            Err(fs::TryLockError::WouldBlock) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "lock is busy at the discovery deadline",
+                    ));
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(20)));
+            }
+        }
+    }
 }
 
 /// Cargo preparation preserves each command and omits test harness arguments.
@@ -636,11 +690,55 @@ fn git(root: &Path, args: &[&str], deadline: Option<Instant>) -> Result<String, 
     Ok(capture(root, &args, &[], deadline)?.trim().to_string())
 }
 
+fn private_index(
+    directory: &Path,
+    deadline: Instant,
+) -> std::io::Result<(tempfile::TempDir, fs::File)> {
+    let lock = |path: &Path| fs::File::options().append(true).create(true).open(path);
+    fs::create_dir_all(directory)?;
+    let sweep = lock(&directory.join("sweep"))?;
+    lock_until(&sweep, deadline)?;
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if !entry.file_name().as_encoded_bytes().starts_with(b"run-")
+            || !entry.file_type()?.is_dir()
+        {
+            continue;
+        }
+        let path = entry.path();
+        let live = fs::File::options().append(true).open(path.join("live"));
+        let live = match live {
+            Ok(file) => Some(file),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        // The sweep lock covers creation. A directory without a live file never finished starting.
+        if let Some(file) = &live {
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(fs::TryLockError::WouldBlock) => continue,
+                Err(fs::TryLockError::Error(e)) => return Err(e),
+            }
+        }
+        if let Err(e) = fs::remove_dir_all(path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e);
+            }
+        }
+    }
+    let temporary = tempfile::Builder::new().prefix("run-").tempdir_in(directory)?;
+    let live = lock(&temporary.path().join("live"))?;
+    live.try_lock().map_err(std::io::Error::from)?;
+    Ok((temporary, live))
+}
+
 /// A private index keeps Git's full stat validation between verification reads.
 /// Trust ctime and every stat field even if repository configuration weakens them.
 /// Untracked unignored files and tracked ignored files retain their input meaning.
 pub(crate) struct Snapshot {
     temporary: tempfile::TempDir,
+    _live: fs::File,
+    source_index: PathBuf,
     extra: Vec<String>,
     pub(crate) work: std::rc::Rc<crate::work::Work>,
 }
@@ -650,26 +748,37 @@ impl Snapshot {
         deadline: Option<Instant>,
         work: std::rc::Rc<crate::work::Work>,
     ) -> Result<Self, String> {
-        let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let index = work
-            .capture(root, &["git", "rev-parse", "--git-path", "index"], &[], deadline)?
-            .trim()
-            .to_string();
-        let destination = temporary.path().join("index");
-        match std::fs::copy(root.join(index), &destination) {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                work.capture(
-                    root,
-                    &["git", "read-tree", "--empty"],
-                    &[("GIT_INDEX_FILE", &destination)],
-                    deadline,
-                )?;
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-        Ok(Self { temporary, work, extra: Vec::new() })
+        let paths = work.capture(
+            root,
+            &["git", "rev-parse", "--git-path", "index", "--git-path", "exact3-indexes"],
+            &[],
+            deadline,
+        )?;
+        let (index, directory) = paths
+            .trim_end()
+            .split_once('\n')
+            .ok_or("Git did not report the private index directory")?;
+        let directory = root.join(directory);
+        let end = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(30));
+        let (temporary, live) = private_index(&directory, end)
+            .map_err(|e| format!("private index directory {}: {e}", directory.display()))?;
+        Ok(Self { temporary, _live: live, source_index: root.join(index), work, extra: Vec::new() })
     }
+
+    fn index_git(
+        &self,
+        root: &Path,
+        index: &Path,
+        args: &[&str],
+        deadline: Option<Instant>,
+    ) -> Result<String, String> {
+        let command: Vec<_> = ["git", "-c", "core.splitIndex=false"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        self.work.capture(root, &command, &[("GIT_INDEX_FILE", index)], deadline)
+    }
+
     pub(crate) fn read(
         &self,
         root: &Path,
@@ -684,7 +793,18 @@ impl Snapshot {
         {
             return Err("sparse checkout hides inputs; run git sparse-checkout disable".into());
         }
-        let flags = self.work.capture(root, &["git", "ls-files", "-v", "-z"], &[], deadline)?;
+        let staged = self.temporary.path().join("staged");
+        match fs::File::open(&self.source_index) {
+            Ok(mut source) => {
+                let mut copy = fs::File::create(&staged).map_err(|e| e.to_string())?;
+                std::io::copy(&mut source, &mut copy).map_err(|e| e.to_string())?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.index_git(root, &staged, &["read-tree", "--empty"], deadline)?;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        let flags = self.index_git(root, &staged, &["ls-files", "-v", "-z"], deadline)?;
         let hidden: Vec<_> = flags
             .split('\0')
             .filter(|p| p.as_bytes().first().is_some_and(|b| b.is_ascii_lowercase() || *b == b'S'))
@@ -699,18 +819,23 @@ impl Snapshot {
             return Err(format!("index flags hide inputs; clear them: {}", hidden.join("; ")));
         }
         let indexed = self
-            .work
-            .capture(root, &["git", "write-tree"], &[], deadline)
+            .index_git(root, &staged, &["write-tree"], deadline)
             .map(|s| s.trim().to_string())
             .map_err(|e| {
-                format!("{e}; resolve the unmerged index and git add the resolved paths")
+                if e.starts_with(crate::process::MACHINE_LIMIT) {
+                    e
+                } else {
+                    format!("{e}; resolve the unmerged index and git add the resolved paths")
+                }
             })?;
         let index = self.temporary.path().join("index");
-        let env = [("GIT_INDEX_FILE", index.as_path())];
+        if !index.exists() {
+            // The initial working scan and staged identity read the same index bytes.
+            fs::copy(&staged, &index).map_err(|e| e.to_string())?;
+        }
         // Git builds may ignore subsecond stat fields. Compare them ourselves before
         // trusting any cached object id, including when mtime was restored by a writer.
-        let listing =
-            self.work.capture(root, &["git", "ls-files", "--debug", "-z"], &env, deadline)?;
+        let listing = self.index_git(root, &index, &["ls-files", "--debug", "-z"], deadline)?;
         let (known, mut dirty) = crate::tree::stat_changes(root, &listing)?;
         dirty.extend(
             self.extra
@@ -725,9 +850,9 @@ impl Snapshot {
                 .cloned(),
         );
         if !dirty.is_empty() {
-            let mut args = vec!["git", "update-index", "--force-remove", "--"];
+            let mut args = vec!["update-index", "--force-remove", "--"];
             args.extend(dirty.iter().map(String::as_str));
-            self.work.capture(root, &args, &env, deadline)?;
+            self.index_git(root, &index, &args, deadline)?;
             let names: String = dirty
                 .iter()
                 .filter(|p| root.join(p).symlink_metadata().is_ok())
@@ -736,10 +861,10 @@ impl Snapshot {
             if !names.is_empty() {
                 let list = self.temporary.path().join("dirty");
                 std::fs::write(&list, names).map_err(|e| e.to_string())?;
-                self.work.capture(
+                self.index_git(
                     root,
+                    &index,
                     &[
-                        "git",
                         "-c",
                         "core.filemode=true",
                         "--literal-pathspecs",
@@ -749,7 +874,6 @@ impl Snapshot {
                         list.to_str().ok_or("non UTF-8 temporary path")?,
                         "--pathspec-file-nul",
                     ],
-                    &env,
                     deadline,
                 )?;
             }
@@ -762,10 +886,10 @@ impl Snapshot {
                 }
             });
         }
-        let others = self.work.capture(
+        let others = self.index_git(
             root,
-            &["git", "ls-files", "--others", "--exclude-standard", "-z"],
-            &env,
+            &index,
+            &["ls-files", "--others", "--exclude-standard", "-z"],
             deadline,
         )?;
         self.work.add(|c| {
@@ -776,10 +900,10 @@ impl Snapshot {
                 }
             }
         });
-        self.work.capture(
+        self.index_git(
             root,
+            &index,
             &[
-                "git",
                 "-c",
                 "core.filemode=true",
                 "-c",
@@ -791,11 +915,9 @@ impl Snapshot {
                 "--",
                 ".",
             ],
-            &env,
             deadline,
         )?;
-        let tree =
-            self.work.capture(root, &["git", "write-tree"], &env, deadline)?.trim().to_string();
+        let tree = self.index_git(root, &index, &["write-tree"], deadline)?.trim().to_string();
         Ok((tree, indexed))
     }
 }
@@ -817,7 +939,7 @@ fn tools(root: &Path, deadline: Option<Instant>) -> Result<String, String> {
     {
         let version = capture(root, args, &[], deadline);
         if let Err(e) = &version {
-            if !optional || e.starts_with("budget-exceeded") || e.starts_with("interrupted") {
+            if !optional || crate::process::stopped(e) {
                 return Err(e.clone());
             }
         }

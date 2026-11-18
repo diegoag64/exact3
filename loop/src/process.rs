@@ -28,24 +28,76 @@ pub(crate) fn command_output(result: Result<Output, String>) -> Result<Output, S
     }
 }
 
-struct Group(Child, bool);
+struct Group(Child, bool, #[cfg(test)] Option<std::path::PathBuf>);
 impl Drop for Group {
     fn drop(&mut self) {
-        if !self.1 {
-            return;
+        if self.1 {
+            // Before reaping, the group id cannot have been reused.
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(-(self.0.id() as i32), libc::SIGKILL);
+            }
+            #[cfg(not(unix))]
+            let _ = self.0.kill();
+            let _ = self.0.wait();
         }
-        // Before reaping, the group id cannot have been reused.
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(-(self.0.id() as i32), libc::SIGKILL);
+        #[cfg(test)]
+        if let Some(path) = &self.2 {
+            let _ = std::fs::remove_file(path);
         }
-        #[cfg(not(unix))]
-        let _ = self.0.kill();
-        let _ = self.0.wait();
     }
 }
 
-fn run_until(
+#[cfg(unix)]
+struct Interrupts(std::sync::Arc<std::sync::atomic::AtomicBool>, Vec<signal_hook::SigId>);
+
+#[cfg(unix)]
+impl Interrupts {
+    fn new() -> std::io::Result<Self> {
+        let mut interrupts = Self(std::sync::Arc::default(), Vec::with_capacity(2));
+        for signal in [libc::SIGINT, libc::SIGTERM] {
+            interrupts.1.push(signal_hook::flag::register(signal, interrupts.0.clone())?);
+        }
+        Ok(interrupts)
+    }
+
+    fn pending(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Interrupts {
+    fn drop(&mut self) {
+        for id in self.1.drain(..) {
+            signal_hook::low_level::unregister(id);
+        }
+    }
+}
+
+pub(crate) const MACHINE_LIMIT: &str = "machine-limit:";
+
+pub(crate) fn stopped(reason: &str) -> bool {
+    ["budget-exceeded", "interrupted", MACHINE_LIMIT]
+        .iter()
+        .any(|prefix| reason.starts_with(prefix))
+}
+
+fn process_error(error: std::io::Error, context: impl FnOnce() -> String) -> String {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::EMFILE) {
+        let mut limits: libc::rlimit = unsafe { std::mem::zeroed() };
+        let limit = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limits) } == 0 {
+            format!(" at {}", limits.rlim_cur)
+        } else {
+            String::new()
+        };
+        return format!("{MACHINE_LIMIT} open-file limit reached{limit}; raise the limit");
+    }
+    format!("{}: {error}", context())
+}
+
+pub(crate) fn run_until(
     mut command: Command,
     mut expired: impl FnMut() -> bool,
     merged: bool,
@@ -53,13 +105,14 @@ fn run_until(
     #[cfg(test)]
     crate::test_environment::prepare(&mut command);
     #[cfg(unix)]
-    let mut signals = signal_hook::iterator::Signals::new([libc::SIGINT, libc::SIGTERM])
-        .map_err(|e| e.to_string())?;
-    let mut log = tempfile::tempfile().map_err(|e| e.to_string())?;
-    let mut errors = tempfile::tempfile().map_err(|e| e.to_string())?;
-    command.stdin(Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(
-        if merged { log.try_clone() } else { errors.try_clone() }.map_err(|e| e.to_string())?,
-    );
+    let signals = Interrupts::new().map_err(|e| process_error(e, || "monitor signals".into()))?;
+    let log_error = |e| process_error(e, || "open command log".into());
+    let mut log = tempfile::tempfile().map_err(log_error)?;
+    let mut errors = (!merged).then(tempfile::tempfile).transpose().map_err(log_error)?;
+    command
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().map_err(log_error)?)
+        .stderr(errors.as_ref().unwrap_or(&log).try_clone().map_err(log_error)?);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -69,10 +122,22 @@ fn run_until(
     if expired() {
         return Err("budget-exceeded: no time to start a command".into());
     }
-    let mut child = Group(command.spawn().map_err(|e| format!("{command:?}: {e}"))?, true);
+    let mut child = Group(
+        command.spawn().map_err(|e| process_error(e, || format!("{command:?}")))?,
+        true,
+        #[cfg(test)]
+        None,
+    );
+    #[cfg(test)]
+    if let Some(directory) = std::env::var_os("EXACT_LOOP_FIXTURE_GROUPS") {
+        let path = std::path::PathBuf::from(directory).join(child.0.id().to_string());
+        std::fs::File::create(&path).map_err(log_error)?;
+        child.2 = Some(path);
+    }
+    drop(command);
     let timed_out = loop {
         #[cfg(unix)]
-        if signals.pending().next().is_some() {
+        if signals.pending() {
             return Err(
                 "interrupted: the recorded process group was stopped and reaped; retry the command"
                     .into(),
@@ -116,12 +181,12 @@ fn run_until(
     let mut bytes = Vec::new();
     log.rewind().map_err(|e| e.to_string())?;
     log.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    if !status.success() || timed_out {
+    if let Some(errors) = errors.as_mut().filter(|_| !status.success() || timed_out) {
         errors.rewind().map_err(|e| e.to_string())?;
         errors.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     }
     #[cfg(unix)]
-    if signals.pending().next().is_some() {
+    if signals.pending() {
         return Err("interrupted: retry the command".into());
     }
     let text = if merged {

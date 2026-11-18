@@ -73,7 +73,16 @@ paths = ["leaf"]
 #[test]
 fn declared_relinker_excludes_its_readers_and_missing_ownership_falls_back() {
     let repo = fixture();
-    repo.write("leaf/src/main.rs", "fn main() { let _open = std::fs::File::open(std::env::current_exe().unwrap()).unwrap(); std::fs::write(\"target/reading\", \"open\").unwrap(); std::thread::sleep(std::time::Duration::from_millis(50)); std::fs::remove_file(\"target/reading\").unwrap(); }\n");
+    repo.write(
+        "leaf/src/main.rs",
+        r#"fn main() {
+    let _open = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+    std::fs::create_dir("target/artifact-held").unwrap();
+    std::fs::write("target/reader-ran", "read").unwrap();
+    std::fs::remove_dir("target/artifact-held").unwrap();
+}
+"#,
+    );
     repo.write(
         "loop/tables/units.toml",
         r#"
@@ -83,7 +92,7 @@ exclusive = ["build-directory"]
 gate = false
 paths = ["leaf"]
 [[unit]]
-check = "test ! -f target/reading && cargo build --offline -p leaf --bin leaf"
+check = "mkdir target/artifact-held && cargo build --offline -p leaf --bin leaf && rmdir target/artifact-held && touch target/writer-ran"
 gate = false
 paths = ["leaf"]
 builds = "This fixture relinks a shared artifact."
@@ -94,15 +103,10 @@ exclusive = ["build-directory"]
     repo.commit();
     let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
     assert!(record.passed, "{record:?}");
-    let writer = record.commands.iter().find(|c| c.execution == "declared-build").unwrap();
-    for reader in
-        record.commands.iter().filter(|c| c.command == "cargo run --offline -p leaf --bin leaf")
-    {
-        assert!(reader.shared_resources.iter().any(|r| r == "build-directory"));
-        assert!(
-            reader.start_offset_seconds + reader.seconds <= writer.start_offset_seconds
-                || writer.start_offset_seconds + writer.seconds <= reader.start_offset_seconds
-        );
+    let reader = record.commands.iter().find(|c| c.command.starts_with("cargo run")).unwrap();
+    assert!(reader.shared_resources.iter().any(|r| r == "build-directory"));
+    for marker in ["reader-ran", "writer-ran"] {
+        assert!(repo.directory.path().join("target").join(marker).is_file());
     }
     let path = repo.directory.path().join("loop/tables/units.toml");
     let table = std::fs::read_to_string(path).unwrap();
@@ -115,7 +119,11 @@ exclusive = ["build-directory"]
             "the static policy refuses missing ownership"
         );
         let (fallback, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
-        let writer = fallback.commands.iter().find(|c| c.command.starts_with("test !")).unwrap();
+        let writer = fallback
+            .commands
+            .iter()
+            .find(|c| c.command.starts_with("mkdir target/artifact-held"))
+            .unwrap();
         assert_eq!(writer.status, "passed", "{writer:?}");
         assert_eq!(writer.execution, "undeclared");
     }
@@ -406,6 +414,18 @@ fn artifacts_restore_toolchain_selection_without_parent_rustup() {
     );
 }
 
+fn run_artifact_fixture(repo: &Repo) -> hourly::Record {
+    hourly::hourly_run(
+        repo.directory.path(),
+        repo.cache.path(),
+        2,
+        1,
+        |root, units, commands, start| hourly::parallel(root, units, commands, start, 2, 1),
+    )
+    .unwrap()
+    .0
+}
+
 #[test]
 fn binary_and_integration_only_packages_keep_their_test_verdict() {
     let repo = fixture();
@@ -423,11 +443,15 @@ fn binary_and_integration_only_packages_keep_their_test_verdict() {
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
     let run = || {
-        let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
-        record.commands.into_iter().find(|c| c.command == "cargo test --offline -p leaf").unwrap()
+        run_artifact_fixture(&repo)
+            .commands
+            .into_iter()
+            .find(|c| c.command == "cargo test --offline -p leaf")
+            .unwrap()
     };
     let row = run();
-    assert_eq!(row.status, "passed", "no synthetic library request: {row:?}");
+    assert_eq!(row.status, "passed", "{row:?}");
+    assert_eq!(row.execution, "artifacts");
     assert_eq!(row.test_cases, 1);
     repo.write("leaf/tests/only.rs", "#[test] fn integration() { assert_eq!(2 + 2, 5); }\n");
     let seeded = run();
@@ -456,8 +480,10 @@ fn build_preparation_precedes_artifact_execution_and_keeps_failures() {
     let early = independent.commands.iter().find(|c| c.command.contains("--lib prepared")).unwrap();
     assert_eq!(early.status, "passed", "{early:?}");
     assert_eq!(early.execution, "artifacts");
-    assert!(early.build_start_offset_seconds < early.start_offset_seconds);
-    assert!(early.build_seconds > 0.0);
+    assert_eq!(
+        early.build_preparation.as_deref(),
+        Some("cargo build --offline -p leaf && touch target/build-prepared")
+    );
     assert_eq!(early.test_cases, 1);
     assert!(independent.dispatch_work.source_inventories <= 4 * independent.commands.len() as u64);
     assert!(independent.dispatch_work.build_requests <= 2 * independent.commands.len() as u64);
@@ -492,9 +518,7 @@ fn dynamic_library_products_keep_shared_directory_ownership() {
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
     let run = || {
-        hourly::hourly(repo.directory.path(), repo.cache.path())
-            .unwrap()
-            .0
+        run_artifact_fixture(&repo)
             .commands
             .into_iter()
             .find(|c| c.command.ends_with("--test library"))
@@ -502,6 +526,7 @@ fn dynamic_library_products_keep_shared_directory_ownership() {
     };
     let row = run();
     assert_eq!(row.status, "passed", "{row:?}");
+    assert_eq!(row.execution, "artifacts");
     assert_eq!(row.test_cases, 1);
     assert!(
         row.shared_resources.iter().any(|r| r == "build-directory"),

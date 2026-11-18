@@ -87,7 +87,12 @@ ordinary margin. Workspace controls and undeclared paths still report their wide
 
 The loop's core, receipt reuse and refusal, queue correctness and regressions,
 revision checks, operation formatting and queue CLI receipts block. The hourly
-no-receipt audit, configured commit identity and signal cleanup run hourly.
+no-receipt audit, configured commit identity, dispatcher regressions, scheduling
+replay and signal cleanup run hourly. The separate artifact-execution partition
+continues to block.
+Revision checks price the real table on every change. The table row keeps the
+tier and pricing refusal fixtures blocking. The full policy, source-wide tool
+audit, exhaustive oracle and scaled work checks run in the hourly table row.
 Owner coverage has a separate blocking command because it reads tracked names
 and `owners.toml`. The table's `[settings.loop_exception]` is a rule for the
 `loop` path alone: the blocking rows it selects that not every path selects (its
@@ -198,6 +203,9 @@ in `overhead_seconds` and bounded separately by 30 s. The discovery figure inclu
 Cargo metadata; its separate figure identifies that share. Before any build or check,
 `prepare` runs once under its build or test allowance. A preparation reaching the test
 allowance fails its unit immediately; no build or check starts afterward.
+When the dependency directory is over its limit, pruning waits for Cargo's
+build lock only until the discovery deadline. A refusal names the lock in
+`skipped` and the selected units still run.
 Before a plain `cargo test …` check, the gate runs its Cargo arguments with
 `--no-run` appended, omitting `--` and the test harness arguments. For example,
 `cargo test -p exact-loop -- --nocapture` builds with
@@ -238,7 +246,9 @@ An interrupt, termination or executor error stops scheduling. The active unit's
 failure retains the error, including its `interrupted` prefix, and `not_started`
 lists the remaining units with that reason. Gate and hourly share executor-result
 handling: only `budget-exceeded` errors become timed-out command outputs. The
-recorded process group is stopped and reaped before the executor returns.
+recorded process group is stopped and reaped before the executor returns. Descriptor exhaustion
+before the first launch records an unstarted unit and no run. After a build
+has run, the gate retains its charge and names the unstarted test step.
 
 The tree's identity is the Git tree of the working tree, built through a
 private copy of its index, including untracked unignored files, tracked ignored
@@ -247,7 +257,10 @@ and mtime nanoseconds, is compared before trusting a recorded object id. A stat
 mismatch removes that entry from the private index before adding its working
 bytes; restored mtimes and weak Git stat settings cannot hide edits. The private
 index persists through this gate's verification reads, so unchanged dirty inputs
-are not hashed again. The snapshot never changes the ordinary index's staged entries. Before any
+are not hashed again. The private indexes live in `exact3-indexes/` in Git's
+worktree metadata directory. A handled interrupt removes the run's directory.
+The next discovery sweeps abandoned directories and preserves every live lock.
+The snapshot never changes the ordinary index's staged entries. Before any
 unit runs, sparse checkouts and assume-unchanged or skip-worktree flags are
 refused with the commands that clear them; an unmerged index is refused.
 The working tree and ordinary index tree are checked after every unit. A
@@ -549,16 +562,18 @@ and simulator capacity. `recorded.json` and `recorded-additions.json` supply
 the recorded phase durations keyed by command and its `build_prepare` text.
 A missing timing identity refuses the replay and names the command to capture.
 
-The recorded replay has 266 commands and 100 shared writers. It includes the
+The recorded replay has 267 commands and 100 shared writers. It includes the
 expanded simulator navigation row (3233.54 s run, 0.57 s build), the
 routed-turn browser row (153.24 s run, 0 s build), the calibrated vector
 row (126 s for preparation and check), and the typed simulator row (905.91 s
 run, 3.45 s build). Native scene navigation has a blocking pair (0.2912 s
 run, 0.3527 s build) and an hourly remainder (1.6024 s run, 0.174 s build).
+The table checks have a blocking row (0.392401 s run, 0.173749 s build) and an
+hourly row (15.627728 s run, 0.159472 s build).
 Warm and cold completion are each 7296.921 s, with an acceptance ceiling of
 7346 s for each.
 The navigation row's restored-shared seed takes the shared build directory
-and exceeds both ceilings at 8535.687 s warm and 8578.531 s cold.
+and exceeds both ceilings at 8518.673 s warm and 8561.425 s cold.
 The test also refuses an omitted row, a third simulator holder, a reader
 overlapping a writer and serialization that prevents independent builders from
 starting beside the shared compiler phase.

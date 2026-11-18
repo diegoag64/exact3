@@ -417,6 +417,11 @@ fn tracked_target_files_and_home_directory_roots_are_checked() {
 
 #[test]
 fn repository_discovery_counts_owner_and_cargo_input_probes() {
+    let fixture = tempfile::tempdir().unwrap();
+    crate::test_environment::isolate_cargo(fixture.path());
+    let cargo = crate::test_environment::cargo_home(fixture.path());
+    let rustup = cargo.join("rustup");
+    let tools = [("CARGO_HOME", cargo.as_path()), ("RUSTUP_HOME", rustup.as_path())];
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load(root, None).unwrap();
     let snapshots = inputs::inventory(root, None).unwrap();
@@ -437,6 +442,7 @@ fn repository_discovery_counts_owner_and_cargo_input_probes() {
         &snapshots,
         None,
         &crate::work::Work::default(),
+        &tools,
     )
     .unwrap();
     let format_probes = units.work.counts().path_checks - before;

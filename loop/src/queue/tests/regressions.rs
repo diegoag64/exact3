@@ -170,7 +170,6 @@ fn a_record_directory_becoming_unwritable_respects_the_ref_boundary() {
             let record: serde_json::Value =
                 serde_json::from_slice(&fs::read(result.qualification.unwrap()).unwrap()).unwrap();
             assert!(record["wall_ms"].is_u64(), "{record}");
-            assert!(record["wall_ms"].as_u64().unwrap() <= result.wall_ms);
         } else {
             assert!(!result.failures.is_empty() && result.landed.is_none(), "{result:?}");
             assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), before);

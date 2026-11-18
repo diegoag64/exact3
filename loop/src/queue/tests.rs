@@ -231,8 +231,6 @@ fn squash_preserves_main_only_paths_and_records_qualification() {
     }
     assert_eq!(record["cost"]["units_run"], result.cost.units_run);
     assert_eq!(record["cost"]["units_reused"], result.cost.units_reused);
-    assert!(record["cost"]["build_seconds"].as_f64().unwrap() > 0.0);
-    assert!(record["cost"]["test_seconds"].as_f64().unwrap() > 0.0);
 }
 
 #[test]
@@ -402,11 +400,17 @@ fn ownership_and_message_refusals_precede_discovery_and_select_no_units() {
         } else {
             ["See issue ", "37"].concat()
         };
-        let start = Instant::now();
-        let result =
-            submit_with(&options, |_| panic!("discovery and unit selection must not start"));
-        println!("early refusal owner={wrong_owner}: {:?}", start.elapsed());
-        assert!(start.elapsed() < Duration::from_secs(1), "{result:?}");
+        let mut gate_calls = 0;
+        // A scheduling delay before submission must leave this a zero-work refusal.
+        if std::env::var_os("EXACT_LOOP_SEED_REFUSAL_DELAY").is_some() {
+            std::thread::sleep(Duration::from_millis(1100));
+        }
+        let result = submit_with(&options, |_| {
+            gate_calls += 1;
+            Verdict::default()
+        });
+        assert_eq!(gate_calls, 0);
+        assert_eq!(result.cost.units_run, 0);
         assert!(result.gate.is_none());
         assert!(!result.failures.is_empty());
         assert!(

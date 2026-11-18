@@ -37,21 +37,52 @@ fn unread_dependency_files_leave_a_doctest_verdict_unchanged() {
 
 #[test]
 fn a_dependency_directory_past_its_limit_is_removed_only_under_cargos_build_lock() {
-    let build = tempfile::tempdir().unwrap();
-    let deps = build.path().join("debug/deps");
+    use std::sync::mpsc;
+    let repo = Repo::new();
+    let root = repo.directory.path();
+    let build = root.join("target");
+    let deps = build.join("debug/deps");
     fs::create_dir_all(&deps).unwrap();
     for name in ["a", "b", "c"] {
         fs::write(deps.join(name), "").unwrap();
     }
-    assert_eq!(crate::gate::deps_files(build.path(), 3), Ok(3));
-    assert!(deps.exists());
-    let lock = fs::File::create(build.path().join("debug/.cargo-build-lock")).unwrap();
-    lock.lock().unwrap();
-    let root = build.path().to_path_buf();
-    let pruning = std::thread::spawn(move || crate::gate::deps_files(&root, 2));
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(deps.exists(), "removed while Cargo held its build lock");
-    drop(lock);
-    assert_eq!(pruning.join().unwrap(), Ok(3));
-    assert!(!deps.exists());
+    repo.write(
+        "loop/tables/units.toml",
+        "[[unit]]\ncheck = 'touch target/checked'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n",
+    );
+    repo.commit();
+    repo.write("leaf/edit.txt", "select the fixture unit");
+    let mut options = repo.options();
+    options.build_files = 2;
+    options.remeasure = Some("all".into());
+    let lock = build.join("debug/.cargo-build-lock");
+    let lock_name = lock.strip_prefix(&build).unwrap().to_string_lossy().into_owned();
+    std::thread::scope(|scope| {
+        let (locked, acquired) = mpsc::channel();
+        let (unlock, released) = mpsc::channel();
+        let holder = scope.spawn(move || {
+            let file = fs::File::create(lock).unwrap();
+            file.try_lock().unwrap();
+            locked.send(()).unwrap();
+            released.recv_timeout(FIXTURE_WAIT)
+        });
+        acquired.recv_timeout(FIXTURE_WAIT).expect("the Cargo build lock was not acquired");
+        let verdict = gate(&options);
+        let retained = fs::read_dir(&deps).map(|entries| entries.count());
+        let _ = unlock.send(());
+        assert!(verdict.passed, "{verdict:?}");
+        assert!(
+            verdict.skipped.iter().any(|f| {
+                f.unit == "build-directory"
+                    && f.reason.contains(&lock_name)
+                    && f.reason.contains("busy")
+            }),
+            "a busy Cargo build lock must refuse pruning without failing the gate: {verdict:?}"
+        );
+        assert_eq!(retained.unwrap(), 3);
+        assert!(root.join("target/checked").is_file());
+        holder.join().unwrap().expect("the prune refusal did not release the Cargo build lock");
+    });
+    assert!(gate(&options).passed);
+    assert!(!deps.exists(), "pruning did not resume after the lock was released");
 }

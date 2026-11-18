@@ -185,3 +185,44 @@ fn discovery_cannot_hide_a_lockfile_write_before_the_snapshot() {
     );
     assert_eq!(repo.receipts(), 0);
 }
+
+#[test]
+fn concurrent_discoveries_leave_the_real_index_and_its_lock_untouched() {
+    let repo = Repo::new();
+    let root = repo.directory.path();
+    repo.write("leaf/edit.txt", "staged\n");
+    repo.command(&["git", "add", "leaf/edit.txt"]);
+    repo.write("leaf/edit.txt", "working\n");
+    let index = root.join(".git/index");
+    let before = fs::read(&index).unwrap();
+    let lock = index.with_extension("lock");
+    fs::write(&lock, "held by another Git operation\n").unwrap();
+
+    let results = std::thread::scope(|scope| {
+        let (arrived, ready) = std::sync::mpsc::channel();
+        let mut workers = Vec::new();
+        for _ in 0..2 {
+            let (start, go) = std::sync::mpsc::channel();
+            let arrived = arrived.clone();
+            let worker = scope.spawn(move || {
+                arrived.send(()).unwrap();
+                go.recv_timeout(FIXTURE_WAIT).expect("discovery start was not published");
+                crate::gate::tree_id(root, Some(Instant::now() + FIXTURE_WAIT))
+            });
+            workers.push((start, worker));
+        }
+        for _ in &workers {
+            ready.recv_timeout(FIXTURE_WAIT).expect("a discovery worker did not become ready");
+        }
+        for (start, _) in &workers {
+            start.send(()).unwrap();
+        }
+        workers.into_iter().map(|(_, worker)| worker.join().unwrap()).collect::<Vec<_>>()
+    });
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    let (working, staged) = results[0].as_ref().unwrap();
+    assert_ne!(working, staged);
+    assert_eq!(results[0], results[1]);
+    assert_eq!(fs::read(&index).unwrap(), before);
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "held by another Git operation\n");
+}

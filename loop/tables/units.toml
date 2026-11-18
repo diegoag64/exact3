@@ -1,5 +1,4 @@
 [settings]
-# The whole-source audit takes the largest ordinary selection to 29453 recorded ms.
 selection_margin_ms = 29500
 simulator_limit = 2
 
@@ -123,7 +122,7 @@ check = "cargo test -p exact-loop"
 gate = false
 package = "exact-loop"
 paths = ["loop", "Cargo.lock", "owners.toml"]
-reason = "Whole suite: 8.086, 8.940 and 8.606 s warm beside an unrelated build; the blocking partitions omit only the signal subprocess cleanup test; the complete suite runs hourly."
+reason = "The complete suite runs hourly, including dispatcher regressions, scheduling replay and signal subprocess cleanup."
 
 [[unit]]
 builds = "The CLI integration tests compile the host products they open."
@@ -690,14 +689,14 @@ reason = "contract/corpus/z-index.contract selects 30.5 s after the other depend
 
 
 [[unit]]
-check = "cargo test -p exact-loop --lib tests:: -- --skip queue::tests --skip checks::tests --skip day_two:: --skip followup:: --skip receipts:: --skip interrupt_and_terminate_reap_the_active_group_without_receipts"
+check = "cargo test -p exact-loop --lib tests:: -- --skip queue::tests --skip checks::tests --skip day_two:: --skip followup:: --skip receipts:: --skip hourly:: --skip tests::a_gate_that_never_publishes --skip interrupt_and_terminate_reap_the_active_group_without_receipts --test-threads=8"
 gate = true
-budget_ms = 140700
-measured_ms = 70304
-# Processor readings_ms = [74141, 71896, 74147, 72893, 73327]
+budget_ms = 101000
+measured_ms = 50458
+# Processor readings_ms = [50458, 50428, 50189, 50087, 50080]
 package = "exact-loop"
 paths = ["loop"]
-reason = "Serial correctness partitions retain receipts, selection, queue, leases and ownership; the complete suite and signal subprocess cleanup run hourly."
+reason = "Eight fixture threads bound open descriptors. Core selection, gate accounting and lock fixtures block. Dispatcher regressions, scheduling replay and signal subprocess cleanup run in the full hourly suite."
 
 [[unit]]
 check = "cargo test -p exact-loop --lib tests::day_two"
@@ -801,14 +800,14 @@ paths = [".", "owners.toml"]
 reason = "Owner coverage reads the tracked names and owners table; the separate command keeps that reader blocking on every change."
 
 [[unit]]
-check = "cargo test -p exact-loop --lib units::table_checks"
+check = "cargo test -p exact-loop --lib units::table_checks::blocking_"
 gate = true
-budget_ms = 5300
-measured_ms = 2629
-# Processor readings_ms = [2422, 2444, 2593, 2629, 2469]
+budget_ms = 600
+measured_ms = 276
+# Processor readings_ms = [272, 266, 265, 265, 276]
 whole_tables = true
 paths = ["."]
-reason = "Whole-table policy audits fixed tool lookups in every source path and checks declared correctness tiers, seed coverage and budgets."
+reason = "The tier and pricing refusal fixtures block every change. Revision checks price the real table."
 
 [[unit]]
 check = "cargo test -p caltrain-data"
@@ -2036,3 +2035,10 @@ package = "exact-session-ios"
 paths = ["apple", "session/ios", "session/host", "session/src", "apps/notes"]
 requires = ["xcrun --find simctl"]
 reason = "Numeric paint, spacing and type edits agree with UIKit and the authored source after checkpoint reopen and file undo. Refused source writes and stale capabilities preserve the checkpoint."
+
+[[unit]]
+check = "cargo test -p exact-loop --lib units::table_checks -- --skip units::table_checks::blocking_"
+gate = false
+whole_tables = true
+paths = ["."]
+reason = "The exhaustive oracle, real-table policy, scaled work bounds and schedule replay run hourly."

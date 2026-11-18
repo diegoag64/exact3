@@ -17,24 +17,164 @@ fn table(repo: &Repo, rows: &[(&str, u64)]) {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_spawn_at_the_open_file_limit_reports_a_machine_failure() {
+    descriptor_limit("a_spawn_at_the_open_file_limit_reports_a_machine_failure", false);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_test_spawn_at_the_open_file_limit_keeps_the_completed_build() {
+    descriptor_limit("a_test_spawn_at_the_open_file_limit_keeps_the_completed_build", true);
+}
+
+#[cfg(unix)]
+fn descriptor_limit(test: &str, after_build: bool) {
+    const CHILD: &str = "EXACT_LOOP_OPEN_FILES_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let groups = FixtureGroups::new();
+        let test = format!("tests::budgets::{test}");
+        let mut launch = command(std::env::current_exe().unwrap());
+        launch
+            .args(["--exact", &test, "--nocapture"])
+            .env(CHILD, "1")
+            .env("EXACT_LOOP_FIXTURE_GROUPS", groups.path());
+        let output = process::program(launch, Instant::now() + FIXTURE_WAIT).unwrap();
+        assert!(!output.timed_out, "descriptor-limit fixture did not exit: {}", output.log);
+        assert!(output.success && output.log.contains("1 passed; 0 failed"), "{}", output.log);
+        return;
+    }
+    let repo = Repo::new();
+    let check = if after_build { "cargo test -p leaf --lib" } else { "touch target/unexpected" };
+    table(&repo, &[(check, 1000), ("touch target/later", 2000)]);
+    let mut build_ran = false;
+    let verdict = crate::gate::gate_with(&repo.options(), |root, command, remaining| {
+        if after_build && !build_ran {
+            assert_eq!(command, "cargo test -p leaf --lib --no-run");
+            let output = process::shell(root, command, Instant::now() + remaining)?;
+            assert!(output.success, "{}", output.log);
+            build_ran = true;
+            return Ok(output);
+        }
+        assert_eq!(command, check);
+        let mut limits: libc::rlimit = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limits) }, 0);
+        let original = limits;
+        limits.rlim_cur = 64;
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limits) }, 0);
+        let mut held = Vec::new();
+        let result = process::shell_until(root, command, || {
+            loop {
+                match fs::File::open("/dev/null") {
+                    Ok(file) => held.push(file),
+                    Err(error) => {
+                        assert_eq!(error.raw_os_error(), Some(libc::EMFILE));
+                        break;
+                    }
+                }
+            }
+            false
+        });
+        drop(held);
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &original) }, 0);
+        result
+    });
+    assert!(!verdict.passed);
+    assert_eq!(verdict.failures.len(), 1, "{verdict:?}");
+    let failure = &verdict.failures[0];
+    assert_eq!(failure.unit, "machine", "{failure:?}");
+    assert_eq!(failure.reason, "machine-limit: open-file limit reached at 64; raise the limit");
+    assert_eq!(verdict.not_started.len(), 2);
+    let stopped = &verdict.not_started[0];
+    assert_eq!(stopped.unit, "loop/tables/units.toml#unit[0]");
+    assert_eq!(stopped.command, check);
+    assert_eq!(verdict.not_started[1].unit, "loop/tables/units.toml#unit[1]");
+    assert_eq!(build_ran, after_build);
+    if after_build {
+        assert_eq!(stopped.reason, format!("test step unstarted: {}", failure.reason));
+        assert!(verdict.cost.build_seconds > 0.0);
+    } else {
+        assert_eq!(stopped.reason, failure.reason);
+    }
+    assert_eq!(verdict.cost.units_run, usize::from(after_build), "{verdict:?}");
+    assert_eq!(verdict.unit_times.len(), usize::from(after_build));
+    assert_eq!(verdict.cost.test_seconds, 0.0);
+    assert_eq!(repo.receipts(), 0);
+    for path in ["target/unexpected", "target/later"] {
+        assert!(!repo.directory.path().join(path).exists());
+    }
+}
+
+#[test]
 fn a_build_timeout_names_the_shared_allowance_and_unreached_test_phase() {
+    build_timeout(true);
+}
+
+#[test]
+fn a_build_that_never_publishes_readiness_names_the_missing_event() {
+    build_timeout(false);
+}
+
+fn build_timeout(publish: bool) {
     let repo = Repo::new();
     repo.write(
         "leaf/build.rs",
         r#"fn main() {
     println!("cargo:rerun-if-changed=delay.txt");
-    if std::path::Path::new("delay.txt").exists() {
-        std::thread::sleep(std::time::Duration::from_secs(5));
+    if let Ok(mode) = std::fs::read_to_string("delay.txt") {
+        std::fs::write("../target/build-ran", "started").unwrap();
+        if mode == "ready" {
+            std::fs::write("../target/delay.txt.ready", "ready").unwrap();
+        }
+        loop { std::thread::park(); }
     }
 }
 "#,
     );
-    table(&repo, &[("cargo test -p leaf --lib", 100), ("true # later", 200)]);
+    repo.write(
+        "loop/tables/units.toml",
+        r#"[[unit]]
+check = "cargo test -p leaf --lib"
+gate = true
+package = "leaf"
+paths = ["."]
+budget_ms = 100
+[[unit]]
+check = "true # later"
+gate = true
+package = "leaf"
+budget_ms = 200
+"#,
+    );
+    repo.commit();
     repo.command(&["cargo", "test", "-p", "leaf", "--lib", "--offline", "--no-run"]);
-    repo.write("leaf/delay.txt", "delay this build");
+    repo.write("leaf/delay.txt", if publish { "ready" } else { "silent" });
+    let ready = repo.directory.path().join("target/delay.txt.ready");
     let mut options = repo.options();
     options.build_budget = Duration::from_millis(1000);
-    let verdict = gate(&options);
+    let mut calls = 0;
+    let verdict = crate::gate::gate_with(&options, |root, command, allowance| {
+        calls += 1;
+        assert_eq!(allowance, options.build_budget);
+        let bound = if publish { FIXTURE_WAIT } else { Duration::from_secs(3) };
+        let mut output = shell_until_ready(root, command, &ready, "build readiness", bound)?;
+        assert!(output.timed_out);
+        output.elapsed_ms = allowance.as_millis() as u64;
+        Ok(output)
+    });
+    assert_eq!(calls, 1);
+    if !publish {
+        let reasons: Vec<_> = verdict.failures.iter().map(|f| f.reason.as_str()).collect();
+        assert!(
+            reasons.iter().any(|reason| reason.contains("build readiness was not published")),
+            "{reasons:?}"
+        );
+        println!("{reasons:?}");
+        assert!(!verdict.passed);
+        assert!(repo.directory.path().join("target/build-ran").is_file());
+        assert_eq!(repo.receipts(), 0);
+        return;
+    }
     let unit = "loop/tables/units.toml#unit[0]";
     let failure = verdict.failures.iter().find(|failure| failure.unit == unit).unwrap();
     let elapsed = (verdict.cost.build_seconds * 1000.0).round() as u64;
@@ -47,7 +187,7 @@ fn a_build_timeout_names_the_shared_allowance_and_unreached_test_phase() {
         format!("budget-exceeded: shared build budget of 1000 ms exhausted after {elapsed} ms of build time while building {unit}; test result unavailable; increase --build-budget-ms or reduce this build"),
     );
     assert!(failure.reason.contains("Compiling leaf"), "{}", failure.reason);
-    assert!((900..5000).contains(&elapsed), "{elapsed}");
+    assert_eq!(elapsed, 1000);
     assert_eq!(verdict.cost.test_seconds, 0.0);
     assert_eq!(verdict.not_started.len(), 1);
     assert_eq!(verdict.not_started[0].unit, "loop/tables/units.toml#unit[1]");
@@ -188,15 +328,28 @@ fn sleep_and_a_processor_budget_under_contention_pass() {
     table(&repo, &[("i=0; while [ $i -lt 1000 ]; do i=$((i+1)); done", 500)]);
     let verdict = crate::gate::gate_with(&repo.options(), |root, command, remaining| {
         invoked.set(true);
-        use std::io::{BufRead, BufReader};
-        let mut competitor = crate::test_environment::command("python3")
-            .args(["-c", "import os,time; os.write(1,b'ready\\n'); end=time.monotonic()+1\nwhile time.monotonic()<end: pass"])
-            .stdout(std::process::Stdio::piped()).spawn().unwrap();
-        let mut ready = String::new();
-        BufReader::new(competitor.stdout.take().unwrap()).read_line(&mut ready).unwrap();
-        assert_eq!(ready, "ready\n");
-        let output = process::shell(root, command, Instant::now() + remaining);
-        competitor.wait().unwrap();
+        let mut competitor = crate::test_environment::command("python3");
+        competitor.args([
+            "-c",
+            "import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); end=time.monotonic()+1\nwhile time.monotonic()<end: pass\ntime.sleep(60)",
+            "target/competitor-ready",
+        ]).current_dir(root);
+        let ready = root.join("target/competitor-ready");
+        let mut output = None;
+        let deadline = Instant::now() + FIXTURE_WAIT;
+        let load = process::run_until(
+            competitor,
+            || {
+                if ready.exists() && output.is_none() {
+                    output = Some(process::shell(root, command, Instant::now() + remaining));
+                    return true;
+                }
+                Instant::now() >= deadline
+            },
+            true,
+        )?;
+        let output = output
+            .ok_or_else(|| format!("competitor readiness was not published: {}", load.log))?;
         if let Ok(o) = &output {
             println!("CONTENTION processor={} ms wall={} ms", o.cpu_ms, o.elapsed_ms);
         }

@@ -138,7 +138,7 @@ fn fixed_tool_audit_accepts_cargo_artifact_paths() {
 }
 
 #[test]
-#[ignore = "the whole-table policy runs this audit with its existing discovery"]
+#[ignore = "the hourly whole-table policy shares its discovery with this audit"]
 fn unit_commands_open_only_declared_tool_paths() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     audit(root, &Units::load(root, None).unwrap());
@@ -261,22 +261,37 @@ pub(crate) fn audit(root: &Path, units: &Units) {
 }
 
 #[test]
-fn tool_path_audit_selects_and_keys_a_fixed_lookup_in_another_package() {
+fn fixed_lookup_in_another_package_selects_the_hourly_audit_and_invalidates_policy() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let real_units = Units::load(root, None).unwrap();
+    let policy = real_units
+        .units
+        .iter()
+        .find(|u| {
+            u.gate() && u.check == "cargo test -p exact-loop --lib units::table_checks::blocking_"
+        })
+        .unwrap();
     let auditor = real_units
         .units
         .iter()
-        .find(|unit| unit.check == "cargo test -p exact-loop --lib units::table_checks")
+        .find(|u| {
+            !u.gate()
+                && u.check
+                    == concat!(
+                        "cargo test -p exact-loop --lib units::table_checks ",
+                        "-- --skip units::table_checks::blocking_"
+                    )
+        })
         .unwrap();
     let repo = crate::tests::Repo::new();
     let root = repo.directory.path();
     repo.write(
         "loop/tables/units.toml",
         &format!(
-            "[[unit]]\ncheck = 'true # audit'\ngate = true\nbudget_ms = 100\npaths = {:?}\n\n\
+            "[[unit]]\ncheck = 'true # policy'\ngate = true\nbudget_ms = 100\npaths = {:?}\n\n\
+             [[unit]]\ncheck = 'true # audit'\ngate = false\npaths = {:?}\n\n\
              [[unit]]\ncheck = 'true # spare'\ngate = false\npackage = 'spare'\n",
-            auditor.paths
+            policy.paths, auditor.paths
         ),
     );
     repo.commit();
@@ -290,7 +305,7 @@ fn tool_path_audit_selects_and_keys_a_fixed_lookup_in_another_package() {
             "main",
         )
         .unwrap();
-        inputs.key(&units, &units.units[0], "true # audit", "fixture", &|_| false)
+        inputs.key(&units, &units.units[0], "true # policy", "fixture", &|_| false)
     };
     let before = key();
     let path = "spare/src/lookup.rs";
@@ -298,9 +313,12 @@ fn tool_path_audit_selects_and_keys_a_fixed_lookup_in_another_package() {
     let selection = units.select(&[path.into()].into(), |_| false, false, None);
     let receipt_changed = before != key();
     assert!(
-        selection.gate.contains(&0) && receipt_changed,
-        "a new fixed lookup must select the audit and change its receipt; receipt_changed={receipt_changed}; selected={:?}",
-        selection.gate
+        selection.gate.contains(&0)
+            && selection.hourly.iter().any(|(index, _)| *index == 1)
+            && receipt_changed,
+        "a new fixed lookup must select the hourly audit and invalidate the policy receipt; receipt_changed={receipt_changed}; blocking={:?}; hourly={:?}",
+        selection.gate,
+        selection.hourly
     );
 }
 

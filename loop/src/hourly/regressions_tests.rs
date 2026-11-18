@@ -31,7 +31,12 @@ fn preparation_and_early_check_share_resource_admission() {
     let repo = Repo::new();
     repo.write(
         "leaf/src/main.rs",
-        "fn main() { std::thread::sleep(std::time::Duration::from_millis(900)); }\n",
+        r#"fn main() {
+    std::fs::create_dir("target/cache-held").unwrap();
+    std::fs::write("target/early-ran", "checked").unwrap();
+    std::fs::remove_dir("target/cache-held").unwrap();
+}
+"#,
     );
     repo.write(
         "loop/tables/units.toml",
@@ -44,7 +49,7 @@ builds = "The fixture uses its private output directory."
 exclusive = ["cache:held"]
 [[unit]]
 check = "cargo test --offline -p leaf --lib"
-build_prepare = "sleep 0.9"
+build_prepare = "mkdir target/cache-held && touch target/prepared && rmdir target/cache-held"
 gate = false
 paths = ["leaf"]
 builds = "Preparation holds the fixture cache."
@@ -53,24 +58,30 @@ exclusive = ["build-directory", "cache:held"]
     );
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
-    let (record, _) = super::hourly_run(
-        repo.directory.path(),
-        repo.cache.path(),
-        3,
-        1,
-        |root, units, commands, start| super::parallel(root, units, commands, start, 3, 1),
-    )
-    .unwrap();
-    assert!(record.passed, "{record:?}");
-    let prepared =
-        record.commands.iter().find(|c| c.command == "cargo test --offline -p leaf --lib").unwrap();
-    let early = record.commands.iter().find(|c| c.command.starts_with("cargo run")).unwrap();
-    assert!(
-        prepared.build_start_offset_seconds + prepared.build_seconds
-            <= early.build_start_offset_seconds
-            || early.start_offset_seconds + early.seconds <= prepared.build_start_offset_seconds,
-        "preparation overlaps the same resource: {prepared:?}\n{early:?}"
+    let root = repo.directory.path();
+    let units = Units::load(root, None).unwrap();
+    let commands = super::commands_for(&units);
+    let mut jobs = super::jobs_for(&units, &commands);
+    let command = |name| commands.iter().position(|row| row.command == name).unwrap();
+    let early = command("cargo run --offline -p leaf --bin leaf");
+    let prepared = command("cargo test --offline -p leaf --lib");
+    assert_eq!(super::schedule::next(&jobs, &[prepared], &[early]), None);
+    jobs[prepared].exclusive.retain(|name| name != "cache:held");
+    assert_eq!(
+        super::schedule::next(&jobs, &[prepared], &[early]),
+        Some(prepared),
+        "removing the shared resource must admit an overlap"
     );
+    let (record, _) =
+        super::hourly_run(root, repo.cache.path(), 3, 1, |root, units, commands, start| {
+            super::parallel(root, units, commands, start, 3, 1)
+        })
+        .unwrap();
+    assert!(record.passed, "{record:?}");
+    assert_eq!(record.commands[prepared].test_cases, 1);
+    assert!(root.join("target/prepared").is_file());
+    assert_eq!(std::fs::read_to_string(root.join("target/early-ran")).unwrap(), "checked");
+    assert!(!root.join("target/cache-held").exists());
 }
 
 #[test]
@@ -368,9 +379,9 @@ fn main() {{
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/browser/cargo.rs")
         ),
     );
-    let mut command = crate::test_environment::command("cargo");
+    crate::test_environment::link_registry(repo.directory.path()).unwrap();
+    let mut command = crate::test_environment::command_in("cargo", repo.directory.path());
     command
-        .current_dir(repo.directory.path())
         .args(["test", "--offline", "-p", "leaf", "--test", "tool"])
         .env("CARGO_TARGET_DIR", repo.directory.path().join("private"));
     let output = command.output().unwrap();
@@ -543,20 +554,64 @@ fn private_cargo_keeps_an_outside_fixture_in_its_own_target() {
 
 #[test]
 fn private_guards_keep_nested_fixture_domains_separate() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let storage = tempfile::tempdir_in(root.join("target")).unwrap();
-    let mut guard = super::artifacts::Guard::new(root, storage.path(), true, 1).unwrap();
-    guard.own_target(&root.join("target/loop20-guard-domain"));
+    let repo = Repo::new();
+    let root = repo.directory.path();
+    let mut guard = super::artifacts::Guard::new(root, repo.cache.path(), true, 1).unwrap();
+    guard.own_target(&root.join("target/private-guard"));
     let executable = std::env::current_exe().unwrap().to_string_lossy().replace('\'', "'\\''");
-    for test in [
+    let tests = [
         "hourly::regressions_tests::early_private_target_cannot_be_overridden_by_nested_cargo",
         "hourly::regressions_tests::fixed_tool_path_must_name_the_executable_this_row_built",
         "hourly::regressions_tests::private_rows_keep_only_declared_native_cache_outputs",
         "hourly::schedule::checks::resource_tests::an_independent_resource_starts_beside_real_compilation",
-    ] {
-        let output = guard.shell(&format!("'{executable}' --exact {test} --nocapture"), std::time::Instant::now() + std::time::Duration::from_secs(60)).unwrap();
-        assert!(output.success, "{test}: {}", output.log);
+    ];
+    for test in tests {
+        let command = format!("'{executable}' --exact --nocapture {test}");
+        let output = nested_guard(&guard, &command, test, crate::tests::FIXTURE_WAIT).unwrap();
+        assert!(output.success && output.log.contains("1 passed; 0 failed"), "{}", output.log);
     }
+}
+
+fn nested_guard(
+    guard: &super::artifacts::Guard,
+    command: &str,
+    event: &str,
+    bound: std::time::Duration,
+) -> Result<crate::process::Output, String> {
+    let groups = crate::tests::FixtureGroups::new();
+    let command = format!("EXACT_LOOP_FIXTURE_GROUPS='{}' {command}", groups.path().display());
+    let output = guard.shell(&command, std::time::Instant::now() + bound)?;
+    if output.timed_out {
+        let stopped = groups.reap_abandoned();
+        return Err(format!("nested guard completion was not published for {event} within {bound:?}; stopped {stopped} separate groups"));
+    }
+    Ok(output)
+}
+
+#[test]
+fn a_nested_guard_without_completion_names_the_missing_event() {
+    let repo = Repo::new();
+    let guard =
+        super::artifacts::Guard::new(repo.directory.path(), repo.cache.path(), true, 1).unwrap();
+    let executable = std::env::current_exe().unwrap().to_string_lossy().replace('\'', "'\\''");
+    let seed = "hourly::regressions_tests::nested_guard_never_completes";
+    let command = format!("'{executable}' --ignored --exact {seed}");
+    let error =
+        nested_guard(&guard, &command, seed, std::time::Duration::from_secs(3)).err().unwrap();
+    assert!(error.contains("nested guard completion was not published"), "{error}");
+    assert!(error.ends_with("stopped 1 separate groups"), "{error}");
+    println!("{error}");
+}
+
+#[test]
+#[ignore = "subprocess entry for the missing nested-guard event"]
+fn nested_guard_never_completes() {
+    let root = std::env::current_dir().unwrap();
+    let _ = crate::process::shell(
+        &root,
+        "sleep 60",
+        std::time::Instant::now() + crate::tests::FIXTURE_WAIT,
+    );
 }
 
 #[test]
@@ -618,8 +673,7 @@ fn dispatch_linking_rows_own_their_outputs() {
         panic!("both linking rows must run");
     };
     assert!(shell.resources.is_empty() && interim.resources.is_empty());
-    assert!(shell.start_offset_seconds < interim.start_offset_seconds + interim.seconds);
-    assert!(interim.start_offset_seconds < shell.start_offset_seconds + shell.seconds);
+    assert_ne!(shell.worker, interim.worker);
     assert_eq!(interim.status, "passed");
     assert_eq!(shell.status, "awaited");
     assert!(shell.log_tail.as_deref().unwrap().contains("copied code reached"));

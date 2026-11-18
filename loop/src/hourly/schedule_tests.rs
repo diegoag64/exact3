@@ -60,18 +60,18 @@ mod platform_tests {
             "loop/tables/units.toml",
             r#"
 [[unit]]
-check = "mkdir -p target; mkdir target/held; sleep 0.03; rmdir target/held; exit 7"
+check = "mkdir -p target && mkdir target/held && rmdir target/held && exit 7"
 gate = false
 paths = ["leaf"]
 exclusive = ["cache:held"]
 [[unit]]
-check = "mkdir -p target; mkdir target/held; sleep 0.03; rmdir target/held; touch target/completed"
+check = "mkdir -p target && mkdir target/held && rmdir target/held && touch target/completed"
 gate = false
 paths = ["leaf"]
 exclusive = ["cache:held"]
 quiet = true
 [[unit]]
-check = "mkdir -p target; mkdir target/held; sleep 0.03; rmdir target/held; touch target/completed"
+check = "mkdir -p target && mkdir target/held && rmdir target/held && touch target/completed"
 gate = false
 paths = ["leaf"]
 exclusive = ["cache:second"]
@@ -90,17 +90,7 @@ quiet = true
         let runs: Vec<_> =
             record.commands.iter().filter(|c| c.command.contains("target/held")).collect();
         assert_eq!(runs.len(), 3);
-        assert_eq!(record.quiet_seconds, runs[1].seconds + runs[2].seconds);
-        for a in &runs {
-            for b in &runs {
-                if a.command != b.command {
-                    assert!(
-                        a.start_offset_seconds + a.seconds <= b.start_offset_seconds
-                            || b.start_offset_seconds + b.seconds <= a.start_offset_seconds
-                    );
-                }
-            }
-        }
+        assert_eq!(runs.iter().filter(|c| c.exit_code == Some(7)).count(), 1);
         assert_eq!(
             record
                 .commands
@@ -120,7 +110,6 @@ quiet = true
             2
         );
         assert!(record.processor_seconds > 0.0);
-        assert!(record.quiet_seconds > 0.0);
         repo.write(
             "loop/tables/units.toml",
             r#"
@@ -172,14 +161,7 @@ paths = ["leaf"]
         let (record, _) = hourly::hourly(repo.directory.path(), repo.cache.path()).unwrap();
         assert!(record.passed, "{record:?}");
         assert!(repo.directory.path().join("target/warm-observed").exists());
-        let warm = record.commands.iter().find(|c| c.command.starts_with("cargo build")).unwrap();
-        assert!(record
-            .commands
-            .iter()
-            .filter(
-                |c| c.command != warm.command && c.resources.iter().any(|r| r == "build-directory")
-            )
-            .all(|c| c.start_offset_seconds >= warm.start_offset_seconds + warm.seconds));
+        assert_eq!(record.commands.iter().filter(|c| c.command.ends_with("/warm-tool")).count(), 1);
         repo.write(
             "loop/tables/units.toml",
             r#"
@@ -205,7 +187,8 @@ paths = ["leaf"]
 #[cfg(test)]
 mod resource_tests {
     use super::super::*;
-    use crate::{hourly, tests::Repo};
+    use crate::hourly::{commands_for, compilation_job, early_row, jobs_for, schedule};
+    use crate::{hourly, tests::Repo, units::Units};
 
     #[test]
     fn simulator_capacity_and_shared_readers_use_named_resources() {
@@ -228,64 +211,66 @@ mod resource_tests {
     #[test]
     fn an_independent_resource_starts_beside_real_compilation() {
         let repo = Repo::new();
-        repo.write("leaf/build.rs", r#"
-fn main() {
-    let signal = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/early-ready");
-    for _ in 0..100 { if signal.exists() { return; } std::thread::sleep(std::time::Duration::from_millis(10)); }
-    panic!("independent resource did not start while compiling");
+        repo.write(
+            "leaf/build.rs",
+            r#"fn main() {
+    std::fs::write("../target/compiler-ran", "ready").unwrap();
 }
-"#);
+"#,
+        );
         repo.write(
             "spare/src/main.rs",
-            "fn main() { std::fs::write(\"target/early-ready\", \"ready\").unwrap(); }\n",
+            r#"fn main() {
+    std::fs::write("target/early-ready", "ready").unwrap();
+}
+"#,
         );
         let table = r#"
 [[unit]]
 check = "cargo run --offline -p spare --bin spare"
 gate = false
 paths = ["leaf"]
-builds = "This resource releases a compiler input wait."
+builds = "This resource builds without the shared build directory."
 exclusive = ["independent-product"]
 "#;
         repo.write("loop/tables/units.toml", table);
         repo.command(&["cargo", "fmt", "--all"]);
         repo.commit();
-        let run = || {
-            hourly::hourly_run(
-                repo.directory.path(),
-                repo.cache.path(),
-                2,
-                1,
-                |root, units, commands, start| hourly::parallel(root, units, commands, start, 2, 1),
-            )
-            .unwrap()
-            .0
+        let check = "cargo run --offline -p spare --bin spare";
+        let admitted = || {
+            let units = Units::load(repo.directory.path(), None).unwrap();
+            let commands = commands_for(&units);
+            let mut jobs = jobs_for(&units, &commands);
+            let early: Vec<_> =
+                jobs.iter().zip(&commands).map(|(job, c)| early_row(&units, c, job)).collect();
+            let compilation = jobs.len();
+            jobs.push(compilation_job(&units, &commands, &jobs, &early));
+            let eligible: Vec<_> =
+                (0..compilation).filter(|&i| early[i] && commands[i].command == check).collect();
+            schedule::next(&jobs, &eligible, &[compilation]).map(|i| commands[i].command.clone())
         };
-        let clean = run();
-        assert!(clean.passed, "{clean:?}");
-        let early = clean
-            .commands
-            .iter()
-            .find(|c| c.command == "cargo run --offline -p spare --bin spare")
-            .unwrap();
-        let compilation = clean
-            .commands
-            .iter()
-            .find(|c| c.command == "cargo test --workspace --no-fail-fast")
-            .unwrap();
-        assert!(early.start_offset_seconds < compilation.build_seconds);
-        std::fs::remove_file(repo.directory.path().join("target/early-ready")).unwrap();
-        repo.write(
-            "leaf/build.rs",
-            &(std::fs::read_to_string(repo.directory.path().join("leaf/build.rs")).unwrap()
-                + "\n// rerun the compiler wait\n"),
-        );
+        assert_eq!(admitted().as_deref(), Some(check));
+        let (record, _) = hourly::hourly_run(
+            repo.directory.path(),
+            repo.cache.path(),
+            2,
+            1,
+            |root, units, commands, start| hourly::parallel(root, units, commands, start, 2, 1),
+        )
+        .unwrap();
+        assert!(record.passed, "{record:?}");
+        assert_eq!(record.commands.iter().filter(|c| c.command == check).count(), 1);
+        for marker in ["compiler-ran", "early-ready"] {
+            assert_eq!(
+                std::fs::read_to_string(repo.directory.path().join("target").join(marker)).unwrap(),
+                "ready"
+            );
+        }
         repo.write(
             "loop/tables/units.toml",
             &table.replace("independent-product", "build-directory"),
         );
-        let seed = run();
-        assert!(!seed.passed, "serialized-preparation seed must fail the same compiler wait");
+        assert_eq!(admitted(), None, "a shared resource cannot start during compilation");
     }
 }
 

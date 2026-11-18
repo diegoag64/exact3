@@ -165,7 +165,11 @@ fn hourly_run(
     let revision = capture(&root, &["git", "rev-parse", "HEAD"], &[], None)?.trim().to_string();
     let (tree, _) = tree_id(&root, None)?;
     let units = Units::load(&root, None)?;
-    crate::gate::deps_files(&units.build, crate::BUILD_FILES)?;
+    crate::gate::deps_files(
+        &units.build,
+        crate::BUILD_FILES,
+        Instant::now() + Duration::from_secs(30),
+    )?;
     let mut commands = commands_for(&units);
     let start = Instant::now();
     let load_before = capture(&root, &["uptime"], &[], None)?.trim().to_string();

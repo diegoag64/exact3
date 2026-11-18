@@ -125,6 +125,7 @@ fn the_queue_cli_reports_landing_cost_and_reuses_the_worktree_pass() {
     let cache = tempfile::tempdir().unwrap();
     let root = repo.path();
     support::isolate_cargo(root);
+    fs::write(root.join(".gitignore"), "target/\n").unwrap();
     fs::create_dir_all(root.join("loop/tables")).unwrap();
     fs::create_dir(root.join("input")).unwrap();
     fs::write(root.join("input/value"), "original\n").unwrap();
@@ -135,7 +136,7 @@ fn the_queue_cli_reports_landing_cost_and_reuses_the_worktree_pass() {
     .unwrap();
     fs::write(
         root.join("owners.toml"),
-        ["input", "loop", "owners.toml"]
+        [".gitignore", "input", "loop", "owners.toml"]
             .iter()
             .map(|p| format!("[[owner]]\npath = {p:?}\nowner = 'fixture'\n"))
             .collect::<String>(),
@@ -185,12 +186,47 @@ fn the_queue_cli_reports_landing_cost_and_reuses_the_worktree_pass() {
     let record: serde_json::Value =
         serde_json::from_slice(&fs::read(landed["qualification"].as_str().unwrap()).unwrap())
             .unwrap();
-    assert!(record["wall_ms"].as_u64().unwrap() <= landed["wall_ms"].as_u64().unwrap());
     assert_eq!(record["cost"]["units_run"], 0);
-    for phase in ["authorization", "merge", "integration", "gate"] {
-        assert!(record["phase_seconds"][phase].as_f64().unwrap() > 0.0);
-    }
     #[cfg(debug_assertions)]
     assert!(record["gate"]["work_counts"]["git_subprocesses"].as_u64().unwrap() > 0);
-    assert!(landed["phase_seconds"]["ref_update"].as_f64().unwrap() > 0.0);
+    assert_eq!(queue_timing(&record, &landed), Ok(()));
+    for bad in [serde_json::json!(0), serde_json::json!(-1), serde_json::Value::Null] {
+        let mut seed = record.clone();
+        seed["phase_seconds"]["gate"] = bad;
+        assert_eq!(queue_timing(&seed, &landed), Err("record gate duration".into()));
+    }
+    let mut seed = landed.clone();
+    seed["phase_seconds"]["ref_update"] = serde_json::json!(0);
+    assert_eq!(queue_timing(&record, &seed), Err("verdict ref_update duration".into()));
+    let mut seed = record.clone();
+    seed["wall_ms"] = serde_json::json!(landed["wall_ms"].as_u64().unwrap() + 1);
+    assert_eq!(queue_timing(&seed, &landed), Err("record exceeds verdict wall time".into()));
+}
+
+fn queue_timing(record: &serde_json::Value, verdict: &serde_json::Value) -> Result<(), String> {
+    let phases = ["authorization", "merge", "integration", "gate"];
+    for (name, timing, ref_update) in [("record", record, false), ("verdict", verdict, true)] {
+        let check = |phase: &str, seconds: &serde_json::Value| {
+            if seconds.as_f64().is_some_and(|n| n.is_finite() && n > 0.0) {
+                Ok(())
+            } else {
+                Err(format!("{name} {phase} duration"))
+            }
+        };
+        for phase in phases {
+            check(phase, &timing["phase_seconds"][phase])?;
+        }
+        if ref_update {
+            check("ref_update", &timing["phase_seconds"]["ref_update"])?;
+        }
+        for (phase, duration) in timing["phase_seconds"].as_object().unwrap() {
+            check(phase, duration)?;
+        }
+    }
+    let stored = record["wall_ms"].as_u64().ok_or("record wall time")?;
+    let elapsed = verdict["wall_ms"].as_u64().ok_or("verdict wall time")?;
+    if stored > elapsed {
+        return Err("record exceeds verdict wall time".into());
+    }
+    Ok(())
 }

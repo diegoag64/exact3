@@ -70,6 +70,7 @@ fn measure_writes_five_readings_and_only_budget_values_and_failed_checks_write_n
 fn check_json_has_no_selection_counters() {
     let root = tempfile::tempdir().unwrap();
     support::isolate_cargo(root.path());
+    std::fs::write(root.path().join(".gitignore"), "target/\n").unwrap();
     let git = support::command_in("git", root.path()).args(["init", "-q"]).output().unwrap();
     assert!(git.status.success());
     let output = support::command_in(env!("CARGO_BIN_EXE_exact-loop"), root.path())

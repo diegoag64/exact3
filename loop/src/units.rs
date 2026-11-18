@@ -630,6 +630,18 @@ fn packages(root: &Path, deadline: Option<Instant>) -> Result<Packages, String> 
     if !root.join("Cargo.toml").exists() {
         return Ok((BTreeMap::new(), PathBuf::new()));
     }
+    #[cfg(test)]
+    let workspace = root;
+    #[cfg(test)]
+    let fixture = crate::tests::metadata_fixture(root, deadline)?;
+    #[cfg(test)]
+    let mirror = fixture
+        .as_ref()
+        .map(|directory| directory.path().canonicalize())
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    #[cfg(test)]
+    let root = mirror.as_deref().unwrap_or(root);
     let text =
         capture(root, &["cargo", "metadata", "--format-version", "1", "--offline"], &[], deadline)?;
     let metadata: Metadata =
@@ -672,7 +684,10 @@ fn packages(root: &Path, deadline: Option<Instant>) -> Result<Packages, String> 
             },
         );
     }
-    Ok((packages, metadata.build_directory.unwrap_or(metadata.target_directory)))
+    let build = metadata.build_directory.unwrap_or(metadata.target_directory);
+    #[cfg(test)]
+    let build = workspace.join(build.strip_prefix(root).unwrap_or(&build));
+    Ok((packages, build))
 }
 
 /// A change to one of these can affect any unit.

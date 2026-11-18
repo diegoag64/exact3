@@ -134,6 +134,7 @@ fn added_marker_processor_cost() {
                 &inputs,
                 None,
                 &crate::work::Work::default(),
+                &[],
             )
             .unwrap()
         };

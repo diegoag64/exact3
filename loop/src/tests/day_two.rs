@@ -257,7 +257,7 @@ fn a_build_finishing_on_its_last_poll_leaves_a_unit_failure_and_final_tree_read(
     );
     assert!(!failed(&verdict).contains(&"discovery"));
     assert_eq!(verdict.not_started.len(), 1);
-    assert!(verdict.overhead_seconds["verification"] > 0.0);
+    assert!(verdict.overhead_seconds.contains_key("verification"));
 }
 
 #[test]

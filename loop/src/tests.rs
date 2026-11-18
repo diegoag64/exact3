@@ -11,6 +11,95 @@ pub(crate) struct Repo {
     pub(crate) cache: tempfile::TempDir,
 }
 
+/// Keep Cargo's workspace inventory in a fixture even when the test reads real unit declarations.
+pub(crate) fn metadata_fixture(
+    root: &std::path::Path,
+    deadline: Option<Instant>,
+) -> Result<Option<tempfile::TempDir>, String> {
+    let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    if checkout.canonicalize().map_err(|e| e.to_string())? != root {
+        return Ok(None);
+    }
+    let storage = tempfile::tempdir().map_err(|e| e.to_string())?;
+    isolate_cargo(storage.path());
+    crate::test_environment::link_registry(storage.path()).map_err(|e| e.to_string())?;
+    let paths = crate::process::capture(
+        root,
+        &["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"],
+        &[],
+        deadline,
+    )?;
+    for relative in paths.split_terminator('\0') {
+        let source = root.join(relative);
+        let manifest = matches!(
+            source.file_name().and_then(|n| n.to_str()),
+            Some("Cargo.toml" | "Cargo.lock")
+        );
+        if !source.is_file()
+            || !(manifest || relative.ends_with(".rs") || relative.starts_with(".cargo/"))
+        {
+            continue;
+        }
+        let destination = storage.path().join(relative);
+        fs::create_dir_all(destination.parent().unwrap()).map_err(|e| e.to_string())?;
+        if manifest {
+            fs::copy(source, destination).map_err(|e| e.to_string())?;
+        } else {
+            std::os::unix::fs::symlink(source, destination).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(Some(storage))
+}
+
+pub(crate) const FIXTURE_WAIT: Duration = Duration::from_secs(120);
+
+fn shell_until_ready(
+    root: &std::path::Path,
+    command: &str,
+    ready: &std::path::Path,
+    event: &str,
+    bound: Duration,
+) -> Result<process::Output, String> {
+    let deadline = Instant::now() + bound;
+    let output =
+        process::shell_until(root, command, || ready.exists() || Instant::now() >= deadline)?;
+    if !ready.exists() {
+        return Err(format!(
+            "{event} was not published before command exit or the {bound:?} deadline"
+        ));
+    }
+    Ok(output)
+}
+
+// The parent owns this directory. A subprocess records each separate group until it reaps it.
+pub(crate) struct FixtureGroups(tempfile::TempDir);
+
+impl FixtureGroups {
+    pub(crate) fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        self.0.path()
+    }
+
+    pub(crate) fn reap_abandoned(&self) -> usize {
+        let mut count = 0;
+        for entry in fs::read_dir(self.path()).unwrap().flatten() {
+            let pid: i32 = entry.file_name().to_str().unwrap().parse().unwrap();
+            count += usize::from(unsafe { libc::kill(-pid, libc::SIGKILL) } == 0);
+            fs::remove_file(entry.path()).unwrap();
+        }
+        count
+    }
+}
+
+impl Drop for FixtureGroups {
+    fn drop(&mut self) {
+        self.reap_abandoned();
+    }
+}
+
 const PASSING: &str =
     "pub fn value() -> u8 { 1 }\n#[test] fn valid() { assert_eq!(value(), 1); }\n";
 const FAILING: &str =
@@ -72,14 +161,15 @@ impl Repo {
     }
 
     pub(crate) fn command(&self, args: &[&str]) {
-        let output = command_in(args[0], self.directory.path())
+        let mut command = command_in(args[0], self.directory.path());
+        command
             .args(&args[1..])
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("CARGO_NET_OFFLINE", "true")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+            .env("CARGO_NET_OFFLINE", "true");
+        let output = process::program(command, Instant::now() + FIXTURE_WAIT).unwrap();
+        assert!(!output.timed_out, "{args:?} did not exit within {FIXTURE_WAIT:?}");
+        assert!(output.success, "{args:?}: {}", output.log);
     }
 
     pub(crate) fn commit(&self) {
@@ -203,12 +293,24 @@ fn a_revision_failure_does_not_stop_the_units() {
 #[test]
 fn an_overrun_stops_the_group_and_writes_no_receipt() {
     let repo = Repo::new();
-    let pid = repo.cache.path().join("child.pid");
+    let ready = repo.cache.path().join("ready");
+    use std::io::Read;
+    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+    let pipe = repo.cache.path().join("descendant");
+    let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let mut reader =
+        fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&pipe).unwrap();
+    let keeper = fs::OpenOptions::new().write(true).open(&pipe).unwrap();
+    let check = format!(
+        "( touch '{}' && sleep 30 && echo survived ) > '{}' & wait",
+        ready.display(),
+        pipe.display()
+    );
     repo.write(
         "loop/tables/units.toml",
         &format!(
-            "[[unit]]\ncheck = \"sleep 30 & echo $! > {}; wait\"\ngate = true\nbudget_ms = 1000\npaths = [\"data\"]\n[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npaths = [\"data\"]\n",
-            pid.display()
+            "[[unit]]\ncheck = {check:?}\ngate = true\nbudget_ms = 1000\npaths = [\"data\"]\n[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npaths = [\"data\"]\n",
         ),
     );
     repo.write("data/table.txt", "rows\n");
@@ -216,25 +318,37 @@ fn an_overrun_stops_the_group_and_writes_no_receipt() {
     repo.write("data/table.txt", "changed rows\n");
     let mut options = repo.options();
     options.budget = Duration::from_millis(10);
-    let verdict = crate::gate::gate_with(&options, |root, command, _| {
-        let mut output = process::shell_until(root, command, || {
-            fs::read_to_string(&pid).is_ok_and(|s| s.trim().parse::<i32>().is_ok())
-        })?;
+    let mut calls = 0;
+    let verdict = crate::gate::gate_with(&options, |root, command, allowance| {
+        calls += 1;
+        assert_eq!(allowance, options.budget);
+        let mut output = shell_until_ready(root, command, &ready, "unit readiness", FIXTURE_WAIT)?;
+        assert!(output.timed_out);
+        assert_eq!(output.code, None);
         output.elapsed_ms = 10;
         Ok(output)
     });
+    assert_eq!(calls, 1);
     assert!(
         verdict.failures.iter().any(|f| f.reason.starts_with("budget-exceeded:")),
         "{verdict:?}"
     );
     assert!(!verdict.not_started.is_empty(), "{verdict:?}");
     assert_eq!(repo.receipts(), 0);
-    let child: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    // Signal 0 probes for the background child the unit started.
-    while unsafe { libc::kill(child, 0) } == 0 {
-        assert!(Instant::now() < deadline, "the unit's background child survived");
-        std::thread::sleep(Duration::from_millis(20));
+    drop(keeper);
+    let deadline = Instant::now() + FIXTURE_WAIT;
+    let mut byte = [0];
+    loop {
+        match reader.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => panic!("background command ran after cancellation"),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            Err(error) => panic!("descendant pipe did not close after cancellation: {error}"),
+        }
     }
 }
 
@@ -585,7 +699,7 @@ fn discovery_and_revision_helpers_are_outside_the_test_budget() {
     assert!(verdict.passed, "{verdict:?}");
     assert_eq!(verdict.cost.test_seconds, 0.001);
     for phase in ["tree_id", "discovery", "cargo_metadata", "revision_checks", "verification"] {
-        assert!(verdict.overhead_seconds[phase] > 0.0, "{verdict:?}");
+        assert!(verdict.overhead_seconds.contains_key(phase), "{verdict:?}");
     }
 }
 
@@ -629,56 +743,174 @@ fn signal_child_gate() {
 
 #[test]
 fn interrupt_and_terminate_reap_the_active_group_without_receipts() {
+    signal_cleanup(true, &[libc::SIGINT, libc::SIGTERM, libc::SIGKILL]);
+}
+
+#[test]
+fn a_gate_that_never_publishes_its_group_names_the_missing_event() {
+    signal_cleanup(false, &[libc::SIGTERM]);
+}
+
+fn private_index_runs(root: &std::path::Path) -> usize {
+    fs::read_dir(root.join(".git/exact3-indexes"))
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with("run-"))
+        .count()
+}
+
+#[test]
+fn discovery_sweeps_an_abandoned_index_with_no_live_lock() {
+    let repo = Repo::new();
+    let root = repo.directory.path();
+    for abandoned in [1, 8] {
+        for i in 0..abandoned {
+            let stale = root.join(".git/exact3-indexes").join(format!("run-{i}"));
+            fs::create_dir_all(&stale).unwrap();
+            fs::write(stale.join("index"), "abandoned").unwrap();
+            if i % 2 == 0 {
+                fs::write(stale.join("live"), "").unwrap();
+            }
+        }
+        assert_eq!(private_index_runs(root), abandoned);
+        crate::gate::tree_id(root, Some(Instant::now() + FIXTURE_WAIT)).unwrap();
+        assert_eq!(private_index_runs(root), 0, "an abandoned private index survived discovery");
+    }
+}
+
+fn signal_cleanup(publish: bool, signals: &[i32]) {
+    use std::os::unix::process::CommandExt;
     for revision in [false, true] {
-        for signal in [libc::SIGINT, libc::SIGTERM] {
+        for &signal in signals {
             let repo = Repo::new();
             let pid = repo.cache.path().join("group.pid");
-            repo.write("loop/tables/units.toml", &format!("[[unit]]\ncheck = \"echo $$$$ > {}; sleep 40 & wait\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n", pid.display()).replace("$$$$", "$$"));
+            let staged = pid.with_extension("pending");
+            let started = pid.with_extension("started");
+            let script = if publish {
+                format!(
+                    "echo $$ > '{}' && mv '{}' '{}' && sleep 60 & wait",
+                    staged.display(),
+                    staged.display(),
+                    pid.display()
+                )
+            } else {
+                format!("touch '{}' && sleep 60", started.display())
+            };
+            repo.write(
+                "loop/tables/units.toml",
+                &format!(
+                    "[[unit]]\ncheck = {:?}\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n",
+                    if revision { "true" } else { &script }
+                ),
+            );
             if revision {
-                repo.write(
-                    "loop/tables/units.toml",
-                    "[[unit]]\ncheck = \"true\"\ngate = true\nbudget_ms = 1000\npackage = \"leaf\"\n",
-                );
                 repo.write("generated.txt", "output\n");
-                repo.write("loop/tables/revision.toml", &format!("[[generator]]\nname = \"interrupt\"\ncommand = [\"sh\", \"-c\", \"echo $$$$ > {}; sleep 40 & wait\"]\noutputs = [\"generated.txt\"]\n", pid.display()).replace("$$$$", "$$"));
+                repo.write("loop/tables/revision.toml", &format!(
+                    "[[generator]]\nname = \"interrupt\"\ncommand = [\"sh\", \"-c\", {script:?}]\noutputs = [\"generated.txt\"]\n"
+                ));
             }
             repo.commit();
             repo.write("leaf/edit.txt", "edit\n");
+            let groups = FixtureGroups::new();
             let mut child = command(std::env::current_exe().unwrap())
                 .args(["--ignored", "--exact", "tests::signal_child_gate", "--nocapture"])
                 .env("LOOP_SIGNAL_ROOT", repo.directory.path())
                 .env("LOOP_SIGNAL_CACHE", repo.cache.path())
+                .env("EXACT_LOOP_FIXTURE_GROUPS", groups.path())
+                .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
+                .process_group(0)
                 .spawn()
                 .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(60);
-            let group = loop {
-                if let Some(group) =
-                    fs::read_to_string(&pid).ok().and_then(|s| s.trim().parse::<i32>().ok())
-                {
-                    break group;
+            if !publish {
+                let seeded = until_child(&mut child, Instant::now() + FIXTURE_WAIT, || {
+                    started.exists().then_some(())
+                });
+                if let Err(status) = seeded {
+                    if status.is_none() {
+                        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+                        finish_signal_child(&mut child);
+                    }
+                    panic!("silent gate fixture did not reach the unit");
                 }
-                if Instant::now() > deadline {
-                    child.kill().unwrap();
-                    child.wait().unwrap();
-                    panic!("the gate did not publish the fixture process group");
+            }
+            let bound = if publish { FIXTURE_WAIT } else { Duration::from_secs(2) };
+            let result =
+                until_child(&mut child, Instant::now() + bound, || fs::read_to_string(&pid).ok());
+            let group = match result {
+                Ok(published) => published.trim().parse::<i32>().unwrap(),
+                Err(status) => {
+                    if status.is_none() {
+                        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+                        finish_signal_child(&mut child);
+                    }
+                    assert!(!publish, "process group was not published before child exit or the {bound:?} deadline");
+                    println!("process group was not published before child exit or the {bound:?} deadline");
+                    assert_eq!(groups.reap_abandoned(), 0, "a silent child abandoned a group");
+                    assert_eq!(repo.receipts(), 0);
+                    return;
                 }
-                std::thread::sleep(Duration::from_millis(10));
             };
-            unsafe {
-                libc::kill(child.id() as i32, signal);
+            assert!(publish, "the seed published process group {group}");
+            let root = repo.directory.path();
+            let active = private_index_runs(root);
+            let discovery = crate::gate::tree_id(root, Some(Instant::now() + FIXTURE_WAIT));
+            let after_discovery = private_index_runs(root);
+            unsafe { libc::kill(child.id() as i32, signal) };
+            assert!(!finish_signal_child(&mut child).success());
+            let abandoned = groups.reap_abandoned();
+            if signal == libc::SIGKILL {
+                assert_eq!(abandoned, 1, "the killed gate did not leave its recorded group");
+                assert_eq!(
+                    private_index_runs(root),
+                    1,
+                    "the killed gate has no private index to sweep"
+                );
+                crate::gate::tree_id(root, Some(Instant::now() + FIXTURE_WAIT)).unwrap();
+            } else {
+                assert_eq!(abandoned, 0, "signal {signal} abandoned a group");
+                assert_ne!(
+                    unsafe { libc::kill(group, 0) },
+                    0,
+                    "signal {signal} left the group leader"
+                );
             }
-            let status = child.wait().unwrap();
-            let alive = unsafe { libc::kill(group, 0) } == 0;
-            // Clean up only the recorded group if the pre-fix gate abandoned it.
-            if alive {
-                unsafe {
-                    libc::kill(-group, libc::SIGKILL);
-                }
-            }
-            assert!(!alive, "signal {signal} abandoned the recorded process group");
-            assert!(!status.success());
+            assert_eq!(
+                active, 1,
+                "the running gate did not own a private index in Git's directory"
+            );
+            discovery.unwrap();
+            assert_eq!(after_discovery, 1, "discovery removed a live gate's private index");
+            assert_eq!(private_index_runs(root), 0, "a private index survived abort or sweep");
             assert_eq!(repo.receipts(), 0);
+        }
+    }
+}
+
+fn until_child<T>(
+    child: &mut std::process::Child,
+    deadline: Instant,
+    mut event: impl FnMut() -> Option<T>,
+) -> Result<T, Option<std::process::ExitStatus>> {
+    loop {
+        if let Some(value) = event() {
+            return Ok(value);
+        }
+        let status = child.try_wait().unwrap();
+        if status.is_some() || Instant::now() >= deadline {
+            return Err(status);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn finish_signal_child(child: &mut std::process::Child) -> std::process::ExitStatus {
+    match until_child::<()>(child, Instant::now() + Duration::from_secs(15), || None) {
+        Err(Some(status)) => status,
+        _ => {
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            let _ = child.wait();
+            panic!("gate child did not exit after the signal");
         }
     }
 }

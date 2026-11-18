@@ -174,7 +174,7 @@ pub(crate) fn for_gate(
                 report.declare(units, &inputs, Some(cache))?;
                 let command = format!("scripts/gate --base {}", change.0);
                 for (file, line, category, fix) in
-                    format::refusals(root, change, units, &inputs, deadline, &work)?
+                    format::refusals(root, change, units, &inputs, deadline, &work, &[])?
                 {
                     report.finding(&file, line, category, &command);
                     report.findings.last_mut().unwrap().fix = Some(fix);
@@ -617,7 +617,7 @@ fn generators(
         let result = capture(view.path(), &args, &[("CARGO_TARGET_DIR", &target)], deadline);
         report.generators_checked += 1;
         if let Err(error) = result {
-            if error.starts_with("budget-exceeded") || error.starts_with("interrupted") {
+            if crate::process::stopped(&error) {
                 return Err(error);
             }
             report.finding(

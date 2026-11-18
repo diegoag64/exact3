@@ -146,3 +146,42 @@ fn a_file_rustfmt_cannot_parse_is_refused_saying_so() {
         "{reason}"
     );
 }
+
+#[test]
+fn a_formatter_in_the_source_directory_uses_the_explicit_fixture_toolchain() {
+    let repo = pinned(&channel());
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    repo.write("leaf/src/new.rs", "pub fn formatted() {}\n");
+    repo.commit();
+    let tree = git(&repo, &["rev-parse", "HEAD^{tree}"]);
+    let root = repo.directory.path().canonicalize().unwrap();
+    let units = Units::load(&root, None).unwrap();
+    let inputs = inputs::inventory(&root, None).unwrap();
+    let fixture = tempfile::tempdir().unwrap();
+    crate::test_environment::isolate_cargo(fixture.path());
+    let cargo = crate::test_environment::cargo_home(fixture.path());
+    let rustup = cargo.join("rustup");
+    let absent = tempfile::tempdir().unwrap();
+    for (home, installed) in [(rustup.as_path(), true), (absent.path(), false)] {
+        let findings = super::super::format::refusals(
+            &root,
+            (&base, &tree),
+            &units,
+            &inputs,
+            Some(Instant::now() + crate::tests::FIXTURE_WAIT),
+            &crate::work::Work::default(),
+            &[("CARGO_HOME", &cargo), ("RUSTUP_HOME", home)],
+        )
+        .unwrap();
+        if installed {
+            assert!(findings.is_empty(), "{findings:?}");
+        } else {
+            assert_eq!(findings.len(), 1, "{findings:?}");
+            let (file, _, category, reason) = &findings[0];
+            assert_eq!(file, "leaf/src/new.rs");
+            assert_eq!(*category, "rustfmt");
+            assert!(reason.contains("did not run"), "{reason}");
+            println!("{reason}");
+        }
+    }
+}

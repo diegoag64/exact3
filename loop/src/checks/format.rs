@@ -15,6 +15,7 @@ pub(crate) fn refusals(
     inputs: &Inputs,
     deadline: Option<Instant>,
     work: &crate::work::Work,
+    tools: &[(&str, &Path)],
 ) -> Result<Vec<(String, usize, &'static str, String)>, String> {
     let diff =
         ["git", "diff-tree", "-r", "-p", "-U0", "--no-renames", "--no-color", base, tree, "--"];
@@ -48,11 +49,9 @@ pub(crate) fn refusals(
         let script = r#"exec rustfmt "+$0" --edition "$1" --check < "$2""#;
         let name = path.file_name().unwrap().to_str().ok_or("non UTF-8 file name")?;
         let args = ["sh", "-c", script, channel, edition, name];
-        let text = match capture(path.parent().unwrap(), &args, &[], deadline) {
+        let text = match capture(path.parent().unwrap(), &args, tools, deadline) {
             Ok(text) => text,
-            Err(e) if e.starts_with("budget-exceeded") || e.starts_with("interrupted") => {
-                return Err(e)
-            }
+            Err(e) if crate::process::stopped(&e) => return Err(e),
             Err(e) => {
                 let error = e[e.find("error").unwrap_or(0)..].lines().next().unwrap_or_default();
                 let at = e.split("<stdin>:").nth(1).and_then(|r| r.split(':').next()?.parse().ok());

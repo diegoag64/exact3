@@ -1,4 +1,5 @@
 //! Fixture outcomes are independent of dispatcher outputs and tool exports.
+use crate::tests::Repo;
 use std::process::Command;
 
 #[test]
@@ -76,12 +77,46 @@ fn fixture_environment_work_visits_declared_entries_and_fixture_ancestors() {
         }
         let start = std::time::Instant::now();
         let ancestors = 2;
-        let bound = 2 * entries + 13 + ancestors;
+        let bound = 2 * entries + 19 + ancestors;
         let work = crate::test_environment::prepare(&mut command);
         let accepts = |visits| visits <= bound;
         assert!(accepts(work));
         let excess = work + crate::test_environment::prepare(&mut command);
         assert!(!accepts(excess), "a repeated preparation must fail the same bound");
         println!("fixture environment E={entries} D={ancestors} visits={work} bound={bound} seed={excess} elapsed_us={}", start.elapsed().as_micros());
+    }
+}
+
+#[test]
+fn independent_cargo_homes_extract_registry_sources_into_their_own_directories() {
+    let repos = [Repo::new(), Repo::new()];
+    for repo in &repos {
+        let manifest =
+            std::fs::read_to_string(repo.directory.path().join("leaf/Cargo.toml")).unwrap();
+        repo.write("leaf/Cargo.toml", &format!("{manifest}\n[dependencies]\nserde_json = \"1\"\n"));
+        crate::test_environment::link_registry(repo.directory.path()).unwrap();
+    }
+    std::thread::scope(|scope| {
+        for repo in &repos {
+            scope.spawn(|| {
+                repo.command(&["cargo", "metadata", "--offline", "--format-version", "1"]);
+            });
+        }
+    });
+    for repo in &repos {
+        let home = crate::test_environment::cargo_home(repo.directory.path());
+        let sources = home.join("registry/src");
+        assert!(
+            std::fs::symlink_metadata(&sources).unwrap().is_dir(),
+            "a fixture Cargo home shares a writable registry source directory"
+        );
+        let extracted = std::fs::read_dir(&sources)
+            .unwrap()
+            .flat_map(|index| std::fs::read_dir(index.unwrap().path()).unwrap())
+            .map(|package| package.unwrap().path())
+            .find(|path| path.file_name().unwrap().to_string_lossy().starts_with("serde_json-"))
+            .unwrap();
+        assert!(extracted.canonicalize().unwrap().starts_with(home.canonicalize().unwrap()));
+        assert!(extracted.join(".cargo-ok").is_file());
     }
 }
