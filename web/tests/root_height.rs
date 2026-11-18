@@ -1,3 +1,7 @@
+const _: &str = include_str!("../ratchets/root_height_css.toml");
+#[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
 use exact_kernel::{Kernel, Offer};
 use exact_runner::{Runner, Viewport};
 use serde_json::{json, Value};
@@ -199,7 +203,7 @@ fn root_height_css_bytes_and_seed() {
         }
         (bytes.len(), encoded.len())
     };
-    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     let accepts = |bytes: &[u8]| {
         let (raw, brotli) = cost(bytes);
         raw <= limits["root_height_css"]["raw"].as_integer().unwrap() as usize

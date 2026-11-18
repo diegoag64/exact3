@@ -1,0 +1,13 @@
+{
+  "order": 24,
+  "row": {
+    "declarations": "",
+    "name": "markup",
+    "post": "",
+    "pre": "",
+    "read": "text",
+    "selection": "markup.rs:content",
+    "value": "Markup",
+    "view": "      text \"Markup\" markup=\"markdown\" testId=\"@\"\n"
+  }
+}

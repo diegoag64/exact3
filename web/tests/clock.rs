@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
 use std::path::{Path, PathBuf};
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/clock")
@@ -39,14 +42,14 @@ fn clock_publication() {
 }
 
 fn clock_document_growth(raw: u64, brotli: u64) -> Vec<String> {
-    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     [("raw", raw), ("brotli", brotli)]
         .into_iter()
         .filter_map(|(key, size)| {
             let limit = limits["clock"]
                 .get(key)
                 .and_then(toml::Value::as_integer)
-                .expect("record clock document bytes in web/ratchets.toml")
+                .expect("record clock document bytes in web/ratchets/")
                 as u64;
             (size > limit)
                 .then(|| format!("clock.{key} = {size}: growth needs a recorded exception"))
@@ -55,7 +58,7 @@ fn clock_document_growth(raw: u64, brotli: u64) -> Vec<String> {
 }
 #[test]
 fn seeded_clock_document_growth_is_refused() {
-    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     assert!(clock_document_growth(0, 0).is_empty());
     for (key, raw, brotli) in [
         (
@@ -195,7 +198,7 @@ fn clock_bytes(page: &str) -> Vec<u8> {
 }
 fn check_clock_cost(bytes: &[u8], lines: usize) {
     use std::io::Write;
-    let ceiling: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let ceiling: toml::Value = recorded::ratchets();
     let mut compressed = Vec::new();
     brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22)
         .write_all(bytes)

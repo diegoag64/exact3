@@ -1,3 +1,9 @@
+const _: &str = include_str!("../ratchets/requests_branches.toml");
+const _: &str = include_str!("../ratchets/requests_index.toml");
+const _: &str = include_str!("../ratchets/requests_resource.toml");
+#[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
 use exact_engine_api::*;
 use exact_engine_interim::{Interim, Links};
 use serde_json::{json, Value};
@@ -155,7 +161,7 @@ fn compare(want: &Value, seen: &Value) -> bool {
     want["requests"] == seen["requests"] && want["frames"] == seen["frames"]
 }
 fn document_cost(result: &exact_op::Envelope, name: &str) {
-    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     let document = result.result["files"]
         .as_array()
         .unwrap()

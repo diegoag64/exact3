@@ -830,7 +830,7 @@ fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
             fragment_href(include_str!("route-href.js")).unwrap(),
         ),
     ];
-    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let limits: toml::Value = crate::recorded::ratchets();
     let mut failures = vec![];
     for (name, source) in helpers {
         let mut compressed = vec![];

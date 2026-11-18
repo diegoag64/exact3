@@ -1,4 +1,7 @@
 #[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
+#[allow(dead_code)]
 mod support;
 #[test]
 fn feed_builds_a_first_paint_before_its_reply() {
@@ -39,7 +42,7 @@ fn feed_bounded_engine_schedules() {
 
 fn feed_bytes(html: &[u8], script: &[u8]) {
     use std::io::Write;
-    let ratchets: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let ratchets: toml::Value = recorded::ratchets();
     let mut failures = vec![];
     for (raw, compressed, bytes) in [("raw", "brotli", html), ("script", "script_brotli", script)] {
         // Match the emitted artifact's compressor; encoders may choose different streams.
@@ -90,7 +93,7 @@ fn feed_closure_and_handwritten_bytes() {
 }
 #[test]
 fn seeded_feed_byte_growth_is_refused() {
-    let r: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let r: toml::Value = recorded::ratchets();
     feed_bytes(b"", b"");
     for key in ["raw", "script"] {
         let bytes = vec![b' '; r["feed"][key].as_integer().unwrap() as usize + 1];

@@ -1,0 +1,14 @@
+{
+  "apps/web-fixture/tabs/404.html": {
+    "after_brotli": 10069,
+    "after_raw": 37064,
+    "after_script": 34919,
+    "after_script_brotli": 9743,
+    "before_brotli": 7709,
+    "before_raw": 27619,
+    "bindings_brotli": 869,
+    "derive_brotli": 147,
+    "turn_fixes_brotli": 1339,
+    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
+  }
+}

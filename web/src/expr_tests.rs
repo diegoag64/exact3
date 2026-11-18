@@ -650,7 +650,7 @@ fn expr_cases_for_the_browser() {
     std::fs::write(std::env::var("EXACT_EXPR_CASES").unwrap(), out.to_string()).unwrap();
 }
 
-/// The fixture page's bytes against its row in `web/ratchets.toml`: growth
+/// The fixture page's bytes against its row in `web/ratchets/`: growth
 /// fails, so a lowering or helper that grows every page that reaches it is seen.
 fn bytes(html: &str) -> Vec<String> {
     use std::io::Write;
@@ -666,7 +666,7 @@ fn bytes(html: &str) -> Vec<String> {
             .unwrap();
         out.len()
     };
-    let ratchets: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let ratchets: toml::Value = crate::recorded::ratchets();
     let mut failures = vec![];
     for (key, count) in [
         ("raw", html.len()),
@@ -677,7 +677,7 @@ fn bytes(html: &str) -> Vec<String> {
         println!("expr.{key} = {count}");
         if count as i64 > ratchets["expr"][key].as_integer().unwrap_or(0) {
             failures.push(format!(
-                "expr.{key} = {count}: growth needs a recorded exception in web/ratchets.toml"
+                "expr.{key} = {count}: growth needs a recorded exception in web/ratchets/"
             ));
         }
     }

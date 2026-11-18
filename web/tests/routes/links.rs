@@ -1,4 +1,6 @@
-use super::generate;
+const _: &str = include_str!("../../ratchets/routed_state.toml");
+const _: &str = include_str!("../../ratchets/routed_input_pages.toml");
+use super::{generate, recorded};
 use serde_json::json;
 
 #[test]
@@ -16,7 +18,7 @@ fn links_publish_canonical_anchors() {
 }
 #[test]
 fn routed_input_publications_hold_their_byte_ceiling() {
-    let limits: toml::Value = toml::from_str(include_str!("../../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     let mut failures = vec![];
     for name in ["links", "navigate"] {
         let temp = tempfile::tempdir().unwrap();
@@ -384,10 +386,7 @@ fn routed_state_bytes() {
         .unwrap();
     let measured = json!({"raw":file["raw"], "brotli":file["brotli"], "script":script.len(), "script_brotli":script_brotli});
     println!("ROUTED_STATE_BYTES={measured}");
-    let limits: toml::Value = toml::from_str(
-        &std::fs::read_to_string(generate::root().join("web/ratchets.toml")).unwrap(),
-    )
-    .unwrap();
+    let limits: toml::Value = recorded::ratchets();
     let check = |bytes: &serde_json::Value| {
         bytes
             .as_object()
@@ -422,7 +421,7 @@ fn routed_state_bytes() {
 #[ignore = "Explicit release-byte capture for the thirteen-app baseline"]
 fn routes_capture_release_artifacts() {
     let baseline: serde_json::Value =
-        serde_json::from_str(include_str!("../events-baseline.json")).unwrap();
+        serde_json::from_value(recorded::json("events-baseline")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut hashes = json!({});
     let mut sizes = json!({});

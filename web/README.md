@@ -509,7 +509,7 @@ kept after Back and a URL/detail identity mismatch. Page lifecycle comparisons
 remain awaited; routed links and the separate gates subject have no listed disagreements.
 
 `web/tests/notes-refusals.json` records the build refusals encountered in order.
-`web/tests/notes-bytes.json` bounds each production document in raw and Brotli
+`web/tests/notes-bytes/` bounds each production document in raw and Brotli
 bytes. Every document has the same 24,674-byte script (7,122 Brotli bytes).
 The authored not-found document answers 404 (LLP 1172.011 E3) and opens the
 runner's state for its location, the not-found visit beneath the root.
@@ -627,8 +627,8 @@ a ceiling of 3,473 in `pieces.toml`. Removing the duplicate decoder and operand
 reader first brought the unformatted change to 3,299 lines; the 173-line net
 ceiling increase buys the refusal preflight and transaction boundaries above.
 
-Published artifact hashes live in `web/tests/events-baseline.json`, sorted by app
-and path with one hash entry per line. After merging page changes, regenerate
+Published artifact hashes live in `web/tests/events-baseline/`, one file per app
+with paths sorted inside each record. After merging page changes, regenerate
 them on the merged tree with:
 
 ```sh
@@ -638,11 +638,11 @@ EXACT_BLESS=1 cargo test -p exact-static-web --test events events_unchanged_page
 The owning test builds every listed app and records the complete publication,
 including non-HTML artifacts. Without `EXACT_BLESS=1`, added, removed and changed
 artifacts fail with their page path and that command. The clock, node, route and
-source hash copies are redundant and removed. `notes-bytes.json`,
-`routes-bytes.json` and `sources-spent.json` remain independent size ceilings;
+source hash copies are redundant and removed. `notes-bytes/`,
+`routes-bytes/` and `sources-spent/` remain independent size ceilings;
 blessing hashes never raises them.
 
-The mechanism matrix in `tests/mechanism_matrix.rs` declares each selected web
+The mechanism records in `tests/mechanisms/` declare each selected web
 mechanism, its selection site and its smallest app. It generates every single
 and unordered pair, requires zero findings for publication, and admits a
 refused pair only through its named unsupported rule. The Chrome reader compares
@@ -725,3 +725,17 @@ turn, two binding evaluations, two text writes and zero row visits.
 The DOM scan bound is 2S + F per turn: S owned sibling slots in changed parents
 and F foreign siblings, with an unchanged list counted as one slot. S is five
 in the resize fixture and seven beside the scalar editor; F is zero or one.
+
+## Independent records
+
+Independent records live in directories with one file per fixture, app or mechanism.
+A lane adds a file for a new key and edits only the files whose records change.
+JSON filenames escape percent as %25 and slash as %2F; each file wraps one key.
+Recorders sort keys, append one newline, omit timestamps and write only keys they run.
+Readers load each directory and refuse missing known keys and files for unknown keys.
+Ratchet checks name their known records through compiler-checked file references.
+Mechanism files retain their order field so emitted fixture identities stay stable.
+Independent Rust mechanism rows use these data files in the existing matrix test.
+The gate selects directories with the same input scope as the corresponding records.
+Changing record storage preserves every value and every published app and fixture byte.
+After merging, run `EXACT_BLESS=1 cargo test -p exact-static-web --test events events_unchanged_pages_keep_all_main_artifacts`; it writes only the keys your change touches.

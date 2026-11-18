@@ -1,3 +1,7 @@
+const _: &str = include_str!("../ratchets/root_head.toml");
+#[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
 use std::path::{Path, PathBuf};
 
 fn root() -> PathBuf {
@@ -214,7 +218,7 @@ fn root_document_head_cases() {
         .as_str()
         .unwrap()
         .contains(include_str!("../src/head.js")));
-    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     use std::io::Write;
     let mut compressed = Vec::new();
     {

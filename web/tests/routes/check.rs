@@ -2,6 +2,9 @@ mod generate;
 mod history;
 mod links;
 mod product;
+#[allow(dead_code)]
+#[path = "../support/records.rs"]
+mod recorded;
 #[path = "../support/routes.rs"]
 mod routes;
 mod tabs;
@@ -11,7 +14,7 @@ mod awaited;
 mod keyboard;
 #[test]
 fn routes_publication_awaits_named_lowering() {
-    let rows: Vec<Value> = serde_json::from_str(include_str!("../routes-awaited.json")).unwrap();
+    let rows: Vec<Value> = serde_json::from_value(recorded::json("routes-awaited")).unwrap();
     let results = awaited::observations();
     let failures = awaited::validate(&rows, &results);
     assert!(failures.is_empty(), "{}", failures.join("\n"));

@@ -1,3 +1,7 @@
+const _: &str = include_str!("../ratchets/root_submit.toml");
+#[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
 use std::path::{Path, PathBuf};
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -88,7 +92,7 @@ fn submit_uses_a_native_form_and_keeps_input_delivery() {
         let mut c = brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22);
         c.write_all(helper.as_bytes()).unwrap();
     }
-    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     for (key, n) in [("raw", helper.len()), ("brotli", compressed.len())] {
         let cap = limits["root_submit"][key].as_integer().unwrap() as usize;
         assert!(n <= cap, "submit {key}={n}/{cap}");

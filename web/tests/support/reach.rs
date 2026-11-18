@@ -1,3 +1,7 @@
+const _: &str = include_str!("../../ratchets/reach_helper.toml");
+#[allow(dead_code)]
+#[path = "records.rs"]
+mod recorded;
 use super::*;
 use exact_runner::{CollectionFeedback, RowMeasurement, Runner};
 use serde_json::json;
@@ -320,7 +324,7 @@ fn compressed(bytes: &[u8]) -> usize {
     out.len()
 }
 fn growth(name: &str, raw: usize, brotli: usize) -> bool {
-    let rows: toml::Value = toml::from_str(include_str!("../../ratchets.toml")).unwrap();
+    let rows: toml::Value = recorded::ratchets();
     raw > rows[name]["raw"].as_integer().unwrap() as usize
         || brotli > rows[name]["brotli"].as_integer().unwrap() as usize
 }
@@ -344,7 +348,7 @@ fn reach_fixture_and_helper_cost() {
         compressed(script.as_bytes())
     );
     assert!(!growth("reach", raw, brotli));
-    let limits: toml::Value = toml::from_str(include_str!("../../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     assert!(script.len() <= limits["reach"]["script"].as_integer().unwrap() as usize);
     assert!(
         compressed(script.as_bytes())
@@ -358,7 +362,7 @@ fn reach_fixture_and_helper_cost() {
 }
 #[test]
 fn seeded_reach_byte_growth_fails_and_shrinkage_passes() {
-    let rows: toml::Value = toml::from_str(include_str!("../../ratchets.toml")).unwrap();
+    let rows: toml::Value = recorded::ratchets();
     for name in ["reach", "reach_helper"] {
         let raw = rows[name]["raw"].as_integer().unwrap() as usize;
         let brotli = rows[name]["brotli"].as_integer().unwrap() as usize;

@@ -21,6 +21,9 @@ mod output;
 mod plan;
 mod projection;
 mod provenance;
+#[cfg(test)]
+#[path = "../tests/support/records.rs"]
+mod recorded;
 mod regions;
 mod resource;
 mod routes;

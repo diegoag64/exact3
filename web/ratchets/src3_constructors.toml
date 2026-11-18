@@ -1,0 +1,4 @@
+# Local constructor instructions initialize fresh arrays per activation.
+[src3_constructors]
+raw = 12158
+brotli = 3906

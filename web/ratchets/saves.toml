@@ -1,0 +1,15 @@
+# Mutation pages pay for transactional sends, continuations, refreshes and request policy.
+# Composition ownership, retired-row doors, send ordering and structural equality
+# and idle assignment settlement add 442 raw / 94 Brotli document bytes.
+# Other pages keep their existing bytes.
+# An unhandled input and its guarded door add 221 raw / 38 Brotli document bytes.
+# A refused reply reuses its own apply with a failure answer: document -333 raw / -24 Brotli, script -333 / -23.
+# Synchronous default continuation delivery returns its refusal; unchanged scalar wording
+# and checks selected by numeric arguments/keys keep raw bytes flat; document -2 Brotli, script +4.
+# Refused continuations rearm queued sends: +23 raw/+14 Brotli document, +23 raw script.
+[saves]
+# Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
+raw = 27545
+brotli = 6545
+script = 24444
+script_brotli = 6058

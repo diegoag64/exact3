@@ -1,0 +1,13 @@
+{
+  "order": 64,
+  "row": {
+    "declarations": "  state @ = \"/away#target\"\n  action edit@\n    @ = \"/#target\"\n",
+    "name": "routed-href",
+    "post": "",
+    "pre": "",
+    "read": "text",
+    "selection": "routes.rs:navigation_helpers; routes.rs:fragment_href",
+    "value": "Fragment",
+    "view": "      link href=@\n        text \"Fragment\" testId=\"@\"\n      button press=edit@\n        text \"Change\"\n"
+  }
+}

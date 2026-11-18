@@ -301,7 +301,7 @@ export async function publicationBytes(files,table,base,limits,record) {
 }
 export async function run({site=resolve(root,'target/wbar-site'),record=false,only,bytesOnly=false,repeatOnly=false,journeysOnly=false,output=resolve(root,'target/wbar-reading.json')}={}) {
   const bar=Bun.TOML.parse(readFileSync(resolve(root,'apps/web-fixture/bar.toml'),'utf8'));
-  const limits=Bun.TOML.parse(readFileSync(resolve(root,'web/ratchets.toml'),'utf8'));
+  const limits=Object.assign({},...readdirSync(resolve(root,'web/ratchets')).sort().map(name=>Bun.TOML.parse(readFileSync(resolve(root,'web/ratchets',name),'utf8'))));
   const files=filesIn(site),table=JSON.parse(files.get('routes.json'));
   const build_digest=createHash('sha256');for(const [name,bytes] of [...files].sort(([a],[b])=>a.localeCompare(b))){build_digest.update(name);build_digest.update('\0');build_digest.update(bytes);}
   const host=machine(),profiles={[host.profile]:{cpu_slowdown:1},mobile_lab:bar.profiles.mobile_lab};

@@ -1,3 +1,11 @@
+const _: &str = include_str!("../../ratchets/requests_wire.toml");
+const _: &str = include_str!("../../ratchets/requests_arguments.toml");
+const _: &str = include_str!("../../ratchets/requests_state.toml");
+const _: &str = include_str!("../../ratchets/requests_status.toml");
+const _: &str = include_str!("../../ratchets/source_turn.toml");
+#[allow(dead_code)]
+#[path = "../support/records.rs"]
+mod recorded;
 use super::*;
 use std::io::Write;
 #[test]
@@ -168,7 +176,7 @@ fn cost(bytes: &[u8]) -> (usize, usize) {
 }
 
 fn growth(name: &str, raw: usize, brotli: usize) -> Vec<String> {
-    let limits: toml::Value = toml::from_str(include_str!("../../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     [("raw", raw), ("brotli", brotli)]
         .into_iter()
         .filter_map(|(k, n)| {
@@ -212,7 +220,7 @@ fn requests_mechanism_costs() {
 }
 #[test]
 fn seeded_requests_mechanism_growth_is_refused() {
-    let limits: toml::Value = toml::from_str(include_str!("../../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     for name in [
         "requests_wire",
         "requests_arguments",
@@ -235,12 +243,12 @@ fn seeded_requests_mechanism_growth_is_refused() {
 fn requests_scalar_spent_once_cost() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
-        .find(|p| p.join("web/tests/sources-spent.json").is_file())
+        .find(|p| p.join("web/tests/sources-spent").is_dir())
         .expect("repository root")
-        .join("web/tests/sources-spent.json");
-    let mut baseline: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        .join("web/tests/sources-spent");
+    let mut baseline: serde_json::Value = serde_json::to_value(recorded::read(&path)).unwrap();
     let mut count = 0;
+    let mut visited = std::collections::BTreeSet::new();
     let mut failures = vec![];
     for app in [
         "apps/notes",
@@ -266,8 +274,16 @@ fn requests_scalar_spent_once_cost() {
             let name = file["file"].as_str().unwrap();
             let key = format!("{app}/{name}");
             let Some(row) = baseline.get_mut(&key) else {
+                if name.ends_with(".html")
+                    && std::fs::read_to_string(out.join(name))
+                        .unwrap()
+                        .contains("<script>")
+                {
+                    failures.push(format!("missing record for known key {key}"));
+                }
                 continue;
             };
+            visited.insert(key.clone());
             let html = std::fs::read_to_string(out.join(name)).unwrap();
             assert!(!html.contains("turn(apply({failure:['error',turn.error.message,'']}))"));
             let raw = html.len();
@@ -313,15 +329,12 @@ fn requests_scalar_spent_once_cost() {
             );
         }
     }
+    failures.extend(recorded::key_failures(
+        visited.iter().map(String::as_str),
+        baseline.as_object().unwrap().keys().map(String::as_str),
+    ));
     assert_eq!(count, 17);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    if std::env::var_os("EXACT_REQUESTS_SPENT_RECORD").is_some() {
-        std::fs::write(
-            &path,
-            serde_json::to_string_pretty(&baseline).unwrap() + "\n",
-        )
-        .unwrap();
-    }
 }
 
 #[test]
@@ -374,7 +387,7 @@ fn requests_changed_read_arguments_name_the_missing_identity() {
 }
 
 fn spent_growth(before: usize, after: usize) -> bool {
-    let rows: toml::Value = toml::from_str(include_str!("../../ratchets.toml")).unwrap();
+    let rows: toml::Value = recorded::ratchets();
     after
         > before
             + rows["source_turn"]["max_brotli_growth"]

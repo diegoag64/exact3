@@ -7,7 +7,7 @@
 //! rung is awaited: one the emitter now builds fails the check, naming the lines of
 //! `whole.contract` to move into `app.contract`. A probe holds a feature that a rung's cut hides
 //! and that builds today. The built canvas's release page is held to its row in
-//! `web/ratchets.toml`.
+//! `web/ratchets/studio.toml`.
 use std::path::{Path, PathBuf};
 
 fn repo() -> PathBuf {
@@ -265,10 +265,10 @@ fn weigh(page: &str) -> Vec<(&'static str, usize)> {
     ]
 }
 
-/// Each count over its ceiling in `web/ratchets.toml`'s `[studio]` row.
+/// Each count over its ceiling in `web/ratchets/studio.toml`'s `[studio]` row.
 fn over(counts: &[(&str, usize)]) -> Vec<String> {
     let ratchets: toml::Value =
-        toml::from_str(&std::fs::read_to_string(repo().join("web/ratchets.toml")).unwrap())
+        toml::from_str(&std::fs::read_to_string(repo().join("web/ratchets/studio.toml")).unwrap())
             .unwrap();
     let row = &ratchets["studio"];
     let ceiling = |key: &str| row[key].as_integer().expect("a [studio] ceiling") as usize;

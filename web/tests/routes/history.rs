@@ -1,4 +1,5 @@
-use super::generate;
+const _: &str = include_str!("../../ratchets/history_restoration.toml");
+use super::{generate, recorded};
 #[test]
 fn routed_history_fixture_publishes() {
     let temp = tempfile::tempdir().unwrap();
@@ -25,7 +26,7 @@ fn routed_history_fixture_publishes() {
         });
         assert_eq!(built.exit_code, 0, "{:?}", built.findings);
         if !development {
-            let limits: toml::Value = toml::from_str(include_str!("../../ratchets.toml")).unwrap();
+            let limits: toml::Value = recorded::ratchets();
             let page = built.result["files"]
                 .as_array()
                 .unwrap()

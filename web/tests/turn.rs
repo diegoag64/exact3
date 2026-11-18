@@ -1,3 +1,16 @@
+const _: &str = include_str!("../ratchets/requests.toml");
+const _: &str = include_str!("../ratchets/reach.toml");
+const _: &str = include_str!("../ratchets/turn_derives.toml");
+const _: &str = include_str!("../ratchets/turn_bindings.toml");
+const _: &str = include_str!("../ratchets/turn_scopes.toml");
+const _: &str = include_str!("../ratchets/turn_history.toml");
+const _: &str = include_str!("../ratchets/turn_members.toml");
+const _: &str = include_str!("../ratchets/turn_equality.toml");
+const _: &str = include_str!("../ratchets/turn_numbers.toml");
+const _: &str = include_str!("../ratchets/turn_leaves.toml");
+#[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
 use std::path::Path;
 #[test]
 fn turn_fixture_publications() {
@@ -73,7 +86,7 @@ fn turn_mechanisms_are_priced() {
     let history_brotli =
         compressed(script.as_bytes()) as isize - compressed(unguarded.as_bytes()) as isize;
     println!("TURN_HISTORY_DELTA={history_raw}/{history_brotli}");
-    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     assert!(history_raw <= limits["turn_history"]["raw"].as_integer().unwrap() as usize);
     assert!(history_brotli <= limits["turn_history"]["brotli"].as_integer().unwrap() as isize);
     let numbers = [
@@ -112,7 +125,7 @@ fn turn_capture_publication_costs() {
     use std::{collections::BTreeSet, io::Write};
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let baseline: serde_json::Value =
-        serde_json::from_str(include_str!("events-baseline.json")).unwrap();
+        serde_json::from_value(recorded::json("events-baseline")).unwrap();
     let mut apps = baseline
         .as_object()
         .unwrap()

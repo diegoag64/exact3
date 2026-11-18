@@ -1,0 +1,7 @@
+# Route snapshots use declared visit frames; unrelated actions capture no scrollers.
+# Scroll retry observes later content only while an entry cannot reach its offsets.
+# Public fixture script marginals are measured with native window reset in history and keyed presentation identity in focus.
+[history_restoration]
+# Merged field-path declarations and kept arguments add 15 raw and 26 Brotli bytes.
+raw = 48296
+brotli = 10877

@@ -1,3 +1,10 @@
+const _: &str = include_str!("../ratchets/wprops_image.toml");
+const _: &str = include_str!("../ratchets/wprops_reference.toml");
+const _: &str = include_str!("../ratchets/wprops_symbol.toml");
+const _: &str = include_str!("../ratchets/wprops_image_state.toml");
+#[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
 use std::path::{Path, PathBuf};
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -117,7 +124,7 @@ fn compressed(bytes: &[u8]) -> usize {
 }
 #[test]
 fn wprops_feature_costs_hold_their_ratchets() {
-    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     let mut failures = vec![];
     for (name, source, plain) in [
         (
@@ -283,7 +290,7 @@ fn wprops_symbol_delivery_compares_inline_and_sprite() {
                 inline.len() as i64 - base.len() as i64,
                 compressed(inline.as_bytes()) as i64 - compressed(&base) as i64
             );
-            let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+            let limits: toml::Value = recorded::ratchets();
             assert!(
                 inline.len() as i64 - base.len() as i64
                     <= limits["wprops_symbol"]["raw"].as_integer().unwrap()

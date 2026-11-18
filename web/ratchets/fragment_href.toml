@@ -1,0 +1,4 @@
+# Canonical hrefs with native fragments; linked only when an href reaches a fragment.
+[fragment_href]
+raw = 264
+brotli = 146

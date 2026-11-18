@@ -94,7 +94,7 @@ mod tests {
             }
             output.len()
         }
-        let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+        let limits: toml::Value = crate::recorded::ratchets();
         let accepts = |source: &str| {
             source.len() <= limits["browser_commands"]["raw"].as_integer().unwrap() as usize
                 && compressed(source)

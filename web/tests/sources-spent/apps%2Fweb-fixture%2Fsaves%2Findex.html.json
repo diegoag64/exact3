@@ -1,0 +1,14 @@
+{
+  "apps/web-fixture/saves/index.html": {
+    "after_brotli": 6545,
+    "after_raw": 27545,
+    "after_script": 24444,
+    "after_script_brotli": 6058,
+    "before_brotli": 5110,
+    "before_raw": 20999,
+    "bindings_brotli": 535,
+    "derive_brotli": 51,
+    "turn_fixes_brotli": 849,
+    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication."
+  }
+}

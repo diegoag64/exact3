@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
 #[path = "support/saves.rs"]
 mod saves;
 #[path = "support/saves_product.rs"]
@@ -348,7 +351,7 @@ fn saves_byte_refusals(html: &str) -> Vec<String> {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     let counts: Vec<usize> = serde_json::from_slice(&out.stdout).unwrap();
-    let table: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let table: toml::Value = recorded::ratchets();
     [
         ("raw", html.len()),
         ("brotli", counts[0]),

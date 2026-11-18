@@ -1,0 +1,4 @@
+# Only declared caches select this comparison; Contract equality is unchanged.
+[turn_equality]
+raw = 135
+brotli = 114

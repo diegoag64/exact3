@@ -1,0 +1,14 @@
+{
+  "apps/web-fixture/clock/404.html": {
+    "after_brotli": 7373,
+    "after_raw": 23021,
+    "after_script": 22673,
+    "after_script_brotli": 7268,
+    "before_brotli": 6732,
+    "before_raw": 20962,
+    "bindings_brotli": 0,
+    "derive_brotli": 0,
+    "turn_fixes_brotli": 641,
+    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
+  }
+}

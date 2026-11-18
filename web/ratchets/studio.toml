@@ -1,0 +1,13 @@
+# Exact Studio's canvas (apps/studio): the board's cards from a live list resource, two
+# mutations that refresh it, and a text input. Set at the first measured size.
+# The `main` landmark and the expression and node tables' printing: raw falls, Brotli +8 / +10.
+[studio]
+# Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
+# Declared input caches and controlled model reconciliation in the accepted canvas cut.
+# The operation outcome and message/fix views carry refusals over successful transport.
+# Grid cards replace the wrapping row: page 20626 -> 20719 raw, 5549 -> 5579 Brotli;
+# its grid declarations and live row template add 39 raw / 32 Brotli script bytes.
+raw = 27165
+brotli = 6944
+script = 26063
+script_brotli = 6684

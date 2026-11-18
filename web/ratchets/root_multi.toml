@@ -1,0 +1,4 @@
+# Multiple event doors retain composition and independently current closures.
+[root_multi]
+raw = 825
+brotli = 332

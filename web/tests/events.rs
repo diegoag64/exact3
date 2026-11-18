@@ -1,6 +1,22 @@
+const _: &str = include_str!("../ratchets/studio.toml");
+const _: &str = include_str!("../ratchets/counter.toml");
+const _: &str = include_str!("../ratchets/products.toml");
+const _: &str = include_str!("../ratchets/draft.toml");
+const _: &str = include_str!("../ratchets/feed.toml");
+const _: &str = include_str!("../ratchets/saves.toml");
+const _: &str = include_str!("../ratchets/expr.toml");
+const _: &str = include_str!("../ratchets/clock.toml");
+const _: &str = include_str!("../ratchets/tabs.toml");
+const _: &str = include_str!("../ratchets/events_listener.toml");
+const _: &str = include_str!("../ratchets/events_input.toml");
+const _: &str = include_str!("../ratchets/events_scroll.toml");
+const _: &str = include_str!("../ratchets/events.toml");
 #[allow(dead_code)]
 #[path = "../src/events.rs"]
 mod events;
+#[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
 use events::{admit, disposition, Attachment, Carried, Disposition};
 use exact_plan::EventKind as E;
 
@@ -220,11 +236,14 @@ fn events_unchanged_pages_keep_all_main_artifacts() {
         actual.len() >= 14 && actual.values().map(|files| files.len()).sum::<usize>() >= 47,
         "publication input must retain at least 14 apps and 47 artifacts"
     );
-    let path = root().join("web/tests/events-baseline.json");
+    let path = root().join("web/tests/events-baseline");
     if std::env::var("EXACT_BLESS").as_deref() == Ok("1") {
-        std::fs::write(&path, serde_json::to_string_pretty(&actual).unwrap() + "\n").unwrap();
+        for (key, row) in &actual {
+            recorded::write("events-baseline", key, &serde_json::to_value(row).unwrap());
+        }
     }
-    let expected: PageHashes = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let expected: PageHashes =
+        serde_json::from_value(serde_json::to_value(recorded::read(&path)).unwrap()).unwrap();
     let failures = page_failures(&expected, &actual);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     println!(
@@ -237,7 +256,7 @@ fn events_unchanged_pages_keep_all_main_artifacts() {
 #[test]
 #[ignore = "records pinned main's complete publication matrix, then compares the merged tree"]
 fn root_all_published_artifacts_keep_main_bytes() {
-    let baseline: PageHashes = serde_json::from_str(include_str!("events-baseline.json")).unwrap();
+    let baseline: PageHashes = serde_json::from_value(recorded::json("events-baseline")).unwrap();
     let reading: serde_json::Value =
         serde_json::from_str(include_str!("../../trials/app-census/data/web-now.json")).unwrap();
     let mut apps = baseline
@@ -282,7 +301,7 @@ fn root_all_published_artifacts_keep_main_bytes() {
         );
     }
     let mut expected = expected;
-    let current: PageHashes = serde_json::from_str(include_str!("events-baseline.json")).unwrap();
+    let current: PageHashes = serde_json::from_value(recorded::json("events-baseline")).unwrap();
     expected.insert(
         "apps/web-fixture".into(),
         current["apps/web-fixture"].clone(),
@@ -309,6 +328,7 @@ fn root_all_published_artifacts_keep_main_bytes() {
 }
 #[test]
 fn seeded_page_baseline_names_changed_page_and_bless_command() {
+    recorded_directory_checks();
     let expected = publication_hashes("apps/hello");
     let seed = tempfile::tempdir().unwrap();
     std::fs::copy(
@@ -602,7 +622,7 @@ fn check_mechanism_costs(data: &serde_json::Value) {
     let plan =
         contract::compile_path(&root().join("apps/web-fixture/events/app.contract")).unwrap();
     assert_eq!(html.matches(&events::runtime(&plan, true)).count(), 1);
-    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     for (name, kind, input) in [
         ("events_listener", E::Focus, false),
         ("events_input", E::Input, true),
@@ -770,7 +790,7 @@ fn development_surfaces<'a>(apps: impl IntoIterator<Item = &'a str>) -> usize {
 // Every published app, hourly: each development build compresses every page.
 #[test]
 fn development_publications_carry_one_surface_and_release_carries_none() {
-    let expected: PageHashes = serde_json::from_str(include_str!("events-baseline.json")).unwrap();
+    let expected: PageHashes = serde_json::from_value(recorded::json("events-baseline")).unwrap();
     let pages = development_surfaces(expected.keys().map(String::as_str));
     assert!(pages >= 27, "accepted development page floor: {pages}");
     println!("DEVELOPMENT_SURFACES={pages}");
@@ -806,4 +826,119 @@ fn release_surface_seed_fails_the_publication_baseline() {
         .unwrap()
         .insert("index.html".into(), format!("{:x}", Sha256::digest(html)));
     assert_eq!(page_failures(&expected, &mutant).len(), 1);
+}
+
+// Known ratchet files are named at their consuming checks; no shared key list needs editing.
+fn recorded_directory_checks() {
+    fn references(path: &std::path::Path, keys: &mut std::collections::BTreeSet<String>) {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                references(&path, keys);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let source = std::fs::read_to_string(path).unwrap();
+                for line in source.lines().filter(|l| l.contains("include_str!")) {
+                    if let Some((_, rest)) = line.split_once("/ratchets/") {
+                        if let Some((key, _)) = rest.split_once(".toml") {
+                            keys.insert(key.into());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut known = std::collections::BTreeSet::new();
+    references(&root().join("web/src"), &mut known);
+    references(&root().join("web/tests"), &mut known);
+    let rows = recorded::ratchets();
+    let actual = rows.as_table().unwrap();
+    let failures = recorded::key_failures(
+        known.iter().map(String::as_str),
+        actual.keys().map(String::as_str),
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let mut missing = known.clone();
+    let key = missing.pop_first().unwrap();
+    let failures = recorded::key_failures(
+        known.iter().map(String::as_str),
+        missing.iter().map(String::as_str),
+    );
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].contains(&format!("missing record for known key {key}")));
+    let mut extra = known.clone();
+    extra.insert("unknown-seeded-record".into());
+    let failures = recorded::key_failures(
+        known.iter().map(String::as_str),
+        extra.iter().map(String::as_str),
+    );
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].contains("record for unknown key unknown-seeded-record"));
+    for n in [8, 64] {
+        let start = std::time::Instant::now();
+        let directory = tempfile::tempdir().unwrap();
+        let keys: Vec<_> = (0..n).map(|i| format!("fixture/{i}")).collect();
+        for key in &keys {
+            recorded::write_at(directory.path(), key, &serde_json::json!({"raw":1}));
+        }
+        let (rows, reads) = recorded::read_counted(directory.path());
+        let accepts = |rows: &std::collections::BTreeMap<String, serde_json::Value>, reads| {
+            reads == n
+                && recorded::key_failures(
+                    keys.iter().map(String::as_str),
+                    rows.keys().map(String::as_str),
+                )
+                .is_empty()
+        };
+        assert!(accepts(&rows, reads));
+        let (repeated, extra_reads) = recorded::read_counted(directory.path());
+        assert!(
+            !accepts(&repeated, reads + extra_reads),
+            "excess-read implementation seed"
+        );
+        let mut dropped = rows.clone();
+        dropped.remove(&keys[0]);
+        assert!(!accepts(&dropped, reads));
+        let mut extra = rows.clone();
+        extra.insert("unknown".into(), serde_json::Value::Null);
+        assert!(!accepts(&extra, reads));
+        let before: Vec<_> = keys.iter().map(|k| rows[k].clone()).collect();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        for entry in std::fs::read_dir(directory.path()).unwrap() {
+            std::fs::File::options()
+                .write(true)
+                .open(entry.unwrap().path())
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(old))
+                .unwrap();
+        }
+        recorded::write_at(directory.path(), &keys[0], &serde_json::json!({"raw":2}));
+        for key in &keys[1..] {
+            recorded::write_at(directory.path(), key, &serde_json::json!({"raw":1}));
+        }
+        let (after, reads) = recorded::read_counted(directory.path());
+        assert!(accepts(&after, reads));
+        assert_eq!(after[&keys[0]]["raw"], 2);
+        for i in 1..n {
+            assert_eq!(after[&keys[i]], before[i]);
+        }
+        let changed = std::fs::read_dir(directory.path())
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().metadata().unwrap().modified().unwrap() != old)
+            .count();
+        assert_eq!(changed, 1, "record only the key that ran");
+        println!(
+            "RECORD_WORK keys={n} reads={reads} changed_writes=1 wall_us={}",
+            start.elapsed().as_micros()
+        );
+    }
+    let baseline = publication_hashes("apps/hello");
+    let mut changed = baseline.clone();
+    changed
+        .get_mut("apps/hello")
+        .unwrap()
+        .insert("index.html".into(), "altered record".into());
+    assert!(
+        !page_failures(&changed, &baseline).is_empty(),
+        "altered-record seed"
+    );
 }

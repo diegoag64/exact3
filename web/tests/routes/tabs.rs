@@ -1,4 +1,5 @@
-use super::generate;
+const _: &str = include_str!("../../ratchets/routes_source.toml");
+use super::{generate, recorded};
 const TABS: &str = "apps/web-fixture/tabs";
 #[test]
 fn routes_tabs_admission() {
@@ -329,10 +330,7 @@ fn routes_tabs_script_cost() {
         .trim()
         .parse::<usize>()
         .unwrap();
-    let limits: toml::Value = toml::from_str(
-        &std::fs::read_to_string(generate::root().join("web/ratchets.toml")).unwrap(),
-    )
-    .unwrap();
+    let limits: toml::Value = recorded::ratchets();
     println!(
         "tabs release script: {} raw, {brotli} Brotli; documents: {}",
         script.len(),

@@ -1,3 +1,9 @@
+const _: &str = include_str!("../ratchets/products_storage.toml");
+const _: &str = include_str!("../ratchets/products_light.toml");
+const _: &str = include_str!("../ratchets/products_absent.toml");
+#[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
 #[allow(dead_code)]
 mod support;
 use std::path::{Path, PathBuf};
@@ -127,7 +133,7 @@ fn snapshot_does_not_admit_a_client_fragment() {
 
 fn check_document(html: &str, url: &str) {
     use std::io::Write;
-    let ratchets: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let ratchets: toml::Value = recorded::ratchets();
     let key = url
         .split_once("?category=")
         .map_or("products".into(), |(_, v)| format!("products_{v}"));

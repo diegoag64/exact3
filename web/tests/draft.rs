@@ -1,4 +1,7 @@
 #[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
+#[allow(dead_code)]
 mod support;
 use std::path::{Path, PathBuf};
 fn draft() -> PathBuf {
@@ -30,7 +33,7 @@ fn draft_is_emitted_before_publication() {
 
 fn check_bytes(html: &[u8], script: &[u8]) {
     use std::io::Write;
-    let ratchets: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let ratchets: toml::Value = recorded::ratchets();
     for (name, bytes) in [("raw", html), ("script", script)] {
         let mut compressed = Vec::new();
         brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22)
@@ -51,7 +54,7 @@ fn check_bytes(html: &[u8], script: &[u8]) {
 }
 #[test]
 fn seeded_draft_byte_growth() {
-    let r: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let r: toml::Value = recorded::ratchets();
     check_bytes(b"", b"");
     for key in ["raw", "script"] {
         let bytes = vec![b' '; r["draft"][key].as_integer().unwrap() as usize + 1];

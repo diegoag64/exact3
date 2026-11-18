@@ -1,3 +1,17 @@
+#[cfg(test)]
+const _: &str = include_str!("../ratchets/browser_commands.toml");
+#[cfg(test)]
+const _: &str = include_str!("../ratchets/routed_link_input.toml");
+#[cfg(test)]
+const _: &str = include_str!("../ratchets/navigate_input.toml");
+#[cfg(test)]
+const _: &str = include_str!("../ratchets/navigate_attachment.toml");
+#[cfg(test)]
+const _: &str = include_str!("../ratchets/routed_href.toml");
+#[cfg(test)]
+const _: &str = include_str!("../ratchets/routed_link_ink.toml");
+#[cfg(test)]
+const _: &str = include_str!("../ratchets/fragment_href.toml");
 use super::*;
 use std::process::Command;
 #[test]

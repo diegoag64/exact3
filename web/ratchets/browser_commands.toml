@@ -1,0 +1,4 @@
+# Dialog effect validation and release are linked only by a reached command.
+[browser_commands]
+raw = 354
+brotli = 197

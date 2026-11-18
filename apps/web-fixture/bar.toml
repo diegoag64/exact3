@@ -40,7 +40,7 @@ counter_target_status = "full publication meets the target through its scalar re
 
 [measures.closure]
 unit = "exact brotli bytes"
-policy = "web/ratchets.toml fixture_root_routes and fixture_root_app are the exact ceilings; bar rows report those readings; ceilings move only down"
+policy = "web/ratchets/fixture_root_routes.toml and fixture_root_app.toml are the exact ceilings; bar rows report those readings; ceilings move only down"
 include_parse_and_evaluation_ms = true
 app_policy = "union of cold document closures and every deferred route chunk; a file counts once"
 

@@ -1,5 +1,10 @@
+const _: &str = include_str!("../ratchets/hello.toml");
+const _: &str = include_str!("../ratchets/two_copies.toml");
 #[path = "support/feed.rs"]
 mod feed;
+#[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
 #[allow(dead_code)]
 #[path = "support/refusals.rs"]
 mod refusals;
@@ -534,7 +539,7 @@ fn byte_ratchets_bound_the_delivered_closure() {
     assert_eq!(result.exit_code, 0);
     let hello = std::fs::read(site.join("index.html")).unwrap();
     let two = support::two_copies(temp.path());
-    let ratchets: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let ratchets: toml::Value = recorded::ratchets();
     for (name, bytes) in [("hello", hello), ("two_copies", two)] {
         assert_script_free(&bytes);
         let compressed = check_bytes(name, &bytes, &ratchets);
@@ -559,7 +564,7 @@ fn check_bytes(name: &str, bytes: &[u8], ratchets: &toml::Value) -> Vec<u8> {
 
     for (measure, value) in [("raw", bytes.len()), ("brotli", compressed.len())] {
         assert!(value <= ratchets[name][measure].as_integer().unwrap() as usize,
-            "{name}.{measure} changed: write {value} in web/ratchets.toml; a growth needs a recorded exception");
+            "{name}.{measure} changed: write {value} in web/ratchets/; a growth needs a recorded exception");
     }
     assert_eq!(ratchets[name]["script"].as_integer(), Some(0));
     compressed
@@ -614,7 +619,7 @@ fn seeded_delivered_bytes() {
     let request = support::options(&support::hello(), &temp.path().join("site"));
     assert_eq!(exact_static_web::build(&request).exit_code, 0);
     let mut bytes = std::fs::read(request.out.join("index.html")).unwrap();
-    let ratchets = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let ratchets = recorded::ratchets();
     check_bytes("hello", &bytes, &ratchets);
     check_bytes("hello", b"", &ratchets);
     bytes.push(b' ');
@@ -716,7 +721,7 @@ fn counter_closure_ratchet() {
     let temp = tempfile::tempdir().unwrap();
     let site = support::counter_site(temp.path());
     let bytes = std::fs::read(site.join("counter/index.html")).unwrap();
-    let ratchets: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let ratchets: toml::Value = recorded::ratchets();
     let mut compressed = Vec::new();
     brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22)
         .write_all(&bytes)

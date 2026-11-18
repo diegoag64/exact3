@@ -1,0 +1,14 @@
+{
+  "apps/notes/index.html": {
+    "after_brotli": 9725,
+    "after_raw": 34759,
+    "after_script": 34213,
+    "after_script_brotli": 9581,
+    "before_brotli": 7233,
+    "before_raw": 24337,
+    "bindings_brotli": 399,
+    "derive_brotli": 125,
+    "turn_fixes_brotli": 1959,
+    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity."
+  }
+}

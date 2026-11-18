@@ -1,0 +1,7 @@
+# One press stops at its innermost handler.
+# Finite write preflight buys whole-turn refusal: +36 raw/+19 Brotli document, +36/+23 script.
+[counter]
+raw = 1009
+brotli = 375
+script = 260
+script_brotli = 150

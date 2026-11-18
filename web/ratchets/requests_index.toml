@@ -1,0 +1,8 @@
+# A row index survives the routed visit and a conditional frame.
+[requests_index]
+# Declared binding inputs and scoped region lifetimes select this cost.
+# Kept derive slots and their declared inputs.
+# Covered membership and stateless instance ownership compose with indexed row frames (LLP 1172.011 E16).
+# The selected dynamic-viewport root adds 26 raw and 7 Brotli bytes; script stays identical.
+raw = 36345
+brotli = 9815

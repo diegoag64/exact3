@@ -1,0 +1,5 @@
+# Incremental cost in the routed counted fixture, with identical history branches.
+[turn_history]
+# Scope-helper compression changes the measured marginal compressed cost.
+raw = 88
+brotli = 66

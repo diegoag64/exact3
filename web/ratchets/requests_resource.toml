@@ -1,0 +1,4 @@
+# A standalone POST resource uses the same carriers, row decoder and constant state.
+[requests_resource]
+raw = 7065
+brotli = 2489

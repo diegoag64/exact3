@@ -1,0 +1,13 @@
+{
+  "order": 59,
+  "row": {
+    "declarations": "  resource @ = get@() when false as shape Row@[] else empty()\n",
+    "name": "rich-source",
+    "post": "",
+    "pre": "shape Row@\n  flag: bool\n  value: option<string>\nsource get@() as shape Row@[]\n  url \"https://matrix.example/rows\"\n",
+    "read": "text",
+    "selection": "sources.rs:extended; sources.rs:decode",
+    "value": "0",
+    "view": "      text `${@.length}` testId=\"@\"\n"
+  }
+}

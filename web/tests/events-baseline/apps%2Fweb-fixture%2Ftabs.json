@@ -1,0 +1,11 @@
+{
+  "apps/web-fixture/tabs": {
+    "404.html": "831d8859984d9a4779f4dfa8687fc1266c1b1c63dba7237ebcdeb46734ed55f9",
+    "cart/index.html": "6853b2f8ec5872493e2413f09a861989981a0b9c735d50891851317aa271f9a9",
+    "index.html": "b474f24b0a1d0b3f609a7e5b3f4ca7f61b38ec30097ab889a10f274f14c82a74",
+    "routes.json": "4ed027aa781314d9dab2610fb5f016de9ad1abf835978b24e120dbec1a56c7f2",
+    "routes/1.html": "40639e7f6fa9e19316951120f3d7bcc914341900a16a0808b500e280bb9f11c4",
+    "routes/2.html": "dd4a1b410b349bb6c019d85f6b4b0064112c35ad4d555776be1f280b69cafd7d",
+    "search/index.html": "d32d1b825518ac5aade119dab8380b843e93dd9bf79dd55ae3cdff7ac19d1550"
+  }
+}

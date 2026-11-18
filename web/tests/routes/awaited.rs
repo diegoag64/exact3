@@ -1,4 +1,5 @@
-use super::{generate, json, routes, Value};
+use super::recorded::byte_failures;
+use super::{generate, json, recorded, routes, Value};
 pub fn observations() -> Vec<Value> {
     [generate::NOTES, generate::FIXTURE, generate::GATES].into_iter().map(|subject| {
         let dir = tempfile::tempdir().unwrap();
@@ -7,13 +8,13 @@ pub fn observations() -> Vec<Value> {
             development: false, fragment: None,
         });
         if subject==generate::NOTES && r.exit_code==0 {
-            let limits:Vec<Value>=serde_json::from_str(include_str!("../notes-bytes.json")).unwrap();
+            let limits:Vec<Value>=serde_json::from_value(recorded::json("notes-bytes")).unwrap();
             let growth=byte_failures(r.result["files"].as_array().unwrap(),&limits);assert!(growth.is_empty(),"{}",growth.join("\n"));
         }
         if subject == generate::FIXTURE && r.exit_code == 0 {
-            let limits: Vec<Value> = serde_json::from_str(include_str!("../routes-bytes.json")).unwrap();
+            let limits: Vec<Value> = serde_json::from_value(recorded::json("routes-bytes")).unwrap();
             let growth=byte_failures(r.result["files"].as_array().unwrap(),&limits);assert!(growth.is_empty(),"{}",growth.join("\n"));
-            let probes: Vec<Value> = serde_json::from_str(include_str!("../routes-awaited.json")).unwrap();
+            let probes: Vec<Value> = serde_json::from_value(recorded::json("routes-awaited")).unwrap();
             let mut findings=vec![];
             for probe in probes.iter().find(|p|p["check"]==format!("routes-behaviour/{subject}")).unwrap()["awaits"].as_array().unwrap() {
                 let op=probe["op"].as_str().unwrap();
@@ -71,7 +72,7 @@ pub fn validate(rows: &[Value], results: &[Value]) -> Vec<String> {
 }
 #[test]
 fn seeded_routes_awaited_stale_missing_and_wrong_reason() {
-    let rows: Vec<Value> = serde_json::from_str(include_str!("../routes-awaited.json")).unwrap();
+    let rows: Vec<Value> = serde_json::from_value(recorded::json("routes-awaited")).unwrap();
     let results = observations();
     assert!(validate(&rows, &results).is_empty());
     for seed in [
@@ -103,31 +104,13 @@ fn seeded_routes_awaited_stale_missing_and_wrong_reason() {
         println!("awaited seed refused: {seed}");
     }
 }
-fn byte_failures(files: &[Value], limits: &[Value]) -> Vec<String> {
-    files
-        .iter()
-        .flat_map(|f| {
-            ["raw", "brotli"].into_iter().filter_map(|k| {
-                let limit = limits.iter().find(|l| l["file"] == f["file"]);
-                if limit.is_none_or(|l| f[k].as_u64().unwrap() > l[k].as_u64().unwrap()) {
-                    Some(format!(
-                        "{} {k}: {}; record what the growth buys beside its ceiling",
-                        f["file"], f[k]
-                    ))
-                } else {
-                    None
-                }
-            })
-        })
-        .collect()
-}
 #[test]
 fn seeded_routes_document_byte_growth_is_refused() {
     for text in [
-        include_str!("../routes-bytes.json"),
-        include_str!("../notes-bytes.json"),
+        recorded::json("routes-bytes"),
+        recorded::json("notes-bytes"),
     ] {
-        let limits: Vec<Value> = serde_json::from_str(text).unwrap();
+        let limits: Vec<Value> = serde_json::from_value(text).unwrap();
         assert!(byte_failures(&limits, &limits).is_empty());
         let mut shrink = limits.clone();
         shrink[0]["raw"] = json!(0);

@@ -1,0 +1,11 @@
+# Several roots and instance-owned scalar state share the existing route transaction runtime.
+# Shipped core: 236 -> 366; URL and development glue bring the total to 406.
+# Growth buys retained root stacks, scalar frames, retirement and browser entry ownership.
+# The pass-2 ceiling exception adds 139 lines for pinned formatting of changed Rust hunks.
+# Formatting changes no emitted bytes: shipped core 505; all route source 545.
+# +2: a page with a timer takes the route runtime (the one-shot deadline's two conditions).
+[routes_source]
+# Cache scopes and publication depth compose with retained visit state (LLP 1172.011 E16).
+# +1 formats the timer guard: a timer input already owns its transaction.
+# +1: the helper-ceiling test binds its two plans to the facts each lowering reads once.
+lines = 1085 # Formatted declared dependency versions and checked instance-lifetime wiring.

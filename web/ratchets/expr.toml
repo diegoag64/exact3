@@ -1,0 +1,12 @@
+# The expression fixture (apps/web-fixture/expr): every lowered expression row's
+# cases in one page, with each helper it reaches once. A page that reaches no
+# helper or new row pays nothing; this row holds what the lowerings print.
+# formatTime's three cases and its $time helper: +642 raw / +241 Brotli document.
+# A scalar equality prints `===`, as its table row states: +1 raw; the script's
+# Brotli moves +33 on that one byte while the document's does not move.
+[expr]
+# Record-field decimal caches and kept lexical arguments add 604 raw and 205 Brotli document bytes.
+raw = 19399
+brotli = 4246
+script = 19062
+script_brotli = 4135

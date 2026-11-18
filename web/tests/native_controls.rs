@@ -1,3 +1,11 @@
+const _: &str = include_str!("../ratchets/native_checkbox.toml");
+const _: &str = include_str!("../ratchets/native_choices.toml");
+const _: &str = include_str!("../ratchets/native_controls.toml");
+const _: &str = include_str!("../ratchets/native_observation.toml");
+const _: &str = include_str!("../ratchets/native_range.toml");
+const _: &str = include_str!("../ratchets/native_snapshot.toml");
+#[path = "support/records.rs"]
+mod recorded;
 use exact_static_web::{build, Build};
 use std::{fs, path::Path};
 fn publish_one(name: &str, source: &str, development: bool) -> String {
@@ -908,7 +916,7 @@ fn helper_growth(name: &str, helper: &[u8]) -> Vec<String> {
         let mut writer = brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22);
         writer.write_all(helper).unwrap();
     }
-    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     [("raw", helper.len()), ("brotli", compressed.len())]
         .into_iter()
         .filter_map(|(key, size)| {
@@ -931,7 +939,7 @@ fn check_helper(name: &str, helper: &[u8]) {
         "{:?}",
         helper_growth(name, helper)
     );
-    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     let raw = limits[name]["raw"].as_integer().unwrap() as usize;
     let mut oversized = helper.to_vec();
     oversized.extend(std::iter::repeat_n(b' ', raw + 1));

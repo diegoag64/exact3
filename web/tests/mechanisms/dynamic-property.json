@@ -1,0 +1,13 @@
+{
+  "order": 18,
+  "row": {
+    "declarations": "  state @ = false\n  action flip@\n    @ = not @\n  mutation transaction@ as shape string\n",
+    "name": "dynamic-property",
+    "post": "",
+    "pre": "",
+    "read": "text",
+    "selection": "props.rs:runtime; nodes.rs:runtime",
+    "value": "Property",
+    "view": "      button disabled=@ press=flip@\n        text \"Property\" testId=\"@\"\n"
+  }
+}

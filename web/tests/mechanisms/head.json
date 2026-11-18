@@ -1,0 +1,13 @@
+{
+  "order": 20,
+  "row": {
+    "declarations": "  state @ = \"Title\"\n  action edit@\n    @ = \"Changed\"\n",
+    "name": "head",
+    "post": "",
+    "pre": "",
+    "read": "text",
+    "selection": "head.rs:wire",
+    "value": "Title",
+    "view": "      head title=@\n      text @ testId=\"@\"\n      input submit=edit@ aria-label=\"Title\"\n"
+  }
+}

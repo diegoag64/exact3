@@ -1,5 +1,12 @@
+const _: &str = include_str!("../ratchets/fixture_root.toml");
+const _: &str = include_str!("../ratchets/fixture_root_routes.toml");
+const _: &str = include_str!("../ratchets/fixture_root_app.toml");
+const _: &str = include_str!("../ratchets/fixture_root_code.toml");
 #[path = "root-journey/mod.rs"]
 mod journey;
+#[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
 use std::path::{Path, PathBuf};
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -94,7 +101,7 @@ fn fixture_root_publishes_against_its_bar() {
         return;
     }
     assert!(cold_failures.is_empty(), "{}", cold_failures.join("\n"));
-    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     let files = built.result["files"].as_array().unwrap();
     let route_limits = limits["fixture_root_routes"].as_table().unwrap();
     let documents = files

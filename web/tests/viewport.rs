@@ -1,3 +1,10 @@
+const _: &str = include_str!("../ratchets/viewport_presence.toml");
+const _: &str = include_str!("../ratchets/viewport_style.toml");
+const _: &str = include_str!("../ratchets/viewport_data.toml");
+const _: &str = include_str!("../ratchets/viewport_helper.toml");
+#[allow(dead_code)]
+#[path = "support/records.rs"]
+mod recorded;
 use std::path::{Path, PathBuf};
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/viewport")
@@ -83,7 +90,7 @@ fn compressed(bytes: &[u8]) -> usize {
 }
 #[test]
 fn viewport_bytes_and_seeded_growth() {
-    let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
+    let limits: toml::Value = recorded::ratchets();
     let mut failures = vec![];
     for name in ["presence", "style", "data"] {
         let source = std::fs::read_to_string(fixture().join(format!("{name}.contract"))).unwrap();

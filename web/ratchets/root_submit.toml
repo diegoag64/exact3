@@ -1,0 +1,4 @@
+# Native submit listener and input composition, with the multiple-event attachment hooks.
+[root_submit]
+raw = 1140
+brotli = 418

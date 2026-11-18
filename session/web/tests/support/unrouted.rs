@@ -183,8 +183,18 @@ fn every_keyed_row_restyles_and_typed_edits_match_the_engine() {
 
 #[test]
 fn development_publications_open_in_a_real_browser() {
-    let baseline: Value =
-        serde_json::from_str(include_str!("../../../../web/tests/events-baseline.json")).unwrap();
+    let baseline: Value = serde_json::Value::Object(
+        std::fs::read_dir(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/tests/events-baseline"),
+        )
+        .unwrap()
+        .flat_map(|entry| {
+            let row: serde_json::Map<String, Value> =
+                serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap();
+            row
+        })
+        .collect(),
+    );
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut accepted = 0;
     for name in baseline.as_object().unwrap().keys() {

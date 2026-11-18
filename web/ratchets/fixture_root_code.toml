@@ -1,0 +1,11 @@
+[fixture_root_code]
+# Measured history continuation and kept argument template spellings.
+"@continuation" = { raw = 36098, brotli = 10838 }
+"counter" = { raw = 8483, brotli = 1664 }
+"docs" = { raw = 48888, brotli = 11232 }
+"form" = { raw = 9296, brotli = 1872 }
+"live" = { raw = 9293, brotli = 1811 }
+"marketing" = { raw = 8967, brotli = 1783 }
+"notfound" = { raw = 8422, brotli = 1627 }
+"product" = { raw = 7538, brotli = 1548 }
+"products" = { raw = 7683, brotli = 1393 }
