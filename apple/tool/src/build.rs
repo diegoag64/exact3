@@ -142,6 +142,26 @@ fn app_product_at(
     resident: Option<(&str, &Path)>,
     source: &Path,
 ) -> Result<Product> {
+    build_at(options, app, transport, unused, resident, source, false)?
+        .ok_or_else(|| "product build ended before linking".into())
+}
+
+/// Compile the selected Swift and C sources with the target SDK, without linking an app.
+pub fn compile_app(options: Options, app: &str) -> Result<()> {
+    let source = root().join(format!("apps/{app}/app.contract"));
+    build_at(options, app, true, false, None, &source, true)?;
+    Ok(())
+}
+
+fn build_at(
+    options: Options,
+    app: &str,
+    transport: bool,
+    unused: bool,
+    resident: Option<(&str, &Path)>,
+    source: &Path,
+    compile_only: bool,
+) -> Result<Option<Product>> {
     let app_dir = source
         .parent()
         .ok_or("app source needs a parent directory")?;
@@ -160,9 +180,15 @@ fn app_product_at(
     };
     let app = if reference { "reference" } else { app };
     let appearance_acceptance = (development || simulator) && app == "apple-appearance";
+    let notes_checks = development && app == "notes" && resident.is_none();
+    let build_root = root().join(if compile_only {
+        "target/skelios/compile-only"
+    } else {
+        "target/skelios"
+    });
     let out = resident
         .map(|(_, out)| out.to_path_buf())
-        .unwrap_or_else(|| root().join(format!("target/skelios/{platform}-{app}-{flavor}")));
+        .unwrap_or_else(|| build_root.join(format!("{platform}-{app}-{flavor}")));
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let bundle = out.join("Hello.app");
     fs::create_dir_all(&bundle).map_err(|e| e.to_string())?;
@@ -538,7 +564,7 @@ fn app_product_at(
         if development && app == "apple-tabs" {
             sources.push(root().join("apple/development/Input.swift"));
         }
-        if development && app == "notes" && resident.is_none() {
+        if notes_checks {
             sources.push(root().join("apple/development/Input.swift"));
             sources.extend(
                 [
@@ -597,7 +623,7 @@ fn app_product_at(
         "-module-cache-path".into(),
         resident
             .map(|(_, out)| out.join("swift-cache"))
-            .unwrap_or_else(|| root().join("target/skelios/swift-cache"))
+            .unwrap_or_else(|| build_root.join("swift-cache"))
             .display()
             .to_string(),
     ]);
@@ -606,23 +632,20 @@ fn app_product_at(
     }
     if vectors {
         args.extend(strings(&["-Xcc", "-DVECTORS"]));
-        args.push(
-            vectors::swift(&out, &sdk, triple, development)?
-                .display()
-                .to_string(),
-        );
+        let archive = vectors::swift(&out, &sdk, triple, development)?;
+        if !compile_only {
+            args.push(archive.display().to_string());
+        }
         args.extend(["-I".into(), out.display().to_string()]);
     }
     if native_hints {
         args.extend(strings(&["-Xcc", "-DNATIVE_HINTS"]));
     }
     if !development {
-        args.extend(strings(&[
-            "-Xfrontend",
-            "-disable-reflection-metadata",
-            "-Xlinker",
-            "-no_function_starts",
-        ]));
+        args.extend(strings(&["-Xfrontend", "-disable-reflection-metadata"]));
+        if !compile_only {
+            args.extend(strings(&["-Xlinker", "-no_function_starts"]));
+        }
     }
     for (needed, flag) in [
         (resident.is_some(), "RESIDENT"),
@@ -702,12 +725,14 @@ fn app_product_at(
             args.extend(strings(&["-D", flag]));
         }
     }
+    if simulator || notes_checks {
+        sources.push(root().join("apple/swift/Observation.swift"));
+    }
     if simulator {
         if ["dialog-access", "sheet-access", "nested-sheet-access"].contains(&app) {
             sources.push(root().join("apple/tool/tests/dialog_access/Witness.swift"));
             args.extend(strings(&["-D", "DIALOG_ACCESS_FIXTURE"]));
         }
-        sources.push(root().join("apple/swift/Observation.swift"));
         if navigation && resident.is_none() {
             sources.push(root().join("apple/tool/tests/navigation/Walk.swift"));
         }
@@ -734,9 +759,22 @@ fn app_product_at(
             out.join("Clock.o").display().to_string(),
         ]);
         run("xcrun", &clock)?;
-        args.push(out.join("Clock.o").display().to_string());
+        if !compile_only {
+            args.push(out.join("Clock.o").display().to_string());
+        }
     }
-    args.extend(sources.iter().map(|p| p.display().to_string()));
+    args.extend(
+        sources
+            .iter()
+            .filter(|path| !(compile_only && path.extension().is_some_and(|ext| ext == "a")))
+            .map(|path| path.display().to_string()),
+    );
+    if compile_only {
+        args.extend(strings(&["-emit-object", "-o"]));
+        args.push(out.join("ExactHello.o").display().to_string());
+        run("xcrun", &args)?;
+        return Ok(None);
+    }
     if !reference {
         let target = if simulator {
             "aarch64-apple-ios-sim"
@@ -856,7 +894,7 @@ fn app_product_at(
         (
             "accessibility automation entry unavailable",
             holds("accessibility automation entry unavailable"),
-            development && app == "notes" && resident.is_none(),
+            notes_checks,
         ),
         (
             "revisionWork",
@@ -924,7 +962,7 @@ fn app_product_at(
         serde_json::to_vec_pretty(&product).unwrap(),
     )
     .map_err(|e| e.to_string())?;
-    Ok(product)
+    Ok(Some(product))
 }
 
 pub fn outcome(product: &Product) -> Result<Outcome> {

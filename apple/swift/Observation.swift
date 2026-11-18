@@ -1,9 +1,8 @@
 import UIKit
 func rect(_ r: CGRect) -> [Double] { [r.minX, r.minY, r.width, r.height].map(Double.init) }
-// Writes the tree document after the first content commit. Its launch proxy runs from process
-// start to the targetTimestamp of the first display-link callback after that commit: the time
-// the system plans to show the next frame, measured inside the process. Whether that frame was
-// presented is seen only from outside the process, so the proxy is never a launch measurement.
+#if OBSERVATION
+// The tree records the first content commit and the proxy from process start to the first
+// display-link target timestamp after it. Measuring presentation requires an outside observer.
 final class FrameObserver: NSObject {
     weak var controller: ScreenController?
     var link: CADisplayLink?
@@ -80,3 +79,4 @@ final class FrameObserver: NSObject {
         } catch { NSLog("tree write refused: %@", String(describing: error)) }
     }
 }
+#endif

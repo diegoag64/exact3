@@ -25,5 +25,7 @@
 {"command":"env RUSTFLAGS='--cfg exact_native --cfg exact_typography' cargo test -p exact-scene --test navigation -- --skip presented_stack::cold_and_live_tab_urls_publish_the_router_stack --skip presented_stack::first_second_and_opening_the_current_url_publish_no_extra_revision","seconds":1.6024,"build_seconds":0.174},
 {"command":"bun test ./web/tests/sources-browser.test.mjs ./web/tests/sources-requests.test.mjs ./web/tests/src3-browser.test.mjs\ntest_status=$?\nchanges=$(git --no-optional-locks status --porcelain) || exit $?\nif [ -n \"$changes\" ]; then\n    printf 'Web tests left the tree dirty:\\n%s\\n' \"$changes\" >&2\n    exit 1\nfi\nexit \"$test_status\"\n","seconds":13.814428136975039,"build_seconds":0.0},
 {"command":"cargo test -p exact-loop --lib units::table_checks::blocking_","seconds":0.392401,"build_seconds":0.173749},
-{"command":"cargo test -p exact-loop --lib units::table_checks -- --skip units::table_checks::blocking_","seconds":15.627728,"build_seconds":0.159472}
+{"command":"cargo test -p exact-loop --lib units::table_checks -- --skip units::table_checks::blocking_","seconds":15.627728,"build_seconds":0.159472},
+{"command":"cargo test -p exact-apple-tool --test compile_products -- --ignored --test-threads=6 --nocapture --skip notes_device_development_seed_input","seconds":158.73,"build_seconds":0.18},
+{"command":"prepare: cargo run -p exact-apple-tool -- prebuild simulator && cargo run -p exact-apple-tool -- prebuild device && cargo build -p exact-cli --bins && bun install --frozen-lockfile\ncheck: VECTORS_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-5 cargo test -p exact-apple-tool --test vectors -- --ignored --nocapture --test-threads=1","seconds":332.167,"build_seconds":0.0}
 ]

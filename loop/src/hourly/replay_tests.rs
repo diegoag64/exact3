@@ -271,8 +271,8 @@ pub(super) fn acceptance() {
             .collect();
         durations.push(compile);
         let runs = replay(&jobs, &durations, &early, compile);
-        // The replay with typed edits and calibrated vectors rounds up to 7346 s.
-        let ceiling = 7346.0;
+        // The calibrated vectors row is on the critical path even with an independent matrix.
+        let ceiling = 7629.0;
         println!("REPLAY_MAKESPAN {} {:.6}", if cold { "cold" } else { "warm" }, finish(&runs));
         assert!(accepts(&jobs, &durations, &runs, &early, ceiling));
         let makespan = finish(&runs);

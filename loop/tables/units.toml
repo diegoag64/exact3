@@ -1836,16 +1836,15 @@ paths = [
 reason = "Bounded records and fold differentials run on every host. The macOS leg compares optimized and unoptimized Swift catalogue and path decoders with the engine scene, including alias and selection seeds. Chrome and presented pixels run hourly."
 
 [[unit]]
-tool_build = "cargo build -p exact-cli --bins"
-check = "cargo test -p exact-apple-tool --test vectors -- --ignored --nocapture"
-builds = "The shell command and its preparation retain Cargo build ownership."
-prepare = "cargo run -p exact-apple-tool -- prebuild simulator && cargo run -p exact-apple-tool -- prebuild device && cargo build -p exact-cli --bins"
+check = "VECTORS_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-5 cargo test -p exact-apple-tool --test vectors -- --ignored --nocapture --test-threads=1"
+builds = "The row builds the CLI and the standalone vectors trial in their respective Cargo workspaces."
+prepare = "cargo run -p exact-apple-tool -- prebuild simulator && cargo run -p exact-apple-tool -- prebuild device && cargo build -p exact-cli --bins && bun install --frozen-lockfile"
 gate = false
 package = "exact-apple-vectors"
-paths = ["apple", "scene", "engine/interim/src/vector_access.rs", "engine/interim/src/images.rs", "vector", "apps/apple-vectors", "trials/vectors", "tools/browser", "web"]
-requires = ["command -v xcrun"]
-exclusive = ["cache:apple-device","cache:apple-simulator","simulator","browser"]
-reason = "The selected vector archive is held by the presented fixture, native accessibility, scene input and counted work at eight and sixty-four repeated rows; owned simulators are deleted."
+paths = ["apple", "scene", "engine/interim/src/vector_access.rs", "engine/interim/src/images.rs", "vector", "apps/apple-vectors", "trials/vectors", "tools/browser", "web", "package.json", "bun.lock"]
+requires = ["command -v xcrun", "command -v bun", "bun apple/tool/tests/vectors/runtime.mjs"]
+exclusive = ["cache:apple-device", "cache:apple-simulator", "simulator", "browser", "build:trial:vectors", "bun-install"]
+reason = "The row owns one simulator at a time. It checks native presentation, accessibility and counted work, and compares both publications with Chrome on the calibrated iOS 26.5 runtime."
 
 [[unit]]
 check = "VECTORS_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-5 bun apple/tool/tests/vectors/pixels.mjs"
@@ -2035,6 +2034,18 @@ package = "exact-session-ios"
 paths = ["apple", "session/ios", "session/host", "session/src", "apps/notes"]
 requires = ["xcrun --find simctl"]
 reason = "Numeric paint, spacing and type edits agree with UIKit and the authored source after checkpoint reopen and file undo. Refused source writes and stale capabilities preserve the checkpoint."
+
+# The SDK compile matrix owns a cache separate from products that run or link.
+
+[[unit]]
+check = "cargo test -p exact-apple-tool --test compile_products -- --ignored --test-threads=6 --nocapture --skip notes_device_development_seed_input"
+builds = "One Cargo test harness shares the Swift module cache across the SDK matrix."
+exclusive = ["cache:apple-compile-products"]
+gate = false
+hourly_seconds = 158.91
+paths = ["apple", "apps/hello", "apps/notes", "apps/apple-alerts", "apps/apple-appearance", "apps/apple-fields", "apps/apple-images", "apps/apple-list", "apps/apple-navigation", "apps/apple-tabs", "apps/apple-text", "apps/apple-vectors", "apps/product-tabs"]
+requires = ["xcrun --sdk iphoneos --show-sdk-path", "xcrun --sdk iphonesimulator --show-sdk-path"]
+reason = "All 52 product, SDK and publication combinations compile their selected sources into objects. Independent outputs allow six parallel compiles and the harness reports every failed combination. The Notes device development mutation must report the omitted geometry helper."
 
 [[unit]]
 check = "cargo test -p exact-loop --lib units::table_checks -- --skip units::table_checks::blocking_"
