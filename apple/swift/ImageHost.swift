@@ -14,11 +14,27 @@ extension SessionView {
         view.configure(source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint, label: snapshot.name(id), loader: imageLoader, seed: imageSeed) { [weak self, weak view] size in
             guard let self = self, let view = view, self.views[id] === view else {return}
             let r = ExactSceneNaturalImageSize(session: snapshot.header.session, revision: revision, node: id, generation: n.generation, width: Float(size?.width ?? 0), height: Float(size?.height ?? 0), source_offset: 0, source_count: 0)
+#if RESIDENT
+            if size != nil && argument("--host-seed")?.hasSuffix("previous-image-report") == true {
+                self.heldImageReport = (r, source)
+                return
+            }
+#endif
             self.pendingImageSizes[id] = (r, source)
             if self.imageSizePosted {return}; self.imageSizePosted = true
             DispatchQueue.main.async { [weak self] in self?.reportImageSizes() }
         }
     }
+#if RESIDENT
+    func releaseHeldImageReport() -> String? {
+        guard let (held, source) = heldImageReport else { return nil }
+        heldImageReport = nil
+        var record = held
+        record.session = 0
+        pendingImageSizes[record.node] = (record, source)
+        return reportImageSizes()
+    }
+#endif
     private var imageSeed: String {
 #if DEVELOPMENT
         return seed
@@ -26,16 +42,19 @@ extension SessionView {
         return ""
 #endif
     }
-    private func reportImageSizes() {
+    @discardableResult private func reportImageSizes() -> String? {
         imageSizePosted = false
         let pending = pendingImageSizes; pendingImageSizes.removeAll()
-        guard let session = session, !pending.isEmpty else {return}
+        guard let session = session, !pending.isEmpty else {return nil}
         var arena: [UInt8] = [], records: [ExactSceneNaturalImageSize] = []
         for (record, source) in pending.values {
             var r = record; r.source_offset = UInt32(arena.count); r.source_count = UInt32(source.utf8.count)
             arena.append(contentsOf: source.utf8); records.append(r)
         }
         let accepted = records.withUnsafeBufferPointer { rows in arena.withUnsafeBufferPointer { bytes in exact_images_sizes(session, rows.baseAddress, rows.count, bytes.baseAddress, bytes.count) } }
-        if !accepted { refuse(sessionError()) }; take()
+        let error = accepted ? nil : sessionError()
+        if let error { refuse(error) }
+        take()
+        return error
     }
 }

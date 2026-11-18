@@ -12,10 +12,14 @@ exact-style-api = { path = "../../engine/style/api" }
 exact-apple-session = { path = ".." }
 exact-apple-images = { path = "../images" }
 exact-engine-api = { path = "../../engine/api" }
+exact-scene = { path = "../../scene" }
 exact-session-host = { path = "../../session/host" }
 exact-loader = { path = "../../loader" }
 serde_json = "1"
-exact-engine-interim = { path = "../../engine/interim" }
+exact-engine-interim = { path = "../../engine/interim", features = ["state-schema"] }
 exact-plan = { path = "../../plan" }
 exact-kernel = { path = "../../kernel" }
 sha2 = "0.10"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)'] }

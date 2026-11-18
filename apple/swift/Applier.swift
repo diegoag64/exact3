@@ -127,6 +127,9 @@ final class SessionView: UIView {
     let imageLoader = ImageLoader()
     var pendingImageSizes: [UInt32: (ExactSceneNaturalImageSize, String)] = [:]
     var imageSizePosted = false
+#if RESIDENT
+    var heldImageReport: (ExactSceneNaturalImageSize, String)?
+#endif
 #if DEVELOPMENT
     var imageBatch: [String: Any] = [:]
     var configuredImages: [UInt32] = []
@@ -229,7 +232,17 @@ final class SessionView: UIView {
     }
 #if RESIDENT
     var hostStarted = false
+    private var nextOpenFrame: OpenPresentation?
     let hostWitness = HostWitness()
+    func takeOpening(_ attempt: OpenPresentation) {
+        guard acknowledgement == nil else {
+            attempt.finish(.refused("present the previous frame before opening a URL")); return
+        }
+        let earlierError = sessionError()
+        if !earlierError.isEmpty { refuse(earlierError) }
+        nextOpenFrame = attempt
+        take()
+    }
 #endif
 #if FIELDS_ACCEPTANCE
     var fieldAcceptance: FieldChecks?
@@ -264,13 +277,20 @@ final class SessionView: UIView {
 #endif
 #if RESIDENT
         guard hostStarted else { return }
+        let opening = nextOpenFrame; nextOpenFrame = nil
 #endif
 #if CLOCK
         wake.rearm(self)
 #endif
         guard acknowledgement == nil, let session = session else { return }
+#if RESIDENT
+        opening?.attempts += 1
+#endif
         guard let raw = exact_session_take(session) else {
             let error = sessionError(); if !error.isEmpty { refuse(error) }
+#if RESIDENT
+            opening?.finish(error.isEmpty ? .presented : .refused(error))
+#endif
             return
         }
         var revision = Revision(raw)
@@ -285,6 +305,20 @@ final class SessionView: UIView {
 #endif
             try apply(revision) } catch {
             var ack = ExactSceneAcknowledgement(session: revision.header.session, revision: revision.header.revision, generation: revision.header.generation)
+#if RESIDENT
+            if let opening {
+                refusedChanges += 1
+                let message = String(describing: error)
+                if seed != "drops-refusal", revision.header.whole == 0, exact_session_refuse(session, &ack) {
+                    if argument("--host-seed") == "misattributes-open-frame-retry" { opening.finish(.refused(message)) }
+                    nextOpenFrame = opening
+                    take()
+                } else {
+                    opening.finish(.refused(message)); refuse(message)
+                }
+                return
+            }
+#endif
             refuse(String(describing: error))
 #if DEVELOPMENT
             refusedChanges += 1
@@ -309,9 +343,19 @@ final class SessionView: UIView {
             let h = snapshot.header
             var ack = ExactSceneAcknowledgement(session: h.session, revision: h.revision, generation: h.generation)
 #if DEVELOPMENT
-            if self.seed == "never-acknowledges" { self.acknowledgement = nil; self.afterPresentation?(); return }
+            if self.seed == "never-acknowledges" {
+#if RESIDENT
+                opening?.finish(.refused("acknowledge the open frame after presentation"))
 #endif
+                self.acknowledgement = nil; self.afterPresentation?(); return
+            }
+#endif
+#if RESIDENT
+            if exact_session_acknowledge(session, &ack) { opening?.finish(.presented) }
+            else { let error = self.sessionError(); opening?.finish(.refused(error)); self.refuse(error) }
+#else
             if !exact_session_acknowledge(session, &ack) { self.refuse(self.sessionError()) }
+#endif
             self.acknowledgement = nil
             DispatchQueue.main.async { [weak self] in
                 self?.take()
@@ -551,6 +595,9 @@ final class SessionView: UIView {
     }
     override var accessibilityElements: [Any]? {
         get {
+#if ALERTS
+            if dialogues.coversAccessibility(of: dialogues.hostController()) { return [] }
+#endif
 #if NAVIGATION
             if !navigation.isEmpty, let snapshot = snapshot {
                 let bars = mountOrder(snapshot.all).compactMap { navigation[$0]?.navigationBar }
@@ -822,11 +869,16 @@ final class SessionView: UIView {
 #endif
     }
 }
-#if NAVIGATION
+#if NAVIGATION || ALERTS
 final class SceneContent: UIView {
     weak var host: SessionView?
     override var accessibilityElements: [Any]? {
-        get { host?.accessibleContent(UInt32(tag)) }
+        get {
+#if ALERTS
+            if host?.dialogues.coversAccessibility(of: next as? UIViewController) == true { return [] }
+#endif
+            return host?.accessibleContent(UInt32(tag))
+        }
         set { super.accessibilityElements = newValue }
     }
 }

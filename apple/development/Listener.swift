@@ -1,5 +1,15 @@
 import UIKit
 import Darwin
+
+final class OpenPresentation {
+    enum End { case presented, refused(String) }
+    private(set) var end: End?
+    var attempts = 0
+    func finish(_ result: End) {
+        if end == nil { end = result }
+    }
+}
+
 final class HostListener {
     let host: SessionView
     let state = exact_host_create()!
@@ -66,26 +76,147 @@ final class HostListener {
             let action = try JSONSerialization.jsonObject(with: Data(actionText.utf8)) as! [String: Any]
             if let error = action["error"] as? String { throw NSError(domain: error, code: 1) }
             let opening = (try? JSONSerialization.jsonObject(with: record) as? [String: Any])?["open"] != nil
+            let wasStarted = host.hostStarted
             let startingRevision = host.snapshot?.header.revision ?? 0
             let startingRefusals = host.refusedChanges
-            if opening { host.hostStarted = true }
             var shown: Any = [String](), tree: [String] = [], platform = false, scrolled: UIScrollView?
-            if let node = action["press"] as? NSNumber {
-                var alertAction = false
-#if ALERTS
-                alertAction = try host.dialogues.press(node.uint32Value)
+            func finish() {
+                settled { [self] in
+                    if let scroll = scrolled { let at = mainAxis(scroll); shown = ["offset": at.offset, "maximum": at.maximum] }
+                    let data = try! JSONSerialization.data(withJSONObject: shown, options: [.fragmentsAllowed])
+                    let answer = data.withUnsafeBytes { b in stringBytes { exact_host_end(state, host.session!, b.bindMemory(to: UInt8.self).baseAddress, b.count, platform, $0) } }
+                    guard var value = (try? JSONSerialization.jsonObject(with: Data(answer.utf8))) as? [String: Any] else {
+                        send(["error": "the resident engine did not return a record"]); return
+                    }
+                    let result = value["result"] as? [String: Any]
+                    let ok = result?["Ok"] as? [String: Any]
+                    let opened = ok?["opened"] as? [String: Any]
+                    let attempt = opening && opened?["Ok"] != nil ? OpenPresentation() : nil
+                    if let attempt {
+                        host.hostStarted = true
+                        // Seeded: the development host runs on the machine's clock and arms its wake.
+                        if seed == "live-clock" { _ = exact_session_live_clock(host.session!, { hostNow() }); host.wake.live = true }
+                        let retry = wasStarted && seed.hasSuffix("open-frame-retry")
+                        if retry { host.seedOverride = "wrong-base" }
+                        host.takeOpening(attempt)
+                        if retry { host.seedOverride = nil }
+#if IMAGES
+                        if wasStarted, seed.hasSuffix("previous-image-report") {
+                            guard let error = host.releaseHeldImageReport(), error.contains("image size WrongSession") else {
+                                send(["error": "the previous page's decoded image report was not refused"]); return
+                            }
+                            if seed == "misattributes-previous-image-report" {
+                                attempt.finish(.refused(error))
+                            }
+                        }
 #endif
-                if alertAction {platform=true}
-                else {
-                guard let control = host.views[node.uint32Value] as? UIControl, let window = host.window else { throw NSError(domain: "press needs a mounted control", code: 1) }
-                if seed == "engine-input" {
-                    let row = host.snapshot!.node(node.uint32Value)!
-                    var target = ExactSceneTarget(revision: host.snapshot!.header.revision, node: node.uint32Value, generation: row.generation)
-                    _ = exact_session_press(host.session!, &target); _ = exact_session_run(host.session!)
-                } else { try pointPress(control, in: window); platform = true }
+                    }
+                    settled { [self] in
+                        do {
+                            if let attempt {
+                                guard let end = attempt.end else {
+                                    send(["error": "the open frame did not reach a terminal presentation"]); return
+                                }
+                                if case let .refused(refusal) = end {
+                                    host.hostStarted = wasStarted
+                                    if seed != "ignores-open-frame-refusal" {
+                                        send(["frameRefusal": refusal, "editWork": ["open-publication-attempts": attempt.attempts]]); return
+                                    }
+                                }
+                                if !seed.isEmpty { value["editWork"] = ["open-publication-attempts": attempt.attempts] }
+                            }
+                            let revision = host.snapshot?.header.revision ?? 0
+                            value["at"] = ["applied": revision, "presented": revision]
+                            if action["applicationState"] as? Bool == true {
+                                value["background"] = host.window?.windowScene?.activationState != .foregroundActive
+                            }
+                            if seed.hasPrefix("count-style-replay") {
+                                var work = host.operationWork
+                                host.operationWork.removeAll(keepingCapacity: true)
+                                let published = Int(revision - startingRevision)
+                                work["publications"] = published
+                                work["publication-attempts"] = published + host.refusedChanges - startingRefusals
+                                if let attempt { work["open-publication-attempts"] = attempt.attempts }
+                                value["editWork"] = work
+                            }
+                            value["platform"] = platform; value["platformTexts"] = tree
+                            if seed == "engine-input", var result = value["result"] as? [String: Any], var ok = result["Ok"] as? [String: Any], var input = ok["input"] as? [String: Any] {
+                                input["through"] = "platform"; ok["input"] = input; result["Ok"] = ok; value["result"] = result
+                            }
+                            if action["edited"] as? Bool == true, seed == "stale-ink" {
+                                for view in host.views.values { (view as? UILabel)?.textColor = UIColor(red: 29/255, green: 78/255, blue: 216/255, alpha: 1) }
+                            }
+                            if action["edited"] as? Bool == true, seed == "edit-drift", let node = host.snapshot?.all.first(where: { host.views[$0] is UITextField }) {
+                                (host.views[node] as? UITextField)?.textColor = .magenta
+                            }
+                            value["platformNodes"] = (host.snapshot?.all.sorted() ?? []).map { id -> [Any] in
+                                let view = host.views[id]
+                                return [id, host.snapshot!.parent(id), view.map { platformTexts($0, host) } ?? [], platformColour(view).map { $0 as Any } ?? NSNull()]
+                            }
+                            if action.keys.contains("style") { value["platformStyle"] = style(action) }
+                            if let path = argument("--text-reference"), let node = action["style"] as? NSNumber {
+                                let reference = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as! [String: Any]
+                                value["textStyle"] = try platformTextStyle(host, node.uint32Value, reference)
+                            }
+                            send(value)
+                        } catch { send(["error": String(describing: error)]) }
+                    }
                 }
-            } else if let node = action["type"] as? NSNumber {
-                guard let field = host.views[node.uint32Value] as? UITextField, field.becomeFirstResponder() else { throw NSError(domain: "type needs an editable UITextField", code: 1) }
+            }
+            if let target = action["inputTarget"] as? String, action.keys.contains("press"),
+               seed != "accepts-missing-press" || action["press"] is NSNumber {
+                guard let node = action["press"] as? NSNumber else {
+                    rejectInput("press", target, "use the test id of a mounted control", missing: true); return
+                }
+                do {
+#if ALERTS
+                    if try host.dialogues.press(node.uint32Value, deliver: { [self] target in
+                        if seed == "last-alert-turn" {
+                            host.nativeInput(target, .activate)
+                        } else if let session = host.session {
+                            var address = target
+                            if exact_host_alert_action(state, session, &address) { host.hostWitness.delivered() }
+                        }
+                    }, finished: finish) { platform = true; return }
+#endif
+                    guard let control = host.views[node.uint32Value] as? UIControl else {
+                        rejectWrongKind("press", target, "use the test id of a control"); return
+                    }
+                    guard control.isEnabled, let window = host.window else {
+                        rejectInput("press", target, "enable and reveal the control"); return
+                    }
+                    if seed == "engine-input" {
+                        let row = host.snapshot!.node(node.uint32Value)!
+                        var address = ExactSceneTarget(revision: host.snapshot!.header.revision, node: node.uint32Value, generation: row.generation)
+                        _ = exact_session_press(host.session!, &address); _ = exact_session_run(host.session!)
+                    } else { try pointPress(control, in: window); platform = true }
+                } catch {
+                    rejectInput("press", target, (error as NSError).domain); return
+                }
+            } else if let target = action["inputTarget"] as? String, action.keys.contains("type") {
+                guard let node = action["type"] as? NSNumber else {
+                    rejectInput("type", target, "use the test id of a mounted text field", missing: true); return
+                }
+                guard let field = host.views[node.uint32Value] as? UITextField else {
+                    rejectWrongKind("type", target, "use the test id of a text field"); return
+                }
+                let alreadyFocused = field.isFirstResponder
+                guard field.isEnabled, field.isUserInteractionEnabled, admitsPoint(field),
+                      field.becomeFirstResponder() else {
+                    rejectInput("type", target, "enable and reveal the editable field"); return
+                }
+                field.window?.layoutIfNeeded()
+                var obstruction: UIControl?
+                if seed.hasSuffix("focus-obstruction"), let window = field.window {
+                    let cover = UIControl(frame: field.convert(field.bounds, to: window))
+                    cover.alpha = 0.02; window.addSubview(cover); obstruction = cover
+                }
+                defer { obstruction?.removeFromSuperview() }
+                guard host.views[node.uint32Value] === field, field.isFirstResponder, field.isEnabled,
+                      field.isUserInteractionEnabled, seed == "ignores-focus-obstruction" || admitsPoint(field) else {
+                    if !alreadyFocused && field.isFirstResponder { field.resignFirstResponder() }
+                    rejectInput("type", target, "the focused field lost its hit target. Reveal it and try again"); return
+                }
                 field.text = action["text"] as? String; field.sendActions(for: .editingChanged); platform = true
             } else if action["back"] as? Bool == true {
 #if NAVIGATION
@@ -94,9 +225,17 @@ final class HostListener {
 #else
                 _ = exact_session_back(host.session!); _ = exact_session_run(host.session!)
 #endif
-            } else if let node = action["scroll"] as? NSNumber {
+            } else if let target = action["inputTarget"] as? String, action.keys.contains("scroll") {
                 // UIKit's own scroll view moves; its report enters through the session's queue.
-                guard let scroll = host.views[node.uint32Value] as? UIScrollView else { throw NSError(domain: "scroll needs a mounted scroll view", code: 1) }
+                guard let node = action["scroll"] as? NSNumber else {
+                    rejectInput("scroll", target, "use the test id of a mounted scroll view", missing: true); return
+                }
+                guard let scroll = host.views[node.uint32Value] as? UIScrollView else {
+                    rejectWrongKind("scroll", target, "use the test id of a scroll view"); return
+                }
+                guard scroll.isScrollEnabled, scroll.isUserInteractionEnabled, admitsPoint(scroll) else {
+                    rejectInput("scroll", target, "enable and reveal the scroll view"); return
+                }
                 let at = mainAxis(scroll), motion = action["motion"]
                 var to = (motion as? String) == "End" ? at.maximum : (motion as? String) == "Start" ? 0 : at.offset
                 if let by = (motion as? [String: Any])?["By"] as? Double { to = at.offset + by }
@@ -142,52 +281,18 @@ final class HostListener {
             } else if action.keys.contains("style") {
                 shown = style(action)
             }
-            settled { [self] in
-                if let scroll = scrolled { let at = mainAxis(scroll); shown = ["offset": at.offset, "maximum": at.maximum] }
-                let data = try! JSONSerialization.data(withJSONObject: shown, options: [.fragmentsAllowed])
-                let answer = data.withUnsafeBytes { b in stringBytes { exact_host_end(state, host.session!, b.bindMemory(to: UInt8.self).baseAddress, b.count, platform, $0) } }
-                // Seeded: the development host runs on the machine's clock and arms its wake.
-                if seed == "live-clock", opening { _ = exact_session_live_clock(host.session!, { hostNow() }); host.wake.live = true }
-                settled { [self] in
-                    do {
-                        var value = try JSONSerialization.jsonObject(with: Data(answer.utf8)) as! [String: Any]
-                        let revision = host.snapshot?.header.revision ?? 0
-                        value["at"] = ["applied": revision, "presented": revision]
-                        if action["applicationState"] as? Bool == true {
-                            value["background"] = host.window?.windowScene?.activationState != .foregroundActive
-                        }
-                        if seed.hasPrefix("count-style-replay") {
-                            var work = host.operationWork
-                            host.operationWork.removeAll(keepingCapacity: true)
-                            let published = Int(revision - startingRevision)
-                            work["publications"] = published
-                            work["publication-attempts"] = published + host.refusedChanges - startingRefusals
-                            value["editWork"] = work
-                        }
-                        value["platform"] = platform; value["platformTexts"] = tree
-                        if seed == "engine-input", var result = value["result"] as? [String: Any], var ok = result["Ok"] as? [String: Any], var input = ok["input"] as? [String: Any] {
-                            input["through"] = "platform"; ok["input"] = input; result["Ok"] = ok; value["result"] = result
-                        }
-                        if action["edited"] as? Bool == true, seed == "stale-ink" {
-                            for view in host.views.values { (view as? UILabel)?.textColor = UIColor(red: 29/255, green: 78/255, blue: 216/255, alpha: 1) }
-                        }
-                        if action["edited"] as? Bool == true, seed == "edit-drift", let node = host.snapshot?.all.first(where: { host.views[$0] is UITextField }) {
-                            (host.views[node] as? UITextField)?.textColor = .magenta
-                        }
-                        value["platformNodes"] = (host.snapshot?.all.sorted() ?? []).map { id -> [Any] in
-                            let view = host.views[id]
-                            return [id, host.snapshot!.parent(id), view.map { platformTexts($0, host) } ?? [], platformColour(view).map { $0 as Any } ?? NSNull()]
-                        }
-                        if action.keys.contains("style") { value["platformStyle"] = style(action) }
-                        if let path = argument("--text-reference"), let node = action["style"] as? NSNumber {
-                            let reference = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as! [String: Any]
-                            value["textStyle"] = try platformTextStyle(host, node.uint32Value, reference)
-                        }
-                        send(value)
-                    } catch { send(["error": String(describing: error)]) }
-                }
-            }
-        } catch { send(["error": String(describing: error)]) }
+            finish()
+        } catch { exact_host_abort(state); send(["error": String(describing: error)]) }
+    }
+    func admitsPoint(_ view: UIView) -> Bool {
+        seed == "ignores-input-hit" ? visibleCentre(view) != nil : pointHits(view, in: host.window)
+    }
+    func rejectWrongKind(_ verb: String, _ target: String, _ reason: String) {
+        rejectInput(verb, target, reason, missing: seed == "mislabels-input-kind")
+    }
+    func rejectInput(_ verb: String, _ target: String, _ reason: String, missing: Bool = false) {
+        exact_host_abort(state)
+        send(["inputRefusal": "\(verb) `\(target)`: \(reason)", "missingInput": missing])
     }
     func style(_ action: [String: Any]) -> Any {
         guard let id = (action["style"] as? NSNumber)?.uint32Value else { return NSNull() }

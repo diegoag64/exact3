@@ -4,6 +4,11 @@
 use super::*;
 use exact_runner::runner::persist;
 impl<S: Answering> Interim<S> {
+    #[cfg(feature = "state-schema")]
+    pub fn state_schema(&self) -> Result<String, String> {
+        self.read_development(|_, plan, _| persist::state_schema(plan))
+    }
+
     /// The active screen's text, in the scene's reading order, for development sessions.
     pub fn screen(&self) -> Result<Vec<String>, String> {
         let tables = self

@@ -254,6 +254,7 @@ grow = [
   [118, "Typed tab frames and mount lifecycle indexing preserve continuously owned scrollers without a retained row scan. The merged web piece has 14996 counted source lines."],
   [4, "Compose the focus landing and retained-scroller session builders. The merged web piece has 15115 counted source lines."],
   [12, "Cold route frames share parameter binding and pathname construction with URL matching. The merged web piece has 15127 counted source lines."],
+  [3, "A development page refuses to read positional state under a different state schema."],
   [228, "Cold tab stops use the shared role order and the browser preserves manual tab focus with a selected list handler."],
   [-67, "Tab stops project after activation and on accepted selection writes, removing cold indices and mutation discovery. The web piece has 15288 counted source lines."],
   [-161, "Remove the tab stop and selection projection after the smaller arrow helper exceeds its delivery ceiling."],
@@ -361,6 +362,15 @@ grow = [
   [-12, "The carrier owns the replay journal. The development listener reports foreground state, fields, unambiguous gap geometry and counted UIKit work."],
   [79, "UIKit installs the presented stack, retains inactive controllers and scopes geometry, ordering and visibility to changed presentation."],
   [-2, "One selection supplies the appearance comparison source and flag in both simulator publications."],
+  [20, "The resident listener observes and forwards the refusal of the frame opened by its current command."],
+  [31, "The development listener admits targeted input through a mounted, operable UIKit control and aborts the held record on refusal."],
+  [21, "Commanded dialogs belong to their UIKit presenter, and the presenting screen exposes its own accessibility content only while uncovered."],
+  [89, "An open presentation carries its own terminal outcome through acknowledgement and whole-frame retry, with a retained image-report attribution seed."],
+  [48, "The frontmost native alert answers its own queued activation, and UIKit sheet buttons take the ordinary point input path."],
+  [68, "Each UIKit presenter exposes its own accessibility tree until an owned modal covers it, and sheets transfer focus with their native presentation."],
+  [14, "The development listener binds state reads to the plan installed in the running app."],
+  [23, "Typing and scrolling check the native hit at dispatch, and typing checks it again after acquiring focus."],
+  [9, "Distinguish absent iOS input targets from present targets of the wrong kind."],
   [29, "Native tabs select their catalogue, scope dialogs and sibling order, and carry an excess-work seed only in development."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
@@ -456,6 +466,9 @@ grow = [
   [14, "Print the omitted binding, alias and dial before the independently resolved reader default"],
   [3, "Local closure lint scopes retain complete protocol replies for diagnostics without changing the boundary types"],
   [136, "The session stages checked source against its preimage, preserves literal spellings for exact inverses, refuses ambiguous targets, and keeps the checkpoint on refusal"],
+  [45, "Both state-wait readers decode positional records and lists by their declared type, using the existing scalar reader."],
+  [36, "Bind state waits to the running plan's schema before evaluating its positional values."],
+  [-45, "Decode state observations with one cursor and delete the second decoder."],
   [-35, "Counterexample command rendering moved to the CLI that owns its argument grammar."],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
@@ -499,6 +512,7 @@ ceiling = 1535
 grow = [
   [262, "Run authored tap schedules on fresh sessions, compare released HTTP work on replay, and report each assertion with its evidence."],
   [7, "Forwards the development style reader"],
+  [3, "The verifier's seeded engine forwards the same state schema reader."],
   [158, "Directed tests verify recorded text inputs and compare the final tap’s release count, method, URL and JSON body, preserving decimal precision and detecting duplicate fields."],
 ]
 
@@ -527,6 +541,9 @@ grow = [
   [17, "Hosts answer style observations and refuse a source map from a different running plan"],
   [68, "The publication record carries its existing key, step dispositions and changed input ranges"],
   [67, "Local carriers stage a typed edit against the checked source and can compare native field values before adoption"],
+  [9, "Both host journals use the same acceptance rule for opens and replies."],
+  [14, "A typed state read carries the schema fingerprint alongside its paths."],
+  [24, "Bound host replies before the stream reader copies them."],
 ]
 # +113: shared launch registry, Send and host-owned design revisions.
 
@@ -584,6 +601,7 @@ grow = [
   [108, "Typed omitted binding, alias and dial records are decoded at development table installation and queried without scanning other records"],
   [74, "Accepted native router changes carry the selected stack to the core, image and vector scene publishers."],
   [53, "Native publication reads retained stack roots for chrome and checks declared tab membership before commit."],
+  [4, "The merged engine includes the lane's optional state-schema reader alongside main's native presentation changes."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.
@@ -944,6 +962,11 @@ grow = [
   [5, "Native text observations report a named visibility refusal with a visible-content fix instead of an internal failure"],
   [233, "Typed source edits share token replay, stage a replacement on the same simulator, and preserve the previous app and checkpoint until acceptance"],
   [448, "Typed edits check their source preimage, outcomes, request identity and native fields. Each candidate has a private witness. Recovery verifies the saved listener. Development counts record replay work."],
+  [3, "A refused native open frame reaches the caller as a session diagnostic before the event is journaled."],
+  [5, "The iOS carrier distinguishes an absent target from a present control that cannot take the input."],
+  [3, "Required formatting makes both listener refusal fields visible in the carrier's diagnostic branch."],
+  [125, "Restore a refused native open by replaying the accepted inputs and token publications, and preserve outstanding capability identities."],
+  [5, "Count only publication attempts that belong to the open being checked."],
 ]
 # +10: shared launch entry and launched design revision.
 
@@ -961,6 +984,8 @@ interface = "session/host/src/lib.rs"
 ceiling = 491 # +36 measured lines resolve installed helpers by the browser part pin and refuse missing helpers.
 grow = [
   [122, "The carrier retains its publication receipt and accepted edit ranges, and reports page reuse; six existing spare lines cover the rest of the 128-line change"],
+  [-2, "Reuse the shared bounded reply reader."],
+  [54, "Check whether the present DOM target accepts the requested input and return named refusals before dispatch."],
 ]
 # +29: shared launch entry and revisions of the page's held source and design.
 

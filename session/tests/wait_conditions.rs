@@ -85,3 +85,134 @@ fn state_and_presented_cli() {
     assert_eq!(run(&["show"])["verdict"], "pass");
     run(&["close"]);
 }
+
+#[test]
+fn record_array_waits_read_the_engine_and_the_page() {
+    let scratch = Scratch::new("wait-record-array");
+    let app = scratch.0.join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"name":"Rows","app":{"id":"wait-rows","name":"Rows"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        include_str!("support/state-records.contract"),
+    )
+    .unwrap();
+    let mut failures = vec![];
+    for host in [None, Some("web")] {
+        let run = |verb, tail: &[&str]| {
+            let mut words = vec![verb];
+            words.extend(host);
+            words.extend(tail);
+            exact(&app, &words).unwrap()
+        };
+        let open = run("open", &["/"]);
+        assert_eq!(open["verdict"], "pass", "{host:?}: {open}");
+        let observe = |expected: &str| {
+            let expression = format!("label == {expected:?}");
+            run("wait", &["--state", &expression, "--within", "0"])
+        };
+        let before = observe("Ready");
+        let press = run("press", &["change"]);
+        assert_eq!(press["verdict"], "pass", "{host:?}: {press}");
+        let after = observe("Changed");
+        let miss = observe("Ready");
+        let missed_value = miss["findings"][0]["message"].as_str().unwrap_or_default();
+        if before["verdict"] != "pass"
+            || after["verdict"] != "pass"
+            || miss["findings"][0]["id"] != "session.wait-missed"
+            || !missed_value.contains("left = \"Changed\"; right = \"Ready\"")
+        {
+            failures.push(format!(
+                "{host:?}: before {before}; after {after}; miss {miss}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn wait_refuses_a_running_plan_with_reordered_fields() {
+    check_reordered_fields(&[None, Some("web")]);
+}
+
+#[test]
+#[ignore = "requires a dedicated iOS simulator"]
+fn hourly_ios_wait_refuses_a_running_plan_with_reordered_fields() {
+    check_reordered_fields(&[Some("ios")]);
+}
+
+fn check_reordered_fields(hosts: &[Option<&str>]) {
+    let scratch = Scratch::new("wait-state-schema");
+    let app = scratch.0.join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"name":"Names","app":{"id":"wait-state-schema","name":"Names"}}"#,
+    )
+    .unwrap();
+    let original = r#"shape Name
+  first: string
+  last: string
+component App
+  state row = Name(first="Ada", last="Byron")
+  view
+    text row.last
+"#;
+    let source = app.join("app.contract");
+    std::fs::write(&source, original).unwrap();
+    let run = |verb, host, tail: &[&str]| {
+        let mut words = vec![verb];
+        words.extend(host);
+        words.extend(tail);
+        exact(&app, &words).unwrap()
+    };
+    let mut failures = vec![];
+    let mut checkpoints = Vec::new();
+    for &host in hosts {
+        let open = run("open", host, &["/"]);
+        assert_eq!(open["verdict"], "pass", "{host:?}: {open}");
+    }
+    for &host in hosts {
+        let matched = run(
+            "wait",
+            host,
+            &["--state", r#"row.last == "Byron""#, "--within", "0"],
+        );
+        assert_eq!(matched["verdict"], "pass", "{host:?}: {matched}");
+        checkpoints.push(matched["result"]["checkpoint"].clone());
+    }
+    let fields = "  first: string\n  last: string";
+    assert_eq!(original.matches(fields).count(), 1);
+    let edited = original.replace(fields, "  last: string\n  first: string");
+    std::fs::write(&source, edited).unwrap();
+    for &host in hosts {
+        let answer = run(
+            "wait",
+            host,
+            &["--state", r#"row.last == "Ada""#, "--within", "0"],
+        );
+        if answer["findings"][0]["id"] != "session.refused"
+            || !answer["findings"][0]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("state schema mismatch")
+        {
+            failures.push(format!("{host:?}: {answer}"));
+        }
+    }
+    std::fs::write(&source, original).unwrap();
+    for (&host, checkpoint) in hosts.iter().zip(checkpoints) {
+        let answer = run(
+            "wait",
+            host,
+            &["--state", r#"row.last == "Byron""#, "--within", "0"],
+        );
+        assert_eq!(answer["verdict"], "pass", "{host:?}: {answer}");
+        assert_eq!(answer["result"]["checkpoint"], checkpoint, "{host:?}");
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

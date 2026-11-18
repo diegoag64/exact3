@@ -457,8 +457,9 @@ pub(crate) fn script(
             .iter()
             .map(|id| plan.str(plan.slots[*id as usize].name))
             .collect::<Vec<_>>();
+        let state_schema = exact_runner::runner::persist::state_schema(plan)?;
         js.push_str(&format!(
-            "const hostSlots={},hostTargets={targets},hostSites={};",
+            "const hostSlots={},hostTargets={targets},hostSites={},hostStateSchema={state_schema:?};",
             serde_json::to_string(&held)
                 .unwrap()
                 .replace('<', "\\u003c"),

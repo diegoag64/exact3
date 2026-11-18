@@ -102,7 +102,9 @@ r.sessionHost={
   }),
   // `wait web --state`: each root state path's committed value in the persisted text form
   // (records positional, `none` as null); the session evaluates the expression.
-  state:paths=>{
+  stateSchema:hostStateSchema,
+  state:({paths,schema})=>{
+    if(schema!==hostStateSchema)return {Err:'state schema mismatch. Close and open the app on the current source.'};
     const held=read(),out=[];
     for(const path of paths){
       const i=hostSlots.indexOf(path);

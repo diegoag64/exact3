@@ -386,3 +386,63 @@ fn presented_wait_waits_for_the_page_web() {
         "names the applied and presented revisions: {last}"
     );
 }
+
+#[test]
+fn platform_input_refusals_distinguish_absence_from_ineligible_controls() {
+    let scratch = tempfile::Builder::new()
+        .prefix("exwi-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let app = scratch.path();
+    std::fs::write(
+        app.join("app.contract"),
+        include_str!("support/native-input.contract"),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"name":"Inputs","app":{"id":"web-inputs","name":"Inputs"}}"#,
+    )
+    .unwrap();
+    let _cleanup = Cleanup(vec![exact_session::default_dir(app).unwrap()]);
+    let run = |words: &[&str]| exact(app, words).unwrap();
+    let opened = run(&["open", "web", "/"]);
+    assert_eq!(opened["verdict"], "pass", "{opened}");
+    let mut failures = Vec::new();
+    for (verb, target, args, id) in [
+        ("press", "missing", &[][..], "session.no-target"),
+        ("press", "count", &[][..], "session.refused"),
+        ("press", "disabled", &[][..], "session.refused"),
+        ("press", "hidden-button", &[][..], "session.refused"),
+        (
+            "type",
+            "missing",
+            &["--text", "Lost"][..],
+            "session.no-target",
+        ),
+        ("type", "count", &["--text", "Lost"][..], "session.refused"),
+        (
+            "scroll",
+            "missing",
+            &["--to", "end"][..],
+            "session.no-target",
+        ),
+        ("scroll", "count", &["--to", "end"][..], "session.refused"),
+    ] {
+        let mut words = vec![verb, "web", target];
+        words.extend(args);
+        let reply = run(&words);
+        if reply["findings"][0]["id"] != id
+            || reply["result"]["checkpoint"] != opened["result"]["checkpoint"]
+        {
+            failures.push(format!("{verb} {target}: {reply}"));
+        }
+    }
+    let count = run(&["show", "web", "count"]);
+    if count["result"]["texts"] != serde_json::json!(["Count: 0"]) {
+        failures.push(format!("visible count: {count}"));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let pressed = run(&["press", "web", "enabled"]);
+    assert_eq!(pressed["result"]["through"], "platform", "{pressed}");
+}

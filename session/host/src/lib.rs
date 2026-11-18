@@ -20,6 +20,7 @@ pub use exact_engine_api::{CapabilityInfo, Reply as Completion, Site, Ticket, Ve
 pub use exact_engine_api::{ScrollMotion, ScrollPosition};
 use exact_location::Reason;
 use serde::{Deserialize, Serialize};
+use std::io::{self, BufRead};
 mod build;
 mod launch;
 pub use build::{BuildInput, BuildRecord, BuildStatus, BuildStep};
@@ -30,6 +31,32 @@ pub use launch::{
 /// The session's own engine as a host: the one with no platform, named when none is.
 pub const ENGINE: &str = "engine";
 
+/// Read one reply of at most 16 MiB, including its newline. A partial line can
+/// be resumed after an interrupted watch without starting its limit over.
+pub fn read_reply(from: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<usize> {
+    const LIMIT: usize = 16 * 1024 * 1024;
+    let start = line.len();
+    loop {
+        let chunk = match from.fill_buf() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        let end = chunk.iter().position(|&byte| byte == b'\n');
+        let count = end.map_or(chunk.len(), |at| at + 1);
+        if count > LIMIT.saturating_sub(line.len()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Host reply exceeds 16 MiB.",
+            ));
+        }
+        line.extend_from_slice(&chunk[..count]);
+        from.consume(count);
+        if count == 0 || end.is_some() {
+            return Ok(line.len() - start);
+        }
+    }
+}
+
 /// What the session asks of a host.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,7 +64,7 @@ pub enum Record {
     /// The build record already kept by this host; reading performs no build.
     Build,
     /// The committed values of these root state paths, in the persisted text form.
-    State(Vec<String>),
+    State(StateRead),
     /// Boot the app at a URL, or navigate it there.
     StyleTrace {
         test_id: String,
@@ -138,6 +165,23 @@ impl Record {
     }
 }
 
+/// State paths addressed by the schema in which the wait was compiled.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StateRead {
+    pub paths: Vec<String>,
+    pub schema: String,
+}
+
+impl StateRead {
+    pub fn check_schema(&self, held: &str) -> Result<(), String> {
+        if self.schema == held {
+            Ok(())
+        } else {
+            Err("state schema mismatch. Close and open the app on the current source.".into())
+        }
+    }
+}
+
 /// One answer per record, of the record's own kind.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -185,6 +229,17 @@ pub enum Answered {
     ReplayDrafts(ReplayDrafts),
     Relaunched,
     Closed,
+}
+
+impl Answered {
+    /// Whether this answer admits an external event to a replay journal.
+    pub fn admits_event(&self) -> bool {
+        match self {
+            Self::Opened(opened) => opened.is_ok(),
+            Self::Replied(verdict) => *verdict == Verdict::Accepted,
+            _ => true,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

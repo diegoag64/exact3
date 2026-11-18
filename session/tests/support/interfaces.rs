@@ -27,6 +27,8 @@ pub const NOTES: App = App {
 
 #[path = "walk-fixtures.rs"]
 pub mod fixtures;
+#[allow(unused_imports)]
+pub use fixtures::{feed, notes};
 
 fn pixels(value: &Value, expected: f64) -> bool {
     value

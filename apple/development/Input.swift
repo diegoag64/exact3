@@ -5,6 +5,12 @@ func pointPress(_ control: UIControl, in window: UIWindow) throws {
     guard hit === control else { throw NSError(domain: "point press hits \(hit.map { String(describing: type(of: $0)) } ?? "none") instead of node \(control.tag)", code: 1) }
     control.sendActions(for: control.allControlEvents.contains(.touchUpInside) ? .touchUpInside : .primaryActionTriggered)
 }
+
+func pointHits(_ view: UIView, in window: UIWindow?) -> Bool {
+    guard let window, view.window === window, let centre = visibleCentre(view),
+          let hit = window.hitTest(centre, with: nil) else { return false }
+    return hit === view || hit.isDescendant(of: view)
+}
 #if RESIDENT
 final class HostWitness {
     var count: UInt64 = 0

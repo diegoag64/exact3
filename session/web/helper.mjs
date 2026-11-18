@@ -37,9 +37,46 @@ async function stop(){
   if(browser)await quitBrowser(browser,cdp,exited,{kill:()=>browser.kill('SIGKILL')});
   if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 }
-async function inputBox(id){
-  const box=await evaluate(`(()=>{const n=${surface}.node(${JSON.stringify(id)});if(!n)return null;n.scrollIntoView({block:'center'});const b=n.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2};})()`);
-  if(!box)throw Error(`No node has test id ${JSON.stringify(id)}; use an existing test id`);
+class InputRefusal extends Error {
+  constructor(verb,id,reason,missing){
+    super(verb+' `'+id+'`: '+reason);
+    this.missing=missing;
+  }
+}
+function browserInput(host,verb,id,motion){
+  const node=host.node(id);
+  if(!node)return {missing:true,reason:'use a mounted test id'};
+  const style=getComputedStyle(node);
+  const scrolls=value=>/^(auto|scroll)$/.test(value);
+  const horizontal=!scrolls(style.overflowY)&&scrolls(style.overflowX);
+  const eligible=verb==='scroll'?scrolls(horizontal?style.overflowX:style.overflowY):
+    verb==='type'?node.matches('input:read-write,textarea:read-write')||node.isContentEditable:
+    node.matches('button,input,select,textarea,a[href],summary,[role="button"]')||
+      node.onclick||node._eventRun||Object.keys(node._events||{}).some(key=>key.startsWith('click:'));
+  if(!eligible)return {reason:'use a control that accepts this input'};
+  if(node.closest('[inert],[aria-disabled="true"]')||node.matches(':disabled')||
+     !node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})){
+    return {reason:'enable and reveal the control'};
+  }
+  if(verb==='scroll'){
+    const maximum=Math.max(0,horizontal?node.scrollWidth-node.clientWidth:node.scrollHeight-node.clientHeight);
+    const old=horizontal?node.scrollLeft:node.scrollTop;
+    const offset=Math.max(0,Math.min(maximum,motion==='Start'?0:motion==='End'?maximum:motion.By!==undefined?old+motion.By:motion.Offset));
+    if(!Number.isFinite(offset))return {reason:'use a finite scroll offset'};
+    node.scrollTo({left:horizontal?offset:node.scrollLeft,top:horizontal?node.scrollTop:offset,behavior:'instant'});
+    return {offset:horizontal?node.scrollLeft:node.scrollTop,maximum};
+  }
+  node.scrollIntoView({block:'center'});
+  const box=node.getBoundingClientRect();
+  return {x:box.x+box.width/2,y:box.y+box.height/2};
+}
+async function input(verb,id,motion){
+  const result=await evaluate(`(${browserInput})(${surface},${JSON.stringify(verb)},${JSON.stringify(id)},${JSON.stringify(motion)})`);
+  if(result.reason)throw new InputRefusal(verb,id,result.reason,Boolean(result.missing));
+  return result;
+}
+async function inputBox(verb,id){
+  const box=await input(verb,id);
   for(const type of ['mousePressed','mouseReleased'])await call('Input.dispatchMouseEvent',{type,...box,button:'left',clickCount:1});
 }
 async function act(record){
@@ -78,15 +115,15 @@ async function act(record){
       await evaluate(`${surface}.setTokens(${JSON.stringify(value.publication.styles)},${JSON.stringify(value.publication.sites)})`);
       return {style_set:'kept'};
     case 'scroll': {
-      const position=await evaluate(`(()=>{const n=${surface}.node(${JSON.stringify(value.test_id)});if(!n)throw Error('No scroll target '+${JSON.stringify(value.test_id)}+'; use an existing test id');const style=getComputedStyle(n),horizontal=!/auto|scroll/.test(style.overflowY)&&/auto|scroll/.test(style.overflowX);if(!/auto|scroll/.test(horizontal?style.overflowX:style.overflowY))throw Error('Target '+${JSON.stringify(value.test_id)}+' does not scroll; use a scroll container');const maximum=Math.max(0,horizontal?n.scrollWidth-n.clientWidth:n.scrollHeight-n.clientHeight),old=horizontal?n.scrollLeft:n.scrollTop,motion=${JSON.stringify(value.motion)},offset=Math.max(0,Math.min(maximum,motion==='Start'?0:motion==='End'?maximum:motion.By!==undefined?old+motion.By:motion.Offset));if(!Number.isFinite(offset))throw Error('Use a finite scroll offset');n.scrollTo({left:horizontal?offset:n.scrollLeft,top:horizontal?n.scrollTop:offset,behavior:'instant'});return {offset:horizontal?n.scrollLeft:n.scrollTop,maximum};})()`);
+      const position=await input('scroll',value.test_id,value.motion);
       await settle();
       return {scrolled:{position,through:'platform'}};
     }
     case 'style_trace': return {style_trace:await evaluate(`${surface}.styleTrace(${JSON.stringify(value.test_id)},${JSON.stringify(value.property)})`)};
     case 'style': return {style:await evaluate(`${surface}.style(${JSON.stringify(value.test_id)},${JSON.stringify(value.property)})`)};
-    case 'press': await inputBox(value);break;
+    case 'press': await inputBox('press',value);break;
     case 'type': {
-      await inputBox(value.test_id);
+      await inputBox('type',value.test_id);
       await call('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:process.platform==='darwin'?4:2,commands:['selectAll']});
       await call('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65});
       if(value.text)await call('Input.insertText',{text:value.text});
@@ -149,7 +186,10 @@ try{
       if(booted&&!closing){at=(await evaluate(surface+'.frame()')).at;if(at.applied!==at.presented||JSON.parse(line)==='back')at=(await settle()).at;}
       emit({at,result:{Ok:result}});
       if(closing)break;
-    }catch(error){emit({error:String(error),at});}
+    }catch(error){
+      if(error instanceof InputRefusal)emit({inputRefusal:error.message,missingInput:error.missing,at});
+      else emit({error:String(error),at});
+    }
   }
 }catch(error){emit({error:String(error)});process.exitCode=1;}
 finally{await stop();process.stdin.destroy();}

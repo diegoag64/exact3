@@ -688,6 +688,9 @@ impl exact_session::Resolved for Stub {
     fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
         self.0.state(paths)
     }
+    fn state_schema(&self) -> Result<String, String> {
+        self.0.state_schema()
+    }
     fn screen(&self) -> Result<Vec<String>, String> {
         self.0.screen()
     }

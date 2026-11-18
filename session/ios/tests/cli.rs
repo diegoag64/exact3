@@ -455,3 +455,270 @@ fn routed_tabs_show_and_wait_follow_visible_content() {
     let show = exact(&app, &["show", "ios", "pending"]).unwrap();
     assert_eq!(show["verdict"], "pass", "{show}");
 }
+
+#[test]
+#[ignore = "opens an authored loading route on an iOS simulator"]
+fn open_reports_the_frame_refusal() {
+    let app = tempfile_app("frame", include_str!("support/loading.contract"));
+    let at = |url| exact(&app.0, &["open", "ios", url]).unwrap();
+    let cold = at("/loading");
+    assert_eq!(cold["findings"][0]["id"], "session.refused", "{cold}");
+    assert!(
+        cold["result"]["checkpoint"]
+            .as_str()
+            .unwrap()
+            .starts_with("0."),
+        "{cold}"
+    );
+    let ready = at("/");
+    assert_eq!(ready["verdict"], "pass", "{ready}");
+    let checkpoint = ready["result"]["checkpoint"].as_str().unwrap();
+    let show = || exact(&app.0, &["show", "ios", "ready"]).unwrap();
+    let requests = || exact(&app.0, &["requests", "ios"]).unwrap();
+    assert_eq!(show()["result"]["texts"], serde_json::json!(["Ready"]));
+    let before = requests();
+    assert_eq!(before["result"]["outstanding"].as_array().unwrap().len(), 1);
+    let refused = at("/loading");
+    assert_eq!(refused["exit_code"], 1, "{refused}");
+    assert_eq!(
+        refused["result"]["checkpoint"],
+        ready["result"]["checkpoint"]
+    );
+    assert_eq!(refused["findings"][0]["id"], "session.refused", "{refused}");
+    assert!(
+        refused["findings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("navigationScroll `content` names 0 nodes"),
+        "{refused}"
+    );
+    assert_eq!(requests()["result"], before["result"]);
+    assert_eq!(show()["result"]["texts"], serde_json::json!(["Ready"]));
+    let unknown = at("/absent");
+    assert_eq!(unknown["result"]["checkpoint"], checkpoint, "{unknown}");
+    let replayed = exact(&app.0, &["reopen", "ios", checkpoint]).unwrap();
+    assert_eq!(replayed["result"]["url"], "/", "{replayed}");
+    assert_eq!(
+        requests()["result"]["outstanding"],
+        before["result"]["outstanding"]
+    );
+}
+
+struct Fixture(std::path::PathBuf);
+
+#[test]
+#[ignore = "checks actual point admission on a real iOS simulator"]
+fn typing_and_scrolling_require_the_hit_target() {
+    let app = tempfile_app(
+        "covered-input",
+        include_str!("support/covered-input.contract"),
+    );
+    let run = |words: &[&str]| exact(&app.0, words).unwrap();
+    let start = run(&["open", "ios", "/"]);
+    assert_eq!(start["verdict"], "pass", "{start}");
+    let mut failures = vec![];
+    for words in [
+        &["type", "ios", "field", "--text", "Covered"][..],
+        &["scroll", "ios", "list", "--to", "end"][..],
+    ] {
+        let answer = run(words);
+        if answer["findings"][0]["id"] != "session.refused"
+            || answer["result"]["checkpoint"] != start["result"]["checkpoint"]
+        {
+            failures.push(format!("{words:?}: {answer}"));
+        }
+    }
+    let before = run(&["show", "ios", "draft"]);
+    if before["result"]["texts"] != serde_json::json!(["Initial"]) {
+        failures.push(format!("a covered field changed: {before}"));
+    }
+    assert_eq!(run(&["press", "ios", "uncover"])["verdict"], "pass");
+    assert_eq!(
+        run(&["type", "ios", "field", "--text", "New"])["verdict"],
+        "pass"
+    );
+    let scrolled = run(&["scroll", "ios", "list", "--to", "end"]);
+    assert_eq!(scrolled["verdict"], "pass", "{scrolled}");
+    assert!(scrolled["result"]["position"]["offset"].as_f64().unwrap() > 0.0);
+    let offset = scrolled["result"]["position"]["offset"].as_f64().unwrap();
+    let maximum = scrolled["result"]["position"]["maximum"].as_f64().unwrap();
+    assert!((offset - maximum).abs() <= maximum.abs().max(1.) * f64::from(f32::EPSILON));
+    assert_eq!(
+        run(&["show", "ios", "draft"])["result"]["texts"],
+        serde_json::json!(["New"])
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+#[ignore = "presses an authored sheet and a native alert on a simulator"]
+fn sheet_controls_and_alert_action_outcomes() {
+    let app = tempfile_app(
+        "dialog-input",
+        include_str!("support/dialog-input.contract"),
+    );
+    let at = |words: &[&str]| exact(&app.0, words).unwrap();
+    assert_eq!(at(&["open", "ios", "/"])["verdict"], "pass");
+    let mut failures = vec![];
+    assert_eq!(at(&["press", "ios", "open-sheet"])["verdict"], "pass");
+    let sheet = at(&["press", "ios", "close-sheet"]);
+    if sheet["verdict"] != "pass" {
+        failures.push(format!("sheet control: {sheet}"));
+        let close = at(&["close", "ios"]);
+        assert_eq!(close["verdict"], "pass", "{close}");
+        assert_eq!(at(&["open", "ios", "/"])["verdict"], "pass");
+    } else {
+        assert_eq!(
+            at(&["show", "ios", "status"])["result"]["texts"],
+            serde_json::json!(["Closed 1"])
+        );
+    }
+    assert_eq!(at(&["press", "ios", "open-alert"])["verdict"], "pass");
+    let action = at(&["press", "ios", "refuse-action"]);
+    if !action.to_string().contains("CommitRefused") {
+        failures.push(format!("alert action: {action}"));
+    }
+    let expected = if sheet["verdict"] == "pass" {
+        "Closed 2"
+    } else {
+        "Closed 1"
+    };
+    assert_eq!(
+        at(&["show", "ios", "status"])["result"]["texts"],
+        serde_json::json!([expected])
+    );
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let dir = exact_session::default_dir(&self.0).unwrap();
+        if exact_session::socket(&dir).exists() {
+            exact_session::close(&dir).unwrap();
+        }
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn tempfile_app(name: &str, contract: &str) -> Fixture {
+    let app = Fixture(std::env::temp_dir().join(format!("ex-ios-{name}-{}", std::process::id())));
+    std::fs::create_dir(&app.0).unwrap();
+    std::fs::write(app.0.join("app.contract"), contract).unwrap();
+    std::fs::write(
+        app.0.join("app.json"),
+        format!(r#"{{"name":"Fixture","app":{{"id":"{name}","name":"Fixture"}}}}"#),
+    )
+    .unwrap();
+    app
+}
+
+#[test]
+#[ignore = "drives UIKit controls on an iOS simulator"]
+fn targeted_inputs_require_a_native_target() {
+    let app = tempfile_app("inputs", include_str!("support/native-input.contract"));
+    let run = |words: &[&str]| exact(&app.0, words).unwrap();
+    let start = run(&["open", "ios", "/"]);
+    assert_eq!(start["verdict"], "pass", "{start}");
+    let mut failures = vec![];
+    for (verb, target, extra, id) in [
+        ("press", "missing", &[][..], "session.no-target"),
+        (
+            "type",
+            "missing",
+            &["--text", "Lost"][..],
+            "session.no-target",
+        ),
+        (
+            "scroll",
+            "missing",
+            &["--to", "end"][..],
+            "session.no-target",
+        ),
+        ("press", "count", &[][..], "session.refused"),
+        ("type", "count", &["--text", "Lost"][..], "session.refused"),
+        ("scroll", "count", &["--to", "end"][..], "session.refused"),
+        ("press", "disabled", &[][..], "session.refused"),
+        ("press", "hidden-button", &[][..], "session.refused"),
+        (
+            "type",
+            "disabled-field",
+            &["--text", "Lost"][..],
+            "session.refused",
+        ),
+        (
+            "type",
+            "hidden-field",
+            &["--text", "Lost"][..],
+            "session.refused",
+        ),
+        (
+            "scroll",
+            "hidden-list",
+            &["--to", "end"][..],
+            "session.refused",
+        ),
+    ] {
+        let mut words = vec![verb, "ios", target];
+        words.extend(extra);
+        let answer = run(&words);
+        let observation = run(&["show", "ios", "count"]);
+        if answer["findings"][0]["id"] != id
+            || !answer["findings"][0]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(target) && m.contains(verb))
+            || answer["result"]["checkpoint"] != start["result"]["checkpoint"]
+            || observation["result"]["checkpoint"] != start["result"]["checkpoint"]
+            || observation["result"]["texts"] != serde_json::json!(["Count: 0"])
+        {
+            failures.push(format!("{verb} {target}: {answer}; observed {observation}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let empty = run(&["show", "ios", "field"]);
+    assert_eq!(empty["result"]["texts"], serde_json::json!([""]), "{empty}");
+
+    let press = run(&["press", "ios", "enabled"]);
+    assert_eq!(press["result"]["through"], "platform", "{press}");
+    assert_ne!(press["result"]["checkpoint"], start["result"]["checkpoint"]);
+    let count = run(&["show", "ios", "count"]);
+    assert_eq!(
+        count["result"]["texts"],
+        serde_json::json!(["Count: 1"]),
+        "{count}"
+    );
+    let typed = run(&["type", "ios", "field", "--text", "Ready"]);
+    assert_eq!(typed["result"]["through"], "platform", "{typed}");
+    let field = run(&["show", "ios", "field"]);
+    assert_eq!(
+        field["result"]["texts"],
+        serde_json::json!(["Ready"]),
+        "{field}"
+    );
+    let scroll = run(&["scroll", "ios", "list", "--to", "end"]);
+    assert_eq!(scroll["result"]["through"], "platform", "{scroll}");
+    let position = &scroll["result"]["position"];
+    let offset = position["offset"].as_f64().unwrap();
+    let maximum = position["maximum"].as_f64().unwrap();
+    assert!((offset - maximum).abs() < 0.01, "{scroll}");
+    assert!(
+        position["offset"].as_f64().is_some_and(|v| v > 0.0),
+        "{scroll}"
+    );
+}
+
+#[test]
+#[ignore = "reads committed record arrays through the real iOS listener"]
+fn record_array_wait_reads_ios() {
+    let app = tempfile_app(
+        "ios-wait-rows",
+        include_str!("support/state-records.contract"),
+    );
+    let run = |words: &[&str]| {
+        let answer = exact(&app.0, words).unwrap();
+        assert_eq!(answer["verdict"], "pass", "{answer}");
+    };
+    run(&["open", "ios", "/"]);
+    run(&["wait", "ios", "--state", "total == 3", "--within", "0"]);
+    run(&["press", "ios", "change"]);
+    run(&["wait", "ios", "--state", "total == 7", "--within", "0"]);
+}

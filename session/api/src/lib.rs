@@ -37,7 +37,7 @@ pub enum Op {
     Run,
     Sync(Question),
     /// The committed values of these root state paths, in the persisted text form.
-    State(Vec<String>),
+    State(exact_session_host::StateRead),
     Screen,
     /// Deliver a completion through the capability it answers, as the work named it.
     Answer {
@@ -134,7 +134,7 @@ pub enum Until {
         expression: String,
         plan: Vec<u8>,
         names: Vec<String>,
-        paths: Vec<String>,
+        read: exact_session_host::StateRead,
     },
     /// The last produced revision at admission, or a named revision.
     Presented(Option<u64>),
@@ -272,11 +272,11 @@ pub fn send<T: Serialize>(to: &mut impl io::Write, record: &T) -> io::Result<()>
 
 /// Read one record; `Ok(None)` at the end of the stream.
 pub fn receive<T: DeserializeOwned>(from: &mut impl BufRead) -> io::Result<Option<T>> {
-    let mut line = String::new();
-    if from.read_line(&mut line)? == 0 {
+    let mut line = Vec::new();
+    if exact_session_host::read_reply(from, &mut line)? == 0 {
         return Ok(None);
     }
-    Ok(Some(serde_json::from_str(&line)?))
+    Ok(Some(serde_json::from_slice(&line)?))
 }
 
 /// A published scene revision, as its records.

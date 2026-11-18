@@ -11,6 +11,8 @@ mod selections;
 #[derive(Default)]
 struct Listener {
     record: Option<Record>,
+    alert_verdict: Option<Verdict>,
+    state_schema: Option<String>,
     work: Vec<Work<Exchange>>,
     cancelled: Vec<Ticket>,
     ended: Vec<Ticket>,
@@ -88,11 +90,14 @@ impl Listener {
             }
             Record::Open(url) => Answered::Opened(s.engine()?.open(&url).map_err(Into::into)),
             Record::Press(_) | Record::Type { .. } | Record::Back => {
-                let verdict = s
-                    .engine()?
-                    .turns(0)
-                    .pop()
-                    .map_or(Verdict::Idle, |t| t.verdict);
+                let verdict = match self.alert_verdict.take() {
+                    Some(verdict) => verdict,
+                    None => s
+                        .engine()?
+                        .turns(0)
+                        .pop()
+                        .map_or(Verdict::Idle, |t| t.verdict),
+                };
                 let through = if platform {
                     Through::Platform
                 } else {
@@ -154,7 +159,20 @@ impl Listener {
                         .style_trace_from(node, &property, &table)?,
                 )
             }
-            Record::State(paths) => Answered::State(s.engine()?.engine.state(&paths)),
+            Record::State(read) => {
+                let engine = &s.engine()?.engine;
+                if self.state_schema.is_none() {
+                    self.state_schema = Some(engine.state_schema()?);
+                }
+                Answered::State(
+                    read.check_schema(
+                        self.state_schema
+                            .as_deref()
+                            .expect("the running schema was just read"),
+                    )
+                    .and_then(|()| engine.state(&read.paths)),
+                )
+            }
             Record::Mounted(sites) => Answered::Mounted(s.engine()?.engine.mounted(&sites)),
             Record::Revisions => Answered::Revisions,
             Record::ReplayDrafts => {
@@ -235,15 +253,14 @@ pub unsafe extern "C" fn exact_host_begin(
             l.kept = true;
         }
         let action = match &record {
-            Record::Press(id) => json!({"press":Listener::node(s,id.clone())?}),
+            Record::Press(id) => json!({"press":Listener::node(s,id.clone())?, "inputTarget":id}),
             Record::Type { test_id, text } => {
-                json!({"type":Listener::node(s,test_id.clone())?,"text":text})
+                json!({"type":Listener::node(s,test_id.clone())?,"text":text,"inputTarget":test_id})
             }
             Record::Texts(id) if id.is_empty() => json!({"screen":true}),
             Record::Texts(id) => json!({"texts":Listener::node(s,id.clone())?, "testId":id}),
             Record::Scroll { test_id, motion } => {
-                let node = Listener::node(s, test_id.clone())?;
-                json!({"scroll": node.ok_or("no target; scroll a mounted test id")?, "motion": motion})
+                json!({"scroll":Listener::node(s,test_id.clone())?, "motion":motion, "inputTarget":test_id})
             }
             Record::Back => json!({"back":true}),
             Record::SetToken { .. } => json!({"edited":true}),
@@ -269,6 +286,39 @@ pub unsafe extern "C" fn exact_host_begin(
         Ok(action)
     })();
     l.output(result.unwrap_or_else(|e| json!({"error":e})), count)
+}
+/// # Safety
+/// The listener is live and exclusive on main.
+#[no_mangle]
+pub unsafe extern "C" fn exact_host_abort(raw: *mut c_void) {
+    let listener = &mut *raw.cast::<Listener>();
+    listener.record = None;
+    listener.alert_verdict = None;
+}
+/// # Safety
+/// Owners are live and exclusive on main, and target is readable for this call.
+#[cfg(exact_native)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_host_alert_action(
+    raw: *mut c_void,
+    session: *mut c_void,
+    target: *const exact_scene::Target,
+) -> bool {
+    let listener = &mut *raw.cast::<Listener>();
+    let session = &mut *session.cast::<Session>();
+    let Ok(engine) = session.engine() else {
+        return false;
+    };
+    while engine.run() != Verdict::Idle {}
+    let queued = engine.post(Event::Native {
+        target: *target,
+        kind: exact_scene::NativeEvent::Activate,
+        request: 0,
+        value: String::new(),
+    });
+    let delivered = queued == Verdict::Queued;
+    listener.alert_verdict = Some(if delivered { engine.run() } else { queued });
+    delivered
 }
 /// # Safety
 /// Owners exclusive on main; texts is readable JSON, count writable; output borrowed until next call.

@@ -63,10 +63,12 @@ fn compile_checked(app: &Path, expression: &str, boolean: bool) -> Result<Until,
             format!("{kind:?}").to_lowercase()
         ));
     }
+    let schema = exact_runner::runner::persist::state_schema(&plan)?;
     let plan = plan.encode();
+    let paths = crate::observed::paths(&plan, &names)?;
     Ok(Until::State {
         expression: expression.into(),
-        paths: crate::observed::paths(&plan, &names)?,
+        read: exact_session_host::StateRead { paths, schema },
         plan,
         names,
     })
@@ -131,13 +133,13 @@ pub fn values(until: &Until, answer: Result<Vec<String>, String>) -> Result<Vec<
         expression,
         plan,
         names,
-        paths,
+        read,
     } = until
     else {
         return Err("not a state wait".into());
     };
     answer
-        .and_then(|values| crate::observed::observed(plan, names, paths, &values))
+        .and_then(|values| crate::observed::observed(plan, names, &read.paths, &values))
         .map_err(|e| format!("state expression `{expression}`: {e}"))
 }
 

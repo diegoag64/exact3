@@ -117,6 +117,7 @@ pub(crate) struct State<E: Engine> {
     pub(super) board_generation: std::cell::Cell<u64>,
     pub(super) board_config: Option<(PathBuf, exact_session_host::Hosts)>,
     pub(super) engine: E,
+    state_schema: Option<String>,
     make: Box<dyn Fn() -> Result<E, String>>,
     journal: Vec<Entry>,
     /// Calls between turns, each after the journal's first `n` entries: presentation, which
@@ -172,6 +173,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             board_generation: std::cell::Cell::new(0),
             board_config: None,
             engine,
+            state_schema: None,
             make,
             journal,
             between: vec![],
@@ -228,7 +230,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let file = self.design.as_ref().filter(|_| edit).map(read);
         let mut reply = None;
         let answer = match op {
-            Op::State(paths) => Answer::State(self.engine.state(&paths)),
+            Op::State(read) => Answer::State(self.read_state(&read)),
             Op::Screen => Answer::Screen(self.engine.screen()),
             Op::Post(event) => Answer::Verdict(self.engine.post(event)),
             Op::Input(event) => Answer::Verdict(match self.engine.post(event) {
@@ -636,6 +638,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let board = self.replay_board(cursor)?;
         self.board = board;
         (self.engine, self.books) = (fresh, books);
+        self.state_schema = None;
         self.mounts.truncate(n);
         self.shown = self.scene();
         self.journal.truncate(n);
@@ -720,11 +723,30 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
         Ok((engine, books))
     }
+    pub(super) fn check_state_schema(
+        &mut self,
+        read: &exact_session_host::StateRead,
+    ) -> Result<(), String> {
+        if self.state_schema.is_none() {
+            self.state_schema = Some(self.engine.state_schema()?);
+        }
+        read.check_schema(
+            self.state_schema
+                .as_deref()
+                .expect("the running schema was just read"),
+        )
+    }
+
+    fn read_state(&mut self, read: &exact_session_host::StateRead) -> Result<Vec<String>, String> {
+        self.check_state_schema(read)?;
+        self.engine.state(&read.paths)
+    }
+
     /// Whether a wait's condition holds: what satisfied it, or the last value seen.
     pub fn holds(&mut self, until: &Until) -> Result<String, String> {
         let seen = match until {
-            Until::State { paths, .. } => {
-                return crate::condition::evaluate(until, self.engine.state(paths));
+            Until::State { read, .. } => {
+                return crate::condition::evaluate(until, self.read_state(read));
             }
             Until::Presented(wanted) => {
                 while let Some(revision) = self

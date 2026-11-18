@@ -428,3 +428,568 @@ fn seeded_failed_reset_leaves_the_live_app_and_journal() {
     host.send(Record::Close).result.unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+fn check_listener_seed(
+    name: &str,
+    source: &str,
+    seed: &str,
+    expected: (&str, usize),
+    check: impl Fn(&mut Ios) -> Result<(), &'static str>,
+) {
+    for rows in [8, 64] {
+        let root =
+            std::env::temp_dir().join(format!("ex-ios-{name}-{}-{rows}", std::process::id()));
+        let app = root.join("app");
+        fs::create_dir_all(&app).unwrap();
+        let retained = (0..rows)
+            .map(|row| format!("      text \"Retained {row}\"\n"))
+            .collect::<String>();
+        fs::write(app.join("app.contract"), format!("{source}{retained}")).unwrap();
+        fs::write(
+            app.join("app.json"),
+            serde_json::json!({"name":"Input", "app":{"id":name,"name":"Input"}}).to_string(),
+        )
+        .unwrap();
+        let mut host = Ios::launch(name, &app, &root).unwrap();
+        for variant in ["count-style-replay", seed] {
+            host.stop().unwrap();
+            fs::remove_file(&host.socket).unwrap();
+            host.start_with(variant).unwrap();
+            let opened = host.send(Record::Open("/".into()));
+            assert!(
+                matches!(opened.result, Ok(Answered::Opened(Ok(_)))),
+                "{opened:?}"
+            );
+            let before = host.journal.len();
+            let records = host.edit_work.get("records").copied().unwrap_or_default();
+            let started = Instant::now();
+            let answer = check(&mut host);
+            let elapsed = started.elapsed();
+            let journaled = host.journal.len() - before;
+            let published = host.at.presented - opened.at.presented;
+            assert_eq!(published, 0);
+            if variant == seed {
+                let (reason, writes) = expected;
+                assert_eq!(answer, Err(reason));
+                assert_eq!(journaled, writes);
+                eprintln!("{name}, {rows} retained labels: seed refused ({reason}), {elapsed:?}");
+            } else {
+                assert_eq!(answer, Ok(()));
+                let sent = host.edit_work["records"] - records;
+                let expected_records = if name == "frame-seed" { 6 } else { 1 };
+                assert_eq!((sent, published, journaled), (expected_records, 0, 0));
+                eprintln!("{name}, {rows} retained labels: {sent} record, {published} publications, {journaled} journal writes, {elapsed:?}");
+            }
+        }
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "opens and refuses a frame on one real iOS simulator at a time"]
+fn seeded_frame_refusal_is_not_an_open_success() {
+    check_listener_seed(
+        "frame-seed",
+        include_str!("../tests/support/loading.contract"),
+        "ignores-open-frame-refusal",
+        ("open succeeded without a frame", 1),
+        |host| match host.send(Record::Open("/loading".into())).result {
+            Err(d)
+                if d.message
+                    .contains("navigationScroll `content` names 0 nodes") =>
+            {
+                Ok(())
+            }
+            Ok(Answered::Opened(Ok(_))) => Err("open succeeded without a frame"),
+            other => panic!("unexpected frame answer: {other:?}"),
+        },
+    );
+}
+
+#[test]
+#[ignore = "refuses cold and live opens on one real iOS simulator"]
+fn a_refused_open_keeps_the_accepted_url() {
+    let root = std::env::temp_dir().join(format!("ex-ios-open-{}", std::process::id()));
+    let source = root.join("app");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("app.contract"),
+        include_str!("../tests/support/loading.contract"),
+    )
+    .unwrap();
+    fs::write(
+        source.join("app.json"),
+        r#"{"name":"Fixture","app":{"name":"Fixture","id":"open-state"}}"#,
+    )
+    .unwrap();
+    let mut host = Ios::launch("open-state", &source, &root).unwrap();
+    let state = |host: &mut Ios| {
+        let answer = host.send(Record::Url);
+        let Ok(Answered::Url(url)) = answer.result else {
+            panic!("{answer:?}")
+        };
+        url
+    };
+    let open = |host: &mut Ios, url: &str| host.send(Record::Open(url.into()));
+    let check = |host: &mut Ios| {
+        let cold = open(host, "/loading");
+        let cold_url = state(host);
+        let accepted = open(host, "/");
+        assert!(
+            matches!(accepted.result, Ok(Answered::Opened(Ok(_)))),
+            "{accepted:?}"
+        );
+        let Ok(Answered::Requests(before)) = host.send(Record::Requests).result else {
+            panic!("the accepted route did not answer requests");
+        };
+        assert_eq!(before.len(), 1);
+        let live = open(host, "/loading");
+        let live_url = state(host);
+        for refused in [&cold, &live] {
+            let d = refused.result.as_ref().unwrap_err();
+            assert_eq!(d.id, "session.refused");
+            assert!(
+                d.message
+                    .contains("navigationScroll `content` names 0 nodes"),
+                "{d:?}"
+            );
+        }
+        (cold_url, live_url, before.into_iter().next().unwrap())
+    };
+    let (cold, live, issued) = check(&mut host);
+    assert!(cold.is_empty(), "a cold refusal boots {cold:?}");
+    assert_eq!(live, "/", "a live refusal keeps the accepted route");
+    let Ok(Answered::Requests(after)) = host.send(Record::Requests).result else {
+        panic!("the restored route did not answer requests");
+    };
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].capability, issued.capability);
+    let delivered = host.send(Record::Reply {
+        capability: issued.capability,
+        reply: exact_session_host::Completion::Response {
+            status: 200,
+            headers: vec![],
+            body: br#"{"text":"!"}"#.to_vec(),
+        },
+    });
+    assert!(
+        matches!(
+            delivered.result,
+            Ok(Answered::Replied(exact_session_host::Verdict::Accepted))
+        ),
+        "{delivered:?}"
+    );
+    let text = host.send(Record::Texts("ready".into()));
+    assert!(
+        matches!(text.result, Ok(Answered::Texts(ref texts)) if texts == &["Ready!"]),
+        "{text:?}"
+    );
+    host.seed = "leaves-refused-open".into();
+    host.send(Record::Relaunch).result.unwrap();
+    let (cold, live, _) = check(&mut host);
+    assert_eq!((cold.as_str(), live.as_str()), ("/loading", "/loading"));
+    eprintln!("seed refused: the cold and live routes both advanced to /loading");
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "checks absent input admission on one real iOS simulator at a time"]
+fn seeded_missing_press_is_not_a_journal_event() {
+    check_listener_seed(
+        "inputs-seed",
+        include_str!("../tests/support/native-input.contract"),
+        "accepts-missing-press",
+        ("missing press recorded as input", 1),
+        |host| match host.send(Record::Press("missing".into())).result {
+            Err(d) => {
+                assert_eq!(d.id, "session.no-target");
+                assert!(d.message.contains("press `missing`"));
+                Ok(())
+            }
+            Ok(Answered::Input {
+                verdict: exact_session_host::Verdict::Accepted,
+                ..
+            }) => Err("missing press recorded as input"),
+            other => panic!("unexpected input answer: {other:?}"),
+        },
+    );
+}
+
+#[test]
+#[ignore = "checks the name of a refused press on one real iOS simulator at a time"]
+fn seeded_wrong_input_kind_is_not_an_absent_id() {
+    check_listener_seed(
+        "wrong-input-kind",
+        include_str!("../tests/support/native-input.contract"),
+        "mislabels-input-kind",
+        ("present text called absent", 0),
+        |host| {
+            let error = host.send(Record::Press("count".into())).result.unwrap_err();
+            assert!(error.message.contains("press `count`"));
+            match error.id.as_str() {
+                "session.refused" => Ok(()),
+                "session.no-target" => Err("present text called absent"),
+                other => panic!("unexpected input diagnostic: {other}"),
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "presents and retries an open with a prior image completion on a real simulator"]
+fn open_answers_for_its_own_frame() {
+    let root = std::env::temp_dir().join(format!("ex-ios-open-frame-{}", std::process::id()));
+    let app = root.join("app");
+    fs::create_dir_all(app.join("assets")).unwrap();
+    fs::copy(
+        exact_apple_tool::root().join("apps/apple-images/assets/sample.png"),
+        app.join("assets/sample.png"),
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.contract"),
+        include_str!("../tests/support/open-attribution.contract"),
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"name":"Fixture","app":{"name":"Fixture","id":"open-frame"}}"#,
+    )
+    .unwrap();
+    let mut host = Ios::launch("open-frame", &app, &root).unwrap();
+    let mut differences = Vec::new();
+    for variant in [
+        "",
+        "previous-image-report",
+        "open-frame-retry",
+        "large-previous-image-report",
+        "large-open-frame-retry",
+        "misattributes-previous-image-report",
+        "misattributes-open-frame-retry",
+    ] {
+        if !variant.is_empty() {
+            host.seed = variant.into();
+            host.send(Record::Relaunch).result.unwrap();
+        }
+        let home = host.send(Record::Open("/".into()));
+        assert!(
+            matches!(home.result, Ok(Answered::Opened(Ok(_)))),
+            "{home:?}"
+        );
+        if variant.ends_with("previous-image-report") {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                host.send(Record::Revisions).result.unwrap();
+                let proof: Value = serde_json::from_slice(
+                    &fs::read(host.witness.with_extension("images.json")).unwrap(),
+                )
+                .unwrap();
+                if proof
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|image| image["hasImage"] == true)
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "the previous page did not decode its asset"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let before = host.journal.len();
+        let attempts = host
+            .edit_work
+            .get("open-publication-attempts")
+            .copied()
+            .unwrap_or(0);
+        let size = if variant.starts_with("large-") {
+            "large"
+        } else {
+            "small"
+        };
+        let detail = format!("/detail/{size}");
+        let started = Instant::now();
+        let answer = host.send(Record::Open(detail.clone()));
+        let elapsed = started.elapsed();
+        let attempts = host
+            .edit_work
+            .get("open-publication-attempts")
+            .copied()
+            .unwrap_or(0)
+            - attempts;
+        if variant.starts_with("misattributes-") {
+            match answer.result {
+                Err(d)
+                    if d.id == "session.refused"
+                        && if variant.ends_with("previous-image-report") {
+                            d.message.contains("image size WrongSession")
+                        } else {
+                            d.message.contains("base")
+                        } =>
+                {
+                    assert_eq!(host.journal.len(), before);
+                    eprintln!(
+                        "{variant} refused the good open: {} ({elapsed:?})",
+                        d.message
+                    );
+                }
+                other => differences.push(format!("{variant}: {other:?}")),
+            }
+        } else {
+            match answer.result {
+                Ok(Answered::Opened(Ok(url))) if url == detail => {
+                    if !variant.is_empty() {
+                        assert_eq!(
+                            attempts,
+                            if variant.ends_with("open-frame-retry") {
+                                2
+                            } else {
+                                1
+                            }
+                        );
+                    }
+                    let content = host.send(Record::Texts("detail".into()));
+                    if !matches!(content.result, Ok(Answered::Texts(ref texts)) if texts == &["Detail"])
+                    {
+                        differences.push(format!("{variant}: {content:?}"));
+                    }
+                    assert_eq!(host.journal.len(), before + 1);
+                    eprintln!(
+                        "{variant}: one accepted open, {attempts} measured attempts in {elapsed:?}"
+                    );
+                }
+                other => differences.push(format!("{variant}: {other:?}")),
+            }
+        }
+    }
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+    assert!(differences.is_empty(), "{differences:#?}");
+}
+
+#[test]
+#[ignore = "checks real UIKit sheet and alert dispatch and the former dispatch paths"]
+fn dialog_input_uses_the_presented_control_and_its_delivery() {
+    for rows in [8, 64] {
+        let root =
+            std::env::temp_dir().join(format!("ex-ios-dialog-input-{}-{rows}", std::process::id()));
+        let app = root.join("app");
+        fs::create_dir_all(&app).unwrap();
+        let mut source = include_str!("../tests/support/dialog-input.contract").to_string();
+        for row in 0..rows {
+            source += &format!("      text \"Row {row}\"\n");
+        }
+        fs::write(app.join("app.contract"), source).unwrap();
+        fs::write(
+            app.join("app.json"),
+            r#"{"name":"Fixture","app":{"name":"Fixture","id":"dialog-input"}}"#,
+        )
+        .unwrap();
+        let mut host = Ios::launch("dialog-input", &app, &root).unwrap();
+        for (seed, target) in [
+            ("", "close-sheet"),
+            ("sheet-through-alert", "close-sheet"),
+            ("", "refuse-action"),
+            ("last-alert-turn", "refuse-action"),
+        ] {
+            host.seed = seed.into();
+            host.send(Record::Relaunch).result.unwrap();
+            let opened = host.send(Record::Open("/".into()));
+            assert!(
+                matches!(opened.result, Ok(Answered::Opened(Ok(_)))),
+                "{opened:?}"
+            );
+            let press = |host: &mut Ios, id: &str| host.send(Record::Press(id.into()));
+            let show = if target == "close-sheet" {
+                "open-sheet"
+            } else {
+                "open-alert"
+            };
+            let shown = press(&mut host, show);
+            assert!(
+                matches!(
+                    shown.result,
+                    Ok(Answered::Input {
+                        verdict: exact_session_host::Verdict::Accepted,
+                        ..
+                    })
+                ),
+                "{shown:?}"
+            );
+            let count = |host: &Ios| {
+                fs::read_to_string(&host.witness)
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap()
+            };
+            let before = count(&host);
+            let started = Instant::now();
+            let answer = press(&mut host, target);
+            let elapsed = started.elapsed();
+            let deliveries = count(&host) - before;
+            use exact_session_host::Verdict;
+            match (seed, target, answer.result) {
+                (
+                    "",
+                    "close-sheet",
+                    Ok(Answered::Input {
+                        verdict: Verdict::Accepted,
+                        ..
+                    }),
+                )
+                | (
+                    "",
+                    "refuse-action",
+                    Ok(Answered::Input {
+                        verdict: Verdict::CommitRefused,
+                        ..
+                    }),
+                )
+                | (
+                    "last-alert-turn",
+                    _,
+                    Ok(Answered::Input {
+                        verdict: Verdict::Accepted,
+                        ..
+                    }),
+                ) => {
+                    assert_eq!(deliveries, 2, "one activation and its separate close event");
+                    let status = host.send(Record::Texts("status".into()));
+                    assert!(
+                        matches!(status.result, Ok(Answered::Texts(ref texts)) if texts == &["Closed 1"]),
+                        "{status:?}"
+                    );
+                }
+                ("sheet-through-alert", _, Err(d)) => {
+                    assert!(
+                        d.message.contains("alert action is disabled or retired"),
+                        "{d:?}"
+                    );
+                    assert_eq!(deliveries, 0);
+                }
+                (_, _, other) => panic!("{seed} {target} with {rows} rows: {other:?}"),
+            }
+            eprintln!("{seed} {target}, {rows} rows: {deliveries} native deliveries, {elapsed:?}");
+        }
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "checks point admission and focus changes on an iOS simulator"]
+fn targeted_native_input_rejects_a_lost_hit() {
+    for rows in [8, 64] {
+        let root = std::env::temp_dir().join(format!("ex-ios-hit-{}-{rows}", std::process::id()));
+        let app = root.join("app");
+        fs::create_dir_all(&app).unwrap();
+        let mut source = include_str!("../tests/support/covered-input.contract").to_owned();
+        for i in 0..rows {
+            source += &format!("      text \"Row {i}\"\n");
+        }
+        fs::write(app.join("app.contract"), source).unwrap();
+        fs::write(
+            app.join("app.json"),
+            r#"{"name":"Fixture","app":{"name":"Fixture","id":"input-hit"}}"#,
+        )
+        .unwrap();
+        let mut host = Ios::launch("input-hit", &app, &root).unwrap();
+        for variant in [
+            "",
+            "ignores-input-hit",
+            "focus-obstruction",
+            "ignores-focus-obstruction",
+        ] {
+            host.seed = variant.into();
+            host.send(Record::Relaunch).result.unwrap();
+            let opened = host.send(Record::Open("/".into()));
+            assert!(
+                matches!(opened.result, Ok(Answered::Opened(Ok(_)))),
+                "{opened:?}"
+            );
+            if variant.ends_with("focus-obstruction") {
+                let uncovered = host.send(Record::Press("uncover".into()));
+                assert!(
+                    matches!(
+                        uncovered.result,
+                        Ok(Answered::Input {
+                            verdict: exact_session_host::Verdict::Accepted,
+                            ..
+                        })
+                    ),
+                    "{uncovered:?}"
+                );
+            }
+            let before = host.journal.len();
+            let started = Instant::now();
+            let typed = host.send(Record::Type {
+                test_id: "field".into(),
+                text: "Changed".into(),
+            });
+            let typed_time = started.elapsed();
+            let seeded = variant.starts_with("ignores-");
+            if seeded {
+                assert!(
+                    matches!(
+                        typed.result,
+                        Ok(Answered::Input {
+                            verdict: exact_session_host::Verdict::Accepted,
+                            ..
+                        })
+                    ),
+                    "{typed:?}"
+                );
+            } else {
+                let error = typed.result.unwrap_err();
+                let expected = if variant.is_empty() {
+                    "enable and reveal"
+                } else {
+                    "lost its hit target"
+                };
+                assert!(error.message.contains(expected), "{error:?}");
+            }
+            let scrolled = if variant.ends_with("focus-obstruction") {
+                false
+            } else {
+                let started = Instant::now();
+                let scroll = host.send(Record::Scroll {
+                    test_id: "list".into(),
+                    motion: exact_session_host::ScrollMotion::End,
+                });
+                eprintln!("{rows} rows, {variant} scroll: {:?}", started.elapsed());
+                if seeded {
+                    assert!(
+                        matches!(scroll.result, Ok(Answered::Scrolled { position, .. }) if position.offset > 0.),
+                        "{scroll:?}"
+                    );
+                    true
+                } else {
+                    assert!(scroll
+                        .result
+                        .unwrap_err()
+                        .message
+                        .contains("enable and reveal"));
+                    false
+                }
+            };
+            assert_eq!(
+                host.journal.len() - before,
+                usize::from(seeded) + usize::from(scrolled)
+            );
+            let expected = if seeded { "Changed" } else { "Initial" };
+            let shown = host.send(Record::Texts("draft".into()));
+            assert!(
+                matches!(shown.result, Ok(Answered::Texts(ref text)) if text == &[expected]),
+                "{shown:?}"
+            );
+            eprintln!("{rows} rows, {variant} type: {typed_time:?}");
+        }
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

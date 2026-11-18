@@ -38,6 +38,8 @@ impl Ios {
         }
         self.source = None;
         self.design = None;
+        self.kept_publications.clear();
+        self.restored_capabilities.clear();
         self.reinstall(None)
     }
 
@@ -113,8 +115,11 @@ impl Ios {
             }
             let mut wire = serde_json::to_value(&record).map_err(refused)?;
             wire["set_token"]["publication"] = serde_json::json!(publication);
-            let answer = self.exchange_wire(wire)?;
+            let answer = self.exchange_wire(&wire)?;
             if self.at.applied > revision || self.seed == "reload-kept" {
+                if self.seed != "reload-kept" {
+                    self.kept_publications.push((self.journal.len(), wire));
+                }
                 self.design = Some(text);
                 return Ok(answer);
             }
@@ -344,6 +349,8 @@ impl Ios {
             });
         }
         self.retiring = Some((previous_id, pid));
+        self.kept_publications.clear();
+        self.restored_capabilities.clear();
         // The source and the accepted process are already committed. Keep the old slot
         // accounted for so the next replacement or close can finish its retirement.
         let _ = self.finish_retirement();

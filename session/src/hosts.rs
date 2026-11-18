@@ -17,7 +17,7 @@ use crate::api::{self, Answer as Said, Code, Refused, Until};
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
 use exact_session_host::{
     Answer, Answered, CapabilityInfo, Completion, Host, Launched, Record, Revisions, StyleAccepted,
-    Verdict, Work,
+    Work,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -119,11 +119,7 @@ impl Held {
             }
         };
         let answer = self.send(record);
-        let accepted = match &answer.result {
-            Ok(Answered::Replied(verdict)) => *verdict == Verdict::Accepted,
-            result => result.is_ok(),
-        };
-        if accepted {
+        if answer.result.as_ref().is_ok_and(Answered::admits_event) {
             let reached = self.reached()?;
             self.publish(sent, reached);
         }
@@ -430,8 +426,10 @@ impl Running {
         held.released.clear();
         held.reads.retain(|r| r.0 <= n);
         for (i, sent) in events.into_iter().take(n).enumerate() {
-            if let Err(d) = held.event(sent).map_err(not)?.result {
-                return Err(not(format!("event {i} replays refused: {}", d.message)));
+            match held.event(sent).map_err(not)?.result {
+                Ok(answer) if answer.admits_event() => {}
+                Ok(answer) => return Err(not(format!("event {i} replays refused: {answer:?}"))),
+                Err(d) => return Err(not(format!("event {i} replays refused: {}", d.message))),
             }
         }
         let (_, reached) = (held.send(Record::Cancelled), held.reached().map_err(not)?);
@@ -463,8 +461,8 @@ impl Running {
                     }
                 }
             }
-            Until::State { paths, .. } => {
-                let answer = match held.send(Record::State(paths.clone())).result {
+            Until::State { read, .. } => {
+                let answer = match held.send(Record::State(read.clone())).result {
                     Ok(Answered::State(values)) => values,
                     other => Err(format!(
                         "{other:?}; install a host that answers state reads"
@@ -487,8 +485,8 @@ impl Running {
     pub fn holds(&mut self, name: &str, until: &Until) -> Result<String, String> {
         let held = self.get(name).map_err(|r| r.message)?;
         let (record, wanted) = match until {
-            Until::State { paths, .. } => {
-                let answer = match held.send(Record::State(paths.clone())).result {
+            Until::State { read, .. } => {
+                let answer = match held.send(Record::State(read.clone())).result {
                     Ok(Answered::State(values)) => values,
                     other => Err(format!("{other:?}")),
                 };

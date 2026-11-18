@@ -1,7 +1,7 @@
 //! A page and its byte-stream carrier, owned by one session (LLP 1172.025 A2a, A7).
 #![forbid(unsafe_code)]
 use exact_session_host::{About, Answer, Answered, Diagnostic, Host, Record, Revisions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 mod build;
@@ -149,11 +149,9 @@ impl Web {
         Ok(host)
     }
     fn read(&mut self) -> Result<serde_json::Value, String> {
-        let mut line = String::new();
-        self.output
-            .read_line(&mut line)
-            .map_err(|e| e.to_string())?;
-        serde_json::from_str(&line).map_err(|e| format!("Web carrier did not answer: {e}"))
+        exact_session::api::receive(&mut self.output)
+            .map_err(|e| format!("Web carrier did not answer: {e}"))?
+            .ok_or_else(|| "Web carrier closed before answering".into())
     }
     fn exchange(&mut self, record: &Record) -> Result<Answer, String> {
         let mut wire = serde_json::to_value(record).map_err(|e| e.to_string())?;
@@ -191,6 +189,17 @@ impl Web {
             .and_then(|_| self.input.flush())
             .map_err(|e| e.to_string())?;
         let reply = self.read()?;
+        if let Some(message) = reply["inputRefusal"].as_str() {
+            let id = if reply["missingInput"] == true {
+                exact_diag::ids::SESSION_NO_TARGET
+            } else {
+                exact_diag::ids::SESSION_REFUSED
+            };
+            let verb = record
+                .verb()
+                .ok_or("a browser input refusal must name a verb")?;
+            return Ok(self.refused_for(id, message.into(), verb));
+        }
         if let Some(error) = reply["error"].as_str() {
             return Err(error.into());
         }
@@ -243,6 +252,9 @@ impl Web {
             "session.refused" | "session.no-target" => "set-token",
             _ => "reopen",
         };
+        self.refused_for(id, message, verb)
+    }
+    fn refused_for(&self, id: exact_diag::Id, message: String, verb: &str) -> Answer {
         let fix = exact_diag::Fix::command(
             "Read this operation",
             exact_diag::Applicability::None,

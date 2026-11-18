@@ -71,6 +71,11 @@ impl Running {
                 "else res.end(readFileSync(join(site,row?.document??'404.html')));",
                 "else {res.write('<!doctype html><html><head><title>Loading</title>');setTimeout(()=>res.end('</head>'+readFileSync(join(site,row?.document??'404.html'))),150);}",
             ),
+            "hidden-input" => {
+                let anchor = "!node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})";
+                assert_eq!(source.matches(anchor).count(), 1);
+                source = source.replace(anchor, "false");
+            }
             "missing-surface" | "accept-elsewhere" | "first-row-only" | "stale-texts" | "table-style" | "" => {}
             _ => panic!("unknown seed"),
         }
@@ -494,5 +499,58 @@ fn covered_text_reads_follow_current_inputs_and_refuse_a_retained_read() {
         assert_eq!(actual, expected, "the read preserves the returning draft");
         assert!(reference.send(Record::Close).result.is_ok());
         eprintln!("covered text acceptance {seed:?}: passed");
+    }
+}
+
+#[test]
+fn input_admission_refuses_the_hidden_control_seed() {
+    let scratch = tempfile::Builder::new()
+        .prefix("exws-input-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let app = scratch.path();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"name":"Inputs","app":{"id":"input-admission","name":"Inputs"}}"#,
+    )
+    .unwrap();
+    let source = include_str!("native-input.contract");
+    for rows in [8, 64] {
+        let mut fixture = source.to_owned();
+        for row in 0..rows {
+            fixture.push_str(&format!("      text \"row {row}\" testId=\"row-{row}\"\n"));
+        }
+        std::fs::write(app.join("app.contract"), fixture).unwrap();
+        for seed in ["", "hidden-input"] {
+            let mut run = Running::app(seed, app);
+            assert!(matches!(
+                run.host.send(Record::Open("/".into())).result,
+                Ok(Answered::Opened(Ok(_)))
+            ));
+            let mounted=run.probe("(()=>{const host=document.body.sessionHost,lookUp=host.node;self.inputLookups=0;host.node=id=>{self.inputLookups++;return lookUp(id);};return document.querySelectorAll('[data-testid^=row-]').length;})()");
+            assert_eq!(mounted, rows);
+            let start = std::time::Instant::now();
+            let answer = run.host.send(Record::Press("hidden-button".into()));
+            let lookups = run.probe("self.inputLookups");
+            let events = run.probe("self.witness");
+            let texts = run.host.send(Record::Texts("count".into())).result.unwrap();
+            let Answered::Texts(texts) = texts else {
+                panic!("unexpected text answer: {texts:?}");
+            };
+            eprintln!("input rows={rows} seed={seed:?} lookups={lookups} trusted_events={events} time={:?}",start.elapsed());
+            assert_eq!(lookups, 1);
+            if seed.is_empty() {
+                assert_eq!(answer.result.unwrap_err().id, "session.refused");
+                assert_eq!(events, 0);
+                assert_eq!(texts, ["Count: 0"]);
+            } else {
+                assert!(
+                    matches!(answer.result, Ok(Answered::Input { .. })),
+                    "{answer:?}"
+                );
+                assert_eq!(events, 1);
+                assert_eq!(texts, ["Count: 1"]);
+            }
+        }
     }
 }

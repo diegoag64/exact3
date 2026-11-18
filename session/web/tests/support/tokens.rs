@@ -14,7 +14,7 @@ fn style(host: &mut Web) -> Value {
     serde_json::to_value(answer.result.unwrap()).unwrap()["style"].clone()
 }
 fn state(running: &mut Running) -> Value {
-    running.probe("(()=>{const h=document.body.sessionHost;return [h.frame().url,h.texts('title'),h.frame().requests,h.state(['draft','draftOf']),document.activeElement?.dataset.testid];})()")
+    running.probe("(()=>{const h=document.body.sessionHost;return [h.frame().url,h.texts('title'),h.frame().requests,h.state({paths:['draft','draftOf'],schema:h.stateSchema}),document.activeElement?.dataset.testid];})()")
 }
 fn presented(running: &mut Running) -> Value {
     running.probe("[...document.body.querySelectorAll('[data-site]')].map(n=>[n.dataset.site,n.dataset.k,n.dataset.testid||'',Object.fromEntries([...getComputedStyle(n)].map(p=>[p,getComputedStyle(n).getPropertyValue(p)]))])")

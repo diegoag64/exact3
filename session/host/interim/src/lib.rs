@@ -174,7 +174,7 @@ impl Interim {
                 }
             }
             Record::Open(url) => Answered::Opened(said!(self, Op::Open(url), Said::Opened)),
-            Record::State(paths) => Answered::State(said!(self, Op::State(paths), Said::State)),
+            Record::State(read) => Answered::State(said!(self, Op::State(read), Said::State)),
             Record::Texts(id) if id.is_empty() => Answered::Texts(
                 said!(self, Op::Screen, Said::Screen)
                     .map_err(|e| explained(ids::SESSION_REFUSED, e))?,

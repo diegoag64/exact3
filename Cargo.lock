@@ -527,6 +527,7 @@ dependencies = [
  "exact-kernel",
  "exact-loader",
  "exact-plan",
+ "exact-scene",
  "exact-session-host",
  "exact-style",
  "exact-style-api",

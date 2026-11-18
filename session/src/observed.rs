@@ -74,13 +74,10 @@ pub fn observed(
         .slots
         .iter()
         .map(|s| match paths.iter().position(|p| p == plan.str(s.name)) {
-            Some(i) if s.owner.is_none() => persist::decode(&plan, s.ty, values[i].as_bytes())
-                .ok_or_else(|| {
-                    format!(
-                        "the host's value {} for `{}` does not decode",
-                        values[i], paths[i]
-                    )
-                }),
+            Some(i) if s.owner.is_none() => {
+                persist::decode_observed(&plan, s.ty, &values[i], |_| {})
+                    .ok_or_else(|| format!("the host's value for `{}` does not decode", paths[i]))
+            }
             _ => Ok(Value::Unit),
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -128,9 +125,14 @@ pub fn observed(
     }
     Ok(out)
 }
+
 fn derive(plan: &Plan, name: &str) -> Result<usize, String> {
     plan.derives
         .iter()
         .position(|d| plan.str(d.name) == name)
         .ok_or_else(|| format!("missing compiled observation `{name}`"))
 }
+
+#[cfg(test)]
+#[path = "observed_tests.rs"]
+mod tests;

@@ -1,8 +1,8 @@
 # Device byte totals are ceilings: growth fails; shrinkage passes, with advice past 1%.
 # apple/ledger.toml attributes these bytes by group.
 # Includes the image paths and the settled navigation, clipping and border projections.
-applier_lines = 2002 # Dialog coverage, outlet ordering and the development work seed add seventeen lines.
-swift_lines = 2856 # Includes the same seventeen lines in the optional presenter paths.
+applier_lines = 2141 # Main selects visit-owned outlets and dialogs. This lane adds 139 lines for input delivery and accessibility.
+swift_lines = 3015 # Main selects visit-owned outlets and dialogs. This lane adds 159 lines for input delivery and accessibility.
 
 # While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.

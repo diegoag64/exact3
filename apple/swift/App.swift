@@ -93,6 +93,16 @@ final class ScreenController: UIViewController {
         view = UIView()
         view.backgroundColor = .systemBackground
     }
+#if DIALOG_ACCESS_FIXTURE
+    private var checkedDialogAccess = false
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !checkedDialogAccess, let session = sessions.first else { return }
+        checkedDialogAccess = true
+        dialogAccessAudit("launch", [])
+        presentUnrelatedAccessory(self, session)
+    }
+#endif
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let area = view.safeAreaLayoutGuide.layoutFrame

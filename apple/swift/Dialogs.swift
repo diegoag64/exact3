@@ -7,10 +7,11 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
 #if DEVELOPMENT
     var handlerPresentations: [Bool] = []
 #endif
-    var handlers: [UInt32: () -> Void] = [:]
+    var handlers: [UInt32: ((ExactSceneTarget) -> Void) -> Void] = [:]
     var actionShapes: [UInt32: [String]] = [:]
     var pending: (UInt64, UInt32)?
     var request: UInt64 = 0
+    private var sheetInvokers: [UInt32: (UInt32, UInt32)] = [:]
     var moving: Bool {controllers.values.contains {$0.isBeingPresented || $0.isBeingDismissed}}
     init(_ host: SessionView) { self.host = host }
     func row(_ id: UInt32) -> ExactSceneDialog? {
@@ -23,11 +24,21 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         return s.all.compactMap { s.row($0,.dialogpart) as ExactSceneDialogPart? }.filter { $0.owner == id }
     }
     func parent(_ id: UInt32) -> UIView? { guard let r=row(id) else {return nil}; return r.kind == 1 || r.kind == 3 ? controllers[id]?.view ?? storage : storage }
-    func owner() -> UIViewController? {
+    func hostController() -> UIViewController? {
         guard let host=host else {return nil}
         var responder: UIResponder?=host
         while responder != nil && !(responder is UIViewController) {responder=responder?.next}
-        var owner=responder as? UIViewController
+        return responder as? UIViewController
+    }
+    func coversAccessibility(of presenter: UIViewController?) -> Bool {
+        guard let presented = presenter?.presentedViewController else { return false }
+        if host?.seeded("unscoped-dialog-access") == true { return presenter === hostController() }
+        guard !presented.isBeingDismissed, let view = presented.viewIfLoaded,
+              let id = UInt32(exactly: view.tag), controllers[id] === presented else { return false }
+        return presented is UIAlertController || view.accessibilityViewIsModal
+    }
+    func owner() -> UIViewController? {
+        var owner=hostController()
         while let next=owner?.presentedViewController, !next.isBeingDismissed {owner=next}
         return owner
     }
@@ -40,17 +51,19 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
                 let style=host.seeded("alert-action-style") ? UIAlertAction.Style.default : UIAlertAction.Style(rawValue:Int(part.style))!
                 guard let node=s.node(part.node) else {host.refuse("alert action disappeared; publish a whole revision");return nil}
                 let target=ExactSceneTarget(revision:s.header.revision,node:part.node,generation:node.generation)
-                let handler: () -> Void = { [weak self,weak alert] in
+                let handler: ((ExactSceneTarget) -> Void) -> Void = { [weak self,weak alert] deliver in
                     guard let self=self,let host=self.host else {return}
 #if DEVELOPMENT
                     self.handlerPresentations.append(alert?.presentingViewController != nil)
 #endif
-                    guard host.snapshot?.node(target.node)?.generation == target.generation else {host.nativeInput(target,.activate);return}
-                    if !host.seeded("alert-loses-action") {host.nativeInput(target,.activate)}
+                    guard host.snapshot?.node(target.node)?.generation == target.generation else {deliver(target);return}
+                    if !host.seeded("alert-loses-action") {deliver(target)}
                     self.close(part.owner,action:true)
                 }
                 handlers[part.node]=handler
-                let action=UIAlertAction(title:s.name(part.node),style:style) { _ in handler() }
+                let action=UIAlertAction(title:s.name(part.node),style:style) { [weak host] _ in
+                    handler { host?.nativeInput($0,.activate) }
+                }
                 action.isEnabled = s.node(part.node).map {$0.flags & SceneFlag.disabled == 0} ?? false
                 alert.addAction(action)
             }
@@ -64,7 +77,12 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
             alert.popoverPresentationController?.sourceView=host;alert.popoverPresentationController?.sourceRect=host.bounds
             return alert
         }
-        let controller=UIViewController();controller.view.backgroundColor = .systemBackground
+        let controller=UIViewController()
+        let content=SceneContent();content.host=host;content.tag=Int(id)
+        content.backgroundColor = .systemBackground
+        content.accessibilityViewIsModal = r.kind == 1
+        if r.kind == 1 { content.accessibilityLabel = s.name(id) }
+        controller.view=content
         controller.modalPresentationStyle = r.kind == 3 ? .popover : host.seeded("sheet-not-sheet") ? .fullScreen : .pageSheet
         if r.kind == 1 {
             controller.sheetPresentationController?.detents=[.custom(identifier:.init("exact.dialog")) { [weak self] context in
@@ -88,7 +106,12 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
 #if NAVIGATION
             if pending?.1 == id {pending=nil}
 #endif
-            controllers.removeValue(forKey:id)?.dismiss(animated:false)
+            if let retired = controllers.removeValue(forKey: id) {
+#if DIALOG_ACCESS_FIXTURE
+                if retired.presentingViewController != nil { auditDialogTree("detached", host) }
+#endif
+                dismiss(id, retired)
+            }
             actionShapes.removeValue(forKey:id)
         }
         for id in ids {
@@ -110,21 +133,56 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
             if let alert=controllers[id] as? UIAlertController {
                 alert.title=host.seeded("alert-title") ? "wrong" : text(id)
                 alert.message=host.seeded("alert-message") ? "wrong" : parts(id).filter {$0.part == 2 && s.node($0.node)?.kind == SceneKind.text.rawValue}.map {s.text($0.node)}.filter {!$0.isEmpty}.joined(separator:"\n")
-
+            } else if row(id)?.kind == 1 {
+                controllers[id]?.viewIfLoaded?.accessibilityLabel = s.name(id)
             }
             if fresh && row(id)?.commanded == 0 {show(id)}
         }
     }
-    func show(_ id: UInt32) {
+    func show(_ id: UInt32, invoker: UInt32? = nil) {
         guard let controller=controllers[id],controller.presentingViewController == nil,let owner=owner() else {return}
-        owner.present(controller,animated:false)
+        controller.view.tag = Int(id)
+        if row(id)?.kind == 1 {
+            let target = invoker.flatMap { node in host?.snapshot?.node(node).map { (node, $0.generation) } }
+            owner.present(controller, animated: false) { [weak self, weak controller, weak owner] in
+                guard let self, let controller, self.controllers[id] === controller,
+                      controller.presentingViewController != nil, !controller.isBeingDismissed else { return }
+                self.sheetInvokers[id] = target
+                self.focusSheet("show", controller.view)
+#if DIALOG_ACCESS_FIXTURE
+                if let content = owner?.viewIfLoaded as? SceneContent { auditDialogTree("inner-cover", content) }
+#endif
+            }
+        } else { owner.present(controller, animated: false) }
         if !(controller is UIAlertController) {controller.presentationController?.delegate=self}
+    }
+    private func focusSheet(_ phase: String, _ target: UIView?) {
+        guard host?.seeded("skips-native-sheet-focus") != true else { return }
+        UIAccessibility.post(notification: .screenChanged, argument: target)
+#if DIALOG_ACCESS_FIXTURE
+        dialogAccessAudit(phase, target?.accessibilityLabel.map { [$0] } ?? [])
+#endif
+    }
+    private func dismiss(_ id: UInt32, _ controller: UIViewController) {
+        let invoker = sheetInvokers.removeValue(forKey: id)
+        guard !controller.isBeingDismissed else { return }
+        if controller.viewIfLoaded is SceneContent, controller.viewIfLoaded?.accessibilityViewIsModal == true,
+           controller.presentingViewController != nil {
+            controller.dismiss(animated: false) { [weak self] in
+                let target = invoker.flatMap { (node, generation) -> UIView? in
+                    guard let host = self?.host, host.snapshot?.node(node)?.generation == generation,
+                          let view = host.views[node], view.window != nil else { return nil }
+                    return view
+                }
+                self?.focusSheet("close", target)
+            }
+        } else { controller.dismiss(animated: false) }
     }
     func close(_ id: UInt32,action: Bool=false) {
         guard let host=host,let controller=controllers[id] else {return}
         if host.seeded("alert-keeps-open") {return}
         let wasOpen=controller.presentingViewController != nil
-        if !controller.isBeingDismissed {controller.dismiss(animated:false)}
+        dismiss(id, controller)
         if wasOpen || action {host.nativeInput(id,.close)}
     }
     @discardableResult func activate(_ id: UInt32) -> Bool {
@@ -136,10 +194,10 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         if let part=part,part.part == 4 {close(part.owner,action:true);return true}
         if let i=invocation {
             switch i.command {
-            case 1,4:show(i.target)
+            case 1,4:show(i.target, invoker:id)
             case 2,5:close(i.target)
             case 3:requestClose(i.target)
-            case 6: if controllers[i.target]?.presentingViewController == nil {show(i.target)} else {close(i.target)}
+            case 6: if controllers[i.target]?.presentingViewController == nil {show(i.target, invoker:id)} else {close(i.target)}
             default:host.refuse("unknown invoker command; regenerate scene")
             }
         }
@@ -177,14 +235,24 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     }
 #endif
 #if DEVELOPMENT
-    func press(_ id: UInt32) throws -> Bool {
+    func press(_ id: UInt32, deliver: ((ExactSceneTarget) -> Void)? = nil, finished: @escaping () -> Void = {}) throws -> Bool {
         guard let host=host,let part: ExactSceneDialogPart=host.snapshot?.row(id,.dialogpart),part.part == 4,
-              let controller=controllers[part.owner],controller.presentingViewController != nil else {return false}
+              let controller=controllers[part.owner], controller.presentingViewController != nil, owner() === controller else {return false}
+        guard controller is UIAlertController else {
+            if argument("--host-seed") == "sheet-through-alert" {
+                throw NSError(domain:"alert action is disabled or retired; inspect the presented action",code:1)
+            }
+            return false
+        }
         guard host.snapshot?.node(id).map({$0.flags & SceneFlag.disabled == 0}) == true,
               let handler=handlers[id] else {throw NSError(domain:"alert action is disabled or retired; inspect the presented action",code:1)}
         // UIKit dismisses before invoking its action handler. The session uses that same closure.
-        if host.seeded("alert-handler-before-dismiss") || host.seeded("alert-keeps-open") {handler()}
-        else {controller.dismiss(animated:false,completion:handler)}
+        let action = { [weak host] in
+            handler(deliver ?? { host?.nativeInput($0,.activate) })
+            finished()
+        }
+        if host.seeded("alert-handler-before-dismiss") || host.seeded("alert-keeps-open") {action()}
+        else {controller.dismiss(animated:false,completion:action)}
         return true
     }
 #endif

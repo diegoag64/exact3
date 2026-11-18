@@ -15,6 +15,10 @@ publish = false
 name = "exact_runner"
 crate-type = ["rlib"]
 
+[features]
+observe = ["state-schema"]
+state-schema = []
+
 [dependencies]
 exact-grants = { path = "../grants" }
 exact-js-value = { path = "../js/value" }

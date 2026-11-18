@@ -132,7 +132,7 @@ pub fn encode(v: &Value, out: &mut String) {
 
 /// `text` as a value of type `ty`: `None` when it is not one.
 pub fn decode(plan: &Plan, ty: TypesId, text: &[u8]) -> Option<Value> {
-    let mut r = Reader { b: text, at: 0 };
+    let mut r = persisted_reader!(text);
     let v = r.value(plan, ty, 0)?;
     r.space();
     (r.at == r.b.len()).then_some(v)
@@ -140,7 +140,7 @@ pub fn decode(plan: &Plan, ty: TypesId, text: &[u8]) -> Option<Value> {
 
 /// `text` as a JSON string, its escapes decoded: `None` when it is not one.
 pub(crate) fn decode_string(text: &[u8]) -> Option<String> {
-    let mut r = Reader { b: text, at: 0 };
+    let mut r = persisted_reader!(text);
     let s = r.string()?;
     r.space();
     (r.at == r.b.len()).then_some(s)
@@ -170,15 +170,15 @@ fn type_name(plan: &Plan, ty: TypesId) -> String {
 struct Reader<'a> {
     b: &'a [u8],
     at: usize,
+    #[cfg(feature = "observe")]
+    observed: Option<Observed<'a>>,
 }
-
 impl Reader<'_> {
     fn space(&mut self) {
         while self.b.get(self.at).is_some_and(u8::is_ascii_whitespace) {
             self.at += 1;
         }
     }
-
     fn eat(&mut self, word: &str) -> bool {
         self.space();
         let hit = self.b[self.at..].starts_with(word.as_bytes());
@@ -187,9 +187,8 @@ impl Reader<'_> {
         }
         hit
     }
-
     fn value(&mut self, plan: &Plan, ty: TypesId, depth: usize) -> Option<Value> {
-        if depth > 2 {
+        if depth > persisted_depth!(self) {
             return None;
         }
         let t = plan.type_(ty);
@@ -203,6 +202,8 @@ impl Reader<'_> {
                 },
                 None => self.number().map(Value::Number),
             },
+            #[cfg(feature = "observe")]
+            TypeKind::String | TypeKind::Record if self.observes() => self.special(plan, ty, depth),
             TypeKind::String => self.string().map(|s| Value::str(&s)),
             TypeKind::Bool if self.eat("true") => Some(Value::Bool(true)),
             TypeKind::Bool if self.eat("false") => Some(Value::Bool(false)),
@@ -233,7 +234,6 @@ impl Reader<'_> {
             _ => None,
         }
     }
-
     fn number(&mut self) -> Option<f64> {
         self.space();
         let start = self.at;
@@ -253,7 +253,6 @@ impl Reader<'_> {
                 .starts_with(|c: char| c.is_ascii_digit()))
         .then_some(n)
     }
-
     /// A JSON string, its escapes decoded; the cursor stays put when the
     /// next token is not one.
     fn string(&mut self) -> Option<String> {
@@ -261,7 +260,10 @@ impl Reader<'_> {
         if self.b.get(self.at) != Some(&b'"') {
             return None;
         }
+        #[cfg(not(feature = "observe"))]
         let rest = std::str::from_utf8(&self.b[self.at + 1..]).ok()?;
+        #[cfg(feature = "observe")]
+        let rest = self.tail()?;
         let mut out = String::new();
         let mut chars = rest.char_indices();
         while let Some((i, c)) = chars.next() {
@@ -305,4 +307,150 @@ impl Reader<'_> {
 fn hex4(chars: &mut std::str::CharIndices<'_>) -> Option<u32> {
     let h: String = chars.by_ref().take(4).map(|(_, c)| c).collect();
     (h.len() == 4).then(|| u32::from_str_radix(&h, 16).ok())?
+}
+
+/// Names and field order are significant. Plan-local identifiers are omitted.
+#[cfg(feature = "state-schema")]
+pub fn state_schema(plan: &Plan) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+
+    fn name(hash: &mut Sha256, text: &str) {
+        hash.update((text.len() as u64).to_le_bytes());
+        hash.update(text.as_bytes());
+    }
+    fn shape(
+        plan: &Plan,
+        ty: TypesId,
+        depth: usize,
+        seen: &mut BTreeMap<u32, [u8; 32]>,
+    ) -> Result<[u8; 32], String> {
+        if depth > 64 {
+            return Err("state schema exceeds 64 levels; simplify the state type".into());
+        }
+        if let Some(digest) = seen.get(&ty.0) {
+            return Ok(*digest);
+        }
+        let row = plan.type_(ty);
+        let mut hash = Sha256::new();
+        hash.update([row.kind as u8, u8::from(row.elem.is_some())]);
+        name(&mut hash, plan.str(row.name));
+        if let Some(elem) = row.elem {
+            hash.update(shape(plan, elem, depth + 1, seen)?);
+        }
+        hash.update(row.fields.len.to_le_bytes());
+        for id in row.fields.iter() {
+            let field = plan.field(id);
+            name(&mut hash, plan.str(field.name));
+            hash.update(shape(plan, field.ty, depth + 1, seen)?);
+        }
+        let digest = hash.finalize().into();
+        seen.insert(ty.0, digest);
+        Ok(digest)
+    }
+    let mut seen = BTreeMap::new();
+    let mut hash = Sha256::new();
+    hash.update(b"exact3/state-schema/v1\0");
+    for slot in plan.slots.iter().filter(|slot| slot.owner.is_none()) {
+        name(&mut hash, plan.str(slot.name));
+        hash.update(shape(plan, slot.ty, 0, &mut seen)?);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+// Compile the persisted cursor with its original state and depth when observation is absent.
+macro_rules! persisted_reader {
+    ($text:expr) => {
+        Reader {
+            b: $text,
+            at: 0,
+            #[cfg(feature = "observe")]
+            observed: None,
+        }
+    };
+}
+use persisted_reader;
+
+macro_rules! persisted_depth {
+    ($reader:ident) => {{
+        #[cfg(feature = "observe")]
+        {
+            $reader.depth_limit()?
+        }
+        #[cfg(not(feature = "observe"))]
+        {
+            2
+        }
+    }};
+}
+use persisted_depth;
+
+#[cfg(feature = "observe")]
+struct Observed<'a> {
+    text: &'a str,
+    remaining: usize,
+}
+
+#[cfg(feature = "observe")]
+impl<'a> Reader<'a> {
+    fn depth_limit(&mut self) -> Option<usize> {
+        let Some(observed) = &mut self.observed else {
+            return Some(2);
+        };
+        observed.remaining = observed.remaining.checked_sub(1)?;
+        Some(32)
+    }
+
+    fn observes(&self) -> bool {
+        self.observed.is_some()
+    }
+
+    fn tail(&self) -> Option<&'a str> {
+        match &self.observed {
+            Some(observed) => observed.text.get(self.at + 1..),
+            None => std::str::from_utf8(&self.b[self.at + 1..]).ok(),
+        }
+    }
+
+    fn special(&mut self, plan: &Plan, ty: TypesId, depth: usize) -> Option<Value> {
+        let shape = plan.type_(ty);
+        if shape.kind == TypeKind::String {
+            let value = Value::str(&self.string()?);
+            return value.conforms(plan, ty).then_some(value);
+        }
+        if !self.eat("[") {
+            return None;
+        }
+        let mut values = Vec::new();
+        for field in shape.fields.iter() {
+            if !values.is_empty() && !self.eat(",") {
+                return None;
+            }
+            values.push(self.value(plan, plan.field(field).ty, depth + 1)?);
+        }
+        self.eat("]").then(|| Value::record(values))
+    }
+}
+
+/// The observation reader accepts positional records up to 2 MiB, 65,536 values
+/// and 32 levels. A value includes each scalar, option and collection.
+#[cfg(feature = "observe")]
+pub fn decode_observed(
+    plan: &Plan,
+    ty: TypesId,
+    text: &str,
+    examined: impl FnOnce(usize),
+) -> Option<Value> {
+    if text.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    let mut reader = persisted_reader!(text.as_bytes());
+    reader.observed = Some(Observed {
+        text,
+        remaining: 65_536,
+    });
+    let value = reader.value(plan, ty, 0)?;
+    reader.space();
+    examined(reader.at);
+    (reader.at == reader.b.len()).then_some(value)
 }

@@ -1,5 +1,5 @@
 use super::*;
-use exact_session_host::{CapabilityInfo, ScrollPosition, Through, Ticket, Verdict, Work};
+use exact_session_host::{Applied, ScrollPosition, Through, Verdict, Work};
 
 type Request = Work<CapabilityInfo>;
 pub(super) type Reached = (String, Vec<Request>);
@@ -16,6 +16,9 @@ enum Outcome {
 
 impl Outcome {
     fn read(record: &Record, answer: &Answered) -> Option<Self> {
+        if !answer.admits_event() {
+            return None;
+        }
         Some(match (record, answer) {
             (Record::Open(_), Answered::Opened(Ok(url))) => Self::Open(url.clone()),
             (
@@ -27,7 +30,7 @@ impl Outcome {
             }
             (Record::Clock { .. }, Answered::Clocked { now_ms }) => Self::Clock(*now_ms),
             (Record::Cancelled, Answered::Cancelled(tickets)) => Self::Cancelled(tickets.clone()),
-            (Record::Reply { .. }, Answered::Replied(Verdict::Accepted)) => Self::Reply,
+            (Record::Reply { .. }, Answered::Replied(_)) => Self::Reply,
             _ => return None,
         })
     }
@@ -74,7 +77,19 @@ pub(super) fn compare(
 }
 
 impl Ios {
-    pub(super) fn record_event(&mut self, record: Record) -> Result<Answered, Box<Diagnostic>> {
+    pub(super) fn record_event(&mut self, mut record: Record) -> Result<Answered, Box<Diagnostic>> {
+        if matches!(record, Record::Open(_)) {
+            let answer = self.open_event(&record)?;
+            self.remember_event(record, &answer, None);
+            return Ok(answer);
+        }
+        if let Record::Reply { capability, .. } = &mut record {
+            if let Some((old, current)) = self.restored_capabilities.get(&capability.ticket) {
+                if capability == old {
+                    *capability = current.clone();
+                }
+            }
+        }
         let request = match &record {
             Record::Reply { capability, .. } => self
                 .work()?
@@ -82,15 +97,97 @@ impl Ios {
                 .find(|row| &row.capability == capability),
             _ => None,
         };
-        let answer = self.exchange(&record)?;
-        if let Some(outcome) = Outcome::read(&record, &answer) {
+        let mut answer = self.exchange(&record)?;
+        if let Answered::Requests(work) = &mut answer {
+            for row in work {
+                if let Some((old, current)) = self.restored_capabilities.get(&row.capability.ticket)
+                {
+                    if current == &row.capability {
+                        row.capability = old.clone();
+                    }
+                }
+            }
+        }
+        self.remember_event(record, &answer, request);
+        Ok(answer)
+    }
+
+    fn open_event(&mut self, record: &Record) -> Result<Answered, Box<Diagnostic>> {
+        let previous = if self.journal.is_empty() {
+            None
+        } else {
+            Some(self.reached()?)
+        };
+        let at = self.at;
+        let answer = self.exchange(record);
+        if let Err(error) = &answer {
+            #[cfg(test)]
+            if self.seed == "leaves-refused-open" {
+                return answer;
+            }
+            if error.id == ids::SESSION_REFUSED.name {
+                if let Err(recovery) = self.restore_open(previous) {
+                    self.stream = None;
+                    self.at = at;
+                    return Err(refused(format!(
+                        "{}; recovery failed: {}; reopen the checkpoint",
+                        error.message, recovery.message
+                    )));
+                }
+            }
+        }
+        answer
+    }
+
+    fn remember_event(&mut self, record: Record, answer: &Answered, request: Option<Request>) {
+        if let Some(outcome) = Outcome::read(&record, answer) {
             self.journal.push(Entry {
                 record,
                 outcome,
                 request,
             });
         }
-        Ok(answer)
+    }
+
+    fn restore_open(&mut self, previous: Option<Reached>) -> Result<(), Box<Diagnostic>> {
+        self.stop().map_err(refused)?;
+        fs::remove_file(&self.socket).map_err(refused)?;
+        self.start().map_err(refused)?;
+        let Some(previous) = previous else {
+            return Ok(());
+        };
+        let journal = std::mem::take(&mut self.journal);
+        let publications = std::mem::take(&mut self.kept_publications);
+        let restored = self.play_events(&journal, &publications, |_, _, _| Ok(()));
+        self.journal = journal;
+        self.kept_publications = publications;
+        restored?;
+        let reached = self.reached()?;
+        compare(&previous, &reached)?;
+        if previous
+            .1
+            .iter()
+            .zip(&reached.1)
+            .any(|(old, current)| old.capability.ticket != current.capability.ticket)
+        {
+            return Err(refused(
+                "replay released outstanding requests in a different order",
+            ));
+        }
+        self.restored_capabilities = previous
+            .1
+            .into_iter()
+            .zip(reached.1)
+            .map(|(old, current)| {
+                let logical = self
+                    .restored_capabilities
+                    .get(&old.capability.ticket)
+                    .filter(|(_, actual)| actual == &old.capability)
+                    .map_or(old.capability, |(logical, _)| logical.clone());
+                (current.capability.ticket, (logical, current.capability))
+            })
+            .collect();
+        Ok(())
     }
 
     fn work(&mut self) -> Result<Vec<Request>, Box<Diagnostic>> {
@@ -117,8 +214,18 @@ impl Ios {
     pub(super) fn play(
         &mut self,
         journal: &[Entry],
+        after: impl FnMut(&mut Self, &Record, &Answered) -> Result<(), Box<Diagnostic>>,
+    ) -> Result<(), Box<Diagnostic>> {
+        self.play_events(journal, &[], after)
+    }
+
+    fn play_events(
+        &mut self,
+        journal: &[Entry],
+        publications: &[(usize, Value)],
         mut after: impl FnMut(&mut Self, &Record, &Answered) -> Result<(), Box<Diagnostic>>,
     ) -> Result<(), Box<Diagnostic>> {
+        let mut publications = publications.iter().peekable();
         for (index, entry) in journal.iter().enumerate() {
             let rebound;
             let record = match &entry.record {
@@ -152,6 +259,14 @@ impl Ios {
                     "replay event {index} returned {answer:?}. Expected {:?}",
                     entry.outcome
                 )));
+            }
+            while let Some((_, wire)) = publications.next_if(|(point, _)| *point == index + 1) {
+                let answer = self.exchange_wire(wire)?;
+                if !matches!(answer, Answered::TokenSet(Applied::Kept)) {
+                    return Err(refused(
+                        "replay did not restore the accepted token publication",
+                    ));
+                }
             }
         }
         Ok(())

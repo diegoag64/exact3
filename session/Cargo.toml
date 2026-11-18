@@ -16,10 +16,10 @@ exact-diag = { path = "../diag" }
 exact-engine-api = { path = "../engine/api" }
 exact-engine-calls = { path = "../engine/calls" }
 exact-engine-carrier = { path = "../engine/carrier" }
-exact-engine-interim = { path = "../engine/interim" }
+exact-engine-interim = { path = "../engine/interim", features = ["state-schema"] }
 exact-location = { path = "../location" }
 exact-plan = { path = "../plan" }
-exact-runner = { path = "../runner" }
+exact-runner = { path = "../runner", features = ["observe"] }
 exact-op = { path = "../cli/op" }
 exact-scene = { path = "../scene" }
 exact-session-api = { path = "api" }

@@ -2,11 +2,14 @@
 #![forbid(unsafe_code)]
 use exact_apple_tool::build::{self, resident::Resident as Product};
 use exact_diag::{ids, Applicability, Fix};
-use exact_session_host::{About, Answer, Answered, Diagnostic, Host, Record, Revisions};
+use exact_session_host::{
+    About, Answer, Answered, CapabilityInfo, Diagnostic, Host, Record, Revisions, Ticket,
+};
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufReader, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -24,6 +27,8 @@ pub struct Ios {
     active: Option<build::Product>,
     retiring: Option<(String, i32)>,
     journal: Vec<replay::Entry>,
+    kept_publications: Vec<(usize, Value)>,
+    restored_capabilities: BTreeMap<Ticket, (CapabilityInfo, CapabilityInfo)>,
     source: Option<String>,
     design: Option<String>,
     pid: i32,
@@ -128,6 +133,8 @@ impl Ios {
                 active: None,
                 retiring: None,
                 journal: vec![],
+                kept_publications: vec![],
+                restored_capabilities: BTreeMap::new(),
                 source: None,
                 design: None,
                 pid: 0,
@@ -214,9 +221,9 @@ impl Ios {
         Ok(())
     }
     fn exchange(&mut self, record: &Record) -> Result<Answered, Box<Diagnostic>> {
-        self.exchange_wire(serde_json::to_value(record).map_err(refused)?)
+        self.exchange_wire(&serde_json::to_value(record).map_err(refused)?)
     }
-    fn exchange_wire(&mut self, wire: Value) -> Result<Answered, Box<Diagnostic>> {
+    fn exchange_wire(&mut self, wire: &Value) -> Result<Answered, Box<Diagnostic>> {
         #[cfg(test)]
         if self.seed.starts_with("count-style-replay") {
             self.count_edit_work("records", 1);
@@ -227,11 +234,11 @@ impl Ios {
             .as_mut()
             .ok_or_else(|| refused("iOS host is closed; launch a new host"))?;
         writeln!(stream.get_mut(), "{wire}").map_err(refused)?;
-        let mut line = String::new();
-        stream.read_line(&mut line).map_err(refused)?;
+        let mut line = Vec::new();
+        exact_session_host::read_reply(stream, &mut line).map_err(refused)?;
         #[cfg(test)]
         self.count_edit_work("replies-bytes", line.len() as u64);
-        self.answer_wire(&wire, serde_json::from_str(&line).map_err(refused)?)
+        self.answer_wire(wire, serde_json::from_slice(&line).map_err(refused)?)
     }
     fn answer_wire(&mut self, wire: &Value, value: Value) -> Result<Answered, Box<Diagnostic>> {
         #[cfg(test)]
@@ -239,9 +246,25 @@ impl Ios {
             self.presentation = value["platformNodes"].clone();
             if let Some(work) = value["editWork"].as_object() {
                 for (kind, count) in work {
-                    self.count_edit_work(kind, count.as_u64().unwrap());
+                    let count = count.as_u64().unwrap();
+                    if kind == "open-publication-attempts" {
+                        *self.edit_work.entry(kind.clone()).or_default() += count;
+                    } else {
+                        self.count_edit_work(kind, count);
+                    }
                 }
             }
+        }
+        if let Some(error) = value["frameRefusal"]
+            .as_str()
+            .or_else(|| value["inputRefusal"].as_str())
+        {
+            let id = if value["missingInput"] == true {
+                ids::SESSION_NO_TARGET
+            } else {
+                ids::SESSION_REFUSED
+            };
+            return Err(Box::new(Diagnostic::new(id, error)));
         }
         if let Some(error) = value["error"].as_str() {
             if wire.get("texts").is_some() {
@@ -276,12 +299,12 @@ impl Ios {
             .as_mut()
             .ok_or("the previous listener is closed")?;
         writeln!(stream.get_mut(), "{wire}").map_err(|e| e.to_string())?;
-        let mut line = String::new();
+        let mut line = Vec::new();
         stream
             .get_ref()
             .set_read_timeout(Some(Duration::from_secs(2)))
             .map_err(|e| e.to_string())?;
-        let probe = stream.read_line(&mut line);
+        let probe = exact_session_host::read_reply(stream, &mut line);
         stream
             .get_ref()
             .set_read_timeout(Some(Duration::from_secs(15)))
@@ -300,7 +323,7 @@ impl Ios {
                     .ok_or("device closed")?
                     .foreground(identifier, pid, &arguments)?;
                 // Read the reply already requested on this stream.
-                stream.read_line(&mut line).map_err(|e| e.to_string())?;
+                exact_session_host::read_reply(stream, &mut line).map_err(|e| e.to_string())?;
                 true
             }
             result => {
@@ -308,7 +331,7 @@ impl Ios {
                 false
             }
         };
-        let value: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        let value: Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
         let background = value["background"]
             .as_bool()
             .ok_or("the previous listener did not report its application state")?;

@@ -53,18 +53,28 @@ extension SessionView {
     /// a hidden subtree is absent, and an open modal leaves its siblings unreachable.
     func accessibleTree(_ root: UInt32?) -> [Any] {
         guard let snapshot = snapshot else { return [] }
-        let content = accessContent(root.map { [$0] } ?? snapshot.all.filter { snapshot.parent($0) < 0 })
+        let content = accessContent(root.map { [$0] } ?? snapshot.all.filter { snapshot.parent($0) < 0 }, within: root)
         let modal = content.last { ($0 as? NSObject)?.accessibilityViewIsModal == true }
         if let modal = modal, !seeded("dialog-behind-reachable") { return [modal] }
         return content
     }
 
-    private func accessContent(_ ids: [UInt32]) -> [Any] {
+    private func nativeDialogOwnsAccessibility(_ id: UInt32) -> Bool {
+#if ALERTS
+        return dialogues.row(id)?.commanded == 1 && !seeded("closed-dialog-reachable")
+#else
+        return false
+#endif
+    }
+
+    private func accessContent(_ ids: [UInt32], within root: UInt32?) -> [Any] {
         guard let snapshot = snapshot else { return [] }
         return ids.flatMap { id -> [Any] in
             guard snapshot.node(id) != nil, !snapshot.inert(id) else { return [] }
             if accessState(id) & SceneState.hidden != 0 && !seeded("hidden-reachable") { return [] }
-            let role = snapshot.role(id), children = { self.accessContent(snapshot.children(id)) }
+            let role = snapshot.role(id), children = { self.accessContent(snapshot.children(id), within: root) }
+            // UIKit owns the presented subtree. A sheet asks for its own contents.
+            if nativeDialogOwnsAccessibility(id) { return id == root ? children() : [] }
             if role == .none { return children() }
             if let access = role.access, !access.element {
                 let name = snapshot.name(id)
@@ -111,7 +121,7 @@ extension SessionView {
     /// hand-built screen posts it (UIAccessibility.Notification.screenChanged).
     func announceModal() {
         guard let snapshot = snapshot else { return }
-        let open = snapshot.order.last { snapshot.role($0).access?.modal == true && !snapshot.inert($0) && accessState($0) & SceneState.hidden == 0 }
+        let open = snapshot.order.last { snapshot.role($0).access?.modal == true && !nativeDialogOwnsAccessibility($0) && !snapshot.inert($0) && accessState($0) & SceneState.hidden == 0 }
         guard open != openModal else { return }
         openModal = open
         let argument = open.flatMap { id in accessibleTree(nil).first { ($0 as? UIView).map { $0 === views[id] } == true || ($0 as? UIAccessibilityElement)?.accessibilityIdentifier == String(id) } }

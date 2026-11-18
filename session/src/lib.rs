@@ -110,6 +110,7 @@ pub fn copy_app(from: &Path, to: &Path) -> io::Result<()> {
 /// host reads one from the scene it presents (LLP 1172.025 A2a).
 pub trait Resolved {
     fn state(&self, paths: &[String]) -> Result<Vec<String>, String>;
+    fn state_schema(&self) -> Result<String, String>;
     fn screen(&self) -> Result<Vec<String>, String>;
     /// The scene as a whole snapshot would carry it; none before the app has a root.
     fn resolved(&self) -> Result<Option<Tables>, String>;
@@ -150,6 +151,9 @@ impl Resolved for Interim {
     fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
         self.state(paths)
     }
+    fn state_schema(&self) -> Result<String, String> {
+        Interim::state_schema(self)
+    }
     fn screen(&self) -> Result<Vec<String>, String> {
         self.screen()
     }
@@ -169,6 +173,9 @@ impl Resolved for Calling<AppSources> {
     }
     fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
         (**self).state(paths)
+    }
+    fn state_schema(&self) -> Result<String, String> {
+        (**self).state_schema()
     }
     fn screen(&self) -> Result<Vec<String>, String> {
         (**self).screen()
@@ -722,9 +729,16 @@ fn serve<E: Carries + Resolved + Provenance>(
                 let bound = Duration::from_millis(within_ms);
                 let by =
                     (within_ms <= api::LONGEST_WAIT_MS).then(|| Instant::now().checked_add(bound));
-                let unheld = host
-                    .as_deref()
-                    .and_then(|h| hosts.admit_wait(h, &mut until).err());
+                let unheld = match host.as_deref() {
+                    Some(name) => hosts.admit_wait(name, &mut until).err(),
+                    None => match &until {
+                        api::Until::State { read, .. } => state
+                            .check_state_schema(read)
+                            .err()
+                            .map(|e| Refused::new(Code::Busy, e)),
+                        _ => None,
+                    },
+                };
                 match by.flatten() {
                     _ if unheld.is_some() => {
                         let result = Err(unheld.expect("refused"));

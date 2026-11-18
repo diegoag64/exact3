@@ -262,6 +262,7 @@ fn app_product_at(
             sources.push(root().join("apple/tool/tests/navigation/Checks.swift"));
         }
         alerts |= crate::selection::alerts(&plan);
+        accessibility |= alerts;
         if alerts || hrefs {
             sources.push(root().join("apple/swift/NativeInput.swift"));
         }
@@ -702,6 +703,10 @@ fn app_product_at(
         }
     }
     if simulator {
+        if ["dialog-access", "sheet-access", "nested-sheet-access"].contains(&app) {
+            sources.push(root().join("apple/tool/tests/dialog_access/Witness.swift"));
+            args.extend(strings(&["-D", "DIALOG_ACCESS_FIXTURE"]));
+        }
         sources.push(root().join("apple/swift/Observation.swift"));
         if navigation && resident.is_none() {
             sources.push(root().join("apple/tool/tests/navigation/Walk.swift"));
