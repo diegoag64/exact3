@@ -1,7 +1,8 @@
 # Composition glue is shared by multiple inputs.
 # Finite write preflight across input and press buys atomic refusal: +156 raw/+37 Brotli document, +156/+39 script.
+# The beforeinput guard uses a block body to preserve the browser's edit.
 [draft]
-raw = 2852
-brotli = 740
-script = 1744
-script_brotli = 455
+raw = 2854
+brotli = 738
+script = 1746
+script_brotli = 456

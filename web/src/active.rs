@@ -200,7 +200,7 @@ impl Active {
             .count()
             > 1;
         if shared_input {
-            js.push_str("function input(n,run){n.onbeforeinput=()=>n.ending=false;n.addEventListener('compositionstart',()=>{n.ending=false;n.composing=true});n.addEventListener('compositionend',e=>{n.composing=false;n.oninput(e);n.ending=true});n.oninput=e=>{if(e.isComposing||n.composing)return;e.stopPropagation();run(e)}}");
+            js.push_str("function input(n,run){n.onbeforeinput=()=>{n.ending=false};n.addEventListener('compositionstart',()=>{n.ending=false;n.composing=true});n.addEventListener('compositionend',e=>{n.composing=false;n.oninput(e);n.ending=true});n.oninput=e=>{if(e.isComposing||n.composing)return;e.stopPropagation();run(e)}}");
         }
         js.push_str(&events::runtime(plan, false));
         for (node, (id, input, writes)) in &self.handlers {
@@ -223,7 +223,7 @@ impl Active {
             } else if *input && shared_input {
                 js.push_str(&format!("input(n{node},e=>{{"));
             } else if *input {
-                js.push_str(&format!("n{node}.onbeforeinput=()=>n{node}.ending=false;n{node}.addEventListener('compositionstart',()=>{{n{node}.ending=false;n{node}.composing=true}});n{node}.addEventListener('compositionend',e=>{{n{node}.composing=false;n{node}.oninput(e);n{node}.ending=true}});n{node}.oninput=e=>{{if(e.isComposing||n{node}.composing)return;e.stopPropagation();"));
+                js.push_str(&format!("n{node}.onbeforeinput=()=>{{n{node}.ending=false}};n{node}.addEventListener('compositionstart',()=>{{n{node}.ending=false;n{node}.composing=true}});n{node}.addEventListener('compositionend',e=>{{n{node}.composing=false;n{node}.oninput(e);n{node}.ending=true}});n{node}.oninput=e=>{{if(e.isComposing||n{node}.composing)return;e.stopPropagation();"));
             } else {
                 js.push_str(&format!("n{node}.onclick=e=>{{e.stopPropagation();"));
             }

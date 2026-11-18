@@ -1,4 +1,4 @@
 [native_checkbox_page]
-why = "The checkbox script carries the shared native reader door, including click fallback repair, effective disabled state and a cancellation mark limited to pending gestures."
-raw = 7779
-brotli = 2439
+why = "The checkbox script carries the shared native reader door, including click fallback repair, effective disabled state and a cancellation mark limited to pending gestures. The input handler discards the internal verdict."
+raw = 7781
+brotli = 2437

@@ -56,6 +56,93 @@ fn early_text_input_publication() {
     publish("early-text", "component App\n  state draft = \"Initial\"\n  action edit(v: string)\n    draft = v\n  view\n    column\n      input value=draft input=edit aria-label=\"Control\"\n      text draft testId=\"accepted\"\n");
 }
 #[test]
+fn scalar_typing_publications() {
+    let source = "component App\n  state draft = \"Initial\"\n  action edit(v: string)\n    draft = v\n  view\n    column\n      input value=draft input=edit aria-label=\"Control\" testId=\"typed\"\n      text draft testId=\"accepted\"\n";
+    for (count, extra) in [
+        ("single", ""),
+        (
+            "shared",
+            "      input value=draft input=edit aria-label=\"Second\"\n",
+        ),
+    ] {
+        for (sibling, control) in [
+            ("alone", ""),
+            (
+                "sibling",
+                "      button press=clear\n        text \"Clear\"\n",
+            ),
+        ] {
+            let action = "  action clear\n    draft = \"Initial\"\n";
+            let source = if control.is_empty() {
+                source.to_owned()
+            } else {
+                source.replacen("  view\n", &format!("{action}  view\n"), 1)
+            };
+            let pages = publish(
+                &format!("typing-{count}-{sibling}"),
+                &format!("{source}{extra}{control}"),
+            );
+            assert_eq!(
+                pages[0].contains("function input(n,run){"),
+                count == "shared"
+            );
+            assert!(pages[0].contains(".onbeforeinput="));
+        }
+    }
+}
+#[test]
+fn text_writer_typing_publications() {
+    let app =
+        "component App\n  state draft = \"Initial\"\n  action edit(v: string)\n    draft = v\n";
+    let view = "  view\n    column\n";
+    let field = "input value=draft input=edit aria-label=\"Control\" testId=\"typed\"";
+    let value = "      text draft testId=\"accepted\"\n";
+    let fixtures = [
+        (
+            "transactional-row",
+            format!(
+                "{app}  action later\n    draft = \"Later\"\n  task once mount\n    after(60000,later)\n{view}      {field}\n{value}"
+            ),
+            "function input(node){",
+        ),
+        (
+            "editor-helper",
+            format!(
+                "{app}  action observe(v: string)\n    draft = v\n{view}      {field} change=observe\n{value}"
+            ),
+            "n._eventComposing=true",
+        ),
+        (
+            "routed-input-only",
+            format!(
+                "routes nav\n  tab home \"/\"\n  tab away \"/away\"\n  notfound\n{app}{view}      {field}\n{value}      link href=\"/away\"\n        text \"Away\"\n"
+            ),
+            "function input(node){",
+        ),
+        (
+            "resource-form",
+            format!(
+                "shape Choice\n  name: string\nsource choices() as shape Choice[]\n  url \"https://controls.example/typing-choices\"\n  method \"GET\"\n{app}  resource options = choices() as shape Choice[] else empty()\n  action save\n    draft = \"Saved\"\n{view}      {field} submit=save\n{value}      text `${{options.length}}` testId=\"choices\"\n"
+            ),
+            "n._submitRun=row.press",
+        ),
+        (
+            "list-row-editor",
+            format!(
+                "{app}  state rows = [0]\n  action add\n    rows = [0, 1]\n{view}      list virtualized=false appearance=\"none\"\n        for row in rows key=row\n          column\n            {field}\n      button press=add\n        text \"Add\"\n{value}"
+            ),
+            "function each(",
+        ),
+    ];
+    for (name, source, release_writer) in fixtures {
+        let pages = publish(&format!("typing-{name}"), &source);
+        assert!(
+            pages[0].contains(release_writer),
+            "{name}: {release_writer}"
+        );
+    }
+}
+#[test]
 fn observation_and_repair_publications() {
     let source = "component App\n  state choice = \"b\"\n  state seen = \"none\"\n  action edit(v: string)\n    choice = \"a\"\n  action observe(v: string)\n    seen = v\n  view\n    column\n      select value=choice input=edit change=observe aria-label=\"Control\"\n        option \"Alpha\" value=\"a\"\n        option \"Beta\" value=\"b\"\n        option \"Gamma\" value=\"c\"\n      text choice testId=\"accepted\"\n      text seen testId=\"seen\"\n";
     publish("observation", source);

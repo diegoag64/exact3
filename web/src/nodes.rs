@@ -525,9 +525,9 @@ fn control_runtime(
             html,
             "input(node);",
             if text {
-                "if(row.control){if(row.press)node.oninput=e=>node._door(e);}else input(node);"
+                "if(row.control){if(row.press)node.oninput=e=>{node._door(e)};}else input(node);"
             } else {
-                "if(row.control&&row.press)node.oninput=e=>node._door(e);"
+                "if(row.control&&row.press)node.oninput=e=>{node._door(e)};"
             },
             "native input listener",
         )?;

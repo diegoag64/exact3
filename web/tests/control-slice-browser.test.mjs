@@ -11,7 +11,7 @@ beforeAll(async()=>{
  temp=mkdtempSync(resolve(tmpdir(),'exact-control-slice-'));
  const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','control_slice'],{env:{...process.env,EXACT_NATIVE_CONTROLS:temp},stdout:'inherit',stderr:'inherit'});
  expect(await child.exited).toBe(0);
- server=Bun.serve({port:0,fetch:async request=>{const path=new URL(request.url).pathname;if(path==='/options')return Response.json([{id:'a'+(++optionRequests),value:'a'},{id:'b'+optionRequests,value:'b'}]);if(path==='/leave')return new Response('<!doctype html><title>Away</title>',{headers:{'content-type':'text/html'}});if(path==='/activation.js'){if(assetGate)await assetGate;return new Response(activationCode,{headers:{'content-type':'text/javascript'}})}if(path.endsWith('.js'))return new Response(Bun.file(resolve(site,'.'+path)),{headers:{'content-type':'text/javascript'}});return new Response(html,{headers:{'content-type':'text/html'}})}});
+ server=Bun.serve({port:0,fetch:async request=>{const path=new URL(request.url).pathname;if(path==='/options')return Response.json([{id:'a'+(++optionRequests),value:'a'},{id:'b'+optionRequests,value:'b'}]);if(path==='/typing-choices')return Response.json([{name:'Choice'}]);if(path==='/leave')return new Response('<!doctype html><title>Away</title>',{headers:{'content-type':'text/html'}});if(path==='/activation.js'){if(assetGate)await assetGate;return new Response(activationCode,{headers:{'content-type':'text/javascript'}})}if(path.endsWith('.js'))return new Response(Bun.file(resolve(site,'.'+path)),{headers:{'content-type':'text/javascript'}});return new Response(html,{headers:{'content-type':'text/html'}})}});
  browser=await cdpBrowser({needs:['bfcache']});
 },120000);
 afterAll(async()=>{await browser?.close();server?.stop(true);if(temp)rmSync(temp,{recursive:true,force:true});expect(seedFailures).toEqual([])});
@@ -22,6 +22,76 @@ async function page(name,mode,check,mutate=s=>s,ready=`document.readyState==='co
  try{await send('Page.enable');await send('Accessibility.enable');await send('Page.addScriptToEvaluateOnNewDocument',{source:"globalThis.pageErrors=[];globalThis.pageShows=[];addEventListener('pageshow',e=>pageShows.push(e.persisted));addEventListener('error',e=>pageErrors.push(e.message));"});await send('Page.navigate',{url:server.url.href});await fixtureReady({evaluate:e},name,ready);const result=await check(e,send);expect(await e('pageErrors')).toEqual([]);return result;}finally{const errors=await e('pageErrors');if(errors?.length)seedFailures.push({name,mode,errors});await browser.cdp.send('Target.closeTarget',{targetId})}
 }
 async function key(send,key,code,number){await send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:number});await send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:number})}
+async function typing(e, send, {paste = false} = {}) {
+ const field = 'document.querySelector("[data-testid=typed]")';
+ const read = () => e(`[${field}.value,document.querySelector('[data-testid=accepted]').textContent]`);
+ await e(`{
+   const n = ${field};
+   globalThis.offeredEdits = [];
+   n.addEventListener('beforeinput', event => offeredEdits.push([event.inputType, event.isTrusted]));
+   n.focus();
+   n.setSelectionRange(n.value.length, n.value.length);
+ }`);
+ const initial = 'Initial';
+ expect(await read()).toEqual([initial,initial]);
+ const actual = [];
+ const values = [];
+ for (const letter of 'abc') {
+   const upper = letter.toUpperCase();
+   const params = {key:letter, code:'Key'+upper, windowsVirtualKeyCode:upper.charCodeAt(0)};
+   await send('Input.dispatchKeyEvent', {type:'keyDown', ...params, text:letter});
+   await send('Input.dispatchKeyEvent', {type:'keyUp', ...params});
+   actual.push(await read());
+   values.push((values.at(-1) ?? initial) + letter);
+ }
+ const edits = ['insertText', 'insertText', 'insertText'];
+ if (paste) {
+   await key(send, 'Backspace', 'Backspace', 8);
+   actual.push(await read());
+   const origin = server.url.origin;
+   await browser.cdp.send('Browser.grantPermissions', {origin, permissions:['clipboardReadWrite','clipboardSanitizedWrite']});
+   await e("navigator.clipboard.writeText(' pasted')");
+   // Execute the platform paste command so it reads the clipboard and emits insertFromPaste.
+   const params = {key:'v', code:'KeyV', windowsVirtualKeyCode:86, modifiers:process.platform==='darwin'?4:2};
+   await send('Input.dispatchKeyEvent', {type:'rawKeyDown', ...params, commands:['Paste']});
+   await send('Input.dispatchKeyEvent', {type:'keyUp', ...params});
+   await fixtureReady({evaluate:e}, 'clipboard paste',
+     "offeredEdits.some(([type]) => type === 'insertFromPaste')");
+   actual.push(await read());
+   values.push(initial+'ab', initial+'ab pasted');
+   edits.push('deleteContentBackward', 'insertFromPaste');
+ }
+ expect(await e('offeredEdits')).toEqual(edits.map(type => [type,true]));
+ expect(actual, 'typed field and published value').toEqual(values.map(value => [value,value]));
+}
+for (const mode of ['release', 'development']) {
+ for (const count of ['single', 'shared']) {
+   for (const sibling of ['alone', 'sibling']) {
+     const name = `typing-${count}-${sibling}`;
+     test(`${mode} ${name} accepts keys, Backspace and paste`, () =>
+       page(name, mode, (e, send) => typing(e, send, {paste:true})));
+   }
+ }
+ for (const writer of ['transactional-row', 'editor-helper', 'routed-input-only', 'resource-form', 'list-row-editor']) {
+   const ready = writer === 'resource-form'
+     ? `document.querySelector('[data-testid=choices]')?.textContent === '1'`
+     : undefined;
+   test(`${mode} ${writer} accepts keys`, () => page(`typing-${writer}`, mode, typing, undefined, ready));
+ }
+}
+for (const [count, node] of [['single', 'n\\d+'], ['shared', 'n']]) {
+ test(`release typing-${count} refuses the cancellation seed`, async () => {
+   const pattern = new RegExp(`(${node})\\.onbeforeinput=\\(\\)=>\\{\\1\\.ending=false\\};`, 'g');
+   const cancel = html => {
+     const matches = [...html.matchAll(pattern)];
+     expect(matches).toHaveLength(1);
+     const [anchor, name] = matches[0];
+     return once(html, anchor, `${name}.onbeforeinput=()=>${name}.ending=false;`);
+   };
+   await expect(page(`typing-${count}-alone`, 'release', typing, cancel))
+     .rejects.toThrow('typed field and published value');
+ });
+}
 async function pointer(e,send,selector,fraction=.5){const [x,y]=await e(`(()=>{const b=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return [b.x+8+(b.width-16)*${fraction},b.y+b.height/2]})()`);for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,x,y,button:'left',clickCount:1})}
 async function observation(e,send){await e(`(()=>{const n=document.querySelector('select');globalThis.painted=[];n.addEventListener('input',()=>painted.push(n.value))})()`);await selectByTyping(e,send,'g','c');expect(await e(`({painted,model:document.querySelector('[data-testid=accepted]').textContent,seen:document.querySelector('[data-testid=seen]').textContent,value:document.querySelector('select').value})`),'select observation').toEqual({painted:['a'],model:'a',seen:'c',value:'a'})}
 for(const mode of ['release','development']){
