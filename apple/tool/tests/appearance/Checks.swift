@@ -38,14 +38,23 @@ final class AppearanceChecks {
         check(view("Blocked")?.isUserInteractionEnabled==false,"parent pointer gate")
         if let blocked=button("Inherited none") {check(!blocked.isUserInteractionEnabled,"inherited pointer gate");check(!hit(blocked),"inherited pointer hit")}else{check(false,"blocked control missing")}
         if let restored=button("Restored auto") {check(restored.isUserInteractionEnabled,"auto restores interaction");check(hit(restored),"auto restores hit")}else{check(false,"restored control missing")}
-        if let actual=button("Authored disabled") as? UIButton {
+        let disabledTitle = "Authored disabled"
+        if let actual = button(disabledTitle),
+           !host.seeded("css-disabled-requires-button") || actual is UIButton {
             let expected=UIButton(type:.custom);let disabled=stage != 1
             expected.isEnabled = !disabled;expected.alpha=disabled ? 0.4 : 1
             expected.setTitleColor(disabled ? .red : .blue,for:.normal);expected.setTitleColor(disabled ? .red : .blue,for:.disabled)
+            let native = actual as? UIButton
+            let label = actual.subviews.compactMap { $0 as? UILabel }.first { $0.text == disabledTitle }
+            if native == nil && disabled && host.seeded("css-disabled-dims") { actual.alpha *= 0.5 }
             check(actual.isEnabled==expected.isEnabled,"disabled state");check(abs(actual.alpha-expected.alpha)<0.000001,"disabled alpha")
-            let a=colour(actual.currentTitleColor,host.traitCollection),b=colour(expected.currentTitleColor,host.traitCollection)
+            let a=colour(native?.currentTitleColor ?? label?.textColor,host.traitCollection),b=colour(expected.currentTitleColor,host.traitCollection)
             check(a != nil && b != nil && zip(a!,b!).allSatisfy{abs($0-$1)<0.000001},"authored disabled ink")
-            check(actual.adjustsImageWhenDisabled==false,"automatic image dimming")
+            if let native {
+                check(!native.adjustsImageWhenDisabled, "automatic image dimming")
+            } else {
+                check(actual.accessibilityTraits.contains(.notEnabled) == !expected.isEnabled, "disabled accessibility")
+            }
         }else{check(false,"disabled control missing")}
         if let scroll=host.views.values.compactMap({$0 as? UIScrollView}).first {
             check(scroll.delegate === host,"snap delegate attached");check(!scroll.isPagingEnabled,"variable positions use the delegate")

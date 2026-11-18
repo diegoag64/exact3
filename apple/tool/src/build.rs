@@ -159,6 +159,7 @@ fn app_product_at(
         "release"
     };
     let app = if reference { "reference" } else { app };
+    let appearance_acceptance = (development || simulator) && app == "apple-appearance";
     let out = resident
         .map(|(_, out)| out.to_path_buf())
         .unwrap_or_else(|| root().join(format!("target/skelios/{platform}-{app}-{flavor}")));
@@ -239,7 +240,7 @@ fn app_product_at(
         if snap {
             sources.push(root().join("apple/swift/Snap.swift"));
         }
-        if development && app == "apple-appearance" {
+        if appearance_acceptance {
             sources.push(root().join("apple/tool/tests/appearance/Checks.swift"));
         }
         hrefs |= crate::selection::hrefs(&plan);
@@ -648,10 +649,7 @@ fn app_product_at(
             development && app == "apple-navigation",
             "NAVIGATION_ACCEPTANCE",
         ),
-        (
-            development && app == "apple-appearance",
-            "APPEARANCE_ACCEPTANCE",
-        ),
+        (appearance_acceptance, "APPEARANCE_ACCEPTANCE"),
         (development && app == "apple-tabs", "TABS_ACCEPTANCE"),
         (development && app == "apple-alerts", "ALERTS_ACCEPTANCE"),
         (development && app == "apple-fields", "FIELDS_ACCEPTANCE"),

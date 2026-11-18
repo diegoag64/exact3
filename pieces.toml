@@ -347,6 +347,7 @@ grow = [
   [26, "The link table selects whole protocol entries outside the core catalogue, the build chooses their catalogue from typed requirements, and protocol entries preserve the scene publisher"],
   [38, "The development listener reads typed style changes from UIKit and counts replay publications and updates"],
   [-12, "The carrier owns the replay journal. The development listener reports foreground state, fields, unambiguous gap geometry and counted UIKit work."],
+  [-2, "One selection supplies the appearance comparison source and flag in both simulator publications."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its

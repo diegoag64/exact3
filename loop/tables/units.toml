@@ -1352,11 +1352,11 @@ reason = "Every source row form compares Chrome with the hostless engine, includ
 
 [[unit]]
 builds = "The platform oracle builds native products and release archives."
-check = "cargo test -p exact-apple-tool --test images -- --ignored --nocapture image_loader_presented_and_six_native_mutations image_decode_flights_keep_live_interests_and_key_by_scale"
-exclusive = ["cache:apple-simulator","simulator"]
+check = "cargo test -p exact-apple-tool --test images -- --ignored --nocapture --test-threads=1 image_loader_presented_and_six_native_mutations image_decode_flights_keep_live_interests_and_key_by_scale"
+exclusive = ["simulator"]
 gate = false
 paths = ["apple/swift/ImageLoader.swift", "apple/swift/ImageView.swift", "apple/tool/tests/images", "apple/tool/tests/images.rs", "apps/apple-images"]
-reason = "An isolated UIKit image host uses real URLSession against delayed loopback responses; native readbacks, pixels and six product mutations are checked on its own simulator, and decode flights are joined, cancelled and rescaled on another. The product comparison runs in its own hourly row."
+reason = "Each UIKit fixture builds in a private directory and creates and deletes its device before the other runs. The row uses one simulator slot. Real URLSession against delayed loopback responses checks native readbacks, pixels, mutations and decode flights that join, cancel and change scale. The product comparison runs in its own hourly row."
 
 [[unit]]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
