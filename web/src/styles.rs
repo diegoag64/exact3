@@ -76,7 +76,13 @@ pub(crate) fn root_value(style: &StyleProps) -> bool {
 /// An embedded fragment instead reads its host-supplied containing block (LLP 1172.011 E14).
 pub(crate) fn root_height(plan: &crate::plan::Plan) -> bool {
     let mut needed = false;
-    for node in plan.nodes.iter().filter(|n| n.parent.is_none()) {
+    for (site, node) in plan
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node.parent.is_none())
+    {
+        let tuple = crate::mode::folded(plan, exact_plan::NodesId(site as u32));
         let scope = node.arm.map_or_else(crate::expr::Scope::default, |arm| {
             crate::expr::Scope::at_arm(plan, arm)
         });
@@ -88,8 +94,10 @@ pub(crate) fn root_height(plan: &crate::plan::Plan) -> bool {
             let _ = crate::expr::finite(plan, b.expr, &scope, &mut |value| {
                 let mut style = StyleProps::default();
                 if !exact_runner::bridge::unsets(b.id, value) {
-                    exact_runner::bridge::set_binding_style(&mut style, &b, value, plan)
-                        .map_err(|e| format!("{e:?}"))?;
+                    crate::mode::with_tuple(tuple, || {
+                        exact_runner::bridge::set_binding_style(&mut style, &b, value, plan)
+                    })
+                    .map_err(|e| format!("{e:?}"))?;
                     needed |= root_value(&style);
                 }
                 Ok(String::new())
@@ -122,12 +130,15 @@ pub(crate) fn paired_shadow_alternative(
     });
     scope.turns = true;
     let mut paired = false;
+    let tuple = crate::mode::folded(plan, site);
     // The live style emitter reports invalid alternatives through its usual diagnostic.
     let _ = crate::expr::finite(plan, binding.expr, &scope, &mut |value| {
         let mut style = StyleProps::default();
         if !exact_runner::bridge::unsets(binding.id, value) {
-            exact_runner::bridge::set_binding_style(&mut style, &binding, value, plan)
-                .map_err(|e| format!("{e:?}"))?;
+            crate::mode::with_tuple(tuple, || {
+                exact_runner::bridge::set_binding_style(&mut style, &binding, value, plan)
+            })
+            .map_err(|e| format!("{e:?}"))?;
             paired |= paired_shadow(&style);
         }
         Ok(String::new())

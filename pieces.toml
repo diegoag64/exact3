@@ -265,6 +265,7 @@ grow = [
   [142, "Covered collections use the plan's membership dependencies to skip row walks on unrelated inputs while reusing the accepted scope and retirement path."],
   [47, "Covered membership reuses visible dependency reads and invalidates viewport caches when their retained scope is pruned."],
   [-6, "Restore route focus landing for all routed plans. The web piece has 15609 counted source lines."],
+  [71, "Compose literal Forma pins through plan ancestry and fold their style leaves into published CSS."],
 ]
 
 [[piece]]

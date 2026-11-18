@@ -228,6 +228,7 @@ fn nested(
             .get()
             .and_then(|shapes| shapes.site(id).map(|site| (shapes, site)));
         let node_site = id;
+        let tuple = crate::mode::folded(plan, NodesId(id as u32));
         census.take(
             format!("node:{id}"),
             crate::active::events::reach::admit(plan, id),
@@ -295,6 +296,9 @@ fn nested(
                     }
                 };
                 if b.kind == BindingKind::Style {
+                    if b.id == exact_kernel::StyleId::Mode as u16 && tuple.is_some() {
+                        return Ok(());
+                    }
                     if !crate::projection::nodes::keep_style(tag, b.id, b.written) {
                         return Ok(());
                     }
@@ -329,7 +333,11 @@ fn nested(
                                 Ok(exact_kernel::StyleId::from_bit(b.id as u32)
                                     .expect("validated style"))
                             } else {
-                                exact_runner::bridge::set_binding_style(&mut style, &b, value, plan)
+                                crate::mode::with_tuple(tuple, || {
+                                    exact_runner::bridge::set_binding_style(
+                                        &mut style, &b, value, plan,
+                                    )
+                                })
                             }
                         });
                         let id = result.map_err(|e| format!("{e:?}"))?;

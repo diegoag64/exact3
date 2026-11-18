@@ -511,6 +511,9 @@ fn styles(
     let mut css =
         nodes::default_css(node.node_type, node.style.mask.has(StyleId::OverflowY)).to_owned();
     for id in node.style.mask.union(node.style.written).iter() {
+        if id == StyleId::Mode && crate::mode::folded(plan, exact_plan::NodesId(site)).is_some() {
+            continue;
+        }
         if !nodes::keep_style(
             node.props.str(PropId::SemanticTag).unwrap_or(""),
             id as u16,

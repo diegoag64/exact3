@@ -14,6 +14,7 @@ pub(crate) mod head;
 pub(crate) mod leaf_updates;
 pub(crate) mod lowering;
 pub(crate) mod markup;
+pub(crate) mod mode;
 pub(crate) mod mutation;
 pub(crate) mod native_route;
 pub(crate) mod number_rows;
@@ -668,3 +669,6 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 pub(crate) mod route_tests;
+
+#[cfg(test)]
+mod mode_census_tests;
